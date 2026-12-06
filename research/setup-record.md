@@ -34,3 +34,10 @@ Stage 2 is complete (2.1 to 2.4).
 | --- | --- |
 | 3.1 Cloudflare account | The V1 board's account. Leo created the token `Muse` (Edit Cloudflare Workers template with the Zone policy removed), scoped to that account, no expiry; it lives in Muse's Secure Vault as the deploy connector. The older Cloudflare credential Muse holds cannot deploy Workers — verified: the probe deploy was refused ("No access to the specified resource"). With the new token the check PASSED: an empty Worker `factory-v2-probe` with a SQLite-backed Durable Object (`new_sqlite_classes`) deployed and was then deleted, so SQLite-backed Durable Objects are available on this account's plan. |
 | 3.2 Model payment (D11) | Subscription token — Leo's ruling, 2026-12-06; executed as step 2.4. The design was revised for it on the design branch (no model proxy, no dollar spend limits in v0). Steps 3.3 to 3.5 proceed on the revised text when the server exists. |
+
+## Follow-ups (Dec 6, 2026)
+
+| Step | Result |
+| --- | --- |
+| F1 Alert channel (D7) | A GitHub issue, ruled by Leo 2026-12-06: the reviewer App opens an issue titled `ALERT: ...` mentioning Leo; closing the issue is the acknowledgement. Recorded here from design §15 and issue 18 (the earlier recording PR was closed unmerged). |
+| F1 Cost ceiling | $20 per merge, ruled by Leo 2026-12-06, against the estimate from token counts. Leo does not expect it to bind, because sessions run on a subscription. From design §14 and issue 20. |
