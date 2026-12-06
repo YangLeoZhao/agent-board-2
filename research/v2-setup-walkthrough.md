@@ -18,8 +18,8 @@ The setup is in four stages. Each stage is needed only when the build reaches th
 | Stage | Unblocks | When |
 |---|---|---|
 | 1. GitHub sandbox | issue 10, the probes | now |
-| 2. The Mac | issues 13 and 14, the runner and its sandbox | when issue 13 starts |
-| 3. Cloudflare and the model | issue 17, the first end-to-end run | when issue 09 is green |
+| 2. The Mac | issues 13, 14 and 15: the runner, its sandbox and its model login | when issue 13 starts |
+| 3. Cloudflare | issue 17, the first end-to-end run | when issue 09 is green |
 | 4. Alerts | issue 18 | when issue 17 is green |
 
 ---
@@ -162,11 +162,55 @@ V1 solved this in its runner config with `prevent_sleep`, which holds a `caffein
 **Check.** `id factory-runner` shows the user and that it is not in the `admin` group. That user can run `limactl --version`.
 **Record** the user name.
 
-**Stage 2 is done** when 2.1 to 2.3 are recorded.
+### 2.4 The model login (decision D11, ruled)
+
+**Why.** Every build and review is a Claude Code session on Claude Opus 5.5, paid for by a Claude subscription. Leo ruled that on Dec 6, 2026. The login is a token made once on the Mac. The runner passes it into each job's virtual machine. Design §9 says what protects it there and what does not.
+
+**Ask Leo to choose which account.**
+
+| Option | Gets | Costs |
+|---|---|---|
+| An account used only by the factory (recommended) | the factory's usage limits and Leo's own do not compete, and a leaked token exposes nothing of his | a second subscription |
+| Leo's own account | nothing extra to pay | a busy factory can use up the limit he works under, and a leaked token is a login to his account |
+
+V1 used two accounts, one runner slot each. More accounts later means more slots and more usage before a limit.
+
+**Leo does**, logged in on the Mac as `factory-runner`. Confirm each command against Claude Code's current documentation before you give it.
+
+1. Installs Claude Code for that user.
+2. Runs `claude setup-token` and signs in with the chosen account in the browser. The command prints a token and does not save it.
+3. Puts the token into the file `~/.factory/model-token`, by pasting it into an editor in that same terminal, and sets the file to be readable by that user only. He does not paste it into chat or anywhere else.
+4. Sets a calendar reminder: the token lasts one year.
+
+**Check.** Ask Leo to run these as `factory-runner` and paste the output. None of them prints the token.
+
+```bash
+stat -f '%Sp %Su' ~/.factory/model-token
+```
+
+It must show `-rw-------` and `factory-runner`.
+
+```bash
+env | grep -c '^ANTHROPIC_'
+```
+
+It must print `0`. An `ANTHROPIC_API_KEY` in that user's environment would silently replace the subscription.
+
+```bash
+env -i HOME="$HOME" PATH="$PATH" CLAUDE_CODE_OAUTH_TOKEN="$(cat ~/.factory/model-token)" claude -p --model claude-opus-5-5 --max-turns 1 "Reply with the single word ok."
+```
+
+It must answer `ok`.
+
+**Record** which account, by a label and not its email, the date the token was made, and the date it expires. Never the token.
+
+**If the token is ever suspected of leaking**, it is revoked and replaced the same day. Find the current way to revoke it in Claude's documentation now, and record where, so nobody has to look for it under pressure.
+
+**Stage 2 is done** when 2.1 to 2.4 are recorded.
 
 ---
 
-## Stage 3: Cloudflare and the model
+## Stage 3: Cloudflare
 
 ### 3.1 The Cloudflare account
 
@@ -179,27 +223,9 @@ V1 solved this in its runner config with `prevent_sleep`, which holds a `caffein
 **Check.** With the token, a deploy of an empty Worker named `factory-v2-probe` succeeds, and deleting it succeeds.
 **Record** the account name and the plan. Never the token.
 
-### 3.2 How model sessions are paid for (decision D11)
+### 3.2 The Worker's secrets
 
-**Why.** Every build and review is a Claude Code session on Claude Opus 5.5. Something has to pay for it, and where that credential lives decides whether the sandbox stays free of secrets. Design §9 and §15, D11.
-
-**Ask Leo to choose.** Give him both rows, and the numbers.
-
-| Option | Gets | Costs |
-|---|---|---|
-| An API key, held only by the server's proxy (recommended, and what the design is written for) | the sandbox never holds a real credential. Every call is metered, so each job has a spend limit and the month has a cap. A model outage is seen as a status code and is not charged to the ticket | pay per token. V1's recorded token counts for 22 merged tickets price out at a median of about $2 and a 90th percentile of about $5 per merged ticket at Opus 5.5 list prices |
-| A Claude subscription token, as V1 uses | a flat monthly cost | the token must sit inside the virtual machine, where the model's own code and the repository's hooks can read it, because Claude Code's bare mode does not read subscription logins. Usage limits show up only as text in the output. There is no per-job spend limit. The design and issues 13 and 15 would have to change first |
-
-If Leo chooses the subscription, stop the walkthrough here and tell him the design needs a revision before stage 3 continues.
-
-**If he chooses the API key, Leo does.** In the Claude Console: creates a workspace used only by the factory, sets a monthly spend limit on it, and creates one API key in it. He stores the key as the Worker secret `MODEL_API_KEY` in step 3.3. He does not paste it into chat or set it on the Mac. Confirm the Console's current names for these settings before you tell him where to click.
-
-**Check.** After step 3.3, a request through the deployed proxy with a test job token gets a model response, and the same request sent straight to the model API with that job token is refused. The Console shows the spend limit on the workspace.
-**Record** the choice, the workspace name and the spend limit. Never the key.
-
-### 3.3 The Worker's secrets
-
-**Why.** The server needs the two App keys, the webhook secret and the model credential. They exist nowhere else: no runner and no sandbox ever holds them.
+**Why.** The server needs the two App keys and the webhook secret. They exist nowhere else: no runner and no sandbox ever holds them. The server holds no model credential: sessions use the token from step 2.4, which stays on the Mac.
 
 **Leo does.** Sets each secret on the Worker himself with `wrangler secret put <NAME>`, pasting the value into wrangler's prompt, not into chat.
 
@@ -207,23 +233,22 @@ If Leo chooses the subscription, stop the walkthrough here and tell him the desi
 |---|---|
 | `BUILDER_APP_KEY` | step 1.3 |
 | `REVIEWER_APP_KEY` | step 1.3 |
-| `GITHUB_WEBHOOK_SECRET` | a new random value Leo generates. He enters the same value in step 3.4 |
-| `MODEL_API_KEY` | step 3.2 |
+| `GITHUB_WEBHOOK_SECRET` | a new random value Leo generates. He enters the same value in step 3.3 |
 | `OWNER_TOKEN` | a new random value. It is the bearer token for Leo's command-line client |
 
 **Check.** `wrangler secret list` shows every name. It never shows values.
 **Record** the names that are set.
 
-### 3.4 Turn on the reviewer App's webhook
+### 3.3 Turn on the reviewer App's webhook
 
 **Why.** A webhook tells the server "look at this pull request now". Without it the server still works, by its 60-second sweep, only slower.
 
-**Leo does.** In the reviewer App's settings: turns the webhook on, sets the URL to the deployed Worker's `/github/webhook`, sets the secret from 3.3, and subscribes to `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `status` and `push`.
+**Leo does.** In the reviewer App's settings: turns the webhook on, sets the URL to the deployed Worker's `/github/webhook`, sets the secret from 3.2, and subscribes to `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `status` and `push`.
 
 **Check.** GitHub's "recent deliveries" for the App shows a delivery answered with a 2xx. A delivery with a wrong signature is refused: change one character of the secret in a test request and see a 401.
 **Record** the webhook URL.
 
-### 3.5 Register the runner
+### 3.4 Register the runner
 
 **Why.** The Mac's runner needs its own credential to ask the server for work.
 
@@ -255,7 +280,7 @@ If Leo chooses the subscription, stop the walkthrough here and tell him the desi
 
 **Why.** The switch from V1 is a measurement, and it has to be fixed before it starts (issue 20).
 
-**Ask Leo** for the most he will pay per merged pull request during the cutover test. Give him the measured cost per merge from issue 17's runs first. **Record** the number.
+**Ask Leo** for the ceiling on cost per merged pull request during the cutover test. On a subscription that cost is an estimate: the tokens a ticket used, at list prices. Give him the estimate from issue 17's runs first. **Record** the number.
 
 ---
 
@@ -274,11 +299,11 @@ Non-secret values only. Fill it in as each step is verified.
 | 2.1 Mac, macOS, Lima version, VM start time | | | |
 | 2.2 Keep-awake choice | | | |
 | 2.3 Runner user | | | |
+| 2.4 Model account label, token made, token expires, where to revoke | | | |
 | 3.1 Cloudflare account and plan | | | |
-| 3.2 How model sessions are paid for | | | |
-| 3.3 Secrets set (names only) | | | |
-| 3.4 Webhook URL | | | |
-| 3.5 Runner name | | | |
+| 3.2 Secrets set (names only) | | | |
+| 3.3 Webhook URL | | | |
+| 3.4 Runner name | | | |
 | 4.1 Alert channel | | | |
 | 4.2 Alert test times | | | |
 | 4.3 Cost ceiling per merge | | | |

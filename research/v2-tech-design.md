@@ -50,7 +50,7 @@ flowchart LR
     GH["GitHub"] -- "webhooks (hints only)" --> W
     R["Runner<br/>one sandbox per job"] -- "lease, heartbeat, report" --> W
     subgraph Server["server/ on Cloudflare"]
-        W["Worker<br/>auth, routing, model proxy"] --> DO
+        W["Worker<br/>auth, routing"] --> DO
         DO["Durable Object: the single writer<br/>events -> step() -> state + effects"]
         DO --> OB["Effect executor<br/>and observer"]
     end
@@ -58,7 +58,7 @@ flowchart LR
     OB -- "alerts" --> Alert["Owner's phone"]
     OB -- "results as events" --> DO
     R -- "push branch, open PR<br/>(short-lived token)" --> GH
-    R -- "model calls via proxy" --> W
+    R -- "model calls, on the subscription" --> M["Model API"]
 ```
 
 Five rules shape everything below.
@@ -74,7 +74,8 @@ Five rules shape everything below.
    a push names the head it replaces, and a job report names its lease token.
    A stale actor fails mechanically.
 4. **The model only does judgment.** A model session writes code or reviews a
-   diff inside a sandbox with no credentials. The runner, not the model, writes
+   diff inside a sandbox whose only credential is its model login. The runner, not
+   the model, writes
    every result the server reads.
 5. **Waiting always has a name.** A ticket that is not merged is waiting on a
    named human, a named budget, a job, CI, the merge slot, or a halt. The name
@@ -125,15 +126,13 @@ The single row of state that belongs to the factory as a whole.
 | Field | Type | Meaning | Spec |
 |---|---|---|---|
 | `halted` | bool | Nothing new starts while true | `halted` |
-| `halt_reason` | enum? | `owner`, `baseline`, `invariant` or `spend` | |
+| `halt_reason` | enum? | `owner`, `baseline` or `invariant` | |
 | `halt_seq` | seq? | The event that set the halt | |
 | `main_sha` | sha? | The tip of main, as last observed | |
 | `main_seen_at` | ts? | When that was read | |
 | `baseline_sha` | sha? | The main commit the baseline verdict is about | |
 | `baseline` | enum | `unknown`, `probing`, `green` or `red`: CI on `baseline_sha` | chooses `CiBlame` or `Baseline` |
 | `next_token` | int | The next lease token. Never reused | `next` in Lease |
-| `month` | text | The calendar month the spend counter covers | |
-| `month_spend_micro` | int | Model spend this month, in millionths of a dollar | |
 | `config_hash` | hash | The config the server is running | |
 | `tick_at` | ts | When the timer last ran. Read by the health check | |
 
@@ -162,7 +161,6 @@ stops there. `NoHaltBreach` proves no merge call is issued while halted, and
 | `owner` | the owner's `Halt` command | the stop button |
 | `baseline` | `step`, on the `Baseline` action or a red main | main itself fails CI, so no ticket should be blamed or merged |
 | `invariant` | the server, after `step` | a spec invariant was false after a transition: the code has a bug |
-| `spend` | the model proxy | the monthly model budget is spent |
 
 Only the owner's `Resume` clears a halt, whatever set it.
 
@@ -322,6 +320,7 @@ status page cannot disagree with the state.
 | `owner` | `owner:github-review` |
 | any busy phase, factory halted, and the next step is gated | `owner:resume` (`halt_reason`) |
 | `build` or `review`, job queued, no runner seen in the last 2 minutes | `runner:none-online` |
+| `build` or `review`, job queued, and every runner seen is limited | `runner:model-limit` |
 | `build` or `review`, job queued | `runner:busy` |
 | `build` or `review`, job leased | `job:running` |
 | `ci`, `ci = pending` | `ci` |
@@ -388,8 +387,7 @@ it requeues the same job (see the table below).
 | `head_at_lease` | sha? | The PR head when the lease was issued. The push must replace exactly this | |
 | `result` | json? | The accepted report (§3.7) | |
 | `outcome` | enum? | `pushed`, `no-change`, `model-failed`, `approve`, `changes` | which Ticket action it became |
-| `spend_micro` | int | Model spend so far, from the proxy | |
-| `api_failed` | bool | The last model call the proxy forwarded for this job failed at the model API: rate limited, overloaded, or refused the key | chooses `BuildEnvFail` over `BuildFail` |
+| `usage` | json? | Token counts and turns from Claude Code's own final report: `{input, output, cache_read, cache_write, turns}`. A metric. It limits nothing | |
 | `created_seq` | seq | | |
 | `settled_seq` | seq? | | |
 
@@ -403,7 +401,7 @@ it requeues the same job (see the table below).
   "pr_number": 57,
   "prompt": {"file": "prompts/build.md", "hash": "..."},
   "model": "claude-opus-5-5",
-  "limits": {"wall_s": 2700, "spend_micro": 5000000, "max_files": 60, "max_bytes": 400000},
+  "limits": {"wall_s": 2700, "max_turns": 150, "max_files": 60, "max_bytes": 400000},
   "context": {"cause": "review-changes", "review_job": 31, "findings": [...]},
   "config_hash": "..."
 }
@@ -448,7 +446,7 @@ Lease and Ticket. Each row is one event, and it is one action in each spec.
 | Report: verdict approve | `Deliver` ok | `ReviewApprove` | none |
 | Report: verdict changes | `Deliver` ok | `ReviewChanges` | `work` |
 | Report: failed before or after the session, or the review session failed | `Deliver` fail | `BuildEnvFail` or `ReviewEnvFail` | `envs` |
-| Report: build session failed, and `api_failed` is set | `Deliver` fail | `BuildEnvFail` | `envs`. The model API was down, so the change is not charged |
+| Report: the session failed, and the runner's probe of the model account failed too (`failed_step: "account"`) | `Deliver` fail | `BuildEnvFail` or `ReviewEnvFail` | `envs`. The account was out of usage or refused, so the change is not charged |
 | Lease expired | `Expire` | `BuildEnvFail` or `ReviewEnvFail` | `envs` |
 | Owner held the ticket, or its PR closed | `Cancel` | `Edit`, `Stop` or `PrClosed` | none |
 
@@ -497,10 +495,13 @@ three jobs at once registers three runners.
 | `token_hash` | hash | Hash of the runner's credential. The credential is shown once, at registration | |
 | `enabled` | bool | A disabled runner is refused work | |
 | `last_seen_at` | ts? | Last lease request or heartbeat. Not logged as an event | |
+| `limited` | bool | The runner says its model account cannot run sessions now: out of usage, rate limited, or its token refused | |
+| `limited_since` | ts? | | |
 | `version` | text? | The runner build, as it reports it | |
 
 **States.** Computed, not stored: `idle` (no leased job), `working` (holds a
-lease), `offline` (not seen for 2 minutes), `disabled`. The runner's current
+lease), `limited` (online, but its model account cannot run sessions),
+`offline` (not seen for 2 minutes), `disabled`. The runner's current
 job is the job whose `runner_id` is this runner and whose state is `leased`
 (`rjob` in Lease). A unique index allows one.
 
@@ -512,6 +513,12 @@ only the ticket text and the diff, and uses the review model from config.
 "No runner online" is a normal state. Jobs wait in `queued`, the status page
 says `runner:none-online`, and a fault is raised if it lasts (§3.12).
 
+So is a **limited** runner. Sessions run on a Claude subscription (§15, D11),
+and a subscription runs out of usage for hours at a time. A limited runner
+keeps asking for work with `limited: true`, the server gives it none, and the
+status page says `runner:model-limit`. §9 says how the runner finds out and
+how it recovers. No ticket is charged for the wait.
+
 ### 3.7 Result
 
 A result is what the runner reports when a job ends. **The runner writes it
@@ -521,8 +528,9 @@ except review findings, which are validated first.**
 Build:
 
 ```json
-{"pushed": "<sha>" | null, "pr_number": 57 | null, "failed_step": "clone" | "model" | "push" | null,
- "note": "..." | null}
+{"pushed": "<sha>" | null, "pr_number": 57 | null,
+ "failed_step": "clone" | "model" | "account" | "push" | null,
+ "note": "..." | null, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "turns": 0} | null}
 ```
 
 Review:
@@ -530,7 +538,7 @@ Review:
 ```json
 {"sha": "<sha reviewed>", "verdict": "approve" | "changes" | null,
  "findings": [{"path": "src/a.ts", "line": 40, "text": "..."}],
- "failed_step": "clone" | "model" | null, "note": "..." | null}
+ "failed_step": "clone" | "model" | "account" | null, "note": "..." | null, "usage": {...} | null}
 ```
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
@@ -542,7 +550,8 @@ that the runner then acted on.
 | `failed_step` | Covers | Class |
 |---|---|---|
 | `clone` | anything before the model session: clone, sandbox start, fetching inputs | environment |
-| `model` | the session: crash, wall-clock limit, spend limit, output the runner rejects, a diff over the size limit | the change, for a build. Environment, for a review |
+| `model` | the session: crash, wall-clock limit, turn limit, output the runner rejects, a diff over the size limit | the change, for a build. Environment, for a review |
+| `account` | the session failed, and a probe of the model account then failed as well: out of usage, rate limited, or the token refused (§9) | environment |
 | `push` | anything after the session: commit, the push losing its compare-and-swap, opening the PR | environment |
 
 A failed review session is an environment failure because it produced no
@@ -730,6 +739,7 @@ stack alerts.
 | `wait-owner` | a ticket has been in `owner` for 4 hours | it leaves `owner` |
 | `wait-approve` | a ticket has been in `hold` for 24 hours | it leaves `hold` |
 | `no-runner` | a job has been queued for 10 minutes with no runner seen | a runner asks for work |
+| `model-account` | a runner reports itself limited | that runner asks for work without `limited` |
 | `effect-failed` | an effect ran out of attempts | the owner acknowledges it |
 | `merged-outside` | a PR was merged by someone other than the factory | the owner acknowledges it |
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
@@ -758,23 +768,28 @@ event and job.
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
   "agent": {
     "max_turns": 150,
-    "build": ["claude", "-p", "--bare", "--output-format", "stream-json", "--verbose",
+    "build": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+              "--output-format", "stream-json", "--verbose",
               "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
               "--permission-mode", "acceptEdits",
               "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep",
               "--no-session-persistence", "--", "{prompt}"],
-    "review": ["claude", "-p", "--bare", "--output-format", "stream-json", "--verbose",
+    "review": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+               "--output-format", "stream-json", "--verbose",
                "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
                "--permission-mode", "acceptEdits",
                "--allowedTools", "Bash", "Read", "Write", "Glob", "Grep",
-               "--no-session-persistence", "--", "{prompt}"]
+               "--no-session-persistence", "--", "{prompt}"],
+    "probe": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+              "--output-format", "stream-json", "--verbose", "--model", "{model}",
+              "--max-turns", "1", "--", "Reply with the single word ok."],
+    "probe_s": 300
   },
   "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
   "limits": {
-    "build": {"wall_s": 2700, "spend_micro": 5000000},
-    "review": {"wall_s": 1200, "spend_micro": 2000000},
-    "diff": {"max_files": 60, "max_bytes": 400000},
-    "month_spend_micro": 500000000
+    "build": {"wall_s": 2700},
+    "review": {"wall_s": 1200},
+    "diff": {"max_files": 60, "max_bytes": 400000}
   },
   "timers": {
     "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600,
@@ -787,9 +802,13 @@ event and job.
 
 **Models.** Both job kinds default to Claude Opus 5.5, `claude-opus-5-5`
 (Leo, Dec 6, 2026). `effort` is set explicitly because that model's own
-default is medium. `prices` are in millionths of a dollar per million tokens,
-at the list prices when this was written: $4 in, $20 out, $0.20 for a cache
-read. They are config, so a price change is a config change.
+default is medium.
+
+**Prices.** Sessions are paid for by a flat subscription (§15, D11), so
+`prices` bills nothing. It is used to estimate what the same work would cost
+per token, which is the only way to compare one ticket's cost with another's.
+The values are millionths of a dollar per million tokens, at the list prices
+when this was written: $4 in, $20 out, $0.20 for a cache read.
 
 With one model for both, a review shares more of the builder's blind spots
 than a second model family would. Its independence is structural instead: a
@@ -804,7 +823,7 @@ between "retry" and "park".
 
 The worst case for one approval is `max_work + 1` builds, as many reviews, and
 `max_env` retries: with the values above, at most 9 job runs, each under its
-own spend limit. A push to the PR by someone else can add a review on top.
+own time and turn limits. A push to the PR by someone else can add a review on top.
 
 ### 3.14 Identities
 
@@ -814,9 +833,10 @@ own spend limit. A push to the PR by someone else can add a review on top.
 | **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease | Push PR branches, open PRs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
 | **Reviewer App** | Private key on the server only | Approve a PR and call the merge | Leave the server. No runner ever holds it |
 | **Runner** | One credential per runner | Ask for work, heartbeat, report, for its own leases | Read tickets it does not hold, send owner commands |
-| **Job** | A proxy token, valid for one lease, inside the sandbox | Call the model through the proxy, up to the job's spend limit | Reach GitHub, the server's other routes, or the model key |
+| **Model login** | A Claude subscription token, in a file on the runner's host that only the runner's user can read. The runner passes it into the sandbox for the length of a job | Run model sessions on the subscription | Reach GitHub or the server: the sandbox has no network route to either |
 
-The model API key exists in one place: the proxy route of the Worker.
+The subscription token is the one real credential inside a sandbox, and code a
+model wrote runs beside it. §9 says what protects it and what does not.
 
 A compromised runner holds a builder token for at most an hour. With it, it can
 push to PR branches. It cannot approve or merge, because GitHub requires an
@@ -902,6 +922,7 @@ Every event kind, where it comes from, and the spec actions it can become.
 | Kind | Payload | dedup | Becomes |
 |---|---|---|---|
 | `LeaseGranted` | `{job, runner, token, head_at_lease}` | | `Lease` in Lease. No Ticket action |
+| `RunnerLimited`, `RunnerRecovered` | `{runner}` | | sets or clears the runner's `limited` flag. No spec action |
 | `JobReported` | `{job, token, result, observation?}` | `report:<job>:<token>` | `Deliver` in Lease, and one job outcome in Ticket (§3.4). A build that pushed carries a reading of the PR taken by the server before the event is processed |
 
 **From timers** (§4.4).
@@ -932,7 +953,6 @@ Every event kind, where it comes from, and the spec actions it can become.
 | Kind | Payload | Becomes |
 |---|---|---|
 | `InvariantViolated` | `{invariant, ticket, event}` | `Halt` with reason `invariant` |
-| `SpendCapHit` | `{month, spend}` | `Halt` with reason `spend` |
 
 An event whose action is not enabled is recorded with `rejected` set and
 changes nothing. That is how a duplicate report, a report under a dead token,
@@ -1050,7 +1070,7 @@ ending a job always releases the slot.
 | `Approve` | `Approved` | `idle`, `hold`, `parked` | the command names the current `spec_hash` | `approved`, `approved_hash := spec_hash`, `approval_no + 1`, budgets reset, `rev_ok := false`, new build job, phase `build`. If the PR was closed: `pr := none`, `pr_gen + 1`, every PR field reset (`ci := none`, `up_to_date` true, `ci_retried`, `owner_lane`, `owner_ok`, `pinned` false), and the build will open a new one |
 | `Edit` | `TicketEdited` | any but `merging`, `merged` | the text changed | `spec_hash` changes and `approved_hash` is cleared, so the approval is stale. The job is cancelled and the slot released. Phase `hold`, except `idle` and `parked` stay |
 | `Stop` | `Stopped` | any but `merging`, `merged` | `approved` | `approved := false`. Job cancelled, slot released. Phase `hold`, except `idle` and `parked` stay |
-| `Halt` | `Halted`, `InvariantViolated`, `SpendCapHit`, a red `MainObserved` | any | the factory is running | `factory.halted := true`. No ticket changes |
+| `Halt` | `Halted`, `InvariantViolated`, a red `MainObserved` | any | the factory is running | `factory.halted := true`. No ticket changes |
 | `Resume` | `Resumed` | any | the factory is halted | `factory.halted := false`. Every busy ticket is settled again |
 | `OwnerApprove` | `PrObserved` | any but `merged` | PR open, `owner_lane`, not `owner_ok`, and the reading shows a code owner's approval on a commit with the current `diff_fp` | `owner_ok := true` |
 | `OwnerRevoke` | `PrObserved` | any but `merging`, `merged` | PR open, `owner_lane`, `owner_ok`, and the reading shows no such approval | `owner_ok := false` |
@@ -1120,7 +1140,7 @@ state is known.
 <!-- actions:Lease -->
 | Action | Carried by | Guard | Effect |
 |---|---|---|---|
-| `Lease` | `LeaseGranted`, written when a runner asks for work | the runner holds no job, a job is `queued`, the factory is not halted | job `leased`, `gen + 1`, `token := factory.next_token`, which then increases, `runner_id`, `leased_at`, `expires_at`, `head_at_lease := ticket.head_sha` |
+| `Lease` | `LeaseGranted`, written when a runner asks for work | the runner holds no job and is not limited, a job is `queued`, the factory is not halted | job `leased`, `gen + 1`, `token := factory.next_token`, which then increases, `runner_id`, `leased_at`, `expires_at`, `head_at_lease := ticket.head_sha` |
 | `Finish` | runner side: the runner sends its report | the runner holds a job | a report is in flight. It may be delayed, repeated or reordered. The server learns of it only at `Deliver` |
 | `Crash` | runner side: the runner dies | the runner holds a job | nothing reaches the server. The lease stays live until `Expire` |
 | `LeaseLost` | the answer to a heartbeat | the runner's token is not the job's live token | the runner kills the sandbox and drops the job |
@@ -1129,9 +1149,9 @@ state is known.
 | `Deliver` | `JobReported` | job `leased`, and the report carries the live token | an environment failure: as `Expire`. Anything else: job `succeeded`, `result` and `outcome` stored, token released |
 <!-- /actions -->
 
-The Lease spec lets the server expire a lease at any moment. The halt guard on
-`Lease` is extra. It removes fairness while halted and affects no safety
-property.
+The Lease spec lets the server expire a lease at any moment. The halt guard
+and the limited guard on `Lease` are extra. They remove fairness while they
+hold and affect no safety property.
 
 ### 5.3 From an observation to actions
 
@@ -1439,7 +1459,8 @@ these. It holds no state of its own.
 Runners call the server. The server never calls a runner, so a runner needs no
 open port.
 
-**`POST /runner/lease`** waits up to 25 seconds for work. It answers `204`, or:
+**`POST /runner/lease`** `{limited}` waits up to 25 seconds for work. It answers
+`204`, or:
 
 ```json
 {
@@ -1448,7 +1469,6 @@ open port.
   "head_at_lease": "<sha>" | null,
   "main_sha": "<sha>",
   "github": {"token": "<installation token>", "expires": "<ts>"},
-  "proxy": {"url": "https://.../proxy", "token": "<job token>"},
   "heartbeat_s": 30
 }
 ```
@@ -1459,6 +1479,10 @@ one step from the queue. The GitHub token is created before the transaction
 that issues the lease, so a failure to create one never spends a lease. For a
 build it can write to the repository's branches and pull requests. For a
 review it can only read.
+
+A runner that sends `limited: true` is recorded as limited and always gets
+`204`. The first request without it clears the flag. The model login is not
+in the grant: it never leaves the runner's host.
 
 **`POST /runner/heartbeat`** `{job, token}` answers `{live: true}`, with a fresh
 GitHub token when the old one is within 10 minutes of expiring, or
@@ -1479,30 +1503,17 @@ one thing: finding which PR to read. A `pull_request`, `pull_request_review`,
 the ticket with that PR number or that head SHA. A `push` to main triggers a
 read of main. No field of any payload reaches `step`.
 
-### 7.4 Model proxy
+### 7.4 Model access
 
-<!-- delete-when: server/proxy.ts -->
+There is no model route on the server in version 0. A session talks to the
+model API directly from its sandbox, on the subscription token (§9). The
+server never sees a model call and holds no model credential.
 
-`/proxy/*` on the Worker forwards model API calls and adds the model key. It
-is the gateway Claude Code is pointed at (§9), so it serves the paths Claude
-Code calls: `/v1/messages`, and `/v1/messages/count_tokens`. It passes the
-`anthropic-version` and `anthropic-beta` headers through unchanged, and streams
-the response.
-
-The caller presents a job's proxy token in the `X-Api-Key` header. The proxy
-replaces it with the real key, which exists nowhere else. It checks that the
-job's lease is still live and that the requested model is the job's model.
-
-It reads usage from each response, prices it from `prices` in config, and adds
-the cost to `jobs.spend_micro` and `factory.month_spend_micro`. It refuses a
-call once the job is over its spend limit, which ends the session as
-`failed_step: "model"`. Crossing the monthly limit raises `SpendCapHit`.
-
-It also records how the model API answered. When the last call for a job
-ended in a rate limit, an overload or a refused key, it sets
-`jobs.api_failed`. That is a status code the proxy saw, not a message anyone
-parsed, and it is what stops a model outage from being charged to the change
-(§3.4).
+What that gives up is metering by the server: there is no per-job spend limit
+and no monthly cap, because a subscription has no price per call. The bounds
+on a job are its wall clock and its turn limit, and the bound on the whole
+factory is the subscription's own usage limit, handled in §9. A proxy with
+per-call metering returns with an API key (§16).
 
 ---
 
@@ -1522,7 +1533,7 @@ wrapper (§13.4) and proved by TLC: three independent copies.
 CREATE TABLE factory (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
   halted        INTEGER NOT NULL DEFAULT 0 CHECK (halted IN (0, 1)),
-  halt_reason   TEXT CHECK (halt_reason IN ('owner', 'baseline', 'invariant', 'spend')),
+  halt_reason   TEXT CHECK (halt_reason IN ('owner', 'baseline', 'invariant')),
   halt_seq      INTEGER,
   main_sha      TEXT,
   main_seen_at  INTEGER,
@@ -1530,8 +1541,6 @@ CREATE TABLE factory (
   baseline      TEXT NOT NULL DEFAULT 'unknown'
                 CHECK (baseline IN ('unknown', 'probing', 'green', 'red')),
   next_token    INTEGER NOT NULL DEFAULT 1,
-  month         TEXT NOT NULL,
-  month_spend_micro INTEGER NOT NULL DEFAULT 0,
   config_hash   TEXT NOT NULL,
   tick_at       INTEGER NOT NULL DEFAULT 0,
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
@@ -1639,8 +1648,7 @@ CREATE TABLE jobs (
   result        TEXT,
   outcome       TEXT CHECK (outcome IN
                 ('pushed', 'no-change', 'model-failed', 'approve', 'changes')),
-  spend_micro   INTEGER NOT NULL DEFAULT 0,
-  api_failed    INTEGER NOT NULL DEFAULT 0,
+  usage         TEXT,
   created_seq   INTEGER NOT NULL,
   settled_seq   INTEGER,
 
@@ -1664,6 +1672,8 @@ CREATE TABLE runners (
   token_hash    TEXT NOT NULL,
   enabled       INTEGER NOT NULL DEFAULT 1,
   last_seen_at  INTEGER,
+  limited       INTEGER NOT NULL DEFAULT 0,
+  limited_since INTEGER,
   version       TEXT
 );
 
@@ -1741,18 +1751,20 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 The runner is a small daemon. For each lease it creates a fresh sandbox, runs
 one model session inside it, and reports what it mechanically observed.
 
-**Trust boundaries.** The host process holds the GitHub token and the runner
-credential, and is trusted to do git correctly. The sandbox holds only the
-checked-out tree and the job's proxy token. Nothing the model writes is
-executed by the host, and nothing the model says is copied into a field the
-server acts on.
+**Trust boundaries.** The host process holds the GitHub token, the runner
+credential and the model subscription token, and is trusted to do git
+correctly. The sandbox holds the checked-out tree and, in the agent's
+environment, the subscription token. Nothing the model writes is executed by
+the host, and nothing the model says is copied into a field the server acts
+on.
 
 **The sandbox**
 
 - One per lease, created empty, destroyed after the report is accepted.
-- No credentials except the proxy token. No access to the host's files.
-- Network: the model proxy, and the package registries the repository's config
-  lists. Nothing else.
+- One credential, the model subscription token. No GitHub token, no server
+  credential, no access to the host's files.
+- Network: the model API's hosts, and the package registries the repository's
+  config lists. Nothing else: not GitHub, not the server.
 - It gets a copy of the tree with its own throwaway `.git`, so the model can
   use git inside. The host never reads that `.git`. The host keeps its own
   clone and moves only file contents between the two. This matters because git
@@ -1764,10 +1776,13 @@ server acts on.
 1. Clone the repository on the host. New PR: branch `factory/T<id>-<pr_gen>`
    from `main_sha`. Existing PR: check out `head_at_lease`. If `cause` is
    `conflict`, merge main in and leave the conflict markers in the tree.
-2. Copy the tree into a new sandbox.
+2. Copy the tree into a new sandbox, leaving out the files named under
+   "Keeping the repository's own configuration out" below.
 3. Write `/job/ticket.md` and `/job/context.json`, and start the agent
    program with `prompts/build.md`. Enforce the wall-clock limit. Heartbeat throughout.
-4. Copy the tree back. If nothing changed, report `pushed: null`.
+4. Copy the tree back, ignoring those same files. Search what changed for the
+   subscription token: a match is `failed_step: "model"` and a fault. If
+   nothing changed, report `pushed: null`.
 5. If the change exceeds the diff limits, report `failed_step: "model"`.
 6. Commit on the host with a fixed author and message: `T<id>: <title>`, and
    trailers naming the ticket, job and approval number.
@@ -1809,10 +1824,14 @@ Its environment inside the sandbox is exactly:
 
 | Variable | Value |
 |---|---|
-| `ANTHROPIC_BASE_URL` | the model proxy (§7.4) |
-| `ANTHROPIC_API_KEY` | the job's proxy token. It works only for this lease, only for this job's model, and only up to the job's spend limit |
-| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`: no updates, no telemetry, so the network can be limited to the proxy |
+| `CLAUDE_CODE_OAUTH_TOKEN` | the subscription token, made once with `claude setup-token` |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`: no updates, no telemetry, so the network can be limited to the model API |
 | `PATH`, `HOME`, `LANG`, `TERM` | plain values |
+
+Nothing is inherited from the host. As in V1, setting `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` for the agent is a start-up
+error: each would take precedence over the subscription and bill somewhere
+else without anyone noticing.
 
 **Instructions and data are kept apart.** The `{prompt}` argument is the
 prompt file, word for word. Everything that varies is a file under `/job/`
@@ -1826,19 +1845,75 @@ nothing else:
 | The runner sees | It concludes |
 |---|---|
 | exit code 0, and the last line of output is a `result` message with `subtype: "success"` | the session finished. A build: look at the tree. A review: validate `review.json` |
-| any other exit code or subtype, no `result` line, or the wall clock ran out | `failed_step: "model"` |
-| the `result` message's final text | the `note`, cut to 2,000 characters |
+| any other exit code or subtype, no `result` line, or the wall clock ran out | the session failed. Probe the model account (below) to tell whose fault it was |
+| the `result` message's final text, and its token counts | the `note`, cut to 2,000 characters, and `usage` |
 
-Token counts and cost come from the proxy, which saw every call. The counts
-Claude Code prints about itself are kept as a cross-check and decide nothing.
+`usage` is what Claude Code reports about itself. With a subscription there is
+nothing else to measure by, so it is a metric and never a limit.
 
-**Why `--bare`.** The repository under work is untrusted: its files were
-written by earlier model sessions and by anyone with push access. Without
-`--bare`, headless Claude Code runs the hooks in a project's
-`.claude/settings.json` and connects the MCP servers in its `.mcp.json`. With
-it, hooks, skills, MCP servers, memory and `CLAUDE.md` in the checkout are not
-loaded. Bare mode does not read subscription logins, which is one reason the
-credential is a key presented through the proxy (§15, D11).
+**When the model account says no.** A subscription runs out of usage, gets
+rate limited, and its token can expire. Claude Code reports those only as
+text. V1 matched phrases in that text and parsed the reset time out of it.
+V2 does not read the text. It asks the account:
+
+1. After any failed session, the runner runs the `probe` command: one turn,
+   "reply ok", on the same token.
+2. The probe succeeds: the account works, so the session failed on its own
+   merits. `failed_step: "model"`.
+3. The probe fails: the account is the problem. `failed_step: "account"`,
+   which is an environment failure, so the change is not charged. The runner
+   becomes **limited**.
+4. A limited runner takes no work. It tells the server so on every lease
+   request, and repeats the probe every `probe_s` seconds. The first probe
+   that succeeds ends the limit.
+
+A limit costs one environment retry for the job that ran into it, and nothing
+for the tickets that wait. A `model-account` fault alerts Leo once, with the
+session's last message attached for him to read: it usually says when the
+limit resets.
+
+**Keeping the repository's own configuration out.** The repository under work
+is untrusted: its files were written by earlier model sessions and by anyone
+with push access. Headless Claude Code would otherwise run the hooks in a
+project's `.claude/settings.json` and connect the servers in its `.mcp.json`.
+Two locks stop that:
+
+- The host leaves `.claude/settings.json`, `.claude/settings.local.json` and
+  `.mcp.json` out of the copy it puts in the sandbox, and ignores them when
+  copying back. A build therefore cannot change them. That is owner work.
+- The command template loads user settings only and no project MCP servers.
+
+A review goes further. Its copy of the tree also leaves out every
+`CLAUDE.md` and the whole `.claude/` directory, so the change under review
+cannot instruct its own reviewer. The reviewer still sees those files'
+changes in `diff.patch`, as data.
+
+A build does load the repository's `CLAUDE.md`. That is the project's own
+guidance on how to work in it, and like the prompt it is judgment input: the
+factory depends on nothing in it.
+
+**What protects the subscription token, and what does not.** The token is a
+year-long login to the whole subscription, and it sits in the environment of
+a process that runs model-written code. A session that is tricked, by a
+ticket, a file or a CI log, could read it. The design assumes that and
+limits where it can go:
+
+| Way out | Closed by |
+|---|---|
+| The network | the sandbox reaches only the model API and the listed package registries |
+| A commit | before committing, the host searches the changed files for the token, raw and in common encodings. A match fails the job as `model` and raises a fault |
+| The `note`, the findings, any text the runner reports | the same search, before anything is sent |
+| The disk | the token is passed to the agent process only. The virtual machine is destroyed after the job |
+| A later job | every job gets a new virtual machine |
+
+What stays open: a package registry that accepts uploads is a network path
+out, so keep that list short. And nothing stops a session from misusing the
+subscription itself while it runs. If the token is ever suspected, revoke it
+and make a new one. A token from an account used only by the factory limits
+what a leak exposes.
+
+An API key behind a proxy would keep every real credential out of the
+sandbox. That is the trade Leo made in D11, for now.
 
 **From V1, kept and changed.**
 
@@ -1851,9 +1926,9 @@ credential is a key presented through the proxy (§15, D11).
 | The agent reports its own result in a file: a PR URL, `MERGED <sha>`, `blocked: ...` | the runner reports what it observed. The agent's words are the `note` |
 | Policy lives in a 69,500-character workflow file the session is told to read and obey | none. The prompt is 60 lines and carries no rule the system depends on |
 | Isolation by a separate macOS user per account | one virtual machine per job |
-| A subscription token in the agent's environment | a job-scoped token for the proxy. The real credential never enters the sandbox |
-| Usage limits detected by matching phrases in the agent's output | the proxy sees the model API's status code |
-| Token counts read from the agent's own output | metered by the proxy |
+| A subscription token in the agent's environment | kept, by Leo's ruling (D11), and fenced: no network but the model API, and a search for the token in everything that leaves |
+| Usage limits detected by matching phrases in the agent's output, with the reset time parsed from it | a probe session. The runner asks the account instead of reading the message |
+| Token counts read from the agent's own output | kept, as a metric only |
 
 **Prompts.** `prompts/build.md` and `prompts/review.md`, at most 60 lines each
 under the text budget. A prompt gives the model its task and judgment guidance.
@@ -2000,7 +2075,7 @@ no separate metrics pipeline to disagree with the state.
 |---|---|
 | Cycle time | from `Approve` to `MergeOk`, per ticket |
 | Rework rate | reworks per merged ticket, split by cause: `review-changes`, `ci-failed`, `conflict`, `build-failed`, `no-change` |
-| Cost per merge | sum of `spend_micro` over a merged ticket's jobs |
+| Cost per merge | an estimate: the token counts in `usage` over a merged ticket's jobs, at the list prices in config. The subscription itself is a flat cost |
 | CI runs per merge | times `ci` became `pending`, per merged ticket. The slot's purpose is to keep this near 2 |
 | Environment failure rate | env retries per job, split by `failed_step` and lease expiry |
 | Time waiting, by `waitingOn` | where tickets spend their time: runner, CI, slot, owner |
@@ -2026,7 +2101,7 @@ a bound. Nothing is retried without a budget, and nothing fails silently.
 | Runner dies or hangs | lease expiry | `BuildEnvFail` or `ReviewEnvFail`: same job, next lease | `max_env`, then park |
 | Zombie runner reports | dead token | rejected | |
 | Zombie runner pushes | observation | `OtherPush`: review cleared, CI restarts | |
-| Model session fails or runs long | runner: exit, wall clock, spend | build: `BuildFail`. Review: `ReviewEnvFail` | `max_work` or `max_env` |
+| Model session fails or runs long, and the account probe passes | runner: exit code, final status, wall clock | build: `BuildFail`. Review: `ReviewEnvFail` | `max_work` or `max_env` |
 | Model output is malformed | runner or server validation | as a failed session | as above |
 | Review asks for changes forever | work budget | park with `budget-work` | `max_work` |
 | Push loses its compare-and-swap | runner | `BuildEnvFail` | `max_env` |
@@ -2046,7 +2121,8 @@ a bound. Nothing is retried without a budget, and nothing fails silently.
 | No runner online | job queued with no runner seen | `no-runner` fault | |
 | Owner does not answer | wait-age clocks | `wait-owner`, `wait-approve` faults, repeated | |
 | Code disagrees with the spec | invariant check, or a `CHECK` constraint | transaction rolled back, halt with `invariant` | waits for the owner |
-| Model spend runs away | proxy | job ended at its limit. Month limit: halt with `spend` | |
+| The subscription is out of usage, rate limited, or its token is refused | the account probe fails after a failed session | `failed_step: "account"`: env retry. The runner is limited and probes every 5 minutes. `model-account` fault | one env retry for the job in flight. Waiting tickets are not charged |
+| The subscription token turns up in a commit or a report | the host's search before commit and before report | the job fails as `model`, a fault is raised, nothing is pushed or sent | |
 | The factory itself is down | external health check | alert on the same channel | |
 
 ---
@@ -2167,7 +2243,7 @@ implements are deleted from this document.
 | **M1** | `core/`: the abstract reducers for Ticket, Lease and Queue, `waitingOn`, and the conformance test | conformance passes for all three specs in CI | §5.1, §5.2, §5.4 |
 | **M2** | `server/`: the schema, `step`'s wrapper, events, effects, timers, faults, the owner and runner interfaces, against a fake GitHub. The simulation harness | 10,000 seeds pass, with restarts. Replay rebuilds every run | §3 field tables, §4, §7.1, §7.2, §8 |
 | **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §7.3, §10 |
-| **M4** | `runner/`, the model proxy, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
+| **M4** | `runner/`, the model-account handling, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
 | **M5** | Alerts, the health check, the status page, the export | the cutover test below | §11, §12 |
 
 **Where the code goes.** One file per section of this document, so that each
@@ -2182,7 +2258,7 @@ pull request adds a file and deletes the section it replaces.
 | `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
 | `server/effects.ts` | the effect executor | §4.3 |
 | `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4 |
-| `server/owner.ts`, `server/runner-api.ts`, `server/proxy.ts` | the three HTTP interfaces | §7.1, §7.2, §7.4 |
+| `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 |
 | `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §7.3, §10.2, §10.3 |
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
@@ -2191,7 +2267,8 @@ pull request adds a file and deletes the section it replaces.
 
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
 `merged` on a real repository with no owner action other than approvals, no
-invariant violation, and a cost per merge under a ceiling Leo sets in advance.
+invariant violation, and an estimated cost per merge under a ceiling Leo sets
+in advance.
 A ticket that parks on a budget does not break the streak. A rescue does.
 
 **Order of risk.** M1 is first because the whole approach rests on conformance
@@ -2204,7 +2281,7 @@ GitHub does not behave as §10 assumes.
 
 ## 15. Decisions
 
-Leo ruled D1 to D4, D8 and D9 on Dec 6, 2026. D5 to D7, D10 and D11 are open,
+Leo ruled D1 to D4, D8, D9 and D11 on Dec 6, 2026. D5 to D7 and D10 are open,
 each with a recommendation.
 
 | # | Decision | Status | Outcome, and why |
@@ -2219,21 +2296,21 @@ each with a recommendation.
 | D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |
 | D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
-| D11 | How model sessions are paid for | Open | Recommended: an API key behind the proxy, as this document is written. V1 runs on subscription tokens instead. The difference is not only the bill. A subscription token would have to sit inside the sandbox, where model-written code and the repository's own hooks can read it, because Claude Code's bare mode does not read subscription logins. Limits would surface only as text, and there would be no per-job spend limit. What the key costs: V1's recorded token counts for 22 merged tickets price out at a median of about $2 and a 90th percentile of about $5 per merged ticket at Opus 5.5 list prices, taking a cache write at 1.25 times the input price. V1 built on Sonnet 5.5 and reviewed on Opus 5.5, so an all-Opus run may differ |
+| D11 | How model sessions are paid for | **Ruled** | A Claude subscription token, as in V1, for now. Consequences, all in §9: the token sits inside the sandbox, so it is fenced instead of absent. There is no per-job spend limit, only time and turn limits. Usage limits are found by a probe session. For scale: V1's recorded token counts for 22 merged tickets would price out at a median of about $2 and a 90th percentile of about $5 per merged ticket on an API key at Opus 5.5 list prices, taking a cache write at 1.25 times the input price |
 
 ---
 
 ## 16. Not in version 0
 
 From `DESIGN.md`, unchanged: dependencies between tickets, epics, a design
-stage, several repositories, priorities, money budgets beyond the spend
-limits, dashboards and chat.
+stage, several repositories, priorities, money budgets, dashboards and chat.
 
 Considered for this design and left out. Each returns as a spec change first,
 when a measurement asks for it.
 
 | Left out | What would bring it back |
 |---|---|
+| An API key behind a server-side proxy, with per-job spend limits and no real credential in the sandbox | leaving the subscription |
 | Batching several tickets per CI run | queue wait dominating cycle time |
 | Priorities in the queue | a ticket that must jump the line |
 | Capability matching of runners | a second kind of runner |

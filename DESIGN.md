@@ -99,11 +99,12 @@ TLC to find the violation. If one stops failing, its safeguard has become vacuou
 | `spec/` | TLA+ specs and TLC configs: the source of truth |
 | `core/` | pure TypeScript reducers, one function per spec action, no I/O |
 | `server/` | a Cloudflare Worker and one Durable Object: the single writer for tickets, jobs and leases. Effects leave through an outbox |
-| `runner/` | starts one container per job, does git and GitHub itself, reports facts |
+| `runner/` | starts one virtual machine per job, does git and GitHub itself, reports facts |
 | `prompts/` | the build and review prompts, 60 lines each at most |
 
-The job container holds no secrets. A proxy adds the model key, and the runner,
-outside the container, holds the GitHub tokens. There are two GitHub Apps: the
+The job's virtual machine holds one secret, the model subscription token, and
+reaches only the model API. The runner, outside it, holds the GitHub tokens and
+refuses to push or report anything containing the model token. There are two GitHub Apps: the
 builder pushes branches and opens PRs, and the reviewer reviews and merges.
 Neither can push to main.
 
@@ -145,5 +146,6 @@ priorities, money budgets, dashboards and chat. Each one returns as a spec first
    Pro or a Team organization. Without it, the factory must be the only merger
    into main, which is a different spec.
 2. **Two GitHub Apps**, builder and reviewer, installed on the repositories.
-3. **A model API key with a monthly spend cap**, held by the proxy only.
+3. **Model sessions run on a Claude subscription token** for now (Leo, Dec 6,
+   2026). An API key behind a proxy would keep every secret out of the job.
 4. **Hosting:** Cloudflare Workers and Durable Objects, as in version 1.
