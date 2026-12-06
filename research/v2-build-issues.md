@@ -34,7 +34,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 | A sandbox repository, and the GitHub plan it needs for branch protection | 10, 17 | D6 |
 | Two GitHub Apps, builder and reviewer, installed on it, and their keys | 10, 12, 17 | |
 | The branch settings of design §10.1 applied to the sandbox | 10 | D5 |
-| A model API key with a spend cap, the build and review models, and which coding-agent program the runner starts inside the sandbox | 13, 15, 17 | D8 |
+| A model API key with a spend cap. Confirmation that the program the runner starts in the sandbox is Claude Code in headless mode | 13, 15, 17 | D8 |
 | The alert channel | 18 | D7 |
 | Lima installed on the Mac, and the runner allowed to use it | 14, 17 | D1 |
 | The cost ceiling per merge | 20 | |
@@ -72,7 +72,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 **Done when.**
 - CI is green with the new job.
 - A test reads the SQL block in design §8, extracts every `CHECK (x IN (...))` list, and asserts it equals the matching enum array. Enums cannot drift from the schema.
-- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, and equal build and review models.
+- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, and a model that has no entry in the price table.
 
 **Not in this issue.** Any behaviour. Reducers, `step`, storage, HTTP.
 
@@ -435,7 +435,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `runner/job.ts`: the build steps and the review steps of design §9.
 - `runner/git.ts`: clone, branch, copy a tree in and out, commit, push with compare-and-swap, open a PR.
 - `runner/sandbox.ts`: the `Sandbox` interface with `create`, `copyIn`, `exec`, `copyOut`, `destroy`, and `LocalSandbox`, a plain directory and subprocess for tests. It refuses to start unless `RUNNER_UNSAFE_LOCAL=1`.
-- `runner/agent.ts`: the `Agent` interface that starts the model session inside a sandbox, pointed at the proxy. One implementation that runs the program named in config, and a scripted fake for tests.
+- `runner/agent.ts`: the `Agent` interface that starts the model session inside a sandbox. One implementation that starts Claude Code in headless mode with the job's model (Claude Opus 5.5 by default) and effort, the proxy as its base URL and the job's proxy token as its only credential. And a scripted fake for tests.
 
 **How.**
 - **The host never reads the sandbox's `.git`.** The sandbox gets a copy of the tree with its own throwaway git. The host moves file contents only, and commits from its own clone.
@@ -445,6 +445,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A review writes one file. The runner validates its schema and that every finding names a changed line, then reports `{sha, verdict, findings}`.
 - `failed_step` is `clone` before the session, `model` during it, `push` after it.
 - On `live: false` from a heartbeat, kill the sandbox and discard the work.
+- Take Claude Code's flags and environment variables from its current documentation. Do not write them from memory.
 
 **Done when**, against local git repositories, a fake server and the scripted agent:
 - A build that changes files reports the pushed SHA and the PR number. One that changes nothing reports `pushed: null`.
@@ -456,7 +457,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A lost lease kills the sandbox within one heartbeat.
 - Design §9 is deleted.
 
-**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). Which program the agent runs is Leo's decision under D8.
+**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program: that it is Claude Code is an assumption Leo has yet to confirm.
 
 **Read first.** Design §3.5, §3.7, §7.2, §9.
 
@@ -511,6 +512,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Done when**, against a fake model API:
 - A valid token gets a streamed response. A token for a dead lease, and a request for another model, are refused.
 - Spend is accumulated across calls, and the first call over the limit is refused.
+- For Claude Opus 5.5, cost is computed from input, output and cache-read tokens at the config prices, and a test checks the arithmetic on a recorded response.
 - Crossing the monthly limit halts the factory with reason `spend`.
 - The model key appears in no response, log line or error.
 - Design §7.4 is deleted.

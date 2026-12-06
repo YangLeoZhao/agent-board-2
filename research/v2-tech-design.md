@@ -401,7 +401,7 @@ it requeues the same job (see the table below).
   "branch": "factory/T12-1",
   "pr_number": 57,
   "prompt": {"file": "prompts/build.md", "hash": "..."},
-  "model": "<model id from config>",
+  "model": "claude-opus-5-5",
   "limits": {"wall_s": 2700, "spend_micro": 5000000, "max_files": 60, "max_bytes": 400000},
   "context": {"cause": "review-changes", "review_job": 31, "findings": [...]},
   "config_hash": "..."
@@ -746,7 +746,9 @@ event and job.
 {
   "repo": {"name": "owner/name", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
   "budgets": {"max_work": 2, "max_env": 3},
-  "models": {"build": "<model id>", "review": "<a different model family>"},
+  "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
+  "agent": "claude-code",
+  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
   "limits": {
     "build": {"wall_s": 2700, "spend_micro": 5000000},
     "review": {"wall_s": 1200, "spend_micro": 2000000},
@@ -761,6 +763,18 @@ event and job.
   "alerts": {"channel": "<webhook name>", "repeat_s": [900, 3600]}
 }
 ```
+
+**Models.** Both job kinds default to Claude Opus 5.5, `claude-opus-5-5`
+(Leo, Dec 6, 2026). `effort` is set explicitly because that model's own
+default is medium. `prices` are in millionths of a dollar per million tokens,
+at the list prices when this was written: $4 in, $20 out, $0.20 for a cache
+read. They are config, so a price change is a config change.
+
+With one model for both, a review shares more of the builder's blind spots
+than a second model family would. Its independence is structural instead: a
+fresh sandbox that sees only the ticket text and the diff (§9). `models.review`
+can name another model at any time. The measure that says whether to is
+escaped defects: changes the review approved that later had to be fixed.
 
 The numbers are starting values, to be tuned from measurements. The spec's
 `MaxWork` and `MaxEnv` are these budgets. TLC checks them at 2 and 1. The
@@ -2095,8 +2109,8 @@ GitHub does not behave as §10 assumes.
 
 ## 15. Decisions
 
-Leo ruled D1 to D4 and D9 on Dec 6, 2026. D5 to D8 and D10 are open, each with
-a recommendation.
+Leo ruled D1 to D4, D8 and D9 on Dec 6, 2026. D5 to D7 and D10 are open, each
+with a recommendation.
 
 | # | Decision | Status | Outcome, and why |
 |---|---|---|---|
@@ -2108,7 +2122,7 @@ a recommendation.
 | D5 | Dismiss approvals on new commits | Open | Recommended: on. It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
 | D6 | GitHub plan, and personal or organization repository | Open | Carried from `DESIGN.md`. Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
 | D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
-| D8 | Models, the agent program, and spend limits | Open | Recommended: different model families for build and review, limits as in §3.13. Also needed: which coding-agent program the runner starts inside the sandbox. The numbers are placeholders until measured |
+| D8 | Models, the agent program, and spend limits | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). Assumed, for Leo to confirm: the program the runner starts in the sandbox is Claude Code in headless mode. The spend limits stay placeholders until measured |
 | D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
 
 ---
