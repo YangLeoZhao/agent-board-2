@@ -96,10 +96,13 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   };
 
   // Pass 1: number every state on first sight, hash it, and pack the edges.
-  const ids = new Map<string, number>();
-  const idOf: string[] = [];
+  // Keyed by BigInt: a regex capture is a slice of its line, and as a key it
+  // would keep every line of the file alive.
+  const ids = new Map<bigint, number>();
+  const idOf: bigint[] = [];
   const hashes: (string | undefined)[] = [];
-  const num = (id: string): number => {
+  const num = (text: string): number => {
+    const id = BigInt(text);
     let i = ids.get(id);
     if (i === undefined) {
       i = idOf.length;
@@ -149,17 +152,17 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   // The initial states.
   const need = new Map<string, string>(); // hash -> canonical JSON, filled by pass 3
   const pending: { f: Failure; extra: string[]; missing: string[] }[] = [];
-  const record = (action: string, state: string, at: string, code: Map<string, string>, tlc: Set<string>): void => {
+  const record = (action: string, state: string, at: () => string, code: Map<string, string>, tlc: Set<string>): void => {
     const extra = [...code].filter(([h]) => !tlc.has(h)).map(([, json]) => json);
     const missing = [...tlc].filter((h) => !code.has(h));
     if (extra.length === 0 && missing.length === 0) return;
     if (failures.length + pending.length >= maxFailures) return;
     for (const h of missing) need.set(h, "");
-    pending.push({ f: { action, state, at, extra, missing: [] }, extra, missing });
+    pending.push({ f: { action, state, at: at(), extra, missing: [] }, extra, missing });
   };
   if (spec.init !== undefined) {
     const code = new Map(spec.init.map((s) => [hash(canon(s)), canon(s)] as const));
-    record("Init", "init", "", code, new Set(inits));
+    record("Init", "init", () => "", code, new Set(inits));
   }
 
   // Pass 2: run every action on every state and compare.
@@ -167,7 +170,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   for await (const item of readGraph(spec.graph)) {
     if (item.kind !== "state") continue;
     states++;
-    const i = ids.get(item.id)!;
+    const i = ids.get(BigInt(item.id))!;
     const s = decode(item.vars);
     const tlc = spec.actions.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
@@ -180,7 +183,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
           code.set(hash(json), json);
         }
       }
-      record(a.name, item.id, canon(s), code, tlc[ai]!);
+      record(a.name, item.id, () => canon(s), code, tlc[ai]!);
     });
   }
 
@@ -188,7 +191,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   if (need.size > 0)
     for await (const item of readGraph(spec.graph)) {
       if (item.kind !== "state") continue;
-      const h = hashes[ids.get(item.id)!]!;
+      const h = hashes[ids.get(BigInt(item.id))!]!;
       if (need.get(h) === "") need.set(h, `${canon(decode(item.vars))} (TLC state ${item.id})`);
     }
   for (const p of pending) failures.push({ ...p.f, missing: p.missing.map((h) => need.get(h) ?? h) });

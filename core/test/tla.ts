@@ -12,31 +12,62 @@ export type TlaValue =
 
 export type TlaState = ReadonlyMap<string, TlaValue>;
 
-const TOKEN =
-  /\s*(?:(-?\d+)|"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_]*)|(\/\\|<<|>>|\|->|:>|@@|\.\.|[{}()[\],=]))/y;
-
 type Tok = { kind: "num"; v: number } | { kind: "str"; v: string } | { kind: "id"; v: string } | { kind: "op"; v: string };
 
+const OPS2 = new Set(["/\\", "<<", ">>", ":>", "@@", ".."]);
+const OPS1 = new Set(["{", "}", "(", ")", "[", "]", ",", "="]);
+const isSpace = (c: number) => c === 32 || c === 10 || c === 9 || c === 13;
+const isDigit = (c: number) => c >= 48 && c <= 57;
+const isIdent = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || isDigit(c);
+
+// A hand-written scanner: the conformance check runs it on every state twice.
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
-  const space = /\s*/y;
-  for (let at = 0; ; at = TOKEN.lastIndex) {
-    space.lastIndex = at;
-    space.exec(src);
-    if (space.lastIndex === src.length) return out;
-    TOKEN.lastIndex = at;
-    const m = TOKEN.exec(src);
-    if (!m) throw new Error(`TLA+: cannot read at ${at}: ${src.slice(at, at + 40)}`);
-    if (m[1] !== undefined) out.push({ kind: "num", v: Number(m[1]) });
-    else if (m[2] !== undefined) out.push({ kind: "str", v: m[2].replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c)) });
-    else if (m[3] !== undefined) out.push({ kind: "id", v: m[3] });
-    else out.push({ kind: "op", v: m[4]! });
+  const n = src.length;
+  let i = 0;
+  while (i < n) {
+    const c = src.charCodeAt(i);
+    if (isSpace(c)) {
+      i++;
+    } else if (isDigit(c) || (c === 45 && isDigit(src.charCodeAt(i + 1)))) {
+      let j = i + 1;
+      while (isDigit(src.charCodeAt(j))) j++;
+      out.push({ kind: "num", v: Number(src.slice(i, j)) });
+      i = j;
+    } else if (c === 34) {
+      let j = i + 1, esc = false;
+      for (; j < n && src.charCodeAt(j) !== 34; j++) if (src.charCodeAt(j) === 92) (esc = true), j++;
+      if (j >= n) throw new Error(`TLA+: unterminated string at ${i}`);
+      const body = src.slice(i + 1, j);
+      out.push({ kind: "str", v: esc ? body.replace(/\\(.)/g, (_, x: string) => (x === "n" ? "\n" : x)) : body });
+      i = j + 1;
+    } else if (isIdent(c)) {
+      let j = i + 1;
+      while (isIdent(src.charCodeAt(j))) j++;
+      out.push({ kind: "id", v: src.slice(i, j) });
+      i = j;
+    } else if (src.startsWith("|->", i)) {
+      out.push({ kind: "op", v: "|->" });
+      i += 3;
+    } else if (OPS2.has(src.slice(i, i + 2))) {
+      out.push({ kind: "op", v: src.slice(i, i + 2) });
+      i += 2;
+    } else if (OPS1.has(src[i]!)) {
+      out.push({ kind: "op", v: src[i]! });
+      i++;
+    } else {
+      throw new Error(`TLA+: cannot read at ${i}: ${src.slice(i, i + 40)}`);
+    }
   }
+  return out;
 }
 
 class Parser {
   private i = 0;
-  constructor(private readonly toks: Tok[]) {}
+  private readonly toks: Tok[];
+  constructor(toks: Tok[]) {
+    this.toks = toks;
+  }
 
   private peek(): Tok | undefined {
     return this.toks[this.i];

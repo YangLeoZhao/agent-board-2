@@ -10,13 +10,21 @@ export type GraphItem =
 
 const STATE = /^(-?\d+) \[label="(.*)"(,style = filled)?\];?$/;
 const EDGE = /^(-?\d+) -> (-?\d+) \[label="([^"]*)",color="[^"]*",fontcolor="[^"]*"\];$/;
-// TLC draws one dashed self-loop per state: the stuttering step [Next]_vars
-// allows. It is not an action, and the reader drops it.
+// With PROPERTIES in the config, TLC draws a dashed, unlabelled self-loop on
+// every state: the stuttering step. It is not an action; the reader drops it.
 const STUTTER = /^(-?\d+) -> (-?\d+) \[style="dashed"\];$/;
 const FRAME = /^(strict digraph DiskGraph \{|nodesep=[\d.]+;|subgraph cluster_graph \{|color="white";|\{rank = same; [-\d;]*\}|\})$/;
 
+// Undo the dot escapes: \\ \" and \n.
 function undot(label: string): string {
-  return label.replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c));
+  let out = "";
+  let from = 0;
+  for (let i = label.indexOf("\\"); i !== -1; i = label.indexOf("\\", from)) {
+    const c = label[i + 1];
+    out += label.slice(from, i) + (c === "n" ? "\n" : (c ?? ""));
+    from = i + 2;
+  }
+  return out + label.slice(from);
 }
 
 export interface ReadOptions {
