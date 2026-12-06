@@ -2,9 +2,10 @@
 (***************************************************************************)
 (* Job leases with fencing tokens. The server leases a queued job to an    *)
 (* idle runner under a new token. Runners crash, stall and come back. The *)
-(* server may expire any lease at any moment (an untimed timeout). Reports *)
-(* are delayed, repeated and reordered. The server accepts a report only  *)
-(* for a leased job and, when Fenced, only with that lease's token.       *)
+(* server may expire any lease at any moment (an untimed timeout), and    *)
+(* may cancel a job. Reports are delayed, repeated and reordered. The     *)
+(* server accepts a report only for a leased job and, when Fenced, only   *)
+(* with that lease's token.                                               *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -93,6 +94,13 @@ Expire(j) ==
     /\ Retry(j) /\ Release(j)
     /\ UNCHANGED <<gen, next, rjob, rtok, net, stale>>
 
+\* The ticket no longer wants this job: a human held it, or its PR closed.
+\* A running runner learns of it from its next heartbeat (LeaseLost).
+Cancel(j) ==
+    /\ st[j] \in {"queued", "leased"}
+    /\ st' = [st EXCEPT ![j] = "parked"] /\ Release(j)
+    /\ UNCHANGED <<gen, next, rjob, rtok, net, stale>>
+
 Accepts(m) == st[m.job] = "leased" /\ (Fenced => tok[m.job] = m.tok)
 
 Deliver(m) ==
@@ -111,7 +119,7 @@ Next ==
     \/ \E r \in Runners, j \in Jobs: Lease(r, j)
     \/ \E r \in Runners, o \in Outs: Finish(r, o)
     \/ \E r \in Runners: Crash(r) \/ LeaseLost(r)
-    \/ \E j \in Jobs: Expire(j)
+    \/ \E j \in Jobs: Expire(j) \/ Cancel(j)
     \/ \E m \in net: Deliver(m)
     \/ Done
 

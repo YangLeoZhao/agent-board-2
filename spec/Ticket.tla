@@ -1,12 +1,18 @@
 ------------------------------- MODULE Ticket -------------------------------
 (***************************************************************************)
-(* One ticket's core loop: approve -> build -> CI -> review -> merge.      *)
+(* One ticket's core loop: approve -> build -> CI -> review -> queue ->    *)
+(* merge.                                                                  *)
 (*                                                                         *)
 (* The factory is one single-writer actor. Everything around it is        *)
 (* nondeterministic: job outcomes, CI, GitHub, other people pushing,      *)
-(* closing and merging, and humans approving, editing and stopping.       *)
-(* Versions of the spec and of the PR are abstracted to freshness flags:  *)
-(* the only question ever asked of a version is "is it the current one?". *)
+(* closing and merging, and humans approving, editing, stopping and       *)
+(* halting. Versions of the spec and of the PR are abstracted to          *)
+(* freshness flags: the only question ever asked of a version is "is it   *)
+(* the current one?".                                                      *)
+(*                                                                         *)
+(* Merging is serialized. A ticket waits in "queued" for the merge slot,  *)
+(* and only the slot holder may update its branch or call the merge.      *)
+(* Queue.tla shows the slot is exclusive and that every waiter gets it.   *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -16,14 +22,18 @@ CONSTANTS
     MaxApprove,  \* human approvals; each resets both budgets
     MaxEdit,     \* human edits of the spec
     MaxStop,     \* human stops
+    MaxHalt,     \* human halts of the whole factory
     MaxPush,     \* pushes to the PR branch by anyone but the factory
     MaxAdvance,  \* merges into main by anyone else
     MaxClose,    \* the PR closed by anyone else
+    MaxRed,      \* times main itself is found red
+    MaxRevoke,   \* times the owner withdraws an approval on GitHub
     StrictBase,  \* GitHub refuses to merge a head that is behind main
-    PinnedMerge  \* the merge call names the head SHA it was decided for
-ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxEdit, MaxStop, MaxPush, MaxAdvance,
-           MaxClose} \subseteq Nat
-       /\ {StrictBase, PinnedMerge} \subseteq BOOLEAN
+    PinnedMerge, \* the merge call names the head SHA it was decided for
+    HaltGates    \* a halted factory issues no merge call
+ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxEdit, MaxStop, MaxHalt, MaxPush,
+           MaxAdvance, MaxClose, MaxRed, MaxRevoke} \subseteq Nat
+       /\ {StrictBase, PinnedMerge, HaltGates} \subseteq BOOLEAN
 
 VARIABLES
     phase,      \* the factory's phase for this ticket
@@ -32,27 +42,36 @@ VARIABLES
     approved,   \* a human approved, and has not stopped it since
     specOk,     \* the approval covers the current spec text
     pr,         \* "none", "open" or "closed"
-    ci,         \* CI on the current head: "none", "pending", "pass", "fail"
+    ci,         \* CI on the current head: none, pending, pass, fail, error
+    ciRetried,  \* a failed CI run on this head was already run again
     upToDate,   \* the head contains the current main
     ownerLane,  \* the current diff touches the owner's paths (CODEOWNERS)
     ownerOk,    \* the owner approved the current diff on GitHub
     revOk,      \* the factory's review approved the current diff
     revAt,      \* ghost: the approval number under which that review ran
     pinned,     \* a merge call is out for exactly the current head
+    slot,       \* this ticket holds the merge slot
+    halted,     \* the factory is halted: nothing new starts
     work,       \* rework cycles used
     envs,       \* environment failures used
-    nApprove, nEdit, nStop, nPush, nAdvance, nClose,  \* bounds on outside actions
-    mrec        \* ghost: the facts at the moment of the merge
+    nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+                \* bounds on what humans and other people do
+    mrec,       \* ghost: the facts at the moment of the merge
+    breach      \* ghost: a merge call was issued while halted
 
-vars == <<phase, job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-          ownerOk, revOk, revAt, pinned, work, envs,
-          nApprove, nEdit, nStop, nPush, nAdvance, nClose, mrec>>
+env  == <<pr, ci, ciRetried, upToDate, ownerLane, ownerOk>>
+cnt  == <<nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke>>
+vars == <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried, upToDate,
+          ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work, envs,
+          nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+          mrec, breach>>
 
-Phases == {"idle", "build", "ci", "review", "merge", "owner", "merging",
-           "merged", "hold", "parked"}
-Busy == {"build", "ci", "review", "merge", "merging"}  \* the factory must move
+Phases == {"idle", "build", "ci", "review", "owner", "queued", "merge",
+           "merging", "merged", "hold", "parked"}
+Busy == {"build", "ci", "review", "queued", "merge", "merging"}  \* ours to move
 Rest == {"idle", "hold", "parked", "owner", "merged"}  \* done, or a human's turn
 Current == approved /\ specOk
+OwnerDone == ~ownerLane \/ ownerOk
 NoRec == [set |-> FALSE, tested |-> FALSE, reviewed |-> FALSE,
           owner |-> FALSE, approved |-> FALSE]
 
@@ -61,32 +80,40 @@ TypeOK ==
     /\ job \in {"none", "build", "review"}
     /\ jobFresh \in BOOLEAN /\ approved \in BOOLEAN /\ specOk \in BOOLEAN
     /\ pr \in {"none", "open", "closed"}
-    /\ ci \in {"none", "pending", "pass", "fail"}
+    /\ ci \in {"none", "pending", "pass", "fail", "error"}
+    /\ ciRetried \in BOOLEAN
     /\ upToDate \in BOOLEAN /\ ownerLane \in BOOLEAN /\ ownerOk \in BOOLEAN
     /\ revOk \in BOOLEAN /\ revAt \in 0..MaxApprove /\ pinned \in BOOLEAN
+    /\ slot \in BOOLEAN /\ halted \in BOOLEAN /\ breach \in BOOLEAN
     /\ work \in 0..MaxWork /\ envs \in 0..MaxEnv
     /\ nApprove \in 0..MaxApprove /\ nEdit \in 0..MaxEdit
-    /\ nStop \in 0..MaxStop /\ nPush \in 0..MaxPush
+    /\ nStop \in 0..MaxStop /\ nHalt \in 0..MaxHalt /\ nPush \in 0..MaxPush
     /\ nAdvance \in 0..MaxAdvance /\ nClose \in 0..MaxClose
+    /\ nRed \in 0..MaxRed /\ nRevoke \in 0..MaxRevoke
     /\ mrec \in [set: BOOLEAN, tested: BOOLEAN, reviewed: BOOLEAN,
                  owner: BOOLEAN, approved: BOOLEAN]
 
 Init ==
     /\ phase = "idle" /\ job = "none" /\ jobFresh = FALSE
     /\ approved = FALSE /\ specOk = FALSE
-    /\ pr = "none" /\ ci = "none" /\ upToDate = TRUE
+    /\ pr = "none" /\ ci = "none" /\ ciRetried = FALSE /\ upToDate = TRUE
     /\ ownerLane = FALSE /\ ownerOk = FALSE
     /\ revOk = FALSE /\ revAt = 0 /\ pinned = FALSE
+    /\ slot = FALSE /\ halted = FALSE /\ breach = FALSE
     /\ work = 0 /\ envs = 0
-    /\ nApprove = 0 /\ nEdit = 0 /\ nStop = 0
-    /\ nPush = 0 /\ nAdvance = 0 /\ nClose = 0
+    /\ nApprove = 0 /\ nEdit = 0 /\ nStop = 0 /\ nHalt = 0
+    /\ nPush = 0 /\ nAdvance = 0 /\ nClose = 0 /\ nRed = 0 /\ nRevoke = 0
     /\ mrec = NoRec
 
 (* ---------------------------- helpers ---------------------------------- *)
 
-StartJob(k) == phase' = k /\ job' = k /\ jobFresh' = TRUE
+\* A job never runs under the merge slot: starting or ending one gives it up.
+StartJob(k) == phase' = k /\ job' = k /\ jobFresh' = TRUE /\ slot' = FALSE
 
-EndJob(p) == phase' = p /\ job' = "none" /\ jobFresh' = FALSE
+EndJob(p) == phase' = p /\ job' = "none" /\ jobFresh' = FALSE /\ slot' = FALSE
+
+\* Move without touching the job; say whether the slot is kept.
+Go(p, s) == phase' = p /\ slot' = s /\ UNCHANGED <<job, jobFresh>>
 
 \* The change caused another cycle: rework it, or park once the budget is spent.
 Rework ==
@@ -99,6 +126,9 @@ EnvRetry(k) ==
     IF envs < MaxEnv
     THEN envs' = envs + 1 /\ StartJob(k)
     ELSE EndJob("parked") /\ UNCHANGED envs
+
+\* A new head: CI starts over, and so does its one free retry.
+NewHead == ci' = "pending" /\ ciRetried' = FALSE
 
 \* Human input is applied between merge calls only: a command that arrives
 \* while a merge call is out is queued until the call returns.
@@ -117,46 +147,73 @@ Approve ==
     /\ work' = 0 /\ envs' = 0 /\ revOk' = FALSE  \* a new approval needs a new review
     /\ StartJob("build")
     /\ IF pr = "closed"  \* a closed PR is abandoned: the build opens a new one
-       THEN /\ pr' = "none" /\ ci' = "none" /\ upToDate' = TRUE
-            /\ ownerLane' = FALSE /\ ownerOk' = FALSE /\ pinned' = FALSE
-       ELSE UNCHANGED <<pr, ci, upToDate, ownerLane, ownerOk, pinned>>
-    /\ UNCHANGED <<nEdit, nStop, nPush, nAdvance, nClose, revAt, mrec>>
+       THEN /\ pr' = "none" /\ ci' = "none" /\ ciRetried' = FALSE
+            /\ upToDate' = TRUE /\ ownerLane' = FALSE /\ ownerOk' = FALSE
+            /\ pinned' = FALSE
+       ELSE UNCHANGED <<env, pinned>>
+    /\ UNCHANGED <<nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+                   revAt, halted, mrec, breach>>
 
 Edit ==
     /\ HumanTurn /\ nEdit < MaxEdit
     /\ nEdit' = nEdit + 1 /\ specOk' = FALSE
     /\ Hold
-    /\ UNCHANGED <<approved, pr, ci, upToDate, ownerLane, ownerOk, revOk, revAt,
-                   pinned, work, envs, nApprove, nStop, nPush, nAdvance, nClose,
-                   mrec>>
+    /\ UNCHANGED <<approved, env, revOk, revAt, pinned, halted, work, envs,
+                   nApprove, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+                   mrec, breach>>
 
 Stop ==
     /\ HumanTurn /\ approved /\ nStop < MaxStop
     /\ nStop' = nStop + 1 /\ approved' = FALSE
     /\ Hold
-    /\ UNCHANGED <<specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk, revAt,
-                   pinned, work, envs, nApprove, nEdit, nPush, nAdvance, nClose,
-                   mrec>>
+    /\ UNCHANGED <<specOk, env, revOk, revAt, pinned, halted, work, envs,
+                   nApprove, nEdit, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+                   mrec, breach>>
+
+\* The owner halts the whole factory. Work in flight may finish; nothing new
+\* that spends CI or changes the repository starts until Resume.
+Halt ==
+    /\ ~halted /\ nHalt < MaxHalt
+    /\ nHalt' = nHalt + 1 /\ halted' = TRUE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, env, revOk, revAt,
+                   pinned, slot, work, envs, nApprove, nEdit, nStop, nPush,
+                   nAdvance, nClose, nRed, nRevoke, mrec, breach>>
+
+Resume ==
+    /\ halted /\ halted' = FALSE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, env, revOk, revAt,
+                   pinned, slot, work, envs, cnt, mrec, breach>>
 
 \* The code owner approves the PR's current diff on GitHub.
 OwnerApprove ==
     /\ ownerLane /\ pr = "open" /\ ~ownerOk /\ phase # "merged"
     /\ ownerOk' = TRUE
-    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, upToDate,
-                   ownerLane, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nAdvance, nClose, mrec>>
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
+                   upToDate, ownerLane, revOk, revAt, pinned, slot, halted,
+                   work, envs, cnt, mrec, breach>>
+
+\* The owner withdraws that approval on GitHub. Like every human input, it
+\* is applied between merge calls: GitHub itself settles a race with one.
+OwnerRevoke ==
+    /\ ownerLane /\ pr = "open" /\ ownerOk /\ HumanTurn
+    /\ nRevoke < MaxRevoke /\ nRevoke' = nRevoke + 1
+    /\ ownerOk' = FALSE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
+                   upToDate, ownerLane, revOk, revAt, pinned, slot, halted,
+                   work, envs, nApprove, nEdit, nStop, nHalt, nPush, nAdvance,
+                   nClose, nRed, mrec, breach>>
 
 (* ------------------- job outcomes, as the runner observes them ---------- *)
 
 \* The runner pushed one commit, compare-and-swap on the head the job started from.
 BuildPush ==
     /\ job = "build" /\ jobFresh /\ pr # "closed"
-    /\ pr' = "open" /\ ci' = "pending"
+    /\ pr' = "open" /\ NewHead
     /\ upToDate' \in BOOLEAN /\ ownerLane' \in BOOLEAN
     /\ ownerOk' = FALSE /\ revOk' = FALSE /\ pinned' = FALSE
     /\ EndJob("ci")
-    /\ UNCHANGED <<approved, specOk, revAt, work, envs, nApprove, nEdit, nStop,
-                   nPush, nAdvance, nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, revAt, halted, work, envs, cnt, mrec,
+                   breach>>
 
 \* The session ended with nothing to push.
 BuildNoChange ==
@@ -164,130 +221,191 @@ BuildNoChange ==
     /\ IF pr = "open"
        THEN EndJob("ci") /\ UNCHANGED work  \* the current head stays the candidate
        ELSE Rework
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, envs, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, envs,
+                   cnt, mrec, breach>>
 
 \* The session failed: time limit, crash, or output the runner rejects.
 BuildFail ==
     /\ job = "build" /\ pr # "closed"
     /\ Rework
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, envs, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, envs,
+                   cnt, mrec, breach>>
 
-\* Clone, sandbox or network failure, or the push lost its compare-and-swap.
+\* The lease ended without a result: clone, sandbox or network failure, a
+\* dead runner, or the push lost its compare-and-swap.
 BuildEnvFail ==
     /\ job = "build" /\ pr # "closed"
     /\ EnvRetry("build")
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, work, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   cnt, mrec, breach>>
 
 \* A verdict counts only for the diff the review job started on.
 ReviewApprove ==
     /\ job = "review" /\ pr = "open"
     /\ IF jobFresh
-       THEN EndJob("merge") /\ revOk' = TRUE /\ revAt' = nApprove
+       THEN EndJob("queued") /\ revOk' = TRUE /\ revAt' = nApprove
        ELSE EndJob("ci") /\ UNCHANGED <<revOk, revAt>>
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, pinned,
-                   work, envs, nApprove, nEdit, nStop, nPush, nAdvance, nClose,
-                   mrec>>
+    /\ UNCHANGED <<approved, specOk, env, pinned, halted, work, envs, cnt, mrec,
+                   breach>>
 
 ReviewChanges ==
     /\ job = "review" /\ pr = "open"
     /\ IF jobFresh THEN Rework ELSE EndJob("ci") /\ UNCHANGED work
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, envs, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, envs,
+                   cnt, mrec, breach>>
 
+\* The review produced no verdict: a dead runner, or a failed session.
 ReviewEnvFail ==
     /\ job = "review" /\ pr = "open"
     /\ EnvRetry("review")
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, work, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   cnt, mrec, breach>>
 
-\* CI finishes on the current head. It may be flaky: either result can come.
+\* CI finishes on the current head. It may be flaky: any result can come.
+\* "error" is a run that never judged the code: timed out, cancelled, no runner.
 CIDone ==
     /\ ci = "pending"
-    /\ ci' \in {"pass", "fail"}
-    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
-                   ownerLane, ownerOk, revOk, revAt, pinned, work, envs,
-                   nApprove, nEdit, nStop, nPush, nAdvance, nClose, mrec>>
+    /\ ci' \in {"pass", "fail", "error"}
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ciRetried,
+                   upToDate, ownerLane, ownerOk, revOk, revAt, pinned, slot,
+                   halted, work, envs, cnt, mrec, breach>>
 
 (* ------------------------- the factory's steps -------------------------- *)
 
-CiSeen ==
-    /\ phase = "ci" /\ pr = "open" /\ ci \in {"pass", "fail"}
-    /\ \/ ci = "fail" /\ Rework
-       \/ ci = "pass" /\ revOk /\ phase' = "merge" /\ UNCHANGED <<job, jobFresh, work>>
-       \/ ci = "pass" /\ ~revOk /\ StartJob("review") /\ UNCHANGED work
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, envs, nApprove, nEdit, nStop, nPush, nAdvance,
-                   nClose, mrec>>
+\* CI passed: review it, or go on towards the merge.
+CiPass ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "pass"
+    /\ \/ ~revOk /\ StartJob("review")
+       \/ revOk /\ slot /\ Go("merge", TRUE)   \* our own branch update passed
+       \/ revOk /\ ~slot /\ Go("queued", FALSE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
-\* The head moved while waiting to merge: wait for CI on the new head.
-MergeRecheck ==
-    /\ phase \in {"merge", "owner"} /\ pr = "open" /\ ci # "pass"
-    /\ phase' = "ci"
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nAdvance, nClose, mrec>>
+\* The first failure on a head is free: run CI once more on the same head.
+CiRetry ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ~ciRetried /\ ~halted
+    /\ ci' = "pending" /\ ciRetried' = TRUE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
+                   ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work,
+                   envs, cnt, mrec, breach>>
+
+\* It failed twice and main is green: the change is at fault.
+CiBlame ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ciRetried
+    /\ Rework
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, envs,
+                   cnt, mrec, breach>>
+
+\* It failed twice and main itself is red: the ticket is not charged. The
+\* result is thrown away and the factory halts until the owner resumes it.
+Baseline ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ciRetried
+    /\ nRed < MaxRed /\ nRed' = nRed + 1
+    /\ halted' = TRUE /\ ci' = "none" /\ ciRetried' = FALSE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
+                   ownerLane, ownerOk, revOk, revAt, pinned, slot, work, envs,
+                   nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRevoke,
+                   mrec, breach>>
+
+\* CI itself broke: run it again on the environment budget, or park.
+CiEnv ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "error"
+    /\ IF envs < MaxEnv
+       THEN /\ ~halted /\ envs' = envs + 1 /\ ci' = "pending"
+            /\ UNCHANGED <<phase, job, jobFresh, slot>>
+       ELSE EndJob("parked") /\ UNCHANGED <<envs, ci>>
+    /\ UNCHANGED <<approved, specOk, pr, ciRetried, upToDate, ownerLane, ownerOk,
+                   revOk, revAt, pinned, halted, work, cnt, mrec, breach>>
+
+\* A result was thrown away (Baseline): ask for CI again.
+CiAgain ==
+    /\ phase = "ci" /\ pr = "open" /\ ci = "none" /\ ~halted
+    /\ ci' = "pending"
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ciRetried,
+                   upToDate, ownerLane, ownerOk, revOk, revAt, pinned, slot,
+                   halted, work, envs, cnt, mrec, breach>>
+
+\* The head moved while waiting: give up the place and wait for CI on it.
+Unqueue ==
+    /\ phase \in {"queued", "owner", "merge"} /\ pr = "open" /\ ci # "pass"
+    /\ Go("ci", FALSE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
 \* Defensive: the review no longer covers the diff.
-MergeReview ==
-    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ ~revOk
+NeedReview ==
+    /\ phase \in {"queued", "merge"} /\ pr = "open" /\ ci = "pass" /\ ~revOk
     /\ StartJob("review")
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, work, envs, nApprove, nEdit, nStop, nPush,
-                   nAdvance, nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
-\* Bring main into the PR: a new head with the same own diff, so the review
-\* stands, and CI runs again. GitHub may dismiss the owner's approval.
-UpdateBranch ==
-    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ ~upToDate
-    /\ \/ /\ upToDate' = TRUE /\ ci' = "pending" /\ pinned' = FALSE
-          /\ ownerOk' \in {ownerOk, FALSE}
-          /\ phase' = "ci"
-          /\ UNCHANGED <<job, jobFresh, work>>
-       \/ /\ Rework  \* a conflict: a build resolves it
-          /\ UNCHANGED <<upToDate, ci, pinned, ownerOk>>
-    /\ UNCHANGED <<approved, specOk, pr, ownerLane, revOk, revAt, envs, nApprove,
-                   nEdit, nStop, nPush, nAdvance, nClose, mrec>>
-
+\* The owner's approval is missing: wait for the owner, outside the queue.
 ToOwner ==
-    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ upToDate
-    /\ ownerLane /\ ~ownerOk
-    /\ phase' = "owner"
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nAdvance, nClose, mrec>>
+    /\ phase \in {"queued", "merge"} /\ pr = "open" /\ ci = "pass" /\ revOk
+    /\ ~OwnerDone
+    /\ Go("owner", FALSE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
 FromOwner ==
     /\ phase = "owner" /\ pr = "open" /\ ci = "pass" /\ ownerOk
-    /\ phase' = "merge"
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nAdvance, nClose, mrec>>
+    /\ Go("queued", FALSE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
+
+\* The merge slot is free and this ticket is first in line. When that happens
+\* is up to the other tickets; Queue.tla shows it always does (NoStarve).
+SlotGrant ==
+    /\ phase = "queued" /\ pr = "open" /\ ci = "pass" /\ revOk /\ OwnerDone
+    /\ ~halted
+    /\ Go("merge", TRUE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
+
+\* Bring main into the PR: a new head with the same own diff, so the review
+\* stands, and CI runs again. GitHub may dismiss the owner's approval.
+\* Only the slot holder does this, so a waiting ticket spends no CI.
+UpdateBranch ==
+    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ OwnerDone
+    /\ ~upToDate /\ ~halted
+    /\ \/ /\ upToDate' = TRUE /\ NewHead /\ pinned' = FALSE
+          /\ ownerOk' \in {ownerOk, FALSE}
+          /\ Go("ci", TRUE)
+          /\ UNCHANGED work
+       \/ /\ Rework  \* a conflict: a build resolves it
+          /\ UNCHANGED <<upToDate, ci, ciRetried, pinned, ownerOk>>
+    /\ UNCHANGED <<approved, specOk, pr, ownerLane, revOk, revAt, halted, envs,
+                   cnt, mrec, breach>>
+
+\* GitHub fails to update the branch for a reason the factory does not model.
+\* That is an environment failure: try again on that budget, then park.
+UpdateError ==
+    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ OwnerDone
+    /\ ~upToDate /\ ~halted
+    /\ IF envs < MaxEnv
+       THEN envs' = envs + 1 /\ UNCHANGED <<phase, job, jobFresh, slot>>
+       ELSE Go("parked", FALSE) /\ UNCHANGED envs
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   cnt, mrec, breach>>
 
 \* The merge call names the head SHA. Note what is NOT checked here: the
 \* approval. Edits and stops cancel work instead (Hold), and the invariants
 \* below show that suffices.
 RequestMerge ==
     /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ upToDate
-    /\ (~ownerLane \/ ownerOk)
-    /\ pinned' = TRUE /\ phase' = "merging"
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, work, envs, nApprove, nEdit, nStop,
-                   nPush, nAdvance, nClose, mrec>>
+    /\ OwnerDone
+    /\ HaltGates => ~halted
+    /\ pinned' = TRUE /\ breach' = (breach \/ halted)
+    /\ Go("merging", TRUE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, halted, work, envs, cnt,
+                   mrec>>
 
 PrClosed ==
-    /\ phase \in {"build", "ci", "review", "merge", "owner"} /\ pr = "closed"
+    /\ phase \in {"build", "ci", "review", "owner", "queued", "merge"}
+    /\ pr = "closed"
     /\ EndJob("parked")
-    /\ UNCHANGED <<approved, specOk, pr, ci, upToDate, ownerLane, ownerOk, revOk,
-                   revAt, pinned, work, envs, nApprove, nEdit, nStop, nPush,
-                   nAdvance, nClose, mrec>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
 (* ------------------------- GitHub answers a merge ----------------------- *)
 
@@ -298,23 +416,34 @@ MergeAllowed ==
 
 MergeOk ==
     /\ phase = "merging" /\ MergeAllowed
-    /\ phase' = "merged" /\ pinned' = FALSE
+    /\ pinned' = FALSE
+    /\ Go("merged", FALSE)
     /\ mrec' = [set |-> TRUE,
                 tested |-> (ci = "pass" /\ upToDate),
                 reviewed |-> (revOk /\ revAt = nApprove),
-                owner |-> (~ownerLane \/ ownerOk),
+                owner |-> OwnerDone,
                 approved |-> Current]
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, work, envs, nApprove, nEdit, nStop,
-                   nPush, nAdvance, nClose>>
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, halted, work, envs, cnt,
+                   breach>>
 
+\* GitHub refuses because the PR is no longer what the call was decided for.
 MergeRefused ==
     /\ phase = "merging" /\ ~MergeAllowed
     /\ pinned' = FALSE
-    /\ phase' = IF pr = "open" THEN "merge" ELSE "parked"
-    /\ UNCHANGED <<job, jobFresh, approved, specOk, pr, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, work, envs, nApprove, nEdit, nStop,
-                   nPush, nAdvance, nClose, mrec>>
+    /\ IF pr = "open" THEN Go("merge", TRUE) ELSE Go("parked", FALSE)
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, halted, work, envs, cnt,
+                   mrec, breach>>
+
+\* GitHub refuses, or fails, for a reason the factory does not model. That is
+\* an environment failure: try again on that budget, then park.
+MergeError ==
+    /\ phase = "merging" /\ MergeAllowed
+    /\ pinned' = FALSE
+    /\ IF envs < MaxEnv
+       THEN envs' = envs + 1 /\ Go("merge", TRUE)
+       ELSE Go("parked", FALSE) /\ UNCHANGED envs
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, halted, work, cnt, mrec,
+                   breach>>
 
 (* ------------------------------ others ---------------------------------- *)
 
@@ -322,38 +451,42 @@ MergeRefused ==
 OtherPush ==
     /\ pr = "open" /\ phase # "merged" /\ nPush < MaxPush
     /\ nPush' = nPush + 1
-    /\ ci' = "pending" /\ upToDate' \in BOOLEAN /\ ownerLane' \in BOOLEAN
+    /\ NewHead /\ upToDate' \in BOOLEAN /\ ownerLane' \in BOOLEAN
     /\ ownerOk' = FALSE /\ revOk' = FALSE /\ pinned' = FALSE /\ jobFresh' = FALSE
-    /\ UNCHANGED <<phase, job, approved, specOk, pr, revAt, work, envs, nApprove,
-                   nEdit, nStop, nAdvance, nClose, mrec>>
+    /\ UNCHANGED <<phase, job, approved, specOk, pr, revAt, slot, halted, work,
+                   envs, nApprove, nEdit, nStop, nHalt, nAdvance, nClose, nRed,
+                   nRevoke, mrec, breach>>
 
 MainAdvances ==
     /\ phase # "merged" /\ nAdvance < MaxAdvance
     /\ nAdvance' = nAdvance + 1 /\ upToDate' = FALSE
-    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ownerLane,
-                   ownerOk, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nClose, mrec>>
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
+                   ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work,
+                   envs, nApprove, nEdit, nStop, nHalt, nPush, nClose, nRed,
+                   nRevoke, mrec, breach>>
 
 OtherClose ==
     /\ pr = "open" /\ phase # "merged" /\ nClose < MaxClose
     /\ nClose' = nClose + 1 /\ pr' = "closed"
-    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, ci, upToDate, ownerLane,
-                   ownerOk, revOk, revAt, pinned, work, envs, nApprove, nEdit,
-                   nStop, nPush, nAdvance, mrec>>
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, ci, ciRetried,
+                   upToDate, ownerLane, ownerOk, revOk, revAt, pinned, slot,
+                   halted, work, envs, nApprove, nEdit, nStop, nHalt, nPush,
+                   nAdvance, nRed, nRevoke, mrec, breach>>
 
 \* Done, or waiting on a human: stuttering here is not a deadlock.
-Wait == phase \in Rest /\ UNCHANGED vars
+Wait == (phase \in Rest \/ halted) /\ UNCHANGED vars
 
 (* ------------------------------ spec ------------------------------------ *)
 
 BuildEnds  == BuildPush \/ BuildNoChange \/ BuildFail \/ BuildEnvFail
 ReviewEnds == ReviewApprove \/ ReviewChanges \/ ReviewEnvFail
-Factory    == CiSeen \/ MergeRecheck \/ MergeReview \/ UpdateBranch \/ ToOwner
-              \/ FromOwner \/ RequestMerge \/ PrClosed
-Answer     == MergeOk \/ MergeRefused
+Factory    == CiPass \/ CiRetry \/ CiBlame \/ Baseline \/ CiEnv \/ CiAgain
+              \/ Unqueue \/ NeedReview \/ ToOwner \/ FromOwner \/ SlotGrant
+              \/ UpdateBranch \/ UpdateError \/ RequestMerge \/ PrClosed
+Answer     == MergeOk \/ MergeRefused \/ MergeError
 
 Next ==
-    \/ Approve \/ Edit \/ Stop \/ OwnerApprove
+    \/ Approve \/ Edit \/ Stop \/ Halt \/ Resume \/ OwnerApprove \/ OwnerRevoke
     \/ BuildEnds \/ ReviewEnds \/ CIDone
     \/ Factory \/ Answer
     \/ OtherPush \/ MainAdvances \/ OtherClose
@@ -375,8 +508,14 @@ WorkNeedsApproval == phase \in Busy \cup {"owner"} => Current
 OneJob == /\ (job = "build") <=> (phase = "build")
           /\ (job = "review") <=> (phase = "review")
 MergeRecorded == (phase = "merged") <=> mrec.set
+\* The slot is held exactly while deciding or merging, or while CI runs on
+\* the factory's own branch update.
+SlotShape == /\ phase \in {"merge", "merging"} => slot
+             /\ slot => phase \in {"merge", "ci", "merging"}
+NoHaltBreach == ~breach  \* no merge call is issued while halted
 
-Settles == <>[](phase \in Rest)                       \* no livelock, no deadlock
+\* Every run ends at rest, or halted by a human: no livelock, no deadlock.
+Settles == <>[](phase \in Rest \/ halted)
 MergedStays == [][phase = "merged" => phase' = "merged"]_vars
 
 \* Reachability: TLC must find a state violating this (an owner-lane merge).

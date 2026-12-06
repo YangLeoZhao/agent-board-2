@@ -14,5 +14,7 @@ Status: phase 0, specs and CI. There is no server or runner code yet.
 
 ## Research
 
+- [V2 technical design](research/v2-tech-design.md) — every primitive, its fields and states, and how they work together (proposal, Dec 6, 2026).
+- [V2 build issues](research/v2-build-issues.md) — twenty issues that build the design, each with why, what, how and done-when (draft).
 - [Agent Board V1 — deep analysis](research/agent-board-v1-analysis.md) — what V1 did well, what must be rethought, and the V2 recommendations (Dec 5, 2026).
 - Open-source factory studies (in `research/open-source-factories/`): code-level studies of Fabro, Strands Factory, SuperPlane, Mastra Factory and Warp Factories, each judged against the V2 criteria (resilient, self-operating, predictable, simple, clean), plus a comparison synthesis.
