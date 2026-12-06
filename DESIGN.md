@@ -48,8 +48,9 @@ approve -> build -> ci -> review -> merge -> merged
 
 ## What TLC proves
 
-The checks are exhaustive within small bounds: 2 approvals, 2 reworks, 1 retry,
-and one each of edit, stop, other push, main advancing and PR closing.
+The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
+1 retry, and one each of edit, stop, other push, main advancing and PR closing.
+Lease: 2 jobs, 2 runners, 2 leases per job. CI prints the state counts.
 
 | Property | Meaning |
 |---|---|
@@ -99,11 +100,11 @@ The failure class comes from the mechanical step that failed, never from prose.
 ## Spec to code
 
 1. `core/` exports one function per action, with the same name, guard and effect.
-2. Conformance: TLC writes the full state graph (`-dump dot,actionlabels`). A
-   test replays every edge through `core/` and requires the same successor
-   state. A missing or extra transition fails CI.
+2. Conformance: TLC writes the full state graph (`-dump dot,actionlabels`). For
+   every state, the successors `core/` computes must equal TLC's. A missing or
+   extra transition fails CI.
 3. At runtime the server checks the spec's invariants after every transition.
-   A violation stops the ticket and pages a human.
+   A violation stops the ticket.
 
 ## Not in version 0
 

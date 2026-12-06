@@ -30,7 +30,7 @@ for cfg in spec/*.cfg; do
   esac
   ok=$?
   if [[ $ok -eq 0 ]] && grep -q '^PROPERTIES' "$cfg" &&
-     ! grep -q 'Checking temporal properties for the complete state space' "$log"; then ok=1; fi
+     ! grep -q 'temporal properties for the complete state space' "$log"; then ok=1; fi
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
     echo "ok   $line"
