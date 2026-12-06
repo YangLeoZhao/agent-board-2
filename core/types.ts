@@ -1,0 +1,501 @@
+// The shared shapes of research/v2-tech-design.md: §3 (rows, results, the
+// observation, config), §4.2 (events), §4.3 (effects), §7.2 (runner messages)
+// and the SQL of §8. Names are the design's, character for character.
+//
+// Rows are the decoded form of a SQLite row: an INTEGER 0/1 column is a
+// boolean, and a json column is its parsed value. A nullable field is
+// `T | null`, never optional.
+
+export type Sha = string; // a 40-character git commit id
+export type Hash = string; // a SHA-256 in hex
+export type Ts = number; // a UTC timestamp in milliseconds
+export type Seq = number; // the `seq` of an event
+
+export type TicketId = number;
+export type JobId = number;
+export type RunnerId = number;
+export type EffectId = number;
+export type FaultId = number;
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+// ---------------------------------------------------------------- enums
+
+export const HALT_REASONS = ["owner", "baseline", "invariant"] as const;
+export type HaltReason = (typeof HALT_REASONS)[number];
+
+export const BASELINES = ["unknown", "probing", "green", "red"] as const;
+export type Baseline = (typeof BASELINES)[number];
+
+export const PHASES = [
+  "idle", "build", "ci", "review", "owner", "queued",
+  "merge", "merging", "merged", "hold", "parked",
+] as const;
+export type Phase = (typeof PHASES)[number];
+
+export const TICKET_PARK_REASONS = ["budget-work", "budget-env", "pr-closed", "merged-outside"] as const;
+export type TicketParkReason = (typeof TICKET_PARK_REASONS)[number];
+
+export const PR_STATES = ["none", "open", "closed"] as const;
+export type PrState = (typeof PR_STATES)[number];
+
+export const CI_STATES = ["none", "pending", "pass", "fail", "error"] as const;
+export type CiState = (typeof CI_STATES)[number];
+
+export const JOB_KINDS = ["build", "review"] as const;
+export type JobKind = (typeof JOB_KINDS)[number];
+
+export const JOB_CAUSES = [
+  "approve", "review-changes", "ci-failed", "conflict",
+  "build-failed", "no-change", "ci-passed",
+] as const;
+export type JobCause = (typeof JOB_CAUSES)[number];
+
+export const JOB_STATES = ["queued", "leased", "succeeded", "parked"] as const;
+export type JobState = (typeof JOB_STATES)[number];
+
+export const JOB_PARK_REASONS = ["budget-env", "cancelled"] as const;
+export type JobParkReason = (typeof JOB_PARK_REASONS)[number];
+
+export const JOB_OUTCOMES = ["pushed", "no-change", "model-failed", "approve", "changes"] as const;
+export type JobOutcome = (typeof JOB_OUTCOMES)[number];
+
+export const EFFECT_KINDS = ["MergePr", "UpdateBranch", "RerunCi", "ProbeMain", "Notify", "PostStatus"] as const;
+export type EffectKind = (typeof EFFECT_KINDS)[number];
+
+export const EFFECT_STATES = ["pending", "running", "done", "failed", "dropped"] as const;
+export type EffectState = (typeof EFFECT_STATES)[number];
+
+// §3.12
+export const FAULT_CLASSES = [
+  "parked", "halted", "invariant", "wait-owner", "wait-approve",
+  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck",
+] as const;
+export type FaultClass = (typeof FAULT_CLASSES)[number];
+
+// §3.12. Computed from the row, not stored.
+export const FAULT_STATES = ["open", "acked", "resolved"] as const;
+export type FaultState = (typeof FAULT_STATES)[number];
+
+// §3.6. Computed, not stored.
+export const RUNNER_STATES = ["idle", "working", "limited", "offline", "disabled"] as const;
+export type RunnerState = (typeof RUNNER_STATES)[number];
+
+// §3.3. Computed from the ticket.
+export const APPROVAL_STATES = ["current", "stale", "withdrawn"] as const;
+export type ApprovalState = (typeof APPROVAL_STATES)[number];
+
+// §3.2, the codes `waitingOn` returns.
+export const WAITING_ON = [
+  "nothing", "owner:approve", "owner:github-review", "owner:resume",
+  "runner:none-online", "runner:model-limit", "runner:busy", "job:running",
+  "ci", "baseline-probe", "merge-slot", "github:merge",
+] as const;
+export type WaitingOn = (typeof WAITING_ON)[number];
+
+// §3.10
+export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate"] as const;
+export type EventRejection = (typeof EVENT_REJECTIONS)[number];
+
+// §7.2, the reasons a report is refused.
+export const REPORT_REFUSALS = ["stale-token", "invalid", "duplicate"] as const;
+export type ReportRefusal = (typeof REPORT_REFUSALS)[number];
+
+// §3.7
+export const BUILD_FAILED_STEPS = ["clone", "model", "account", "push"] as const;
+export type BuildFailedStep = (typeof BUILD_FAILED_STEPS)[number];
+
+export const REVIEW_FAILED_STEPS = ["clone", "model", "account"] as const;
+export type ReviewFailedStep = (typeof REVIEW_FAILED_STEPS)[number];
+
+export const VERDICTS = ["approve", "changes"] as const;
+export type Verdict = (typeof VERDICTS)[number];
+
+// §3.8
+export const OBSERVED_PR_STATES = ["open", "closed"] as const;
+export type ObservedPrState = (typeof OBSERVED_PR_STATES)[number];
+
+export const OBSERVED_CI_STATES = ["pending", "pass", "fail", "error"] as const;
+export type ObservedCiState = (typeof OBSERVED_CI_STATES)[number];
+
+// §4.2
+export const BRANCH_OUTCOMES = ["updated", "conflict", "error"] as const;
+export type BranchOutcome = (typeof BRANCH_OUTCOMES)[number];
+
+export const MERGE_OUTCOMES = ["merged", "refused", "error"] as const;
+export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
+
+// `models.effort` in §3.13.
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+// `repo.merge_method` in §3.13: GitHub's three merge methods.
+export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
+// §3.10
+export type Actor = `owner:${string}` | `runner:${number}` | "github" | "timer" | "server";
+
+// ---------------------------------------------------------------- rows (§3, §8)
+
+export interface FactoryRow {
+  id: 1;
+  halted: boolean;
+  halt_reason: HaltReason | null;
+  halt_seq: Seq | null;
+  main_sha: Sha | null;
+  main_seen_at: Ts | null;
+  baseline_sha: Sha | null;
+  baseline: Baseline;
+  next_token: number;
+  config_hash: Hash;
+  tick_at: Ts;
+}
+
+// §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
+export interface MergeRec {
+  tested: boolean;
+  reviewed: boolean;
+  owner: boolean;
+  approved: boolean;
+}
+
+export interface TicketRow {
+  id: TicketId;
+  title: string;
+  body: string;
+  spec_hash: Hash;
+  version: number;
+  created_seq: Seq;
+  archived: boolean;
+
+  phase: Phase;
+  phase_seq: Seq;
+  park_reason: TicketParkReason | null;
+  job_id: JobId | null;
+  job_fresh: boolean;
+  slot: boolean;
+  queued_seq: Seq | null;
+  effect_id: EffectId | null;
+
+  approved: boolean;
+  approved_hash: Hash | null;
+  approval_no: number;
+  approved_by: string | null;
+  approved_seq: Seq | null;
+  max_work: number;
+  max_env: number;
+  work_used: number;
+  env_used: number;
+
+  pr: PrState;
+  pr_number: number | null;
+  pr_gen: number;
+  branch: string | null;
+  head_sha: Sha | null;
+  up_to_date: boolean;
+  diff_fp: Hash | null;
+  owner_lane: boolean;
+  owner_ok: boolean;
+  owner_review_sha: Sha | null;
+  observed_at: Ts | null;
+  observe_due: Ts | null;
+
+  ci: CiState;
+  ci_retried: boolean;
+  ci_since: Ts | null;
+  ci_seen: number[] | null; // check-run ids
+  rev_ok: boolean;
+  rev_at: number;
+  rev_fp: Hash | null;
+  rev_job_id: JobId | null;
+  pinned: boolean;
+  pinned_sha: Sha | null;
+  merge_sha: Sha | null;
+  merge_rec: MergeRec | null;
+}
+
+export interface Usage {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  turns: number;
+}
+
+export interface Finding {
+  path: string;
+  line: number;
+  text: string;
+}
+
+// §3.4. Data for the model; it never decides anything.
+export type JobContext =
+  | { cause: "approve" | "build-failed" | "no-change" | "ci-passed" }
+  | { cause: "review-changes"; review_job: JobId; findings: Finding[] }
+  | { cause: "ci-failed"; sha: Sha; runs: number[] }
+  | { cause: "conflict"; main_sha: Sha };
+
+export interface JobInputs {
+  ticket: { id: TicketId; title: string; body: string; spec_hash: Hash };
+  repo: string;
+  branch: string;
+  pr_number: number | null;
+  prompt: { file: string; hash: Hash };
+  model: string;
+  limits: { wall_s: number; max_turns: number; max_files: number; max_bytes: number };
+  context: JobContext;
+  config_hash: Hash;
+}
+
+export interface JobRow {
+  id: JobId;
+  ticket_id: TicketId;
+  kind: JobKind;
+  approval_no: number;
+  cause: JobCause;
+  inputs: JobInputs;
+  state: JobState;
+  park_reason: JobParkReason | null;
+  gen: number;
+  max_gen: number;
+  token: number | null;
+  runner_id: RunnerId | null;
+  leased_at: Ts | null;
+  expires_at: Ts | null;
+  head_at_lease: Sha | null;
+  result: BuildResult | ReviewResult | null;
+  outcome: JobOutcome | null;
+  usage: Usage | null;
+  created_seq: Seq;
+  settled_seq: Seq | null;
+}
+
+export interface RunnerRow {
+  id: RunnerId;
+  name: string;
+  token_hash: Hash;
+  enabled: boolean;
+  last_seen_at: Ts | null;
+  limited: boolean;
+  limited_since: Ts | null;
+  version: string | null;
+}
+
+export interface FaultRow {
+  id: FaultId;
+  class: FaultClass;
+  subject: string; // `T12`, `J31`, `effect:88`, `factory`
+  detail: { [key: string]: Json }; // codes and ids, no free text
+  raised_seq: Seq;
+  acked_seq: Seq | null;
+  resolved_seq: Seq | null;
+  notified_at: Ts | null;
+  notify_count: number;
+  issue_number: number | null;
+}
+
+// ---------------------------------------------------------------- results (§3.7)
+
+export interface BuildResult {
+  pushed: Sha | null;
+  pr_number: number | null;
+  failed_step: BuildFailedStep | null;
+  note: string | null;
+  usage: Usage | null;
+}
+
+export interface ReviewResult {
+  sha: Sha;
+  verdict: Verdict | null;
+  findings: Finding[];
+  failed_step: ReviewFailedStep | null;
+  note: string | null;
+  usage: Usage | null;
+}
+
+// ---------------------------------------------------------------- observation (§3.8)
+
+export interface Observation {
+  pr_number: number;
+  state: ObservedPrState;
+  merged: boolean;
+  merge_sha: Sha | null;
+  base_ref: string;
+  head_sha: Sha;
+  main_sha: Sha;
+  behind_by: number;
+  diff_fp: Hash | null;
+  files: string[];
+  owner_lane: boolean;
+  owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
+  ci: { sha: Sha; state: ObservedCiState; runs: number[] };
+}
+
+// ---------------------------------------------------------------- events (§4.2)
+
+export interface EventPayloads {
+  // from the owner (§7.1)
+  TicketCreated: { title: string; body: string };
+  TicketEdited: { ticket: TicketId; version: number; title: string; body: string };
+  Approved: { ticket: TicketId; spec_hash: Hash };
+  Stopped: { ticket: TicketId };
+  Halted: { reason: HaltReason; note: string | null };
+  Resumed: Record<string, never>;
+  TicketArchived: { ticket: TicketId };
+  FaultAcked: { fault: FaultId };
+  RunnerRegistered: { name: string };
+  RunnerDisabled: { runner: RunnerId };
+  // from runners (§7.2)
+  LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null };
+  RunnerLimited: { runner: RunnerId };
+  RunnerRecovered: { runner: RunnerId };
+  JobReported: { job: JobId; token: number; result: BuildResult | ReviewResult; observation: Observation | null };
+  // from timers (§4.4)
+  LeaseExpired: { job: JobId; token: number };
+  CiTimedOut: { ticket: TicketId; head_sha: Sha };
+  FaultRaised: { class: FaultClass; subject: string; detail: { [key: string]: Json } };
+  FaultResolved: { fault: FaultId };
+  // from GitHub, by observation (§3.8)
+  PrObserved: Observation;
+  MainObserved: { main_sha: Sha; ci: ObservedCiState };
+  // answers to effects (§4.3)
+  BranchAnswered: { ticket: TicketId; outcome: BranchOutcome; sha: Sha | null; observation: Observation };
+  MergeAnswered: { ticket: TicketId; outcome: MergeOutcome; merge_sha: Sha | null; observation: Observation | null };
+  EffectFailed: { effect: EffectId; kind: EffectKind; code: string };
+  // from the server itself
+  InvariantViolated: { invariant: string; ticket: TicketId; event: Seq };
+}
+
+export const EVENT_KINDS = [
+  "TicketCreated", "TicketEdited", "Approved", "Stopped", "Halted", "Resumed",
+  "TicketArchived", "FaultAcked", "RunnerRegistered", "RunnerDisabled",
+  "LeaseGranted", "RunnerLimited", "RunnerRecovered", "JobReported",
+  "LeaseExpired", "CiTimedOut", "FaultRaised", "FaultResolved",
+  "PrObserved", "MainObserved",
+  "BranchAnswered", "MergeAnswered", "EffectFailed",
+  "InvariantViolated",
+] as const satisfies readonly (keyof EventPayloads)[];
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+export type Event = { [K in EventKind]: { kind: K; payload: EventPayloads[K] } }[EventKind];
+
+interface EventRowBase {
+  seq: Seq;
+  ts: Ts;
+  actor: Actor;
+  ticket_id: TicketId | null;
+  job_id: JobId | null;
+  dedup: string | null;
+  actions: string[]; // spec action names, in order
+  rejected: EventRejection | null;
+  ticket_after: TicketRow | null;
+  config_hash: Hash;
+}
+
+export type EventRow = EventRowBase & Event;
+
+// ---------------------------------------------------------------- effects (§4.3)
+
+export interface EffectPayloads {
+  MergePr: { ticket: TicketId; pr: number; sha: Sha; method: MergeMethod };
+  UpdateBranch: { ticket: TicketId; branch: string; head_sha: Sha; main_sha: Sha };
+  RerunCi: { ticket: TicketId; sha: Sha; runs: number[] };
+  ProbeMain: { main_sha: Sha };
+  Notify: { fault: FaultId };
+  PostStatus: { ticket: TicketId; sha: Sha; phase: Phase; review_job: JobId | null };
+}
+
+export type Effect = { [K in EffectKind]: { kind: K; payload: EffectPayloads[K] } }[EffectKind];
+
+interface EffectRowBase {
+  id: EffectId;
+  ticket_id: TicketId | null;
+  state: EffectState;
+  attempts: number;
+  due: Ts;
+  error: string | null; // a code, never free text
+  created_seq: Seq;
+  result_seq: Seq | null;
+}
+
+export type EffectRow = EffectRowBase & Effect;
+
+// ---------------------------------------------------------------- runner protocol (§7.2)
+
+export interface GitHubGrant {
+  token: string;
+  expires: Ts;
+}
+
+export interface LeaseRequest {
+  limited: boolean;
+}
+
+// The 200 answer to a lease request. No work is a 204 with no body.
+export interface LeaseGrant {
+  job: JobId;
+  token: number;
+  kind: JobKind;
+  inputs: JobInputs;
+  head_at_lease: Sha | null;
+  main_sha: Sha;
+  github: GitHubGrant;
+  heartbeat_s: number;
+}
+
+export interface HeartbeatRequest {
+  job: JobId;
+  token: number;
+}
+
+// `github` is a fresh token when the old one is within 10 minutes of expiring.
+export type HeartbeatReply = { live: true; github: GitHubGrant | null } | { live: false };
+
+export interface ReportRequest {
+  job: JobId;
+  token: number;
+  result: BuildResult | ReviewResult;
+}
+
+export type ReportReply = { accepted: true } | { accepted: false; reason: ReportRefusal };
+
+// ---------------------------------------------------------------- config (§3.13)
+
+export interface Price {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+export interface Config {
+  repo: { name: string; main: string; required_checks: string[]; merge_method: MergeMethod };
+  budgets: { max_work: number; max_env: number };
+  models: { build: string; review: string; effort: Effort };
+  agent: {
+    max_turns: number;
+    build: string[];
+    review: string[];
+    probe: string[];
+    probe_s: number;
+  };
+  prices: { [model: string]: Price };
+  limits: {
+    build: { wall_s: number };
+    review: { wall_s: number };
+    diff: { max_files: number; max_bytes: number };
+  };
+  timers: {
+    heartbeat_s: number;
+    lease_ttl_s: number;
+    ci_timeout_s: number;
+    sweep_active_s: number;
+    sweep_job_s: number;
+    wait_owner_s: number;
+    wait_approve_s: number;
+    no_runner_s: number;
+    stuck_s: number;
+  };
+  alerts: { repo: string; mention: string; repeat_s: number[] };
+}

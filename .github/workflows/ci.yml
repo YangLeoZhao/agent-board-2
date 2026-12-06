@@ -24,3 +24,15 @@ jobs:
       - uses: actions/checkout@v5
       - run: scripts/text-budget.sh
       - run: python3 scripts/doc-check.py
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
