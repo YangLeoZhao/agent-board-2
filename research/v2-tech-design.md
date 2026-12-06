@@ -391,6 +391,11 @@ it requeues the same job (see the table below).
 | `created_seq` | seq | | |
 | `settled_seq` | seq? | | |
 
+The spec checks one `MaxGen` for all jobs. A job with a smaller `max_gen`
+parks where the spec allows `Cancel`, which reaches the same state (`parked`,
+token and holder released, `net` unchanged), so the safety properties carry
+over to per-job bounds no larger than the checked one.
+
 `inputs` is fixed when the job is created and never changes:
 
 ```json
@@ -1091,7 +1096,7 @@ first column with the spec.
 
 ### 5.1 Ticket (`spec/Ticket.tla`)
 
-<!-- delete-when: core/ticket.ts -->
+<!-- delete-when: core/step.ts -->
 
 "Rework" means: if `work_used < max_work`, add one and start a new build job;
 otherwise park with `budget-work`. "Env retry" means: if `env_used < max_env`,
@@ -1172,7 +1177,7 @@ state is known.
 
 ### 5.2 Lease (`spec/Lease.tla`)
 
-<!-- delete-when: core/lease.ts -->
+<!-- delete-when: core/step.ts -->
 
 <!-- actions:Lease -->
 | Action | Carried by | Guard | Effect |
@@ -1226,7 +1231,7 @@ How `o.ci.state` is computed from the required checks is in §10.2.
 
 ### 5.4 Queue (`spec/Queue.tla`)
 
-<!-- delete-when: core/queue.ts -->
+<!-- delete-when: core/step.ts -->
 
 Queue abstracts a ticket to seven states and proves what holds between
 tickets. This table maps its actions onto Ticket's.
@@ -2244,11 +2249,16 @@ that label. A missing transition fails. An extra transition fails.
   `BuildPush`, the function takes it as a parameter and the test enumerates
   the parameter.
 - **Model-only bounds.** The counters that only bound TLC's search, like
-  `nPush`, do not exist in the code. The comparison ignores them.
+  `nPush`, do not exist in the code, and the comparison drops them. An action
+  they guard has a `bound` over the raw TLC state, such as `nPush < MaxPush`.
+  Where it is false the code is not run and TLC must have no edge with that
+  label.
+- **Stuttering.** When the config has `PROPERTIES`, TLC also writes a dashed,
+  unlabelled self-loop on every state. The reader drops exactly those.
 - **Size.** A configuration with one approval and one rework, and every other
-  bound at 1, has 702,160 states and 4.5 million edges, an 840 MB file. All
-  36 Ticket actions fire in it. TLC writes it in under two minutes. Measured
-  on this branch.
+  bound at 1, has 702,160 states and 3,813,302 edges in 4,515,462 lines, an
+  840 MB file. All 36 Ticket actions fire in it. TLC writes it in under two
+  minutes.
 
 The same is done for Lease and Queue.
 

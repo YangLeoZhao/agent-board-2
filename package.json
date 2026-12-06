@@ -6,7 +6,8 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "test": "tsc --noEmit && vitest run"
+    "test": "tsc --noEmit && vitest run",
+    "conformance": "scripts/tlc-graph.sh Lease spec/Lease.cfg && vitest run -c vitest.conformance.config.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
