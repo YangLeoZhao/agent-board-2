@@ -15,3 +15,13 @@ Secrets are never recorded here — only where they live.
 | 1.5 Protect `main` | Classic branch protection, read back via the API after Leo applied it: PR required, 1 approving review, dismiss stale approvals on, code-owner review on, required status check `ci`, branches up to date before merging (strict) on, conversation resolution on, admins included (no bypass), force pushes off, deletions off. Repo merge methods: squash only. Probes run by hand (issue 10 not built yet): direct push to `main` REFUSED; merge without approval REFUSED (probe PR #2, CI green, still REVIEW_REQUIRED). Deferred to the first builder-App-authored PR: the dismissal probe (incl. whether the factory's own branch update dismisses an approval) and the live out-of-date merge refusal — both need an approval on a PR, and GitHub bars the author from approving owner-authored PRs. Probe PRs #2 and #3 closed with these results commented on them; probe branches deleted. |
 
 Stage 1 is complete with the two deferrals named above. Issue 10 is unblocked.
+
+## Stage 2 — The Mac
+
+| Step | Result |
+| --- | --- |
+| 2.1 Mac and Lima | MacBook Pro 16-inch, Intel Core i7-9750H @ 2.60 GHz, 32 GB, macOS 26.6.2. Lima 2.3.0 (Homebrew). Probe VM (`template:default`, Ubuntu x86_64): cold start 3m10s including the one-time 836 MB image download; warm start 53s with the image cached — the warm figure is the per-job overhead. VM answered `uname -a` (Linux 7.3.0-9 x86_64), deleted cleanly, `limactl list` empty afterwards. |
+| 2.2 Keep-awake choice | Awake whenever the runner is running (Leo's choice, 2026-12-06): the runner holds a `caffeinate` assertion for its whole lifetime; Leo stops the runner when he wants the Mac to sleep. |
+| 2.3 Runner user | Deviation from the script, Leo's call: instead of creating `factory-runner`, reuse the existing V1 factory user `fafactoryctory` (uid 503). Verified: not in the `admin` group (`id` output read), and `sudo -u fafactoryctory limactl --version` returns 2.3.0. `fhworker` was passed over — it also carries SSH access and the finance-harness setup. Recorded risk: the reused home may still contain V1-era agent configuration; V2 jobs run inside Lima VMs, not in this home. |
+
+Stage 2 is complete. It unblocks nothing until issue 13 starts.
