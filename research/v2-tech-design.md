@@ -13,9 +13,10 @@ a bug. `scripts/doc-check.py` fails CI if a spec action is missing from the
 tables in §5, or if those tables name an action no spec has.
 
 **This document shrinks.** When a milestone in §14 lands, the sections it
-implements are deleted, and the code becomes the reference. Sections that a
-directory replaces carry a `delete-when` marker naming it, and the same script
-fails CI if the directory exists while the section does.
+implements are deleted, and the code becomes the reference. A section that a
+file replaces carries a `delete-when` marker naming the file, and the same
+script fails CI if the file exists while the section does. The pull request
+that adds the file deletes the section.
 
 **Reading order.** §1 is the whole system on one page. §2 lists the primitives.
 §3 describes each one. §4 and §5 are the transition function. §6 walks through
@@ -791,9 +792,9 @@ one (§10.1).
 
 ## 4. The transition function
 
-<!-- delete-when: server/ -->
-
 ### 4.1 `step`
+
+<!-- delete-when: core/step.ts -->
 
 `core/` exports `step(state, event)`. It reads only its arguments, and it
 returns the new rows, the effects to request, and the list of spec actions it
@@ -841,6 +842,8 @@ is treated as an invariant failure.
 because actions that were gated may now be enabled.
 
 ### 4.2 Event catalogue
+
+<!-- delete-when: core/step.ts -->
 
 Every event kind, where it comes from, and the spec actions it can become.
 "Settle" means the factory actions of §5.1 that follow in the same transaction.
@@ -902,6 +905,8 @@ an approval of outdated text and a stop of a merged ticket are all handled:
 one rule, no special cases.
 
 ### 4.3 Effect catalogue
+
+<!-- delete-when: server/effects.ts -->
 
 | Kind | Requested by | Payload | Answer |
 |---|---|---|---|
@@ -967,6 +972,8 @@ the findings as a PR comment. Neither is ever waited on.
 
 ### 4.4 Timers
 
+<!-- delete-when: server/do.ts -->
+
 The Durable Object has one alarm. Each run does the following, each as ordinary
 events through `step`, then sets the next alarm for the earliest due time or 15
 seconds, whichever is sooner.
@@ -992,7 +999,7 @@ first column with the spec.
 
 ### 5.1 Ticket (`spec/Ticket.tla`)
 
-<!-- delete-when: core/ -->
+<!-- delete-when: core/ticket.ts -->
 
 "Rework" means: if `work_used < max_work`, add one and start a new build job;
 otherwise park with `budget-work`. "Env retry" means: if `env_used < max_env`,
@@ -1073,7 +1080,7 @@ state is known.
 
 ### 5.2 Lease (`spec/Lease.tla`)
 
-<!-- delete-when: core/ -->
+<!-- delete-when: core/lease.ts -->
 
 <!-- actions:Lease -->
 | Action | Carried by | Guard | Effect |
@@ -1092,6 +1099,8 @@ The Lease spec lets the server expire a lease at any moment. The halt guard on
 property.
 
 ### 5.3 From an observation to actions
+
+<!-- delete-when: core/observe.ts -->
 
 `PrObserved` and the readings inside `JobReported`, `BranchAnswered` and
 `MergeAnswered` all go through one function. It compares the reading `o` with
@@ -1125,7 +1134,7 @@ How `o.ci.state` is computed from the required checks is in §10.2.
 
 ### 5.4 Queue (`spec/Queue.tla`)
 
-<!-- delete-when: core/ -->
+<!-- delete-when: core/queue.ts -->
 
 Queue abstracts a ticket to seven states and proves what holds between
 tickets. This table maps its actions onto Ticket's.
@@ -1361,7 +1370,7 @@ it.
 
 ### 7.1 Owner commands
 
-<!-- delete-when: server/ -->
+<!-- delete-when: server/owner.ts -->
 
 HTTP on the Worker. The status page sits behind Cloudflare Access with the
 owner's identity. A command-line client uses a bearer token. Every `POST` and
@@ -1390,7 +1399,7 @@ these. It holds no state of its own.
 
 ### 7.2 Runner protocol
 
-<!-- delete-when: server/ -->
+<!-- delete-when: server/runner-api.ts -->
 
 Runners call the server. The server never calls a runner, so a runner needs no
 open port.
@@ -1427,6 +1436,8 @@ again". The runner keeps heartbeating until the report is answered.
 
 ### 7.3 GitHub webhook
 
+<!-- delete-when: server/github/webhook.ts -->
+
 `POST /github/webhook`, verified by signature. The payload is used for exactly
 one thing: finding which PR to read. A `pull_request`, `pull_request_review`,
 `check_run`, `check_suite` or `status` delivery sets `observe_due` to now on
@@ -1435,7 +1446,7 @@ read of main. No field of any payload reaches `step`.
 
 ### 7.4 Model proxy
 
-<!-- delete-when: runner/ -->
+<!-- delete-when: server/proxy.ts -->
 
 `/proxy/*` on the Worker forwards model API calls and adds the model key. The
 caller presents a job's proxy token. The proxy checks that the job's lease is
@@ -1449,7 +1460,7 @@ limit raises `SpendCapHit`.
 
 ## 8. Storage
 
-<!-- delete-when: server/ -->
+<!-- delete-when: server/schema.sql -->
 
 One SQLite database inside the Durable Object. The row change, the event and
 the effects of one `step` are one transaction.
@@ -1676,7 +1687,7 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 
 ## 9. Runner and sandbox
 
-<!-- delete-when: runner/ -->
+<!-- delete-when: runner/job.ts -->
 
 The runner is a small daemon. For each lease it creates a fresh sandbox, runs
 one model session inside it, and reports what it mechanically observed.
@@ -1748,10 +1759,18 @@ all required too. An over-strict reviewer costs reworks, which the budget
 bounds and the metrics show. An over-lenient one is caught by CI or not at all,
 which is why the merge gate is execution.
 
-**Where the runner runs** is a deployment choice the protocol leaves open
-(§15, D1). The requirements are: it can reach the server and GitHub, it can
-create and destroy an isolated sandbox per job, and it is on when work should
-happen.
+**Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
+is one Lima virtual machine per job, following Leo's guidance on PR 1: a job
+that escapes a container on the Mac would reach the host's identities, and a
+VM boundary is the stronger one. VM start time counts inside the job's
+wall-clock limit, so its cost shows in the metrics.
+
+The consequence is stated, not hidden: the factory builds and reviews only
+while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
+with the `no-runner` fault after 10 minutes. Everything on the server keeps
+working without a runner: observation, the merge of a ticket that is already
+through review, owner commands, alerts. The protocol does not change when an
+always-on runner is added later. It is one more row in `runners`.
 
 ---
 
@@ -1784,6 +1803,8 @@ applies as written.
 
 ### 10.2 What the server reads and writes
 
+<!-- delete-when: server/github/observe.ts -->
+
 | Purpose | Call | As |
 |---|---|---|
 | PR state, head, base, merged | get a pull request | reviewer App |
@@ -1814,6 +1835,8 @@ budget and the environment budget.
 
 ### 10.3 The diff fingerprint
 
+<!-- delete-when: server/github/observe.ts -->
+
 `diff_fp` identifies "the PR's own changes", independent of which main they sit
 on. It decides whether an approval given at one commit still covers another.
 
@@ -1832,6 +1855,8 @@ the current fingerprint, a branch update keeps the review only if the
 fingerprint is unchanged, and `rev_fp` records what a review approved.
 
 ### 10.4 Assumptions about GitHub, as tests
+
+<!-- delete-when: scripts/github-probes/ -->
 
 The design assumes specific GitHub behaviour. Each assumption is a probe: a
 script that sets up the situation on a sandbox repository and asserts the
@@ -2036,6 +2061,25 @@ implements are deleted from this document.
 | **M4** | `runner/`, the model proxy, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
 | **M5** | Alerts, the health check, the status page, the export | the cutover test below | §11, §12 |
 
+**Where the code goes.** One file per section of this document, so that each
+pull request adds a file and deletes the section it replaces.
+
+| Path | Holds | Replaces |
+|---|---|---|
+| `core/lease.ts`, `core/ticket.ts`, `core/queue.ts` | one pure function per spec action | §5.2, §5.1, §5.4 |
+| `core/observe.ts` | a reading compared with a ticket row, giving actions | §5.3 |
+| `core/step.ts` | `step`: events to actions, settle, grant, `waitingOn`, the event and effect types | §4.1, §4.2 |
+| `server/schema.sql` | the tables and constraints | §8 |
+| `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
+| `server/effects.ts` | the effect executor | §4.3 |
+| `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4 |
+| `server/owner.ts`, `server/runner-api.ts`, `server/proxy.ts` | the three HTTP interfaces | §7.1, §7.2, §7.4 |
+| `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §7.3, §10.2, §10.3 |
+| `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
+| `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
+| `prompts/` | `build.md` and `review.md` | |
+| `scripts/github-probes/` | the 13 probes | §10.4 |
+
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
 `merged` on a real repository with no owner action other than approvals, no
 invariant violation, and a cost per merge under a ceiling Leo sets in advance.
@@ -2049,24 +2093,23 @@ GitHub does not behave as §10 assumes.
 
 ---
 
-## 15. Decisions for Leo
+## 15. Decisions
 
-Each has a recommendation, which this document is written on. D2 to D4 depart
-from your guidance on PR 1. That guidance invited challenges with evidence,
-and the evidence is given.
+Leo ruled D1 to D4 and D9 on Dec 6, 2026. D5 to D8 and D10 are open, each with
+a recommendation.
 
-| # | Decision | Recommendation | Why |
+| # | Decision | Status | Outcome, and why |
 |---|---|---|---|
-| D1 | Where runners run | An always-on Linux machine, one sandbox per job. Your Mac can be a second runner | A factory cannot run by itself on a laptop that sleeps. PR 1 had to downgrade its own failover claim to "mitigated" for this reason. The runner protocol is the same either way |
-| D2 | How state is stored | One typed row per ticket, with the spec's variables as columns, plus the append-only event log | It gives what your ruling asked for: current state is a lookup, and every change is in a history written in the same transaction. A key-value table gives up column types and `CHECK` constraints, and PR 1 then needed a key registry in code and four real tables anyway |
-| D3 | A plan stage in version 0 | None. The approved ticket text is the plan | A second approval per ticket spends your attention, which is the scarcest input. `DESIGN.md` already lists it as not in version 0 |
-| D4 | The shape of merging | The serial merge slot, as specified here | It is model-checked today, keeps every GitHub guard, and costs two CI runs per ticket. A batch train needs bisection and a staging branch. Add batching only when measured CI time makes one merge per run too slow |
-| D5 | Dismiss approvals on new commits | On | It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
-| D6 | GitHub plan, and personal or organization repository | Carried from `DESIGN.md` | Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
-| D7 | The alert channel | One push channel to your phone, outside Cloudflare | Both V1 overnight stalls were recorded at once and seen hours later |
-| D8 | Models and spend limits | Different model families for build and review. Limits as in §3.13 | Independence of the review. The numbers are placeholders until measured |
-| D9 | Where this document lives | `research/`, as now | It is the one place the text budget allows a long document without changing the budget script. It is a proposal, and it shrinks to nothing as the milestones land |
-| D10 | PR 1 | Keep it as the record of the review. Do not merge it as the architecture | Its findings that survive are in the specs here: the unbounded CI loop is closed by the slot, the Ticket and Lease composition by §3.4, and environment facts never race factory steps because there is one event at a time |
+| D1 | Where runners run | **Ruled** | Leo's Mac for now, one Lima VM per job (§9). The factory builds only while the Mac is awake, and says so. An always-on runner can be added later without a design change |
+| D2 | How state is stored | **Ruled** | One typed row per ticket, with the spec's variables as columns, plus the append-only event log. Current state is a lookup, and every change is in a history written in the same transaction |
+| D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
+| D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
+| D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
+| D5 | Dismiss approvals on new commits | Open | Recommended: on. It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
+| D6 | GitHub plan, and personal or organization repository | Open | Carried from `DESIGN.md`. Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
+| D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
+| D8 | Models, the agent program, and spend limits | Open | Recommended: different model families for build and review, limits as in §3.13. Also needed: which coding-agent program the runner starts inside the sandbox. The numbers are placeholders until measured |
+| D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
 
 ---
 
