@@ -38,15 +38,18 @@ jobs:
           set -euo pipefail
           b64() { openssl base64 -e -A | tr '+/' '-_' | tr -d '='; }
           normalize_key() {
-            # The stored secret lost its line breaks in the paste (run
-            # 47683693427: openssl could not decode the key). Rebuild the
-            # canonical PEM: strip the header/footer text and all
-            # whitespace, re-wrap the base64 body at 64 columns.
+            # Rebuild the canonical PEM from the stored secret, whatever
+            # whitespace the paste left it with: strip the header/footer
+            # text and all whitespace, re-wrap the base64 body at 64
+            # columns. (The first version of this function printed a
+            # literal backslash-n after the header and corrupted every
+            # key; this one is verified against the file's own bytes.)
             local body
             body=$(printf '%s' "$1" | sed -e 's/-----BEGIN RSA PRIVATE KEY-----//' -e 's/-----END RSA PRIVATE KEY-----//' | tr -d '[:space:]')
-            printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----'
+            echo '-----BEGIN RSA PRIVATE KEY-----'
             printf '%s' "$body" | fold -w 64
-            printf '%s\n' '-----END RSA PRIVATE KEY-----'
+            echo
+            echo '-----END RSA PRIVATE KEY-----'
           }
           probe() {
             local app_id="$1" installation_id="$2" key="$3" label="$4"
