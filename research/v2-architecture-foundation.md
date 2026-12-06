@@ -1,6 +1,6 @@
 # Agent Board V2 — Architecture Design (Foundation Draft)
 
-**Status: DRAFT v0.2 — for review and iteration. Nothing in this document is
+**Status: DRAFT v0.3 — for review and iteration. Nothing in this document is
 approved until Leo says so.** This is the foundation document for the V2 build:
 Leo directed it on Dec 5, 2026, after walking the 12 principles in §3 one by
 one. It will be revised heavily. Reviewers: see §11 (review guide) and §10
@@ -9,6 +9,11 @@ one. It will be revised heavily. Reviewers: see §11 (review guide) and §10
 **Changelog.** v0.2 (Dec 5, 2026, 23:33 EST): Leo ruled the storage shape —
 a key-value current-state store plus a history table (§3.2, §6), replacing
 v0.1's pure append-only log with folded projections. D6 narrowed accordingly.
+v0.3 (Dec 5–6, 2026): three adversarial review passes (spec
+conformance / storage / failure modes) fought out on PR #1. Decisive
+findings applied throughout; §7 rows that overclaimed downgraded to what
+the mechanisms actually deliver; D2/D4/D5 recommendations flipped on
+evidence, D3's struck, D6 conditioned — all six remain Leo's to rule (§10).
 
 **Placement note.** Leo asked for this at `docs/architecture.md`. It lives in
 `research/` for now because `scripts/text-budget.sh` caps every non-research
@@ -61,9 +66,13 @@ that violates one is rejected in review.
    record, and pings the owner. Nothing retries an error forever; nothing
    swallows one. (V1's `tickQuietly` is the anti-pattern — analysis §2.3.)
 7. **The owner can always stop and override.** Leo can halt the whole factory
-   in one action and force any ticket state, recorded as data. No claimant
-   lock, epic rule, or lease ever outranks the owner. (V1 §2.7: freezing the
-   board took 90 API calls plus direct database writes.)
+   in one action and stop, edit, or approve any ticket, recorded as data —
+   the specced human actions today. A general force-any-state action is
+   **PROPOSED — spec change first** (`Factory.tla`): forcing e.g. `merged`
+   would violate `MergeRecorded`, so the override's exact power is a spec
+   question, not a slogan. No claimant lock, epic rule, or lease ever
+   outranks the owner. (V1 §2.7: freezing the board took 90 API calls plus
+   direct database writes.)
 8. **Scope is closed.** V2 does tickets, jobs, reviews and promotions. Every
    other feature arrives later, one at a time, as a spec change first
    (`DESIGN.md`, "Not in version 0"). Accretion is the default failure mode of
@@ -114,7 +123,7 @@ flowchart TB
     end
     Leo -->|"approve / stop (typed API)"| W
     Leo -->|"owner approval"| PR
-    DO -->|"effects via outbox:<br/>lease job · merge at pinned SHA"| R
+    DO -->|"effects via outbox:<br/>lease job"| R
     R -->|"builder App: push branch, open PR"| PR
     R -->|"facts: job results, heartbeats"| W
     JOB -->|"model calls"| PX
@@ -132,7 +141,8 @@ Notes on the diagram:
   Facts are inputs. Only the DO turns facts into transitions.
 - **Effects leave through the outbox** (pattern already named in `DESIGN.md`):
   a transition that needs the outside world (lease a job, call a merge)
-  appends its events and an outbox row in the same storage transaction. An
+  writes its facts (CAS) and history rows, plus an outbox row, in the same
+  storage transaction. An
   effect executor drains the outbox; effects are idempotent (§3.8), so a
   crash between "transition applied" and "effect sent" is a retry, not a
   wedge. This is the direct negation of V1's fused tick, where merge, verify,
@@ -142,15 +152,28 @@ Notes on the diagram:
   open PRs; reviewer can review and merge. A compromised or confused builder
   session cannot merge; a reviewer session cannot push code. Neither can push
   to main — main moves only through a merge the server requested at a pinned
-  SHA.
+  SHA. **One executor for the merge call: the server**, via the reviewer App
+  (the dashed edge in the diagram). The runner drains only runner-bound
+  outbox effects (lease a job) and **never holds reviewer credentials** —
+  v0.2's diagram also routed the merge effect to the runner, giving the
+  merge two executors; that ambiguity is deleted.
 
 ### 1.3 Deployment shape
 
-- Server: Cloudflare Worker + Durable Object (SQLite-backed DO storage is the
-  write store; see §6). Hosting is `DESIGN.md` decision 4.
+- Server: Cloudflare Worker + Durable Object (the physical write store is
+  D6, §10; §3.2's shape holds either way). Hosting is `DESIGN.md` decision 4.
 - Runner fleet: Leo's Mac (16-inch Intel MacBook Pro) is the v0 fleet. The
   runner protocol is the interface kept stable longest (analysis §3.5), so
   more runners are a config change, not a redesign.
+- **Fleet offline is a normal state, not an incident.** The fleet is one
+  laptop: it sleeps, travels, and runs out of battery. With no runner
+  eligible, jobs wait under the `no-runner` reason (§5.1) — visibly
+  waiting, never displayed as busy. Server-side work continues: merges of
+  already-green PRs, approvals, holds, and drift recording do not need the
+  runner. On wake, recovery is re-lease from facts, rate-limited so a
+  weekend of expired jobs does not fire at once. Lease expiry while zero
+  runners are eligible charges the environment class, not the job's
+  generation budget (**PROPOSED — `Lease.tla` change**, §5.2).
 - Sandbox: one container per job (§3.9). Docker by default; a lightweight VM
   (Lima) for jobs whose tier touches secrets or production paths.
 
@@ -166,7 +189,7 @@ prose went stale silently — analysis §2.9.)
 ```mermaid
 flowchart TB
     T["Trigger<br/>cron tick · webhook · runner report · human command"]
-    S["1 · SNAPSHOT<br/>projected state + fresh external facts<br/>each fact read recorded: ok or failed"]
+    S["1 · SNAPSHOT<br/>current facts + recorded external facts<br/>each fact read recorded: ok or failed"]
     D{"2 · DECIDE — core/ pure reducers<br/>which spec actions are enabled?"}
     R["Route by fixed precedence<br/>human commands → external answers → factory steps"]
     G{"3 · Guards + invariants<br/>spec guards · budgets · hold flag"}
@@ -189,18 +212,37 @@ The loop's contract:
   not taken — the loop defers with backoff (Optio's `deferWithBackoff`). V1
   acted on half-read state routinely; the Dec 5 overnight stall was a read/
   permission failure silently converted into "no merges marked."
+- **No I/O between snapshot and apply (Law-1 status).** External facts enter
+  only as recorded facts/history *before* the snapshot is taken; the decide
+  pass consumes recorded facts, never live reads, and each recorded external
+  fact carries the time it was observed (its staleness is data, §3.7). The
+  snapshot→decide→apply path performs no network I/O and no `await` —
+  enforced by an architecture test on `server/`. This is what makes the
+  snapshot a snapshot rather than a smear of reads across time.
 - **Decide.** `core/` reducers are pure: snapshot in, candidate actions out.
   "Candidate" means the spec action's guard holds. Decide never mutates.
-- **Precedence is fixed and total** (so two enabled actions never race):
-  human commands (approve/edit/stop/halt) → answers from GitHub (merge
-  ok/refused) → job outcomes → factory steps → environment facts. Within a
-  class, ticket order is by creation sequence. The precedence table is code,
-  reviewed like code.
-- **Apply is compare-and-swap.** Each fact carries a version (§3.2). Apply
-  succeeds only if the version equals the snapshot's; otherwise the decision
-  is discarded and the loop re-snapshots. Inside the DO this is nearly free
-  (single writer serialises), but the check is kept explicit: it is what
-  makes the same reducer code safe if the writer is ever split.
+- **Precedence is fixed** (so two enabled actions never race): human
+  commands (approve/edit/stop/halt) → answers from GitHub (merge
+  ok/refused) → environment facts → job outcomes → factory steps. Facts
+  that invalidate guards (a moved head, a closed PR) are applied *before*
+  any action whose guard they falsify — v0.2 ranked environment facts last,
+  which would have let `RequestMerge` fire on a head the factory already
+  knew had moved, rescued only by GitHub's pinned-SHA refusal. Two
+  qualifications: precedence orders **spec-enabled actions only** (the
+  spec itself disables `Edit`/`Stop` during `merging`, whatever the table
+  says), and within one ticket's human commands the order is `Stop` >
+  `Edit` > `Approve`. Within a class, ticket order is by creation
+  sequence. The precedence table is code, reviewed like code.
+- **Apply is compare-and-swap.** The snapshot's version is the history
+  `seq` high-water mark at snapshot time (§3.2). Apply validates the facts
+  it writes against their snapshot versions; a mismatch discards the
+  decision and the loop re-snapshots. Honest scope: inside the
+  single-writer DO, with no I/O between snapshot and apply, the check is
+  inert by construction — no interleaving exists for it to catch. It is
+  kept explicit because it is what makes the same reducer code safe if
+  the writer is ever split, and if that day comes the check must extend
+  to the action's *read set* (guard inputs), not only its write set —
+  per-key CAS on written keys alone admits write-skew.
 - **Invariants are checked after every transition** (`DESIGN.md`, "Spec to
   code" §3). A violation stops the ticket, writes a fault, pings Leo. It
   never logs-and-continues.
@@ -272,13 +314,32 @@ Neither table alone is the design; the pair is.
   every write), `updated_by`, `updated_at`. The reconciler's snapshot (§2)
   is a read of the facts it needs; Apply is CAS on `version` — the write
   lands only if the version is still the one the snapshot read.
+  (`epic` / `initiative` are reserved in the enum but have **no v0
+  writers** — §8 puts both post-v0; the shape is Leo's, the scope is
+  `DESIGN.md`'s. Entity ids are never reused, so a recycled id can never
+  restart version counters under a new entity — no ABA hole.)
 - **Two kinds of keys.** *State keys* hold the latest value and are
   overwritten: `status`, `assignee`, `head_sha`, `lease_holder`. *Record
   keys* are keyed by their own id and accumulate, never overwritten:
-  a verdict is stored under `verdict:<sha>` and binds to the diff
-  fingerprint it judged; an approval under `approval:<id>`. Record keys
-  are the evidence — overwriting one would destroy exactly what V1 lost
-  in the PR #103 / #406 incidents.
+  a verdict is stored under `verdict:<diff_fingerprint>` — the diff, not
+  the SHA, because `UpdateBranch` changes the SHA while the verdict
+  stands (§3.6); an approval under `approval:<id>`. Record keys are the
+  evidence — overwriting one would destroy exactly what V1 lost in the
+  PR #103 / #406 incidents.
+- **The key registry.** The classification is not a convention: a registry
+  in code enumerates every legal (entity_type, key) with its kind (state /
+  record / transient), its one writer, and whether it is source or
+  derived. Derived keys (e.g. the `approved` / `rev_ok` booleans the phase
+  machine reads) are stamped with the record id they derive from, so a
+  guard never reads a cache whose source can't be named. **A write to an
+  unregistered key is rejected** — an invariant violation at write time
+  (Law 6), not a default. (v0.2's "unclassified defaults to record" was
+  unimplementable — a record key needs an id scheme an unclassified write
+  doesn't have — and unsafe where it did execute: misclassified
+  high-churn keys would grow the facts table forever.) *Transient* keys
+  (runner `last_heartbeat`, `load`) are history-exempt and rebuild-exempt:
+  they are the one class of fact the history table does not record, and
+  §3.2's sizing excludes them by design.
 - **History table (the audit trail).** Insert-only (enforced: the DO
   exposes no update/delete path for it, and a schema trigger rejects
   UPDATE/DELETE). Columns: `seq` (monotonic per factory, assigned by the
@@ -292,12 +353,22 @@ Neither table alone is the design; the pair is.
   the two can never diverge. History rows are small: they name a fact and
   its old/new values, never a document. Plans, diffs and transcripts are
   artifacts (§3.3) referenced by id + content hash.
-- **Rebuild.** The facts table can be rebuilt by replaying the history
-  table in `seq` order; rebuild correctness is a CI test (replay the
-  recorded V1-derived corpus, analysis §3.3 rec. 14). History is retained
-  whole for the life of an entity; after archival (§9) its history is
-  exported with it. Retention is "forever, exported," not "until the
-  table gets big."
+- **Rebuild.** The facts table can be rebuilt from the history table —
+  tested by two distinct CI tests, not one: (1) *storage replay* —
+  literal reapplication of recorded `new_value` rows in `seq` order,
+  equality on (key, value, version), timestamps excluded; its corpus is
+  TLC-generated traces plus real tickets once they exist (there is no
+  "V1-derived corpus" — V1 never recorded rows in this schema);
+  (2) *semantic replay* — reducers re-run over recorded inputs, pinned to
+  the recording's reducer version, serving §3.10's evaluation, never the
+  storage gate. Transient keys (§3.2 registry) rebuild as absent/expired.
+- **Retention arithmetic.** At the sizing above (~5k recorded changes/day,
+  old+new JSON ≈ 0.5–1 KB/row) history grows ~1–2 GB/year against a hard
+  10 GB per-store cap — years of headroom, but a dated cliff if unmanaged.
+  Archival is therefore specified, not implied: export the entity's
+  history → verify the export hash → delete the local rows → keep a
+  tombstone row (entity id, final `seq`, final version counters, export
+  hash). A storage-watermark fault (Law 6) fires at ~70% of cap.
 - **Scaling path.** v0: one writer, one store — sized for one team's
   volume (V1 peaked at ~54 PRs/day; thousands of changes/day, trivial for
   SQLite). Growth path, in order: (1) read replicas out for UI/reporting
@@ -329,8 +400,8 @@ idea — this generalises it from chatter to *all* state).
 **Open questions.** D6 (physical store only — the shape is decided).
 Reviewers: is the change-kind enum in §6.1 complete against the spec
 actions? Every spec action must have exactly one kind, and every kind
-exactly one writer. Which keys are state keys vs record keys (§3.2) needs
-an enumerated list before build — an unclassified key defaults to record.
+exactly one writer. The key registry (§3.2) must be enumerated before
+build; an unregistered key is rejected, never defaulted.
 
 ### 3.3 Principle 3 — Plan / execution split: plans are gated artifacts
 
@@ -349,11 +420,15 @@ artifacts, never transcripts.
   (`specOk = FALSE` in `Ticket.tla` — the `Edit` action), and work stops
   until a new approval. Approval is a small event + pointer (§3.2), never a
   copy of the text.
-- **Checks before approval is even offered**: structure complete (why / how /
-  what, per Leo's ticket-writing standard), cited files exist, scope line
-  parses, tier classification computable (§3.6). A ticket failing checks is
-  not "awaiting approval"; it is `idle` with a named defect — the distinction
-  V1 blurred when ungated tickets sat in queues looking ready.
+- **Checks before approval is even offered.** The v0 check list is finite
+  and named — exactly three checks exist today: cited files exist, the
+  scope line parses, `spec_hash` is computable. "Structure complete (why /
+  how / what)" is **not** yet a check: it has no finite definition, and
+  V1's six-section markdown parse is the cautionary example of prose shape
+  masquerading as semantics. It joins the list only when defined as a
+  function. A ticket failing a check is not "awaiting approval"; it is
+  `idle` with a named defect — the distinction V1 blurred when ungated
+  tickets sat in queues looking ready.
 - **Phase handoffs are artifacts.** Build consumes the ticket artifact and
   produces a diff (a PR). Review consumes the diff + the ticket artifact —
   not the build session's transcript. CI consumes the exact tree. The merge
@@ -361,11 +436,12 @@ artifacts, never transcripts.
   phase cannot be waved through by a confident summary (DoorDash).
 - **PROPOSED — spec change first: a design stage.** `DESIGN.md` lists "a
   design stage" under *Not in version 0*. Leo's principle as walked through
-  includes LLM-drafted plans gated before build. The v0 reading is: ticket +
-  approval *is* the plan gate. A separate `Plan.tla` (draft → checked →
-  approved → build) is the first post-v0 spec, and §5.1's machine gains a
-  `plan` phase then — not before. **Flagged as D2 (§10)** so the tension is
-  decided, not drifted into.
+  includes LLM-drafted plans gated before build. The v0.2 reading was:
+  ticket + approval *is* the plan gate. The review recommends flipping
+  that for risk-path and owner-lane tickets (D2, §10): a `plan` phase
+  prefix reusing `Approve`'s hash-binding via a `planOk` flag. Until Leo
+  rules, the v0 reading stands as written and the tension is decided, not
+  drifted into.
 
 **V1 failure killed.** Work starting from under-specified tickets and
 mid-flight prose instructions (the driver re-reading a 39,654-char
@@ -410,7 +486,10 @@ by "whoever is idle," never by an LLM's impression.
 - **v0 scope.** `DESIGN.md` v0 is one ticket's loop; multi-ticket scheduling
   is `Factory.tla` (build order step 4). In v0 the matcher chooses among
   runners/models for the one job in flight and enforces review independence.
-  The rule table above is written so `Factory.tla` can adopt it unchanged.
+  Rules 3–4 presuppose a queue that does not exist at v0 — they are
+  dispatcher-stage (`Factory.tla`), marked here so nobody implements them
+  against a one-job world. The rule table above is written so `Factory.tla`
+  can adopt it unchanged.
 
 **V1 failure killed.** Assignment by availability/authorship misrouting work;
 the coordinator (a person-shaped bottleneck) holding 12 of 14 review-column
@@ -443,24 +522,50 @@ retry.
   (§3.8), and a model-spend ceiling. The runner enforces the timeout
   mechanically and reports `failed_step` — the failure class comes from the
   mechanical step that failed, never from prose (`DESIGN.md`, job contract).
+  The spend ceiling is enforced by the **proxy**, the only component that
+  sees every model call: it meters spend mid-job and severs the session at
+  its ceiling. A ceiling no component measures is a number carried, not a
+  number enforced (Law 1). **PROPOSED:** a per-ticket *total* spend ceiling
+  in the approval grant, next to `MaxWork`/`MaxEnv` — per-job ceilings
+  alone bound nothing in aggregate ((MaxWork + MaxEnv + review cycles) ×
+  per-job ceiling is a figure nobody should have to compute by hand).
 - **Lease-generation budget (in `Lease.tla`).** `MaxGen` leases per job;
   exhaustion parks the job. Crash-looping work cannot burn the fleet.
 - **Lane budgets.** Gating traffic (reviews, approvals, merge answers) has
   its own dispatch budget, separate from routine traffic, enforced by the
   dispatcher before leasing: spent budget = no lease + a fault line saying
-  so (V1 analysis rec. 19). Model spend: the proxy enforces the monthly cap
-  (`DESIGN.md` decision 3) — a hard stop at the only place the key exists.
+  so (V1 analysis rec. 19). **Dispatcher-stage, not v0:** at v0's
+  one-ticket loop there is no queue for lane rules to order — lanes arrive
+  with `Factory.tla`. Model spend: the proxy enforces the monthly cap
+  (`DESIGN.md` decision 3). The cap should reach the dispatcher as an
+  input (projected burn throttles the routine lane) rather than existing
+  only as a cliff the proxy hits — a cap that hard-stops the whole
+  factory converts a cost bug into an availability outage.
 - **The test suite has a budget too.** CI runtime per repo is tracked as a
   metric over the history. Suite growth past the configured CI-time budget is a
   fault against the *repo config*, surfaced like any other fault — it does
   not silently lengthen every review the way V1's in-session suites did
   (973 of 1,375 wasted minutes were validation contention; review jobs
   1439/1440 died at ~70 minutes with **no verdict at all**).
-- **PROPOSED — spec change first: a no-progress budget.** DoorDash's trio is
-  `max_iterations`, `max_consecutive_failures`, `max_consecutive_no_progress`.
-  `Ticket.tla` has the first two shapes (`MaxWork`, `MaxEnv`) but no
-  no-progress counter (e.g. consecutive `BuildNoChange` cycles). Adding
-  `MaxNoChange` is a small spec change; **flagged as D3 (§10)**.
+- **No third budget — D3 resolved by trace (review, Dec 5).** DoorDash's
+  trio includes `max_consecutive_no_progress`, and v0.1/v0.2 proposed a
+  `MaxNoChange` counter. The spec trace kills it: every path back into a
+  build passes through `Rework` (burns `work`) or `EnvRetry` (burns
+  `envs`) — there is no cycle in `Ticket.tla` that returns to `build`
+  without burning a budget, so a no-progress counter would either never
+  fire (a vacuous gate) or double-count `MaxWork`. And `BuildNoChange`
+  with an open PR is a *normal* path (the current head stays the
+  candidate), so the counter risks parking healthy tickets. **D3 (§10):
+  rely on `MaxWork`/`MaxEnv`; revisit only if a future action re-enters
+  a job without passing through either.**
+- **PROPOSED — spec change first: a per-ticket CI budget.** One loop *is*
+  unbounded today: `UpdateBranch` increments nothing. Every advance of
+  main bounces every in-`merge` ticket back to `ci` for a full-suite
+  rerun — N waiting tickets × every landing × full CI, each ticket
+  behaving exactly as specified, no budget consumed, no fault raised.
+  That is the Dec 5 Actions burn (1,802 of 2,000 minutes) as a
+  spec-compliant emergent property. Fix: CI reruns charge a per-ticket
+  CI counter, exhausted → park with reason `budget-ci`.
 
 **V1 failure killed.** Infinite poison retries (a poisoned approval retried
 its error every 15 minutes indefinitely); unbounded CI burn (1,802 of 2,000
@@ -486,9 +591,10 @@ operator.
 **Mechanism.**
 
 - **Approval (per ticket).** The `Approve` action (§5.1): a human approves a
-  ticket *at its current `spec_hash`*. The record is an event (actor,
-  ticket, hash, budget grant). Work runs only while the approval is current
-  (`WorkNeedsApproval` invariant: a busy phase implies `approved ∧ specOk`).
+  ticket *at its current `spec_hash`*. The record is a record key plus a
+  history row (actor, ticket, hash, budget grant). Work runs only while the
+  approval is current (`WorkNeedsApproval` invariant: a busy phase implies
+  `approved ∧ specOk`).
 - **Review approval is bound to the diff.** The review approves *the PR's
   own diff*, and a verdict counts only for the head the job started on
   (`jobFresh`). Updating the branch from main keeps the diff, so the review
@@ -514,14 +620,15 @@ operator.
   initiative-level decisions stay Leo's: they are owner-lane by
   construction, and no grant, relay, or agent post can substitute (V1's
   PR #406 lesson: a relayed "Leo said yes" is not an approval).
-- **Factory hold (degrade, not freeze).** A single factory-scope event,
-  `HoldSet{by, reason}`, flips the reconciler's mode: in held mode the
-  decide step may emit only *propose* actions (open no leases, start no
-  jobs, make no merge calls) while snapshot, drift detection (§3.7),
-  reporting and the board keep updating. Clearing it is one `HoldCleared`
-  event. Contrast V1's freeze: 90 tickets blocked one by one plus direct
-  database writes for the last 12, and a holding epic that refused the
-  state by design (analysis §2.7).
+- **Factory hold (degrade, not freeze).** **PROPOSED — spec change first
+  (`Factory.tla`): no hold action exists in `Ticket.tla` today.** A single
+  factory-scope record, `HoldSet{by, reason}`, flips the reconciler's mode:
+  in held mode the decide step may emit only *propose* actions (open no
+  leases, start no jobs, make no merge calls) while snapshot, drift
+  detection (§3.7), reporting and the board keep updating. Clearing it is
+  one `HoldCleared` record. Contrast V1's freeze: 90 tickets blocked one
+  by one plus direct database writes for the last 12, and a holding epic
+  that refused the state by design (analysis §2.7).
 
 **V1 failure killed.** PR #103 (merged on a mislabelled blocker), PR #406
 (relayed reservation executed under a general grant), PR #430 (merged at a
@@ -556,8 +663,14 @@ the updated snapshot. The detector never decides; the decider never polls.
   adversarial actions: `OtherPush` (head moved → `jobFresh = FALSE`,
   `revOk` cleared, CI back to pending), `MainAdvances` (`upToDate = FALSE`),
   `OtherClose` (`pr = closed` → the ticket parks via `PrClosed`). V2's
-  contribution is operational, not conceptual: guarantee every real-world
-  change reaches the history as one of these actions, promptly.
+  contribution is operational, not conceptual — with the guarantee stated
+  at the strength the mechanism actually provides: the poll *reconciles
+  current state* (PR open/closed, head SHA, main tip), so persistent
+  changes always reach the facts. Transient transitions between polls (a
+  PR closed and reopened, a force-push rewound before the next poll) are
+  explicitly **not** captured — webhooks are lossy and the poll sees only
+  the present. No guard today depends on a transient transition; one that
+  ever does needs webhook-only handling, named at the time.
 - **Stale verdicts die mechanically.** A review or CI result that arrives
   for a moved head is not "wrong," it is *stale*: `jobFresh` is false, so
   `ReviewApprove` degrades to "back to `ci`" instead of counting. No agent
@@ -585,8 +698,14 @@ number with reasoning.
 ### 3.8 Principle 8 — Idempotent workers, leased claims, fencing
 
 **Statement.** Work is claimed atomically, held under a lease with a
-monotonic fencing token, and reported exactly once. A crashed or zombie
-worker can neither duplicate work nor land a stale result.
+monotonic fencing token, and reported exactly once. The guarantee, at the
+strength the spec actually proves: a zombie's late *report* is rejected by
+fencing, and a zombie's *push* is treated as an external push
+(`OtherPush`) that mechanically invalidates outstanding verdicts. A
+zombie's work can still land on the branch — what it cannot do is make
+its stale verdict count. (v0.2 claimed "neither duplicate work nor land a
+stale result"; `Ticket.tla`'s own `OtherPush` comment contradicts that,
+and duplicated work is routine — it is why `MaxGen` exists.)
 
 **Mechanism** (all of it in `Lease.tla` today).
 
@@ -605,8 +724,10 @@ worker can neither duplicate work nor land a stale result.
 - **Expiry is untimed in the spec** — the server *may* expire any lease at
   any moment, which is exactly the zombie-generating condition, and the
   spec still proves `AllSettle`: every job ends succeeded or parked despite
-  crashes and zombies. Operationally the runner heartbeats; expiry is
-  heartbeat-silence past a configured bound (§3.5 budgets).
+  crashes and zombies. Operationally the runner heartbeats every 30s and
+  is considered down after 120s of silence (four missed beats — long
+  enough to ride out a sleep/wake flap, short enough that a dead runner
+  costs minutes, not V1's 19 stale hours); lease expiry uses that bound.
 - **Idempotency.** Delivery is a set in the spec (`net`): repeated and
   reordered reports are modelled, and only the first *acceptable* delivery
   changes state; after `Deliver`, the job is no longer leased, so a
@@ -615,9 +736,14 @@ worker can neither duplicate work nor land a stale result.
   (`BuildPush`), so a retried push cannot double-apply.
 - **Runner-written results.** The runner, not the model, writes the job
   result (`DESIGN.md` job contract): build `{pushed, failed_step}`, review
-  `{sha, verdict, findings}`. A result is data with a schema; a malformed
-  result is an environment failure (`BuildEnvFail`/`ReviewEnvFail`), not a
-  parse problem.
+  `{sha, verdict, findings}`. A result is data with a schema. Failure
+  classification follows the contract's `failed_step`: a malformed or
+  rejected result is `failed_step: "model"` — a `BuildFail`/`ReviewChanges`
+  outcome that burns `MaxWork`, per `Ticket.tla`'s own comment ("output the
+  runner rejects"). Environment failures are clone / sandbox / network /
+  push-CAS only. (v0.2 classified malformed output as env; that would park
+  tickets as environment failures and quarantine the wrong thing when a
+  model emits garbage.)
 - **Fresh session per job.** A job is a new container and a new model
   session (analysis rec. 15). State lives in the store and git, never in a
   surviving session — so "replace the worker" and "restart the worker" are
@@ -649,7 +775,12 @@ only its own checkout.
   session and the checkout — and **no secrets**. The model key is added by
   the proxy at call time; GitHub tokens never enter the container: the
   runner host process (outside the container) performs git pushes and
-  GitHub calls itself, under the builder/reviewer App identities.
+  GitHub calls itself, under the builder/reviewer App identities. **The
+  host owns `.git`:** it creates the checkout and the container receives a
+  worktree whose git metadata it cannot write — otherwise "the runner
+  does git itself" is a boundary made of the attacker's files (a
+  container-written `.git/config` or hooks directory is consumed by the
+  host's git under the host's identities).
 - **Ephemeral, per-job identity.** GitHub App installation tokens are
   short-lived and scoped per job; the container's filesystem is its
   worktree, mounted read-write for the checkout and read-only or absent
@@ -678,9 +809,11 @@ scoped short-lived tokens, policy enforced outside the agent); DESIGN.md
 (job container holds no secrets — already decided; this principle extends
 it to the Mac runner reality Leo asked about).
 
-**Open questions.** **D4 (§10):** Docker-only at v0, or Lima for owner-lane
-jobs from day one? Recommendation: Docker at v0, Lima when the first
-secret-touching tier exists — but Leo decides the risk posture.
+**Open questions.** **D4 (§10):** Docker-only at v0, or Lima from day
+one? The review flipped the recommendation to Lima for all v0 jobs (§10
+has the argument: v0's repo set is the governance repo, and the blast
+radius is the host's identities, not the job's tier) — but Leo decides
+the risk posture.
 
 ### 3.10 Principle 10 — Observable by default; every run reconstructable
 
@@ -703,21 +836,32 @@ end-to-end from records the system wrote while doing it.
   record the risk verdict whether or not policy acts on it). "Why was
   this allowed to merge?" is always answerable after the fact.
 - **Metrics are derived from history**: cycle time (approve→merged), rework rate,
-  cost per merged PR, CI minutes, lease expiry rate, drift latency. These
-  are the headline measures (`DESIGN.md` build order step 3; analysis
-  rec. 19) — never PRs opened or tokens spent.
+  cost per merged PR, CI minutes, lease expiry rate, drift latency — and
+  **time-to-owner-awareness** for faults: both Dec 4/5 stalls were
+  recorded promptly and *surfaced* hours late; recording was never the
+  gap. A fault reaches Leo over a channel independent of the system being
+  monitored (not the board, not the Worker — a direct out-of-band ping);
+  an unacknowledged fault re-pings at 15 minutes and escalates at 60.
+  These are the headline measures (`DESIGN.md` build order step 3;
+  analysis rec. 19) — never PRs opened or tokens spent.
 - **Condensation as an event.** A long model session that approaches its
   context limit appends a summary artifact and continues from it, instead
   of dying at a timeout with no verdict (V1's ~70-minute review jobs,
-  1439/1440). The summary is an artifact (§3.3): referenced by the job,
-  hash-pinned, and the job's result still comes from the runner's
-  structured record — condensation preserves context, it never *becomes*
-  the verdict.
+  1439/1440). **PROPOSED mechanism:** condensation is *runner-driven* —
+  the runner checkpoints context at a token threshold and starts the
+  continuation session from the summary. If the model session has to
+  choose to condense, this is a prompt-level mitigation, not a mechanism,
+  and §7's review row must say so. The summary is an artifact (§3.3):
+  referenced by the job, hash-pinned, and the job's result still comes
+  from the runner's structured record — condensation preserves context,
+  it never *becomes* the verdict.
 - **Replay.** Every job records its inputs (ticket hash, head SHA, config
-  versions, prompt version, model). Any failure is re-runnable exactly,
-  and model/harness changes are evaluated against a 20–30 ticket replay
-  benchmark built from V1's history before adoption (analysis rec. 14,
-  20). Replay is a job type, not a side tool.
+  versions, prompt version, model). A failure's *inputs and state* are
+  re-runnable exactly; a model re-run is a re-execution (a new sample),
+  evaluated by the replay benchmark — not a replay. Model/harness changes
+  are evaluated against a 20–30 ticket replay benchmark built from
+  recorded jobs before adoption (analysis rec. 14, 20). Replay is a job
+  type, not a side tool.
 
 **V1 failure killed.** `tickQuietly` swallowing every tick error into a log
 line; silent failure as a design habit (§2.3); cost blindness (§2.10);
@@ -807,7 +951,18 @@ next action that closes the gap — and keeps doing so as the world drifts
   `Settles`: every run ends `merged` or waiting on a human (no livelock,
   no deadlock). `Lease.tla`'s `AllSettle`: every job ends succeeded or
   parked despite crashes and zombies. A change that breaks a settle
-  property fails CI — convergence regressions are build failures.
+  property fails CI — convergence regressions are build failures. Stated
+  honestly: `Settles` proves the *machine* never livelocks — it does not
+  prove work reaches a human's attention. Waiting on a human therefore
+  carries a clock: a ticket in a human-waiting phase past its configured
+  age (defaults: owner phase 4h — PR #395 sat 4h + 4h; approval wait 24h)
+  raises a fault, which reaches Leo by §3.10's out-of-band rule. And one
+  composition gap is open: `Settles` is proved for `Ticket.tla` alone,
+  but `Lease.tla` can park a job (`MaxGen` out) with no Ticket action
+  mapping job-parked → ticket-parked. **PROPOSED — spec change first:** a
+  `JobParked` action (job parked ⇒ ticket → `parked`, reason
+  `budget-leases`) or a composed `Factory.tla` before build-order step 2;
+  until then `budget-leases` is an unspecced reason (§5.1).
 - **Self-correction is the same loop.** Drift (§3.7), failures (§3.11) and
   budget exhaustion (§3.5) all re-enter as facts; the decider needs no
   special cases for them. There is exactly one place where "what happens
@@ -840,6 +995,16 @@ The principles above assume the gates themselves work. V1's most repeated
 silent failure was a green gate that never fired. Four mechanisms defend
 the gates:
 
+**A note on "tier" (v0.3).** The spec knows exactly one lane distinction:
+`ownerLane`. Every other tier reference in §3 (risk-path tiers, per-tier
+budgets, secret-touching tiers) names a classifier this document does not
+yet define — no enum, no inputs, no binding to a spec guard. Until that
+classifier is defined **as data** (file-path table → tier enum → per-tier
+guard deltas) with spec actions for gate evaluation and CI timeout, read
+every such reference as PROPOSED, and read v0 as having two lanes: owner
+and non-owner. V1 imported its tier vocabulary into prose the same way
+(§2.1 of the analysis); the vocabulary is not the mechanism.
+
 1. **Mutation-tested safeguards (negative controls).** Already the repo's
    practice: `Ticket.nostrict`, `Ticket.nopin` and `Lease.nofence` each
    remove one safeguard and CI *requires* TLC to find the violation; if a
@@ -864,15 +1029,21 @@ the gates:
    *loosening* one is itself an owner-lane change. Direction is computed
    mechanically over the config diff (nicolasmelo1's `POLICY_ONLY_TIGHTENS`)
    — an agent cannot relax a rule to go green, and a reviewer need not
-   spot the direction by eye.
+   spot the direction by eye. **PROPOSED until the config schema exists:**
+   the per-key order relations (numeric budgets: numeric; tier lists: set
+   inclusion; capability requirements: undefined today) must be enumerated
+   per key before this is a mechanism rather than a direction.
 4. **Holdout fence.** Acceptance scenarios for gate behaviour live outside
    the builder's reach: stored where build/review job containers cannot
-   read them (separate store, runner-side only), run by the gate, and
-   grown by one scenario per escaped defect. A fence leak (a job observed
-   reading a holdout) is a fault. (Cole Medin's holdout fence; analysis
-   rec. 8: acceptance tests live outside the builder's reach, and
-   test-file diffs are judged separately from code diffs — test changes
-   on gate-critical paths are risk-tier by default.)
+   read them (separate store, runner-side only), run by a named runner-side
+   holdout executor (a job kind of its own), and grown by one scenario per
+   escaped defect. Holdouts are **never mounted** into a job container, so
+   there is nothing to "observe" being read — a leak is defined
+   mechanically: a holdout string appearing in a job artifact, checked at
+   report time, is a fault. (Cole Medin's holdout fence; analysis rec. 8:
+   acceptance tests live outside the builder's reach, and test-file diffs
+   are judged separately from code diffs — test changes on gate-critical
+   paths are risk-tier by default.)
 
 ---
 
@@ -896,23 +1067,26 @@ stateDiagram-v2
     idle --> build: Approve
     hold --> build: Approve
     parked --> build: Approve (new approval, budgets reset)
-    build --> ci: BuildPush / BuildNoChange
-    build --> build: BuildFail rework / BuildEnvFail retry
+    build --> ci: BuildPush / BuildNoChange (PR open)
+    build --> build: BuildFail rework / BuildEnvFail retry / BuildNoChange (no PR)
     build --> parked: budget out / PrClosed
     ci --> review: CiSeen pass, not reviewed
     ci --> merge: CiSeen pass, reviewed
     ci --> build: CiSeen fail, rework
-    ci --> parked: PrClosed
+    ci --> parked: PrClosed / CiSeen fail, budget out
     review --> merge: ReviewApprove, fresh
     review --> ci: verdict stale (head moved)
     review --> build: ReviewChanges, fresh
     review --> review: ReviewEnvFail retry
     review --> parked: budget out / PrClosed
     merge --> ci: MergeRecheck / UpdateBranch
+    merge --> build: UpdateBranch conflict, rework
     merge --> review: MergeReview
     merge --> owner: ToOwner
     owner --> merge: FromOwner
     owner --> ci: MergeRecheck
+    owner --> parked: PrClosed
+    merge --> parked: PrClosed
     merge --> merging: RequestMerge
     merging --> merged: MergeOk
     merging --> merge: MergeRefused
@@ -962,12 +1136,18 @@ Invariants TLC checks (DESIGN.md has the full table): `MainGreen`,
 **Reason-coded waiting.** A ticket at rest carries *why* it waits, as data:
 `idle` (no approval), `hold` (human stopped/edited — which one, by event),
 `parked` + reason (`budget-work`, `budget-env`, `pr-closed`,
-`budget-leases` from §5.2), `owner` (named: the code owner). This is
-Terragon's lesson — *why is this waiting* is a state, not a log search —
-applied inside the spec's existing rest phases rather than as new phases.
+`budget-leases` from §5.2), `owner` (named: the code owner), and
+`no-runner` (queued work, zero eligible runners — the fleet is one laptop,
+§1.3; a ticket waiting on a dead fleet must read as waiting, not busy).
+Human-waiting phases carry a wait-age fault (§3.12). This is Terragon's
+lesson — *why is this waiting* is a state, not a log search — applied
+inside the spec's existing rest phases rather than as new phases.
 **PROPOSED — spec change first:** none of the reason codes change
-transitions; they are fact fields set by the last change. If
-reviewers want them spec-visible, that is a small spec addition.
+transitions; they are fact fields set by the last change. If reviewers
+want them spec-visible, that is a small spec addition. Two honesty notes:
+`budget-leases` is currently *unspecced* — the Ticket↔Lease composition
+that produces it has no spec action yet (§3.12) — and `no-runner` is new
+in v0.3, from the failure-modes review.
 
 ### 5.2 Lease / claim machine (`spec/Lease.tla`)
 
@@ -1011,6 +1191,12 @@ terminal-reason enum below is **PROPOSED as the reporting vocabulary** —
 it names distinctions the spec and contract already make; adopting the
 enum itself is a config/code decision, not a spec change.
 
+The diagram is a **view**, not a machine: `running / reported / crashed /
+expired` are runner-side and network states (`rjob`/`net` in `Lease.tla`)
+projected onto the job, whose own states remain only `queued / leased /
+succeeded / parked` (§5.2). A refused `Deliver` is *no transition* — the
+job's state is whatever `st` says.
+
 ```mermaid
 stateDiagram-v2
     [*] --> queued
@@ -1022,8 +1208,7 @@ stateDiagram-v2
     expired --> queued: re-lease to another runner
     reported --> succeeded: Deliver accepts, out = ok
     reported --> queued: Deliver accepts, out = fail (retry per class)
-    reported --> rejected: Deliver refuses — stale token or duplicate
-    rejected --> queued: job continues under its live lease
+    reported --> reported: Deliver refuses — stale token or duplicate (no transition)
     queued --> parked: generations exhausted (MaxGen)
     succeeded --> [*]
     parked --> [*]
@@ -1037,7 +1222,7 @@ Attempt terminal reasons (each is a fact in the job's record):
 | `completed-no-change` | build ended, nothing to push | → ci if a PR is open, else rework |
 | `completed-verdict` | review reported approve/changes for its head | approve → merge path; changes → rework; stale head → ci |
 | `failed-model` | session failed: timeout, crash, rejected output | rework (`MaxWork`) |
-| `failed-env` | clone / sandbox / network / push-CAS lost | env retry (`MaxEnv`) |
+| `failed-env` | clone / push-CAS lost (sandbox and network failures report under the contract's `clone`/`push` steps — `DESIGN.md`'s contract has no sandbox/network values) | env retry (`MaxEnv`) |
 | `crashed-no-report` | runner died mid-attempt | lease expires; job requeues (`MaxGen`) |
 | `expired-zombie` | lease expired while runner still working | late report rejected by fencing |
 | `report-rejected-stale` | report arrived with a dead token | none — dropped; recorded for metrics |
@@ -1070,7 +1255,12 @@ flowchart TB
 Notes: approvals are per-hash (§3.3); the owner gate is per-diff (§3.6);
 the factory hold is a *mode of the reconciler*, not a state of any ticket —
 tickets keep their phases and the board keeps updating while held, which
-is the whole point of degrade-not-freeze.
+is the whole point of degrade-not-freeze. `OwnerApprove` is drawn at the
+owner phase for readability, but its spec guard is only "owner lane, PR
+open, not yet approved" — the approval fact can arrive any time after the
+PR opens (including during `build`) and persists until a push clears it;
+the owner phase is merely the phase that *waits* for it. An implementer
+who discards an early owner approval has diverged from the spec.
 
 ### 5.5 Merge pipeline
 
@@ -1091,11 +1281,14 @@ flowchart TB
     OW --> M
 ```
 
-**PROPOSED — `Factory.tla` (not v0): the batch train.** Several approved
+**PROPOSED — `Factory.tla`: the batch train.** Several approved
 PRs promote together: trial-merge the batch onto main, run CI on the
 combined tree (the exact tree that would land), promote all on green; on
 red, bisect the batch, isolate the offending PR, re-run the remainder.
-Until that spec exists, v0 merges per ticket as above — see D5 (§10).
+v0.2 deferred this post-v0; the review recommends flipping D5 (§10) so
+the train *is* the v0 shape (per-ticket into staging, batch promotion to
+main — the `Ticket.tla` loop above is unchanged, it governs PR→staging).
+Until Leo rules D5, the per-ticket shape above stands as written.
 
 ```mermaid
 flowchart TB
@@ -1107,6 +1300,45 @@ flowchart TB
     BI --> RE["Re-run remainder as a smaller batch"]
     RE --> TM
 ```
+
+### 5.6 Ticket dependencies — listeners on state change (PROPOSED)
+
+**Leo's proposal (Dec 5, 2026, 23:43 EST).** A ticket can depend on another
+ticket. The dependent registers a *listener* on the ticket it depends on;
+when that ticket's state changes, the listeners fire and each dependent
+learns what happened, then decides what to do. **Shape DECIDED by Leo
+(Dec 5, 2026, 23:48 EST): the listener is data — structured data, never a
+callback. PROPOSED — spec change first, and a scope question (D7):
+`DESIGN.md` and §8 currently put ticket dependencies outside v0.**
+
+The V2-shaped version of the mechanism (the shape is what's proposed; the
+review fight is over exactly this):
+
+- **Registration is a fact, not code.** A listener is a record key on the
+  depended-on ticket: `listener:<id>` → {subscriber entity, filter (which
+  keys / change kinds it cares about — state changes at minimum),
+  registered_by}. Registering and removing listeners are typed actions,
+  recorded in history like everything else.
+- **Firing is materialization, not callbacks.** When B's change commits,
+  the reconciler writes what happened onto each subscriber as a fact on A
+  (e.g. `dep:<B>:phase`, `dep:<B>:spec_hash`). No listener code runs inside
+  B's write path. A then *decides* in its own next reconcile cycle, through
+  its ordinary guards — the notification is data, the decision stays in
+  the one place decisions are computed (§2). Arbitrary callback hooks are
+  explicitly rejected: they would be logic outside the spec, untestable
+  by TLC, unreplayable, and ordered by accident.
+- **The decision set is spec actions.** What A may do on B's change is
+  enumerated, not open-ended: B merged → A's dependency guard clears;
+  B parked → A parks with reason `dependency-failed` (or waits, per the
+  dependency's declared policy); B's `spec_hash` changed → A's dependency
+  is stale and must be re-confirmed. New reactions are new spec actions.
+- **Cycles are rejected at registration.** The dependency graph must stay
+  a DAG; a registration that would close a cycle fails as an invariant
+  violation (Law 6), it does not create a loop two tickets deadlock in.
+
+Open for the fight: filter granularity (whole-entity vs per-key);
+whether a dependency is satisfied only by `merged` or by other terminal
+states; fan-out bound when a popular ticket has many dependents.
 
 ---
 
@@ -1123,10 +1355,11 @@ one per spec action or fact, exactly one writer each:
 | Human | `TicketApproved`, `TicketEdited`, `TicketStopped`, `HoldSet`, `HoldCleared` | server (from authenticated API calls) |
 | Decisions | `ActionApplied` (action name, rule id, guard values, snapshot version) | server (reconciler) |
 | Jobs | `JobQueued`, `JobLeased`, `JobReported`, `JobAccepted`, `JobRejectedStale`, `JobExpired`, `JobParked` | server |
-| External facts | `BuildPushed`, `BuildNoChange`, `BuildFailed`, `CiFinished`, `ReviewReported`, `OtherPushSeen`, `MainAdvancedSeen`, `PrClosedSeen`, `MergeAnswered` | server (from runner reports / webhooks / polls) |
-| Gates | `TierClassified`, `GateEvaluated` (incl. INCONCLUSIVE), `OwnerApprovalSeen` | server |
+| External facts | `BuildPushed`, `BuildNoChange`, `BuildFailed`, `BuildEnvFailed`, `ReviewReported`, `ReviewEnvFailed`, `CiFinished`, `OtherPushSeen`, `MainAdvancedSeen`, `PrClosedSeen`, `MergeAnswered` | server (from runner reports / webhooks / polls) |
+| Jobs (additions) | `JobRequeued` | server |
+| Gates | `TierClassified` **(PROPOSED — no spec action yet, §4)**, `GateEvaluated` (incl. INCONCLUSIVE) **(PROPOSED)**, `OwnerApprovalSeen` | server |
 | Faults | `FaultRaised` (class: BASELINE / CHANGE / ENVIRONMENT), `InvariantViolated` | server |
-| Lifecycle | `TicketCreated`, `TicketMerged`, `TicketArchived`, `CondensationAppended` | server |
+| Lifecycle | `TicketCreated`, `TicketMerged`, `TicketArchived`, `CondensationAppended` **(PROPOSED — pending the runner-driven condensation mechanism, §3.10)** | server |
 
 Payloads are small JSON with a `schema_v`; big content (spec text, diffs,
 transcripts, summaries) lives in artifact storage (git / GitHub / object
@@ -1136,13 +1369,18 @@ store) referenced by id + SHA-256.
 
 Current state for every entity below lives in the facts table (§3.2) —
 the field lists are the key sets per entity, not separate tables, unless
-a row says otherwise.
+a row says otherwise. Honest exception, stated plainly: `jobs`, `leases`,
+`outbox`, and `factory_state` are physical tables with their own indexes,
+because the dispatcher's real reads are scans over them (`jobs(state)`,
+`outbox(state)`), not point lookups — §6.3 already indexes them as tables.
+Versions live only on facts rows; there is no per-entity aggregate
+version (`as_of_seq` was a v0.1 fold-model leftover, deleted in v0.3).
 
 | Entity | Key fields | Notes |
 |---|---|---|
 | `facts` | entity_type, entity_id, key, value, version, updated_by, updated_at | The KV store itself (§3.2). State keys overwrite; record keys accumulate under their own ids |
 | `history` | seq, ts, entity_type, entity_id, key, kind, old_value, new_value, actor, causation_seq | Insert-only (§6.1); read only for audit, debugging, rebuild |
-| `tickets` | id, phase, waiting_reason, job kind, job_fresh, approved, spec_hash, spec_ok, pr (none/open/closed), pr_number, head_sha, diff_fingerprint, ci, up_to_date, owner_lane, owner_ok, rev_ok, rev_at, work_used, env_used, version, as_of_seq | The ticket's keys in the facts table. `diff_fingerprint` = hash of the PR's own diff (review binds to it, §3.6); head SHA is tracked separately because branch updates change SHA without changing the diff |
+| `tickets` | id, phase, waiting_reason, job kind, job_fresh, approved, spec_hash, spec_ok, pr (none/open/closed), pr_number, head_sha, diff_fingerprint, ci, up_to_date, owner_lane, owner_ok, rev_ok, rev_at, work_used, env_used | The ticket's keys in the facts table (versions live per key, §3.2). `diff_fingerprint` = hash of the PR's own diff (review binds to it, §3.6); head SHA is tracked separately because branch updates change SHA without changing the diff |
 | `jobs` | id, ticket_id, kind (build/review), state (§5.3), attempt, lease_token, runner_id, head_sha_started, result (JSON per contract), failed_step, created_seq, settled_seq | Result written by the runner, accepted per §5.2 |
 | `leases` | job_id, token, holder, gen, leased_seq, expires_at | Current leases only; history is in the history table |
 | `runners` | id, capabilities[], model_family, lane, last_heartbeat, load | Liveness derived from heartbeats at snapshot time, never cached (§3.4) |
@@ -1176,21 +1414,21 @@ the facts and history tables?
 | `MERGED` self-reported by a session; dependency gate consumed it unverified (§2.1) | `merged` exists only as a server-written `MergeOk` history record after GitHub's answer (§3.2, §5.1) |
 | Board-411: "I will not APPROVE at \<sha\>" parsed as Leo's approval (§2.2) | No prose is ever parsed. Verdicts and approvals are typed calls with enum payloads (§3.6) |
 | PR #557: approval at prior head + register ceremony blocked a merge (§2.2) | Approvals bind to diff fingerprint; staleness degrades mechanically (`jobFresh`), never ceremonially (§3.6, §5.1) |
-| PR #488: "owner lane: route to leo" — no review path at all (§2.2) | Owner lane is a phase (`owner`) with defined exits (`FromOwner`, `MergeRecheck`, `PrClosed`) (§5.1) |
+| PR #488: "owner lane: route to leo" — no review path at all (§2.2) | Owner lane is a phase (`owner`) with defined exits (`FromOwner`, `MergeRecheck`, `PrClosed`) (§5.1) — **and a clock**: waiting on a human past its configured age raises a fault (§3.12). The phase alone would only rename the dead end; the wait-age fault is what prevents the invisibility |
 | Dec 4: merges unmarked for hours, missing Contents permission (§2.3) | Merge / mark / notify are separate outbox effects; a permission failure faults its own step only (§3.11) |
-| Dec 5 overnight: board-368 coupled merge-marking to status posts; 5 PRs waited 446–643 min (§2.3) | Same as above; plus Law 6 — the failure would have pinged on the first cycle, not the morning |
+| Dec 5 overnight: board-368 coupled merge-marking to status posts; 5 PRs waited 446–643 min (§2.3) | Same as above; plus Law 6. Honest scope (v0.3): decoupled effects + a fault record deliver *detection* on the first cycle; *surfacing* depends on the out-of-band alert channel and escalation in §3.10 — a fault recorded in the board Leo isn't looking at is the incident verbatim |
 | `tickQuietly` swallowed all tick errors; poisoned approval retried forever (§2.3) | Fail-stop + per-class retry budgets enforced by the dispatcher (§3.5); invariant violation parks and pings (§2) |
 | Reviews re-ran the full suite in-session behind a global lock; 973/1,375 min wasted; jobs 1439/1440 died verdictless at ~70 min (§2.4) | Validation split decided once: build runs related tests; the gate is CI on the exact tree; no in-session full suites, no validation lock (analysis rec. 7). Condensation (§3.10) instead of timeout death |
 | Board-398 vs board-414: three validation policies in one day (§2.4) | The split is in this document + config; changing it is a design change, not a same-day reversal |
-| Test-guard pile-up: 5 PRs blocked on mandated test removals (§2.4) | Test-file diffs are a tier input (§4.4); mandated removals are visible in the ticket artifact the gate reads — judgment calls are Leo's lane, named in advance, not invented mid-pile-up |
-| Triage cap starved gating asks (8871/8904); failover depth 1 failed twice on PR #395; presence stale 19h (§2.5) | Gating lane has its own budget (§3.5); failover is the reconciler re-leasing on expiry — depth is the runner pool, not a named backup (§3.8); presence from heartbeats (§3.4) |
+| Test-guard pile-up: 5 PRs blocked on mandated test removals (§2.4) | Test-file diffs are a tier input (§4 item 4), and the judgment rule Leo set on Dec 5 is written into the tier inputs, not invented mid-pile-up: mandated removals on gate-critical paths route to the owner lane; mandated removals elsewhere clear on two independent reviews |
+| Triage cap starved gating asks (8871/8904); failover depth 1 failed twice on PR #395; presence stale 19h (§2.5) | **Mitigated, not prevented at v0 (v0.3 downgrade):** failover is the reconciler re-leasing on expiry (§3.8) and presence comes from heartbeats with a stated bound (§3.8) — but the v0 runner pool has depth *one* (one laptop, §1.3), and the gating lane is a dispatch budget that cannot preempt a job already running. The full claim holds only post-`Factory.tla` (lanes + preemption or a second runner) |
 | Coordinator bottleneck: 12 of 14 review tickets waiting on one session, Nov 19 (§2.5, §2.9) | The coordinator is code (§3.1). No human-shaped step exists in the routine path |
 | Five status systems disagreeing; session PRs invisible on GitHub (§2.6) | One lifecycle; GitHub statuses are derived from the facts (§3.2) |
-| Freeze required 90 API calls + D1 surgery; no owner override (§2.7) | `HoldSet` is one history record (§3.6); owner override is Law 7 — Leo can force any state, recorded |
+| Freeze required 90 API calls + D1 surgery; no owner override (§2.7) | `HoldSet` is one record — **once `Factory.tla` lands it (§3.6, PROPOSED)**; owner override is Law 7 as scoped there (specced human actions today; a general force-state is PROPOSED with its invariant cost stated) |
 | PR #103 / #406 / #430: wrong-merge class (§2.7) | Typed approvals, evidence binding, pinned merge, owner lane (§3.6); relayed approvals do not exist as a type |
 | PR #559: comment claimed expiry "never by text"; code compared timestamps as text (§2.1) | Comments carry no semantics (§4 extends the repo rule: docs generated from code or deleted, analysis rec. 9); the fact lives in a typed field with a test |
 | Duplication: tier.py ×2, templates ×2 with dual golden digests, 46 MCP tools mirroring 102 routes (§2.8) | One implementation per rule; API surface generated from one schema (analysis rec. 3); duplication is a defect class in review |
-| Actions burn: 1,802/2,000 minutes in ~25h, unmodelled (§2.10) | CI-minute and spend budgets are dispatcher-checked numbers (§3.5); cost per merged PR is a headline metric (§3.10) |
+| Actions burn: 1,802/2,000 minutes in ~25h, unmodelled (§2.10) | CI-minute and spend budgets are dispatcher-checked numbers (§3.5); cost per merged PR is a headline metric (§3.10). One hole found in review: `UpdateBranch` reruns were unbudgeted — the per-ticket CI counter is PROPOSED in §3.5 |
 
 ---
 
@@ -1204,16 +1442,27 @@ feedback subsystem. Each returns — if it returns — as a spec first.
 
 **Anti-accretion rules** (the defence every studied factory lacked):
 
-- Text budget: enforced by `scripts/text-budget.sh` today; this document is
-  the exception that must be resolved by D1, not a precedent.
-- Prompts ≤ 60 lines. A prompt that grows is a design smell: the growth
-  belongs in the ticket artifact or the spec.
-- One concept per module; a file that needs a second concept splits.
-  (V1's `factory.ts`: 4,439 lines, five subsystems — analysis §2.3.)
-- Every new table, event kind, capability tag, or budget is a reviewed
-  addition with a named question it answers (§6.2).
-- Features carry off switches. A feature that cannot be disabled is not
-  merged.
+Each rule below names its mechanism; a rule without one is prose and, by
+Law 1, does not exist (v0.3 — the failure-modes review found three of
+these stated as prose in v0.2):
+
+- Text budget: enforced by `scripts/text-budget.sh` today; this document's
+  exemption (D1) is a dated, expiring budget entry, not a precedent —
+  exceptions that never expire are how V1's carve-outs became load-bearing.
+- Prompts ≤ 60 lines, enforced by the same budget script. A prompt that
+  grows is a design smell: the growth belongs in the ticket artifact or
+  the spec.
+- Module size: a CI file-size ceiling per module, labelled honestly as a
+  *proxy* for "one concept per module" (the concept rule itself is
+  unmeasurable and is deleted as a rule). (V1's `factory.ts`: 4,439
+  lines, five subsystems — analysis §2.3.)
+- Every new table, history kind, capability tag, or budget is a reviewed
+  addition with a named question it answers (§6.2) — and the §6.2 table
+  count is a CI assertion over the schema, so the count cannot drift
+  silently.
+- Features carry off switches: switches live in a registry the dispatcher
+  consults, and CI flips each registered switch in a test. A feature that
+  cannot be disabled is not merged.
 
 ---
 
@@ -1226,16 +1475,26 @@ lifts it; nothing in this document unfreezes anything.
 Cutover follows the V1 analysis §3.5:
 
 1. **Archive, don't migrate.** V1 tickets archive to GitHub under the
-   verified-archive model; V2 starts with an empty board and an empty log.
+   verified-archive model; V2 starts with an empty board and an empty
+   history.
 2. **Runner protocol is the bridge.** The Mac runner fleet carries over;
    it is the interface kept compatible longest.
 3. **V1 stays read-only** until the cutover test passes.
-4. **The cutover test (a metric, not a date): V2 merges 20 consecutive
-   tickets unattended, at a cost per merged PR at or below V1's December
-   baseline**, with zero invariant violations and zero owner interventions
-   in the routine path. Until then V2 is a sandbox (build order step 2),
-   then pointed at finance-harness measuring cycle time, rework rate and
-   cost per merge (step 3).
+4. **The cutover test (a metric, not a date), pre-registered before it
+   starts:** V2 merges **20 consecutive tickets** — consecutive means 20
+   tickets reaching `merged` in a row; a ticket that parks on budget
+   exhaustion (the system working as designed) or that Leo stops does not
+   break the streak, an invariant violation or a routine-path human rescue
+   does — with **zero invariant violations** and **no human action beyond
+   the initial `Approve` and owner-lane approvals** (approvals are the
+   design's own gates, not interventions). Cost: at or below an absolute
+   per-merged-PR ceiling **Leo sets before the test starts** — no V1
+   per-PR baseline exists to derive one from (the December data gives a
+   burn incident, not a per-PR number), so "at or below V1's baseline" is
+   struck as unfalsifiable. Judged by §4's own standard, an unmeasurable
+   gate returns INCONCLUSIVE forever. Until the test passes, V2 is a
+   sandbox (build order step 2), then pointed at finance-harness measuring
+   cycle time, rework rate and cost per merge (step 3).
 
 ---
 
@@ -1250,12 +1509,13 @@ New from this document:
 
 | # | Decision | Options / recommendation |
 |---|---|---|
-| D1 | Where does this document live? | (a) Exempt `docs/architecture.md` in `text-budget.sh` and move it there; (b) keep in `research/`. **Recommend (a)** with a line cap sized for a design doc (e.g. 2,000) — the budget's purpose is stopping prose-as-spec, and §0/Law 3 already assigns truth to the specs |
-| D2 | Design stage timing | v0: ticket + approval is the plan gate (§3.3). A separate `Plan.tla` design stage is post-v0. **Recommend: v0 as written** — one loop proven before a second gate exists |
-| D3 | `MaxNoChange` no-progress budget | Add the third DoorDash budget to `Ticket.tla`, or rely on `MaxWork` alone. **Recommend: add it** — `BuildNoChange` loops are the one cycle `MaxWork` doesn't clearly bound today |
-| D4 | Sandbox strength at v0 | Docker for all jobs, or Lima VMs for owner-lane jobs from day one (§3.9). **Recommend: Docker at v0**, Lima when the first secret-touching tier exists |
-| D5 | Merge shape at v0 | Per-ticket pinned merges (DESIGN.md as written) vs carrying V1's staging train + bisection forward immediately (§3.11, §5.5). **Recommend: per-ticket at v0**; the train arrives as `Factory.tla` with evidence from v0's merge metrics |
-| D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | Durable Object SQLite storage vs D1 — either hosts the same two tables, with the DO as single writer in both cases. Cloudflare KV is excluded (eventual consistency breaks CAS). **Recommend: DO storage** — one writer should own its store; D1 as read replica if UI load ever demands it |
+| D1 | Where does this document live? | (a) Exempt `docs/architecture.md` in `text-budget.sh` and move it there; (b) keep in `research/`. **Recommend (a)** with a line cap sized for a design doc (e.g. 2,000) **and an expiry date on the exemption** (§8) — the budget's purpose is stopping prose-as-spec, and §0/Law 3 already assigns truth to the specs |
+| D2 | Design stage timing | v0: ticket + approval is the only plan gate (§3.3), or a spec'd design stage now. **Recommend (flipped in review): a `plan` phase prefix for risk-path and owner-lane tickets at v0** — plan approval is one of the three human gates the V1 analysis names, distinct from approving a ticket's existence; collapsing them means design flaws surface at build/review time, the most expensive place, and `Approve`'s budget reset refunds the rework a bad plan already burned. Low-risk tickets may stay ticket+approval, recorded as a scoped exception. Leo rules |
+| D3 | `MaxNoChange` no-progress budget | **Recommend: strike it (review-traced, §3.5).** Every cycle back into a build already burns `MaxWork` or `MaxEnv`; the counter would be vacuous or double-counting, and risks parking healthy tickets. The live budget question is the *per-ticket CI counter* for `UpdateBranch` (§3.5, PROPOSED) — rule on that instead |
+| D4 | Sandbox strength at v0 | Docker for all jobs, or Lima VMs from day one (§3.9). **Recommend (flipped in review): Lima for all v0 jobs.** v0's only repos are the governance repo and then finance-harness — the first tier that exists *is* the protected tier, and the blast radius is the host's identities (reviewer App, model key), which don't vary by tier. §3.9 already budgets VM start inside the job's wall-clock. Leo rules the risk posture |
+| D5 | Merge shape at v0 | Per-ticket pinned merges (DESIGN.md as written) vs carrying V1's staging train + bisection forward immediately (§3.11, §5.5). **Recommend (flipped in review): the train** — per-ticket into staging, batch promotion to main. The evidence order in v0.2 was inverted: the train is the *proven* shape (V1 analysis §1.6: cut CI burn, main always a previously validated SHA, natural bisect unit), while per-ticket strict-base merging at Dec 4 volume (54 PRs/day) is O(N²) CI reruns via `UpdateBranch` — the currency V1 went broke on. Leo rules |
+| D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **Recommend: Durable Object SQLite storage, conditional on a built-and-tested owner break-glass** (an owner-authenticated admin action that force-writes a fact, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test). Only DO storage makes §3.2's one-transaction guarantee (fact CAS + history append + outbox row) literally true; D1 is itself a single Durable Object behind an RPC, so it buys no scale at v0 volume and adds a second consistency model. The honest cost: DO storage has no external SQL console — V1's freeze was *finished* by direct D1 writes when the API refused, and that path doesn't exist here without the break-glass. Fallback if Leo won't fund the break-glass: D1, chosen openly for operability. Cloudflare KV is excluded (eventual consistency breaks CAS) |
+| D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | Shape is DECIDED (listener = structured data, §5.6). Remaining: in v0, designed-now-built-later, or out? `DESIGN.md` currently says out for v0. **Recommend: design now, build post-v0** — the listener shape is cheap to spec alongside `Factory.tla`, but v0's one-ticket loop should prove itself before it gains a graph |
 
 Process decisions are Leo's alone; everything else in this document is
 open to reviewer challenge on evidence.
@@ -1296,4 +1556,4 @@ marked *defect* (contradicts spec/DESIGN.md or leaves a hole), *question*
 Verdicts: APPROVE / CHANGES_REQUESTED at the PR's head, as usual. Leo
 merges; nobody else does.
 
-*End of DRAFT v0.1.*
+*End of DRAFT v0.3.*
