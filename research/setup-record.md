@@ -24,4 +24,13 @@ Stage 1 is complete with the two deferrals named above. Issue 10 is unblocked.
 | 2.2 Keep-awake choice | Awake whenever the runner is running (Leo's choice, 2026-12-06): the runner holds a `caffeinate` assertion for its whole lifetime; Leo stops the runner when he wants the Mac to sleep. |
 | 2.3 Runner user | Deviation from the script, Leo's call: instead of creating `factory-runner`, reuse the existing V1 factory user `fafactoryctory` (uid 503). Verified: not in the `admin` group (`id` output read), and `sudo -u fafactoryctory limactl --version` returns 2.3.0. `fhworker` was passed over — it also carries SSH access and the finance-harness setup. Recorded risk: the reused home may still contain V1-era agent configuration; V2 jobs run inside Lima VMs, not in this home. |
 
-Stage 2 is complete. It unblocks nothing until issue 13 starts.
+| 2.4 Model login | Leo's own Claude account (his choice over a factory-only account, 2026-12-06). Claude Code 2.1.337 installed for `fafactoryctory`. Token minted with `claude setup-token` on 2026-12-06, expires 2027-12-06; stored only at `/Users/fafactoryctory/.factory/model-token`. All three checks passed: `stat` shows `-rw-------` owned by `fafactoryctory`; no `ANTHROPIC_*` variables in that user's environment; a clean-environment call carrying the token answered `ok` on `claude-opus-5-5`. Renewal reminder set for 2027-11-22. Revocation, recorded now so nobody searches under pressure: there is no CLI command — claude.ai, Settings, Claude Code, Authorization tokens, revoke the entry (Settings, Account, "log out of all sessions" also invalidates it); afterwards verify with the same test call, which must fail. |
+
+Stage 2 is complete (2.1 to 2.4).
+
+## Stage 3 — Cloudflare and the model
+
+| Step | Result |
+| --- | --- |
+| 3.1 Cloudflare account | The V1 board's account. Leo created the token `Muse` (Edit Cloudflare Workers template with the Zone policy removed), scoped to that account, no expiry; it lives in Muse's Secure Vault as the deploy connector. The older Cloudflare credential Muse holds cannot deploy Workers — verified: the probe deploy was refused ("No access to the specified resource"). With the new token the check PASSED: an empty Worker `factory-v2-probe` with a SQLite-backed Durable Object (`new_sqlite_classes`) deployed and was then deleted, so SQLite-backed Durable Objects are available on this account's plan. |
+| 3.2 Model payment (D11) | Subscription token — Leo's ruling, 2026-12-06; executed as step 2.4. The design was revised for it on the design branch (no model proxy, no dollar spend limits in v0). Steps 3.3 to 3.5 proceed on the revised text when the server exists. |
