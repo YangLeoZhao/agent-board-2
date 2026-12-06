@@ -4,12 +4,15 @@
 #   \* expect: pass                  TLC finds no error
 #   \* expect: violates <Invariant>  TLC must find exactly that violation
 # A negative control that stops failing means a safeguard has become vacuous.
+# A cfg with PROPERTIES must show TLC checked them on the complete state space.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 jar=${TLA2TOOLS:-.tools/tla2tools.jar}
 gha=${GITHUB_ACTIONS:-false}
 mkdir -p .tlc
 fail=0
+summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+printf '| config | expect | result |\n|---|---|---|\n' >> "$summary"
 for cfg in spec/*.cfg; do
   name=$(basename "$cfg" .cfg)
   module=${name%%.*}
@@ -26,14 +29,17 @@ for cfg in spec/*.cfg; do
     *) false ;;
   esac
   ok=$?
+  if [[ $ok -eq 0 ]] && grep -q '^PROPERTIES' "$cfg" &&
+     ! grep -q 'Checking temporal properties for the complete state space' "$log"; then ok=1; fi
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
     echo "ok   $line"
     [[ $gha == true ]] && echo "::notice title=$name::$line"
   else
-    echo "FAIL $line"; tail -n 40 "$log"
+    echo "FAIL $line"; cat "$log"
     [[ $gha == true ]] && echo "::error title=$name::$line%0A$(tail -n 40 "$log" | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"}{print}')"
     fail=1
   fi
+  echo "| $name | $expect | $([[ $ok -eq 0 ]] && echo ok || echo FAIL): exit $code, ${states:-no state count} |" >> "$summary"
 done
 exit $fail
