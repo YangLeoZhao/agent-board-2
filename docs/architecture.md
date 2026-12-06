@@ -15,12 +15,13 @@ findings applied throughout; §7 rows that overclaimed downgraded to what
 the mechanisms actually deliver; D2/D4/D5 recommendations flipped on
 evidence, D3's struck, D6 conditioned — all six remain Leo's to rule (§10).
 
-**Placement note.** Leo asked for this at `docs/architecture.md`. It lives in
-`research/` for now because `scripts/text-budget.sh` caps every non-research
-markdown file at 60 lines (250 total) and this document is necessarily long.
-Moving it to `docs/` requires a budget exemption — that is Decision D1 in §10.
-Its long-term fate is anyway distillation: settled parts move into `DESIGN.md`
-and `spec/*.tla`, and this file shrinks or is archived.
+**Placement note.** This document lives at `docs/architecture.md` under a
+formal exemption in `scripts/text-budget.sh` (D1, DECIDED by Leo, Dec 6,
+2026): its own cap is 2,000 lines, it is excluded from the 250-line total,
+and the exemption **expires 2027-06-30** — after that date the script
+applies the normal 60-line budget until the exemption is deliberately
+renewed. Its long-term fate is anyway distillation: settled parts move
+into `DESIGN.md` and `spec/*.tla`, and this file shrinks or is archived.
 
 **Relationship to existing documents.**
 
@@ -1540,8 +1541,9 @@ Law 1, does not exist (v0.3 — the failure-modes review found three of
 these stated as prose in v0.2):
 
 - Text budget: enforced by `scripts/text-budget.sh` today; this document's
-  exemption (D1) is a dated, expiring budget entry, not a precedent —
-  exceptions that never expire are how V1's carve-outs became load-bearing.
+  exemption (D1, DECIDED) is a dated budget entry in that script, expiring
+  2027-06-30, not a precedent — exceptions that never expire are how V1's
+  carve-outs became load-bearing.
 - Prompts ≤ 60 lines, enforced by the same budget script. A prompt that
   grows is a design smell: the growth belongs in the ticket artifact or
   the spec.
@@ -1602,7 +1604,7 @@ New from this document:
 
 | # | Decision | Options / recommendation |
 |---|---|---|
-| D1 | Where does this document live? | (a) Exempt `docs/architecture.md` in `text-budget.sh` and move it there; (b) keep in `research/`. **Recommend (a)** with a line cap sized for a design doc (e.g. 2,000) **and an expiry date on the exemption** (§8) — the budget's purpose is stopping prose-as-spec, and §0/Law 3 already assigns truth to the specs |
+| D1 | Where does this document live? | **DECIDED by Leo (Dec 6, 2026): formal exemption.** The document lives at `docs/architecture.md`; `scripts/text-budget.sh` carries the exemption (2,000-line cap, excluded from the 250-line total, **expiring 2027-06-30**, after which the normal budget applies until renewed) |
 | D2 | Design stage timing | **DECIDED by Leo (Dec 6, 2026): plan stage at v0 for risk-path and owner-lane tickets** (§3.3); low-risk stays ticket+approval as a scoped exception. Spec change (`Plan.tla` / `Ticket.tla` extension) precedes build |
 | D3 | `MaxNoChange` no-progress budget | **DECIDED by Leo (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
 | D4 | Sandbox strength at v0 | **DECIDED by Leo (Dec 6, 2026): Lima VMs for all v0 jobs** (§3.9). Docker rejected: v0's repos are the governance repos and the blast radius is the host's identities, which don't vary by tier |
