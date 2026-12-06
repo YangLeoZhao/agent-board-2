@@ -22,8 +22,10 @@ const KEPT = [
 
 class Config {
   readonly graph: string;
+  readonly name: string;
   readonly cfg = new Map<string, TlaValue>(); // the constants, read from the cfg so the two cannot drift
-  constructor(readonly name: string) {
+  constructor(name: string) {
+    this.name = name;
     this.graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
     for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
       this.cfg.set(m[1]!, parseValue(m[2]!));

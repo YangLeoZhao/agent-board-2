@@ -1,0 +1,128 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { fillTemplate } from "./agent.ts";
+import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
+import { loadedFromExit } from "./mac.ts";
+import { copyTree } from "./sandbox.ts";
+
+const DIFF = `diff --git a/src/a.ts b/src/a.ts
+index 1..2 100644
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -1,4 +1,5 @@
+ line 1
+-line 2
++line two
++++plus
+ line 3
+@@ -10,2 +11,3 @@ function f() {
+ ten
++eleven
+ twelve
+diff --git a/gone.ts b/gone.ts
+deleted file mode 100644
+--- a/gone.ts
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+diff --git a/new.ts b/new.ts
+new file mode 100644
+--- /dev/null
++++ b/new.ts
+@@ -0,0 +1,2 @@
++a
++b
+`;
+
+describe("changedLines", () => {
+  test("names the new-side lines each file adds, and nothing for a deleted file", () => {
+    expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["new.ts", new Set([1, 2])]]));
+  });
+});
+
+describe("parseReview", () => {
+  const lines = changedLines(DIFF);
+  const ok = (v: object) => expect(parseReview(JSON.stringify(v), lines)).toEqual(v);
+  const bad = (text: string) => expect(parseReview(text, lines)).toBeNull();
+
+  test("accepts findings on changed lines", () => {
+    ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x" }, { path: "new.ts", line: 2, text: "y" }] });
+    ok({ verdict: "approve", findings: [] });
+  });
+
+  test("refuses anything else", () => {
+    bad("not json");
+    bad("[]");
+    bad(JSON.stringify({ verdict: "approve" }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "context line" }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "gone.ts", line: 1, text: "deleted" }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: "3", text: "x" }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "" }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2001) }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x", severity: 1 }] }));
+  });
+});
+
+describe("what goes into the sandbox", () => {
+  test("never any .git, however it is spelled", () => {
+    for (const p of [".git", ".git/config", "a/.git/hooks/x", ".GIT/config", ".Git", ".g‌it/config"]) {
+      expect(keepBuild(p), p).toBe(false);
+      expect(keepReview(p), p).toBe(false);
+    }
+    expect(keepBuild(".github/workflows/ci.yml")).toBe(true);
+  });
+
+  test("a build leaves out the settings and MCP files only", () => {
+    for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".Claude/Settings.json", ".MCP.json"]) {
+      expect(keepBuild(p), p).toBe(false);
+    }
+    for (const p of ["CLAUDE.md", ".claude", ".claude/commands/x.md", "sub/.mcp.json"]) expect(keepBuild(p), p).toBe(true);
+  });
+
+  test("a review also leaves out every CLAUDE.md and every .claude directory", () => {
+    for (const p of ["CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md"]) {
+      expect(keepReview(p), p).toBe(false);
+    }
+    for (const p of ["README.md", "docs/CLAUDE.md.bak"]) expect(keepReview(p), p).toBe(true);
+  });
+});
+
+describe("fillTemplate", () => {
+  const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
+  test("fills each placeholder as one whole argument", () => {
+    expect(fillTemplate(["c", "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}", "--", "{prompt}"], fill))
+      .toEqual(["c", "--model", "M", "--effort", "high", "--max-turns", "9", "--", "P"]);
+  });
+  test("refuses any other brace", () => {
+    expect(() => fillTemplate(["{token}"], fill)).toThrow(/not a placeholder/);
+    expect(() => fillTemplate(["--model={model}"], fill)).toThrow(/not a placeholder/);
+  });
+});
+
+describe("loadedFromExit", () => {
+  test("reads launchctl's exit code", () => {
+    expect(loadedFromExit(0)).toBe(true);
+    expect(loadedFromExit(113)).toBe(false);
+    expect(() => loadedFromExit(5)).toThrow(/exited 5/);
+  });
+});
+
+describe("copyTree", () => {
+  test("copies contents, the execute bit and links, never setuid or other mode bits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "copy-"));
+    const src = join(dir, "src");
+    mkdirSync(src);
+    writeFileSync(join(src, "run"), "#!/bin/sh\n");
+    chmodSync(join(src, "run"), 0o4775);
+    writeFileSync(join(src, "secret"), "s");
+    chmodSync(join(src, "secret"), 0o600);
+    symlinkSync("/etc/hostname", join(src, "link"));
+    await copyTree(src, join(dir, "dst"), () => true);
+    expect(statSync(join(dir, "dst", "run")).mode & 0o7777).toBe(0o755);
+    expect(statSync(join(dir, "dst", "secret")).mode & 0o7777).toBe(0o644);
+    expect(readFileSync(join(dir, "dst", "run"), "utf8")).toBe("#!/bin/sh\n");
+    expect(readlinkSync(join(dir, "dst", "link"))).toBe("/etc/hostname");
+  });
+});

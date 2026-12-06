@@ -1,0 +1,382 @@
+// One leased job: the build steps and the review steps. The runner writes the
+// result from what it mechanically observed. No field is copied from model
+// output except review findings, which are validated first; the session's
+// last message is the `note`, for the owner, and decides nothing.
+//
+// Trust boundary: the host holds the GitHub token and its own clone. The
+// sandbox gets a copy of the tree with its own throwaway git; the host moves
+// file contents only and never reads the sandbox's `.git`, so no hook or
+// config written in the sandbox can run on the host.
+//
+// failed_step: `clone` is anything before the session (clone, sandbox, inputs),
+// `model` the session and what it produced, `push` the commit, the push and
+// the pull request. A failed session is always `model` here: telling a failing
+// account from a failing session is the probe's job (issue 15).
+
+import { createHash } from "node:crypto";
+import { constants as C } from "node:fs";
+import { lstat, mkdir, open, readdir, readFile, readlink, rm, rmdir, writeFile } from "node:fs/promises";
+import { join, normalize } from "node:path";
+import type {
+  BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
+} from "../core/types.ts";
+import { VERDICTS } from "../core/types.ts";
+import { runAgent, type Fill, type Outcome } from "./agent.ts";
+import { Git, type PullRequests } from "./git.ts";
+import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+
+export interface JobDeps {
+  grant: LeaseGrant;
+  config: Config;
+  sandboxes: Sandboxes;
+  modelToken: string; // the subscription token, for the agent only
+  promptRoot: string; // where `inputs.prompt.file` is found
+  workDir: string; // a fresh host directory for this job
+  gitUrl: string; // the remote of `inputs.repo`
+  githubToken: () => string;
+  pulls: PullRequests;
+  signal: AbortSignal; // aborted when the lease is lost
+}
+
+export class LeaseLost extends Error {}
+
+class StepFailed extends Error {
+  readonly step: BuildFailedStep;
+  readonly outcome: Outcome | null;
+
+  constructor(step: BuildFailedStep, cause: unknown, outcome: Outcome | null = null) {
+    super(`${step}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.step = step;
+    this.outcome = outcome;
+  }
+}
+
+// ---------------------------------------------------------------- what the sandbox sees
+
+// Names compare as a case-insensitive file system and git's HFS+ check see
+// them, so `.GIT` or `.g‌it` cannot pass for something else.
+const IGNORABLE = /[‌-‏‪-‮⁪-⁯﻿]/g;
+const parts = (rel: string) => rel.split("/").map((p) => p.normalize("NFC").replace(IGNORABLE, "").toLowerCase());
+
+// The repository's own configuration, which would make the agent run hooks or
+// connect servers. Left out going in, ignored coming back.
+const WITHHELD = new Set([".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]);
+// A review also leaves out every instruction file, so a change cannot
+// instruct its own reviewer.
+const INSTRUCTIONS = new Set(["claude.md", "claude.local.md"]);
+
+export const keepBuild: Keep = (rel) => {
+  const p = parts(rel);
+  return !p.includes(".git") && !WITHHELD.has(p.join("/"));
+};
+
+export const keepReview: Keep = (rel) => {
+  const p = parts(rel);
+  return keepBuild(rel) && !p.includes(".claude") && !INSTRUCTIONS.has(p.at(-1)!);
+};
+
+const all: Keep = () => true;
+
+// ---------------------------------------------------------------- the job
+
+export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
+  let sandbox: Sandbox | null = null;
+  const kill = () => void sandbox?.destroy();
+  d.signal.addEventListener("abort", kill);
+  const sandboxFor = async () => {
+    sandbox = await d.sandboxes.create();
+    if (d.signal.aborted) kill();
+    return sandbox;
+  };
+  try {
+    await mkdir(d.workDir, { recursive: true });
+    return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
+  } finally {
+    d.signal.removeEventListener("abort", kill);
+    await (sandbox as Sandbox | null)?.destroy();
+    await rm(d.workDir, { recursive: true, force: true });
+  }
+}
+
+async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
+  if (d.signal.aborted) throw new LeaseLost();
+  try {
+    return await fn();
+  } catch (e) {
+    if (d.signal.aborted) throw new LeaseLost();
+    throw e instanceof StepFailed ? e : new StepFailed(name, e);
+  }
+}
+
+async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<BuildResult> {
+  const { inputs, head_at_lease, main_sha } = d.grant;
+  const git = hostGit(d);
+  try {
+    const { sandbox, fill, before } = await step(d, "clone", async () => {
+      const fill = await promptFill(d, d.config.models.effort);
+      await git.clone();
+      // A new PR starts from main. An existing one from exactly the head the lease saw.
+      const start = inputs.pr_number === null ? main_sha : need(head_at_lease, "head_at_lease");
+      await git.need(start);
+      await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
+      if (inputs.context.cause === "conflict") await mergeMain(git, inputs.context.main_sha);
+      const before = await manifest(git.dir, keepBuild);
+      const sandbox = await sandboxFor();
+      await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
+      await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "context.json": JSON.stringify(inputs.context, null, 2) });
+      return { sandbox, fill, before };
+    });
+
+    const { outcome, changed } = await step(d, "model", async () => {
+      const outcome = await session(d, sandbox, d.config.agent.build, fill);
+      const out = join(d.workDir, "out");
+      await sandbox.copyOut(sandbox.work, out, keepBuild);
+      await clearKept(git.dir, keepBuild);
+      await copyTree(out, git.dir, keepBuild);
+      const changed = changes(before, await manifest(git.dir, keepBuild));
+      const { max_files, max_bytes } = inputs.limits;
+      if (changed.files > max_files || changed.bytes > max_bytes) {
+        throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
+      }
+      return { outcome, changed };
+    });
+    if (changed.files === 0) return buildResult(inputs, null, null, outcome);
+
+    return await step(d, "push", async () => {
+      await git.run(["add", "-A"]);
+      const t = inputs.ticket;
+      const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${d.grant.job}\n`;
+      await git.run(["commit", "-q", "-F", "-"], message);
+      const sha = (await git.run(["rev-parse", "HEAD"])).trim();
+      // A ticket with no PR yet has nothing to protect: the branch is the
+      // factory's own, and an earlier lease may have pushed to it and died.
+      await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
+      const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
+      return buildResult(inputs, sha, pr, outcome);
+    });
+  } catch (e) {
+    if (!(e instanceof StepFailed)) throw e;
+    return { ...buildResult(inputs, null, null, e.outcome), failed_step: e.step };
+  }
+}
+
+async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<ReviewResult> {
+  const { inputs, main_sha } = d.grant;
+  const sha = d.grant.head_at_lease ?? "";
+  const git = hostGit(d);
+  try {
+    const { sandbox, fill, lines } = await step(d, "clone", async () => {
+      const fill = await promptFill(d, d.config.models.effort);
+      const head = need(d.grant.head_at_lease, "head_at_lease");
+      await git.clone();
+      await git.need(head);
+      await git.need(main_sha);
+      await git.run(["checkout", "-q", "--detach", head]);
+      const base = (await git.run(["merge-base", main_sha, head])).trim();
+      // Paths as they are, so a finding can name a file with a non-ASCII name.
+      const diff = await git.run(["-c", "core.quotePath=false", "diff", base, head]);
+      const sandbox = await sandboxFor();
+      await sandbox.copyIn(git.dir, sandbox.work, keepReview);
+      await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "diff.patch": diff });
+      return { sandbox, fill, lines: changedLines(diff) };
+    });
+
+    return await step(d, "model", async () => {
+      const outcome = await session(d, sandbox, d.config.agent.review, fill);
+      const file = join(d.workDir, "review.json");
+      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, all)
+        .then(() => readRegular(file, REVIEW_MAX), () => null);
+      const verdict = text === null ? null : parseReview(text, lines);
+      if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
+      return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage };
+    });
+  } catch (e) {
+    if (!(e instanceof StepFailed)) throw e;
+    if (e.step === "push") throw e; // a review pushes nothing
+    return { sha, verdict: null, findings: [], failed_step: e.step, note: e.outcome?.note ?? null, usage: e.outcome?.usage ?? null };
+  }
+}
+
+// ---------------------------------------------------------------- steps
+
+function hostGit(d: JobDeps): Git {
+  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal });
+}
+
+function need(sha: string | null, what: string): string {
+  if (sha === null) throw new Error(`the lease has no ${what}`);
+  return sha;
+}
+
+// The prompt file, word for word, checked against the hash the job recorded.
+async function promptFill(d: JobDeps, effort: string): Promise<Fill> {
+  const { file, hash } = d.grant.inputs.prompt;
+  const rel = normalize(file);
+  if (rel.startsWith("..") || rel.startsWith("/")) throw new Error(`prompt ${file} is outside the factory`);
+  const text = await readFile(join(d.promptRoot, rel), "utf8");
+  if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error(`prompt ${file} does not match its hash`);
+  const { model, limits } = d.grant.inputs;
+  return { "{prompt}": text, "{model}": model, "{effort}": effort, "{max_turns}": String(limits.max_turns) };
+}
+
+// Main merged in, with any conflict markers left in the tree for the agent.
+async function mergeMain(git: Git, main: string): Promise<void> {
+  await git.need(main);
+  await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
+  await git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+}
+
+// Writes the job's data files into the sandbox, and gives the sandbox's tree
+// its own throwaway git so the agent can use git inside.
+async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, string>): Promise<void> {
+  const dir = join(d.workDir, "job");
+  await mkdir(dir);
+  for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+  await sandbox.copyIn(dir, sandbox.job, all);
+  const init = "git init -q && git add -A && git -c user.name=sandbox -c user.email=sandbox@sandbox.invalid commit -q --allow-empty -m base";
+  const r = await sandbox.exec(["sh", "-c", init], {
+    cwd: sandbox.work, env: { PATH: sandbox.path, HOME: sandbox.home, LANG: "C.UTF-8" }, timeoutMs: 300_000,
+  });
+  if (r.code !== 0) throw new Error("the sandbox's git init failed");
+}
+
+async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
+  const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
+  if (!outcome.ok) throw new StepFailed("model", "the session failed", outcome);
+  return outcome;
+}
+
+function ticketText(inputs: JobInputs): string {
+  return `# T${inputs.ticket.id}: ${inputs.ticket.title}\n\n${inputs.ticket.body}\n`;
+}
+
+function firstLine(s: string): string {
+  return s.split("\n")[0]!.trim();
+}
+
+function buildResult(inputs: JobInputs, pushed: string | null, pr: number | null, o: Outcome | null): BuildResult {
+  return { pushed, pr_number: pr ?? inputs.pr_number, failed_step: null, note: o?.note ?? null, usage: o?.usage ?? null };
+}
+
+// ---------------------------------------------------------------- trees
+
+interface Entry {
+  id: string;
+  size: number;
+}
+
+export async function manifest(root: string, keep: Keep, rel = "", out = new Map<string, Entry>()): Promise<Map<string, Entry>> {
+  for (const name of await readdir(join(root, rel))) {
+    const r = rel === "" ? name : `${rel}/${name}`;
+    if (!keep(r)) continue;
+    const p = join(root, r);
+    const st = await lstat(p);
+    if (st.isDirectory()) await manifest(root, keep, r, out);
+    else if (st.isSymbolicLink()) {
+      const target = await readlink(p);
+      out.set(r, { id: `link:${target}`, size: Buffer.byteLength(target) });
+    } else if (st.isFile()) {
+      const hash = createHash("sha256").update(await readFile(p)).digest("hex");
+      out.set(r, { id: `${st.mode & 0o111 ? "exec" : "file"}:${hash}`, size: st.size });
+    }
+  }
+  return out;
+}
+
+// Files added, changed or removed, and the bytes of what was added or changed.
+export function changes(before: Map<string, Entry>, after: Map<string, Entry>): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  for (const [r, e] of after) {
+    if (before.get(r)?.id !== e.id) {
+      files++;
+      bytes += e.size;
+    }
+  }
+  for (const r of before.keys()) if (!after.has(r)) files++;
+  return { files, bytes };
+}
+
+// Removes every kept entry of the host's tree, leaving `.git` and the
+// withheld files, so the copy that comes back replaces it exactly.
+async function clearKept(root: string, keep: Keep, rel = ""): Promise<void> {
+  for (const name of await readdir(join(root, rel))) {
+    const r = rel === "" ? name : `${rel}/${name}`;
+    if (!keep(r)) continue;
+    const p = join(root, r);
+    if ((await lstat(p)).isDirectory()) {
+      await clearKept(root, keep, r);
+      await rmdir(p).catch(() => {}); // still holds a withheld file
+    } else await rm(p);
+  }
+}
+
+const REVIEW_MAX = 1 << 20;
+
+async function readRegular(file: string, max: number): Promise<string> {
+  const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
+  try {
+    const st = await f.stat();
+    if (!st.isFile() || st.size > max) throw new Error(`${file} is not a regular file under ${max} bytes`);
+    return await f.readFile("utf8");
+  } finally {
+    await f.close();
+  }
+}
+
+// ---------------------------------------------------------------- the review file
+
+// The new-side lines each file's diff adds: the lines a finding may name.
+export function changedLines(diff: string): Map<string, Set<number>> {
+  const lines = new Map<string, Set<number>>();
+  let file: Set<number> | null = null;
+  let inHunk = false;
+  let n = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      file = null;
+      inHunk = false;
+    } else if (!inHunk && line.startsWith("+++ ")) {
+      const path = line.slice(4);
+      file = path.startsWith("b/") ? new Set() : null;
+      if (file !== null) lines.set(path.slice(2), file);
+    } else if (line.startsWith("@@ ")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      inHunk = m !== null;
+      n = m === null ? 0 : Number(m[1]);
+    } else if (inHunk && line.startsWith("+")) {
+      file?.add(n++);
+    } else if (inHunk && line.startsWith(" ")) {
+      n++;
+    }
+  }
+  return lines;
+}
+
+const FINDING_TEXT_MAX = 2000;
+
+export function parseReview(text: string, lines: Map<string, Set<number>>): { verdict: Verdict; findings: Finding[] } | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!exactKeys(v, ["verdict", "findings"])) return null;
+  const { verdict, findings } = v as { verdict: unknown; findings: unknown };
+  if (!(VERDICTS as readonly unknown[]).includes(verdict) || !Array.isArray(findings)) return null;
+  if (verdict === "changes" && findings.length === 0) return null;
+  for (const f of findings) {
+    if (!exactKeys(f, ["path", "line", "text"])) return null;
+    const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
+    if (typeof path !== "string" || typeof line !== "number" || typeof text !== "string") return null;
+    if (text === "" || text.length > FINDING_TEXT_MAX || !lines.get(path)?.has(line)) return null;
+  }
+  return { verdict: verdict as Verdict, findings: findings as Finding[] };
+}
+
+function exactKeys(v: unknown, keys: string[]): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const own = Object.keys(v);
+  return own.length === keys.length && keys.every((k) => own.includes(k));
+}
