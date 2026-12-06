@@ -445,14 +445,15 @@ artifacts, never transcripts.
   not the build session's transcript. CI consumes the exact tree. The merge
   step consumes CI's result + the review record + the approval record. A
   phase cannot be waved through by a confident summary (DoorDash).
-- **PROPOSED — spec change first: a design stage.** `DESIGN.md` lists "a
-  design stage" under *Not in version 0*. Leo's principle as walked through
-  includes LLM-drafted plans gated before build. The v0.2 reading was:
-  ticket + approval *is* the plan gate. The review recommends flipping
-  that for risk-path and owner-lane tickets (D2, §10): a `plan` phase
-  prefix reusing `Approve`'s hash-binding via a `planOk` flag. Until Leo
-  rules, the v0 reading stands as written and the tension is decided, not
-  drifted into.
+- **Design stage — DECIDED by Leo (Dec 6, 2026, 00:02 EST); spec change
+  still required.** `DESIGN.md` lists "a design stage" under *Not in
+  version 0*; Leo's principle as walked through includes LLM-drafted
+  plans gated before build, and he has ruled: **risk-path and owner-lane
+  tickets get a plan stage at v0** — a `plan` phase prefix (draft →
+  checked → approved → build) reusing `Approve`'s hash-binding via a
+  `planOk` flag. Low-risk tickets keep ticket + approval as the plan
+  gate, recorded as a scoped exception. The spec work (a `Plan.tla` or a
+  `Ticket.tla` extension) comes before the build, per the header rule.
 
 **V1 failure killed.** Work starting from under-specified tickets and
 mid-flight prose instructions (the driver re-reading a 39,654-char
@@ -568,7 +569,12 @@ retry.
   with an open PR is a *normal* path (the current head stays the
   candidate), so the counter risks parking healthy tickets. **D3 (§10):
   rely on `MaxWork`/`MaxEnv`; revisit only if a future action re-enters
-  a job without passing through either.**
+  a job without passing through either. DECIDED by Leo (Dec 6, 2026,
+  00:02 EST), on the condition that the cycles stay auditable — they
+  do by construction: every `BuildNoChange`, rework, and env retry is a
+  history row (§6.1) and `work_used`/`env_used` are facts (§6.2), so a
+  no-progress pattern is a query over history — visible in §3.10's
+  metrics and available to any retro — without being a gate.**
 - **PROPOSED — spec change first: kill the `UpdateBranch` bounce; test
   the merged result once, at merge time.** As specced today,
   `UpdateBranch` increments nothing and bounces every in-`merge` ticket
@@ -1586,8 +1592,8 @@ New from this document:
 | # | Decision | Options / recommendation |
 |---|---|---|
 | D1 | Where does this document live? | (a) Exempt `docs/architecture.md` in `text-budget.sh` and move it there; (b) keep in `research/`. **Recommend (a)** with a line cap sized for a design doc (e.g. 2,000) **and an expiry date on the exemption** (§8) — the budget's purpose is stopping prose-as-spec, and §0/Law 3 already assigns truth to the specs |
-| D2 | Design stage timing | v0: ticket + approval is the only plan gate (§3.3), or a spec'd design stage now. **Recommend (flipped in review): a `plan` phase prefix for risk-path and owner-lane tickets at v0** — plan approval is one of the three human gates the V1 analysis names, distinct from approving a ticket's existence; collapsing them means design flaws surface at build/review time, the most expensive place, and `Approve`'s budget reset refunds the rework a bad plan already burned. Low-risk tickets may stay ticket+approval, recorded as a scoped exception. Leo rules |
-| D3 | `MaxNoChange` no-progress budget | **Recommend: strike it (review-traced, §3.5).** Every cycle back into a build already burns `MaxWork` or `MaxEnv`; the counter would be vacuous or double-counting, and risks parking healthy tickets. The live budget question is the *per-ticket CI counter* for `UpdateBranch` (§3.5, PROPOSED) — rule on that instead |
+| D2 | Design stage timing | **DECIDED by Leo (Dec 6, 2026): plan stage at v0 for risk-path and owner-lane tickets** (§3.3); low-risk stays ticket+approval as a scoped exception. Spec change (`Plan.tla` / `Ticket.tla` extension) precedes build |
+| D3 | `MaxNoChange` no-progress budget | **DECIDED by Leo (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
 | D4 | Sandbox strength at v0 | Docker for all jobs, or Lima VMs from day one (§3.9). **Recommend (flipped in review): Lima for all v0 jobs.** v0's only repos are the governance repo and then finance-harness — the first tier that exists *is* the protected tier, and the blast radius is the host's identities (reviewer App, model key), which don't vary by tier. §3.9 already budgets VM start inside the job's wall-clock. Leo rules the risk posture |
 | D5 | Merge shape at v0 | Per-ticket pinned merges (DESIGN.md as written) vs carrying V1's staging train + bisection forward immediately (§3.11, §5.5). **Recommend (flipped in review): the train** — per-ticket into staging, batch promotion to main. The evidence order in v0.2 was inverted: the train is the *proven* shape (V1 analysis §1.6: cut CI burn, main always a previously validated SHA, natural bisect unit), while per-ticket strict-base merging at Dec 4 volume (54 PRs/day) is O(N²) CI reruns via `UpdateBranch` — the currency V1 went broke on. Leo rules |
 | D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **Recommend: Durable Object SQLite storage, conditional on a built-and-tested owner break-glass** (an owner-authenticated admin action that force-writes a fact, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test). Only DO storage makes §3.2's one-transaction guarantee (fact CAS + history append + outbox row) literally true; D1 is itself a single Durable Object behind an RPC, so it buys no scale at v0 volume and adds a second consistency model. The honest cost: DO storage has no external SQL console — V1's freeze was *finished* by direct D1 writes when the API refused, and that path doesn't exist here without the break-glass. Fallback if Leo won't fund the break-glass: D1, chosen openly for operability. Cloudflare KV is excluded (eventual consistency breaks CAS) |
