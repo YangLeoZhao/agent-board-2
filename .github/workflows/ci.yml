@@ -11,12 +11,49 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+        with:
+          fetch-depth: 0
+      # The model-check result depends only on the specs and the TLC
+      # tooling, never on the implementation. When none of those files
+      # changed, skip the TLC runs but still report green: this job is a
+      # required status check, so it must always report. Any doubt about
+      # what changed means run the check.
+      - id: changes
+        run: |
+          run=true
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$BASE_SHA"; head="$GITHUB_SHA"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            base="$BEFORE_SHA"; head="$GITHUB_SHA"
+          else
+            base=""; head=""
+          fi
+          if [[ -n "$base" && "$base" != "0000000000000000000000000000000000000000" ]]; then
+            if files=$(git diff --name-only "$base" "$head" 2>/dev/null); then
+              if printf '%s\n' "$files" | grep -qE '^spec/|^scripts/(tlc|tlc-graph|fetch-tlc)\.sh$|^\.github/workflows/ci\.yml$'; then
+                run=true
+              else
+                run=false
+              fi
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "model-check needed: $run"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+      - if: steps.changes.outputs.run != 'true'
+        run: echo "::notice title=model-check::skipped - no spec or TLC tooling files changed"
+      - if: steps.changes.outputs.run == 'true'
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-      - run: scripts/fetch-tlc.sh
-      - run: scripts/tlc.sh
+      - if: steps.changes.outputs.run == 'true'
+        run: scripts/fetch-tlc.sh
+      - if: steps.changes.outputs.run == 'true'
+        run: scripts/tlc.sh
   text-budget:
     runs-on: ubuntu-latest
     timeout-minutes: 5
