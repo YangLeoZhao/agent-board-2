@@ -179,9 +179,23 @@ V1 solved this in its runner config with `prevent_sleep`, which holds a `caffein
 **Check.** With the token, a deploy of an empty Worker named `factory-v2-probe` succeeds, and deleting it succeeds.
 **Record** the account name and the plan. Never the token.
 
-### 3.2 How model sessions are paid for (decision)
+### 3.2 How model sessions are paid for (decision D11)
 
-This step is filled in by the design's section on the agent program. It is the one decision in this walkthrough with a large effect on cost. Do not start it until that section is merged.
+**Why.** Every build and review is a Claude Code session on Claude Opus 5.5. Something has to pay for it, and where that credential lives decides whether the sandbox stays free of secrets. Design §9 and §15, D11.
+
+**Ask Leo to choose.** Give him both rows, and the numbers.
+
+| Option | Gets | Costs |
+|---|---|---|
+| An API key, held only by the server's proxy (recommended, and what the design is written for) | the sandbox never holds a real credential. Every call is metered, so each job has a spend limit and the month has a cap. A model outage is seen as a status code and is not charged to the ticket | pay per token. V1's recorded token counts for 22 merged tickets price out at a median of about $2 and a 90th percentile of about $5 per merged ticket at Opus 5.5 list prices |
+| A Claude subscription token, as V1 uses | a flat monthly cost | the token must sit inside the virtual machine, where the model's own code and the repository's hooks can read it, because Claude Code's bare mode does not read subscription logins. Usage limits show up only as text in the output. There is no per-job spend limit. The design and issues 13 and 15 would have to change first |
+
+If Leo chooses the subscription, stop the walkthrough here and tell him the design needs a revision before stage 3 continues.
+
+**If he chooses the API key, Leo does.** In the Claude Console: creates a workspace used only by the factory, sets a monthly spend limit on it, and creates one API key in it. He stores the key as the Worker secret `MODEL_API_KEY` in step 3.3. He does not paste it into chat or set it on the Mac. Confirm the Console's current names for these settings before you tell him where to click.
+
+**Check.** After step 3.3, a request through the deployed proxy with a test job token gets a model response, and the same request sent straight to the model API with that job token is refused. The Console shows the spend limit on the workspace.
+**Record** the choice, the workspace name and the spend limit. Never the key.
 
 ### 3.3 The Worker's secrets
 
@@ -194,7 +208,7 @@ This step is filled in by the design's section on the agent program. It is the o
 | `BUILDER_APP_KEY` | step 1.3 |
 | `REVIEWER_APP_KEY` | step 1.3 |
 | `GITHUB_WEBHOOK_SECRET` | a new random value Leo generates. He enters the same value in step 3.4 |
-| the model credential | step 3.2 |
+| `MODEL_API_KEY` | step 3.2 |
 | `OWNER_TOKEN` | a new random value. It is the bearer token for Leo's command-line client |
 
 **Check.** `wrangler secret list` shows every name. It never shows values.

@@ -109,11 +109,13 @@ Neither can push to main.
 
 **Job contract.** The runner, not the model, writes the result:
 
-- build: `{pushed: sha|null, pr_number: n|null, failed_step: "clone"|"model"|"push"|null}`
+- build: `{pushed: sha|null, pr_number: n|null, failed_step: "clone"|"model"|"push"|null,
+  note}`
 - review: `{sha, verdict: "approve"|"changes"|null, findings: [{path, line, text}],
-  failed_step: "clone"|"model"|null}`
+  failed_step: "clone"|"model"|null, note}`
 
 The failure class comes from the mechanical step that failed, never from prose.
+`note` is the session's last message, shown to the owner and never parsed.
 
 ## Spec to code
 

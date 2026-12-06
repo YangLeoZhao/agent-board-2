@@ -389,6 +389,7 @@ it requeues the same job (see the table below).
 | `result` | json? | The accepted report (§3.7) | |
 | `outcome` | enum? | `pushed`, `no-change`, `model-failed`, `approve`, `changes` | which Ticket action it became |
 | `spend_micro` | int | Model spend so far, from the proxy | |
+| `api_failed` | bool | The last model call the proxy forwarded for this job failed at the model API: rate limited, overloaded, or refused the key | chooses `BuildEnvFail` over `BuildFail` |
 | `created_seq` | seq | | |
 | `settled_seq` | seq? | | |
 
@@ -447,6 +448,7 @@ Lease and Ticket. Each row is one event, and it is one action in each spec.
 | Report: verdict approve | `Deliver` ok | `ReviewApprove` | none |
 | Report: verdict changes | `Deliver` ok | `ReviewChanges` | `work` |
 | Report: failed before or after the session, or the review session failed | `Deliver` fail | `BuildEnvFail` or `ReviewEnvFail` | `envs` |
+| Report: build session failed, and `api_failed` is set | `Deliver` fail | `BuildEnvFail` | `envs`. The model API was down, so the change is not charged |
 | Lease expired | `Expire` | `BuildEnvFail` or `ReviewEnvFail` | `envs` |
 | Owner held the ticket, or its PR closed | `Cancel` | `Edit`, `Stop` or `PrClosed` | none |
 
@@ -519,7 +521,8 @@ except review findings, which are validated first.**
 Build:
 
 ```json
-{"pushed": "<sha>" | null, "pr_number": 57 | null, "failed_step": "clone" | "model" | "push" | null}
+{"pushed": "<sha>" | null, "pr_number": 57 | null, "failed_step": "clone" | "model" | "push" | null,
+ "note": "..." | null}
 ```
 
 Review:
@@ -527,8 +530,14 @@ Review:
 ```json
 {"sha": "<sha reviewed>", "verdict": "approve" | "changes" | null,
  "findings": [{"path": "src/a.ts", "line": 40, "text": "..."}],
- "failed_step": "clone" | "model" | null}
+ "failed_step": "clone" | "model" | null, "note": "..." | null}
 ```
+
+`note` is the session's last message, cut to 2,000 characters. It is shown to
+the owner beside the job and is never parsed. It is how a session says "I
+could not do this because the ticket contradicts itself" without that
+sentence deciding anything. V1 had the agent write `blocked: ...` to a file
+that the runner then acted on.
 
 | `failed_step` | Covers | Class |
 |---|---|---|
@@ -747,7 +756,19 @@ event and job.
   "repo": {"name": "owner/name", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
   "budgets": {"max_work": 2, "max_env": 3},
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
-  "agent": "claude-code",
+  "agent": {
+    "max_turns": 150,
+    "build": ["claude", "-p", "--bare", "--output-format", "stream-json", "--verbose",
+              "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
+              "--permission-mode", "acceptEdits",
+              "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep",
+              "--no-session-persistence", "--", "{prompt}"],
+    "review": ["claude", "-p", "--bare", "--output-format", "stream-json", "--verbose",
+               "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
+               "--permission-mode", "acceptEdits",
+               "--allowedTools", "Bash", "Read", "Write", "Glob", "Grep",
+               "--no-session-persistence", "--", "{prompt}"]
+  },
   "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
   "limits": {
     "build": {"wall_s": 2700, "spend_micro": 5000000},
@@ -1462,13 +1483,26 @@ read of main. No field of any payload reaches `step`.
 
 <!-- delete-when: server/proxy.ts -->
 
-`/proxy/*` on the Worker forwards model API calls and adds the model key. The
-caller presents a job's proxy token. The proxy checks that the job's lease is
-still live and that the requested model is the job's model. It reads usage from
-each response, and adds the cost to `jobs.spend_micro` and
-`factory.month_spend_micro`. It refuses a call once the job is over its spend
-limit, which ends the session as `failed_step: "model"`. Crossing the monthly
-limit raises `SpendCapHit`.
+`/proxy/*` on the Worker forwards model API calls and adds the model key. It
+is the gateway Claude Code is pointed at (§9), so it serves the paths Claude
+Code calls: `/v1/messages`, and `/v1/messages/count_tokens`. It passes the
+`anthropic-version` and `anthropic-beta` headers through unchanged, and streams
+the response.
+
+The caller presents a job's proxy token in the `X-Api-Key` header. The proxy
+replaces it with the real key, which exists nowhere else. It checks that the
+job's lease is still live and that the requested model is the job's model.
+
+It reads usage from each response, prices it from `prices` in config, and adds
+the cost to `jobs.spend_micro` and `factory.month_spend_micro`. It refuses a
+call once the job is over its spend limit, which ends the session as
+`failed_step: "model"`. Crossing the monthly limit raises `SpendCapHit`.
+
+It also records how the model API answered. When the last call for a job
+ended in a rate limit, an overload or a refused key, it sets
+`jobs.api_failed`. That is a status code the proxy saw, not a message anyone
+parsed, and it is what stops a model outage from being charged to the change
+(§3.4).
 
 ---
 
@@ -1606,6 +1640,7 @@ CREATE TABLE jobs (
   outcome       TEXT CHECK (outcome IN
                 ('pushed', 'no-change', 'model-failed', 'approve', 'changes')),
   spend_micro   INTEGER NOT NULL DEFAULT 0,
+  api_failed    INTEGER NOT NULL DEFAULT 0,
   created_seq   INTEGER NOT NULL,
   settled_seq   INTEGER,
 
@@ -1730,8 +1765,8 @@ server acts on.
    from `main_sha`. Existing PR: check out `head_at_lease`. If `cause` is
    `conflict`, merge main in and leave the conflict markers in the tree.
 2. Copy the tree into a new sandbox.
-3. Start the model session with `prompts/build.md`, the ticket text, and the
-   job's `context`. Enforce the wall-clock limit. Heartbeat throughout.
+3. Write `/job/ticket.md` and `/job/context.json`, and start the agent
+   program with `prompts/build.md`. Enforce the wall-clock limit. Heartbeat throughout.
 4. Copy the tree back. If nothing changed, report `pushed: null`.
 5. If the change exceeds the diff limits, report `failed_step: "model"`.
 6. Commit on the host with a fixed author and message: `T<id>: <title>`, and
@@ -1753,12 +1788,72 @@ A failure in steps 1 to 2 is `clone`. In 3 to 5, `model`. In 6 to 8, `push`.
 2. Copy the tree, the diff and the ticket text into a new sandbox. The tree is
    read-only. There is no build transcript, no earlier review, and no GitHub
    access.
-3. Start the model session with `prompts/review.md` and the review model. It
-   writes one file, `review.json`.
+3. Write `/job/ticket.md` and `/job/diff.patch`, and start the agent program
+   with `prompts/review.md` and the review model. It writes one file,
+   `/job/review.json`.
 4. Validate the file on the host: the schema, the verdict, and that every
    finding names a path and line the diff changed. An invalid file is
    `failed_step: "model"`.
 5. Report `{sha: head_at_lease, verdict, findings}`.
+
+**The agent program.** The model session is Claude Code in headless mode, one
+fresh process per job, started inside the sandbox. This is what V1's runner
+does, and V1's best idea here is kept: **the command is data.** `agent.build`
+and `agent.review` in config (§3.13) are argument lists with four
+placeholders, `{prompt}`, `{model}`, `{effort}` and `{max_turns}`, each
+filling one whole argument. Any other brace is a config error. Changing how
+the agent is started is a config change with a diff, and a test can swap in a
+scripted program with the same interface.
+
+Its environment inside the sandbox is exactly:
+
+| Variable | Value |
+|---|---|
+| `ANTHROPIC_BASE_URL` | the model proxy (§7.4) |
+| `ANTHROPIC_API_KEY` | the job's proxy token. It works only for this lease, only for this job's model, and only up to the job's spend limit |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`: no updates, no telemetry, so the network can be limited to the proxy |
+| `PATH`, `HOME`, `LANG`, `TERM` | plain values |
+
+**Instructions and data are kept apart.** The `{prompt}` argument is the
+prompt file, word for word. Everything that varies is a file under `/job/`
+that the prompt points at: `ticket.md`, `context.json`, and for a review
+`diff.patch`. A ticket's text, a reviewer's findings and a CI log are data
+the model reads. They are never spliced into the instruction.
+
+**Reading the outcome.** The runner looks at three mechanical things and
+nothing else:
+
+| The runner sees | It concludes |
+|---|---|
+| exit code 0, and the last line of output is a `result` message with `subtype: "success"` | the session finished. A build: look at the tree. A review: validate `review.json` |
+| any other exit code or subtype, no `result` line, or the wall clock ran out | `failed_step: "model"` |
+| the `result` message's final text | the `note`, cut to 2,000 characters |
+
+Token counts and cost come from the proxy, which saw every call. The counts
+Claude Code prints about itself are kept as a cross-check and decide nothing.
+
+**Why `--bare`.** The repository under work is untrusted: its files were
+written by earlier model sessions and by anyone with push access. Without
+`--bare`, headless Claude Code runs the hooks in a project's
+`.claude/settings.json` and connects the MCP servers in its `.mcp.json`. With
+it, hooks, skills, MCP servers, memory and `CLAUDE.md` in the checkout are not
+loaded. Bare mode does not read subscription logins, which is one reason the
+credential is a key presented through the proxy (§15, D11).
+
+**From V1, kept and changed.**
+
+| V1's runner | V2 |
+|---|---|
+| Claude Code headless, started from an argument template in config | kept |
+| A scripted stand-in agent for drills | kept, as the test double |
+| An explicit tool list and a turn limit | kept |
+| The agent holds a GitHub token and a board key, and pushes, opens PRs, merges and posts by itself | the agent holds neither. The runner does git. Nothing a model can reach talks to GitHub or the server |
+| The agent reports its own result in a file: a PR URL, `MERGED <sha>`, `blocked: ...` | the runner reports what it observed. The agent's words are the `note` |
+| Policy lives in a 69,500-character workflow file the session is told to read and obey | none. The prompt is 60 lines and carries no rule the system depends on |
+| Isolation by a separate macOS user per account | one virtual machine per job |
+| A subscription token in the agent's environment | a job-scoped token for the proxy. The real credential never enters the sandbox |
+| Usage limits detected by matching phrases in the agent's output | the proxy sees the model API's status code |
+| Token counts read from the agent's own output | metered by the proxy |
 
 **Prompts.** `prompts/build.md` and `prompts/review.md`, at most 60 lines each
 under the text budget. A prompt gives the model its task and judgment guidance.
@@ -2109,8 +2204,8 @@ GitHub does not behave as §10 assumes.
 
 ## 15. Decisions
 
-Leo ruled D1 to D4, D8 and D9 on Dec 6, 2026. D5 to D7 and D10 are open, each
-with a recommendation.
+Leo ruled D1 to D4, D8 and D9 on Dec 6, 2026. D5 to D7, D10 and D11 are open,
+each with a recommendation.
 
 | # | Decision | Status | Outcome, and why |
 |---|---|---|---|
@@ -2122,8 +2217,9 @@ with a recommendation.
 | D5 | Dismiss approvals on new commits | Open | Recommended: on. It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
 | D6 | GitHub plan, and personal or organization repository | Open | Carried from `DESIGN.md`. Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
 | D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
-| D8 | Models, the agent program, and spend limits | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). Assumed, for Leo to confirm: the program the runner starts in the sandbox is Claude Code in headless mode. The spend limits stay placeholders until measured |
+| D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |
 | D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
+| D11 | How model sessions are paid for | Open | Recommended: an API key behind the proxy, as this document is written. V1 runs on subscription tokens instead. The difference is not only the bill. A subscription token would have to sit inside the sandbox, where model-written code and the repository's own hooks can read it, because Claude Code's bare mode does not read subscription logins. Limits would surface only as text, and there would be no per-job spend limit. What the key costs: V1's recorded token counts for 22 merged tickets price out at a median of about $2 and a 90th percentile of about $5 per merged ticket at Opus 5.5 list prices, taking a cache write at 1.25 times the input price. V1 built on Sonnet 5.5 and reviewed on Opus 5.5, so an all-Opus run may differ |
 
 ---
 

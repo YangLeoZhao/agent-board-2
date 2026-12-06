@@ -36,7 +36,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 | A sandbox repository, and the GitHub plan it needs for branch protection | 10, 17 | D6 |
 | Two GitHub Apps, builder and reviewer, installed on it, and their keys | 10, 12, 17 | |
 | The branch settings of design §10.1 applied to the sandbox | 10 | D5 |
-| A model API key with a spend cap. Confirmation that the program the runner starts in the sandbox is Claude Code in headless mode | 13, 15, 17 | D8 |
+| How model sessions are paid for, and the credential for it | 15, 17 | D11 |
 | The alert channel | 18 | D7 |
 | Lima installed on the Mac, and the runner allowed to use it | 14, 17 | D1 |
 | The cost ceiling per merge | 20 | |
@@ -74,7 +74,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 **Done when.**
 - CI is green with the new job.
 - A test reads the SQL block in design §8, extracts every `CHECK (x IN (...))` list, and asserts it equals the matching enum array. Enums cannot drift from the schema.
-- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, and a model that has no entry in the price table.
+- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, a model that has no entry in the price table, and an agent command with a placeholder other than `{prompt}`, `{model}`, `{effort}` and `{max_turns}`.
 
 **Not in this issue.** Any behaviour. Reducers, `step`, storage, HTTP.
 
@@ -437,7 +437,8 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `runner/job.ts`: the build steps and the review steps of design §9.
 - `runner/git.ts`: clone, branch, copy a tree in and out, commit, push with compare-and-swap, open a PR.
 - `runner/sandbox.ts`: the `Sandbox` interface with `create`, `copyIn`, `exec`, `copyOut`, `destroy`, and `LocalSandbox`, a plain directory and subprocess for tests. It refuses to start unless `RUNNER_UNSAFE_LOCAL=1`.
-- `runner/agent.ts`: the `Agent` interface that starts the model session inside a sandbox. One implementation that starts Claude Code in headless mode with the job's model (Claude Opus 5.5 by default) and effort, the proxy as its base URL and the job's proxy token as its only credential. And a scripted fake for tests.
+- `runner/agent.ts`: starts the agent program inside a sandbox from the command template in config (`agent.build`, `agent.review`), fills its four placeholders, sets its environment, captures its output, and reads the outcome. The program is Claude Code in headless mode, as in V1.
+- `runner/fake-agent`: a scripted stand-in with the same interface, as V1's `fake_agent.sh` was. It makes the edits, exit code and final message a test asks for.
 
 **How.**
 - **The host never reads the sandbox's `.git`.** The sandbox gets a copy of the tree with its own throwaway git. The host moves file contents only, and commits from its own clone.
@@ -447,7 +448,11 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A review writes one file. The runner validates its schema and that every finding names a changed line, then reports `{sha, verdict, findings}`.
 - `failed_step` is `clone` before the session, `model` during it, `push` after it.
 - On `live: false` from a heartbeat, kill the sandbox and discard the work.
-- Take Claude Code's flags and environment variables from its current documentation. Do not write them from memory.
+- **The agent's environment is exactly four things**: the proxy as `ANTHROPIC_BASE_URL`, the job's proxy token as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and plain `PATH`, `HOME`, `LANG`, `TERM`. Nothing from the host's environment is inherited.
+- **Instructions and data are kept apart.** The `{prompt}` argument is the prompt file, word for word. The ticket, the rework context and the diff are files under `/job/`. Nothing variable is spliced into the prompt.
+- **The outcome is read from three mechanical things**: the exit code, the `subtype` of the final `result` line of the output, and the wall clock. Anything but exit 0 with `subtype: "success"` is `failed_step: "model"`. The final message's text becomes the `note`, cut to 2,000 characters, and decides nothing.
+- Read V1's `scripts/runner/README.md` in `YangLeoZhao/agent-board` first. It is the starting point for the command template, the stand-in agent and keeping the Mac awake. Do not copy its security model: V1 isolates by macOS user and gives the agent its tokens, and V2 does neither.
+- Take Claude Code's flags and environment variables from its current documentation, not from memory, and confirm the template in design §3.13 against the installed version.
 
 **Done when**, against local git repositories, a fake server and the scripted agent:
 - A build that changes files reports the pushed SHA and the PR number. One that changes nothing reports `pushed: null`.
@@ -457,9 +462,12 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A hook and a config planted in the sandbox's `.git` are never executed by the host.
 - A findings file with a line outside the diff is reported as a failed session.
 - A lost lease kills the sandbox within one heartbeat.
+- A command template with an unknown placeholder is refused at start-up.
+- The stand-in agent drives every case above with no model and no network.
+- **Checked by hand on the Mac, with the output pasted**, against a local stand-in for the proxy: Claude Code started with `--bare` authenticates with only `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` set. A hook planted in the checkout's `.claude/settings.json` and a server in its `.mcp.json` do not run. The final `result` line has the fields the runner reads. With no terminal attached, a tool on the allowed list runs without a prompt and one off the list does not.
 - Design §9 is deleted.
 
-**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program: that it is Claude Code is an assumption Leo has yet to confirm.
+**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program.
 
 **Read first.** Design §3.5, §3.7, §7.2, §9.
 
@@ -505,17 +513,21 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **What.** `server/proxy.ts`, the `/proxy/*` route of design §7.4.
 
 **How.**
-- The caller presents a job's proxy token. Check that the job's lease is live and the requested model is the job's model.
+- It is the gateway Claude Code is pointed at, so it serves `/v1/messages` and `/v1/messages/count_tokens`, and passes `anthropic-version` and `anthropic-beta` through unchanged.
+- The caller presents a job's proxy token in `X-Api-Key`. Check that the job's lease is live and the requested model is the job's model, then replace the token with the real key.
 - Forward the call with the model key added, and stream the response through.
 - Read token usage from each response, price it from a table in config, and add it to the job's and the month's spend.
 - Refuse a call once the job is over its limit. That ends the session, and the runner reports `failed_step: "model"`.
 - Crossing the monthly limit records `SpendCapHit`, which halts the factory.
+- When a job's last call ended in a rate limit, an overload or a refused key at the model API, set `jobs.api_failed`. `step` then treats that job's failed session as an environment failure, so a model outage is not charged to the change.
 
 **Done when**, against a fake model API:
 - A valid token gets a streamed response. A token for a dead lease, and a request for another model, are refused.
 - Spend is accumulated across calls, and the first call over the limit is refused.
 - For Claude Opus 5.5, cost is computed from input, output and cache-read tokens at the config prices, and a test checks the arithmetic on a recorded response.
 - Crossing the monthly limit halts the factory with reason `spend`.
+- A 429 and a 529 from the fake model API each set `api_failed`, and a later success clears it.
+- Claude Code itself, pointed at the deployed proxy with a job token, completes a one-line session. Checked by hand, with the output pasted.
 - The model key appears in no response, log line or error.
 - Design §7.4 is deleted.
 
@@ -534,6 +546,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **What.** `prompts/build.md` and `prompts/review.md`.
 
 **How.**
+- The prompt is passed to the agent word for word, so it holds no placeholder. It tells the model where its inputs are: `/job/ticket.md`, `/job/context.json`, and for a review `/job/diff.patch`, with the verdict written to `/job/review.json`.
 - **Build**: make the change the ticket asks for and nothing else, run the project's own tests, and stop. If a rework context is given, address exactly it: the review's findings, the failed checks, or the merge conflict.
 - **Review**: judge the diff against the ticket text. Say `approve` or `changes`. Every finding names a file and a changed line and says what is wrong. Do not ask for work the ticket did not ask for.
 - A prompt contains no rule the system depends on. If removing a sentence could cause a wrong merge, that sentence belongs in code.
