@@ -160,8 +160,9 @@ Notes on the diagram:
 
 ### 1.3 Deployment shape
 
-- Server: Cloudflare Worker + Durable Object (the physical write store is
-  D6, §10; §3.2's shape holds either way). Hosting is `DESIGN.md` decision 4.
+- Server: Cloudflare Worker + Durable Object, with the DO's own SQLite
+  storage as the write store (D6, DECIDED — §10). Hosting is `DESIGN.md`
+  decision 4.
 - Runner fleet: Leo's Mac (16-inch Intel MacBook Pro) is the v0 fleet. The
   runner protocol is the interface kept stable longest (analysis §3.5), so
   more runners are a config change, not a redesign.
@@ -373,6 +374,10 @@ Neither table alone is the design; the pair is.
   (2) *semantic replay* — reducers re-run over recorded inputs, pinned to
   the recording's reducer version, serving §3.10's evaluation, never the
   storage gate. Transient keys (§3.2 registry) rebuild as absent/expired.
+  Storage replay is also the **migration path** (D6): if the physical
+  store ever changes, export the history, replay it into the new store,
+  and verify with test (1) — painful, but bounded, and built from parts
+  the design already requires for archival.
 - **Retention arithmetic.** At the sizing above (~5k recorded changes/day,
   old+new JSON ≈ 0.5–1 KB/row) history grows ~1–2 GB/year against a hard
   10 GB per-store cap — years of headroom, but a dated cliff if unmanaged.
@@ -1600,7 +1605,7 @@ New from this document:
 | D3 | `MaxNoChange` no-progress budget | **DECIDED by Leo (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
 | D4 | Sandbox strength at v0 | **DECIDED by Leo (Dec 6, 2026): Lima VMs for all v0 jobs** (§3.9). Docker rejected: v0's repos are the governance repos and the blast radius is the host's identities, which don't vary by tier |
 | D5 | Merge shape at v0 | **DECIDED by Leo (Dec 6, 2026): the staging train is the v0 shape** — per-ticket merges into staging, batch promotion to main, CI on the trial-merged result at the front of the queue (§3.5, §5.5) |
-| D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **Recommend: Durable Object SQLite storage, conditional on a built-and-tested owner break-glass** (an owner-authenticated admin action that force-writes a fact, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test). Only DO storage makes §3.2's one-transaction guarantee (fact CAS + history append + outbox row) literally true; D1 is itself a single Durable Object behind an RPC, so it buys no scale at v0 volume and adds a second consistency model. The honest cost: DO storage has no external SQL console — V1's freeze was *finished* by direct D1 writes when the API refused, and that path doesn't exist here without the break-glass. Fallback if Leo won't fund the break-glass: D1, chosen openly for operability. Cloudflare KV is excluded (eventual consistency breaks CAS) |
+| D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **DECIDED by Leo (Dec 6, 2026): Durable Object SQLite storage.** Leo's reason, in his words: state change + history entry + effect queued must be one transaction — only DO storage makes that literally true (D1 is itself a single Durable Object behind an RPC, so it buys no scale and weakens the guarantee). The recommendation's condition rides with the decision: a built-and-tested owner break-glass (owner-authenticated force-write, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test), because DO storage has no external SQL console and V1's freeze was finished by direct D1 writes. Future migration is accepted as painful but possible (Leo, same ruling): the path is history replay — export the history, replay it into the new store, verify with the storage-replay test (§3.2). Cloudflare KV is excluded (eventual consistency breaks CAS) |
 | D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | **DECIDED by Leo (Dec 6, 2026): design now, build one step at a time.** Shape was already decided (listener = structured data, §5.6); the listener spec rides with `Factory.tla`, and the build lands incrementally rather than as one graph-sized step |
 
 Process decisions are Leo's alone; everything else in this document is
