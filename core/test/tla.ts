@@ -208,6 +208,11 @@ export function setItems(v: TlaValue | undefined): readonly TlaValue[] {
   throw new Error(`TLA+: expected a set, got ${JSON.stringify(v)}`);
 }
 
+export function seqItems(v: TlaValue | undefined): readonly TlaValue[] {
+  if (typeof v === "object" && v.t === "seq") return v.items;
+  throw new Error(`TLA+: expected a sequence, got ${JSON.stringify(v)}`);
+}
+
 export function recField(v: TlaValue | undefined, field: string): TlaValue {
   if (typeof v === "object" && v.t === "rec") {
     const f = v.fields.get(field);
