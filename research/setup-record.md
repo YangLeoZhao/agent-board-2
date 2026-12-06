@@ -40,4 +40,5 @@ Stage 2 is complete (2.1 to 2.4).
 | Step | Result |
 | --- | --- |
 | F1 Alert channel (D7) | A GitHub issue, ruled by Leo 2026-12-06: the reviewer App opens an issue titled `ALERT: ...` mentioning Leo; closing the issue is the acknowledgement. Recorded here from design §15 and issue 18 (the earlier recording PR was closed unmerged). |
+| F1 alerts.repo | `YangLeoZhao/factory-sandbox` (Leo, 2026-12-06): bare minimum until the bare-bones factory is built. agent-board-2 was considered — alerts are about the factory, and its home is there — and deferred by Leo's call; revisit after the bare bones exist. |
 | F1 Cost ceiling | $20 per merge, ruled by Leo 2026-12-06, against the estimate from token counts. Leo does not expect it to bind, because sessions run on a subscription. From design §14 and issue 20. |
