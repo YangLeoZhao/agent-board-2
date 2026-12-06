@@ -28,6 +28,8 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 
 ## What only Leo can do
 
+`research/v2-setup-walkthrough.md` is the step-by-step script for these, written for Muse to walk Leo through. It is staged, so Leo is asked only for what the next issues need.
+
 | Needed | Blocks | Decision |
 |---|---|---|
 | Merge PR 3 | everything | |

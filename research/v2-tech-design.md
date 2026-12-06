@@ -1774,7 +1774,7 @@ bounds and the metrics show. An over-lenient one is caught by CI or not at all,
 which is why the merge gate is execution.
 
 **Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
-is one Lima virtual machine per job, following Leo's guidance on PR 1: a job
+is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
 that escapes a container on the Mac would reach the host's identities, and a
 VM boundary is the stronger one. VM start time counts inside the job's
 wall-clock limit, so its cost shows in the metrics.
