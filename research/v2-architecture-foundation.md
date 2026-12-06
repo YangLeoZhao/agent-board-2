@@ -212,13 +212,20 @@ The loop's contract:
   not taken — the loop defers with backoff (Optio's `deferWithBackoff`). V1
   acted on half-read state routinely; the Dec 5 overnight stall was a read/
   permission failure silently converted into "no merges marked."
-- **No I/O between snapshot and apply (Law-1 status).** External facts enter
-  only as recorded facts/history *before* the snapshot is taken; the decide
-  pass consumes recorded facts, never live reads, and each recorded external
-  fact carries the time it was observed (its staleness is data, §3.7). The
-  snapshot→decide→apply path performs no network I/O and no `await` —
-  enforced by an architecture test on `server/`. This is what makes the
-  snapshot a snapshot rather than a smear of reads across time.
+- **Decide is pure; apply checks the snapshot is still live.** Snapshot
+  assembly *does* read — current facts plus the external facts the
+  decisions need, each read recorded ok or failed (Optio's WorldSnapshot
+  does exactly this, GitHub reads included). The purity law sits on
+  **decide**: no I/O, no clock — the snapshot goes in, actions come out,
+  which is what makes decisions unit-testable and replayable. Safety sits
+  on **apply**: the snapshot carries a version watermark (the history
+  `seq`, §3.2), and a decision is published only if the watermark has not
+  moved since the snapshot was taken. Anything changed underneath →
+  the decision is invalidated, discarded, and the loop re-snapshots —
+  never forced through. (v0.3 briefly banned reads between snapshot and
+  apply instead; Leo's correction, Dec 5, 23:57 EST — the field's pattern
+  is snapshot → pure decide → liveness check at apply, and the ban made
+  torn reads a correctness problem the watermark check already solves.)
 - **Decide.** `core/` reducers are pure: snapshot in, candidate actions out.
   "Candidate" means the spec action's guard holds. Decide never mutates.
 - **Precedence is fixed** (so two enabled actions never race): human
@@ -233,16 +240,18 @@ The loop's contract:
   says), and within one ticket's human commands the order is `Stop` >
   `Edit` > `Approve`. Within a class, ticket order is by creation
   sequence. The precedence table is code, reviewed like code.
-- **Apply is compare-and-swap.** The snapshot's version is the history
-  `seq` high-water mark at snapshot time (§3.2). Apply validates the facts
-  it writes against their snapshot versions; a mismatch discards the
-  decision and the loop re-snapshots. Honest scope: inside the
-  single-writer DO, with no I/O between snapshot and apply, the check is
-  inert by construction — no interleaving exists for it to catch. It is
-  kept explicit because it is what makes the same reducer code safe if
-  the writer is ever split, and if that day comes the check must extend
-  to the action's *read set* (guard inputs), not only its write set —
-  per-key CAS on written keys alone admits write-skew.
+- **Apply is a liveness check, not a force.** Apply succeeds only if the
+  snapshot's watermark (history `seq` at snapshot time) is still the
+  current `seq` — i.e. *nothing* changed, not just the keys being
+  written. That breadth is deliberate: a guard may read a key the action
+  never writes (the factory hold is the standing example), and a per-key
+  CAS on written keys alone would let a merge decision publish into a
+  hold that landed mid-decision (write-skew). The cost is false
+  conflicts — a decision discarded because an unrelated ticket moved —
+  accepted at V2's write volume (thousands/day); if volume ever makes
+  them hurt, narrow the check to the action's read set, never to its
+  write set alone. Inside the single-writer DO the check is also what
+  keeps the same reducer code correct if the writer is ever split.
 - **Invariants are checked after every transition** (`DESIGN.md`, "Spec to
   code" §3). A violation stops the ticket, writes a fault, pings Leo. It
   never logs-and-continues.
@@ -312,8 +321,10 @@ Neither table alone is the design; the pair is.
   (`ticket` / `epic` / `initiative` / `job` / `lease` / `factory`),
   `entity_id`, `key`, `value` (JSON), `version` (per-key, incremented on
   every write), `updated_by`, `updated_at`. The reconciler's snapshot (§2)
-  is a read of the facts it needs; Apply is CAS on `version` — the write
-  lands only if the version is still the one the snapshot read.
+  is a read of the facts it needs, stamped with the history `seq` as its
+  watermark; Apply publishes only if that watermark is still current
+  (§2). Per-key `version` remains the storage-level counter — it is what
+  the client replica's conflict detection compares (§6.4).
   (`epic` / `initiative` are reserved in the enum but have **no v0
   writers** — §8 puts both post-v0; the shape is Leo's, the scope is
   `DESIGN.md`'s. Entity ids are never reused, so a recycled id can never
