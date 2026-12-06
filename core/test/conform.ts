@@ -1,0 +1,206 @@
+// The conformance check: for every state in TLC's graph and every action, the
+// set of next states the code computes equals the set of edges with that label.
+//
+// Three streaming passes, so memory grows with the number of states and edges,
+// never with the size of the file. Pass 1 numbers the states, hashes each one's
+// decoded form and packs the edges into typed arrays. Pass 2 runs the code on
+// every state and compares hashes. Pass 3 runs only on failure, to print the
+// states a failure names.
+import { createHash } from "node:crypto";
+import { readGraph } from "./graph.ts";
+import type { TlaState, TlaValue } from "./tla.ts";
+
+export interface Action<S> {
+  readonly name: string;
+  // The values each parameter ranges over; the check runs every combination.
+  readonly params: readonly (readonly unknown[])[];
+  readonly fn: (s: S, ...args: never[]) => S | null;
+}
+
+export interface ConformSpec<S> {
+  readonly graph: string;
+  readonly decode: (vars: TlaState) => S;
+  readonly actions: readonly Action<S>[];
+  readonly init?: readonly S[]; // the code's initial states, compared with TLC's
+  readonly ignore?: readonly string[]; // model-only variables, dropped before decode
+  readonly stutter?: readonly string[]; // labels left out of the check, such as Done
+  readonly maxFailures?: number;
+}
+
+export interface Failure {
+  readonly action: string;
+  readonly state: string; // TLC's id of the state, or "init"
+  readonly at: string; // the decoded state, as canonical JSON
+  readonly extra: readonly string[]; // next states the code computes and TLC lacks
+  readonly missing: readonly string[]; // next states TLC has and the code lacks
+}
+
+export interface Report {
+  readonly states: number;
+  readonly distinct: number; // distinct decoded states; less than states if the decoder loses information
+  readonly edges: number;
+  readonly labels: Readonly<Record<string, number>>;
+  readonly failures: readonly Failure[];
+  readonly ms: number;
+}
+
+// JSON with object keys sorted. Arrays keep their order: a decoder and the code
+// must agree on how a set is ordered.
+export function canon(x: unknown): string {
+  if (Array.isArray(x)) return `[${x.map(canon).join(",")}]`;
+  if (x !== null && typeof x === "object") {
+    const keys = Object.keys(x).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canon((x as Record<string, unknown>)[k])}`).join(",")}}`;
+  }
+  if (x === undefined) throw new Error("canon: undefined in a state");
+  return JSON.stringify(x);
+}
+
+function hash(s: string): string {
+  return createHash("sha256").update(s).digest("base64").slice(0, 22); // 132 bits
+}
+
+function* combos(params: readonly (readonly unknown[])[]): Generator<unknown[]> {
+  if (params.length === 0) {
+    yield [];
+    return;
+  }
+  const [first, ...rest] = params;
+  for (const v of first!) for (const tail of combos(rest)) yield [v, ...tail];
+}
+
+class Growable {
+  a = new Int32Array(1 << 16);
+  n = 0;
+  push(v: number): void {
+    if (this.n === this.a.length) {
+      const b = new Int32Array(this.a.length * 2);
+      b.set(this.a);
+      this.a = b;
+    }
+    this.a[this.n++] = v;
+  }
+}
+
+export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
+  const t0 = Date.now();
+  const ignore = new Set(spec.ignore ?? []);
+  const stutter = new Set(spec.stutter ?? []);
+  const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
+  const maxFailures = spec.maxFailures ?? 20;
+  const failures: Failure[] = [];
+  const decode = (vars: TlaState): S => {
+    const kept = new Map<string, TlaValue>();
+    for (const [k, v] of vars) if (!ignore.has(k)) kept.set(k, v);
+    return spec.decode(kept);
+  };
+
+  // Pass 1: number every state on first sight, hash it, and pack the edges.
+  const ids = new Map<string, number>();
+  const idOf: string[] = [];
+  const hashes: (string | undefined)[] = [];
+  const num = (id: string): number => {
+    let i = ids.get(id);
+    if (i === undefined) {
+      i = idOf.length;
+      ids.set(id, i);
+      idOf.push(id);
+      hashes.push(undefined);
+    }
+    return i;
+  };
+  const src = new Growable(), dst = new Growable(), act = new Growable();
+  const labels: Record<string, number> = {};
+  const inits: string[] = [];
+  for await (const item of readGraph(spec.graph)) {
+    if (item.kind === "state") {
+      const i = num(item.id);
+      if (hashes[i] !== undefined) throw new Error(`state ${item.id} appears twice in ${spec.graph}`);
+      hashes[i] = hash(canon(decode(item.vars)));
+      if (item.initial) inits.push(hashes[i]!);
+    } else {
+      labels[item.action] = (labels[item.action] ?? 0) + 1;
+      if (stutter.has(item.action)) continue;
+      const a = actionIx.get(item.action);
+      if (a === undefined) continue; // reported below, once per label
+      src.push(num(item.from));
+      dst.push(num(item.to));
+      act.push(a);
+    }
+  }
+  for (let i = 0; i < idOf.length; i++)
+    if (hashes[i] === undefined) throw new Error(`an edge names state ${idOf[i]}, which ${spec.graph} never defines`);
+  for (const [label, n] of Object.entries(labels))
+    if (!stutter.has(label) && !actionIx.has(label))
+      failures.push({ action: label, state: "graph", at: "", extra: [], missing: [`${n} edges labelled ${label}, which names no action`] });
+
+  // Group the edges by source state (a counting sort).
+  const start = new Int32Array(idOf.length + 1);
+  for (let e = 0; e < src.n; e++) start[src.a[e]! + 1]!++;
+  for (let i = 0; i < idOf.length; i++) start[i + 1]! += start[i]!;
+  const fill = start.slice(0, idOf.length);
+  const outDst = new Int32Array(src.n), outAct = new Int32Array(src.n);
+  for (let e = 0; e < src.n; e++) {
+    const k = fill[src.a[e]!]!++;
+    outDst[k] = dst.a[e]!;
+    outAct[k] = act.a[e]!;
+  }
+
+  // The initial states.
+  const need = new Map<string, string>(); // hash -> canonical JSON, filled by pass 3
+  const pending: { f: Failure; extra: string[]; missing: string[] }[] = [];
+  const record = (action: string, state: string, at: string, code: Map<string, string>, tlc: Set<string>): void => {
+    const extra = [...code].filter(([h]) => !tlc.has(h)).map(([, json]) => json);
+    const missing = [...tlc].filter((h) => !code.has(h));
+    if (extra.length === 0 && missing.length === 0) return;
+    if (failures.length + pending.length >= maxFailures) return;
+    for (const h of missing) need.set(h, "");
+    pending.push({ f: { action, state, at, extra, missing: [] }, extra, missing });
+  };
+  if (spec.init !== undefined) {
+    const code = new Map(spec.init.map((s) => [hash(canon(s)), canon(s)] as const));
+    record("Init", "init", "", code, new Set(inits));
+  }
+
+  // Pass 2: run every action on every state and compare.
+  let states = 0;
+  for await (const item of readGraph(spec.graph)) {
+    if (item.kind !== "state") continue;
+    states++;
+    const i = ids.get(item.id)!;
+    const s = decode(item.vars);
+    const tlc = spec.actions.map(() => new Set<string>());
+    for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
+    spec.actions.forEach((a, ai) => {
+      const code = new Map<string, string>();
+      for (const args of combos(a.params)) {
+        const next = a.fn(s, ...(args as never[]));
+        if (next !== null) {
+          const json = canon(next);
+          code.set(hash(json), json);
+        }
+      }
+      record(a.name, item.id, canon(s), code, tlc[ai]!);
+    });
+  }
+
+  // Pass 3, only on failure: find the states TLC has and the code lacks.
+  if (need.size > 0)
+    for await (const item of readGraph(spec.graph)) {
+      if (item.kind !== "state") continue;
+      const h = hashes[ids.get(item.id)!]!;
+      if (need.get(h) === "") need.set(h, `${canon(decode(item.vars))} (TLC state ${item.id})`);
+    }
+  for (const p of pending) failures.push({ ...p.f, missing: p.missing.map((h) => need.get(h) ?? h) });
+
+  const distinct = new Set(hashes).size;
+  return { states, distinct, edges: src.n, labels, failures, ms: Date.now() - t0 };
+}
+
+export function explain(f: Failure): string {
+  return [
+    `${f.action} differs at state ${f.state}${f.at ? `: ${f.at}` : ""}`,
+    ...f.extra.map((x) => `  the code also reaches ${x}`),
+    ...f.missing.map((x) => `  TLC also reaches ${x}`),
+  ].join("\n");
+}

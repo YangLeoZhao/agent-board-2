@@ -1170,26 +1170,6 @@ other holder", which is the Queue spec's `Grant`. `RequestMerge` waits for one
 reading taken after the grant. `CiBlame` and `Baseline` wait until main's
 state is known.
 
-### 5.2 Lease (`spec/Lease.tla`)
-
-<!-- delete-when: core/lease.ts -->
-
-<!-- actions:Lease -->
-| Action | Carried by | Guard | Effect |
-|---|---|---|---|
-| `Lease` | `LeaseGranted`, written when a runner asks for work | the runner holds no job and is not limited, a job is `queued`, the factory is not halted | job `leased`, `gen + 1`, `token := factory.next_token`, which then increases, `runner_id`, `leased_at`, `expires_at`, `head_at_lease := ticket.head_sha` |
-| `Finish` | runner side: the runner sends its report | the runner holds a job | a report is in flight. It may be delayed, repeated or reordered. The server learns of it only at `Deliver` |
-| `Crash` | runner side: the runner dies | the runner holds a job | nothing reaches the server. The lease stays live until `Expire` |
-| `LeaseLost` | the answer to a heartbeat | the runner's token is not the job's live token | the runner kills the sandbox and drops the job |
-| `Expire` | `LeaseExpired` | job `leased`, and the event's token is the live one | token released. Leases remain: job `queued`. None remain: job `parked` with `budget-env` |
-| `Cancel` | the same event as the Ticket action that ended the job: `Edit`, `Stop`, `PrClosed` | job `queued` or `leased` | job `parked` with `cancelled`, token released |
-| `Deliver` | `JobReported` | job `leased`, and the report carries the live token | an environment failure: as `Expire`. Anything else: job `succeeded`, `result` and `outcome` stored, token released |
-<!-- /actions -->
-
-The Lease spec lets the server expire a lease at any moment. The halt guard
-and the limited guard on `Lease` are extra. They remove fairness while they
-hold and affect no safety property.
-
 ### 5.3 From an observation to actions
 
 <!-- delete-when: core/observe.ts -->

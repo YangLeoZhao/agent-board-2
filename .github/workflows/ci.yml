@@ -36,3 +36,20 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx vitest run
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: scripts/fetch-tlc.sh
+      - run: npm ci
+      - run: scripts/tlc-graph.sh Lease spec/Lease.cfg
+      - run: npx vitest run -c vitest.conformance.config.ts --reporter=verbose --silent=false
