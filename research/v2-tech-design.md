@@ -55,7 +55,7 @@ flowchart LR
         DO --> OB["Effect executor<br/>and observer"]
     end
     OB -- "merge, update branch, rerun CI,<br/>read PR state" --> GH
-    OB -- "alerts" --> Alert["Owner's phone"]
+    OB -- "alert issues" --> GH
     OB -- "results as events" --> DO
     R -- "push branch, open PR<br/>(short-lived token)" --> GH
     R -- "model calls, on the subscription" --> M["Model API"]
@@ -714,7 +714,8 @@ post never delays a merge.
 ### 3.12 Fault
 
 A fault is something that needs the owner's attention. Raising one always
-produces an alert on a channel outside the factory.
+produces an alert. The channel is a GitHub issue (§15, D7): the lowest-lift
+choice, because the server already writes to GitHub.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -727,6 +728,7 @@ produces an alert on a channel outside the factory.
 | `resolved_seq` | seq? | The condition ended |
 | `notified_at` | ts? | Last alert sent |
 | `notify_count` | int | |
+| `issue_number` | int? | The alert issue opened for this fault |
 
 One fault is open per `(class, subject)`. A condition that repeats does not
 stack alerts.
@@ -748,12 +750,30 @@ stack alerts.
 again after 15 minutes, and again every 60 minutes until it is acknowledged or
 resolved. Acknowledging stops the alerts. It does not resolve the fault.
 
+**The alert is a GitHub issue.**
+
+| Moment | What happens on GitHub |
+|---|---|
+| A fault is raised | The reviewer App opens an issue titled `ALERT: <class> <subject>` in the repository named by `alerts.repo`. The body holds the fault's class, subject and codes, and mentions the owner, which is what makes GitHub notify his phone |
+| It is due again | A comment on the same issue, mentioning the owner again |
+| The owner acknowledges it | He closes the issue. The server reads that the issue is closed, the same way it reads a pull request, and records `FaultAcked` |
+| The condition ends first | The server comments that it is resolved and closes the issue |
+
+The body and comments are built from codes and ids. No text from a model
+goes into them, except a `model-account` fault's note, which is quoted as a
+note.
+
+The trade is stated: the channel rides on GitHub. If GitHub is down there is
+no alert, and nothing can merge either. The fault machinery does not change if
+the channel is swapped later: it sits behind `AlertPort`.
+
 `stuck` is the backstop. `Settles` proves the machine never stalls, so a stuck
 ticket means the code or the world is not behaving as the spec assumes.
 
 The factory cannot report its own death. A separate scheduled Worker reads
-`factory.tick_at` every 5 minutes and alerts on the same channel if it is more
-than 5 minutes old.
+`factory.tick_at` every 5 minutes. If it is more than 5 minutes old, that
+Worker opens the `ALERT: factory down` issue itself, with its own copy of the
+GitHub sign-in code and nothing else from the server.
 
 ### 3.13 Config
 
@@ -796,7 +816,7 @@ event and job.
     "sweep_active_s": 60, "sweep_job_s": 300,
     "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
   },
-  "alerts": {"channel": "<webhook name>", "repeat_s": [900, 3600]}
+  "alerts": {"repo": "owner/name", "mention": "<owner's GitHub login>", "repeat_s": [900, 3600]}
 }
 ```
 
@@ -830,8 +850,8 @@ own time and turn limits. A push to the PR by someone else can add a review on t
 | Identity | Held by | Can | Cannot |
 |---|---|---|---|
 | **Owner** | Leo | Every owner command (§7.1). Approve code-owner paths on GitHub | |
-| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease | Push PR branches, open PRs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
-| **Reviewer App** | Private key on the server only | Approve a PR and call the merge | Leave the server. No runner ever holds it |
+| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write | Push PR branches, open PRs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
+| **Reviewer App** | Private key on the server only. Permissions: Contents, Pull requests, Commit statuses, Actions and Issues, read and write, and Checks, read. Actions is what lets it rerun CI. Issues is what lets it open alerts | Approve a PR, call the merge, rerun CI, open and close alert issues | Leave the server. No runner ever holds it |
 | **Runner** | One credential per runner | Ask for work, heartbeat, report, for its own leases | Read tickets it does not hold, send owner commands |
 | **Model login** | A Claude subscription token, in a file on the runner's host that only the runner's user can read. The runner passes it into the sandbox for the length of a job | Run model sessions on the subscription | Reach GitHub or the server: the sandbox has no network route to either |
 
@@ -914,7 +934,7 @@ Every event kind, where it comes from, and the spec actions it can become.
 | `Halted` | `{reason, note?}` | `Halt` |
 | `Resumed` | `{}` | `Resume` |
 | `TicketArchived` | `{ticket}` | sets `archived`. Allowed only at rest |
-| `FaultAcked` | `{fault}` | marks the fault acknowledged |
+| `FaultAcked` | `{fault}` | marks the fault acknowledged. Also produced by the server when it reads that the fault's alert issue was closed |
 | `RunnerRegistered`, `RunnerDisabled` | `{name}` / `{runner}` | a runner row |
 
 **From runners** (§7.2).
@@ -1005,9 +1025,11 @@ reports the head that the first call made.
 **`RerunCi`** asks GitHub to run the failed required checks again on `sha`.
 **`ProbeMain`** reads the required checks on the tip of main. If they failed,
 it reruns them once before reporting red, so one flaky run on main does not
-halt the factory. **`Notify`** posts to the alert channel. **`PostStatus`**
-sets a commit status named `factory` on the head and, after a review, posts
-the findings as a PR comment. Neither is ever waited on.
+halt the factory. **`Notify`** opens, comments on or closes a fault's alert
+issue (§3.12). **`PostStatus`** sets a commit status named `factory` on the
+head and, after a review, posts the findings as one ordinary PR comment. It
+never opens a review thread: the branch rules require every thread to be
+resolved, so a thread would block the merge. Neither is ever waited on.
 
 **Rules for every effect.**
 
@@ -1501,7 +1523,8 @@ again". The runner keeps heartbeating until the report is answered.
 one thing: finding which PR to read. A `pull_request`, `pull_request_review`,
 `check_run`, `check_suite` or `status` delivery sets `observe_due` to now on
 the ticket with that PR number or that head SHA. A `push` to main triggers a
-read of main. No field of any payload reaches `step`.
+read of main. An `issues` delivery triggers a read of the open alert issues.
+No field of any payload reaches `step`.
 
 ### 7.4 Model access
 
@@ -1722,7 +1745,8 @@ CREATE TABLE faults (
   acked_seq     INTEGER,
   resolved_seq  INTEGER,
   notified_at   INTEGER,
-  notify_count  INTEGER NOT NULL DEFAULT 0
+  notify_count  INTEGER NOT NULL DEFAULT 0,
+  issue_number  INTEGER
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 ```
@@ -1760,7 +1784,13 @@ on.
 
 **The sandbox**
 
-- One per lease, created empty, destroyed after the report is accepted.
+- One per lease, started from a prepared image, destroyed after the report
+  is accepted. The image already holds the toolchain and a pinned version of
+  Claude Code, because a job's network cannot reach an installer.
+- The agent runs as a guest user that cannot become root. Lima's default
+  guest user can, so it is not that user. The network rule is set by root
+  before the agent starts, and the agent cannot change it. Without this the
+  fence around the token is a suggestion.
 - One credential, the model subscription token. No GitHub token, no server
   credential, no access to the host's files.
 - Network: the model API's hosts, and the package registries the repository's
@@ -1857,15 +1887,17 @@ text. V1 matched phrases in that text and parsed the reset time out of it.
 V2 does not read the text. It asks the account:
 
 1. After any failed session, the runner runs the `probe` command: one turn,
-   "reply ok", on the same token.
+   "reply ok", on the same token, in the same sandbox before it is destroyed.
+   Claude Code never runs on the host: the runner's macOS user is reused from
+   V1 and its home may hold old Claude configuration.
 2. The probe succeeds: the account works, so the session failed on its own
    merits. `failed_step: "model"`.
 3. The probe fails: the account is the problem. `failed_step: "account"`,
    which is an environment failure, so the change is not charged. The runner
    becomes **limited**.
 4. A limited runner takes no work. It tells the server so on every lease
-   request, and repeats the probe every `probe_s` seconds. The first probe
-   that succeeds ends the limit.
+   request, and repeats the probe every `probe_s` seconds, each time in a
+   fresh sandbox. The first probe that succeeds ends the limit.
 
 A limit costs one environment retry for the job that ran into it, and nothing
 for the tickets that wait. A `model-account` fault alerts Leo once, with the
@@ -1947,7 +1979,14 @@ which is why the merge gate is execution.
 is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
 that escapes a container on the Mac would reach the host's identities, and a
 VM boundary is the stronger one. VM start time counts inside the job's
-wall-clock limit, so its cost shows in the metrics.
+wall-clock limit, so its cost shows in the metrics. Measured on this Mac, an
+Intel MacBook Pro: 53 seconds from a cached image.
+
+The runner holds a `caffeinate` assertion for as long as it runs, as V1's
+runner did, so the Mac stays awake until Leo stops the runner. It runs as the
+macOS user `fafactoryctory`, reused from V1 by Leo's choice. V1's own runner
+must not be loaded on the same Mac: after each job it kills every process of
+its job user, which would include V2's runner and its virtual machines.
 
 The consequence is stated, not hidden: the factory builds and reviews only
 while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
@@ -1977,9 +2016,16 @@ second, independent lock on something the spec also guards.
 | A `CODEOWNERS` file on main | defines the owner's paths. In the factory's own repository it lists `spec/`, `core/`, `scripts/`, the config and the prompts | `ownerLane` |
 | CI runs on pull requests and on pushes to main | every head and every main commit has a result to read | `Baseline` |
 
-Where the repository belongs to an organization, one more: only the reviewer
-App may merge into main. Then nobody merges around the factory, and
-`merged-outside` cannot happen.
+One more setting is on in the sandbox and was not planned for: **every review
+conversation must be resolved before merging.** It is harmless as long as the
+factory never opens a review thread, which is why findings are posted as one
+ordinary comment (§4.3). Probe 14 checks both halves.
+
+Where the repository belongs to an organization, one more rule exists: only
+the reviewer App may merge into main. The sandbox is on Leo's personal
+account (§15, D6), where GitHub does not offer it. So a person with write
+access can merge around the factory. The factory detects that and reports it
+as `merged-outside`. It cannot prevent it.
 
 Protecting a branch of a private repository needs a paid GitHub plan. That is
 `DESIGN.md`'s open decision 1, and it still decides whether this section
@@ -2061,6 +2107,7 @@ outcome. They run in milestone 3, and again whenever a setting changes.
 | 11 | The CODEOWNERS matcher agrees with GitHub on a set of sample paths |
 | 12 | An installation token can be limited to one repository and to read-only |
 | 13 | A timed-out or cancelled workflow reports a conclusion other than `failure` |
+| 14 | With "conversations must be resolved" on, an ordinary PR comment does not block a merge, and an unresolved review thread does |
 
 A probe that fails is a design bug found before it is a production incident.
 
@@ -2226,7 +2273,10 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
 ### 13.5 Two more checks
 
 - **GitHub probes** (§10.4): the assumptions about GitHub, run against a real
-  repository.
+  repository. They run from a GitHub Actions workflow started by hand, with
+  a second private key per App kept as secrets of an Actions environment
+  that needs Leo's approval for every run. The keys the server uses are
+  write-only in Cloudflare's secret store and cannot be read by a script.
 - **`scripts/doc-check.py`**: this document's action tables against the specs,
   on every push.
 
@@ -2263,12 +2313,15 @@ pull request adds a file and deletes the section it replaces.
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
 | `prompts/` | `build.md` and `review.md` | |
-| `scripts/github-probes/` | the 13 probes | §10.4 |
+| `scripts/github-probes/` | the 14 probes | §10.4 |
 
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
-`merged` on a real repository with no owner action other than approvals, no
-invariant violation, and an estimated cost per merge under a ceiling Leo sets
-in advance.
+`merged` on a real repository with no owner action other than approvals, and
+no invariant violation. The cost ceiling is $20 per merge, against the
+estimate from token counts at list prices. Leo set it on Dec 6, 2026 and does
+not expect it to bind, since sessions run on a subscription. What a
+subscription does run out of is usage, so the run also reports how long the
+runner was limited.
 A ticket that parks on a budget does not break the streak. A rescue does.
 
 **Order of risk.** M1 is first because the whole approach rests on conformance
@@ -2281,8 +2334,7 @@ GitHub does not behave as §10 assumes.
 
 ## 15. Decisions
 
-Leo ruled D1 to D4, D8, D9 and D11 on Dec 6, 2026. D5 to D7 and D10 are open,
-each with a recommendation.
+Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 
 | # | Decision | Status | Outcome, and why |
 |---|---|---|---|
@@ -2291,9 +2343,9 @@ each with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | Open | Recommended: on. It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
-| D6 | GitHub plan, and personal or organization repository | Open | Carried from `DESIGN.md`. Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
-| D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
+| D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
+| D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |
 | D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
 | D11 | How model sessions are paid for | **Ruled** | A Claude subscription token, as in V1, for now. Consequences, all in §9: the token sits inside the sandbox, so it is fenced instead of absent. There is no per-job spend limit, only time and turn limits. Usage limits are found by a probe session. For scale: V1's recorded token counts for 22 merged tickets would price out at a median of about $2 and a 90th percentile of about $5 per merged ticket on an API key at Opus 5.5 list prices, taking a cache write at 1.25 times the input price |

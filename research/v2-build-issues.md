@@ -1,12 +1,20 @@
-# V2 build issues (draft)
+# V2 build issues
 
-**Status: draft for Leo, Dec 6, 2026. Not yet filed as GitHub issues.** Twenty issues that build the design in `research/v2-tech-design.md` ("the design" below). Each says why it exists, what to build, how to build it, and how anyone can tell it is done.
+**Status: filed on GitHub, Dec 6, 2026.** Twenty issues that build the design in `research/v2-tech-design.md` ("the design" below). Each says why it exists, what to build, how to build it, and how anyone can tell it is done. This file is the source: when an issue's text changes, it changes here first and the GitHub issue is updated to match.
 
-They assume PR 3 is merged, so the specs and the design are on main.
+The text below uses build numbers, 01 to 20. GitHub numbered the issues differently:
+
+| Build | GitHub | Build | GitHub | Build | GitHub | Build | GitHub |
+|---|---|---|---|---|---|---|---|
+| 01 | #6 | 06 | #14 | 11 | #18 | 16 | #8 |
+| 02 | #10 | 07 | #15 | 12 | #19 | 17 | #23 |
+| 03 | #11 | 08 | #16 | 13 | #20 | 18 | #24 |
+| 04 | #12 | 09 | #17 | 14 | #21 | 19 | #25 |
+| 05 | #13 | 10 | #7 | 15 | #22 | 20 | #26 |
 
 ## How the work is split
 
-Two tracks that touch different files, so two agents can work at once. Each agent builds one track and reviews the other's pull requests.
+Two tracks that touch different files. One builder can take them in order, or two can work at once.
 
 | Track | Issues | In one line |
 |---|---|---|
@@ -25,34 +33,37 @@ Two tracks that touch different files, so two agents can work at once. Each agen
     10, 16 (no code dependencies)    └─ 19 (after 08)
 ```
 
-Track A is one chain, because each step is proven on top of the last. Track B is mostly independent pieces. Issue 04 is small and off Track A's critical path, so whoever is free takes it.
+Track A is one chain, because each step is proven on top of the last. Track B is mostly independent pieces. Issue 04 is small and off Track A's critical path.
+
+**Where to start.** 01, then 02. Both need nothing from Leo.
 
 ## What only Leo can do
 
-`research/v2-setup-walkthrough.md` is the step-by-step script for these, written for Muse to walk Leo through. It is staged, so Leo is asked only for what the next issues need.
+`research/v2-setup-walkthrough.md` is the step-by-step script, written for Muse to walk Leo through. `research/setup-record.md` holds what has been done.
 
-| Needed | Blocks | Decision |
+| Needed | Blocks | State on Dec 6, 2026 |
 |---|---|---|
-| Merge PR 3 | everything | |
-| A sandbox repository, and the GitHub plan it needs for branch protection | 10, 17 | D6 |
-| Two GitHub Apps, builder and reviewer, installed on it, and their keys | 10, 12, 17 | |
-| The branch settings of design §10.1 applied to the sandbox | 10 | D5 |
-| The Claude subscription token the runner's sessions use | 13, 15, 17 | D11 |
-| The alert channel | 18 | D7 |
-| Lima installed on the Mac, and the runner allowed to use it | 14, 17 | D1 |
-| The cost ceiling per merge | 20 | |
+| The sandbox repository, the two Apps, the branch rules | 10, 12, 17 | done: `YangLeoZhao/factory-sandbox`, on a personal paid account |
+| App keys that a probe can read | 10 | **not done**: walkthrough follow-up F3. The server's keys are write-only in Cloudflare's secret store |
+| The reviewer App's Actions and Issues permissions | 10, 12, 18 | **not done**: walkthrough follow-up F2. Without Actions, rerunning CI is refused |
+| Lima on the Mac, the runner's macOS user, the subscription token | 13, 14, 15, 17 | done |
+| V1's runner not loaded on the same Mac | 13 | **to check**: walkthrough follow-up F4 |
+| The Cloudflare account | 17 | done |
+| The alert channel | 18 | ruled: a GitHub issue |
+| The cost ceiling per merge | 20 | ruled: $20, against the estimate |
+| Cloudflare Access for the owner's browser | 17, 19 | not done: walkthrough step 3.5, needed when 17 deploys |
 
 ## Rules for every issue
 
 1. **Read first**: `CLAUDE.md`, `DESIGN.md`, the spec for your area, and the design sections the issue names.
 2. **The spec is right.** If the code cannot be made to match a spec, stop and open a question. Never edit `spec/`, a `.cfg`, an `expect:` line, a `CHECK` constraint or a test's expected value to get green. A spec change is its own pull request, and only Leo merges it.
-3. **One issue, one pull request**, from a branch named `build/<nn>-<slug>`. The description says what was built, the commands that prove it with their output, and what is not done.
+3. **One issue, one pull request**, from a branch named `build/<nn>-<slug>`, unless the issue says it may land in two. The description says what was built, the commands that prove it with their output, and what is not done.
 4. **Delete what you replace.** A design section with a `delete-when` marker naming a file is deleted in the pull request that adds that file. CI enforces it.
 5. **"Not in this issue" is binding.** So is design §16. Build nothing ahead.
 6. **No runtime dependency without a one-line reason** in the description. `core/` has none at all.
 7. **No new prose.** The text budget stays green. Explanation goes in a code comment, and only where the code cannot say it.
 8. **Evidence, not reports.** "Done when" is checked by CI or by a command whose output is pasted. A claim without output does not count.
-9. **The other agent reviews**, and runs the acceptance commands instead of reading the diff. Leo merges anything that touches `spec/`, `scripts/`, `DESIGN.md`, `CLAUDE.md`, `prompts/` or the config.
+9. **Someone other than the author reviews**, and runs the acceptance commands instead of reading the diff. Leo merges anything that touches `spec/`, `scripts/`, `DESIGN.md`, `CLAUDE.md`, `prompts/` or the config.
 10. **A wrong design is a finding.** If the design contradicts a spec, fix the design in the same pull request and say so. If the design is wrong about the world, open a question.
 
 ---
@@ -101,12 +112,13 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - One function per spec action, with the action's name, and with the guard and the effect in the same order as the spec. A reviewer should be able to read the two side by side.
 - An action with arguments, such as `Lease(r, j)`, is enumerated over its argument values. The comparison is on sets: the union of the code's results over all arguments, against all edges with the label `Lease`.
 - Compare states as canonical JSON. Leave out the stuttering step `Done`.
+- Every edge label must be the name of an action. TLC writes `Next` when it cannot name one, which happens when an action is quantified over a variable instead of a constant set. That is a defect in the spec, fixed in the spec: `Deliver` was one, and is fixed. Never map `Next` to an action inside the harness.
 - The harness must be able to fail. Add three deliberate mutants of `core/lease.ts`, kept in the test file: one drops the token check in `Deliver`, one adds a transition, one writes a wrong field. The test asserts the check reports each.
 
 **Done when.**
 - The conformance check passes for Lease in CI, against `spec/Lease.cfg`, in under 3 minutes.
 - The check reports each of the three mutants, and names the state and action where it differs.
-- The test asserts all 7 action labels occur in the graph.
+- The test asserts all 7 action labels occur in the graph, and that no edge is labelled `Next`.
 - Design §5.2 is deleted.
 
 **Not in this issue.** Ticket and Queue. Any use of `core/lease.ts` by a server.
@@ -157,7 +169,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - `nextHolder(queue, holder)`: returns the ticket `Grant` would pick, or `null`. This is the one function the server calls.
 - The conformance test for Queue.
 
-**How.** Same method as issue 03. Start from `spec/Queue.cfg`. If its graph is too large for the CI time limit, add `core/test/Queue.conf.cfg` with smaller bounds in which all 13 actions still fire, and say in the description what was measured. The ghosts `grants`, `upd` and `bad` are part of the state here: they are how the properties are stated.
+**How.** Same method as issue 03. Start from `spec/Queue.cfg`. If its graph is too large for the CI time limit, add `core/test/Queue.conf.cfg` with smaller bounds in which all 13 actions still fire, and say in the description what was measured. Unlike Ticket, keep every variable and every bound: the ghosts `grants`, `upd` and `bad`, the counters `nAdvance` and `nFail`, and the constants as parameters. The comparison is then exact, with no grouping of states.
 
 **Done when.**
 - Conformance passes for all 13 actions in CI.
@@ -202,8 +214,10 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - **Determinism.** Over the same runs, `settle` never finds two factory actions enabled.
 - **Queue refinement.** For runs with several tickets, mapping each ticket to its Queue state by design §5.4, every step is a Queue action allowed by `core/queue.ts`, or changes nothing in Queue.
 - **Lease and Ticket in step.** Over the same runs, a job parks with `budget-env` at exactly the event where its ticket parks with `budget-env`.
-- **The nine scenarios.** Each table in design §6.1 to §6.9 is a test: feed the events, assert the listed actions and the stated end state.
+- **The nine scenarios.** Each scenario of design §6.1 to §6.9 is a test, whether the design gives it as a table or as a list: feed the events, assert the listed actions and the stated end state.
 - Design §4.1, §4.2 and §5.3 are deleted.
+
+**This issue may land as two pull requests.** First `core/observe.ts`, `abstract` and the job outcomes, with the commuting test. Then `settle`, `grant`, the effects, `waitingOn` and the scenario tests. The design sections are deleted in the second.
 
 **Not in this issue.** Storage, HTTP, timers, carrying out effects. `step` reads only its arguments.
 
@@ -287,6 +301,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A small command-line client, `scripts/factory`, for the owner commands.
 
 **How.**
+- Cloudflare Access is checked by validating its signed token against Access's public keys. Tests use a key pair they generate. The real Access application is set up in the walkthrough's step 3.5.
 - A handler authenticates, builds an event, and calls the Durable Object. It decides nothing. Every refusal comes from `step` and is recorded as a rejected event.
 - `approve` carries the `spec_hash` the owner saw. `PUT /tickets/:id` carries the `version` it read.
 - `lease` waits up to 25 seconds. It picks the oldest queued review, else the oldest queued build. It creates the GitHub token through `GitHubPort.mintToken` before the transaction, and grants nothing while the factory is halted.
@@ -341,28 +356,35 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 ## 10 · GitHub probes
 
-**Track** B · **Depends on** Leo's sandbox repository and Apps · **Milestone** M3
+**Track** B · **Depends on** walkthrough follow-ups F2 and F3 · **Milestone** M3
 
-**Why.** The design leans on GitHub to enforce half its guarantees, and assumes thirteen specific things about how GitHub behaves. Some are documented, some are folklore, one is unknown. A wrong assumption found by a script on a sandbox costs an afternoon. Found in production it is a wrong merge. This issue needs no factory code, so it can start on day one.
+**Why.** The design leans on GitHub to enforce half its guarantees, and assumes fourteen specific things about how GitHub behaves. Some are documented, some are folklore, one is unknown. A wrong assumption found by a script on a sandbox costs an afternoon. Found in production it is a wrong merge. This issue needs no factory code.
 
-**What.** `scripts/github-probes/`: one script per assumption in design §10.4, and a runner that executes them and writes `results.json`. Each probe creates the situation on the sandbox repository, makes the call, asserts the outcome, and cleans up.
+**What.**
+- `scripts/github-probes/`: one script per assumption in design §10.4, and a runner that executes them and writes `results.json`. Each probe creates the situation on `YangLeoZhao/factory-sandbox`, makes the call, asserts the outcome, and cleans up.
+- `.github/workflows/probes.yml`: started by hand, in the Actions environment `probes`.
 
 **How.**
-- Use the two real Apps, with the settings of design §10.1 applied.
+- **Where the keys come from.** The Apps' keys that the server will use are write-only in Cloudflare's secret store, so no script can read them. The probes use a second private key per App, kept as secrets of the Actions environment `probes`: `PROBE_BUILDER_APP_KEY` and `PROBE_REVIEWER_APP_KEY`. That environment requires Leo's approval for every run. The App ids and installation ids are in `research/setup-record.md` and are not secret.
+- The probes never print a key or a token. The workflow uploads `results.json` and the fixtures as an artifact, and a pull request commits them.
+- The settings of design §10.1 are already applied to the sandbox. Do not change them. A probe that needs a different setting is a question for Leo.
 - A probe states its assumption in one sentence, and fails loudly with what GitHub actually did.
+- Probes 4, 5 and 6 need a pull request authored by the builder App: GitHub does not let an author approve their own pull request, which is why the setup could not check them by hand.
 - Probe 6 has no expected answer: it records whether a clean merge of main into a branch dismisses a code owner's approval. That answer decides how often an owner is asked twice.
-- Save the raw API responses under `scripts/github-probes/fixtures/`. Issue 11 tests against them.
+- Probe 9 needs the reviewer App's Actions permission, and probe 14 needs the "conversations must be resolved" rule that is on in the sandbox.
+- Save the raw API responses under `scripts/github-probes/fixtures/`, with tokens removed. Issue 11 tests against them.
 - A probe that fails is a finding about the design. Do not adjust the probe to pass. Report it.
 
 **Done when.**
-- All 13 probes run from one command and `results.json` is committed.
+- All 14 probes run from one start of the workflow, and `results.json` is committed.
 - Each failing probe has a question opened that names the design section it breaks.
 - Probe 6's answer is written into design §15 under D5.
+- A search of the workflow's log and of the committed fixtures finds no key and no token.
 - Design §10.4 is deleted.
 
 **Not in this issue.** Any adapter code. Running on every push: the probes run on demand and when a setting changes.
 
-**Read first.** Design §10, §6.5. `spec/Ticket.tla`: `StrictBase`, `PinnedMerge`, `UpdateBranch`.
+**Read first.** Design §10, §6.5. `research/setup-record.md`, stage 1. `spec/Ticket.tla`: `StrictBase`, `PinnedMerge`, `UpdateBranch`.
 
 ---
 
@@ -383,7 +405,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `observePr` makes its calls and returns only if all succeeded. One failure discards the reading.
 - The fingerprint removes line numbers from hunk headers and sorts files by name. A truncated comparison gives `null`, and `null` equals nothing.
 - The owner's approval counts only if it is the latest review by a code owner, is an approval, and the fingerprint of its commit equals the current one.
-- `observeMain` reports red only after main's checks failed on a second run.
+- `observeMain` reports red only after main's checks failed on a second run. Starting that second run needs the reviewer App's Actions permission (walkthrough follow-up F2).
 - Use `fetch`. No GitHub client library.
 
 **Done when.**
@@ -414,12 +436,15 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `mergePr` follows the five steps of design §4.3: read the PR and answer `merged` if it already is, approve at the SHA as the reviewer App, merge naming the SHA, classify the answer, and attach a fresh reading to every answer but `merged`.
 - `updateBranch` uses the merge-a-branch call as the builder App, then takes a reading. It answers `updated`, `conflict` or `error`.
 - `mintToken` asks for one repository and the least permissions for the job kind: branches and pull requests for a build, read-only for a review.
+- `postStatus` posts a review's findings as one ordinary comment on the pull request. It never opens a review thread: the sandbox's branch rules require every thread to be resolved, so a thread would block the merge.
+- `rerunCi` needs the reviewer App's Actions permission (walkthrough follow-up F2).
 - The webhook uses no field of the payload except to find the PR. No payload value reaches `step`.
 
 **Done when.**
 - Against a mock HTTP server, every answer path of `mergePr` and `updateBranch`, including a response lost after success and "nothing to merge".
 - A merge retried after a lost response makes no second merge call.
 - The webhook rejects a bad signature, and a valid delivery changes only `observe_due`.
+- Posting findings creates one comment and no review thread.
 - **The fake stays honest.** One behavioural test suite for `GitHubPort` runs against both the adapter with mocked HTTP and the fake GitHub of issue 09. Both pass.
 - Design §7.3 is deleted.
 
@@ -436,7 +461,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Why.** The runner is where a model touches a repository. V1 let agents report their own results in prose, and a ticket was once marked merged on a session's word. Here the model works in a sandbox with no credentials, and the runner reports only what it mechanically observed: a commit it pushed, a step that failed, a findings file it validated. The runner runs on Leo's Mac for now.
 
 **What.** A Node program under `runner/`.
-- `runner/main.ts`: the loop. Ask for a lease, run the job, heartbeat every 30 seconds, report until answered.
+- `runner/main.ts`: the loop. Ask for a lease, run the job, heartbeat every 30 seconds, report until answered. It holds a `caffeinate` assertion for as long as it runs, as V1's runner did, so the Mac stays awake until Leo stops the runner.
 - `runner/job.ts`: the build steps and the review steps of design §9.
 - `runner/git.ts`: clone, branch, copy a tree in and out, commit, push with compare-and-swap, open a PR.
 - `runner/sandbox.ts`: the `Sandbox` interface with `create`, `copyIn`, `exec`, `copyOut`, `destroy`, and `LocalSandbox`, a plain directory and subprocess for tests. It refuses to start unless `RUNNER_UNSAFE_LOCAL=1`.
@@ -451,6 +476,9 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A review writes one file. The runner validates its schema and that every finding names a changed line, then reports `{sha, verdict, findings}`.
 - `failed_step` is `clone` before the session, `model` during it, `push` after it.
 - On `live: false` from a heartbeat, kill the sandbox and discard the work.
+- **Claude Code never runs on the host.** The runner's macOS user, `fafactoryctory`, is reused from V1, and its home may hold old Claude configuration. Every Claude Code process runs inside a sandbox.
+- The subscription token's file path comes from the runner's own config. This issue reads it plainly so the hand check can run. Issue 15 adds the file checks and the search for the token.
+- V1's runner must not be loaded on the same Mac. After each job it kills every process of its job user, which would include this runner. Walkthrough follow-up F4 checks it by hand. At start-up, ask launchd whether the service `com.agentboard.runner` is loaded, and if it is, refuse to start and say why.
 - **The agent's environment is exactly three things**: the subscription token as `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and plain `PATH`, `HOME`, `LANG`, `TERM`. Nothing from the host's environment is inherited. Refuse to start if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` would reach the agent: each silently replaces the subscription.
 - **Keep the repository's own configuration out.** Leave `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` out of the copy that goes into the sandbox, and ignore them when copying back. A review's copy also leaves out every `CLAUDE.md` and all of `.claude/`.
 - **Instructions and data are kept apart.** The `{prompt}` argument is the prompt file, word for word. The ticket, the rework context and the diff are files under `/job/`. Nothing variable is spliced into the prompt.
@@ -467,6 +495,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A hook and a config planted in the sandbox's `.git` are never executed by the host.
 - A findings file with a line outside the diff is reported as a failed session.
 - A lost lease kills the sandbox within one heartbeat.
+- While the runner runs, `pmset -g assertions` shows its `caffeinate` assertion, and it is gone after the runner stops.
 - A command template with an unknown placeholder is refused at start-up.
 - The stand-in agent drives every case above with no model and no network.
 - A review's sandbox contains no `CLAUDE.md` and no `.claude/` directory, and a build's contains no settings or MCP file. A build that edits one of the withheld files changes nothing.
@@ -484,30 +513,33 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Track** B · **Depends on** 13 · **Milestone** M4
 
-**Why.** A model session runs code it wrote. On Leo's Mac, a job that escapes a container reaches the host's files and identities. A virtual machine per job is the stronger boundary, and it is Leo's guidance. The cost is start-up time, which must be measured, not guessed.
+**Why.** A model session runs code it wrote, with Leo's subscription token in its environment. On Leo's Mac, a job that escapes a container reaches the host's files and logins. A virtual machine per job is the stronger boundary, and it is Leo's choice. Two things make it a real fence and not a suggestion: the agent cannot become root inside it, and the network rule is not the agent's to change.
 
 **What.**
 - `runner/sandbox-lima.ts`: `Sandbox` implemented with one Lima virtual machine per job.
-- `runner/lima/template.yaml`: the machine template.
+- `runner/lima/template.yaml` and `runner/lima/build-image`: the machine template, and the script that builds the prepared image every job starts from.
 - `scripts/lima-check`: the integration test, run on the Mac.
 
 **How.**
-- Create each machine fresh from the template or a clean snapshot. Never reuse one across jobs.
-- No host directory is mounted. Files move by copy.
-- The network reaches the model API's hosts and the package registries the config lists, and nothing else: not GitHub, not the server. Find the smallest set of hosts Claude Code needs for a session on a subscription token by measurement, and write it into the template.
+- **A prepared image.** Every job starts from an image built ahead of time that already holds the toolchain and one pinned version of Claude Code. A job's network cannot reach an installer, so nothing is installed at job time. Record the pinned version. The host has 2.1.337.
+- **The agent is not root and cannot become root.** Lima's default guest user can use `sudo` without a password. The agent must run as a different guest user with no `sudo` rights.
+- **The network rule belongs to root.** Root sets it before the agent starts: the model API's hosts and the package registries the config lists, and nothing else. Not GitHub, not the server. Find the smallest set of hosts Claude Code needs for a session on a subscription token by measurement, and write it into the template.
+- Never reuse a machine across jobs. No host directory is mounted. Files move by copy.
 - `exec` enforces a timeout. `destroy` removes the machine and its disk, and runs even after a crash.
-- Start-up time counts inside the job's wall-clock limit.
+- Start-up time counts inside the job's wall-clock limit. The baseline on this Mac, an Intel MacBook Pro, is 53 seconds from a cached image with Lima 2.3.0.
 
 **Done when**, on Leo's Mac:
 - `scripts/lima-check` creates a machine, runs a command, and shows that no host path, no host credential and no host SSH key is visible inside.
+- As the agent user inside, `sudo -n true` fails, and an attempt to change the network rule fails.
 - From inside, a session on the subscription token completes, and GitHub, the server and an arbitrary internet host are all unreachable. The description lists the hosts that had to be allowed.
+- With the network rule in place, starting a job installs nothing: the check runs with the installer's hosts unreachable.
 - 20 create and destroy cycles leave no machine and no disk image behind.
-- The description reports the measured start-up time, cold and warm.
+- The description reports the measured start-up time, cold and warm, and the pinned Claude Code version.
 - The runner's tests of issue 13 pass with the Lima sandbox in place of the local one.
 
 **Not in this issue.** Any other sandbox. A pool of warm machines.
 
-**Read first.** Design §9, §15 D1. PR 1's discussion of D4.
+**Read first.** Design §9, §15 D1. `research/setup-record.md`, stage 2.
 
 ---
 
@@ -519,7 +551,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **What.**
 - `runner/account.ts`: reads the token from a file only the runner's user can read, hands it to the agent process, and never writes it anywhere else.
-- The probe: after any failed session, run the `probe` command from config, one turn on the same token. It passes: report `failed_step: "model"`. It fails: report `failed_step: "account"`.
+- The probe: after any failed session, run the `probe` command from config, one turn on the same token, in the same sandbox before it is destroyed. A probe on the timer runs in a fresh sandbox. A probe never runs on the host. It passes: report `failed_step: "model"`. It fails: report `failed_step: "account"`.
 - The limited state: after a failed probe the runner takes no work, sends `limited: true` on its lease requests, repeats the probe every `probe_s` seconds, and resumes on the first pass.
 - The search: before the host commits, and before it sends any report, it searches the changed files, the `note` and the findings for the token, raw and URL-encoded, base64-encoded and JSON-escaped. A match fails the job as `model`, raises a fault, and nothing is pushed or sent.
 
@@ -572,51 +604,67 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 ## 17 · Deploy, and the nine scenarios end to end
 
-**Track** together · **Depends on** 09, 12, 13, 14, 15, 16 · **Milestone** M4, and its gate
+**Track** together · **Depends on** 09, 12, 13, 14, 15, 16, and walkthrough stage 3 · **Milestone** M4, and its gate
 
 **Why.** Every part has been proven against a fake. This is the first time the real server, the real runner on Leo's Mac, real GitHub and a real model meet. The nine scenarios of the design are the acceptance test, because they are exactly the situations V1 handled badly.
 
 **What.**
-- The deployment: the Worker and Durable Object on Cloudflare, the secrets, the runner on the Mac.
+- The deployment: the Worker and Durable Object on Cloudflare, bound to the secrets it needs.
+- The runner as a service on the Mac: a launchd job for the user `fafactoryctory` that starts it at login and restarts it if it exits.
 - `scripts/e2e/`: one script per scenario of design §6.1 to §6.9. Each drives the system through the owner interface, causes the scenario's events on the sandbox repository, and asserts the end state through the read interface.
 
-**How.** Use the scripted agent where a scenario needs a specific outcome, such as a change that fails CI. Use the real model for the straight path. Cause outside events with real actions: push to the PR as a person, close it, merge something else into main, kill the runner mid-job. Record each run's event log.
+**How.**
+- The App keys are already in Cloudflare's secret store, under the names in `research/setup-record.md`. Bind those. Do not ask for the keys again and do not copy them anywhere.
+- Use the scripted agent where a scenario needs a specific outcome, such as a change that fails CI. Use the real model for the straight path.
+- Cause outside events with real actions: push to the PR as a person, close it, merge something else into main, kill the runner mid-job. Record each run's event log.
+- Sessions run on Leo's own Claude account. A run can stop on its usage limit. That is the limited state working, and the scripts wait it out instead of failing.
 
 **Done when.**
 - All nine scripts pass on the sandbox repository, three times in a row.
 - The straight path, with a real model, merges a real pull request with no human action after the approval.
 - Each run's event log replays to the same end state.
 - Killing the runner mid-build, and restarting the Worker mid-merge, both end in the state the design states.
+- After a restart of the Mac, the runner is asking for work again without anyone starting it.
 
 **Not in this issue.** A real target repository. That is issue 20.
 
-**Read first.** Design §6, §14.
+**Read first.** Design §6, §14. `research/setup-record.md`.
 
 ---
 
 ## 18 · Alerts, the health check, getting the data out
 
-**Track** together · **Depends on** 07, and Leo's alert channel · **Milestone** M5
+**Track** together · **Depends on** 07, 12, and walkthrough follow-up F2 · **Milestone** M5
 
-**Why.** Both of V1's overnight stalls were recorded within minutes and seen by a human ten hours later. Recording was never the gap. A fault must reach Leo's phone through something that is not the system being watched, and the factory must have a watcher for the case where it is down and cannot say so.
+**Why.** Both of V1's overnight stalls were recorded within minutes and seen by a human ten hours later. Recording was never the gap. A fault must reach Leo's phone, and the factory must have a watcher for the case where it is down and cannot say so. Leo ruled the channel: a GitHub issue, for now, because the server already writes to GitHub and nothing new has to be run.
 
 **What.**
-- `AlertPort` implemented for the channel Leo chooses.
-- A second, separate scheduled Worker that reads `factory.tick_at` every 5 minutes and alerts on the same channel if it is more than 5 minutes old.
+- `server/github/alerts.ts`: `AlertPort` implemented with GitHub issues, as design §3.12 describes. Raise: open an issue titled `ALERT: <class> <subject>` in `alerts.repo`, mentioning `alerts.mention`. Repeat: a comment on that issue. Resolve: a comment, then close it.
+- Reading the acknowledgement: the server reads the state of every open fault's issue on its sweep, and when a webhook names an issue. A closed issue becomes a `FaultAcked` event.
+- A second, separate scheduled Worker that reads `factory.tick_at` every 5 minutes and, if it is more than 5 minutes old, opens `ALERT: factory down` itself.
 - A scheduled export of `events` to object storage.
 - `POST /factory/sql`: owner only, read-only queries.
 
-**How.** The alert text is built from the fault's class, subject and codes. It carries no free text from a model. The health Worker shares no code path with the Durable Object beyond one read. The export is append-only and restartable from the last exported `seq`.
+**How.**
+- The issue text is built from the fault's class, subject and codes. It carries no free text from a model, except a `model-account` fault's note, which is quoted as a note.
+- One issue per open fault. `faults.issue_number` remembers it. Raising a fault that already has an open issue adds a comment and opens nothing.
+- Closing the issue is the acknowledgement. Nothing else on the issue is read: no comment, no label, no reaction.
+- The health Worker shares the GitHub sign-in code with the server and nothing else. It keeps one issue open while the factory is down and closes it when `tick_at` is fresh again.
+- Opening issues needs the reviewer App's Issues permission (walkthrough follow-up F2).
+- The export is append-only and restartable from the last exported `seq`.
 
 **Done when.**
-- Parking a ticket alerts within 1 minute, again at 15 minutes, and stops on acknowledgement.
-- Stopping the Durable Object's alarm in staging produces an alert from the health Worker within 10 minutes.
+- Parking a ticket opens one alert issue within 1 minute, adds a comment at 15 minutes, and stops when the issue is closed.
+- Closing the issue on GitHub records `FaultAcked` within 60 seconds.
+- A fault whose condition ends closes its own issue.
+- Stopping the Durable Object's alarm in staging opens `ALERT: factory down` within 10 minutes, once.
+- Checked by hand: Leo's phone shows a notification for a raised alert.
 - An export restored into an empty database and replayed gives the same tables.
 - `POST /factory/sql` refuses any statement that writes.
 
-**Not in this issue.** Dashboards. A second alert channel.
+**Not in this issue.** Dashboards. A second alert channel. Reading anything from an alert issue but whether it is closed.
 
-**Read first.** Design §3.12, §8 "Getting the data out", §11.
+**Read first.** Design §3.12, §4.3, §8 "Getting the data out", §11.
 
 ---
 
@@ -630,6 +678,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **How.**
 - The page holds no state. It reads the interfaces of design §7.1 and re-reads after every command.
+- In production the page is behind Cloudflare Access, set up in the walkthrough's step 3.5. The page itself contains no sign-in.
 - Approve shows the ticket text and sends the `spec_hash` of exactly what was shown.
 - A command that is refused shows the refusal. Nothing is displayed as done before the server says so.
 - No framework. One HTML file, one script.
@@ -656,9 +705,9 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The factory pointed at the first real repository, with the settings of design §10.1.
 - A record of the run.
 
-**How.** Leo sets the cost ceiling per merge before the first ticket. On a subscription the cost is an estimate from token counts at list prices. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
+**How.** The cost ceiling is $20 per merge, set by Leo on Dec 6, 2026. Sessions run on a subscription, so the cost is an estimate from token counts at list prices, and Leo does not expect the ceiling to bind. What a subscription runs out of is usage, so the run also reports how long the runner was limited. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
 
-**Done when.** 20 tickets in a row reach `merged` with no owner action other than approvals, no invariant violation, and a cost per merge under the ceiling. A ticket that parks on a budget does not break the streak. A rescue does. The run's metrics and event export are attached.
+**Done when.** 20 tickets in a row reach `merged` with no owner action other than approvals, no invariant violation, and an estimated cost per merge under $20. A ticket that parks on a budget does not break the streak. A rescue does. The run's metrics, the time spent limited, and the event export are attached.
 
 **Not in this issue.** Anything in design §16.
 

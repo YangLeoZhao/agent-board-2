@@ -11,16 +11,109 @@
 5. **Check the current documentation.** GitHub's and Cloudflare's screens change. Where this file names a menu or a permission, confirm it against their current docs before you tell Leo where to click. If they differ, follow the docs and fix this file in the same pull request.
 6. **Stop on a mismatch.** If a check fails, or GitHub or Cloudflare does not offer what a step assumes, stop and tell Leo exactly what you found. Do not work around it. A setting that cannot be applied is a finding about the design.
 7. **Decisions are Leo's.** Four steps contain a decision. Give the recommendation and its cost in two sentences, and let him choose. Record what he chose.
-8. **Record as you go.** Fill the table at the end of this file with the non-secret results and open a pull request for it when a stage is complete.
+8. **Record as you go.** Write the non-secret results into `research/setup-record.md` and open a pull request for it when a stage is complete.
 
 The setup is in four stages. Each stage is needed only when the build reaches the issues it unblocks, so do not start a stage early.
 
 | Stage | Unblocks | When |
 |---|---|---|
-| 1. GitHub sandbox | issue 10, the probes | now |
-| 2. The Mac | issues 13, 14 and 15: the runner, its sandbox and its model login | when issue 13 starts |
-| 3. Cloudflare | issue 17, the first end-to-end run | when issue 09 is green |
+| 1. GitHub sandbox | issue 10, the probes | done, Dec 6, 2026 |
+| **Follow-ups F1 to F4** | issues 10, 12, 13 and 18 | **now** |
+| 2. The Mac | issues 13, 14 and 15: the runner, its sandbox and its model login | done, Dec 6, 2026 |
+| 3. Cloudflare | issue 17, the first end-to-end run | 3.1 done. The rest when issue 09 is green |
 | 4. Alerts | issue 18 | when issue 17 is green |
+
+---
+
+## Follow-ups: do these next
+
+A review of the build issues against the setup record found four things. F1 only needs recording. F2 to F4 need Leo. Do them in order: F3's check also proves F2.
+
+### F1 Record two rulings
+
+**Why.** Leo ruled both on Dec 6, 2026, and the pull request that first recorded them was closed without merging. They are now in the design (§15, §14) and in issues 18 and 20.
+
+- **The alert channel is a GitHub issue**, for now: the lowest lift. The reviewer App opens an issue titled `ALERT: ...` that mentions Leo. Closing the issue is the acknowledgement.
+- **The cost ceiling is $20 per merge**, against the estimate from token counts. Leo does not expect it to bind, because sessions run on a subscription.
+
+**You do.** Add both to `research/setup-record.md`. Nothing for Leo to do.
+
+**Ask Leo one thing:** which repository alert issues are opened in. Recommended: the repository the factory is working on, which today is `YangLeoZhao/factory-sandbox`. The reviewer App is already installed there, so nothing new is needed. **Record** his answer as `alerts.repo`.
+
+### F2 Give the reviewer App two more permissions
+
+**Why.** The setup record shows the reviewer App with Contents, Pull requests, Checks and Commit statuses. Two are missing.
+
+| Permission | Level | What breaks without it |
+|---|---|---|
+| Actions | read and write | rerunning a failed CI run is refused. That is how the factory tells a flaky test from a broken change (issue 12, probe 9) |
+| Issues | read and write | the App cannot open an alert issue (issue 18) |
+
+The builder App needs no change.
+
+**Leo does.** Confirm the path against GitHub's current docs before you read it out.
+
+1. Opens the reviewer App, `Factory Reviewer-YLZ`, in his account's developer settings, under GitHub Apps.
+2. Under "Permissions & events", repository permissions: sets **Actions** to read and write, and **Issues** to read and write. Saves.
+3. GitHub then asks the account where the App is installed to accept the new permissions. Leo opens his installed GitHub Apps, finds `Factory Reviewer-YLZ`, and accepts the request. Until he accepts, the App keeps its old permissions.
+
+**Check.** F3's workflow prints the installation's permissions. They must include `actions: write` and `issues: write`. Until F3 exists, ask Leo to read you the permission list on the installation's page, and say in the record that it was read by eye.
+**Record** the App's permissions after the change.
+
+### F3 Keys that the probes can read
+
+**Why.** Issue 10 runs fourteen probes against the sandbox, and each one has to sign in as an App. The Apps' keys are in Cloudflare's secret store, which can be written but not read back. So today nothing outside a deployed Worker can sign in as either App, and issue 10 cannot run.
+
+**Ask Leo to choose.**
+
+| Option | Gets | Costs |
+|---|---|---|
+| A second key per App, kept as secrets of a GitHub Actions environment that needs Leo's approval for every run (recommended) | the probes run from a workflow he starts and approves. The keys never touch chat or an agent's machine, and a branch cannot read them without his approval | two more keys exist. Each run needs one click from Leo |
+| Run the probes inside a Cloudflare Worker bound to the existing keys | no second copy of any key | every probe change is a deploy, and results have to be fetched back out |
+| Put a second key in the builder agent's own secret store | the simplest to run | a copy of each key lives with an agent |
+
+GitHub allows an App several private keys at once. A second key does not disturb the one in Cloudflare, and can be revoked by itself.
+
+**If he chooses the first, Leo does.**
+
+1. In `YangLeoZhao/agent-board-2`, under Settings, Environments: creates an environment named `probes`, and adds himself as a required reviewer. Confirm in GitHub's docs that required reviewers are available for a private repository on his plan. If they are not, stop and tell him: the approval gate is the point of this option.
+2. For each App, in its settings under "Private keys": generates a private key. A `.pem` file downloads.
+3. In the `probes` environment, adds two secrets by pasting each file's whole content into GitHub's form: `PROBE_BUILDER_APP_KEY` and `PROBE_REVIEWER_APP_KEY`. Nothing is pasted into chat.
+4. Deletes both downloaded files and empties the trash.
+
+**You do.** Open a pull request that adds `.github/workflows/probe-auth.yml`: started by hand, in the `probes` environment. For each App it signs in with the probe key, creates an installation token for `factory-sandbox`, and prints only the HTTP status of "get a repository". For the reviewer App it also prints the installation's permission list, and opens one issue titled `ALERT: test` in the repository from F1 that mentions Leo. It prints no key and no token. Leo merges it.
+
+**Check.** Leo starts the workflow. It waits for his approval, which shows the gate works. After he approves:
+- both sign-ins answer 200
+- the reviewer App's permissions include `actions: write` and `issues: write`, which completes F2
+- Leo's phone shows a GitHub notification for `ALERT: test`. If it does not, his GitHub mobile notifications for mentions are off, and alerts would not reach him: fix that now. He then closes the issue.
+
+**Record** the environment's name, the two secret names, and each probe key's fingerprint as GitHub shows it in the App's settings, so the probe key can be told apart from the server's and revoked alone. Never the keys.
+
+### F4 Check that V1's runner cannot kill V2's
+
+**Why.** V2's runner runs as the macOS user `fafactoryctory`, which V1 used. V1's runner has an option that, after each job, kills every process of its job user. If V1's runner is still loaded on the Mac and that user is one of its job users, it will kill V2's runner and its virtual machines.
+
+**Leo does.** Runs this and pastes the output:
+
+```bash
+sudo launchctl print system/com.agentboard.runner
+```
+
+- It says the service could not be found: V1's runner is not loaded. Done.
+- It prints a service: V1's runner is loaded. The output shows the path after `--config`. Ask Leo to show, from that config file, each account's `run_as_user` and `kill_user_processes_after_job`, and nothing else from the file.
+
+**If V1's runner is loaded and `fafactoryctory` is one of its job users, ask Leo to choose.**
+
+| Option | Gets | Costs |
+|---|---|---|
+| Unload V1's runner (recommended while V1's board is frozen) | V2's runner is safe | V1 runs no jobs on this Mac until it is loaded again |
+| Give V2 a macOS user V1 never used | both can run | redo steps 2.3 and 2.4 for the new user, including a new token file |
+
+**Check.** After his choice, the first command reports no service, or the config shows `fafactoryctory` is no longer a V1 job user.
+**Record** what was found and what he chose.
+
+**The follow-ups are done** when F1 to F4 are recorded. Tell Leo that issue 10 is unblocked, and that issues 12, 13 and 18 no longer wait on him.
 
 ---
 
@@ -68,6 +161,7 @@ The setup is in four stages. Each stage is needed only when the build reaches th
 | Checks | none | read |
 | Commit statuses | none | read and write |
 | Actions | none | read and write |
+| Issues | none | read and write |
 | Metadata | read | read |
 | Webhook | off | off for now. Stage 3 turns it on |
 | Where it can be installed | only this account | only this account |
@@ -225,25 +319,25 @@ It must answer `ok`.
 
 ### 3.2 The Worker's secrets
 
-**Why.** The server needs the two App keys and the webhook secret. They exist nowhere else: no runner and no sandbox ever holds them. The server holds no model credential: sessions use the token from step 2.4, which stays on the Mac.
+**Why.** The server needs the two App keys, the webhook secret and the owner's token. They exist nowhere else: no runner and no sandbox ever holds them. The server holds no model credential: sessions use the token from step 2.4, which stays on the Mac.
 
-**Leo does.** Sets each secret on the Worker himself with `wrangler secret put <NAME>`, pasting the value into wrangler's prompt, not into chat.
+**Already done.** Both App keys are in Cloudflare's secret store. `research/setup-record.md` has the names Leo reported for them. Read the store's listing and reconcile the names with the record before issue 17 binds them.
+
+**Leo does.** Adds two more secrets to the same store, pasting each value into Cloudflare's form or the command line's prompt, not into chat.
 
 | Secret | From |
 |---|---|
-| `BUILDER_APP_KEY` | step 1.3 |
-| `REVIEWER_APP_KEY` | step 1.3 |
-| `GITHUB_WEBHOOK_SECRET` | a new random value Leo generates. He enters the same value in step 3.3 |
-| `OWNER_TOKEN` | a new random value. It is the bearer token for Leo's command-line client |
+| the webhook secret | a new random value Leo generates. He enters the same value in step 3.3 |
+| the owner's token | a new random value. It is the bearer token for Leo's command-line client |
 
-**Check.** `wrangler secret list` shows every name. It never shows values.
-**Record** the names that are set.
+**Check.** The store's listing shows four names. It never shows values.
+**Record** the four names exactly as the store lists them.
 
 ### 3.3 Turn on the reviewer App's webhook
 
 **Why.** A webhook tells the server "look at this pull request now". Without it the server still works, by its 60-second sweep, only slower.
 
-**Leo does.** In the reviewer App's settings: turns the webhook on, sets the URL to the deployed Worker's `/github/webhook`, sets the secret from 3.2, and subscribes to `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `status` and `push`.
+**Leo does.** In the reviewer App's settings: turns the webhook on, sets the URL to the deployed Worker's `/github/webhook`, sets the secret from 3.2, and subscribes to `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `status`, `push` and `issues`.
 
 **Check.** GitHub's "recent deliveries" for the App shows a delivery answered with a 2xx. A delivery with a wrong signature is refused: change one character of the secret in a test request and see a 401.
 **Record** the webhook URL.
@@ -252,10 +346,19 @@ It must answer `ok`.
 
 **Why.** The Mac's runner needs its own credential to ask the server for work.
 
-**Leo does.** Runs the owner client's `runners add leo-mac` and stores the credential it prints, once, in a file readable only by the `factory-runner` user.
+**Leo does.** Runs the owner client's `runners add leo-mac` and stores the credential it prints, once, in a file readable only by the runner's macOS user.
 
 **Check.** The runner, started by hand, asks for work and gets "none". `GET /factory` shows the runner as seen.
 **Record** the runner's name.
+
+### 3.5 Cloudflare Access for the owner's browser
+
+**Why.** The status page and the owner's commands must answer only to Leo. In a browser that is Cloudflare Access (issues 08 and 19). The command-line client uses the owner's token from 3.2 instead.
+
+**Leo does.** In Cloudflare's Zero Trust settings: adds an Access application for the deployed Worker's address, with a policy that allows only his own email. Confirm the current names of these screens before you read them out.
+
+**Check.** The Worker's address in a private browser window asks for sign-in. After Leo signs in, the status page loads. A request with no Access token and no owner token gets a 401.
+**Record** the Access application's name.
 
 **Stage 3 is done** when issue 17's straight-path scenario merges a pull request on `factory-sandbox`.
 
@@ -263,47 +366,23 @@ It must answer `ok`.
 
 ## Stage 4: alerts
 
-### 4.1 Choose the alert channel (decision D7)
+### 4.1 The alert channel (decision D7, ruled)
 
-**Why.** Both of V1's overnight stalls were recorded within minutes and seen ten hours later. A fault has to reach Leo's phone through something that is not the factory.
+Leo ruled it on Dec 6, 2026: a GitHub issue, for now. Follow-ups F1 to F3 did the setup: the reviewer App can open issues, and a test alert reached Leo's phone. Nothing more to set up.
 
-**Ask Leo to choose** one push channel he already reads on his phone. The requirements: it accepts an HTTPS request with a secret, it delivers within a minute, and it is not hosted on Cloudflare. **Record** the channel's name.
+### 4.2 See real alerts arrive
 
-### 4.2 Connect it
+**Why.** Both of V1's overnight stalls were recorded within minutes and seen ten hours later.
 
-**Leo does.** Creates the channel's incoming URL or token and sets it as the Worker secret `ALERT_URL`.
+**Check**, once issue 18 is built. Park a test ticket: an `ALERT:` issue appears and Leo's phone shows it within a minute, a comment follows at 15 minutes, and it stops when he closes the issue. Stop the server's timer in staging: `ALERT: factory down` appears within 10 minutes.
+**Record** that both arrived, with the times.
 
-**Check.** Park a test ticket. Leo's phone shows the alert within a minute, again at 15 minutes, and it stops when he acknowledges it. Stop the server's timer in staging. The separate health check alerts within 10 minutes.
-**Record** that both alerts arrived, with the times.
+### 4.3 The cost ceiling (ruled)
 
-### 4.3 The cost ceiling
-
-**Why.** The switch from V1 is a measurement, and it has to be fixed before it starts (issue 20).
-
-**Ask Leo** for the ceiling on cost per merged pull request during the cutover test. On a subscription that cost is an estimate: the tokens a ticket used, at list prices. Give him the estimate from issue 17's runs first. **Record** the number.
+Leo ruled it on Dec 6, 2026: $20 per merged pull request, against the estimate from token counts at list prices. He does not expect it to bind, because sessions run on a subscription. Nothing to do here. Before the cutover test starts, give Leo the estimate from issue 17's runs so he can change the number if he wants.
 
 ---
 
 ## The setup record
 
-Non-secret values only. Fill it in as each step is verified.
-
-| Step | Value | Verified by | Date |
-|---|---|---|---|
-| 1.1 Owner and plan | | | |
-| 1.2 Sandbox repository, check name | | | |
-| 1.3 Builder App: id, slug, installation id | | | |
-| 1.3 Reviewer App: id, slug, installation id | | | |
-| 1.4 Dismiss approvals on new commits | | | |
-| 1.5 Settings applied, settings not offered | | | |
-| 2.1 Mac, macOS, Lima version, VM start time | | | |
-| 2.2 Keep-awake choice | | | |
-| 2.3 Runner user | | | |
-| 2.4 Model account label, token made, token expires, where to revoke | | | |
-| 3.1 Cloudflare account and plan | | | |
-| 3.2 Secrets set (names only) | | | |
-| 3.3 Webhook URL | | | |
-| 3.4 Runner name | | | |
-| 4.1 Alert channel | | | |
-| 4.2 Alert test times | | | |
-| 4.3 Cost ceiling per merge | | | |
+`research/setup-record.md`. Non-secret values only, written as each step is verified.
