@@ -37,11 +37,22 @@ jobs:
         run: |
           set -euo pipefail
           b64() { openssl base64 -e -A | tr '+/' '-_' | tr -d '='; }
+          normalize_key() {
+            # The stored secret lost its line breaks in the paste (run
+            # 47683693427: openssl could not decode the key). Rebuild the
+            # canonical PEM: strip the header/footer text and all
+            # whitespace, re-wrap the base64 body at 64 columns.
+            local body
+            body=$(printf '%s' "$1" | sed -e 's/-----BEGIN RSA PRIVATE KEY-----//' -e 's/-----END RSA PRIVATE KEY-----//' | tr -d '[:space:]')
+            printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----'
+            printf '%s' "$body" | fold -w 64
+            printf '%s\n' '-----END RSA PRIVATE KEY-----'
+          }
           probe() {
             local app_id="$1" installation_id="$2" key="$3" label="$4"
             local keyfile jwt now token status
             keyfile="$(mktemp)"
-            printf '%s' "$key" > "$keyfile"
+            normalize_key "$key" > "$keyfile"
             now=$(date +%s)
             local header payload signature
             header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
