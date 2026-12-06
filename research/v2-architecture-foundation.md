@@ -569,14 +569,30 @@ retry.
   candidate), so the counter risks parking healthy tickets. **D3 (§10):
   rely on `MaxWork`/`MaxEnv`; revisit only if a future action re-enters
   a job without passing through either.**
-- **PROPOSED — spec change first: a per-ticket CI budget.** One loop *is*
-  unbounded today: `UpdateBranch` increments nothing. Every advance of
-  main bounces every in-`merge` ticket back to `ci` for a full-suite
-  rerun — N waiting tickets × every landing × full CI, each ticket
-  behaving exactly as specified, no budget consumed, no fault raised.
-  That is the Dec 5 Actions burn (1,802 of 2,000 minutes) as a
-  spec-compliant emergent property. Fix: CI reruns charge a per-ticket
-  CI counter, exhausted → park with reason `budget-ci`.
+- **PROPOSED — spec change first: kill the `UpdateBranch` bounce; test
+  the merged result once, at merge time.** As specced today,
+  `UpdateBranch` increments nothing and bounces every in-`merge` ticket
+  back to `ci` on every advance of main — N waiting tickets × every
+  landing × full CI, each ticket behaving exactly as specified. That is
+  the Dec 5 Actions burn (1,802 of 2,000 minutes) as a spec-compliant
+  emergent property. The fix is structural, not a budget (Leo's question,
+  Dec 6, 2026, 00:00 EST; the pattern is Gas Town's Refinery, Open SWE's
+  merge queue, and V1 analysis rec. 7): a waiting PR spends **zero** CI
+  when main advances. When it reaches the front of the merge queue, the
+  factory trial-merges it onto current main and runs CI **once, on the
+  combined tree** — that one run covers every advance that happened while
+  it waited. A textual conflict spends no CI at all: the trial merge
+  fails mechanically and the ticket goes back to build to fix it, then
+  re-queues. A clean merge still gets the combined run, because clean
+  textual merges can be semantically broken (main changes a signature in
+  one file; the PR calls it the old way from another — git merges it
+  cleanly, the tree doesn't compile). Skipping the combined check on
+  clean merges would trade the CI burn for a red main. Batching (§5.5's
+  train) amortizes further: one combined run per batch, bisect on red.
+  `upToDate` stops being a continuously maintained guard and becomes a
+  fact checked once, by construction, at trial-merge. A per-ticket CI
+  counter stays as a **backstop** (a PR that keeps failing combined CI
+  and re-queuing parks with reason `budget-ci`), not the primary control.
 
 **V1 failure killed.** Infinite poison retries (a poisoned approval retried
 its error every 15 minutes indefinitely); unbounded CI burn (1,802 of 2,000
@@ -1299,7 +1315,10 @@ red, bisect the batch, isolate the offending PR, re-run the remainder.
 v0.2 deferred this post-v0; the review recommends flipping D5 (§10) so
 the train *is* the v0 shape (per-ticket into staging, batch promotion to
 main — the `Ticket.tla` loop above is unchanged, it governs PR→staging).
-Until Leo rules D5, the per-ticket shape above stands as written.
+Until Leo rules D5, the per-ticket shape above stands as written. Either
+way, the merge gate is CI on the trial-merged result at the front of the
+queue (§3.5) — never a standing re-run of every waiting PR on every
+advance of main.
 
 ```mermaid
 flowchart TB
