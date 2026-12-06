@@ -398,7 +398,7 @@ it requeues the same job (see the table below).
   "ticket": {"id": 12, "title": "...", "body": "...", "spec_hash": "..."},
   "repo": "owner/name",
   "branch": "factory/T12-1",
-  "pr_number": 57,
+  "pr_number": 57 | null,
   "prompt": {"file": "prompts/build.md", "hash": "..."},
   "model": "claude-opus-5-5",
   "limits": {"wall_s": 2700, "max_turns": 150, "max_files": 60, "max_bytes": 400000},
@@ -407,10 +407,18 @@ it requeues the same job (see the table below).
 }
 ```
 
-`context` carries what a rework needs: the findings of the review that asked
-for changes, or the names and run ids of the failed checks, or a note that
-main must be merged in and conflicts resolved. It is data for the model. It
-never decides anything.
+`pr_number` is null until the ticket has a pull request.
+
+`context` carries what a rework needs. Its shape depends on `cause`:
+
+| `cause` | `context` |
+|---|---|
+| `approve`, `build-failed`, `no-change`, `ci-passed` | `{cause}` |
+| `review-changes` | `{cause, review_job, findings}`: the review job's id and its findings |
+| `ci-failed` | `{cause, sha, runs}`: the head that failed and its check-run ids |
+| `conflict` | `{cause, main_sha}`: the main commit to merge in |
+
+It is data for the model. It never decides anything.
 
 **States** are the Lease spec's.
 
@@ -585,6 +593,9 @@ through the GitHub API. It is the only way GitHub facts enter the factory.
   "ci": {"sha": "<sha>", "state": "pending" | "pass" | "fail" | "error", "runs": [123, 124]}
 }
 ```
+
+A head with no checks reported yet reads as `pending`, by the rule of §10.2.
+`owner_review` is null unless the latest review by a code owner is an approval.
 
 An observation is complete or it is not used: if any API call it needs fails,
 no event is produced and the read is retried. `step` never sees half a reading.
@@ -805,7 +816,7 @@ event and job.
               "--max-turns", "1", "--", "Reply with the single word ok."],
     "probe_s": 300
   },
-  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
+  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000, "cache_write": 5000000}},
   "limits": {
     "build": {"wall_s": 2700},
     "review": {"wall_s": 1200},
@@ -828,7 +839,9 @@ default is medium.
 `prices` bills nothing. It is used to estimate what the same work would cost
 per token, which is the only way to compare one ticket's cost with another's.
 The values are millionths of a dollar per million tokens, at the list prices
-when this was written: $4 in, $20 out, $0.20 for a cache read.
+when this was written: $4 in, $20 out, $0.20 for a cache read, and $5 for
+a cache write, taken as 1.25 times the input price, an assumption to confirm
+against the current price list.
 
 With one model for both, a review shares more of the builder's blind spots
 than a second model family would. Its independence is structural instead: a
@@ -951,14 +964,15 @@ Every event kind, where it comes from, and the spec actions it can become.
 |---|---|---|---|
 | `LeaseExpired` | `{job, token}` | `expire:<job>:<token>` | `Expire` in Lease, and `BuildEnvFail` or `ReviewEnvFail` |
 | `CiTimedOut` | `{ticket, head_sha}` | `citimeout:<ticket>:<head>:<ci_since>` | `CIDone` with `error` |
-| `FaultRaised`, `FaultResolved` | `{fault}` | | fault rows and a `Notify` effect |
+| `FaultRaised` | `{class, subject, detail}` | | a fault row and a `Notify` effect |
+| `FaultResolved` | `{fault}` | | marks the fault resolved, and a `Notify` effect |
 
 **From GitHub, by observation** (§3.8).
 
 | Kind | Payload | Becomes |
 |---|---|---|
 | `PrObserved` | an observation | zero or more of `OtherClose`, `OtherPush`, `MainAdvances`, `OwnerApprove`, `OwnerRevoke`, `CIDone`, in that order (§5.3) |
-| `MainObserved` | `{main_sha, ci}` | updates `main_sha` and `baseline`. A red main becomes `Halt` with reason `baseline` |
+| `MainObserved` | `{main_sha, ci}` | updates `main_sha` and `baseline`. A red main becomes `Halt` with reason `baseline`. `ci` is `"pending" \| "pass" \| "fail" \| "error"`: the state of main's required checks by the rule of §10.2, where `fail` is reported only after the one rerun |
 
 **Answers to effects** (§4.3). `dedup` is `effect:<id>`.
 
@@ -990,7 +1004,7 @@ one rule, no special cases.
 | `RerunCi` | `CiRetry`, `CiEnv`, `CiAgain` | `{ticket, sha, runs}` | none: the next observation shows CI pending, then done |
 | `ProbeMain` | settle, when `baseline` is unknown | `{main_sha}` | `MainObserved` |
 | `Notify` | a fault raised or due again | `{fault}` | none |
-| `PostStatus` | any phase change | `{ticket, sha, phase}` | none |
+| `PostStatus` | any phase change | `{ticket, sha, phase, review_job}` | none |
 
 **`MergePr`** is the only effect that changes main.
 
@@ -1027,7 +1041,8 @@ reports the head that the first call made.
 it reruns them once before reporting red, so one flaky run on main does not
 halt the factory. **`Notify`** opens, comments on or closes a fault's alert
 issue (§3.12). **`PostStatus`** sets a commit status named `factory` on the
-head and, after a review, posts the findings as one ordinary PR comment. It
+head and, when `review_job` is not null, posts that review job's findings as
+one ordinary PR comment. `review_job` is null when there are none to post. It
 never opens a review thread: the branch rules require every thread to be
 resolved, so a thread would block the merge. Neither is ever waited on.
 
@@ -1490,7 +1505,7 @@ open port.
   "inputs": { "...": "as in §3.4" },
   "head_at_lease": "<sha>" | null,
   "main_sha": "<sha>",
-  "github": {"token": "<installation token>", "expires": "<ts>"},
+  "github": {"token": "<installation token>", "expires": 1796684400000},
   "heartbeat_s": 30
 }
 ```
@@ -1506,9 +1521,9 @@ A runner that sends `limited: true` is recorded as limited and always gets
 `204`. The first request without it clears the flag. The model login is not
 in the grant: it never leaves the runner's host.
 
-**`POST /runner/heartbeat`** `{job, token}` answers `{live: true}`, with a fresh
-GitHub token when the old one is within 10 minutes of expiring, or
-`{live: false}`. On `false` the runner kills the sandbox and discards the work.
+**`POST /runner/heartbeat`** `{job, token}` answers `{live: true, github}`,
+where `github` is null unless a fresh GitHub token is being handed over
+because the old one is within 10 minutes of expiring, or `{live: false}`. On `false` the runner kills the sandbox and discards the work.
 
 **`POST /runner/report`** `{job, token, result}` answers
 `{accepted: true}`, or `{accepted: false, reason}` where the reason is
@@ -1703,14 +1718,22 @@ CREATE TABLE runners (
 CREATE TABLE events (
   seq           INTEGER PRIMARY KEY AUTOINCREMENT,
   ts            INTEGER NOT NULL,
-  kind          TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN
+                ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed',
+                 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled',
+                 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported',
+                 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved',
+                 'PrObserved', 'MainObserved',
+                 'BranchAnswered', 'MergeAnswered', 'EffectFailed',
+                 'InvariantViolated')),
   actor         TEXT NOT NULL,
   ticket_id     INTEGER,
   job_id        INTEGER,
   dedup         TEXT UNIQUE,
   payload       TEXT NOT NULL,
   actions       TEXT NOT NULL DEFAULT '[]',
-  rejected      TEXT,
+  rejected      TEXT CHECK (rejected IN
+                ('stale-token', 'not-enabled', 'invalid', 'duplicate')),
   ticket_after  TEXT,
   config_hash   TEXT NOT NULL
 );
@@ -1738,7 +1761,9 @@ CREATE INDEX effects_due ON effects (due) WHERE state = 'pending';
 
 CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  class         TEXT NOT NULL,
+  class         TEXT NOT NULL CHECK (class IN
+                ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
+                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck')),
   subject       TEXT NOT NULL,
   detail        TEXT NOT NULL,
   raised_seq    INTEGER NOT NULL,

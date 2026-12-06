@@ -53,16 +53,43 @@ describe("parseConfig", () => {
   test("rejects an agent command with an unknown placeholder", () => {
     const c = copy();
     c.agent.build.push("{token}");
-    rejects(c, /^config\.agent\.build\[\d+\]: unknown placeholder \{token\}$/);
+    rejects(c, /^config\.agent\.build\[\d+\]: \{token\} is not one of /);
     const d = copy();
-    d.agent.probe[d.agent.probe.length - 1] = "say {maxturns}";
-    rejects(d, /^config\.agent\.probe\[\d+\]: unknown placeholder \{maxturns\}$/);
+    d.agent.probe[d.agent.probe.length - 1] = "{maxturns}";
+    rejects(d, /^config\.agent\.probe\[\d+\]: \{maxturns\} is not one of /);
+  });
+
+  test("rejects a placeholder that is only part of an argument", () => {
+    const c = copy();
+    c.agent.build.push("--model={model}");
+    rejects(c, /^config\.agent\.build\[\d+\]: --model=\{model\} is not one of /);
+    const d = copy();
+    d.agent.review.push("x{prompt}");
+    rejects(d, /^config\.agent\.review\[\d+\]: x\{prompt\} is not one of /);
+    const e = copy();
+    e.agent.review.push("{");
+    rejects(e, /^config\.agent\.review\[\d+\]: \{ is not one of /);
   });
 
   test("accepts every allowed placeholder", () => {
     const c = copy();
-    c.agent.review = ["x", "{prompt}", "{model}", "{effort}", "--n={max_turns}"];
+    c.agent.review = ["x", "{prompt}", "{model}", "{effort}", "{max_turns}"];
     expect(parseConfig(c).ok).toBe(true);
+  });
+
+  test("rejects an effort that is not low, medium, high, xhigh or max", () => {
+    const c = copy();
+    c.models.effort = "huge";
+    rejects(c, /^config\.models\.effort: must be one of low, medium, high, xhigh, max$/);
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      expect(parseConfig({ ...copy(), models: { ...file.models, effort } }).ok).toBe(true);
+    }
+  });
+
+  test("rejects a price without cache_write", () => {
+    const c = copy();
+    delete c.prices["claude-opus-5-5"].cache_write;
+    rejects(c, /^config\.prices\.claude-opus-5-5\.cache_write: missing$/);
   });
 
   test("rejects an unknown key, a wrong type, and a value that is not JSON", () => {

@@ -2,7 +2,7 @@
 // return every error found. Unknown keys are errors, so a typo cannot pass as
 // a missing key with a default.
 
-import { MERGE_METHODS, type Config } from "./types.ts";
+import { EFFORTS, MERGE_METHODS, type Config } from "./types.ts";
 
 export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -45,10 +45,10 @@ function list(item: Check, minLength: number): Check {
 const command: Check = (v, path, errors) => {
   list(text, 1)(v, path, errors);
   if (!Array.isArray(v)) return;
+  // A placeholder fills one whole argument; any other brace is an error (design §9).
   v.forEach((arg, i) => {
-    if (typeof arg !== "string") return;
-    for (const p of arg.match(/\{[^{}]*\}/g) ?? []) {
-      if (!PLACEHOLDERS.has(p)) errors.push(`${path}[${i}]: unknown placeholder ${p}`);
+    if (typeof arg === "string" && /[{}]/.test(arg) && !PLACEHOLDERS.has(arg)) {
+      errors.push(`${path}[${i}]: ${arg} is not one of ${[...PLACEHOLDERS].join(", ")}`);
     }
   });
 };
@@ -79,9 +79,9 @@ const nonNegative = int(0);
 const configCheck = object({
   repo: object({ name: repoName, main: text, required_checks: list(text, 1), merge_method: oneOf(MERGE_METHODS) }),
   budgets: object({ max_work: nonNegative, max_env: nonNegative }),
-  models: object({ build: text, review: text, effort: text }),
+  models: object({ build: text, review: text, effort: oneOf(EFFORTS) }),
   agent: object({ max_turns: positive, build: command, review: command, probe: command, probe_s: positive }),
-  prices: record(object({ input: nonNegative, output: nonNegative, cache_read: nonNegative })),
+  prices: record(object({ input: nonNegative, output: nonNegative, cache_read: nonNegative, cache_write: nonNegative })),
   limits: object({
     build: object({ wall_s: positive }),
     review: object({ wall_s: positive }),

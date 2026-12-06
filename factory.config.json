@@ -21,7 +21,7 @@
               "--max-turns", "1", "--", "Reply with the single word ok."],
     "probe_s": 300
   },
-  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
+  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000, "cache_write": 5000000}},
   "limits": {
     "build": {"wall_s": 2700},
     "review": {"wall_s": 1200},

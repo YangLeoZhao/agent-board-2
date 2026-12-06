@@ -63,6 +63,9 @@ const enums: Record<string, readonly (string | number)[]> = {
   "jobs.outcome": T.JOB_OUTCOMES,
   "effects.kind": T.EFFECT_KINDS,
   "effects.state": T.EFFECT_STATES,
+  "events.kind": T.EVENT_KINDS,
+  "events.rejected": T.EVENT_REJECTIONS,
+  "faults.class": T.FAULT_CLASSES,
 };
 
 // Exactly the keys of R, and exactly its nullable keys: checked by tsc.
@@ -148,14 +151,16 @@ describe("schema", () => {
   });
 });
 
-// Every event and effect kind has a payload type, and every payload type a kind.
+// Every event and effect kind has a payload type, and every payload type a
+// kind; every job cause has a context shape.
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const kindChecks: [
   Same<T.EventKind, keyof T.EventPayloads>,
   Same<T.EffectKind, keyof T.EffectPayloads>,
-] = [true, true];
+  Same<T.JobCause, T.JobContext["cause"]>,
+] = [true, true, true];
 
-test("event and effect kinds match their payload maps", () => {
-  expect(kindChecks).toEqual([true, true]);
+test("event and effect kinds match their payload maps, and job causes their contexts", () => {
+  expect(kindChecks).toEqual([true, true, true]);
   expect(new Set(T.EVENT_KINDS).size).toBe(T.EVENT_KINDS.length);
 });

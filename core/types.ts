@@ -66,7 +66,7 @@ export type EffectKind = (typeof EFFECT_KINDS)[number];
 export const EFFECT_STATES = ["pending", "running", "done", "failed", "dropped"] as const;
 export type EffectState = (typeof EFFECT_STATES)[number];
 
-// §3.12. No CHECK in §8: `faults.class` is plain TEXT.
+// §3.12
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
   "no-runner", "model-account", "effect-failed", "merged-outside", "stuck",
@@ -93,7 +93,7 @@ export const WAITING_ON = [
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
 
-// §3.10. No CHECK in §8: `events.rejected` is plain TEXT.
+// §3.10
 export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate"] as const;
 export type EventRejection = (typeof EVENT_REJECTIONS)[number];
 
@@ -124,6 +124,10 @@ export type BranchOutcome = (typeof BRANCH_OUTCOMES)[number];
 
 export const MERGE_OUTCOMES = ["merged", "refused", "error"] as const;
 export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
+
+// `models.effort` in §3.13.
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
 
 // `repo.merge_method` in §3.13: GitHub's three merge methods.
 export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
@@ -225,8 +229,13 @@ export interface Finding {
   text: string;
 }
 
-// §3.4. `context` is data for the model and never decides anything; the
-// design fixes only `cause`.
+// §3.4. Data for the model; it never decides anything.
+export type JobContext =
+  | { cause: "approve" | "build-failed" | "no-change" | "ci-passed" }
+  | { cause: "review-changes"; review_job: JobId; findings: Finding[] }
+  | { cause: "ci-failed"; sha: Sha; runs: number[] }
+  | { cause: "conflict"; main_sha: Sha };
+
 export interface JobInputs {
   ticket: { id: TicketId; title: string; body: string; spec_hash: Hash };
   repo: string;
@@ -235,7 +244,7 @@ export interface JobInputs {
   prompt: { file: string; hash: Hash };
   model: string;
   limits: { wall_s: number; max_turns: number; max_files: number; max_bytes: number };
-  context: { cause: JobCause; [key: string]: Json };
+  context: JobContext;
   config_hash: Hash;
 }
 
@@ -345,9 +354,7 @@ export interface EventPayloads {
   // from timers (§4.4)
   LeaseExpired: { job: JobId; token: number };
   CiTimedOut: { ticket: TicketId; head_sha: Sha };
-  // §4.2 gives `{fault}`; the row does not exist until this event creates it,
-  // so the fault is named by what identifies it (one open per class and subject).
-  FaultRaised: { fault: Pick<FaultRow, "class" | "subject" | "detail"> };
+  FaultRaised: { class: FaultClass; subject: string; detail: { [key: string]: Json } };
   FaultResolved: { fault: FaultId };
   // from GitHub, by observation (§3.8)
   PrObserved: Observation;
@@ -396,7 +403,7 @@ export interface EffectPayloads {
   RerunCi: { ticket: TicketId; sha: Sha; runs: number[] };
   ProbeMain: { main_sha: Sha };
   Notify: { fault: FaultId };
-  PostStatus: { ticket: TicketId; sha: Sha; phase: Phase };
+  PostStatus: { ticket: TicketId; sha: Sha; phase: Phase; review_job: JobId | null };
 }
 
 export type Effect = { [K in EffectKind]: { kind: K; payload: EffectPayloads[K] } }[EffectKind];
@@ -459,12 +466,13 @@ export interface Price {
   input: number;
   output: number;
   cache_read: number;
+  cache_write: number;
 }
 
 export interface Config {
   repo: { name: string; main: string; required_checks: string[]; merge_method: MergeMethod };
   budgets: { max_work: number; max_env: number };
-  models: { build: string; review: string; effort: string };
+  models: { build: string; review: string; effort: Effort };
   agent: {
     max_turns: number;
     build: string[];
