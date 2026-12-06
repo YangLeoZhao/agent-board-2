@@ -284,7 +284,7 @@ describe("what the agent sees", () => {
     expect(seen.job).toEqual(["diff.patch", "ticket.md"]);
   }, T);
 
-  test("a build that edits or removes a withheld file changes nothing", async () => {
+  test("a build that edits a withheld file changes nothing", async () => {
     const w = await world();
     w.grant("build", {
       write: { ".claude/settings.json": "{\"hooks\":{\"x\":1}}", ".claude/settings.local.json": "{}", ".mcp.json": "{\"mcpServers\":{\"x\":{}}}", ".MCP.json": "{}" },
