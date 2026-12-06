@@ -1,7 +1,8 @@
 import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
-import { type Exchange, GitHubError, appJwt, mint } from "./github.ts";
+import { createServer } from "node:http";
+import { type Exchange, GitHubError, appJwt, client, mint, must } from "./github.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 // GitHub hands out PKCS#1 keys.
@@ -58,18 +59,14 @@ describe("mint", () => {
     expect(decode(jwt.split(".")[1]!).iss).toBe("42");
     expect(second).toMatchObject({ method: "GET", path: "/repos/o/r", authorization: `Bearer ${TOKEN}` });
     expect(events).toEqual([`mask ${jwt}`, `request Bearer ${jwt}`, `mask ${TOKEN}`, `request Bearer ${TOKEN}`]);
-    // The credential travels in one header only, and nothing else is added.
-    expect(Object.keys(second!.headers).sort()).toEqual([
-      "accept",
-      "accept-encoding",
-      "accept-language",
-      "authorization",
-      "connection",
-      "host",
-      "sec-fetch-mode",
-      "user-agent",
-      "x-github-api-version",
-    ]);
+    // On every request, with a body or without, the credential travels in one header only, and
+    // nothing else is added.
+    const base = ["accept", "accept-encoding", "accept-language", "authorization", "connection", "host", "sec-fetch-mode", "user-agent", "x-github-api-version"];
+    expect(Object.keys(first!.headers).sort()).toEqual([...base, "content-length", "content-type"].sort());
+    expect(Object.keys(second!.headers).sort()).toEqual(base);
+    for (const [req, credential] of [[first!, jwt], [second!, TOKEN]] as const)
+      for (const [name, value] of Object.entries(req.headers))
+        expect(name === "authorization" || !value.includes(credential), name).toBe(true);
     expect(second!.headers).toMatchObject({
       accept: "application/vnd.github+json",
       "user-agent": "agent-board-2-github-probes",
@@ -93,5 +90,50 @@ describe("mint", () => {
     await expect(minting).rejects.toThrow(GitHubError);
     await expect(minting).rejects.toThrow(/answered 401, expected 201: .*could not be decoded/);
     expect(masked).toHaveLength(1);
+  });
+});
+
+describe("client and must", () => {
+  test("records every answer, refusals and non-JSON bodies included", async () => {
+    const answers = [
+      { status: 405, body: { message: "Pull Request is not mergeable" } },
+      { status: 502, raw: "<html>Bad gateway</html>" },
+    ];
+    const gh = await fakeGitHub(() => answers.shift()!);
+    close = gh.close;
+    const log: Exchange[] = [];
+    const c = client(gh.url, "reviewer", "t", log);
+    expect((await c.call("PUT", "/a", { sha: "s" })).status).toBe(405);
+    expect((await c.call("GET", "/b")).body).toBe("<html>Bad gateway</html>");
+    expect(log).toEqual([
+      { as: "reviewer", method: "PUT", path: "/a", request: { sha: "s" }, status: 405, response: { message: "Pull Request is not mergeable" } },
+      { as: "reviewer", method: "GET", path: "/b", request: null, status: 502, response: "<html>Bad gateway</html>" },
+    ]);
+  });
+
+  test("gives up on a request GitHub never answers", async () => {
+    const server = createServer(() => {});
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const { port } = server.address() as { port: number };
+    close = () => {
+      server.closeAllConnections();
+      return new Promise<void>((done) => server.close(() => done()));
+    };
+    await expect(client(`http://127.0.0.1:${port}`, "builder", "t", [], 50).call("GET", "/x")).rejects.toThrow(/timeout|aborted/i);
+  });
+
+  test("must accepts only the statuses named, not any success", () => {
+    const res = { as: "b", method: "PUT", path: "/x", status: 200, body: {} };
+    expect(must(res, 200)).toBe(res);
+    expect(() => must(res, 201)).toThrow(/answered 200, expected 201/);
+    expect(() => must({ ...res, status: 204 }, 200, 201)).toThrow(GitHubError);
+  });
+
+  test("mint refuses a 201 that holds no token", async () => {
+    const gh = await fakeGitHub(() => ({ status: 201, body: { permissions: {} } }));
+    close = gh.close;
+    await expect(mint(gh.url, { name: "builder", id: "1", installation: "2", key: PEM }, { repositories: [] }, [], () => {}, 0)).rejects.toThrow(
+      /answered 201, expected 201: "no token in the answer"/,
+    );
   });
 });

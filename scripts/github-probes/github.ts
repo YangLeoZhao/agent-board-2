@@ -42,7 +42,8 @@ export function must(res: Res, ...expected: number[]): Res {
   return res;
 }
 
-export function client(api: string, as: string, credential: string, log: Exchange[]): Client {
+// A stalled connection would hold the job, and its cleanup and token revocation, until the job's own timeout.
+export function client(api: string, as: string, credential: string, log: Exchange[], timeoutMs = 60_000): Client {
   return {
     as,
     async call(method, path, body) {
@@ -53,7 +54,12 @@ export function client(api: string, as: string, credential: string, log: Exchang
         "x-github-api-version": "2022-11-28",
       };
       if (body !== undefined) headers["content-type"] = "application/json";
-      const r = await fetch(api + path, { method, headers, body: body === undefined ? null : JSON.stringify(body) });
+      const r = await fetch(api + path, {
+        method,
+        headers,
+        body: body === undefined ? null : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
       const text = await r.text();
       let parsed: Json = null;
       if (text) {

@@ -9,7 +9,7 @@ export const probe: Probe = {
     const p = await pr(ctx, "05", { [path]: `${ctx.run}\n` });
     const id: number = must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200).body.id;
     const head = await write(ctx, p.name, path, `${ctx.run}\na second commit\n`);
-    const state = await poll(() => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", MINUTE);
+    const state = await poll(ctx.clock, () => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", MINUTE);
     return verdict(state.done, { approved_at: p.head, new_head: head, review_state: state.value });
   },
 };

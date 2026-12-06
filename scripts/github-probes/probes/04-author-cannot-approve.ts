@@ -13,7 +13,7 @@ export const probe: Probe = {
     must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200);
     const state = (await mergeableNow(ctx, p.number)).mergeable_state;
     const merge = await ctx.reviewer.merge(p.number, p.head);
-    return verdict(ownRefused && judge(merge, "merge") === "accepted", {
+    return verdict(ownRefused && judge(merge, "mergeBlocked") === "accepted", {
       builder_approves_own: answer(own),
       mergeable_state: state,
       merge_after_reviewer_approval: answer(merge),

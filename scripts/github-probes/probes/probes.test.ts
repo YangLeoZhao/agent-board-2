@@ -1,87 +1,229 @@
-import { afterEach, describe, expect, test } from "vitest";
-import { fakeGitHub } from "../fake-github.ts";
-import { GitHubError, client } from "../github.ts";
-import { type Ctx, rest } from "../sandbox.ts";
-import { probe as p03 } from "./03-merge-needs-approval.ts";
+import { describe, expect, test } from "vitest";
+import type { Reply, Seen } from "../fake-github.ts";
+import { type Quirks, fakeSandbox } from "../fake-sandbox.ts";
+import { GitHubError } from "../github.ts";
+import type { Outcome, Probe } from "../sandbox.ts";
+import { PROBES } from "./index.ts";
 
-let close: (() => Promise<void>) | null = null;
-afterEach(async () => {
-  await close?.();
-  close = null;
-});
+const probe = (n: number) => PROBES[n - 1] as Probe;
 
-// A sandbox where PR 3 has green CI and no approval, and each App's merge call gets its own answer.
-async function sandbox(merge: { reviewer: number; builder: number }) {
-  const gh = await fakeGitHub((req) => {
-    const { method, path } = req;
-    if (method === "GET" && path.endsWith("/git/ref/heads/main")) return { status: 200, body: { object: { sha: "m0" } } };
-    if (method === "POST" && path.endsWith("/git/refs")) return { status: 201, body: {} };
-    if (method === "GET" && path.includes("/contents/")) return { status: 404, body: { message: "Not Found" } };
-    if (method === "PUT" && path.includes("/contents/")) return { status: 201, body: { commit: { sha: "h1" } } };
-    if (method === "POST" && path.endsWith("/pulls")) return { status: 201, body: { number: 3 } };
-    if (method === "GET" && path.includes("/check-runs"))
-      return { status: 200, body: { check_runs: [{ id: 1, status: "completed", conclusion: "success" }] } };
-    if (method === "GET" && path.endsWith("/pulls/3"))
-      return { status: 200, body: { state: "open", merged: false, mergeable: true, mergeable_state: "blocked" } };
-    if (method === "PUT" && path.endsWith("/pulls/3/merge")) {
-      const status = req.authorization === "Bearer r" ? merge.reviewer : merge.builder;
-      return { status, body: { message: `answer ${status}` } };
-    }
-    if (method === "PATCH" || method === "DELETE") return { status: method === "PATCH" ? 200 : 204, body: {} };
-    return { status: 500, body: { message: `unexpected ${method} ${path}` } };
-  });
-  close = gh.close;
-  const ctx: Ctx = {
-    repo: "o/r",
-    run: "x",
-    builder: rest(client(gh.url, "builder", "b", []), "o/r"),
-    reviewer: rest(client(gh.url, "reviewer", "r", []), "o/r"),
-    defer: () => {},
-    mint: () => Promise.reject(new Error("not used")),
-  };
-  return { gh, ctx };
+// Runs one probe against a fresh fake sandbox, then its cleanup, and checks the cleanup left
+// nothing behind: no branch but main, no open PR.
+async function run(n: number, quirks: Partial<Quirks> = {}, answer?: (req: Seen) => Reply | undefined): Promise<Outcome> {
+  const s = await fakeSandbox(quirks, answer);
+  try {
+    const outcome = await probe(n).run(s.ctx);
+    await s.cleanup();
+    expect([...s.refs.keys()]).toEqual(["main"]);
+    expect([...s.pulls.values()].filter((p) => p.state === "open")).toEqual([]);
+    return outcome;
+  } finally {
+    await s.close();
+  }
 }
 
-describe("probe 03 judges GitHub's answer to the merge calls", () => {
-  test("a refusal by the branch rules passes, for both Apps", async () => {
-    const { gh, ctx } = await sandbox({ reviewer: 405, builder: 405 });
-    const outcome = await p03.run(ctx);
-    expect(outcome.status).toBe("pass");
-    expect(outcome.observed).toMatchObject({
-      reviewer: { status: 405, message: "answer 405" },
-      builder: { status: 405, message: "answer 405" },
-      merged: false,
-    });
-    expect(gh.seen.filter((s) => s.path.endsWith("/merge")).map((s) => [s.authorization, s.body])).toEqual([
-      ["Bearer r", { sha: "h1", merge_method: "squash" }],
-      ["Bearer b", { sha: "h1", merge_method: "squash" }],
-    ]);
-  });
+// An answer off GitHub's documented table for this call, as from a bad token or an outage.
+const off =
+  (method: string, path: RegExp, status: number, by?: string) =>
+  (req: Seen): Reply | undefined =>
+    req.method === method && path.test(req.path) && (by === undefined || req.authorization === `Bearer ${by}`)
+      ? { status, body: { message: `off-table ${status}` } }
+      : undefined;
+const MERGE = /\/pulls\/\d+\/merge$/;
 
-  test("a merge that goes through, for either App, fails the probe", async () => {
-    for (const merge of [
-      { reviewer: 200, builder: 405 },
-      { reviewer: 405, builder: 200 },
-    ]) {
-      const { ctx } = await sandbox(merge);
-      expect((await p03.run(ctx)).status).toBe("fail");
-      await close?.();
-      close = null;
-    }
-  });
+async function rejects(n: number, answer: (req: Seen) => Reply | undefined) {
+  const s = await fakeSandbox({}, answer);
+  try {
+    await expect(probe(n).run(s.ctx)).rejects.toThrow(GitHubError);
+  } finally {
+    await s.close();
+  }
+}
 
-  test("an answer that is not a refusal by the rules, such as a bad token, is an error", async () => {
-    for (const status of [401, 403, 404, 500]) {
-      for (const merge of [
-        { reviewer: status, builder: 405 },
-        { reviewer: 405, builder: status },
-      ]) {
-        const { ctx } = await sandbox(merge);
-        await expect(p03.run(ctx)).rejects.toThrow(GitHubError);
-        await close?.();
-        close = null;
+describe("01 merge names the head", () => {
+  test("GitHub refusing a merge that names another SHA passes", async () => {
+    const o = await run(1);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ merge: { status: 409 }, merged: false });
+    expect(o.observed.named).not.toBe(o.observed.head);
+  });
+  test("a merge that goes through fails", async () => expect((await run(1, { mergeIgnoresSha: true })).status).toBe("fail"));
+  test("any other refusal is an error", async () => {
+    for (const status of [401, 405, 422]) await rejects(1, off("PUT", MERGE, status));
+  });
+});
+
+describe("02 merge behind main", () => {
+  test("GitHub refusing a head behind main passes, once GitHub has computed it", async () => {
+    const o = await run(2);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ mergeable_state: "behind", merge: { status: 405 }, merged: false });
+  });
+  test("a merge that goes through fails", async () => expect((await run(2, { mergeIgnoresBehind: true })).status).toBe("fail"));
+  test("any other refusal is an error", async () => {
+    let merges = 0;
+    await rejects(2, (req) => (req.method === "PUT" && MERGE.test(req.path) && ++merges === 2 ? { status: 409, body: {} } : undefined));
+  });
+});
+
+describe("03 merge needs approval", () => {
+  test("GitHub refusing both Apps passes", async () => {
+    const o = await run(3);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ reviewer: { status: 405 }, builder: { status: 405 }, merged: false });
+  });
+  test("a merge that goes through fails", async () => expect((await run(3, { mergeIgnoresApproval: true })).status).toBe("fail"));
+  test("any other answer to either App is an error", async () => {
+    for (const by of ["tr", "tb"]) for (const status of [401, 404, 409, 500]) await rejects(3, off("PUT", MERGE, status, by));
+  });
+});
+
+describe("04 author cannot approve", () => {
+  test("the author refused and the other App's approval counting passes", async () => {
+    const o = await run(4);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ builder_approves_own: { status: 422 }, merge_after_reviewer_approval: { status: 200 } });
+  });
+  test("an author who can approve fails", async () => expect((await run(4, { authorCanApprove: true })).status).toBe("fail"));
+  test("an App's approval that does not count fails", async () =>
+    expect((await run(4, { appApprovalIgnored: true })).status).toBe("fail"));
+  test("any other answer is an error", async () => {
+    await rejects(4, off("POST", /\/reviews$/, 403, "tb"));
+    await rejects(4, off("PUT", MERGE, 409));
+  });
+});
+
+describe("05 a commit dismisses approvals", () => {
+  test("an approval dismissed by the next commit passes, though GitHub shows it a moment late", async () => {
+    const o = await run(5);
+    expect(o.status).toBe("pass");
+    expect(o.observed.review_state).toBe("DISMISSED");
+  });
+  test("an approval that survives fails", async () => expect((await run(5, { pushKeepsApproval: true })).status).toBe("fail"));
+});
+
+describe("06 a branch update and an approval", () => {
+  test("records that the approval stands", async () =>
+    expect(await run(6)).toMatchObject({ status: "answered", observed: { dismissed: false, review_state: "APPROVED" } }));
+  test("records that the approval was dismissed", async () =>
+    expect(await run(6, { updateDismisses: true })).toMatchObject({
+      status: "answered",
+      observed: { dismissed: true, review_state: "DISMISSED" },
+    }));
+});
+
+describe("07 merge a branch", () => {
+  test("a new commit at once and a distinct answer for a conflict passes", async () => {
+    const o = await run(7);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ clean: { status: 201, commit_read: 200 }, nothing_to_merge: { status: 204 }, conflict: { status: 409 } });
+  });
+  test("a conflict answered as a success fails", async () => expect((await run(7, { conflictAnswer: 204 })).status).toBe("fail"));
+  test("a merge commit not readable at once fails", async () => expect((await run(7, { mergeCommitLate: true })).status).toBe("fail"));
+  test("a commit that does not bring main in fails", async () =>
+    expect((await run(7, { mergeCommitLacksMain: true })).status).toBe("fail"));
+  test("any other answer to the clean merge is an error", async () => {
+    let merges = 0;
+    await rejects(7, (req) => (req.method === "POST" && req.path.endsWith("/merges") && ++merges === 1 ? { status: 422, body: {} } : undefined));
+  });
+  test("any other answer to the conflict is an error", async () => {
+    for (const status of [404, 422]) {
+      const s = await fakeSandbox({ conflictAnswer: status });
+      try {
+        await expect(probe(7).run(s.ctx)).rejects.toThrow(GitHubError);
+      } finally {
+        await s.close();
       }
     }
   });
 });
 
+describe("08 squash tree", () => {
+  test("the merged tree equal to the head's passes", async () => {
+    const o = await run(8);
+    expect(o.status).toBe("pass");
+    expect(o.observed.merged).not.toBe(o.observed.head);
+  });
+  test("a different tree fails", async () => expect((await run(8, { squashTreeDiffers: true })).status).toBe("fail"));
+});
+
+describe("09 rerun failed jobs", () => {
+  test("a new check run, pending then final, on the same head passes", async () => {
+    const o = await run(9);
+    expect(o.status).toBe("pass");
+    const seen = o.observed.seen as { id: number; status: string }[];
+    const first = (o.observed.first as { id: number }).id;
+    expect(seen.filter((s) => s.id !== first).map((s) => s.status)).toEqual(["queued", "in_progress", "completed"]);
+  });
+  test("a rerun under the old id fails", async () => expect((await run(9, { rerunKeepsId: true })).status).toBe("fail"));
+  test("a rerun never seen pending fails", async () => expect((await run(9, { rerunSkipsPending: true })).status).toBe("fail"));
+});
+
+describe("10 fingerprint", () => {
+  test("equal across a clean update, different after a change, passes", async () => {
+    const o = await run(10);
+    expect(o.status).toBe("pass");
+    expect(o.observed.before).toBe(o.observed.after_update);
+    expect(o.observed.after_change).not.toBe(o.observed.after_update);
+  });
+  test("a comparison that keeps main's changes after the update fails", async () =>
+    expect((await run(10, { compareKeepsForkPoint: true })).status).toBe("fail"));
+});
+
+describe("11 CODEOWNERS paths", () => {
+  test("records the owners GitHub asks for each path, once GitHub shows them", async () => {
+    const o = await run(11);
+    expect(o.status).toBe("answered");
+    expect(o.observed).toEqual({
+      codeowners: { path: "CODEOWNERS", text: "/owned/ @leo\n" },
+      owners: {
+        "owned/probe-11.txt": { users: ["leo"], teams: [] },
+        "owned/deep/probe-11.txt": { users: ["leo"], teams: [] },
+        "Owned/probe-11.txt": { users: [], teams: [] },
+        "owned-not/probe-11.txt": { users: [], teams: [] },
+        "probes/owned/probe-11.txt": { users: [], teams: [] },
+        "probes/probe-11.txt": { users: [], teams: [] },
+      },
+    });
+  });
+});
+
+describe("12 token scope", () => {
+  test("a read-only token for one repository that can read and not write passes", async () => {
+    const o = await run(12);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ permissions: { contents: "read" }, repositories: ["o/r"], write: { status: 403 } });
+  });
+  test("a token that keeps its write access fails, and its branch is cleaned up", async () =>
+    expect((await run(12, { tokenScopeIgnored: true })).status).toBe("fail"));
+  test("any other answer to the write is an error", async () => {
+    for (const status of [401, 404, 422]) await rejects(12, off("POST", /\/git\/refs$/, status));
+  });
+});
+
+describe("13 cancelled run", () => {
+  test("a cancelled run concluding cancelled passes", async () => {
+    const o = await run(13);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ cancel: 202, conclusion: "cancelled" });
+  });
+  test("a cancelled run concluding failure fails", async () =>
+    expect((await run(13, { cancelConcludes: "failure" })).status).toBe("fail"));
+});
+
+describe("14 conversation resolution", () => {
+  test("blocked by a thread and not by a comment passes", async () => {
+    const o = await run(14);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ with_thread: { merge: { status: 405 } }, with_comment_only: { merge: { status: 200 } } });
+  });
+  test("a thread that does not block fails", async () => expect((await run(14, { threadsDoNotBlock: true })).status).toBe("fail"));
+  test("a comment that blocks fails", async () => expect((await run(14, { commentsBlock: true })).status).toBe("fail"));
+  test("any other answer to either merge is an error", async () => {
+    for (const nth of [1, 2])
+      for (const status of [409, 422]) {
+        let merges = 0;
+        await rejects(14, (req) => (req.method === "PUT" && MERGE.test(req.path) && ++merges === nth ? { status, body: {} } : undefined));
+      }
+  });
+});

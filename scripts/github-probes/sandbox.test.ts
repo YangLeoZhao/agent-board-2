@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
 import { GitHubError, type Res, client } from "./github.ts";
-import { type Ctx, judge, poll, pr, rest, waitFor } from "./sandbox.ts";
+import { fakeSandbox } from "./fake-sandbox.ts";
+import { type Clock, type Ctx, green, judge, poll, pr, prWithTestCode, rest, reviewState, waitFor } from "./sandbox.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -96,6 +97,7 @@ describe("pr", () => {
       run: "x",
       builder: api,
       reviewer: api,
+      clock: fakeClock().clock,
       defer: (s) => {
         steps.push(s);
       },
@@ -126,33 +128,53 @@ describe("pr", () => {
   });
 });
 
+// Time that passes only when the code under test sleeps.
+function fakeClock() {
+  let t = 0;
+  const sleeps: number[] = [];
+  const clock: Clock = {
+    now: () => t,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      t += ms;
+    },
+  };
+  return { clock, sleeps };
+}
+
 describe("poll and waitFor", () => {
-  test("poll returns the first reading that is done", async () => {
+  test("poll reads until done, sleeping the interval between reads", async () => {
+    const { clock, sleeps } = fakeClock();
     let n = 0;
-    expect(await poll(async () => ++n, (v) => v === 3, 5000, 1)).toEqual({ value: 3, done: true });
+    expect(await poll(clock, async () => ++n, (v) => v === 3, 5000, 700)).toEqual({ value: 3, done: true });
+    expect(sleeps).toEqual([700, 700]);
   });
 
   test("poll returns the last reading when time is up", async () => {
-    const r = await poll(async () => "pending", (v) => v === "completed", 20, 5);
+    const { clock, sleeps } = fakeClock();
+    const r = await poll(clock, async () => "pending", (v) => v === "completed", 9000);
     expect(r).toEqual({ value: "pending", done: false });
+    expect(sleeps).toEqual([3000, 3000, 3000]);
   });
 
   test("waitFor throws with what it saw last", async () => {
-    await expect(waitFor("ci", async () => ({ status: "queued" }), () => false, 20, 5)).rejects.toThrow(
-      /waiting for ci; last seen: \{"status":"queued"\}/,
+    const { clock } = fakeClock();
+    await expect(waitFor(clock, "ci", async () => ({ status: "queued" }), () => false, 20, 5)).rejects.toThrow(
+      /gave up after 0.02s waiting for ci; last seen: \{"status":"queued"\}/,
     );
   });
 });
 
 describe("judge", () => {
   const res = (status: number): Res => ({ as: "reviewer", method: "PUT", path: "/x", status, body: { message: "m" } });
+  type Call = Parameters<typeof judge>[1];
 
-  test("tells GitHub doing what was asked from GitHub refusing by its rules, call by call", () => {
-    const table: [Parameters<typeof judge>[1], number, string][] = [
-      ["merge", 200, "accepted"],
-      ["merge", 405, "refused"],
-      ["merge", 409, "refused"],
-      ["merge", 422, "refused"],
+  test("tells GitHub doing what was asked from GitHub refusing by the rule the probe is about", () => {
+    const table: [Call, number, string][] = [
+      ["mergeBlocked", 200, "accepted"],
+      ["mergeBlocked", 405, "refused"],
+      ["mergeNamingAnotherSha", 200, "accepted"],
+      ["mergeNamingAnotherSha", 409, "refused"],
       ["review", 200, "accepted"],
       ["review", 422, "refused"],
       ["mergeBranch", 201, "accepted"],
@@ -165,20 +187,61 @@ describe("judge", () => {
   });
 
   test("any other answer is an error, not a refusal", () => {
-    const table: [Parameters<typeof judge>[1], number][] = [
-      ["merge", 401],
-      ["merge", 403],
-      ["merge", 404],
-      ["merge", 429],
-      ["merge", 502],
+    const table: [Call, number][] = [
+      ["mergeBlocked", 401],
+      ["mergeBlocked", 403],
+      ["mergeBlocked", 404],
+      ["mergeBlocked", 409],
+      ["mergeBlocked", 422],
+      ["mergeBlocked", 429],
+      ["mergeBlocked", 502],
+      ["mergeNamingAnotherSha", 405],
+      ["mergeNamingAnotherSha", 422],
       ["review", 403],
       ["review", 404],
+      ["mergeBranch", 202],
       ["mergeBranch", 404],
       ["mergeBranch", 422],
       ["writeWithReadOnlyToken", 401],
       ["writeWithReadOnlyToken", 404],
+      ["writeWithReadOnlyToken", 422],
     ];
-    for (const [call, status] of table) expect(() => judge(res(status), call)).toThrow(GitHubError);
-    expect(() => judge(res(401), "merge")).toThrow(/answered 401, expected 200 or 405 or 409 or 422: \{"message":"m"\}/);
+    for (const [call, status] of table) expect(() => judge(res(status), call), `${call} ${status}`).toThrow(GitHubError);
+    expect(() => judge(res(401), "mergeBlocked")).toThrow(/answered 401, expected 200 or 405: \{"message":"m"\}/);
+  });
+});
+
+describe("flows on the fake sandbox", () => {
+  test("green refuses a head whose CI failed", async () => {
+    const s = await fakeSandbox();
+    try {
+      const p = await prWithTestCode(s.ctx, "g", 'raise RuntimeError("x")');
+      await expect(green(s.ctx, p)).rejects.toThrow(/ci concluded failure on /);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("reviewState reads the review it is asked about, not the first", async () => {
+    const s = await fakeSandbox({ authorCanApprove: true });
+    try {
+      const p = await pr(s.ctx, "r", { "a.txt": "1\n" });
+      const first = (await s.ctx.builder.review(p.number, p.head, "APPROVE")).body.id;
+      const second = (await s.ctx.reviewer.review(p.number, p.head, "APPROVE")).body.id;
+      s.ctx.reviewer.reviews = async () => ({
+        as: "reviewer",
+        method: "GET",
+        path: "",
+        status: 200,
+        body: [
+          { id: first, state: "APPROVED" },
+          { id: second, state: "DISMISSED" },
+        ],
+      });
+      expect(await reviewState(s.ctx, p.number, second)).toBe("DISMISSED");
+      expect(await reviewState(s.ctx, p.number, 1)).toBe(null);
+    } finally {
+      await s.close();
+    }
   });
 });

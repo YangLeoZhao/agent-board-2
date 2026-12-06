@@ -9,7 +9,7 @@ export const probe: Probe = {
     // The PR's base: a real commit, one behind the head.
     const merge = await ctx.reviewer.merge(p.number, p.base);
     const after = await getPr(ctx, p.number);
-    return verdict(judge(merge, "merge") === "refused" && !after.merged, {
+    return verdict(judge(merge, "mergeNamingAnotherSha") === "refused" && !after.merged, {
       head: p.head,
       named: p.base,
       merge: answer(merge),

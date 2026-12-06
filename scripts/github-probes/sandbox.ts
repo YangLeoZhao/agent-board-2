@@ -65,6 +65,7 @@ export interface Ctx {
   reviewer: Rest;
   // Registers a cleanup step. They run in reverse order after the probe, whatever happened.
   defer(step: () => Promise<unknown>): void;
+  clock: Clock;
   // Another installation token, revoked after the probe.
   mint(app: "builder" | "reviewer", scope: Scope): Promise<{ rest: Rest; grant: Json }>;
 }
@@ -88,32 +89,42 @@ export const verdict = (ok: boolean, observed: Record<string, unknown>): Outcome
 
 export const MINUTE = 60_000;
 
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+export interface Clock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export const realClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+};
 
 // Reads until `done` holds or the time is up, and returns the last reading either way.
 export async function poll<T>(
+  clock: Clock,
   read: () => Promise<T>,
   done: (v: T) => boolean,
   timeoutMs: number,
   intervalMs = 3000,
 ): Promise<{ value: T; done: boolean }> {
-  const end = Date.now() + timeoutMs;
+  const end = clock.now() + timeoutMs;
   for (;;) {
     const value = await read();
     if (done(value)) return { value, done: true };
-    if (Date.now() >= end) return { value, done: false };
-    await sleep(intervalMs);
+    if (clock.now() >= end) return { value, done: false };
+    await clock.sleep(intervalMs);
   }
 }
 
 export async function waitFor<T>(
+  clock: Clock,
   what: string,
   read: () => Promise<T>,
   done: (v: T) => boolean,
   timeoutMs: number,
   intervalMs = 3000,
 ): Promise<T> {
-  const r = await poll(read, done, timeoutMs, intervalMs);
+  const r = await poll(clock, read, done, timeoutMs, intervalMs);
   if (!r.done)
     throw new Error(`gave up after ${timeoutMs / 1000}s waiting for ${what}; last seen: ${JSON.stringify(r.value).slice(0, 2000)}`);
   return r.value;
@@ -122,9 +133,12 @@ export async function waitFor<T>(
 // The short form of an answer, for results.json. The fixtures keep the whole of it.
 export const answer = (res: Res) => ({ status: res.status, message: res.body?.message ?? null });
 
-// What GitHub documents each call to answer when it does what was asked, and when it refuses by its rules.
+// What GitHub documents each call to answer when it does what was asked, and when it refuses by the
+// rule the probe is about. Merge a pull request: 405 "if merge cannot be performed", 409 "if sha was
+// provided and pull request head did not match"; its 422 is "Validation failed", no rule, so an error.
 const ANSWERS = {
-  merge: { accepted: [200], refused: [405, 409, 422] },
+  mergeBlocked: { accepted: [200], refused: [405] },
+  mergeNamingAnotherSha: { accepted: [200], refused: [409] },
   review: { accepted: [200], refused: [422] },
   mergeBranch: { accepted: [201, 204], refused: [409] },
   writeWithReadOnlyToken: { accepted: [201], refused: [403] },
@@ -187,6 +201,7 @@ export async function pr(ctx: Ctx, slug: string, files: Record<string, string>):
 // The latest check run named `ci` on a commit, once it has completed.
 export async function ciDone(ctx: Ctx, sha: string): Promise<Json> {
   return waitFor(
+    ctx.clock,
     `ci to complete on ${sha}`,
     async () => must(await ctx.reviewer.checkRuns(sha, "latest"), 200).body.check_runs[0],
     (run: Json) => run?.status === "completed",
@@ -205,19 +220,21 @@ export async function getPr(ctx: Ctx, n: number): Promise<Json> {
   return must(await ctx.reviewer.getPr(n), 200).body;
 }
 
-// GitHub computes mergeability after each change. Waits until it has an answer, any answer.
+// GitHub computes mergeability after each change, and documents `mergeable: null` as "not yet".
+// Waits until it has an answer, any answer.
 export async function settled(ctx: Ctx, n: number): Promise<Json> {
   return waitFor(
+    ctx.clock,
     `GitHub to compute the mergeability of #${n}`,
     () => getPr(ctx, n),
-    (p: Json) => p.mergeable !== null && p.mergeable_state !== "unknown",
+    (p: Json) => p.mergeable !== null,
     2 * MINUTE,
   );
 }
 
 // Gives GitHub time to count a change as making the PR mergeable, and returns the PR either way.
 export async function mergeableNow(ctx: Ctx, n: number): Promise<Json> {
-  return (await poll(() => getPr(ctx, n), (p: Json) => READY.includes(p.mergeable_state), 2 * MINUTE)).value;
+  return (await poll(ctx.clock, () => getPr(ctx, n), (p: Json) => READY.includes(p.mergeable_state), 2 * MINUTE)).value;
 }
 
 // CI green and the reviewer App's approval: everything the branch rules ask of a PR off the owner's paths.
@@ -225,6 +242,7 @@ export async function ready(ctx: Ctx, p: Pr): Promise<void> {
   await green(ctx, p);
   must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200);
   await waitFor(
+    ctx.clock,
     `#${p.number} to become mergeable`,
     () => getPr(ctx, p.number),
     (x: Json) => READY.includes(x.mergeable_state),

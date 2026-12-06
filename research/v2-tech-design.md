@@ -2211,7 +2211,7 @@ pull request adds a file and deletes the section it replaces.
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
 | `prompts/` | `build.md` and `review.md` | |
-| `scripts/github-probes/` | the 14 probes | §10.4 |
+| `scripts/github-probes/` | the 14 probes | |
 
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
 `merged` on a real repository with no owner action other than approvals, and

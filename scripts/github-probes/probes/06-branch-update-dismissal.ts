@@ -12,7 +12,7 @@ export const probe: Probe = {
     const id: number = must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200).body.id;
     const main = await land(ctx, "06-main", { "probes/probe-06-main.txt": `${ctx.run}\n` });
     const update = must(await ctx.builder.mergeBranch(p.name, "main"), 201);
-    const state = await poll(() => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", MINUTE);
+    const state = await poll(ctx.clock, () => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", MINUTE);
     return {
       status: "answered",
       observed: {

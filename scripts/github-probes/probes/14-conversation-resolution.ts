@@ -15,11 +15,11 @@ export const probe: Probe = {
     must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200);
     const withThread = (await settled(ctx, p.number)).mergeable_state;
     const blocked = await ctx.reviewer.merge(p.number, p.head);
-    const threadBlocks = judge(blocked, "merge") === "refused";
+    const threadBlocks = judge(blocked, "mergeBlocked") === "refused";
     if (threadBlocks) must(await ctx.reviewer.deleteReviewComment(thread), 204);
     const withComment = (await mergeableNow(ctx, p.number)).mergeable_state;
     const open = threadBlocks ? await ctx.reviewer.merge(p.number, p.head) : blocked;
-    return verdict(threadBlocks && judge(open, "merge") === "accepted", {
+    return verdict(threadBlocks && judge(open, "mergeBlocked") === "accepted", {
       with_thread: { mergeable_state: withThread, merge: answer(blocked) },
       with_comment_only: { mergeable_state: withComment, merge: answer(open) },
     });

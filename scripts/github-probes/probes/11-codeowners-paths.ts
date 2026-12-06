@@ -28,6 +28,7 @@ export const probe: Probe = {
     for (const [i, path] of PATHS.entries()) {
       const p = await pr(ctx, `11-${i}`, { [path]: `${ctx.run}\n` });
       const asked = await poll(
+        ctx.clock,
         () => getPr(ctx, p.number),
         (x: Json) => x.requested_reviewers.length + x.requested_teams.length > 0,
         20_000,

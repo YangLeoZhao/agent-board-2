@@ -9,7 +9,7 @@ export const probe: Probe = {
     const before = await settled(ctx, p.number);
     const asReviewer = await ctx.reviewer.merge(p.number, p.head);
     const asBuilder = await ctx.builder.merge(p.number, p.head);
-    const refused = [judge(asReviewer, "merge"), judge(asBuilder, "merge")].every((j) => j === "refused");
+    const refused = [judge(asReviewer, "mergeBlocked"), judge(asBuilder, "mergeBlocked")].every((j) => j === "refused");
     const after = await getPr(ctx, p.number);
     return verdict(refused && !after.merged, {
       mergeable_state: before.mergeable_state,

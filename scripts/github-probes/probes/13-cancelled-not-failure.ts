@@ -12,6 +12,7 @@ export const probe: Probe = {
   async run(ctx) {
     const p = await prWithTestCode(ctx, "13", SLOW);
     const started = await waitFor(
+      ctx.clock,
       "ci to start",
       async () => must(await ctx.reviewer.checkRuns(p.head, "latest"), 200).body.check_runs[0],
       (c: Json) => c !== undefined,

@@ -13,6 +13,8 @@ export interface Seen {
 export interface Reply {
   status: number;
   body?: unknown;
+  // Sent as it is, for an answer that is not JSON.
+  raw?: string;
 }
 
 export async function fakeGitHub(reply: (req: Seen) => Reply) {
@@ -32,7 +34,7 @@ export async function fakeGitHub(reply: (req: Seen) => Reply) {
       seen.push(s);
       const r = reply(s);
       res.writeHead(r.status, { "content-type": "application/json" });
-      res.end(r.body === undefined ? "" : JSON.stringify(r.body));
+      res.end(r.raw ?? (r.body === undefined ? "" : JSON.stringify(r.body)));
     });
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
 import { PROBES } from "./probes/index.ts";
-import { type Config, runProbes, select } from "./run.ts";
+import { type Config, type Result, runProbes, select } from "./run.ts";
 import type { Probe } from "./sandbox.ts";
 
 const key = () => generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
@@ -20,10 +20,15 @@ afterEach(async () => {
   close = null;
 });
 
-async function harness() {
+// `events` interleaves what was masked with the credential each request carried, in order.
+async function harness(revokeFails: string | null = null) {
   let minted = 0;
+  const events: string[] = [];
   const gh = await fakeGitHub((req) => {
+    events.push(`request ${req.authorization}`);
     if (req.path.endsWith("/access_tokens")) return { status: 201, body: { token: token(++minted), permissions: {} } };
+    if (req.path === "/installation/token" && req.authorization === `Bearer ${revokeFails}`)
+      return { status: 500, body: { message: "revocation failed" } };
     if (req.method === "DELETE") return { status: 204 };
     return { status: 200, body: { echoed: req.authorization } };
   });
@@ -41,9 +46,12 @@ async function harness() {
     },
     out,
     log: (l) => lines.push(l),
-    mask: (s) => masked.push(s),
+    mask: (s) => {
+      masked.push(s);
+      events.push(`mask ${s}`);
+    },
   };
-  return { gh, cfg, out, lines, masked };
+  return { gh, cfg, out, lines, masked, events };
 }
 
 const throws: Probe = {
@@ -117,11 +125,79 @@ describe("runProbes", () => {
   });
 });
 
+describe("runProbes, credentials and order", () => {
+  test("signs each JWT with the time in seconds, a minute back", async () => {
+    const { gh, cfg } = await harness();
+    const now = Date.now() / 1000;
+    await runProbes(cfg, [passes]);
+    const jwt = gh.seen[0]!.authorization!.slice("Bearer ".length);
+    const claims = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+    expect(claims.iat).toBeGreaterThan(now - 65);
+    expect(claims.iat).toBeLessThan(now - 55);
+    expect(claims.exp - claims.iat).toBe(600);
+  });
+
+  test("a token minted by a probe is masked before use, scrubbed from what is written, and revoked", async () => {
+    const { gh, cfg, out, masked, events } = await harness();
+    const minting: Probe = {
+      name: "m-mints",
+      assumption: "M.",
+      async run(ctx) {
+        const m = await ctx.mint("builder", { repositories: ["r"], permissions: { contents: "read" } });
+        return { status: "pass", observed: { echoed: (await m.rest.getRepo()).body.echoed } };
+      },
+    };
+    const [result] = await runProbes(cfg, [minting]);
+    expect(result!.observed).toEqual({ echoed: "Bearer [scrubbed]" });
+    expect(readFileSync(join(out, "results.json"), "utf8")).not.toContain(token(3));
+    expect(masked).toContain(token(3));
+    const revoked = gh.seen.filter((s) => s.path === "/installation/token").map((s) => s.authorization);
+    expect(revoked).toEqual([1, 2, 3].map((n) => `Bearer ${token(n)}`));
+    // Every credential is masked before the first request that carries it.
+    for (const secret of masked) {
+      const first = events.indexOf(`request Bearer ${secret}`);
+      expect(first === -1 || events.indexOf(`mask ${secret}`) < first, secret).toBe(true);
+    }
+  });
+
+  test("results.json holds each probe's result before the next probe starts", async () => {
+    const { cfg, out } = await harness();
+    const reads: Probe = {
+      name: "r-reads",
+      assumption: "R.",
+      run: async () => ({
+        status: "pass",
+        observed: { before: JSON.parse(readFileSync(join(out, "results.json"), "utf8")).results.map((r: Result) => r.name) },
+      }),
+    };
+    const results = await runProbes(cfg, [passes, fails, reads]);
+    expect(results[2]!.observed).toEqual({ before: ["b-passes", "c-fails"] });
+  });
+
+  test("cleanup runs last-registered first, and a failed revocation is recorded", async () => {
+    const { cfg } = await harness(token(2));
+    const order: string[] = [];
+    const registers: Probe = {
+      name: "o-orders",
+      assumption: "O.",
+      async run(ctx) {
+        ctx.defer(async () => order.push("first registered"));
+        ctx.defer(async () => order.push("second registered"));
+        return { status: "pass", observed: {} };
+      },
+    };
+    const [result] = await runProbes(cfg, [registers]);
+    expect(order).toEqual(["second registered", "first registered"]);
+    expect(result!.cleanup).toEqual([expect.stringMatching(/DELETE \/installation\/token answered 500, expected 204: .*revocation failed/)]);
+  });
+});
+
 describe("select", () => {
   test("all, or one probe by name", () => {
     expect(select(PROBES, "all")).toEqual(PROBES);
     expect(select(PROBES, "09-rerun-failed-jobs").map((p) => p.name)).toEqual(["09-rerun-failed-jobs"]);
     expect(() => select(PROBES, "9")).toThrow(/no probe named 9; choose all or one of: 01-merge-names-head, /);
+    expect(() => select(PROBES, "01")).toThrow(/no probe named 01;/);
   });
 });
 

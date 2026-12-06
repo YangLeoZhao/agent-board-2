@@ -1,5 +1,5 @@
 import { type Json, must } from "../github.ts";
-import { MINUTE, type Probe, ciDone, getPr, poll, prWithTestCode, verdict } from "../sandbox.ts";
+import { MINUTE, type Probe, ciDone, poll, prWithTestCode, verdict } from "../sandbox.ts";
 
 // Fails after a pause, so that a rerun is pending long enough to be seen.
 const FAIL = 'import time\ntime.sleep(30)\nraise RuntimeError("github-probes: this test fails on purpose")';
@@ -30,24 +30,16 @@ export const probe: Probe = {
     // Finished: a new run completed, or the first one restarted and completed again under its old id.
     const finished = (all: Json[]) =>
       all.some((c) => c.status === "completed" && (c.id !== first.id || restarted(first.id)));
-    const end = await poll(read, finished, 15 * MINUTE, 2000);
+    // Every run read here is on the head: the check runs are read for that SHA.
+    const end = await poll(ctx.clock, read, finished, 15 * MINUTE, 2000);
     const fresh = end.value.find((c: Json) => c.id !== first.id && c.status === "completed");
-    const head = (await getPr(ctx, p.number)).head.sha;
-    return verdict(
-      end.done &&
-        fresh !== undefined &&
-        head === p.head &&
-        fresh.head_sha === p.head &&
-        restarted(fresh.id) &&
-        fresh.conclusion !== null,
-      {
-        head,
-        first: { id: first.id, conclusion: first.conclusion },
-        workflow_run: run.id,
-        rerun: rerun.status,
-        finished: end.done,
-        seen,
-      },
-    );
+    return verdict(fresh !== undefined && restarted(fresh.id), {
+      head: p.head,
+      first: { id: first.id, conclusion: first.conclusion },
+      workflow_run: run.id,
+      rerun: rerun.status,
+      finished: end.done,
+      seen,
+    });
   },
 };

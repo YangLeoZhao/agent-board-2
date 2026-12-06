@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type App, type Exchange, type Minted, type Scope, mint, must } from "./github.ts";
-import { type Ctx, type Outcome, type Probe, rest } from "./sandbox.ts";
+import { type Ctx, type Outcome, type Probe, realClock, rest } from "./sandbox.ts";
 import { scrub } from "./scrub.ts";
 
 export interface Config {
@@ -72,6 +72,7 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
         run: cfg.run,
         builder: rest((await signIn("builder", repoOnly)).client, cfg.repo),
         reviewer: rest((await signIn("reviewer", repoOnly)).client, cfg.repo),
+        clock: realClock,
         defer: (step) => {
           steps.push(step);
         },
