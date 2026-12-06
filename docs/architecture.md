@@ -13,10 +13,12 @@ v0.3 (Dec 5–6, 2026): three adversarial review passes (spec
 conformance / storage / failure modes) fought out on PR #1. Decisive
 findings applied throughout; §7 rows that overclaimed downgraded to what
 the mechanisms actually deliver; D2/D4/D5 recommendations flipped on
-evidence, D3's struck, D6 conditioned — all six remain Leo's to rule (§10).
+evidence, D3's struck, D6 conditioned. D1–D7 were then ruled by Leo as
+**guidance** (§10) — defaults that work proceeds on, explicitly open to
+evidence-based challenge from any reviewer, with Leo arbitrating.
 
 **Placement note.** This document lives at `docs/architecture.md` under a
-formal exemption in `scripts/text-budget.sh` (D1, DECIDED by Leo, Dec 6,
+formal exemption in `scripts/text-budget.sh` (D1, Leo’s guidance, Dec 6,
 2026): its own cap is 2,000 lines, it is excluded from the 250-line total,
 and the exemption **expires 2027-06-30** — after that date the script
 applies the normal 60-line budget until the exemption is deliberately
@@ -162,7 +164,7 @@ Notes on the diagram:
 ### 1.3 Deployment shape
 
 - Server: Cloudflare Worker + Durable Object, with the DO's own SQLite
-  storage as the write store (D6, DECIDED — §10). Hosting is `DESIGN.md`
+  storage as the write store (D6, Leo’s guidance — §10). Hosting is `DESIGN.md`
   decision 4.
 - Runner fleet: Leo's Mac (16-inch Intel MacBook Pro) is the v0 fleet. The
   runner protocol is the interface kept stable longest (analysis §3.5), so
@@ -176,7 +178,7 @@ Notes on the diagram:
   weekend of expired jobs does not fire at once. Lease expiry while zero
   runners are eligible charges the environment class, not the job's
   generation budget (**PROPOSED — `Lease.tla` change**, §5.2).
-- Sandbox: one VM per job (Lima, §3.9) — DECIDED by Leo (Dec 6, 2026):
+- Sandbox: one VM per job (Lima, §3.9) — Leo’s guidance (Dec 6, 2026):
   Lima for all v0 jobs, not Docker.
 
 ---
@@ -393,7 +395,7 @@ Neither table alone is the design; the pair is.
   writer ever becomes the bottleneck; (3) partition by entity only if (2)
   is outgrown. Each step preserves the same schema and reducer code. We
   do not build (2) or (3) now (Law 8).
-- **Physical store — DECIDED (D6).** The two tables live in the Durable
+- **Physical store — per D6 (Leo’s guidance).** The two tables live in the Durable
   Object's own SQLite storage. **D1 has no role in V2** — it was the
   rejected alternative (a separate database the DO would call over the
   network); it survives in this document only as V1's store and as the
@@ -453,7 +455,7 @@ artifacts, never transcripts.
   not the build session's transcript. CI consumes the exact tree. The merge
   step consumes CI's result + the review record + the approval record. A
   phase cannot be waved through by a confident summary (DoorDash).
-- **Design stage — DECIDED by Leo (Dec 6, 2026, 00:02 EST); spec change
+- **Design stage — Leo’s guidance (Dec 6, 2026, 00:02 EST); spec change
   still required.** `DESIGN.md` lists "a design stage" under *Not in
   version 0*; Leo's principle as walked through includes LLM-drafted
   plans gated before build, and he has ruled: **risk-path and owner-lane
@@ -577,7 +579,7 @@ retry.
   with an open PR is a *normal* path (the current head stays the
   candidate), so the counter risks parking healthy tickets. **D3 (§10):
   rely on `MaxWork`/`MaxEnv`; revisit only if a future action re-enters
-  a job without passing through either. DECIDED by Leo (Dec 6, 2026,
+  a job without passing through either. Leo’s guidance (Dec 6, 2026,
   00:02 EST), on the condition that the cycles stay auditable — they
   do by construction: every `BuildNoChange`, rework, and env retry is a
   history row (§6.1) and `work_used`/`env_used` are facts (§6.2), so a
@@ -827,7 +829,7 @@ only its own checkout.
   worktree, mounted read-write for the checkout and read-only or absent
   for everything else; no host keys, no `~/.ssh`, no personal accounts —
   Leo's Mac users are never reused as job identities.
-- **On Leo's Mac, honestly — DECIDED by Leo (Dec 6, 2026): a lightweight
+- **On Leo's Mac, honestly — Leo’s guidance (Dec 6, 2026): a lightweight
   VM (Lima) for every job at v0, not Docker.** The review's argument,
   which Leo accepted: v0's repo set is the factory's own governance repo
   (then finance-harness), so the first tier that exists is the protected
@@ -854,7 +856,7 @@ scoped short-lived tokens, policy enforced outside the agent); DESIGN.md
 (job container holds no secrets — already decided; this principle extends
 it to the Mac runner reality Leo asked about).
 
-**Open questions.** None on strength — **D4 is DECIDED (Leo, Dec 6,
+**Open questions.** None on strength — **D4 is Leo’s guidance (Dec 6,
 2026): Lima for all v0 jobs.** Remaining detail for the build: VM image
 contents and reuse policy (fresh image per job vs snapshot-restore),
 which is config, reviewed like code.
@@ -1329,7 +1331,7 @@ flowchart TB
 PRs promote together: trial-merge the batch onto main, run CI on the
 combined tree (the exact tree that would land), promote all on green; on
 red, bisect the batch, isolate the offending PR, re-run the remainder.
-**DECIDED by Leo (Dec 6, 2026): the train is the v0 shape** — per-ticket
+**Leo’s guidance (Dec 6, 2026): the train is the v0 shape** — per-ticket
 merges into staging, batch promotion to main (the `Ticket.tla` loop above
 is unchanged; it governs PR→staging, and promotion is the batch gate
 below). Either way, the merge gate is CI on the trial-merged result at
@@ -1352,9 +1354,9 @@ flowchart TB
 **Leo's proposal (Dec 5, 2026, 23:43 EST).** A ticket can depend on another
 ticket. The dependent registers a *listener* on the ticket it depends on;
 when that ticket's state changes, the listeners fire and each dependent
-learns what happened, then decides what to do. **Shape DECIDED by Leo
+learns what happened, then decides what to do. **Shape per Leo’s guidance
 (Dec 5, 2026, 23:48 EST): the listener is data — structured data, never a
-callback. Scope DECIDED by Leo (Dec 6, 2026, 00:04 EST): design now,
+callback. Scope per Leo’s guidance (Dec 6, 2026, 00:04 EST): design now,
 build one step at a time. PROPOSED — spec change first; `DESIGN.md` and
 §8 still list dependencies as post-v0 scope and are updated by this
 ruling.**
@@ -1541,7 +1543,7 @@ Law 1, does not exist (v0.3 — the failure-modes review found three of
 these stated as prose in v0.2):
 
 - Text budget: enforced by `scripts/text-budget.sh` today; this document's
-  exemption (D1, DECIDED) is a dated budget entry in that script, expiring
+  exemption (D1, Leo’s guidance) is a dated budget entry in that script, expiring
   2027-06-30, not a precedent — exceptions that never expire are how V1's
   carve-outs became load-bearing.
 - Prompts ≤ 60 lines, enforced by the same budget script. A prompt that
@@ -1604,16 +1606,21 @@ New from this document:
 
 | # | Decision | Options / recommendation |
 |---|---|---|
-| D1 | Where does this document live? | **DECIDED by Leo (Dec 6, 2026): formal exemption.** The document lives at `docs/architecture.md`; `scripts/text-budget.sh` carries the exemption (2,000-line cap, excluded from the 250-line total, **expiring 2027-06-30**, after which the normal budget applies until renewed) |
-| D2 | Design stage timing | **DECIDED by Leo (Dec 6, 2026): plan stage at v0 for risk-path and owner-lane tickets** (§3.3); low-risk stays ticket+approval as a scoped exception. Spec change (`Plan.tla` / `Ticket.tla` extension) precedes build |
-| D3 | `MaxNoChange` no-progress budget | **DECIDED by Leo (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
-| D4 | Sandbox strength at v0 | **DECIDED by Leo (Dec 6, 2026): Lima VMs for all v0 jobs** (§3.9). Docker rejected: v0's repos are the governance repos and the blast radius is the host's identities, which don't vary by tier |
-| D5 | Merge shape at v0 | **DECIDED by Leo (Dec 6, 2026): the staging train is the v0 shape** — per-ticket merges into staging, batch promotion to main, CI on the trial-merged result at the front of the queue (§3.5, §5.5) |
-| D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **DECIDED by Leo (Dec 6, 2026): Durable Object SQLite storage.** Leo's reason, in his words: state change + history entry + effect queued must be one transaction — only DO storage makes that literally true (D1 is itself a single Durable Object behind an RPC, so it buys no scale and weakens the guarantee). The recommendation's condition rides with the decision: a built-and-tested owner break-glass (owner-authenticated force-write, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test), because DO storage has no external SQL console and V1's freeze was finished by direct D1 writes. Future migration is accepted as painful but possible (Leo, same ruling): the path is history replay — export the history, replay it into the new store, verify with the storage-replay test (§3.2). Cloudflare KV is excluded (eventual consistency breaks CAS) |
-| D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | **DECIDED by Leo (Dec 6, 2026): design now, build one step at a time.** Shape was already decided (listener = structured data, §5.6); the listener spec rides with `Factory.tla`, and the build lands incrementally rather than as one graph-sized step |
+| D1 | Where does this document live? | **Leo’s guidance (Dec 6, 2026): formal exemption.** The document lives at `docs/architecture.md`; `scripts/text-budget.sh` carries the exemption (2,000-line cap, excluded from the 250-line total, **expiring 2027-06-30**, after which the normal budget applies until renewed) |
+| D2 | Design stage timing | **Leo’s guidance (Dec 6, 2026): plan stage at v0 for risk-path and owner-lane tickets** (§3.3); low-risk stays ticket+approval as a scoped exception. Spec change (`Plan.tla` / `Ticket.tla` extension) precedes build |
+| D3 | `MaxNoChange` no-progress budget | **Leo’s guidance (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
+| D4 | Sandbox strength at v0 | **Leo’s guidance (Dec 6, 2026): Lima VMs for all v0 jobs** (§3.9). Docker rejected: v0's repos are the governance repos and the blast radius is the host's identities, which don't vary by tier |
+| D5 | Merge shape at v0 | **Leo’s guidance (Dec 6, 2026): the staging train is the v0 shape** — per-ticket merges into staging, batch promotion to main, CI on the trial-merged result at the front of the queue (§3.5, §5.5) |
+| D6 | Physical store (shape Leo’s guidance, Dec 5, 2026: key-value current state + history table, §3.2) | **Leo’s guidance (Dec 6, 2026): Durable Object SQLite storage.** Leo's reason, in his words: state change + history entry + effect queued must be one transaction — only DO storage makes that literally true (D1 is itself a single Durable Object behind an RPC, so it buys no scale and weakens the guarantee). The recommendation's condition rides with the decision: a built-and-tested owner break-glass (owner-authenticated force-write, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test), because DO storage has no external SQL console and V1's freeze was finished by direct D1 writes. Future migration is accepted as painful but possible (Leo, same ruling): the path is history replay — export the history, replay it into the new store, verify with the storage-replay test (§3.2). Cloudflare KV is excluded (eventual consistency breaks CAS) |
+| D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | **Leo’s guidance (Dec 6, 2026): design now, build one step at a time.** Shape was already decided (listener = structured data, §5.6); the listener spec rides with `Factory.tla`, and the build lands incrementally rather than as one graph-sized step |
 
-Process decisions are Leo's alone; everything else in this document is
-open to reviewer challenge on evidence.
+**How to read the rulings in this table (Leo, Dec 6, 2026): they are
+guidance, not locks.** Leo's guidance settles the default — work proceeds
+on it — but any reviewer, agent or human, is explicitly invited to
+disagree with evidence, in the open; the better argument wins, or Leo
+arbitrates. A guidance overturned by a good argument is the process
+working, not a ruling defied. Process decisions (priorities, scope,
+money) remain Leo's alone.
 
 ---
 
