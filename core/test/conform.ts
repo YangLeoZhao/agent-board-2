@@ -15,6 +15,10 @@ export interface Action<S> {
   // The values each parameter ranges over; the check runs every combination.
   readonly params: readonly (readonly unknown[])[];
   readonly fn: (s: S, ...args: never[]) => S | null;
+  // For an action a model-only counter guards: its guard over the raw TLC
+  // state (all variables, before `ignore`). Where it is false the code is not
+  // run, and TLC must have no edge with this label from that state.
+  readonly bound?: (vars: TlaState) => boolean;
 }
 
 export interface ConformSpec<S> {
@@ -40,6 +44,7 @@ export interface Report {
   readonly distinct: number; // distinct decoded states; less than states if the decoder loses information
   readonly edges: number;
   readonly labels: Readonly<Record<string, number>>;
+  readonly bounded: Readonly<Record<string, number>>; // per action: states where its bound was false
   readonly failures: readonly Failure[];
   readonly ms: number;
 }
@@ -167,6 +172,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
 
   // Pass 2: run every action on every state and compare.
   let states = 0;
+  const bounded: Record<string, number> = Object.fromEntries(spec.actions.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
     if (item.kind !== "state") continue;
     states++;
@@ -176,7 +182,8 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
     spec.actions.forEach((a, ai) => {
       const code = new Map<string, string>();
-      for (const args of combos(a.params)) {
+      if (a.bound !== undefined && !a.bound(item.vars)) bounded[a.name]!++;
+      else for (const args of combos(a.params)) {
         const next = a.fn(s, ...(args as never[]));
         if (next !== null) {
           const json = canon(next);
@@ -197,7 +204,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   for (const p of pending) failures.push({ ...p.f, missing: p.missing.map((h) => need.get(h) ?? h) });
 
   const distinct = new Set(hashes).size;
-  return { states, distinct, edges: src.n, labels, failures, ms: Date.now() - t0 };
+  return { states, distinct, edges: src.n, labels, bounded, failures, ms: Date.now() - t0 };
 }
 
 export function explain(f: Failure): string {

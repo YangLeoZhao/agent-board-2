@@ -104,7 +104,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - `scripts/tlc-graph.sh <Module> <config>`: runs TLC with `-dump dot,actionlabels` and writes the graph under `.tlc/graph/`.
 - `core/test/tla.ts`: a parser for TLA+ values as TLC prints them: numbers, strings, booleans, model values, sets, sequences, records, and functions written with `:>` and `@@`.
 - `core/test/graph.ts`: a streaming reader of the dot file. It yields states, each as a map from variable to parsed value, and edges, each as source, action name and target. It never holds the whole file in memory.
-- `core/test/conform.ts`: the generic check. Given a decoder from spec state to code state, a table of actions (name, function, and the values its parameters range over), and a list of model-only variables to ignore, it asserts for every state and every action that the set of next states the code computes equals the set of edges with that label.
+- `core/test/conform.ts`: the generic check. Given a decoder from spec state to code state, a table of actions (name, function, and the values its parameters range over), a list of model-only variables to ignore, and for an action those variables guard, a `bound` over the raw TLC state, it asserts for every state and every action that the set of next states the code computes equals the set of edges with that label. Where `bound` is false the code is not run, and TLC must have no edge with that label.
 - `core/lease.ts`: `Lease`, `Finish`, `Crash`, `LeaseLost`, `Expire`, `Cancel`, `Deliver`. Each is a pure function from a Lease state and its arguments to the next state, or `null` when its guard is false.
 - A CI job `conformance` that fetches TLC, dumps the Lease graph and runs the check.
 
@@ -119,7 +119,6 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - The conformance check passes for Lease in CI, against `spec/Lease.cfg`, in under 3 minutes.
 - The check reports each of the three mutants, and names the state and action where it differs.
 - The test asserts all 7 action labels occur in the graph, and that no edge is labelled `Next`.
-- Design §5.2 is deleted.
 
 **Not in this issue.** Ticket and Queue. Any use of `core/lease.ts` by a server.
 
@@ -143,14 +142,13 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - Where the spec chooses a value, the function takes it as a parameter and the test enumerates it: `BuildPush(s, {upToDate, ownerLane})`, `OtherPush(s, {upToDate, ownerLane})`, `CIDone(s, result)`, `UpdateBranch(s, outcome)` where the outcome is clean with the owner's approval kept, clean with it dismissed, or a conflict.
 - `MergeOk`, `MergeRefused` and `MergeError` keep the spec's guards on `MergeAllowed`, with strict base and pinned merge both true. In production those guards are a cross-check on GitHub's answer.
 - `mergeRec` is computed in `MergeOk` exactly as the spec computes `mrec`.
-- **Model-only counters.** `nEdit`, `nStop`, `nHalt`, `nPush`, `nAdvance`, `nClose`, `nRed` and `nRevoke` exist only to bound TLC's search, and the ghost `breach` is always false in this configuration. The code has none of them. The harness groups spec states that differ only in those variables. For each group and action: every edge in the spec must be produced by the code. The code may produce a transition the spec lacks only if the action is bounded by a counter and every state in the group has that counter at its limit.
-- The graph for this configuration has 702,160 states and 4.5 million edges in an 840 MB file. TLC writes it in under two minutes. The reader from issue 02 must stream it.
+- **Model-only counters.** `nEdit`, `nStop`, `nHalt`, `nPush`, `nAdvance`, `nClose`, `nRed` and `nRevoke` exist only to bound TLC's search, and the ghost `breach` is always false in this configuration. The code has none of them. The harness drops them before decoding. Each action a counter guards gets a `bound` over the raw TLC state, such as `nPush < MaxPush`, or for `Approve` one that reads a kept variable too. Where `bound` is false the code is not run and TLC must have no edge with that label from that state. Everywhere else the sets compare exactly.
+- The graph for this configuration has 702,160 states and 3,813,302 edges in 4,515,462 lines, an 840 MB file. TLC writes it in under two minutes. The reader from issue 02 must stream it.
 
 **Done when.**
 - Conformance passes for all 36 actions in CI, in under 15 minutes.
 - The test asserts all 36 action labels occur in the graph.
 - Three mutants are reported: `RequestMerge` without the halt guard, `OtherPush` that keeps `revOk`, `CiBlame` that does not charge `work`.
-- Design §5.1 is deleted.
 
 **Not in this issue.** SHAs, fingerprints, events, effects or anything concrete. That is issue 05.
 
@@ -175,7 +173,6 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - Conformance passes for all 13 actions in CI.
 - A mutant `Grant` that ignores `holder` is reported.
 - A test asserts `nextHolder` agrees with the code's `Grant` on every state of the graph.
-- Design §5.4 is deleted.
 
 **Not in this issue.** Batching, priorities, or any queue order other than oldest first.
 
@@ -215,7 +212,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - **Queue refinement.** For runs with several tickets, mapping each ticket to its Queue state by design §5.4, every step is a Queue action allowed by `core/queue.ts`, or changes nothing in Queue.
 - **Lease and Ticket in step.** Over the same runs, a job parks with `budget-env` at exactly the event where its ticket parks with `budget-env`.
 - **The nine scenarios.** Each scenario of design §6.1 to §6.9 is a test, whether the design gives it as a table or as a list: feed the events, assert the listed actions and the stated end state.
-- Design §4.1, §4.2 and §5.3 are deleted.
+- Design §4.1, §4.2, §5.1, §5.2, §5.3 and §5.4 are deleted.
 
 **This issue may land as two pull requests.** First `core/observe.ts`, `abstract` and the job outcomes, with the commuting test. Then `settle`, `grant`, the effects, `waitingOn` and the scenario tests. The design sections are deleted in the second.
 
