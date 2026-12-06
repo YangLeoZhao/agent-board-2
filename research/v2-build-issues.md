@@ -12,14 +12,15 @@ Two tracks that touch different files, so two agents can work at once. Each agen
 |---|---|---|
 | Start | 01 | the toolchain and the shared types. Blocks everything, so it lands first |
 | **A: core and server** | 02 to 09 | reducers proven against the specs, then the server, proven in simulation |
-| **B: GitHub and runner** | 10 to 16 | probes against real GitHub, the adapter, the runner, the sandbox, the proxy, the prompts |
+| **B: GitHub and runner** | 10 to 16 | probes against real GitHub, the adapter, the runner, the sandbox, the model account, the prompts |
 | Together | 17 to 20 | end to end on a real repository, alerts, the status page, the cutover |
 
 ```
 01 ─┬─ 02 ─┬─ 03 ─┬─ 05 ── 06 ── 07 ─┬─ 08 ── 09 ─┐
-    │      └─ 04 ─┘                  ├─ 15        ├─ 17 ── 20
+    │      └─ 04 ─┘                               ├─ 17 ── 20
     ├─ 11 ── 12 ─────────────────────┼────────────┤
-    ├─ 13 ── 14 ─────────────────────┼────────────┤
+    ├─ 13 ─┬─ 14 ────────────────────┼────────────┤
+    │      └─ 15 (also needs 08) ────┼────────────┤
     │                                ├─ 18        │
     10, 16 (no code dependencies)    └─ 19 (after 08)
 ```
@@ -28,13 +29,15 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 
 ## What only Leo can do
 
+`research/v2-setup-walkthrough.md` is the step-by-step script for these, written for Muse to walk Leo through. It is staged, so Leo is asked only for what the next issues need.
+
 | Needed | Blocks | Decision |
 |---|---|---|
 | Merge PR 3 | everything | |
 | A sandbox repository, and the GitHub plan it needs for branch protection | 10, 17 | D6 |
 | Two GitHub Apps, builder and reviewer, installed on it, and their keys | 10, 12, 17 | |
 | The branch settings of design §10.1 applied to the sandbox | 10 | D5 |
-| A model API key with a spend cap, the build and review models, and which coding-agent program the runner starts inside the sandbox | 13, 15, 17 | D8 |
+| The Claude subscription token the runner's sessions use | 13, 15, 17 | D11 |
 | The alert channel | 18 | D7 |
 | Lima installed on the Mac, and the runner allowed to use it | 14, 17 | D1 |
 | The cost ceiling per merge | 20 | |
@@ -72,7 +75,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 **Done when.**
 - CI is green with the new job.
 - A test reads the SQL block in design §8, extracts every `CHECK (x IN (...))` list, and asserts it equals the matching enum array. Enums cannot drift from the schema.
-- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, and equal build and review models.
+- A test asserts `parseConfig` accepts `factory.config.json` and rejects a file with a missing key, a negative budget, a model that has no entry in the price table, and an agent command with a placeholder other than `{prompt}`, `{model}`, `{effort}` and `{max_turns}`.
 
 **Not in this issue.** Any behaviour. Reducers, `step`, storage, HTTP.
 
@@ -289,6 +292,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - `lease` waits up to 25 seconds. It picks the oldest queued review, else the oldest queued build. It creates the GitHub token through `GitHubPort.mintToken` before the transaction, and grants nothing while the factory is halted.
 - `report` validates the result by design §3.7 before it becomes an event. For a build that pushed, it takes a reading of the PR first and attaches it.
 - A runner may act only on a job it holds.
+- A lease request with `limited: true` records the runner as limited and gets `204`. The first request without it clears the flag. Each change is an event.
 
 **Done when.**
 - Each refusal in the table of design §7.1 is returned and recorded.
@@ -296,10 +300,11 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A report under a dead token is answered `stale-token`. The same report twice is answered from the first.
 - A review result naming a line outside the diff is treated as a failed session.
 - `lease` answers `204` while halted, and gives a review before an older build.
+- A limited runner is given no job, and tickets waiting on it report `runner:model-limit`.
 - A runner's credential cannot read a ticket, send an owner command, or report on another runner's job.
 - Design §7.1 and §7.2 are deleted.
 
-**Not in this issue.** The status page (19), the model proxy (15).
+**Not in this issue.** The status page (19).
 
 **Read first.** Design §3.3, §3.6, §3.7, §7.1, §7.2.
 
@@ -313,7 +318,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 
 **What.**
 - `server/sim/github.ts`: a fake GitHub behind `GitHubPort`. It models main, PRs, heads, CI runs, reviews and the branch rules of design §10.1, and keeps its own record of which main each merged tree was tested against.
-- `server/sim/runner.ts`: fake runners that speak the real protocol, and can crash, stall, return as zombies, push late and report twice.
+- `server/sim/runner.ts`: fake runners that speak the real protocol, and can crash, stall, return as zombies, push late, report twice, and run out of model usage for a while.
 - `server/sim/world.ts`: a virtual clock and a seeded scheduler that interleaves owner commands, runner steps, GitHub events, timer ticks and server restarts.
 - `server/sim/check.ts`: the assertions.
 - `npm run sim -- --seeds N`.
@@ -435,7 +440,8 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `runner/job.ts`: the build steps and the review steps of design §9.
 - `runner/git.ts`: clone, branch, copy a tree in and out, commit, push with compare-and-swap, open a PR.
 - `runner/sandbox.ts`: the `Sandbox` interface with `create`, `copyIn`, `exec`, `copyOut`, `destroy`, and `LocalSandbox`, a plain directory and subprocess for tests. It refuses to start unless `RUNNER_UNSAFE_LOCAL=1`.
-- `runner/agent.ts`: the `Agent` interface that starts the model session inside a sandbox, pointed at the proxy. One implementation that runs the program named in config, and a scripted fake for tests.
+- `runner/agent.ts`: starts the agent program inside a sandbox from the command template in config (`agent.build`, `agent.review`), fills its four placeholders, sets its environment, captures its output, and reads the outcome. The program is Claude Code in headless mode, as in V1.
+- `runner/fake-agent`: a scripted stand-in with the same interface, as V1's `fake_agent.sh` was. It makes the edits, exit code and final message a test asks for.
 
 **How.**
 - **The host never reads the sandbox's `.git`.** The sandbox gets a copy of the tree with its own throwaway git. The host moves file contents only, and commits from its own clone.
@@ -445,6 +451,13 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A review writes one file. The runner validates its schema and that every finding names a changed line, then reports `{sha, verdict, findings}`.
 - `failed_step` is `clone` before the session, `model` during it, `push` after it.
 - On `live: false` from a heartbeat, kill the sandbox and discard the work.
+- **The agent's environment is exactly three things**: the subscription token as `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and plain `PATH`, `HOME`, `LANG`, `TERM`. Nothing from the host's environment is inherited. Refuse to start if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` would reach the agent: each silently replaces the subscription.
+- **Keep the repository's own configuration out.** Leave `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` out of the copy that goes into the sandbox, and ignore them when copying back. A review's copy also leaves out every `CLAUDE.md` and all of `.claude/`.
+- **Instructions and data are kept apart.** The `{prompt}` argument is the prompt file, word for word. The ticket, the rework context and the diff are files under `/job/`. Nothing variable is spliced into the prompt.
+- **The outcome is read from three mechanical things**: the exit code, the `subtype` of the final `result` line of the output, and the wall clock. Anything but exit 0 with `subtype: "success"` is a failed session. The final message's text becomes the `note`, cut to 2,000 characters, and its token counts become `usage`. Neither decides anything.
+- In this issue a failed session is always `failed_step: "model"`. Issue 15 adds the probe that tells a failing account from a failing session.
+- Read V1's `scripts/runner/README.md` in `YangLeoZhao/agent-board` first. It is the starting point for the command template, the stand-in agent and keeping the Mac awake. Do not copy its security model: V1 isolates by macOS user and gives the agent its tokens, and V2 does neither.
+- Take Claude Code's flags and environment variables from its current documentation, not from memory, and confirm the template in design §3.13 against the installed version.
 
 **Done when**, against local git repositories, a fake server and the scripted agent:
 - A build that changes files reports the pushed SHA and the PR number. One that changes nothing reports `pushed: null`.
@@ -454,9 +467,14 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A hook and a config planted in the sandbox's `.git` are never executed by the host.
 - A findings file with a line outside the diff is reported as a failed session.
 - A lost lease kills the sandbox within one heartbeat.
+- A command template with an unknown placeholder is refused at start-up.
+- The stand-in agent drives every case above with no model and no network.
+- A review's sandbox contains no `CLAUDE.md` and no `.claude/` directory, and a build's contains no settings or MCP file. A build that edits one of the withheld files changes nothing.
+- Starting with `ANTHROPIC_API_KEY` set in the runner's environment is refused.
+- **Checked by hand on the Mac, with the output pasted**: Claude Code started from the config's template runs a one-line session on the subscription token alone. With the settings and MCP files deliberately left in, the template's own flags still keep a planted hook and a planted server from running. The final `result` line has the fields the runner reads. With no terminal attached, a tool on the allowed list runs without a prompt and one off the list does not.
 - Design §9 is deleted.
 
-**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). Which program the agent runs is Leo's decision under D8.
+**Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program.
 
 **Read first.** Design §3.5, §3.7, §7.2, §9.
 
@@ -476,13 +494,13 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **How.**
 - Create each machine fresh from the template or a clean snapshot. Never reuse one across jobs.
 - No host directory is mounted. Files move by copy.
-- The network reaches the model proxy and the package registries the config lists, and nothing else.
+- The network reaches the model API's hosts and the package registries the config lists, and nothing else: not GitHub, not the server. Find the smallest set of hosts Claude Code needs for a session on a subscription token by measurement, and write it into the template.
 - `exec` enforces a timeout. `destroy` removes the machine and its disk, and runs even after a crash.
 - Start-up time counts inside the job's wall-clock limit.
 
 **Done when**, on Leo's Mac:
 - `scripts/lima-check` creates a machine, runs a command, and shows that no host path, no host credential and no host SSH key is visible inside.
-- From inside, the proxy is reachable and an arbitrary internet host is not.
+- From inside, a session on the subscription token completes, and GitHub, the server and an arbitrary internet host are all unreachable. The description lists the hosts that had to be allowed.
 - 20 create and destroy cycles leave no machine and no disk image behind.
 - The description reports the measured start-up time, cold and warm.
 - The runner's tests of issue 13 pass with the Lima sandbox in place of the local one.
@@ -493,31 +511,35 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 ---
 
-## 15 · The model proxy
+## 15 · The model account: the token, the probe, the limit
 
-**Track** B · **Depends on** 07 · **Milestone** M4
+**Track** B · **Depends on** 13, 08 · **Milestone** M4
 
-**Why.** The model key must not exist anywhere a model's own code can read it, and V1 burned most of a month's CI minutes in a day because no budget was enforced by a mechanism. The proxy is the one place that sees every model call, so it is the one place a spend limit can be real.
+**Why.** Sessions run on a Claude subscription token, by Leo's ruling (D11). That has two consequences V1 knew well. A subscription runs out of usage for hours at a time, and V1 found out by matching phrases in the agent's output and parsing a reset time from them. And the token is a year-long login sitting beside code a model wrote. This issue makes the first one a mechanical test and fences the second.
 
-**What.** `server/proxy.ts`, the `/proxy/*` route of design §7.4.
+**What.**
+- `runner/account.ts`: reads the token from a file only the runner's user can read, hands it to the agent process, and never writes it anywhere else.
+- The probe: after any failed session, run the `probe` command from config, one turn on the same token. It passes: report `failed_step: "model"`. It fails: report `failed_step: "account"`.
+- The limited state: after a failed probe the runner takes no work, sends `limited: true` on its lease requests, repeats the probe every `probe_s` seconds, and resumes on the first pass.
+- The search: before the host commits, and before it sends any report, it searches the changed files, the `note` and the findings for the token, raw and URL-encoded, base64-encoded and JSON-escaped. A match fails the job as `model`, raises a fault, and nothing is pushed or sent.
 
 **How.**
-- The caller presents a job's proxy token. Check that the job's lease is live and the requested model is the job's model.
-- Forward the call with the model key added, and stream the response through.
-- Read token usage from each response, price it from a table in config, and add it to the job's and the month's spend.
-- Refuse a call once the job is over its limit. That ends the session, and the runner reports `failed_step: "model"`.
-- Crossing the monthly limit records `SpendCapHit`, which halts the factory.
+- The runner does not read Claude Code's error text to decide anything. The probe is the only test.
+- The token file must be a regular file, owned by the runner's user, with no group or other permission. Anything else is a start-up error, as in V1.
+- The session's last message goes into the `model-account` fault as a note for Leo. It usually says when the limit resets. Nothing parses it.
+- A probe is a real model call. Run it only after a failed session and on the `probe_s` timer while limited, never on a healthy path.
 
-**Done when**, against a fake model API:
-- A valid token gets a streamed response. A token for a dead lease, and a request for another model, are refused.
-- Spend is accumulated across calls, and the first call over the limit is refused.
-- Crossing the monthly limit halts the factory with reason `spend`.
-- The model key appears in no response, log line or error.
-- Design §7.4 is deleted.
+**Done when**, with the stand-in agent:
+- A failed session followed by a passing probe is reported as `model`. Followed by a failing probe, as `account`, and the runner then sends `limited: true` and takes no job.
+- While limited, the probe repeats on the timer, and the first pass clears the limit on the next lease request.
+- A tree that contains the token in any of the four forms is not committed, and a `note` that contains it is not sent.
+- A token file that is group-readable, a symlink, or owned by another user is refused at start-up.
+- In the simulation of issue 09, a runner that is limited for a while costs the job in flight one environment retry and parks no waiting ticket.
+- **Checked by hand on the Mac**: with a deliberately invalid token, a session fails, the probe fails, and the server shows the runner as limited and raises `model-account`. With the real token restored, it recovers by itself.
 
-**Not in this issue.** Choosing models. Caching.
+**Not in this issue.** A model proxy, an API key, spend limits: design §16. Parsing reset times. More than one token per runner.
 
-**Read first.** Design §3.13, §3.14, §7.4.
+**Read first.** Design §3.6, §3.7, §7.4, §9. V1's `scripts/runner/README.md`, the parts on usage limits and on redaction, for what this replaces.
 
 ---
 
@@ -530,6 +552,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **What.** `prompts/build.md` and `prompts/review.md`.
 
 **How.**
+- The prompt is passed to the agent word for word, so it holds no placeholder. It tells the model where its inputs are: `/job/ticket.md`, `/job/context.json`, and for a review `/job/diff.patch`, with the verdict written to `/job/review.json`.
 - **Build**: make the change the ticket asks for and nothing else, run the project's own tests, and stop. If a rework context is given, address exactly it: the review's findings, the failed checks, or the merge conflict.
 - **Review**: judge the diff against the ticket text. Say `approve` or `changes`. Every finding names a file and a changed line and says what is wrong. Do not ask for work the ticket did not ask for.
 - A prompt contains no rule the system depends on. If removing a sentence could cause a wrong merge, that sentence belongs in code.
@@ -633,7 +656,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The factory pointed at the first real repository, with the settings of design §10.1.
 - A record of the run.
 
-**How.** Leo sets the cost ceiling per merge before the first ticket. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
+**How.** Leo sets the cost ceiling per merge before the first ticket. On a subscription the cost is an estimate from token counts at list prices. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
 
 **Done when.** 20 tickets in a row reach `merged` with no owner action other than approvals, no invariant violation, and a cost per merge under the ceiling. A ticket that parks on a budget does not break the streak. A rescue does. The run's metrics and event export are attached.
 
