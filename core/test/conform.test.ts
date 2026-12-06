@@ -23,7 +23,10 @@ function dot(nodes: Node[], edges: Edge[], extra: string[] = []): string {
 
 // Toy 1: x counts 0, 1, 2. Inc: x < 2 -> x + 1. Reset: x = 2 -> 0.
 type X = { x: number };
-const decodeX = (v: TlaState): X => ({ x: num(v.get("x")) });
+const decodeX = (v: TlaState): X => {
+  if ([...v.keys()].join() !== "x") throw new Error(`decodeX: variables ${[...v.keys()].join()}`);
+  return { x: num(v.get("x")) };
+};
 const counter = (edges: Edge[] = [["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Reset", "-1"]], extra: string[] = []) =>
   dot([{ id: "-1", vars: { x: 0 }, initial: true }, { id: "2", vars: { x: 1 } }, { id: "3", vars: { x: 2 } }], edges, extra);
 const inc: Action<X> = { name: "Inc", params: [], fn: (s: X) => (s.x < 2 ? { x: s.x + 1 } : null) };
@@ -85,6 +88,10 @@ describe("conform with model-only variables", () => {
     const r = await conform<X>({ graph, decode: decodeX, actions: [flip], init: [{ x: 0 }], ignore: ["n"], stutter: ["Push"] });
     expect(r.failures).toEqual([]);
     expect(r).toMatchObject({ states: 4, distinct: 2 });
+  });
+
+  test("without ignore, the decoder rejects n", async () => {
+    await expect(conform<X>({ graph, decode: decodeX, actions: [flip], stutter: ["Push"] })).rejects.toThrow(/decodeX: variables/);
   });
 
   test("without a bound, the code's Push is extra where TLC's counter is spent", async () => {
