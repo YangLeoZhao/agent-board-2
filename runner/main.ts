@@ -1,0 +1,164 @@
+// The runner: ask for a lease, run the job, heartbeat throughout, report until
+// answered. It keeps the Mac awake while it runs. Usage:
+//   RUNNER_UNSAFE_LOCAL=1 node runner/main.ts runner.json
+// runner.json: {server, credential_file, token_file, work_dir, github_api,
+// git_url ("https://github.com/{repo}.git"), factory_config}.
+
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseConfig } from "../core/config.ts";
+import type { Config, LeaseGrant } from "../core/types.ts";
+import { FORBIDDEN_ENV } from "./agent.ts";
+import { GitHubPulls } from "./git.ts";
+import { LeaseLost, runJob } from "./job.ts";
+import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
+import { HttpServer, type Server } from "./server.ts";
+
+export interface Os {
+  keepAwake(pid: number): Promise<{ stop(): void }>;
+  launchdLoaded(label: string): Promise<boolean>;
+}
+
+// V1's runner kills every process of its job user after each job, which
+// would include this runner. The two must not be loaded on one Mac.
+export const V1_SERVICE = "com.agentboard.runner";
+
+const RUNNER_KEYS = ["server", "credential_file", "token_file", "work_dir", "github_api", "git_url", "factory_config"] as const;
+type RunnerConfig = Record<(typeof RUNNER_KEYS)[number], string>;
+
+interface Deps {
+  server: Server;
+  config: Config;
+  runner: RunnerConfig;
+  sandboxes: Sandboxes;
+  modelToken: string;
+  log: (line: string) => void;
+}
+
+// Returns the exit code. Every reason not to start is printed, and is 1.
+export async function main(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  os: Os,
+  stop: AbortSignal,
+  log: (line: string) => void = (l) => console.log(l),
+): Promise<number> {
+  let deps: Deps;
+  try {
+    deps = await start(args, env, os, log);
+  } catch (e) {
+    log(`runner: refusing to start: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  const awake = await os.keepAwake(process.pid);
+  try {
+    while (!stop.aborted) await runOnce(deps, stop);
+  } finally {
+    awake.stop();
+  }
+  return 0;
+}
+
+async function start(args: readonly string[], env: Readonly<Record<string, string | undefined>>, os: Os, log: (l: string) => void): Promise<Deps> {
+  const set = FORBIDDEN_ENV.filter((k) => env[k] !== undefined);
+  if (set.length > 0) throw new Error(`${set.join(", ")} set: each would replace the subscription token`);
+  if (await os.launchdLoaded(V1_SERVICE)) throw new Error(`launchd has ${V1_SERVICE} loaded: V1's runner kills this one after each job`);
+  if (args.length !== 1) throw new Error("usage: main.ts <runner.json>");
+  const runner = runnerConfig(JSON.parse(await readFile(args[0]!, "utf8")));
+  const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
+  const credential = (await readFile(runner.credential_file, "utf8")).trim();
+  const modelToken = (await readFile(runner.token_file, "utf8")).trim();
+  return { server: new HttpServer(runner.server, credential), config: parsed.config, runner, sandboxes, modelToken, log };
+}
+
+function runnerConfig(v: unknown): RunnerConfig {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const bad = [
+    ...RUNNER_KEYS.filter((k) => typeof o[k] !== "string" || o[k] === "").map((k) => `${k}: must be a non-empty string`),
+    ...Object.keys(o).filter((k) => !(RUNNER_KEYS as readonly string[]).includes(k)).map((k) => `${k}: unknown key`),
+  ];
+  if (bad.length > 0) throw new Error(`runner config: ${bad.join("; ")}`);
+  return o as RunnerConfig;
+}
+
+// One lease request, and the job it brings.
+export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
+  let grant: LeaseGrant | null;
+  try {
+    grant = await d.server.lease({ limited: false });
+  } catch (e) {
+    d.log(`runner: lease: ${String(e)}`);
+    return sleep(5_000, stop);
+  }
+  if (grant === null) return;
+  const g = grant;
+  const lost = new AbortController();
+  const signal = AbortSignal.any([lost.signal, stop]);
+  let github = g.github;
+  const beating = new AbortController();
+  const beats = every(g.heartbeat_s * 1000, beating.signal, async () => {
+    const r = await d.server.heartbeat({ job: g.job, token: g.token }).catch(() => null);
+    if (r === null) return;
+    if (!r.live) {
+      d.log(`runner: J${g.job}: lease lost, killing the sandbox`);
+      lost.abort();
+    } else if (r.github !== null) github = r.github;
+  });
+  try {
+    d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
+    const result = await runJob({
+      grant: g,
+      config: d.config,
+      sandboxes: d.sandboxes,
+      modelToken: d.modelToken,
+      promptRoot: dirname(d.runner.factory_config),
+      workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
+      gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
+      githubToken: () => github.token,
+      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token),
+      signal,
+    });
+    d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
+    for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
+      const reply = await d.server.report({ job: g.job, token: g.token, result }).catch(() => null);
+      if (reply !== null) return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
+      await sleep(wait, signal);
+    }
+  } catch (e) {
+    if (!(e instanceof LeaseLost)) d.log(`runner: J${g.job}: ${String(e)}`);
+  } finally {
+    beating.abort();
+    await beats;
+  }
+}
+
+async function every(ms: number, signal: AbortSignal, fn: () => Promise<void>): Promise<void> {
+  for (;;) {
+    await sleep(ms, signal);
+    if (signal.aborted) return;
+    await fn();
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(t);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { mac } = await import("./mac.ts");
+  const stop = new AbortController();
+  for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => stop.abort());
+  process.exitCode = await main(process.argv.slice(2), process.env, mac, stop.signal);
+}
