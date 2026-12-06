@@ -1,6 +1,16 @@
 # agent-board-2
 
-Software factory v2: core loop, TLA+-verified state machines.
+Software factory v2: core loop, TLA+-verified state machines. A ticket goes from
+approval to a merged pull request, and TLC checks every state transition in CI.
+
+- [DESIGN.md](DESIGN.md): the design, what TLC proves, and the build order.
+- [spec/](spec/): the TLA+ specs, the source of truth for every state transition.
+
+Check the specs (needs Java 11 or later):
+
+    scripts/fetch-tlc.sh && scripts/tlc.sh
+
+Status: phase 0, specs and CI. There is no server or runner code yet.
 
 ## Research
 
