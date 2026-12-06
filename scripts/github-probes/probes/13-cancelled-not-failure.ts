@@ -6,9 +6,9 @@ const SLOW = "import time\ntime.sleep(600)";
 
 export const probe: Probe = {
   name: "13-cancelled-not-failure",
-  // Only the cancelled half is exercised. Timing a job out needs a short `timeout-minutes` in the
-  // sandbox's workflow, which the probes may not change.
-  assumption: "A timed-out or cancelled workflow reports a conclusion other than `failure`.",
+  // The design assumes the same of a timed-out run. Timing a job out needs a short `timeout-minutes`
+  // in the sandbox's workflow, which the probes may not change, so that half is not probed.
+  assumption: "A cancelled workflow run reports a conclusion other than `failure`.",
   async run(ctx) {
     const p = await prWithTestCode(ctx, "13", SLOW);
     const started = await waitFor(
@@ -27,7 +27,6 @@ export const probe: Probe = {
       workflow_run: run.id,
       cancel: cancel.status,
       conclusion: done.conclusion,
-      timed_out: "not exercised",
     });
   },
 };

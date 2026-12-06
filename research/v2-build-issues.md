@@ -358,7 +358,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Why.** The design leans on GitHub to enforce half its guarantees, and assumes fourteen specific things about how GitHub behaves. Some are documented, some are folklore, one is unknown. A wrong assumption found by a script on a sandbox costs an afternoon. Found in production it is a wrong merge. This issue needs no factory code.
 
 **What.**
-- `scripts/github-probes/`: one script per assumption in design §10.4, and a runner that executes them and writes `results.json`. Each probe creates the situation on `YangLeoZhao/factory-sandbox`, makes the call, asserts the outcome, and cleans up.
+- `scripts/github-probes/`: one script per assumption about GitHub, each stating its assumption in one sentence, and a runner that executes them and writes `results.json`. Each probe creates the situation on `YangLeoZhao/factory-sandbox`, makes the call, asserts the outcome, and cleans up.
 - `.github/workflows/probes.yml`: started by hand, in the Actions environment `probes`.
 
 **How.**
@@ -395,7 +395,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `server/github/auth.ts`: App authentication. A signed JWT, then an installation token, cached until near expiry.
 - `server/github/observe.ts`: `observePr(pr)` returning an `Observation`, and `observeMain()`.
 - `server/github/ci.ts`: the state of the required checks on a commit, by the table in design §10.2.
-- `server/github/fingerprint.ts`: `diff_fp`, by design §10.3.
+- `server/github/fingerprint.ts`: `diff_fp`, by design §10.3. It replaces the copy in `scripts/github-probes/probes/10-fingerprint-stability.ts` with an import of this function.
 - `server/github/codeowners.ts`: the pattern matcher. CODEOWNERS is read from main, never from the PR.
 
 **How.**

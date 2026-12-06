@@ -58,6 +58,26 @@ describe("mint", () => {
     expect(decode(jwt.split(".")[1]!).iss).toBe("42");
     expect(second).toMatchObject({ method: "GET", path: "/repos/o/r", authorization: `Bearer ${TOKEN}` });
     expect(events).toEqual([`mask ${jwt}`, `request Bearer ${jwt}`, `mask ${TOKEN}`, `request Bearer ${TOKEN}`]);
+    // The credential travels in one header only, and nothing else is added.
+    expect(Object.keys(second!.headers).sort()).toEqual([
+      "accept",
+      "accept-encoding",
+      "accept-language",
+      "authorization",
+      "connection",
+      "host",
+      "sec-fetch-mode",
+      "user-agent",
+      "x-github-api-version",
+    ]);
+    expect(second!.headers).toMatchObject({
+      accept: "application/vnd.github+json",
+      "user-agent": "agent-board-2-github-probes",
+      "x-github-api-version": "2022-11-28",
+    });
+    expect(first!.headers["content-type"]).toBe("application/json");
+    // Recorded with no headers: an exchange carries exactly these six fields.
+    for (const e of log) expect(Object.keys(e).sort()).toEqual(["as", "method", "path", "request", "response", "status"]);
     expect(m.grant).toEqual({ permissions: { contents: "read" }, repositories: [] });
     expect(log.map((e) => [e.as, e.method, e.path, e.status])).toEqual([
       ["builder", "POST", "/app/installations/7/access_tokens", 201],

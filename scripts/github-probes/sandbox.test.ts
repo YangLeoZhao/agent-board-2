@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
-import { client } from "./github.ts";
-import { type Ctx, poll, pr, rest, waitFor } from "./sandbox.ts";
+import { GitHubError, type Res, client } from "./github.ts";
+import { type Ctx, judge, poll, pr, rest, waitFor } from "./sandbox.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -141,5 +141,44 @@ describe("poll and waitFor", () => {
     await expect(waitFor("ci", async () => ({ status: "queued" }), () => false, 20, 5)).rejects.toThrow(
       /waiting for ci; last seen: \{"status":"queued"\}/,
     );
+  });
+});
+
+describe("judge", () => {
+  const res = (status: number): Res => ({ as: "reviewer", method: "PUT", path: "/x", status, body: { message: "m" } });
+
+  test("tells GitHub doing what was asked from GitHub refusing by its rules, call by call", () => {
+    const table: [Parameters<typeof judge>[1], number, string][] = [
+      ["merge", 200, "accepted"],
+      ["merge", 405, "refused"],
+      ["merge", 409, "refused"],
+      ["merge", 422, "refused"],
+      ["review", 200, "accepted"],
+      ["review", 422, "refused"],
+      ["mergeBranch", 201, "accepted"],
+      ["mergeBranch", 204, "accepted"],
+      ["mergeBranch", 409, "refused"],
+      ["writeWithReadOnlyToken", 201, "accepted"],
+      ["writeWithReadOnlyToken", 403, "refused"],
+    ];
+    for (const [call, status, expected] of table) expect([call, status, judge(res(status), call)]).toEqual([call, status, expected]);
+  });
+
+  test("any other answer is an error, not a refusal", () => {
+    const table: [Parameters<typeof judge>[1], number][] = [
+      ["merge", 401],
+      ["merge", 403],
+      ["merge", 404],
+      ["merge", 429],
+      ["merge", 502],
+      ["review", 403],
+      ["review", 404],
+      ["mergeBranch", 404],
+      ["mergeBranch", 422],
+      ["writeWithReadOnlyToken", 401],
+      ["writeWithReadOnlyToken", 404],
+    ];
+    for (const [call, status] of table) expect(() => judge(res(status), call)).toThrow(GitHubError);
+    expect(() => judge(res(401), "merge")).toThrow(/answered 401, expected 200 or 405 or 409 or 422: \{"message":"m"\}/);
   });
 });

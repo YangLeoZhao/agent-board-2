@@ -38,7 +38,8 @@ export function select(all: readonly Probe[], name: string): Probe[] {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<Result[]> {
-  const secrets = [cfg.apps.builder.key, cfg.apps.reviewer.key];
+  // The keys are not listed: a key that can sign is PEM, which scrub.ts removes by its shape.
+  const secrets: string[] = [];
   const mask = (secret: string) => {
     cfg.mask(secret);
     secrets.push(secret);

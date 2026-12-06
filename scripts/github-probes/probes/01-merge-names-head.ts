@@ -1,4 +1,4 @@
-import { type Probe, answer, getPr, pr, ready, verdict } from "../sandbox.ts";
+import { type Probe, answer, getPr, judge, pr, ready, verdict } from "../sandbox.ts";
 
 export const probe: Probe = {
   name: "01-merge-names-head",
@@ -9,7 +9,7 @@ export const probe: Probe = {
     // The PR's base: a real commit, one behind the head.
     const merge = await ctx.reviewer.merge(p.number, p.base);
     const after = await getPr(ctx, p.number);
-    return verdict(merge.status !== 200 && !after.merged, {
+    return verdict(judge(merge, "merge") === "refused" && !after.merged, {
       head: p.head,
       named: p.base,
       merge: answer(merge),

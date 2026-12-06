@@ -1,7 +1,7 @@
 // The REST calls the probes make on the sandbox repository, and the flows
 // built from them. Branches are `probe/<run>/<slug>`, and every branch and pull
 // request a flow creates is closed or deleted by the probe's cleanup.
-import { type Client, type Json, type Res, type Scope, must } from "./github.ts";
+import { type Client, GitHubError, type Json, type Res, type Scope, must } from "./github.ts";
 
 const enc = encodeURIComponent;
 
@@ -121,6 +121,23 @@ export async function waitFor<T>(
 
 // The short form of an answer, for results.json. The fixtures keep the whole of it.
 export const answer = (res: Res) => ({ status: res.status, message: res.body?.message ?? null });
+
+// What GitHub documents each call to answer when it does what was asked, and when it refuses by its rules.
+const ANSWERS = {
+  merge: { accepted: [200], refused: [405, 409, 422] },
+  review: { accepted: [200], refused: [422] },
+  mergeBranch: { accepted: [201, 204], refused: [409] },
+  writeWithReadOnlyToken: { accepted: [201], refused: [403] },
+};
+
+// Whether GitHub accepted or refused by its rules. Any other answer (a bad token, a wrong path,
+// a rate limit, an outage) says nothing about the assumption, so it stops the probe as an error.
+export function judge(res: Res, call: keyof typeof ANSWERS): "accepted" | "refused" {
+  const { accepted, refused } = ANSWERS[call];
+  if (accepted.includes(res.status)) return "accepted";
+  if (refused.includes(res.status)) return "refused";
+  throw new GitHubError(res, [...accepted, ...refused]);
+}
 
 export async function mainSha(ctx: Ctx): Promise<string> {
   return must(await ctx.builder.getRef("main"), 200).body.object.sha;

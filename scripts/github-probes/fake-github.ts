@@ -6,6 +6,7 @@ export interface Seen {
   method: string;
   path: string;
   authorization: string | null;
+  headers: Record<string, string>;
   body: unknown;
 }
 
@@ -25,6 +26,7 @@ export async function fakeGitHub(reply: (req: Seen) => Reply) {
         method: req.method ?? "",
         path: req.url ?? "",
         authorization: req.headers.authorization ?? null,
+        headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])),
         body: raw ? JSON.parse(raw) : null,
       };
       seen.push(s);

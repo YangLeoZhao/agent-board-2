@@ -1,4 +1,4 @@
-import { type Probe, answer, getPr, land, pr, ready, settled, verdict } from "../sandbox.ts";
+import { type Probe, answer, getPr, judge, land, pr, ready, settled, verdict } from "../sandbox.ts";
 
 export const probe: Probe = {
   name: "02-merge-behind-main",
@@ -10,7 +10,7 @@ export const probe: Probe = {
     const before = await settled(ctx, p.number);
     const merge = await ctx.reviewer.merge(p.number, p.head);
     const after = await getPr(ctx, p.number);
-    return verdict(merge.status !== 200 && !after.merged, {
+    return verdict(judge(merge, "merge") === "refused" && !after.merged, {
       main,
       mergeable_state: before.mergeable_state,
       merge: answer(merge),

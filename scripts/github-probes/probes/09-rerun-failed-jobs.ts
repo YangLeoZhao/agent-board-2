@@ -1,5 +1,5 @@
 import { type Json, must } from "../github.ts";
-import { MINUTE, type Probe, ciDone, getPr, prWithTestCode, verdict, waitFor } from "../sandbox.ts";
+import { MINUTE, type Probe, ciDone, getPr, poll, prWithTestCode, verdict } from "../sandbox.ts";
 
 // Fails after a pause, so that a rerun is pending long enough to be seen.
 const FAIL = 'import time\ntime.sleep(30)\nraise RuntimeError("github-probes: this test fails on purpose")';
@@ -16,34 +16,37 @@ export const probe: Probe = {
     const run = runs[0];
     if (!run) throw new Error(`no workflow run for check suite ${first.check_suite.id}`);
     const rerun = must(await ctx.reviewer.rerunFailed(run.id), 201);
-    const seen: { id: number; status: string; head_sha: string }[] = [];
-    const last = await waitFor(
-      "the rerun to complete",
-      async () => {
-        const all: Json[] = must(await ctx.reviewer.checkRuns(p.head, "all"), 200).body.check_runs;
-        for (const c of all.filter((x) => x.id !== first.id)) {
-          const prev = seen.findLast((s) => s.id === c.id);
-          if (prev?.status !== c.status) seen.push({ id: c.id, status: c.status, head_sha: c.head_sha });
-        }
-        return all.find((x) => x.id !== first.id);
-      },
-      (c: Json) => c?.status === "completed",
-      15 * MINUTE,
-      2000,
-    );
+    // Every check run named ci on the head, the first included, and each change of its status.
+    const seen: { id: number; status: string; conclusion: string | null; head_sha: string }[] = [];
+    const read = async () => {
+      const all: Json[] = must(await ctx.reviewer.checkRuns(p.head, "all"), 200).body.check_runs;
+      for (const c of all) {
+        const prev = seen.findLast((s) => s.id === c.id);
+        if (prev?.status !== c.status) seen.push({ id: c.id, status: c.status, conclusion: c.conclusion, head_sha: c.head_sha });
+      }
+      return all;
+    };
+    const restarted = (id: number) => seen.some((s) => s.id === id && s.status !== "completed");
+    // Finished: a new run completed, or the first one restarted and completed again under its old id.
+    const finished = (all: Json[]) =>
+      all.some((c) => c.status === "completed" && (c.id !== first.id || restarted(first.id)));
+    const end = await poll(read, finished, 15 * MINUTE, 2000);
+    const fresh = end.value.find((c: Json) => c.id !== first.id && c.status === "completed");
     const head = (await getPr(ctx, p.number)).head.sha;
     return verdict(
-      head === p.head &&
-        last.head_sha === p.head &&
-        seen.some((s) => s.id === last.id && s.status !== "completed") &&
-        last.conclusion !== null,
+      end.done &&
+        fresh !== undefined &&
+        head === p.head &&
+        fresh.head_sha === p.head &&
+        restarted(fresh.id) &&
+        fresh.conclusion !== null,
       {
         head,
         first: { id: first.id, conclusion: first.conclusion },
         workflow_run: run.id,
         rerun: rerun.status,
+        finished: end.done,
         seen,
-        last: { id: last.id, head_sha: last.head_sha, conclusion: last.conclusion },
       },
     );
   },
