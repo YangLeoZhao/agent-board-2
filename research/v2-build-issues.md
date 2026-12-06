@@ -35,9 +35,9 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 | Two GitHub Apps, builder and reviewer, installed on it, and their keys | 10, 12, 17 | |
 | The branch settings of design §10.1 applied to the sandbox | 10 | D5 |
 | A model API key with a spend cap, the build and review models, and which coding-agent program the runner starts inside the sandbox | 13, 15, 17 | D8 |
-| The alert channel | 18 | D7 |
+| The alert channel | 18 | D7 — ruled: GitHub issue, `ALERT:` prefix (Dec 6, 2026) |
 | Lima installed on the Mac, and the runner allowed to use it | 14, 17 | D1 |
-| The cost ceiling per merge | 20 | |
+| The cost ceiling per merge | 20 | $20 per merge (Leo, Dec 6, 2026) |
 
 ## Rules for every issue
 
@@ -573,7 +573,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 ## 18 · Alerts, the health check, getting the data out
 
-**Track** together · **Depends on** 07, and Leo's alert channel · **Milestone** M5
+**Track** together · **Depends on** 07 · **Milestone** M5 · Alert channel ruled (Leo, Dec 6, 2026): a GitHub issue in the factory repo, title prefixed `ALERT:`; closing it is the acknowledgement, repeats are comments on the same issue
 
 **Why.** Both of V1's overnight stalls were recorded within minutes and seen by a human ten hours later. Recording was never the gap. A fault must reach Leo's phone through something that is not the system being watched, and the factory must have a watcher for the case where it is down and cannot say so.
 
@@ -633,7 +633,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The factory pointed at the first real repository, with the settings of design §10.1.
 - A record of the run.
 
-**How.** Leo sets the cost ceiling per merge before the first ticket. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
+**How.** The cost ceiling per merge is $20 (Leo, Dec 6, 2026), set before the first ticket. Tickets are real work, approved by Leo. Nobody touches a ticket except through the owner commands.
 
 **Done when.** 20 tickets in a row reach `merged` with no owner action other than approvals, no invariant violation, and a cost per merge under the ceiling. A ticket that parks on a budget does not break the streak. A rescue does. The run's metrics and event export are attached.
 

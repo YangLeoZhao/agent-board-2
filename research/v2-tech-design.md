@@ -758,7 +758,7 @@ event and job.
     "sweep_active_s": 60, "sweep_job_s": 300,
     "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
   },
-  "alerts": {"channel": "<webhook name>", "repeat_s": [900, 3600]}
+  "alerts": {"channel": "github-issue", "repeat_s": [900, 3600]}
 }
 ```
 
@@ -2082,7 +2082,7 @@ pull request adds a file and deletes the section it replaces.
 
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
 `merged` on a real repository with no owner action other than approvals, no
-invariant violation, and a cost per merge under a ceiling Leo sets in advance.
+invariant violation, and a cost per merge under the ceiling Leo set in advance: **$20 per merge** (Dec 6, 2026; a starting figure to be replaced by the measured cost once the run produces one).
 A ticket that parks on a budget does not break the streak. A rescue does.
 
 **Order of risk.** M1 is first because the whole approach rests on conformance
@@ -2107,7 +2107,7 @@ a recommendation.
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
 | D5 | Dismiss approvals on new commits | Open | Recommended: on. It is the GitHub-side lock against a commit added after approval. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
 | D6 | GitHub plan, and personal or organization repository | Open | Carried from `DESIGN.md`. Decides whether §10.1 applies, and whether merging can be restricted to the reviewer App |
-| D7 | The alert channel | Open | Recommended: one push channel to Leo's phone, outside Cloudflare. Both V1 overnight stalls were recorded at once and seen hours later |
+| D7 | The alert channel | **Ruled** | A GitHub issue in the factory repo, title prefixed `ALERT:` (Leo, Dec 6, 2026). Closing the issue is the acknowledgement; repeats land as comments on it. Chosen for near-zero build scope: the GitHub write path already exists. Accepted trade-off against the original recommendation: the channel rides on GitHub instead of sitting outside it; the fault machinery is unchanged if it is swapped later |
 | D8 | Models, the agent program, and spend limits | Open | Recommended: different model families for build and review, limits as in §3.13. Also needed: which coding-agent program the runner starts inside the sandbox. The numbers are placeholders until measured |
 | D10 | PR 1 | Open | Recommended: keep it as the record of the review, and do not merge it as the architecture. Its findings that survive are in the specs here |
 
