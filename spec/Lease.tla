@@ -103,6 +103,8 @@ Cancel(j) ==
 
 Accepts(m) == st[m.job] = "leased" /\ (Fenced => tok[m.job] = m.tok)
 
+\* Quantified over the constant Msgs in Next, not over net, so that TLC names
+\* this action in its state graph. The first conjunct keeps the meaning.
 Deliver(m) ==
     /\ m \in net /\ Accepts(m)
     /\ stale' = (stale \/ tok[m.job] # m.tok)
@@ -120,7 +122,7 @@ Next ==
     \/ \E r \in Runners, o \in Outs: Finish(r, o)
     \/ \E r \in Runners: Crash(r) \/ LeaseLost(r)
     \/ \E j \in Jobs: Expire(j) \/ Cancel(j)
-    \/ \E m \in net: Deliver(m)
+    \/ \E m \in Msgs: Deliver(m)
     \/ Done
 
 \* Fairness over whole action classes, not per runner or per message: the
@@ -129,7 +131,7 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
         /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
         /\ WF_vars(\E j \in Jobs: Expire(j))
-        /\ WF_vars(\E m \in net: Deliver(m))
+        /\ WF_vars(\E m \in Msgs: Deliver(m))
 
 (* --------------------------- properties --------------------------------- *)
 

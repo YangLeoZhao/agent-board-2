@@ -140,12 +140,13 @@ priorities, money budgets, dashboards and chat. Each one returns as a spec first
 3. Pointed at finance-harness, measuring cycle time, rework rate and cost per merge.
 4. Next specs: dependencies between tickets, the design stage, and replay.
 
-## Decisions for Leo
+## Decisions, as Leo ruled them
 
-1. **GitHub plan.** Protecting a branch of a private repository needs GitHub
-   Pro or a Team organization. Without it, the factory must be the only merger
-   into main, which is a different spec.
-2. **Two GitHub Apps**, builder and reviewer, installed on the repositories.
+1. **GitHub plan.** Leo's personal account on a paid plan. Every branch rule
+   applies except "only the factory may merge", which GitHub offers to
+   organizations only: a merge around the factory is detected and reported.
+2. **Two GitHub Apps**, builder and reviewer, installed on the sandbox.
 3. **Model sessions run on a Claude subscription token** for now (Leo, Dec 6,
    2026). An API key behind a proxy would keep every secret out of the job.
 4. **Hosting:** Cloudflare Workers and Durable Objects, as in version 1.
+5. **Alerts** are a GitHub issue that mentions the owner, for now.
