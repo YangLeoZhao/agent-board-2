@@ -1,0 +1,49 @@
+name: probes
+
+# The GitHub probes (scripts/github-probes/) against factory-sandbox, started by
+# hand. The `probes` environment releases the two probe keys only to runs from
+# main. Prints each probe's status, never a key or a token, and uploads
+# results.json and the scrubbed fixtures.
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: "all, or one probe's name, such as 06-branch-update-dismissal"
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probes
+  cancel-in-progress: false
+
+jobs:
+  probes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: probes
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Run the probes
+        env:
+          PROBE_BUILDER_APP_KEY: ${{ secrets.PROBE_BUILDER_APP_KEY }}
+          PROBE_REVIEWER_APP_KEY: ${{ secrets.PROBE_REVIEWER_APP_KEY }}
+          PROBE: ${{ inputs.probe }}
+        run: node scripts/github-probes/main.ts "$PROBE"
+      - name: Upload the results and fixtures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-probes
+          path: |
+            scripts/github-probes/results.json
+            scripts/github-probes/fixtures/
+          if-no-files-found: error

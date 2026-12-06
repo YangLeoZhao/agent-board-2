@@ -1,0 +1,77 @@
+import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { afterEach, describe, expect, test } from "vitest";
+import { fakeGitHub } from "./fake-github.ts";
+import { type Exchange, GitHubError, appJwt, mint } from "./github.ts";
+
+const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+// GitHub hands out PKCS#1 keys.
+const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+const TOKEN = "ghs_0123456789abcdefghijABCDEFGHIJ";
+
+const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+
+function verifies(jwt: string): boolean {
+  const [head, claims, sig] = jwt.split(".");
+  return verify("sha256", Buffer.from(`${head}.${claims}`), createPublicKey(PEM), Buffer.from(sig!, "base64url"));
+}
+
+let close: (() => Promise<void>) | null = null;
+afterEach(async () => {
+  await close?.();
+  close = null;
+});
+
+describe("appJwt", () => {
+  test("is an RS256 JWT for the App, signed by its key, valid for ten minutes from a minute back", () => {
+    const jwt = appJwt("6086318", PEM, 1_000_000);
+    const [head, claims] = jwt.split(".");
+    expect(decode(head!)).toEqual({ alg: "RS256", typ: "JWT" });
+    expect(decode(claims!)).toEqual({ iat: 999_940, exp: 1_000_540, iss: "6086318" });
+    expect(verifies(jwt)).toBe(true);
+  });
+
+  test("a signature from another key does not verify", () => {
+    const other = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+    expect(verifies(appJwt("1", other.toString(), 1_000_000))).toBe(false);
+  });
+});
+
+describe("mint", () => {
+  test("asks for an installation token with the App's JWT, masks both, then uses the token", async () => {
+    const events: string[] = [];
+    const gh = await fakeGitHub((req) => {
+      events.push(`request ${req.authorization}`);
+      return req.path.endsWith("/access_tokens")
+        ? { status: 201, body: { token: TOKEN, permissions: { contents: "read" }, repositories: [] } }
+        : { status: 200, body: {} };
+    });
+    close = gh.close;
+    const log: Exchange[] = [];
+    const scope = { repositories: ["factory-sandbox"], permissions: { contents: "read" } };
+    const m = await mint(gh.url, { name: "builder", id: "42", installation: "7", key: PEM }, scope, log, (s) => events.push(`mask ${s}`), Math.floor(Date.now() / 1000));
+    await m.client.call("GET", "/repos/o/r");
+
+    const [first, second] = gh.seen;
+    expect(first).toMatchObject({ method: "POST", path: "/app/installations/7/access_tokens", body: scope });
+    const jwt = first!.authorization!.replace(/^Bearer /, "");
+    expect(verifies(jwt)).toBe(true);
+    expect(decode(jwt.split(".")[1]!).iss).toBe("42");
+    expect(second).toMatchObject({ method: "GET", path: "/repos/o/r", authorization: `Bearer ${TOKEN}` });
+    expect(events).toEqual([`mask ${jwt}`, `request Bearer ${jwt}`, `mask ${TOKEN}`, `request Bearer ${TOKEN}`]);
+    expect(m.grant).toEqual({ permissions: { contents: "read" }, repositories: [] });
+    expect(log.map((e) => [e.as, e.method, e.path, e.status])).toEqual([
+      ["builder", "POST", "/app/installations/7/access_tokens", 201],
+      ["builder", "GET", "/repos/o/r", 200],
+    ]);
+  });
+
+  test("a refusal stops with GitHub's answer", async () => {
+    const gh = await fakeGitHub(() => ({ status: 401, body: { message: "A JSON web token could not be decoded" } }));
+    close = gh.close;
+    const masked: string[] = [];
+    const minting = mint(gh.url, { name: "reviewer", id: "1", installation: "2", key: PEM }, { repositories: [] }, [], (s) => masked.push(s), 0);
+    await expect(minting).rejects.toThrow(GitHubError);
+    await expect(minting).rejects.toThrow(/answered 401, expected 201: .*could not be decoded/);
+    expect(masked).toHaveLength(1);
+  });
+});
