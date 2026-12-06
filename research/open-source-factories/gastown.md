@@ -1,0 +1,44 @@
+# Gas Town — Factory Study
+
+**Repo:** https://github.com/steveyegge/gastown (redirects to `gastownhall/gastown`), MIT. Studied by reading code/docs only; nothing executed.
+
+## Size & maturity
+
+| Measure | Value |
+|---|---|
+| Go | 1,232 files; **~248,970 production LOC + ~225,826 test LOC** (~475k total) |
+| Tests | 569 test files, **5,843 test functions** — test LOC ≈ 91% of production LOC |
+| Other | 33,208 lines of Markdown docs; 24,365 lines of TOML (formulas/config); 1,565 files total |
+| Structure | **67 packages** under `internal/`; three binaries (`gt`, `gt-proxy-server`, `gt-proxy-client`) |
+| Largest files | `internal/doltserver/doltserver.go` 4,646 · `internal/tmux/tmux.go` 4,454 · `internal/witness/handlers.go` 3,577 · `internal/git/git.go` 3,573 · `internal/polecat/manager.go` 3,150 · `internal/daemon/daemon.go` 3,098 |
+| Dependencies | ~35 direct in `go.mod` (cobra, charmbracelet TUI stack, OpenTelemetry, `steveyegge/beads`, MySQL driver for Dolt); requires external `bd`, `dolt`, `tmux`, `git` binaries at runtime |
+| Maturity | **19,007 stars, 7,783 commits, 1,705 forks, 14 releases — created 2025-12-16**, i.e. under a year old with extraordinary velocity and churn; only 10 TODO/FIXME in all Go code |
+
+## Architecture map
+
+- **Town / Rigs / Crew.** A town (`~/gt`) holds rigs (one per git repo). Crew workspaces are the human's own checkout. All coordination is the `gt` CLI plus agent sessions (Claude Code default; Codex/Copilot/Gemini/Cursor also wired) running in **tmux panes** — running state is literally derived from tmux sessions (`internal/refinery/types.go`: "Running state is derived from tmux sessions, not stored in files").
+- **The Mayor** is the coordinator — but it is itself an LLM session (Claude Code) with injected workspace context, not deterministic code. The human talks to the Mayor; `gt prime` injects full context at session start/recovery (their AGENTS.md).
+- **Dispatch.** Work items are **beads** (issues with dependency graphs; `bd ready` lists unblocked work). `gt sling <bead> <rig>` assigns a bead to a **polecat** (worker: persistent identity, ephemeral session, own worktree/branch). A **convoy** bundles related beads across rigs into one tracked unit that reports when the whole batch lands; `mountain` convoys get autonomous stall detection. A **scheduler** (`internal/scheduler/capacity`) is a config-driven capacity governor that defers dispatch to avoid API rate-limit exhaustion. A polecat's assignment is pinned to its **hook** — a git worktree — so work survives session death.
+- **Formulas → molecules.** Workflows are TOML files (`internal/formula/formulas/*.formula.toml`, embedded in the binary): typed inputs, prompt templates, steps or parallel **legs** with `depends_on`, presets, and a synthesis step (the shipped `code-review` formula runs 10 parallel specialist-reviewer polecats + synthesis). `bd cook` freezes a formula into a protomolecule; instantiation is either root-only (steps read inline at `gt prime`, no DB rows) or **poured** (steps materialised as sub-beads with checkpoint recovery) — `docs/concepts/molecules.md`.
+- **Supervision — three tiers.** **Witness** (per-rig; an LLM patrol session driven by `templates/witness-CLAUDE.md` plus deterministic Go mail handlers in `internal/witness/handlers.go`) watches polecats, detects stalls, cleans up sessions. **Deacon** (cross-rig background patrol, `internal/deacon/`): stuck-agent health checks with ping/response/failure state, cooldowns, force-kill thresholds (`stuck.go`), and re-dispatch of stranded work (`redispatch.go`, `feed_stranded.go`). **Dogs** are infrastructure worker agents the Deacon dispatches for maintenance (Boot triages new towns). A **Reaper** (`internal/reaper`) collects dead sessions. Escalation is severity-routed beads: agent → Deacon → Mayor → human "Overseer" (`gt escalate`, P0/P1/P2).
+- **Polecat lifecycle** (`docs/concepts/polecat-lifecycle.md`): identity / sandbox / session are separate layers; states Working, Idle, Done, **Stalled**, **Zombie** (finished but failed to exit). Clean completion *retires* the session — `gt done` pushes the branch, submits the MR, clears the hook, kills its own session; no idle reuse of a session with pending MR state.
+- **Merge — the Refinery.** Per-rig merge queue (`internal/refinery/`): MRs are beads; the engineer batches them Bors-style, runs configurable **gate commands** pre-merge or **post-squash** (validating the actual combined tree), bisects failing batches, and on conflict either auto-rebases or assigns a conflict-resolution task back. Failed MRs are isolated, never silently dropped (`terminal_mr.go`, `safety_stop.go`).
+- **State.** Beads live in a **Dolt** SQL server (`internal/doltserver`, 4,646 lines — a managed MySQL-protocol database server, port 3307, one DB per rig) with git-backed sync; hooks/worktrees hold code state; mailboxes and an events log (`gt seance` lets a new session query its predecessor's `.events.jsonl`) hold coordination history. A newer **Wasteland** layer federates work across towns via DoltHub with reputation stamps.
+
+## Against the V2 criteria
+
+**Resilient — genuinely strong, the best of the six systems in its wave.** Work state is never in the session: beads in Dolt/git, code in hook worktrees, identity separate from session. Poured molecules checkpoint per step; stalled/zombie states are named, detected (Witness/Deacon patrols, health-check state machines with force-kill thresholds), and recovered by re-dispatch rather than nudges. The Refinery isolates failed merges instead of wedging the queue.
+
+**Self-operating — strong once running.** Convoys track themselves to landing, the Deacon patrols continuously, the scheduler throttles dispatch under rate limits, and escalation is a mechanism, not a hope. Caveat: the top of the pyramid (Mayor, Witness) is LLM sessions — supervision quality is model quality, and the human's real gate is conversational (tell the Mayor; `gt escalate` reaching the Overseer), not a typed approval object.
+
+**Predictable — mixed.** Formulas are typed, parsed, validated TOML with explicit dependencies — real structure. But dispatch decisions, stall judgments, and all coordination flow through LLM agents reading prose context injected by `gt prime`; and runtime truth is derived from tmux session state, which is an unusually fragile substrate for a control plane.
+
+**Simple — no, and it doesn't pretend to be.** ~475k LOC of Go, 67 internal packages, a bundled SQL database server to operate, tmux as a runtime dependency, plus a federation layer (Wasteland), a plugin system, OpenTelemetry, a TUI, and a proxy server. The vocabulary alone (mayor, rigs, polecats, hooks, convoys, molecules, wisps, seances, dogs) is a second language a new operator must learn before the first ticket moves. Several monster files (4.6k-line `doltserver.go`, 4.5k-line `tmux.go`, 3.6k-line `witness/handlers.go`) repeat V1's monolith pattern at larger scale.
+
+**Clean — disciplined engineering, sprawling scope.** Test mass is exceptional (5,843 tests, test LOC ≈ production), TODO count is 10, design docs are extensive and honest (`docs/design/` has 24+ specs, including self-critical lifecycle post-mortems). But the repo is <1 year old with 7,783 commits — the surface is still expanding (federation, model-eval, sheriff tooling), and it carries two CLIs (`gt` + `bd`), two state stores (Dolt + git), and per-runtime hook shims for five agent vendors.
+
+## 3 most steal-worthy ideas
+
+1. **Retire-on-completion workers with a three-layer lifecycle.** Identity persists; the session dies at `gt done`; pending merges belong to the queue, never to the worker. Combined with named Stalled/Zombie states and a patrol that re-dispatches stranded work, this is the concrete form of V2's "reconciler replaces, never nudges" — steal the lifecycle state machine and the Deacon's stuck-detection (ping/response/failure counters, cooldown, force-kill threshold), implemented in deterministic code rather than an LLM patrol.
+2. **The Refinery's post-squash gates + bisecting batch queue.** Gates that run on the *combined* tree after squash, failing batches bisected to isolate the bad MR, conflicts converted into tracked tasks. This is V1's staging train with the two upgrades V1 lacked: validation of the exact artifact that will land, and automatic fault isolation instead of a wedged batch.
+3. **Formulas as typed TOML with root-only vs. poured instantiation.** One format serves both cheap patrol loops (steps inline, zero DB rows — their fix for ~6,000 rows/day of wisp accumulation) and expensive checkpointed workflows (steps materialised, resumable). Steal the format and the dual mode; it is the cleanest answer yet to "workflow as a file" — and the parallel-legs-plus-synthesis shape is a ready-made review pipeline.

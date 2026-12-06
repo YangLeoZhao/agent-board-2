@@ -1,41 +1,64 @@
-# Open-source factory studies — comparison synthesis
+# Open-source software factories — code studies
 
-Five code-level studies, each judged against Leo's V2 criteria (resilient, self-operating, predictable, simple, clean). Companion to [Agent Board V1 — deep analysis](../agent-board-v1-analysis.md). Studies: [Fabro](fabro.md) · [Strands Factory](strands-factory.md) · [SuperPlane](superplane.md) · [Mastra Factory](mastra-factory.md) · [Warp Factories](warp-factories.md).
+Studied Dec 5–6, 2026 for the Agent Board V2 rebuild. Each factory was read at source level (code, not marketing). The studies answer one question: **what should V2 steal, and what should it avoid?** Companion: `../agent-board-v1-analysis.md`.
 
-## The headline
+## The studies
 
-None of the five is adoptable as V2 — all are alpha/pre-1.0, a closed runtime with a public definition layer (Warp), or platform-scale (SuperPlane ~1.68M LOC; Fabro ~212k production Rust plus two external engines; Strands ~17 AWS CDK stacks). But they converge, independently, on the same handful of design moves — and those moves match what V1's own incident record taught. That convergence is the useful output: **the industry is settling on typed workflow-as-code, execution-based gates, and permission-shaped safety. V1's failures came exactly where it deviated from those.**
+| System | Study | One-line verdict |
+|---|---|---|
+| **Fabro** | [fabro.md](fabro.md) | Typed DOT-graph pipelines + per-stage git checkpoints; outcomes read from agent-written status files |
+| **Strands Factory** | [strands-factory.md](strands-factory.md) | One orchestrator agent + prose skills; a GOALS.md critic that re-executes its own checks |
+| **SuperPlane** | [superplane.md](superplane.md) | Factory-as-code platform; checks published as required GitHub status checks; far too heavy |
+| **Mastra Factory** | [mastra-factory.md](mastra-factory.md) | Boards as typed state machines in code; rule-effect ledger; alpha, autonomy off by default |
+| **Warp Factories** | [warp-factories.md](warp-factories.md) | Typed stage contracts, workers never choose the next stage; transitions judged by an LLM |
+| **Symphony** (OpenAI) | [symphony.md](symphony.md) | Stateless reconciler over the tracker; claim/attempt state machines; merge gate is prose |
+| **Gas Town** | [gastown.md](gastown.md) | Strongest resilience: beads in git, retire-on-completion workers, bisecting merge queue; enormous surface |
+| **OpenHands** | [openhands.md](openhands.md) | Event-sourced run state, condensation-as-event; a platform, not a factory |
+| **Open SWE** (LangChain) | [open-swe.md](open-swe.md) | Exactly-once event claims, one durable dispatch contract, code-prepared reviewers; agent loop now closed |
+| **Vibe Kanban** | [vibe-kanban.md](vibe-kanban.md) | Executor trait + normalized logs, worktree-per-attempt; a human cockpit, sunsetting |
+| **Sweep** | [sweep.md](sweep.md) | The 2023 original: closed the CI and review loops early; threads as a job system, prose plan parsing |
+| **Terragon** | [terragon.md](terragon.md) | One XState lifecycle machine, reason-coded queue states, checkpoint-as-a-state; orchestrator, not factory |
+| **DoorDash Agentic Orchestrator** | [doordash-agentic-orchestrator.md](doordash-agentic-orchestrator.md) | Closest to "a prompt is not a control": deterministic harness, artifact-gated phases, budget trio |
+| **shipmill** | [shipmill.md](shipmill.md) | GitHub-as-database, CAS git-ref claims, degrade-not-freeze hold; complexity moved, not removed |
+| **Optio** | [optio.md](optio.md) | Best reconciler design: snapshot → pure decide → CAS execute; NEEDS_ATTENTION as an outcome |
+| **zeroshot** | [zeroshot.md](zeroshot.md) | Typed graph program with admission-time validation; session scope as reviewer independence |
+| **Fusion** | [fusion.md](fusion.md) | Strongest gate discipline: lifecycle containment, approvals bound to diff fingerprints; 860k LOC of accretion |
+| **SWE-AF** | [swe-af.md](swe-af.md) | Most autonomous: level barriers ending in checkpoints, typed debt; liveness over determinism |
+| **ai-software-factory** (Cole Medin) | [cole-medlin-ai-software-factory.md](cole-medlin-ai-software-factory.md) | Mutation-tested gates, holdout fence, protected paths; the engine lives in Archon, not this repo |
+| **software-factory** (nicolasmelo1) | [nicolasmelo1-software-factory.md](nicolasmelo1-software-factory.md) | Not a factory — a guardrail harness: mutation-proven rules, tightening-only policy |
+| *(scout list)* | [triage-list.md](triage-list.md) | 10 more real factories + near-misses, triaged but not deep-studied |
 
-## Side by side
+**None is adoptable as-is.** Every one is either a platform (SuperPlane, Optio, OpenHands), a cockpit (Vibe Kanban, Terragon, DoorDash), a spec (Warp, Symphony), a shell around a closed engine (Cole Medin/Archon, Open SWE/Managed Deep Agents), abandoned (Sweep, Terragon, Vibe Kanban), or an order of magnitude too large (Gas Town, Fusion).
 
-| | Definition of the pipeline | Merge gate | Human gates | State model | Biggest weakness |
-|---|---|---|---|---|---|
-| **Fabro** | DOT graph file, parse-validated; loops/retries are explicit edges | PR pipeline in code; no execution gate in evidence | Typed gate nodes (yes_no / choice / freeform), wait forever | Per-stage git checkpoints on a run branch + SQLite run store with leases | Stage outcomes read from an agent-written `status.json`; engine is two external repos; resume needs the retained workspace |
-| **Strands** | None — one orchestrator agent + prose `SKILL.md` protocols | Never autonomous: bot is an outside contributor, human approves | Branch protection (human approver) | S3 snapshots, DynamoDB ledger, AgentCore Memory | Predictability: no state machine at all; behaviour is whatever the LLM infers from prose |
-| **SuperPlane** | One YAML file (`kind: Factory`), stages + automations, applied by CLI | **Checks as first-class records, verdict published as a required GitHub status** | `auto_advance: false` stage | Postgres + RabbitMQ, durable-execution workers | Scale: two fused products, 732 migrations; intake score + merge-confidence are LLM judgments at load-bearing gates |
-| **Mastra** | Boards as typed state machines **in code**; first-match event rule lanes in DB | GitHub's normal process (Factory steps aside after merge) | Three distinct: accept ≠ plan approval ≠ merge | **Three-table split**: source facts / work item / board placement, revision-checked moves | Alpha churn (APIs deprecated under users); autonomy off by default; heavy stack |
-| **Warp** | `factory.yaml` blueprint: stages with typed input/output contracts | None visible — examples end at "a human merges" | Typed gate objects; revised artifact needs fresh approval at the new revision | Closed server; definitions in git | Runtime is closed; transitions are natural-language `when:` strings judged by an LLM; scorers are LLM judges |
-| **V1 (ours)** | 69.5k-char prose manual + code | Trial-merge + full suite (in review sessions, then CI) — strongest gate of the six when it ran | Leased asks; Leo tiers | D1, five overlapping status systems | Prompt-as-control; prose-parsed verdicts; fused tick |
+## What converged — the field agrees on these
 
-## What they all teach (the steal list for V2)
+1. **Workflow as typed code/data, never prose.** Fabro's DOT graphs, Warp's factory.yaml, zeroshot's validated graph programs, Mastra's boards-as-state-machines, Fusion's workflow IR, DoorDash's pipeline profiles in code. The systems whose control plane is prose (Strands, Symphony's WORKFLOW.md, shipmill's skills, Sweep) all show the same failure V1 had: the gate is a suggestion.
+2. **The reconciler is the heart.** Symphony (tracker is the database), Optio (snapshot → pure decide → CAS execute), Open SWE (completion webhook + reconciler cancelling lost runs), Gas Town (Deacon patrol + re-dispatch). Nobody serious nudges workers and hopes; they re-derive desired state and replace dead work.
+3. **Execution gates, not judgment gates, at the merge.** CI on the exact candidate tree (SuperPlane's required status checks, Gas Town's post-squash gates, SWE-AF's post-PR CI gate, zeroshot's delivery-check executable). LLM judges appear everywhere too — but the trustworthy systems fence them (DoorDash's round caps + human escalation, Fusion's advisory-only judge with a behavioral run deciding).
+4. **Leases with fencing, claimed atomically.** Fusion's monotonic epochs, shipmill's CAS git refs, Optio's single-SQL-upsert claim, Open SWE's exactly-once event claims. Four independent implementations of the same answer to V1's lease pain.
+5. **Reviewer independence is structural.** zeroshot's session-scope binding (fresh session per pass), Open SWE's code-prepared findings-only reviewer, Cole Medin's never-the-builder reviewer with head-bound evidence. Nobody leaves it to a prompt instruction.
+6. **State as events/projections, not scattered status.** OpenHands' append-only event log, Mastra's three-table split (source facts / work item / board placement), Terragon's single lifecycle machine. V1's five overlapping status systems are the anti-pattern everyone else avoided.
+7. **The human gate is typed, evidence-bound, and exactly-once.** Open SWE's Slack review (allow-list read from the default branch only), Fusion's approval store (suspends the session, consumed once, bound to the current diff fingerprint), Warp's revision-bound approvals.
 
-1. **The pipeline is a file, not a document.** Fabro's DOT, SuperPlane's YAML, Warp's blueprint, Mastra's board-in-code all make the workflow diffable, validatable and replayable. V2's workflow definition should be a small typed file the engine parses and refuses when invalid — the structural fix for V1's 69,500-character FACTORY_WORKFLOW.md.
-2. **Workers return typed outputs; they never choose the next stage** (Warp's contracts, Fabro's edges, Mastra's exit tools). Routing by prose verdicts and regexes is V1's single most expensive habit.
-3. **Enforcement lives outside the agent's reach.** SuperPlane publishes the verdict as a *required GitHub check*; Strands makes the bot an outside contributor who cannot push and splits credentials (decider holds tokens, no shell; sandbox holds a shell, no secrets); Strands also audits the bot's actual GitHub writes out-of-band. V2: gates at the tool/host layer, scoped per-job tokens, an independent audit that the gate worked.
-4. **Verification is re-execution, not self-report.** Strands' GOALS critic re-runs the deciding checks itself; SuperPlane's checks are typed records from one reporting path; Warp separates delivery from merge evidence. V1's self-reported `MERGED` string is the anti-pattern all three avoid.
-5. **Separate provider facts from process state** (Mastra's three-table split). GitHub sync refreshes source facts on their own revision counter and can never clobber an in-flight stage move — the direct cure for V1's board/GitHub story divergence.
-6. **Every automated effect leaves a ledger entry** (Mastra's rule-effect ledger: status, attempts, last error, retry/dismiss). "Why didn't this move?" must be a query, not an investigation.
-7. **Checkpoint into git per stage** (Fabro's trailers on a per-run branch). Recovery, audit and fork become ordinary git operations; no bespoke snapshot store to reconcile.
-8. **Config changes are gated by benchmarks on your own history** (Warp's scorers + benchmark suites, cost-per-merged-PR and autonomy as headline metrics; Fabro's model stylesheet makes routing itself a one-line reviewed change). This operationalises the research principle V1 never built: replay past tickets before adopting a model/harness/prompt change.
-9. **Intake is a gate, not a queue** (SuperPlane's readiness scoring + owner-from-CODEOWNERS). Route and score before dispatch; unscored work never reaches a builder. (Caveat: the score is an LLM judgment — use it to route and to ask for clarification, never as a silent blocker.)
+## The steal list for V2 (ranked by leverage)
 
-## What to avoid (also convergent)
+1. **Snapshot → pure decide → CAS execute** (Optio) — the reconciler shape; unit-testable decisions, no acting on stale truth.
+2. **One lifecycle state machine with reason-coded waiting states** (Terragon, Symphony) — `queued-rate-limit` is a state, not a log search; distinct terminal reasons drive retry policy.
+3. **Approvals bound to the current diff fingerprint, consumed exactly once** (Fusion) — kills "approved at an old head" by construction.
+4. **Mutation-test every gate, with INCONCLUSIVE as a verdict** (Cole Medin, nicolasmelo1) — a green gate that never fires was V1's most repeated silent failure.
+5. **Protected paths** (Cole Medin) — the merge gate refuses PRs touching the factory's own governance files, by script.
+6. **Claims as CAS git refs or one atomic upsert** (shipmill, Optio) — leasing without a lease service.
+7. **Holdout fence** (Cole Medin) — acceptance scenarios mechanically unreadable by builders, fails closed, counts its own leaks.
+8. **Degrade-not-freeze hold** (shipmill) — one labelled issue drops `act`→`propose` globally; the system stays observable while held. (V1's freeze took direct database surgery.)
+9. **Artifact-gated phases + the budget trio** (DoorDash) — phases hand off validated artifacts; `max_iterations` / `max_consecutive_failures` / `max_consecutive_no_progress` as config.
+10. **Level barriers ending in checkpoints + typed debt** (SWE-AF) — resume is "reload, skip finished levels"; partial failure becomes severity-rated data, never a silent drop.
+11. **Condensation as an event** (OpenHands) — long runs summarize-and-continue instead of dying at a timeout with no verdict.
+12. **Post-squash gates + bisecting batches** (Gas Town) — validate the exact tree that will land; isolate the bad PR instead of wedging the train.
 
-- **Prose as the control plane.** Strands (skills as protocols) and Warp (hundreds of lines of inline stage prompts, natural-language transitions) both re-create V1's core disease inside otherwise modern designs. Where their behaviour matters most, it is least inspectable.
-- **LLM judges at load-bearing gates.** Warp's scorers, SuperPlane's merge-confidence, Strands' critic are all model judgment at the point of decision. Our prior research is blunt: Spotify built exactly this, never evaluated it, and removed it. Judges are fine for sampled quality telemetry (Warp's 25% sampling is the right dose) — never as the merge decider.
-- **Platform weight.** Every one of these carries infrastructure a 2–3-person team would drown in (fleet managers, RabbitMQ, pgvector, 17-stack CDK, a Petri-net engine). V1's Worker + D1 + one Mac runner fleet remains the right operational footprint.
-- **Alpha churn as a dependency.** Fabro ships nightly 0.423, Mastra deprecates its own board APIs mid-flight, SuperPlane's factory is months old. Borrow their designs; do not inherit their release cadence.
+## What to avoid (each seen in the wild)
 
-## Net recommendation
-
-Build V2 as our own small core (per the V1 analysis: tickets, jobs, reviews, promotions; one lifecycle state; deterministic reconciler) with the workflow defined as a typed file in the Fabro/SuperPlane/Warp shape, checks enforced as required GitHub statuses in the SuperPlane shape, credentials split in the Strands shape, the data model split in the Mastra shape, and Warp's benchmark-before-adopt loop as the way every future change to the factory itself gets accepted.
+- **Prose control planes** — Strands, Symphony's policy layer, shipmill's skills, Sweep's plan parsing. Every one reproduces V1's core disease.
+- **LLM judges at load-bearing gates** — Warp's natural-language `when:` transitions; SWE-AF's auto-approve-on-exhaustion and self-relaxing acceptance criteria.
+- **Platform weight** — SuperPlane (~1.68M LOC), Optio (74 tables, K8s floor), Fusion (860k LOC, a 17.9k-line self-healing file). Accretion is the default outcome; V2's defence is a small, closed scope.
+- **Deriving state from fragile substrates** — Gas Town's tmux-derived truth; shipmill's 13k LOC of per-tick GitHub state derivation.
+- **Alpha churn and closed engines** — Mastra (alpha), zeroshot (two engine generations in one tree), Archon (dev-branch pin), Managed Deep Agents (closed). V2's engine must be boring and owned.
