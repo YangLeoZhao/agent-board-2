@@ -1406,6 +1406,52 @@ the facts and history tables?
 
 ---
 
+### 6.4 Client replica and optimistic writes (PROPOSED)
+
+**Leo's direction (Dec 5, 2026, 23:55 EST).** The UI keeps a local copy of
+the facts store. A change updates the local copy immediately — the UI
+never waits on the server — and is sent to the server, which is the
+master. When the server's answer comes back (seconds), a confirmed save
+settles silently; a failed save notifies the user and offers a course of
+action (save again, etc.). The local copy is a slave replica; consistency
+is eventual, the server's state is truth.
+
+The shape as proposed, with the failure semantics spelled out — they are
+where this pattern lives or dies:
+
+- **Sync is the history table.** The replica is keyed exactly like the
+  server facts (§3.2), and the history `seq` is the sync cursor: the
+  client holds "current through seq N," catch-up and reconnect are
+  "everything after N," and server pushes are history deltas applied in
+  order. No separate sync protocol exists to design — §3.2's shape pays
+  for this section.
+- **A rejected save is two different events.** *Transient failure*
+  (network, server error): the change stays queued in a client-side
+  outbox, retried in order — "save again" is automatic, the user is told
+  only if it keeps failing. *Version conflict* (the server's key moved —
+  another actor changed it): blind re-save would overwrite their change,
+  so the optimistic value **rolls back** to the server's value for those
+  keys, and the user sees what the server has and re-decides. Retrying a
+  conflict and rolling back a transient failure are both wrong; the
+  server's rejection must say which one it is (the CAS in §2/§3.2 already
+  distinguishes them).
+- **Pending is a visible state.** An unconfirmed change is marked pending
+  in the UI, never rendered as settled fact — the user may be looking at
+  a value that is about to roll back.
+- **Commands are not optimistic.** Cosmetic and drafting edits (text,
+  ordering, local view state) are fully optimistic. Commands that change
+  what the factory will do — approve, stop, hold — display as *sent /
+  pending* until the server records them, never as done: a halt the user
+  believes took effect but hasn't reached the server is the one
+  optimistic lie this system cannot afford. (The local copy may still
+  update instantly for display, badged pending — the line is the badge,
+  not the speed.)
+
+Open for the fight: offline duration the client outbox tolerates before
+it demands attention; whether rollback of one key must cascade to edits
+the user made on top of it (v0 answer: per-key rollback + notice, no
+cascade).
+
 ## 7. Failure modes: V1 incident → V2 mechanism
 
 | V1 incident (analysis §2) | Mechanism that prevents it |
