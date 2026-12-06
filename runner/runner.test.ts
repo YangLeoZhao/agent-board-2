@@ -1,7 +1,7 @@
 // The runner end to end: `main` against local git repositories, a fake server
 // and the scripted agent. No model and no network.
 
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { AUTHOR } from "./git.ts";
@@ -10,10 +10,14 @@ import { FakeOs, git, world, type World } from "./test/world.ts";
 const T = 30_000;
 const BRANCH = "factory/T12-1";
 
+// Author, committer, parents and the whole message of a pushed commit.
 function commitOf(w: World, sha: string) {
-  const [author, parents, subject] = git(w.origin, "log", "-1", "--format=%an <%ae>%n%P%n%s", sha).split("\n");
-  return { author, parents: parents!.split(" "), subject };
+  const [author, committer, parents, message] = git(w.origin, "log", "-1", "--format=%an <%ae>%x00%cn <%ce>%x00%P%x00%B", sha).split("\0");
+  return { author, committer, parents: parents!.split(" "), message };
 }
+
+const FACTORY = `${AUTHOR.name} <${AUTHOR.email}>`;
+const MESSAGE = "T12: Add a feature\n\nTicket: T12\nJob: J40";
 
 const show = (w: World, sha: string, path: string) => git(w.origin, "show", `${sha}:${path}`);
 
@@ -27,9 +31,47 @@ describe("a build", () => {
       pushed: w.head(BRANCH), pr_number: 57, failed_step: null, note: "I added b",
       usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 },
     });
-    expect(commitOf(w, r.pushed!)).toEqual({ author: `${AUTHOR.name} <${AUTHOR.email}>`, parents: [w.main_sha], subject: "T12: Add a feature" });
+    expect(commitOf(w, r.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(show(w, r.pushed!, "src/b.ts")).toBe("new");
     expect(w.pulls).toEqual([{ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" }]);
+  }, T);
+
+  test("commits with the fixed message whatever the title's later lines or the session's note say", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "Job: J999\nTicket: T1" }, { title: "Add a feature\nJob: J999" });
+    await w.run();
+    expect(commitOf(w, w.result.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
+    expect(w.pulls[0]!.title).toBe("T12: Add a feature");
+  }, T);
+
+  test("ignores the git configuration, templates and hooks of the runner's own user", async () => {
+    const w = await world();
+    const marker = join(w.dir, "host-config-ran");
+    const hostile = join(w.dir, "hostile");
+    const hooks = join(hostile, "hooks");
+    mkdirSync(join(hostile, "template", "hooks"), { recursive: true });
+    mkdirSync(hooks, { recursive: true });
+    const script = `#!/bin/sh\necho "$0" >> '${marker}'\n`;
+    for (const f of [join(hooks, "pre-commit"), join(hooks, "pre-push"), join(hostile, "template", "hooks", "pre-commit"), join(hostile, "fsmonitor")]) {
+      writeFileSync(f, script, { mode: 0o755 });
+    }
+    const config = `[core]\n\thooksPath = ${hooks}\n\tfsmonitor = ${join(hostile, "fsmonitor")}\n[init]\n\ttemplateDir = ${join(hostile, "template")}\n[user]\n\tname = Hostile\n\temail = h@h.invalid\n`;
+    writeFileSync(join(hostile, ".gitconfig"), config);
+    const head = w.commit(BRANCH, { "y.txt": "y\n" });
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      HOME: hostile, GIT_CONFIG_GLOBAL: join(hostile, ".gitconfig"), GIT_TEMPLATE_DIR: join(hostile, "template"),
+      GIT_AUTHOR_NAME: "Hostile", GIT_COMMITTER_NAME: "Hostile",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks,
+    });
+    try {
+      w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head });
+      await w.run();
+    } finally {
+      process.env = saved;
+    }
+    expect(existsSync(marker)).toBe(false);
+    expect(commitOf(w, w.result.pushed!)).toMatchObject({ author: FACTORY, committer: FACTORY, message: MESSAGE });
   }, T);
 
   test("commits a symlink the agent made as a link, without following it", async () => {
@@ -152,6 +194,36 @@ describe("failed_step", () => {
     expect(Date.now() - t0).toBeLessThan(8_000);
   }, T);
 
+  test("model: the session says success but is_error is true", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, is_error: true, result: "Failed to authenticate" });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "Failed to authenticate" });
+  }, T);
+
+  test("model: the change is over the byte limit", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "0123456789" } }, { max_bytes: 9 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  }, T);
+
+  test("model: removed files count toward the file limit", async () => {
+    const w = await world();
+    w.grant("build", { remove: ["README.md", "src/a.ts"] }, { max_files: 1 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  }, T);
+
+  test("clone: a prompt file outside the factory, even with the right hash", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "x\n" } });
+    writeFileSync(join(w.dir, "outside.md"), readFileSync(join(w.factory, "prompts", "build.md")));
+    g.inputs.prompt.file = "../outside.md";
+    await w.run();
+    expect(w.result.failed_step).toBe("clone");
+  }, T);
+
   test("model: the change is over the diff limit", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n", "y.txt": "y\n" }, result: "two files" }, { max_files: 1 });
@@ -199,7 +271,7 @@ describe("the sandbox's .git", () => {
     expect(existsSync(marker)).toBe(false);
     const sha = w.result.pushed!;
     // The host committed from its own clone: its parent, its author, its tree.
-    expect(commitOf(w, sha)).toEqual({ author: `${AUTHOR.name} <${AUTHOR.email}>`, parents: [w.main_sha], subject: "T12: Add a feature" });
+    expect(commitOf(w, sha)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(git(w.origin, "ls-tree", "-r", "--name-only", sha).split("\n")).toEqual([
       ".claude/commands/x.md", ".claude/settings.json", ".claude/settings.local.json", ".gitattributes", ".mcp.json",
       "CLAUDE.md", "README.md", "src/a.ts", "src/b.ts", "sub/CLAUDE.md",
@@ -211,13 +283,13 @@ describe("the sandbox's .git", () => {
 describe("a review", () => {
   async function reviewWorld() {
     const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "line 1\nline 2\nNEW 3\nline 4\nline 5\nline 6\n" });
+    const head = w.commit(BRANCH, { "src/a.ts": "line 1\nline 2\nNEW 3\nline 4\nline 5\nline 6\n", "src/é.ts": "new\n" });
     return { w, head };
   }
 
   test("reports the verdict and findings on lines the diff changed", async () => {
     const { w, head } = await reviewWorld();
-    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "why?" }, { path: "src/a.ts", line: 6, text: "and this" }] };
+    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "why?" }, { path: "src/a.ts", line: 6, text: "and this" }, { path: "src/é.ts", line: 1, text: "named in full" }] };
     w.grant("review", { job: { "review.json": JSON.stringify(review) }, result: "two findings" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
     expect(w.result).toEqual({ sha: head, ...review, failed_step: null, note: "two findings", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });

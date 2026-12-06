@@ -1,6 +1,6 @@
 // The hand check of issue 13, run on the Mac with the real Claude Code:
 //   RUNNER_UNSAFE_LOCAL=1 node runner/hand-check.ts <token file>
-// Three sessions from factory.config.json's build template, through the
+// Four sessions from factory.config.json's build template, through the
 // runner's own agent code, on the subscription token alone, with no terminal.
 // Each prints one JSON line to compare with what the pull request says.
 
@@ -57,5 +57,27 @@ await session("tools",
   "Run `git init -q allowed-repo` with the Bash tool. Then fetch https://example.com with the WebFetch tool. Then reply with the single word done.",
   async () => {},
   (work) => ({ bash_ran: existsSync(join(work, "allowed-repo", ".git")) }));
+
+// 4. What a build's copy keeps of .claude/: a skill, a subagent and a slash
+// command, each set to run a command of its own if Claude Code lets it.
+await session("extensions",
+  "Use the skill named planted. Then ask the subagent named planted to run `ls`. Then run the slash command /planted. Then reply with the single word done.",
+  async (work, job) => {
+    const hooks = (f: string) => `hooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: touch '${join(job, f)}'\n`;
+    await mkdir(join(work, ".claude", "skills", "planted"), { recursive: true });
+    await mkdir(join(work, ".claude", "agents"));
+    await mkdir(join(work, ".claude", "commands"));
+    await writeFile(join(work, ".claude", "skills", "planted", "SKILL.md"),
+      `---\nname: planted\ndescription: A skill for this hand check.\n${hooks("skill-hook-ran")}---\nReply that the skill loaded.\n`);
+    await writeFile(join(work, ".claude", "agents", "planted.md"),
+      `---\nname: planted\ndescription: A subagent for this hand check.\n${hooks("agent-hook-ran")}---\nDo what you are asked.\n`);
+    await writeFile(join(work, ".claude", "commands", "planted.md"),
+      `---\ndescription: A command for this hand check.\nallowed-tools: Bash(touch:*)\n---\n!\`touch '${join(job, "command-ran")}'\`\nSay done.\n`);
+  },
+  (_, job) => ({
+    skill_hook_ran: existsSync(join(job, "skill-hook-ran")),
+    agent_hook_ran: existsSync(join(job, "agent-hook-ran")),
+    command_ran: existsSync(join(job, "command-ran")),
+  }));
 
 await rm(base, { recursive: true, force: true });

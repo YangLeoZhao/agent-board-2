@@ -1,7 +1,7 @@
-// Git on the host, in the host's own clone. Only the runner's code and the
-// repository's committed contents reach it: no system or global config, no
-// hooks, no fsmonitor, no credential helper. The GitHub token goes to git in
-// its environment, never in argv or a file.
+// Git on the host, in the host's own clone. Its environment is built from
+// nothing, so no global config, template, hook path or fsmonitor of the
+// runner's user can reach it, and the clone's own .git is written only by this
+// code. The GitHub token goes to git in its environment, never in argv or a file.
 
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -27,12 +27,9 @@ export class Git {
     const basic = Buffer.from(`x-access-token:${this.opts.token()}`).toString("base64");
     const env = {
       PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-      HOME: "/nonexistent",
-      LANG: "C",
+      // The machine's own config: on the Mac, Xcode's names the keychain as a
+      // credential helper. Untested here: CI cannot write a system config.
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_LFS_SKIP_SMUDGE: "1",
       GIT_AUTHOR_NAME: AUTHOR.name,
       GIT_AUTHOR_EMAIL: AUTHOR.email,
       GIT_COMMITTER_NAME: AUTHOR.name,
@@ -41,10 +38,8 @@ export class Git {
       GIT_CONFIG_KEY_0: "http.extraHeader",
       GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
     };
-    const hardened = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=",
-      "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false"];
     return new Promise((resolve, reject) => {
-      const child = execFile("git", [...hardened, ...args],
+      const child = execFile("git", args,
         { cwd: this.dir, env, signal: this.opts.signal, maxBuffer: 64 << 20 },
         (err, stdout, stderr) => (err ? reject(new Error(`git ${args[0]}: ${stderr.trim() || err.message}`)) : resolve(stdout)));
       if (input !== undefined) child.stdin?.end(input);
@@ -53,28 +48,27 @@ export class Git {
 
   async clone(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
-    await this.run(["init", "-q", "--template="]);
+    await this.run(["init", "-q"]);
     await this.run(["remote", "add", "origin", this.opts.url]);
-    await this.run(["fetch", "-q", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+    await this.run(["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
   }
 
   // Makes sure a commit is present, fetching it by id if no branch holds it.
   async need(sha: string): Promise<void> {
     if (await this.has(sha)) return;
-    await this.run(["fetch", "-q", "--no-tags", "origin", sha]);
+    await this.run(["fetch", "-q", "origin", sha]);
   }
 
   has(sha: string): Promise<boolean> {
     return this.run(["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
   }
 
-
   // Pushes `sha` to `branch`. With `expect`, only if the branch is exactly
   // there (a compare-and-swap); without, it overwrites whatever is there.
   async push(sha: string, branch: string, expect: string | null): Promise<void> {
     const ref = `refs/heads/${branch}`;
     const lease = expect === null ? ["--force"] : [`--force-with-lease=${ref}:${expect}`];
-    await this.run(["push", "-q", "--no-verify", ...lease, "origin", `${sha}:${ref}`]);
+    await this.run(["push", "-q", ...lease, "origin", `${sha}:${ref}`]);
   }
 }
 

@@ -1,7 +1,11 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { fillTemplate } from "./agent.ts";
 import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
+import { copyTree } from "./sandbox.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -102,5 +106,23 @@ describe("loadedFromExit", () => {
     expect(loadedFromExit(0)).toBe(true);
     expect(loadedFromExit(113)).toBe(false);
     expect(() => loadedFromExit(5)).toThrow(/exited 5/);
+  });
+});
+
+describe("copyTree", () => {
+  test("copies contents, the execute bit and links, never setuid or other mode bits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "copy-"));
+    const src = join(dir, "src");
+    mkdirSync(src);
+    writeFileSync(join(src, "run"), "#!/bin/sh\n");
+    chmodSync(join(src, "run"), 0o4775);
+    writeFileSync(join(src, "secret"), "s");
+    chmodSync(join(src, "secret"), 0o600);
+    symlinkSync("/etc/hostname", join(src, "link"));
+    await copyTree(src, join(dir, "dst"), () => true);
+    expect(statSync(join(dir, "dst", "run")).mode & 0o7777).toBe(0o755);
+    expect(statSync(join(dir, "dst", "secret")).mode & 0o7777).toBe(0o644);
+    expect(readFileSync(join(dir, "dst", "run"), "utf8")).toBe("#!/bin/sh\n");
+    expect(readlinkSync(join(dir, "dst", "link"))).toBe("/etc/hostname");
   });
 });

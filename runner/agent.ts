@@ -2,6 +2,8 @@
 // The command is data: a template from config whose four placeholders each
 // fill one whole argument. The outcome is read from three mechanical things:
 // the exit code, the `subtype` of the final `result` line, and the wall clock.
+// The line's `is_error` too: Claude Code 2.1.337 ends a run refused for its
+// token with `subtype: "success"` and `is_error: true`.
 // The final message and its token counts are recorded and decide nothing.
 
 import type { Usage } from "../core/types.ts";
@@ -57,7 +59,7 @@ export async function runAgent(
   });
   const result = lastResult(run.stdout);
   return {
-    ok: !run.timedOut && run.code === 0 && result?.["subtype"] === "success",
+    ok: !run.timedOut && run.code === 0 && result?.["subtype"] === "success" && result["is_error"] !== true,
     note: typeof result?.["result"] === "string" ? result["result"].slice(0, NOTE_MAX) : null,
     usage: result === null ? null : usage(result),
     result,

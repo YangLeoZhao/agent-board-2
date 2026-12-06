@@ -18,6 +18,7 @@ interface Script {
   sleep_ms?: number;
   exit?: number;
   subtype?: string;
+  is_error?: boolean;
   result?: string;
   no_result?: boolean;
 }
@@ -49,7 +50,7 @@ if (script.list === true) {
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
 if (script.no_result !== true) {
   console.log(JSON.stringify({
-    type: "result", subtype: script.subtype ?? "success", is_error: false, result, num_turns: 3,
+    type: "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: 3,
     usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
   }));
 }

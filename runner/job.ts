@@ -146,7 +146,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await git.run(["add", "-A"]);
       const t = inputs.ticket;
       const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${d.grant.job}\n`;
-      await git.run(["commit", "-q", "--no-verify", "-F", "-"], message);
+      await git.run(["commit", "-q", "-F", "-"], message);
       const sha = (await git.run(["rev-parse", "HEAD"])).trim();
       // A ticket with no PR yet has nothing to protect: the branch is the
       // factory's own, and an earlier lease may have pushed to it and died.
@@ -173,7 +173,8 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
       await git.need(main_sha);
       await git.run(["checkout", "-q", "--detach", head]);
       const base = (await git.run(["merge-base", main_sha, head])).trim();
-      const diff = await git.run(["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", base, head]);
+      // Paths as they are, so a finding can name a file with a non-ASCII name.
+      const diff = await git.run(["-c", "core.quotePath=false", "diff", base, head]);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepReview);
       await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "diff.patch": diff });

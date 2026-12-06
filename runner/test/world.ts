@@ -109,19 +109,19 @@ export class World {
   }
 
   // A lease for ticket 12, whose prompt file is the agent's script.
-  grant(kind: JobKind, script: object, over: Partial<LeaseGrant> & { pr_number?: number | null; context?: JobContext; wall_s?: number; max_files?: number } = {}): LeaseGrant {
+  grant(kind: JobKind, script: object, over: Partial<LeaseGrant> & { pr_number?: number | null; context?: JobContext; wall_s?: number; max_files?: number; max_bytes?: number; title?: string } = {}): LeaseGrant {
     const text = JSON.stringify(script);
     const file = `prompts/${kind}.md`;
     writeFileSync(join(this.factory, file), text);
-    const { pr_number = null, context = { cause: kind === "build" ? "approve" : "ci-passed" }, wall_s = 60, max_files = 60, ...rest } = over;
+    const { pr_number = null, context = { cause: kind === "build" ? "approve" : "ci-passed" }, wall_s = 60, max_files = 60, max_bytes = 400000, title = "Add a feature", ...rest } = over;
     const g: LeaseGrant = {
       job: 40, token: 91, kind,
       inputs: {
-        ticket: { id: 12, title: "Add a feature", body: "The body.", spec_hash: "h" },
+        ticket: { id: 12, title, body: "The body.", spec_hash: "h" },
         repo: REPO, branch: "factory/T12-1", pr_number,
         prompt: { file, hash: createHash("sha256").update(text).digest("hex") },
         model: "claude-opus-5-5",
-        limits: { wall_s, max_turns: 150, max_files, max_bytes: 400000 },
+        limits: { wall_s, max_turns: 150, max_files, max_bytes },
         context, config_hash: "c",
       },
       head_at_lease: null, main_sha: this.main_sha,
