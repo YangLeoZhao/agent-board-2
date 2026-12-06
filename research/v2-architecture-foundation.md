@@ -392,13 +392,15 @@ Neither table alone is the design; the pair is.
   writer ever becomes the bottleneck; (3) partition by entity only if (2)
   is outgrown. Each step preserves the same schema and reducer code. We
   do not build (2) or (3) now (Law 8).
-- **Physical store.** The shape above is Leo's ruling; which SQLite store
-  hosts the two tables — the DO's own storage, or D1 with the DO as the
-  single-writer coordinator — is the remaining half of D6 (§10). What is
-  excluded: Cloudflare KV. It is eventually consistent, so the `version`
-  CAS the reconciler depends on (§2) cannot be trusted on it. A second,
-  independent write path of any kind would recreate V1's five-status
-  divergence and is out regardless.
+- **Physical store — DECIDED (D6).** The two tables live in the Durable
+  Object's own SQLite storage. **D1 has no role in V2** — it was the
+  rejected alternative (a separate database the DO would call over the
+  network); it survives in this document only as V1's store and as the
+  comparison D6 was decided against. Also excluded: Cloudflare KV — it
+  is eventually consistent, so the `version` checks the reconciler
+  depends on (§2) cannot be trusted on it. A second, independent write
+  path of any kind would recreate V1's five-status divergence and is
+  out regardless.
 
 **V1 failure killed.** Five overlapping status systems (thread heads,
 `factory_approvals` + 8 reason codes, `jobs.state`, `gating_leases`,
