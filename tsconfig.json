@@ -14,8 +14,9 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
+    "erasableSyntaxOnly": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["core/**/*.ts", "scripts/**/*.ts"]
+  "include": ["core/**/*.ts", "runner/**/*.ts", "scripts/**/*.ts"]
 }

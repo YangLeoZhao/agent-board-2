@@ -294,7 +294,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 
 **What.**
 - `server/owner.ts`: the commands and reads of design §7.1. Authentication by Cloudflare Access for the browser and a bearer token for the command line. The `Idempotency-Key` header becomes the event's `dedup`.
-- `server/runner-api.ts`: `lease`, `heartbeat` and `report` of design §7.2. Authentication by the runner's credential, stored only as a hash.
+- `server/runner-api.ts`: `lease`, `heartbeat` and `report` of design §7.2. Authentication by the runner's credential, sent as `Authorization: Bearer <credential>` and stored only as a hash.
 - A small command-line client, `scripts/factory`, for the owner commands.
 
 **How.**
@@ -310,7 +310,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - Each refusal in the table of design §7.1 is returned and recorded.
 - The same `Idempotency-Key` twice changes state once.
 - A report under a dead token is answered `stale-token`. The same report twice is answered from the first.
-- A review result naming a line outside the diff is treated as a failed session.
+- A review result naming a line outside the diff is treated as a failed session. So is one whose `sha` is empty: the runner sends that when the lease had no head.
 - `lease` answers `204` while halted, and gives a review before an older build.
 - A limited runner is given no job, and tickets waiting on it report `runner:model-limit`.
 - A runner's credential cannot read a ticket, send an owner command, or report on another runner's job.
@@ -479,7 +479,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - **The agent's environment is exactly three things**: the subscription token as `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and plain `PATH`, `HOME`, `LANG`, `TERM`. Nothing from the host's environment is inherited. Refuse to start if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` would reach the agent: each silently replaces the subscription.
 - **Keep the repository's own configuration out.** Leave `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` out of the copy that goes into the sandbox, and ignore them when copying back. A review's copy also leaves out every `CLAUDE.md` and all of `.claude/`.
 - **Instructions and data are kept apart.** The `{prompt}` argument is the prompt file, word for word. The ticket, the rework context and the diff are files under `/job/`. Nothing variable is spliced into the prompt.
-- **The outcome is read from three mechanical things**: the exit code, the `subtype` of the final `result` line of the output, and the wall clock. Anything but exit 0 with `subtype: "success"` is a failed session. The final message's text becomes the `note`, cut to 2,000 characters, and its token counts become `usage`. Neither decides anything.
+- **The outcome is read from three mechanical things**: the exit code, the `subtype` of the final `result` line of the output, and the wall clock. Anything but exit 0 with `subtype: "success"` and `is_error` not true is a failed session: Claude Code 2.1.337 ends a run refused for its token with `subtype: "success"` and `is_error: true`. The final message's text becomes the `note`, cut to 2,000 characters, and its token counts become `usage`. Neither decides anything.
 - In this issue a failed session is always `failed_step: "model"`. Issue 15 adds the probe that tells a failing account from a failing session.
 - Read V1's `scripts/runner/README.md` in `YangLeoZhao/agent-board` first. It is the starting point for the command template, the stand-in agent and keeping the Mac awake. Do not copy its security model: V1 isolates by macOS user and gives the agent its tokens, and V2 does neither.
 - Take Claude Code's flags and environment variables from its current documentation, not from memory, and confirm the template in design §3.13 against the installed version.
@@ -498,7 +498,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A review's sandbox contains no `CLAUDE.md` and no `.claude/` directory, and a build's contains no settings or MCP file. A build that edits one of the withheld files changes nothing.
 - Starting with `ANTHROPIC_API_KEY` set in the runner's environment is refused.
 - **Checked by hand on the Mac, with the output pasted**: Claude Code started from the config's template runs a one-line session on the subscription token alone. With the settings and MCP files deliberately left in, the template's own flags still keep a planted hook and a planted server from running. The final `result` line has the fields the runner reads. With no terminal attached, a tool on the allowed list runs without a prompt and one off the list does not.
-- Design §9 is deleted.
+- Design §9 is deleted, except §9.1 to §9.3, which issues 14, 15 and 16 delete.
 
 **Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program.
 
@@ -533,10 +533,11 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - 20 create and destroy cycles leave no machine and no disk image behind.
 - The description reports the measured start-up time, cold and warm, and the pinned Claude Code version.
 - The runner's tests of issue 13 pass with the Lima sandbox in place of the local one.
+- Design §9.1 is deleted.
 
 **Not in this issue.** Any other sandbox. A pool of warm machines.
 
-**Read first.** Design §9, §15 D1. `research/setup-record.md`, stage 2.
+**Read first.** Design §9.1, §15 D1. `research/setup-record.md`, stage 2.
 
 ---
 
@@ -555,6 +556,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **How.**
 - The runner does not read Claude Code's error text to decide anything. The probe is the only test.
 - The token file must be a regular file, owned by the runner's user, with no group or other permission. Anything else is a start-up error, as in V1.
+- Refuse to start if any `CLAUDE_CODE_USE_*` variable is set, or if an `apiKeyHelper` could reach the agent: Claude Code ranks each above `CLAUDE_CODE_OAUTH_TOKEN`.
 - The session's last message goes into the `model-account` fault as a note for Leo. It usually says when the limit resets. Nothing parses it.
 - A probe is a real model call. Run it only after a failed session and on the `probe_s` timer while limited, never on a healthy path.
 
@@ -565,10 +567,11 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - A token file that is group-readable, a symlink, or owned by another user is refused at start-up.
 - In the simulation of issue 09, a runner that is limited for a while costs the job in flight one environment retry and parks no waiting ticket.
 - **Checked by hand on the Mac**: with a deliberately invalid token, a session fails, the probe fails, and the server shows the runner as limited and raises `model-account`. With the real token restored, it recovers by itself.
+- Design §9.2 is deleted.
 
 **Not in this issue.** A model proxy, an API key, spend limits: design §16. Parsing reset times. More than one token per runner.
 
-**Read first.** Design §3.6, §3.7, §7.4, §9. V1's `scripts/runner/README.md`, the parts on usage limits and on redaction, for what this replaces.
+**Read first.** Design §3.6, §3.7, §7.4, §9.2. V1's `scripts/runner/README.md`, the parts on usage limits and on redaction, for what this replaces.
 
 ---
 
@@ -592,10 +595,11 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The review prompt's output format matches the `ReviewResult` type of issue 01.
 - A written note in the description maps each sentence that looks like a rule to the mechanism that enforces it, or removes it.
 - Leo has approved both. `prompts/` is an owner path.
+- Design §9.3 is deleted.
 
 **Not in this issue.** Tuning against real tickets. That needs issue 17.
 
-**Read first.** Design §9, the section "What the review is, and is not". `research/agent-board-v1-analysis.md` §2.1.
+**Read first.** Design §9.3. `research/agent-board-v1-analysis.md` §2.1.
 
 ---
 
@@ -615,6 +619,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - Use the scripted agent where a scenario needs a specific outcome, such as a change that fails CI. Use the real model for the straight path.
 - Cause outside events with real actions: push to the PR as a person, close it, merge something else into main, kill the runner mid-job. Record each run's event log.
 - Sessions run on Leo's own Claude account. A run can stop on its usage limit. That is the limited state working, and the scripts wait it out instead of failing.
+- Decide whether a runner whose config differs from the job's `config_hash` refuses the lease. The runner of issue 13 checks only the prompt's hash.
 
 **Done when.**
 - All nine scripts pass on the sandbox repository, three times in a row.

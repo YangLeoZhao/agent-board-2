@@ -1800,17 +1800,13 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 
 ## 9. Runner and sandbox
 
-<!-- delete-when: runner/job.ts -->
+`runner/` is the reference for the runner: its file headers carry the trust
+boundary, the steps and how a session's outcome is read. What it does not yet
+carry is below, each part deleted by the issue that builds it.
 
-The runner is a small daemon. For each lease it creates a fresh sandbox, runs
-one model session inside it, and reports what it mechanically observed.
+### 9.1 The sandbox, and where the runner runs
 
-**Trust boundaries.** The host process holds the GitHub token, the runner
-credential and the model subscription token, and is trusted to do git
-correctly. The sandbox holds the checked-out tree and, in the agent's
-environment, the subscription token. Nothing the model writes is executed by
-the host, and nothing the model says is copied into a field the server acts
-on.
+<!-- delete-when: runner/sandbox-lima.ts -->
 
 **The sandbox**
 
@@ -1831,85 +1827,29 @@ on.
   metadata written inside the sandbox, such as hooks and config, would
   otherwise run on the host under the host's token.
 
-**A build job**
+**Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
+is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
+that escapes a container on the Mac would reach the host's identities, and a
+VM boundary is the stronger one. VM start time counts inside the job's
+wall-clock limit, so its cost shows in the metrics. Measured on this Mac, an
+Intel MacBook Pro: 53 seconds from a cached image.
 
-1. Clone the repository on the host. New PR: branch `factory/T<id>-<pr_gen>`
-   from `main_sha`. Existing PR: check out `head_at_lease`. If `cause` is
-   `conflict`, merge main in and leave the conflict markers in the tree.
-2. Copy the tree into a new sandbox, leaving out the files named under
-   "Keeping the repository's own configuration out" below.
-3. Write `/job/ticket.md` and `/job/context.json`, and start the agent
-   program with `prompts/build.md`. Enforce the wall-clock limit. Heartbeat throughout.
-4. Copy the tree back, ignoring those same files. Search what changed for the
-   subscription token: a match is `failed_step: "model"` and a fault. If
-   nothing changed, report `pushed: null`.
-5. If the change exceeds the diff limits, report `failed_step: "model"`.
-6. Commit on the host with a fixed author and message: `T<id>: <title>`, and
-   trailers naming the ticket, job and approval number.
-7. Push with a compare-and-swap: the branch must still be at `head_at_lease`.
-   A ticket with no PR yet has nothing to protect: the branch is the
-   factory's own, so the push overwrites whatever an earlier lease left
-   there. Without that, a lease that died between its push and its report
-   would block every retry. Then open the PR if there is none. Looking for an
-   existing PR on the branch first makes this safe to repeat.
-8. Report `pushed: <sha>` and `pr_number`.
+The runner holds a `caffeinate` assertion for as long as it runs, as V1's
+runner did, so the Mac stays awake until Leo stops the runner. It runs as the
+macOS user `fafactoryctory`, reused from V1 by Leo's choice. V1's own runner
+must not be loaded on the same Mac: after each job it kills every process of
+its job user, which would include V2's runner and its virtual machines.
 
-A failure in steps 1 to 2 is `clone`. In 3 to 5, `model`. In 6 to 8, `push`.
+The consequence is stated, not hidden: the factory builds and reviews only
+while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
+with the `no-runner` fault after 10 minutes. Everything on the server keeps
+working without a runner: observation, the merge of a ticket that is already
+through review, owner commands, alerts. The protocol does not change when an
+always-on runner is added later. It is one more row in `runners`.
 
-**A review job**
+### 9.2 The model account
 
-1. Clone on the host and check out `head_at_lease`. Compute the PR's own diff:
-   the changes since the head's merge base with main.
-2. Copy the tree, the diff and the ticket text into a new sandbox. The tree is
-   read-only. There is no build transcript, no earlier review, and no GitHub
-   access.
-3. Write `/job/ticket.md` and `/job/diff.patch`, and start the agent program
-   with `prompts/review.md` and the review model. It writes one file,
-   `/job/review.json`.
-4. Validate the file on the host: the schema, the verdict, and that every
-   finding names a path and line the diff changed. An invalid file is
-   `failed_step: "model"`.
-5. Report `{sha: head_at_lease, verdict, findings}`.
-
-**The agent program.** The model session is Claude Code in headless mode, one
-fresh process per job, started inside the sandbox. This is what V1's runner
-does, and V1's best idea here is kept: **the command is data.** `agent.build`
-and `agent.review` in config (§3.13) are argument lists with four
-placeholders, `{prompt}`, `{model}`, `{effort}` and `{max_turns}`, each
-filling one whole argument. Any other brace is a config error. Changing how
-the agent is started is a config change with a diff, and a test can swap in a
-scripted program with the same interface.
-
-Its environment inside the sandbox is exactly:
-
-| Variable | Value |
-|---|---|
-| `CLAUDE_CODE_OAUTH_TOKEN` | the subscription token, made once with `claude setup-token` |
-| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`: no updates, no telemetry, so the network can be limited to the model API |
-| `PATH`, `HOME`, `LANG`, `TERM` | plain values |
-
-Nothing is inherited from the host. As in V1, setting `ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` for the agent is a start-up
-error: each would take precedence over the subscription and bill somewhere
-else without anyone noticing.
-
-**Instructions and data are kept apart.** The `{prompt}` argument is the
-prompt file, word for word. Everything that varies is a file under `/job/`
-that the prompt points at: `ticket.md`, `context.json`, and for a review
-`diff.patch`. A ticket's text, a reviewer's findings and a CI log are data
-the model reads. They are never spliced into the instruction.
-
-**Reading the outcome.** The runner looks at three mechanical things and
-nothing else:
-
-| The runner sees | It concludes |
-|---|---|
-| exit code 0, and the last line of output is a `result` message with `subtype: "success"` | the session finished. A build: look at the tree. A review: validate `review.json` |
-| any other exit code or subtype, no `result` line, or the wall clock ran out | the session failed. Probe the model account (below) to tell whose fault it was |
-| the `result` message's final text, and its token counts | the `note`, cut to 2,000 characters, and `usage` |
-
-`usage` is what Claude Code reports about itself. With a subscription there is
-nothing else to measure by, so it is a metric and never a limit.
+<!-- delete-when: runner/account.ts -->
 
 **When the model account says no.** A subscription runs out of usage, gets
 rate limited, and its token can expire. Claude Code reports those only as
@@ -1934,26 +1874,6 @@ for the tickets that wait. A `model-account` fault alerts Leo once, with the
 session's last message attached for him to read: it usually says when the
 limit resets.
 
-**Keeping the repository's own configuration out.** The repository under work
-is untrusted: its files were written by earlier model sessions and by anyone
-with push access. Headless Claude Code would otherwise run the hooks in a
-project's `.claude/settings.json` and connect the servers in its `.mcp.json`.
-Two locks stop that:
-
-- The host leaves `.claude/settings.json`, `.claude/settings.local.json` and
-  `.mcp.json` out of the copy it puts in the sandbox, and ignores them when
-  copying back. A build therefore cannot change them. That is owner work.
-- The command template loads user settings only and no project MCP servers.
-
-A review goes further. Its copy of the tree also leaves out every
-`CLAUDE.md` and the whole `.claude/` directory, so the change under review
-cannot instruct its own reviewer. The reviewer still sees those files'
-changes in `diff.patch`, as data.
-
-A build does load the repository's `CLAUDE.md`. That is the project's own
-guidance on how to work in it, and like the prompt it is judgment input: the
-factory depends on nothing in it.
-
 **What protects the subscription token, and what does not.** The token is a
 year-long login to the whole subscription, and it sits in the environment of
 a process that runs model-written code. A session that is tricked, by a
@@ -1977,20 +1897,9 @@ what a leak exposes.
 An API key behind a proxy would keep every real credential out of the
 sandbox. That is the trade Leo made in D11, for now.
 
-**From V1, kept and changed.**
+### 9.3 Prompts and the review
 
-| V1's runner | V2 |
-|---|---|
-| Claude Code headless, started from an argument template in config | kept |
-| A scripted stand-in agent for drills | kept, as the test double |
-| An explicit tool list and a turn limit | kept |
-| The agent holds a GitHub token and a board key, and pushes, opens PRs, merges and posts by itself | the agent holds neither. The runner does git. Nothing a model can reach talks to GitHub or the server |
-| The agent reports its own result in a file: a PR URL, `MERGED <sha>`, `blocked: ...` | the runner reports what it observed. The agent's words are the `note` |
-| Policy lives in a 69,500-character workflow file the session is told to read and obey | none. The prompt is 60 lines and carries no rule the system depends on |
-| Isolation by a separate macOS user per account | one virtual machine per job |
-| A subscription token in the agent's environment | kept, by Leo's ruling (D11), and fenced: no network but the model API, and a search for the token in everything that leaves |
-| Usage limits detected by matching phrases in the agent's output, with the reset time parsed from it | a probe session. The runner asks the account instead of reading the message |
-| Token counts read from the agent's own output | kept, as a metric only |
+<!-- delete-when: prompts/build.md -->
 
 **Prompts.** `prompts/build.md` and `prompts/review.md`, at most 60 lines each
 under the text budget. A prompt gives the model its task and judgment guidance.
@@ -2004,26 +1913,6 @@ check, the owner's approval on owner paths and the owner's ticket approval are
 all required too. An over-strict reviewer costs reworks, which the budget
 bounds and the metrics show. An over-lenient one is caught by CI or not at all,
 which is why the merge gate is execution.
-
-**Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
-is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
-that escapes a container on the Mac would reach the host's identities, and a
-VM boundary is the stronger one. VM start time counts inside the job's
-wall-clock limit, so its cost shows in the metrics. Measured on this Mac, an
-Intel MacBook Pro: 53 seconds from a cached image.
-
-The runner holds a `caffeinate` assertion for as long as it runs, as V1's
-runner did, so the Mac stays awake until Leo stops the runner. It runs as the
-macOS user `fafactoryctory`, reused from V1 by Leo's choice. V1's own runner
-must not be loaded on the same Mac: after each job it kills every process of
-its job user, which would include V2's runner and its virtual machines.
-
-The consequence is stated, not hidden: the factory builds and reviews only
-while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
-with the `no-runner` fault after 10 minutes. Everything on the server keeps
-working without a runner: observation, the merge of a ticket that is already
-through review, owner commands, alerts. The protocol does not change when an
-always-on runner is added later. It is one more row in `runners`.
 
 ---
 
