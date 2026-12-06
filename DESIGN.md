@@ -2,7 +2,8 @@
 
 A software factory that turns an approved ticket into a merged pull request.
 Version 0 is the core loop only. Each later feature arrives as a spec change first.
-Background: the v1 analysis and factory studies in `research/`.
+Background: the v1 analysis and factory studies in `research/`. Every primitive,
+field and interface is detailed in `research/v2-tech-design.md`.
 
 ## Rules
 
@@ -19,26 +20,35 @@ Background: the v1 analysis and factory studies in `research/`.
 ## The core loop (`spec/Ticket.tla`)
 
 ```
-approve -> build -> ci -> review -> merge -> merged
-             ^       |       |        |
-             +-------+-------+--------+   rework, within budget
+approve -> build -> ci -> review -> queued -> merge -> merged
+             ^       |       |                  |
+             +-------+-------+------------------+   rework, within budget
 ```
 
 | Phase | Waiting for | Next |
 |---|---|---|
 | idle, hold, parked | a human | Approve starts a build |
 | build | the build job | push, or no change on an open PR: ci. Fail: rework |
-| ci | CI on the head | fail: rework. pass: review, or merge if reviewed |
-| review | the review job | approve: merge. changes: rework |
-| merge | the factory | update the branch, wait for the owner, or merge |
-| owner | the code owner | approval on GitHub: merge |
+| ci | CI on the head | pass: review, or on towards the merge if reviewed |
+| review | the review job | approve: queued. changes: rework |
+| owner | the code owner | approval on GitHub: queued |
+| queued | the merge slot | first in line when the slot is free: merge |
+| merge | the factory | update the branch and test it, or call the merge |
 | merging | GitHub | merged, or refused: merge |
 
 - **Budgets.** Each approval allows `MaxWork` reworks and `MaxEnv` environment
   retries. When one runs out the ticket parks. A new approval resets both.
-- **Humans** approve, edit the spec, or stop. Edit and stop cancel the job in
-  flight and hold the ticket. While a merge call is out they are queued.
-  A new approval needs a new review.
+- **CI failures are classified by mechanism.** The first failure on a head is
+  run again for free. A second failure is the change's fault only if main is
+  green; if main is red the result is dropped and the factory halts. A run
+  that never judged the code (timed out, cancelled) costs an environment retry.
+- **The merge slot** (`spec/Queue.tla`). One ticket at a time is at the front.
+  Only it brings main into its branch, tests the result and calls the merge,
+  so a waiting ticket spends no CI however often main moves.
+- **Humans** approve, edit the spec, stop a ticket, or halt and resume the
+  factory. Edit and stop cancel the job in flight and hold the ticket. While
+  a merge call is out they are queued. A new approval needs a new review.
+  Halted, work in flight may finish, but no merge call or CI run starts.
 - **Everyone else is adversarial.** Others push to the PR, advance main, or
   close the PR. CI is flaky and jobs fail. A job's verdict counts only for the
   head it started on (`jobFresh`). A closed PR parks the ticket.
@@ -49,18 +59,22 @@ approve -> build -> ci -> review -> merge -> merged
 ## What TLC proves
 
 The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
-1 retry, and one each of edit, stop, other push, main advancing and PR closing.
-Lease: 2 jobs, 2 runners, 2 leases per job. CI prints the state counts.
+1 retry, and one each of every outside action. Lease: 2 jobs, 2 runners,
+2 leases per job. Queue: 3 tickets, 1 rework each. CI prints the state counts.
 
 | Property | Meaning |
 |---|---|
-| MainGreen | the merged tree passed CI and was up to date with main |
+| MainGreen (Ticket, Queue) | the merged tree passed CI on the main it met |
 | ReviewedMerge | our review approved this diff, under the current approval |
 | OwnerMerge | a diff on the owner's paths merged only with the owner's approval |
 | ApprovedMerge, WorkNeedsApproval | nothing runs or merges without a current approval |
 | OneJob, MergeRecorded | one job per ticket, matching its phase |
-| Settles | every run ends merged, or waiting on a human: no livelock, no deadlock |
+| SlotShape (Ticket, Queue) | one ticket holds the slot, only while merging |
+| NoHaltBreach | no merge call is issued while the factory is halted |
+| Settles | every run ends at rest or halted: no livelock, no deadlock |
 | MergedStays | merged is final |
+| CiLinear (Queue) | at most one re-test per turn at the front |
+| NoStarve, AllSettle (Queue) | every waiting ticket gets the slot; all settle |
 | OneLiveHolder, LeaseShape (Lease) | at most one runner holds a job's live lease |
 | NoStaleAccept (Lease) | a report from an expired lease is never accepted |
 | AllSettle (Lease) | every job ends succeeded or parked, despite crashes and zombies |
@@ -70,9 +84,11 @@ TLC to find the violation. If one stops failing, its safeguard has become vacuou
 
 | Config | Safeguard removed | Must violate |
 |---|---|---|
-| Ticket.nostrict | GitHub requires PR branches to be up to date | MainGreen |
+| Ticket.nostrict, Queue.nostrict | GitHub requires PR branches to be up to date | MainGreen |
 | Ticket.nopin | the merge call names the head SHA | ReviewedMerge |
+| Ticket.nohalt | the halt guard on the merge call | NoHaltBreach |
 | Ticket.reach | none: shows an owner-lane merge is reachable | NeverOwnerMerge |
+| Queue.noslot | the merge slot | CiLinear |
 | Lease.nofence | fencing tokens on job reports | NoStaleAccept |
 
 ## Components
@@ -93,7 +109,8 @@ Neither can push to main.
 **Job contract.** The runner, not the model, writes the result:
 
 - build: `{pushed: sha|null, failed_step: "clone"|"model"|"push"|null}`
-- review: `{sha, verdict: "approve"|"changes", findings: [{path, line, text}]}`
+- review: `{sha, verdict: "approve"|"changes"|null, findings: [{path, line, text}],
+  failed_step: "clone"|"model"|null}`
 
 The failure class comes from the mechanical step that failed, never from prose.
 
@@ -104,7 +121,7 @@ The failure class comes from the mechanical step that failed, never from prose.
    every state, the successors `core/` computes must equal TLC's. A missing or
    extra transition fails CI.
 3. At runtime the server checks the spec's invariants after every transition.
-   A violation stops the ticket.
+   A violation rejects the transition and halts the factory.
 
 ## Not in version 0
 
@@ -117,7 +134,7 @@ priorities, money budgets, dashboards and chat. Each one returns as a spec first
 1. `core/` reducers and the conformance test.
 2. `server/` and `runner/`, end to end on a sandbox repository.
 3. Pointed at finance-harness, measuring cycle time, rework rate and cost per merge.
-4. Next specs: `Factory.tla` (tickets sharing main), the design stage, and replay.
+4. Next specs: dependencies between tickets, the design stage, and replay.
 
 ## Decisions for Leo
 
