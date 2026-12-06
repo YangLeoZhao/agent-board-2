@@ -16,11 +16,12 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS Tickets,
           MaxWork,     \* reworks per ticket before it parks
           MaxAdvance,  \* merges into main by anyone else
+          MaxFail,     \* merge calls that fail though main has not moved
           UseSlot,     \* one ticket at the front at a time, first come first
           StrictBase,  \* GitHub refuses to merge a head that is behind main
           None
 ASSUME None \notin Tickets
-ASSUME {MaxWork, MaxAdvance} \subseteq Nat /\ {UseSlot, StrictBase} \subseteq BOOLEAN
+ASSUME {MaxWork, MaxAdvance, MaxFail} \subseteq Nat /\ {UseSlot, StrictBase} \subseteq BOOLEAN
 
 MaxMain == Cardinality(Tickets) + MaxAdvance
 
@@ -35,9 +36,11 @@ VARIABLES
     grants,    \* ghost: grants[t] counts t's turns at the front
     upd,       \* ghost: upd[t] counts CI runs spent re-testing t at the front
     nAdvance,  \* merges into main by anyone else, so far
+    nFail,     \* failed merge calls, so far
     bad        \* ghost: a head merged that was never tested on the main it met
 
-vars == <<st, base, tested, work, queue, holder, main, grants, upd, nAdvance, bad>>
+vars == <<st, base, tested, work, queue, holder, main, grants, upd, nAdvance,
+          nFail, bad>>
 
 States == {"work", "queued", "front", "testing", "merging", "merged", "parked"}
 AtFront(t) == st[t] \in {"front", "testing", "merging"}
@@ -53,7 +56,7 @@ TypeOK ==
     /\ holder \in Tickets \cup {None}
     /\ main \in 0..MaxMain
     /\ grants \in [Tickets -> Nat] /\ upd \in [Tickets -> Nat]
-    /\ nAdvance \in 0..MaxAdvance
+    /\ nAdvance \in 0..MaxAdvance /\ nFail \in 0..MaxFail
     /\ bad \in BOOLEAN
 
 Init ==
@@ -61,7 +64,7 @@ Init ==
     /\ tested = [t \in Tickets |-> FALSE] /\ work = [t \in Tickets |-> 0]
     /\ queue = <<>> /\ holder = None /\ main = 0
     /\ grants = [t \in Tickets |-> 0] /\ upd = [t \in Tickets |-> 0]
-    /\ nAdvance = 0 /\ bad = FALSE
+    /\ nAdvance = 0 /\ nFail = 0 /\ bad = FALSE
 
 Release(t) == holder' = IF holder = t THEN None ELSE holder
 
@@ -73,7 +76,7 @@ Ready(t) ==
     /\ \E b \in 0..main: base' = [base EXCEPT ![t] = b]
     /\ tested' = [tested EXCEPT ![t] = TRUE]
     /\ queue' = Append(queue, t)
-    /\ UNCHANGED <<work, holder, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<work, holder, main, grants, upd, nAdvance, nFail, bad>>
 
 \* The slot goes to the oldest waiter, when it is free.
 Grant(t) ==
@@ -83,7 +86,7 @@ Grant(t) ==
     /\ queue' = Without(queue, t)
     /\ holder' = IF UseSlot THEN t ELSE holder
     /\ grants' = [grants EXCEPT ![t] = @ + 1]
-    /\ UNCHANGED <<base, tested, work, main, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, work, main, upd, nAdvance, nFail, bad>>
 
 \* The change must be reworked: give up the slot; park once the budget is spent.
 Rework(t) ==
@@ -99,29 +102,29 @@ Update(t) ==
     /\ st' = [st EXCEPT ![t] = "testing"]
     /\ base' = [base EXCEPT ![t] = main] /\ tested' = [tested EXCEPT ![t] = FALSE]
     /\ upd' = [upd EXCEPT ![t] = @ + 1]
-    /\ UNCHANGED <<work, queue, holder, main, grants, nAdvance, bad>>
+    /\ UNCHANGED <<work, queue, holder, main, grants, nAdvance, nFail, bad>>
 
 \* Main does not merge cleanly into t.
 Conflict(t) ==
     /\ st[t] = "front" /\ base[t] # main
     /\ Rework(t)
-    /\ UNCHANGED <<base, tested, queue, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, queue, main, grants, upd, nAdvance, nFail, bad>>
 
 CiPass(t) ==
     /\ st[t] = "testing"
     /\ st' = [st EXCEPT ![t] = "front"] /\ tested' = [tested EXCEPT ![t] = TRUE]
-    /\ UNCHANGED <<base, work, queue, holder, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, work, queue, holder, main, grants, upd, nAdvance, nFail, bad>>
 
 CiFail(t) ==
     /\ st[t] = "testing"
     /\ Rework(t)
-    /\ UNCHANGED <<base, tested, queue, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, queue, main, grants, upd, nAdvance, nFail, bad>>
 
 \* The factory calls the merge on what it knows: tested, and up to date.
 Request(t) ==
     /\ st[t] = "front" /\ tested[t] /\ base[t] = main
     /\ st' = [st EXCEPT ![t] = "merging"]
-    /\ UNCHANGED <<base, tested, work, queue, holder, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, work, queue, holder, main, grants, upd, nAdvance, nFail, bad>>
 
 \* GitHub answers. Main may have moved since the call was made.
 Merged(t) ==
@@ -131,10 +134,18 @@ Merged(t) ==
     /\ bad' = (bad \/ base[t] # main)
     /\ main' = main + 1
     /\ Release(t)
-    /\ UNCHANGED <<base, tested, work, queue, grants, upd, nAdvance>>
+    /\ UNCHANGED <<base, tested, work, queue, grants, upd, nAdvance, nFail>>
 
 Refused(t) ==
     /\ st[t] = "merging" /\ StrictBase /\ base[t] # main
+    /\ st' = [st EXCEPT ![t] = "front"]
+    /\ UNCHANGED <<base, tested, work, queue, holder, main, grants, upd, nAdvance, nFail, bad>>
+
+\* The merge call fails though main has not moved: the head moved, or
+\* GitHub erred. t is back to deciding, and still holds the slot.
+Failed(t) ==
+    /\ st[t] = "merging" /\ nFail < MaxFail
+    /\ nFail' = nFail + 1
     /\ st' = [st EXCEPT ![t] = "front"]
     /\ UNCHANGED <<base, tested, work, queue, holder, main, grants, upd, nAdvance, bad>>
 
@@ -144,21 +155,22 @@ Leave(t) ==
     /\ st[t] \in {"queued", "front", "testing"}
     /\ queue' = Without(queue, t)
     /\ Rework(t)
-    /\ UNCHANGED <<base, tested, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, main, grants, upd, nAdvance, nFail, bad>>
 
 \* Someone outside the factory merges into main.
 Outside ==
     /\ nAdvance < MaxAdvance
     /\ nAdvance' = nAdvance + 1 /\ main' = main + 1
-    /\ UNCHANGED <<st, base, tested, work, queue, holder, grants, upd, bad>>
+    /\ UNCHANGED <<st, base, tested, work, queue, holder, grants, upd, nFail, bad>>
 
-\* The owner stops t, wherever it is short of a merge call.
+\* t stops for good, from anywhere: the owner stops it, its PR is closed, or
+\* a budget runs out. From a merge call, only by the call's own answer.
 Stop(t) ==
-    /\ st[t] \in {"work", "queued", "front", "testing"}
+    /\ st[t] \in {"work", "queued", "front", "testing", "merging"}
     /\ st' = [st EXCEPT ![t] = "parked"]
     /\ queue' = Without(queue, t)
     /\ Release(t)
-    /\ UNCHANGED <<base, tested, work, main, grants, upd, nAdvance, bad>>
+    /\ UNCHANGED <<base, tested, work, main, grants, upd, nAdvance, nFail, bad>>
 
 \* Every ticket settled: stuttering here is not a deadlock.
 Done == (\A t \in Tickets: Settled(t)) /\ UNCHANGED vars
@@ -167,7 +179,7 @@ Arrive == \E t \in Tickets: Ready(t)
 Turn   == \E t \in Tickets: Grant(t)
 Front  == \E t \in Tickets: Update(t) \/ Conflict(t) \/ Request(t)
 CiEnds == \E t \in Tickets: CiPass(t) \/ CiFail(t)
-Answer == \E t \in Tickets: Merged(t) \/ Refused(t)
+Answer == \E t \in Tickets: Merged(t) \/ Refused(t) \/ Failed(t)
 
 Next ==
     \/ Arrive \/ Turn \/ Front \/ CiEnds \/ Answer

@@ -47,8 +47,9 @@ approve -> build -> ci -> review -> queued -> merge -> merged
   so a waiting ticket spends no CI however often main moves.
 - **Humans** approve, edit the spec, stop a ticket, or halt and resume the
   factory. Edit and stop cancel the job in flight and hold the ticket. While
-  a merge call is out they are queued. A new approval needs a new review.
-  Halted, work in flight may finish, but no merge call or CI run starts.
+  a merge call is out they wait for its answer. A new approval needs a new review.
+  Halted, work in flight may finish, but the factory starts no merge call,
+  branch update or CI rerun.
 - **Everyone else is adversarial.** Others push to the PR, advance main, or
   close the PR. CI is flaky and jobs fail. A job's verdict counts only for the
   head it started on (`jobFresh`). A closed PR parks the ticket.
@@ -69,12 +70,12 @@ The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 | OwnerMerge | a diff on the owner's paths merged only with the owner's approval |
 | ApprovedMerge, WorkNeedsApproval | nothing runs or merges without a current approval |
 | OneJob, MergeRecorded | one job per ticket, matching its phase |
-| SlotShape (Ticket, Queue) | one ticket holds the slot, only while merging |
+| SlotShape (Ticket, Queue) | one ticket holds the slot, only while at the front |
 | NoHaltBreach | no merge call is issued while the factory is halted |
 | Settles | every run ends at rest or halted: no livelock, no deadlock |
 | MergedStays | merged is final |
-| CiLinear (Queue) | at most one re-test per turn at the front |
-| NoStarve, AllSettle (Queue) | every waiting ticket gets the slot; all settle |
+| CiLinear (Queue) | one re-test per turn at the front, plus one per outside merge |
+| NoStarve, AllSettle (Queue) | every waiting ticket gets the slot or leaves; all settle |
 | OneLiveHolder, LeaseShape (Lease) | at most one runner holds a job's live lease |
 | NoStaleAccept (Lease) | a report from an expired lease is never accepted |
 | AllSettle (Lease) | every job ends succeeded or parked, despite crashes and zombies |
@@ -108,7 +109,7 @@ Neither can push to main.
 
 **Job contract.** The runner, not the model, writes the result:
 
-- build: `{pushed: sha|null, failed_step: "clone"|"model"|"push"|null}`
+- build: `{pushed: sha|null, pr_number: n|null, failed_step: "clone"|"model"|"push"|null}`
 - review: `{sha, verdict: "approve"|"changes"|null, findings: [{path, line, text}],
   failed_step: "clone"|"model"|null}`
 

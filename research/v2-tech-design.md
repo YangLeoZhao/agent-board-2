@@ -19,9 +19,9 @@ fails CI if the directory exists while the section does.
 
 **Reading order.** §1 is the whole system on one page. §2 lists the primitives.
 §3 describes each one. §4 and §5 are the transition function. §6 walks through
-the scenarios end to end. §7 to §11 are interfaces, storage, GitHub and the
-runner. §12 to §15 are failure handling, verification, the build plan and the
-decisions needed.
+the scenarios end to end. §7 to §11 are the interfaces, storage, the runner,
+GitHub and observability. §12 to §15 are failure handling, verification, the
+build plan and the decisions needed.
 
 ---
 
@@ -200,7 +200,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | Field | Type | Meaning | Spec |
 |---|---|---|---|
 | `approved` | bool | The owner approved and has not stopped it since | `approved` |
-| `approved_hash` | hash? | The `spec_hash` the owner approved | `specOk` is `approved_hash = spec_hash` |
+| `approved_hash` | hash? | The `spec_hash` the owner approved. Cleared by every edit, so editing the text back does not revive an approval | `specOk` is `approved_hash = spec_hash` |
 | `approval_no` | int | How many approvals this ticket has had | `nApprove`, unbounded here |
 | `approved_by` | text? | | |
 | `approved_seq` | seq? | | |
@@ -233,6 +233,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `ci` | enum | `none`, `pending`, `pass`, `fail` or `error`, for `head_sha` | `ci` |
 | `ci_retried` | bool | A failed run on this head was already run again | `ciRetried` |
 | `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here | |
+| `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
 | `rev_at` | int | The `approval_no` under which that review ran | `revAt` |
 | `rev_fp` | hash? | The `diff_fp` that review approved | |
@@ -257,7 +258,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `owner` | rest | CI passed and our review approved, but the owner's GitHub approval is missing | the owner's approval, a head move, a hold |
 | `queued` | busy | Ready to merge. Waiting for the merge slot | the slot, a head move, a revoked approval, a hold |
 | `merge` | busy | Holds the slot. The factory is deciding: update the branch, or call the merge | a branch update, the merge call, a hold |
-| `merging` | busy | A merge call is out. Owner commands on this ticket wait | GitHub's answer |
+| `merging` | busy | A merge call is out. Owner commands on this ticket are refused until it is answered, and the caller retries | GitHub's answer |
 | `merged` | final | The PR is merged, and `merge_rec` records why that was allowed | never |
 | `hold` | rest | The owner stopped it or edited its text mid-flight | `Approve` |
 | `parked` | rest | A budget ran out, or the PR was closed. `park_reason` says which | `Approve` |
@@ -300,9 +301,11 @@ stateDiagram-v2
 
 The diagram leaves out actions that do not change the phase, and three sets of
 edges that apply almost everywhere: `Edit` and `Stop` go to `hold` from every
-phase except `merging` and `merged`. A closed PR goes to `parked` from every
-busy phase except `merging`. An exhausted budget goes to `parked` from
-wherever the budget is charged. §5.1 has every action.
+phase except `merging` and `merged`, and leave `idle` and `parked` where they
+are. A closed PR goes to `parked` from `build`, `ci`, `review`, `owner`,
+`queued` and `merge`, and from `merging` when GitHub answers the call. An
+exhausted budget goes to `parked` from wherever the budget is charged. §5.1
+has every action.
 
 **What a ticket is waiting on** is a pure function of the ticket and the factory
 row, `waitingOn(ticket, factory, job)`. It is computed, never stored, so the
@@ -331,16 +334,16 @@ An approval is the owner's statement "build exactly this text". It is bound to
 `spec_hash`: the command must carry the hash the owner was shown, and the
 server rejects it if the text has changed since.
 
-It is stored as an `Approved` event with payload `{ticket_id, spec_hash,
-approval_no, max_work, max_env}` and actor `owner:<id>`. The newest approval is
-copied onto the ticket. Older ones stay in the event log.
+It is stored as an `Approved` event with payload `{ticket, spec_hash}` and actor
+`owner:<id>`. `step` stamps the ticket with the approval number and the
+budgets from config. Older approvals stay in the event log.
 
 **States.** An approval is in one of three, computed from the ticket:
 
 | State | Condition | Effect |
 |---|---|---|
 | current | `approved` and `approved_hash = spec_hash` | work may run. `WorkNeedsApproval` proves no busy phase exists without it |
-| stale | `approved`, but the text was edited | the `Edit` already moved the ticket to `hold` and cancelled its job |
+| stale | `approved`, but the text was edited | an `Edit` from a running phase already moved the ticket to `hold` and cancelled its job |
 | withdrawn | not `approved` | the `Stop` already moved the ticket to `hold` |
 
 Each approval resets `work_used` and `env_used` to zero and clears `rev_ok`: a
@@ -360,9 +363,10 @@ A job is one piece of model work for one ticket. There are two kinds.
   verdict with findings.
 
 A ticket has at most one live job, and the job's kind matches the ticket's
-phase (`OneJob`). A job is created by the spec's `StartJob`, which happens on
-`Approve`, on a rework, on an environment retry and when CI passes on an
-unreviewed head.
+phase (`OneJob`). A job is created on `Approve`, on a rework, and when CI has
+passed on an unreviewed head (`CiPass`, `NeedReview`). The spec calls all of
+these `StartJob`. An environment retry is `StartJob` in the spec too, and here
+it requeues the same job (see the table below).
 
 | Field | Type | Meaning | Spec |
 |---|---|---|---|
@@ -580,7 +584,7 @@ finished, the owner approved or withdrew.
 | A branch update or merge call is answered | the answer carries a fresh reading |
 | Sweep: ticket in `ci`, `queued`, `merge` or `owner` | every 60 seconds |
 | Sweep: ticket in `build` or `review` with an open PR | every 5 minutes |
-| Ticket at rest, or PR closed | not observed |
+| Ticket in `idle`, `hold`, `parked` or `merged`, or PR closed | not observed |
 
 Readings that change nothing are not logged. Only `observed_at` moves.
 
@@ -764,7 +768,7 @@ between "retry" and "park".
 
 The worst case for one approval is `max_work + 1` builds, as many reviews, and
 `max_env` retries: with the values above, at most 9 job runs, each under its
-own spend limit.
+own spend limit. A push to the PR by someone else can add a review on top.
 
 ### 3.14 Identities
 
@@ -849,7 +853,7 @@ Every event kind, where it comes from, and the spec actions it can become.
 | `TicketEdited` | `{ticket, version, title, body}` | `Edit`, if the text changed and `version` is current |
 | `Approved` | `{ticket, spec_hash}` | `Approve`, if `spec_hash` is the ticket's current hash |
 | `Stopped` | `{ticket}` | `Stop` |
-| `Halted` | `{reason}` | `Halt` |
+| `Halted` | `{reason, note?}` | `Halt` |
 | `Resumed` | `{}` | `Resume` |
 | `TicketArchived` | `{ticket}` | sets `archived`. Allowed only at rest |
 | `FaultAcked` | `{fault}` | marks the fault acknowledged |
@@ -882,7 +886,7 @@ Every event kind, where it comes from, and the spec actions it can become.
 | Kind | Payload | Becomes |
 |---|---|---|
 | `BranchAnswered` | `{ticket, outcome, sha?, observation}` | `updated`: `UpdateBranch`, merged cleanly. If the diff fingerprint changed, `OtherPush` instead. `conflict`: `UpdateBranch`, conflict. `error`: `UpdateError` |
-| `MergeAnswered` | `{ticket, outcome, merge_sha?, observation}` | `merged`: `MergeOk`. `refused` or `error`: `MergeRefused` or `MergeError` (§5.1) |
+| `MergeAnswered` | `{ticket, outcome, merge_sha?, observation?}` | `merged`: `MergeOk`. `refused` or `error`: `MergeRefused` or `MergeError` (§5.1) |
 | `EffectFailed` | `{effect, kind, code}` | for `RerunCi`: `CIDone` with `error`. Others: a fault only |
 
 **From the server itself.**
@@ -924,6 +928,12 @@ one rule, no special cases.
    "the PR changed under us" (`MergeRefused`) from "GitHub failed for a reason
    we do not model" (`MergeError`).
 
+The owner part of that observation, rules 4 and 5 of §5.3, is applied after
+the answer's action, when the ticket is out of `merging` and owner changes
+are enabled again. A dismissed owner approval then costs one `MergeError` and
+sends the ticket to `owner`. Without this ordering it would be dropped, and
+the merge retried until the environment budget was gone.
+
 **`UpdateBranch`** merges main into the PR branch as the builder App, with
 GitHub's merge-a-branch call. The call is synchronous: it returns the new merge
 commit, or "nothing to merge", or a conflict. The server then takes an
@@ -949,8 +959,9 @@ the findings as a PR comment. Neither is ever waited on.
   observations of that ticket are not applied. The answer is applied first.
   This is what makes a branch update atomic from the ticket's point of view,
   as the spec models it.
-- An answer that arrives after the ticket has left the phase it was requested
-  in is applied as a plain observation. The owner may stop a ticket while its
+- An answer whose action is no longer enabled, because the ticket has left
+  the phase it was requested in or the factory was halted meanwhile, is
+  applied as a plain observation. The owner may stop a ticket while its
   branch update is out. The update still happened, and it is then just a head
   that moved.
 
@@ -985,7 +996,8 @@ first column with the spec.
 
 "Rework" means: if `work_used < max_work`, add one and start a new build job;
 otherwise park with `budget-work`. "Env retry" means: if `env_used < max_env`,
-add one and requeue the same job; otherwise park with `budget-env`. Starting or
+add one, requeue the same job and set `job_fresh` again; otherwise park with
+`budget-env`. Starting or
 ending a job always releases the slot.
 
 **The owner**
@@ -993,8 +1005,8 @@ ending a job always releases the slot.
 <!-- actions:Ticket -->
 | Action | Carried by | From | Guard | Effect on the ticket |
 |---|---|---|---|---|
-| `Approve` | `Approved` | `idle`, `hold`, `parked` | the command names the current `spec_hash` | `approved`, `approved_hash := spec_hash`, `approval_no + 1`, budgets reset, `rev_ok := false`, new build job, phase `build`. If the PR was closed: `pr := none`, `pr_gen + 1`, and the build will open a new one |
-| `Edit` | `TicketEdited` | any but `merging`, `merged` | the text changed | `spec_hash` changes, so the approval is stale. The job is cancelled and the slot released. Phase `hold`, except `idle` and `parked` stay |
+| `Approve` | `Approved` | `idle`, `hold`, `parked` | the command names the current `spec_hash` | `approved`, `approved_hash := spec_hash`, `approval_no + 1`, budgets reset, `rev_ok := false`, new build job, phase `build`. If the PR was closed: `pr := none`, `pr_gen + 1`, every PR field reset (`ci := none`, `up_to_date` true, `ci_retried`, `owner_lane`, `owner_ok`, `pinned` false), and the build will open a new one |
+| `Edit` | `TicketEdited` | any but `merging`, `merged` | the text changed | `spec_hash` changes and `approved_hash` is cleared, so the approval is stale. The job is cancelled and the slot released. Phase `hold`, except `idle` and `parked` stay |
 | `Stop` | `Stopped` | any but `merging`, `merged` | `approved` | `approved := false`. Job cancelled, slot released. Phase `hold`, except `idle` and `parked` stay |
 | `Halt` | `Halted`, `InvariantViolated`, `SpendCapHit`, a red `MainObserved` | any | the factory is running | `factory.halted := true`. No ticket changes |
 | `Resume` | `Resumed` | any | the factory is halted | `factory.halted := false`. Every busy ticket is settled again |
@@ -1014,7 +1026,8 @@ ending a job always releases the slot.
 | `ReviewEnvFail` | `JobReported`, `LeaseExpired` | `review` | PR open | env retry |
 | `CIDone` | `PrObserved`, `CiTimedOut`, `EffectFailed` of a `RerunCi` | any | `ci = pending` | `ci := pass`, `fail` or `error` |
 
-**The factory's own steps**, taken during settle
+**The factory's own steps**, taken during settle. Every action in this table
+except `PrClosed` also requires the PR to be open.
 
 | Action | Carried by | From | Guard | Effect on the ticket |
 |---|---|---|---|---|
@@ -1029,7 +1042,7 @@ ending a job always releases the slot.
 | `ToOwner` | settle | `queued`, `merge` | `ci = pass`, `rev_ok`, `owner_lane`, not `owner_ok` | phase `owner`, slot released |
 | `FromOwner` | settle | `owner` | `ci = pass`, `owner_ok` | phase `queued`, at the back of the line |
 | `SlotGrant` | grant | `queued` | `ci = pass`, `rev_ok`, owner satisfied, not halted, no ticket holds the slot, and this is the oldest queued ticket | `slot := true`, phase `merge`, observe now |
-| `UpdateBranch` | `BranchAnswered` | `merge` | `ci = pass`, `rev_ok`, owner satisfied, not `up_to_date`, not halted | merged cleanly: `head_sha := new`, `up_to_date := true`, `ci := pending`, `ci_retried := false`, `owner_ok` as the reading shows, phase `ci`, slot kept. Conflict: rework |
+| `UpdateBranch` | `BranchAnswered` | `merge` | `ci = pass`, `rev_ok`, owner satisfied, not `up_to_date`, not halted | merged cleanly: `head_sha := new`, `up_to_date := true`, `ci := pending`, `ci_retried := false`, `pinned := false`, `owner_ok` as the reading shows, phase `ci`, slot kept. Conflict: rework |
 | `UpdateError` | `BranchAnswered` | `merge` | as `UpdateBranch`, and GitHub failed to do it | budget left: `env_used + 1`, and settle requests the update again. Budget spent: park with `budget-env` |
 | `RequestMerge` | settle | `merge` | `ci = pass`, `rev_ok`, `up_to_date`, owner satisfied, not halted, and the PR was read since the slot was granted | `pinned := true`, `pinned_sha := head_sha`, phase `merging`. Effect `MergePr` |
 | `PrClosed` | settle | `build`, `ci`, `review`, `owner`, `queued`, `merge` | `pr = closed` | job cancelled, slot released, park with `pr-closed` |
@@ -1038,7 +1051,7 @@ ending a job always releases the slot.
 
 | Action | Carried by | From | Guard | Effect on the ticket |
 |---|---|---|---|---|
-| `MergeOk` | `MergeAnswered` | `merging` | GitHub merged `pinned_sha` | phase `merged`, `merge_sha`, `merge_rec` computed, slot released |
+| `MergeOk` | `MergeAnswered` | `merging` | GitHub merged `pinned_sha` | phase `merged`, `pinned := false`, `merge_sha`, `merge_rec` computed, slot released |
 | `MergeRefused` | `MergeAnswered` | `merging` | not merged, and after applying the answer's reading the PR is closed, its head is not `pinned_sha`, or it is behind main | `pinned := false`. PR open: phase `merge`, slot kept, and settle decides again. PR closed: `parked` |
 | `MergeError` | `MergeAnswered` | `merging` | not merged, and the reading shows nothing changed | `pinned := false`. Budget left: `env_used + 1`, phase `merge`. Budget spent: park with `budget-env` |
 
@@ -1091,8 +1104,8 @@ if its spec guard holds.
 | 2 | `t.pr = open` and `o.head_sha != t.head_sha` | `OtherPush`, with `up_to_date := (o.behind_by = 0)`, `owner_lane := o.owner_lane`, `diff_fp := o.diff_fp` |
 | 3 | `t.up_to_date` and `o.behind_by > 0` | `MainAdvances` |
 | 4 | `t.owner_lane`, not `t.owner_ok`, and `o.owner_review` is an approval whose `fp` equals `o.diff_fp` | `OwnerApprove` |
-| 5 | `t.owner_lane`, `t.owner_ok`, and rule 4's condition is false | `OwnerRevoke` |
-| 6 | `t.ci = pending` and `o.ci.sha = t.head_sha` and `o.ci.state` is final | `CIDone` with that state |
+| 5 | `t.owner_lane`, `t.owner_ok`, and `o.owner_review` is not an approval whose `fp` equals `o.diff_fp` | `OwnerRevoke` |
+| 6 | `t.ci = pending`, `o.ci.sha = t.head_sha`, `o.ci.state` is final, and `o.ci.runs` is not `t.ci_seen` | `CIDone` with that state, and `ci_seen := o.ci.runs` |
 
 Things an observation can show that are deliberately ignored:
 
@@ -1102,6 +1115,11 @@ Things an observation can show that are deliberately ignored:
   "re-run" on GitHub. The factory reads CI for a head once per time it set
   `ci` to `pending`. GitHub's own required checks still guard the merge.
 - **Labels, titles, comments, drafts.** No transition depends on them.
+
+Rule 6's last condition matters after a rerun. A reading taken before GitHub
+has registered the rerun still shows the old, final result. Without the check
+that the runs are new, that stale result would be consumed a second time and
+a flaky test would be blamed on the change.
 
 How `o.ci.state` is computed from the required checks is in §10.2.
 
@@ -1121,18 +1139,24 @@ tickets. This table maps its actions onto Ticket's.
 | `Conflict` | `UpdateBranch`, conflict | slot released. Rework, or park |
 | `CiPass` | `CiPass` with the slot held | tested on current main, back to deciding |
 | `CiFail` | `CiBlame` with the slot held | slot released. Rework, or park |
-| `Leave` | an exit that comes back by itself: `Unqueue`, `NeedReview`, `ToOwner`, `Baseline`, a head moved during the re-test | leaves the line or the front, slot released. Returns through `Ready` |
+| `Leave` | an exit that comes back by itself: `Unqueue`, `NeedReview`, `ToOwner`, a head moved during the re-test | leaves the line or the front, slot released. Returns through `Ready`. Queue bounds how often with its rework budget. Ticket charges nothing for these |
 | `Request` | `RequestMerge` | the merge call is out |
 | `Merged` | `MergeOk` | main advances by one, slot released |
-| `Refused` | `MergeRefused` with the PR still open | back to deciding, slot kept |
+| `Refused` | `MergeRefused` because main moved | back to deciding, slot kept |
+| `Failed` | `MergeRefused` because the head moved, or `MergeError` with budget left | back to deciding, slot kept |
 | `Outside` | someone else merges into main. Seen later as `MainAdvances` | main advances by one |
-| `Stop` | an exit that waits for a human: `Edit`, `Stop`, `PrClosed`, a budget running out | leaves for good, slot released |
+| `Stop` | an exit that waits for a human: `Edit`, `Stop`, `PrClosed`, a budget running out, and from a merge call `MergeRefused` on a closed PR or `MergeError` with the budget spent | leaves for good, slot released |
 <!-- /actions -->
 
-Queue's state for a ticket is a function of its Ticket phase: `work` is
-`build`, `review`, `owner`, and `ci` without the slot. `queued` is `queued`.
-`front` is `merge`. `testing` is `ci` with the slot. `merging` and `merged` are
-themselves. `parked` is `idle`, `hold` and `parked`.
+Queue follows a ticket through one approval, and its state is a function of the
+Ticket phase: `work` is `build`, `review`, `owner`, and `ci` without the slot.
+`queued` is `queued`. `front` is `merge`. `testing` is `ci` with the slot.
+`merging` and `merged` are themselves. `parked` is `hold` and `parked`. A new
+approval starts over as a new Queue ticket, and `idle` is before the first.
+
+`Baseline` changes nothing in Queue: the holder stays in `testing` with the
+slot. The halt it sets stops the line, so `NoStarve` holds between halts, not
+across one.
 
 ---
 
@@ -1205,6 +1229,8 @@ approves again for a fresh budget.
 
 ### 6.3 A runner dies, and comes back as a zombie
 
+T12 already has an open PR, and J40 is a rework build.
+
 | # | Event | Actions | State after |
 |---|---|---|---|
 | 1 | `LeaseGranted` J40 to R1, token 91 | `Lease` | J40 leased |
@@ -1215,8 +1241,8 @@ approves again for a fresh budget.
 | 6 | R1 had also pushed commit `zzz` before reporting | | |
 | 7 | `PrObserved`: head is `zzz`, which nobody was told about | `OtherPush` | `job_fresh = false`, `ci = pending` |
 | 8 | R2's push fails: the branch is no longer where it started | | |
-| 9 | `JobReported` J40 token 95, `failed_step: push` | `Deliver` fail, `BuildEnvFail` | J40 queued, `gen = 3`, `env_used = 2` |
-| 10 | `LeaseGranted` J40 to R2, token 96 | `Lease` | builds on top of `zzz`, `job_fresh` true again |
+| 9 | `JobReported` J40 token 95, `failed_step: push` | `Deliver` fail, `BuildEnvFail` | J40 queued, `gen` still 2, `env_used = 2`, `job_fresh` true again |
+| 10 | `LeaseGranted` J40 to R2, token 96 | `Lease` | J40 leased, `gen = 3`. It builds on top of `zzz` |
 
 The zombie cost one environment retry and nothing else. If R1's push had not
 landed, step 5 would be the whole story.
@@ -1256,16 +1282,16 @@ T14 changes a file CODEOWNERS assigns to the owner.
 | 2 | CI passes, the review approves | `ReviewApprove`, `ToOwner` | `owner`. `waitingOn` is `owner:github-review` |
 | 3 | 4 hours pass | `FaultRaised` `wait-owner` | an alert |
 | 4 | The owner approves PR on GitHub. `PrObserved` | `OwnerApprove`, `FromOwner`, `SlotGrant` | `merge` |
-| 5 | Main had moved. `BranchAnswered`, and the reading shows GitHub dismissed the owner's approval | `UpdateBranch` with `owner_ok := false` | `ci` with the slot |
+| 5 | T14 is read: behind main. Then `BranchAnswered`, and its reading shows GitHub dismissed the owner's approval | `MainAdvances`, then `UpdateBranch` with `owner_ok := false` | `ci` with the slot |
 | 6 | CI passes | `CiPass`, `ToOwner` | `owner`. The slot is released for the next ticket |
-| 7 | The owner approves again | `OwnerApprove`, `FromOwner` | `queued`, at the back |
+| 7 | The owner approves again | `OwnerApprove`, `FromOwner` | `queued`, at the back. `SlotGrant` follows when the slot is free |
 
 Steps 5 to 7 are the cost of GitHub dismissing approvals when a branch is
 updated. Whether it does depends on a repository setting (§10.1). The spec
 allows both, so the factory is correct either way. The setting decides how
 often the owner is asked twice.
 
-### 6.6 CI fails: three different causes
+### 6.6 CI fails: four different causes
 
 | Cause | What the factory sees | Actions | Cost to the ticket |
 |---|---|---|---|
@@ -1500,6 +1526,7 @@ CREATE TABLE tickets (
                 CHECK (ci IN ('none', 'pending', 'pass', 'fail', 'error')),
   ci_retried    INTEGER NOT NULL DEFAULT 0,
   ci_since      INTEGER,
+  ci_seen       TEXT,
   rev_ok        INTEGER NOT NULL DEFAULT 0,
   rev_at        INTEGER NOT NULL DEFAULT 0,
   rev_fp        TEXT,
@@ -1564,7 +1591,7 @@ CREATE TABLE jobs (
   CHECK ((state = 'succeeded') = (outcome IS NOT NULL)),
   CHECK ((state = 'parked') = (park_reason IS NOT NULL))
 );
--- one live job per ticket, one job per runner (OneLiveHolder)
+-- one live job per ticket, and one job per runner
 CREATE UNIQUE INDEX live_job ON jobs (ticket_id) WHERE state IN ('queued', 'leased');
 CREATE UNIQUE INDEX runner_job ON jobs (runner_id) WHERE state = 'leased';
 -- reviews before builds, then oldest first ('review' sorts after 'build')
@@ -1630,12 +1657,16 @@ CREATE TABLE faults (
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 ```
 
+**Order of writes.** `one_slot` is checked at each statement. When one event
+releases the slot and grants it, as in §6.4 step 4, the row giving it up is
+written first.
+
 **Size.** A ticket's whole life is on the order of 20 to 60 events. At 50
 merges a day that is a few thousand rows a day, far inside what one SQLite
 database handles. `ticket_after` is the largest column, at about 1 KB.
 
 **Getting the data out.** A Durable Object has no external SQL console. Two
-things replace it, and both are built in milestone 2 and exercised in the
+things replace it, and both are built by milestone 5 and exercised in the
 cutover test: a scheduled export of `events` to object storage, and an
 owner-only `POST /factory/sql` that runs a read-only query. There is no
 write path around `step`. An owner who needs to force a state does it with a
@@ -1680,9 +1711,12 @@ server acts on.
 5. If the change exceeds the diff limits, report `failed_step: "model"`.
 6. Commit on the host with a fixed author and message: `T<id>: <title>`, and
    trailers naming the ticket, job and approval number.
-7. Push with a compare-and-swap: the branch must still be at `head_at_lease`,
-   or for a new branch must not exist. Open the PR if there is none. Looking
-   for an existing PR on the branch first makes this safe to repeat.
+7. Push with a compare-and-swap: the branch must still be at `head_at_lease`.
+   A ticket with no PR yet has nothing to protect: the branch is the
+   factory's own, so the push overwrites whatever an earlier lease left
+   there. Without that, a lease that died between its push and its report
+   would block every retry. Then open the PR if there is none. Looking for an
+   existing PR on the branch first makes this safe to repeat.
 8. Report `pushed: <sha>` and `pr_number`.
 
 A failure in steps 1 to 2 is `clone`. In 3 to 5, `model`. In 6 to 8, `push`.
@@ -1813,7 +1847,7 @@ outcome. They run in milestone 3, and again whenever a setting changes.
 | 6 | Whether a clean merge of main into the branch dismisses a code owner's approval. The design works either way. The answer sets how often §6.5's second ask happens |
 | 7 | "Merge a branch" returns the new commit at once, and reports a conflict as a distinct answer |
 | 8 | A squash merge of an up-to-date head produces a tree identical to the head's |
-| 9 | Rerunning failed jobs turns the check to pending and then to a final state, on the same SHA |
+| 9 | Rerunning failed jobs turns the check to pending and then to a final state, on the same SHA, under new check-run ids |
 | 10 | The fingerprint is equal before and after a clean branch update, and differs after any content change |
 | 11 | The CODEOWNERS matcher agrees with GitHub on a set of sample paths |
 | 12 | An installation token can be limited to one repository and to read-only |
@@ -1899,7 +1933,7 @@ and TLC must find the violation it guards against.
 | `Ticket.reach` | violates `NeverOwnerMerge`: an owner-lane merge is reachable | |
 | `Lease` | pass: 5 invariants, `AllSettle`, `SettledStays` | about 20 thousand |
 | `Lease.nofence` | violates `NoStaleAccept` | |
-| `Queue` | pass: 4 invariants, `NoStarve`, `AllSettle`, `SettledStays` | about 500 thousand |
+| `Queue` | pass: 4 invariants, `NoStarve`, `AllSettle`, `SettledStays` | about 1 million |
 | `Queue.noslot` | violates `CiLinear` | |
 | `Queue.nostrict` | violates `MainGreen` | |
 
@@ -1976,7 +2010,7 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
 | `MainGreen`, `ReviewedMerge`, `OwnerMerge`, `ApprovedMerge` | at `MergeOk`, all four fields of `merge_rec` are true |
 | `NoHaltBreach` | no `MergePr` effect is written while halted |
 | `LeaseShape` | a job is leased exactly when it has a token and a runner |
-| `OneLiveHolder` | a runner holds at most one job |
+| `OneLiveHolder` | a job's live lease has one holder: one `runner_id` per leased job, and at most one leased job per runner |
 | `MergedStays` | a merged ticket's phase does not change |
 
 ### 13.5 Two more checks
