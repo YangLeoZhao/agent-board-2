@@ -53,4 +53,5 @@ jobs:
       - run: npm ci
       - run: scripts/tlc-graph.sh Lease spec/Lease.cfg
       - run: scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
+      - run: scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg
       - run: npx vitest run -c vitest.conformance.config.ts --reporter=verbose --silent=false

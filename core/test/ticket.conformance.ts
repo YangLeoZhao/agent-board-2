@@ -1,5 +1,9 @@
-// core/ticket.ts against TLC's state graph of core/test/Ticket.conf.cfg.
-// Needs the graph: scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
+// core/ticket.ts against TLC's state graphs of two configurations:
+//   Ticket.conf      one approval, one rework, every other bound at 1
+//   Ticket.reapprove two approvals: Approve again from hold and parked, after
+//                    a review, with budgets spent and a closed PR. One approval
+//                    never reaches those, so a wrong Approve would pass.
+// Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as T from "../ticket.ts";
@@ -8,14 +12,6 @@ import { conform, explain, type Action, type Report } from "./conform.ts";
 import { bool, num, parseValue, recField, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
-const graph = new URL(".tlc/graph/Ticket.conf.dot", root).pathname;
-
-// The constants, read from the cfg so the two cannot drift.
-const cfg = new Map<string, TlaValue>();
-for (const m of readFileSync(new URL("core/test/Ticket.conf.cfg", root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
-  cfg.set(m[1]!, parseValue(m[2]!));
-const K = (name: string): number => num(cfg.get(name));
-for (const flag of ["StrictBase", "PinnedMerge", "HaltGates"]) expect(bool(cfg.get(flag)), flag).toBe(true);
 
 // Model-only: they bound TLC's search and the code has none of them.
 const COUNTERS = ["nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke"];
@@ -24,54 +20,70 @@ const KEPT = [
   "ownerOk", "phase", "pinned", "pr", "revAt", "revOk", "slot", "specOk", "upToDate", "work",
 ];
 
-// Plain checks, not expect: decode runs twice on each of 702,160 states.
-function decode(v: TlaState): TicketState {
-  const keys = [...v.keys()].sort().join();
-  if (keys !== KEPT.join()) throw new Error(`Ticket: variables ${keys}`);
-  // `breach` is a ghost the code does not have. HaltGates keeps it false.
-  if (bool(v.get("breach"))) throw new Error("Ticket: breach is true");
-  const mrec = v.get("mrec");
-  const rec: MergeRec = {
-    tested: bool(recField(mrec, "tested")),
-    reviewed: bool(recField(mrec, "reviewed")),
-    owner: bool(recField(mrec, "owner")),
-    approved: bool(recField(mrec, "approved")),
-  };
-  const set = bool(recField(mrec, "set"));
-  if (!set && Object.values(rec).some((x) => x)) throw new Error("Ticket: mrec is not set, and is not NoRec");
-  return {
-    phase: str(v.get("phase")) as TicketState["phase"],
-    job: str(v.get("job")) as TicketState["job"],
-    jobFresh: bool(v.get("jobFresh")),
-    approved: bool(v.get("approved")),
-    specOk: bool(v.get("specOk")),
-    pr: str(v.get("pr")) as TicketState["pr"],
-    ci: str(v.get("ci")) as TicketState["ci"],
-    ciRetried: bool(v.get("ciRetried")),
-    upToDate: bool(v.get("upToDate")),
-    ownerLane: bool(v.get("ownerLane")),
-    ownerOk: bool(v.get("ownerOk")),
-    revOk: bool(v.get("revOk")),
-    revAt: num(v.get("revAt")),
-    approvalNo: num(v.get("nApprove")),
-    pinned: bool(v.get("pinned")),
-    slot: bool(v.get("slot")),
-    halted: bool(v.get("halted")),
-    work: num(v.get("work")),
-    envs: num(v.get("envs")),
-    mergeRec: set ? rec : null,
-    maxWork: K("MaxWork"),
-    maxEnv: K("MaxEnv"),
+class Config {
+  readonly graph: string;
+  readonly cfg = new Map<string, TlaValue>(); // the constants, read from the cfg so the two cannot drift
+  constructor(readonly name: string) {
+    this.graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
+    for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
+      this.cfg.set(m[1]!, parseValue(m[2]!));
+    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
+  }
+  K(name: string): number {
+    return num(this.cfg.get(name));
+  }
+  // The guard a model-only counter adds: counter < its bound.
+  under(counter: string, max: string): (v: TlaState) => boolean {
+    const n = this.K(max);
+    return (v) => num(v.get(counter)) < n;
+  }
+  // Plain checks, not expect: decode runs twice on each of 702,160 states.
+  decode = (v: TlaState): TicketState => {
+    const keys = [...v.keys()].sort().join();
+    if (keys !== KEPT.join()) throw new Error(`Ticket: variables ${keys}`);
+    // `breach` is a ghost the code does not have. HaltGates keeps it false.
+    if (bool(v.get("breach"))) throw new Error("Ticket: breach is true");
+    const mrec = v.get("mrec");
+    const rec: MergeRec = {
+      tested: bool(recField(mrec, "tested")),
+      reviewed: bool(recField(mrec, "reviewed")),
+      owner: bool(recField(mrec, "owner")),
+      approved: bool(recField(mrec, "approved")),
+    };
+    const set = bool(recField(mrec, "set"));
+    if (!set && Object.values(rec).some((x) => x)) throw new Error("Ticket: mrec is not set, and is not NoRec");
+    return {
+      phase: str(v.get("phase")) as TicketState["phase"],
+      job: str(v.get("job")) as TicketState["job"],
+      jobFresh: bool(v.get("jobFresh")),
+      approved: bool(v.get("approved")),
+      specOk: bool(v.get("specOk")),
+      pr: str(v.get("pr")) as TicketState["pr"],
+      ci: str(v.get("ci")) as TicketState["ci"],
+      ciRetried: bool(v.get("ciRetried")),
+      upToDate: bool(v.get("upToDate")),
+      ownerLane: bool(v.get("ownerLane")),
+      ownerOk: bool(v.get("ownerOk")),
+      revOk: bool(v.get("revOk")),
+      revAt: num(v.get("revAt")),
+      approvalNo: num(v.get("nApprove")),
+      pinned: bool(v.get("pinned")),
+      slot: bool(v.get("slot")),
+      halted: bool(v.get("halted")),
+      work: num(v.get("work")),
+      envs: num(v.get("envs")),
+      mergeRec: set ? rec : null,
+      maxWork: this.K("MaxWork"),
+      maxEnv: this.K("MaxEnv"),
+    };
   };
 }
-
-// The guard a model-only counter adds: counter < its bound.
-const under = (counter: string, max: string) => (v: TlaState) => num(v.get(counter)) < K(max);
 
 type Impl = typeof T;
 type S = TicketState;
 
-function table(impl: Impl): Action<S>[] {
+function table(c: Config, impl: Impl): Action<S>[] {
+  const under = c.under.bind(c);
   const plain = (name: string, fn: (s: S) => S | null, bound?: (v: TlaState) => boolean): Action<S> =>
     bound ? { name, params: [], fn, bound } : { name, params: [], fn };
   return [
@@ -114,59 +126,82 @@ function table(impl: Impl): Action<S>[] {
   ];
 }
 
-const ACTIONS = table(T).map((a) => a.name);
+const conf = new Config("Ticket.conf");
+const reapprove = new Config("Ticket.reapprove");
+const ACTIONS = table(conf, T).map((a) => a.name);
 
 // `only`: check one action and leave the other labels out, which is enough to
 // see a mutant of that action, for a fraction of the full check's time.
-const check = (impl: Impl, only?: string): Promise<Report> =>
+const check = (c: Config, impl: Impl, only?: string): Promise<Report> =>
   conform({
-    graph,
-    decode,
-    actions: table(impl).filter((a) => only === undefined || a.name === only),
-    init: [T.Init(K("MaxWork"), K("MaxEnv"))],
+    graph: c.graph,
+    decode: c.decode,
+    actions: table(c, impl).filter((a) => only === undefined || a.name === only),
+    init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
     ignore: COUNTERS,
     // Wait is UNCHANGED vars, where the ticket is at rest or halted.
     stutter: ["Wait", ...ACTIONS.filter((a) => only !== undefined && a !== only)],
   });
 
 // Deliberate mistakes. The check must report each one.
-const MUTANTS: { name: string; action: string; impl: Impl }[] = [
+const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = [
   {
     name: "RequestMerge without the halt guard",
     action: "RequestMerge",
+    config: conf,
     impl: { ...T, RequestMerge: (s) => { const n = T.RequestMerge({ ...s, halted: false }); return n && { ...n, halted: s.halted }; } },
   },
   {
     name: "OtherPush that keeps revOk",
     action: "OtherPush",
+    config: conf,
     impl: { ...T, OtherPush: (s, h) => { const n = T.OtherPush(s, h); return n && { ...n, revOk: s.revOk }; } },
   },
   {
     name: "CiBlame that does not charge work",
     action: "CiBlame",
+    config: conf,
     impl: { ...T, CiBlame: (s) => { const n = T.CiBlame(s); return n && { ...n, work: s.work }; } },
+  },
+  {
+    name: "Approve that keeps a closed PR",
+    action: "Approve",
+    config: reapprove,
+    impl: { ...T, Approve: (s) => { const n = T.Approve(s); return n && { ...n, pr: s.pr }; } },
   },
 ];
 
+const report = (c: Config, r: Report): void => {
+  const mb = Math.round(process.resourceUsage().maxRSS / 1024);
+  console.log(`${c.name}: ${r.states} states, ${r.distinct} distinct without counters, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB`);
+  console.log(`labels ${JSON.stringify(r.labels)}\nbounded ${JSON.stringify(r.bounded)}`);
+};
+
 describe("Ticket conformance", () => {
-  test("the graph exists", () => {
-    expect(existsSync(graph), `missing ${graph}: run scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg`).toBe(true);
+  test("the graphs exist", () => {
+    for (const c of [conf, reapprove])
+      expect(existsSync(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
   });
 
-  test("core/ticket.ts makes exactly the transitions of TLC's graph", async () => {
-    const r = await check(T);
-    const mb = Math.round(process.resourceUsage().maxRSS / 1024);
-    console.log(`Ticket: ${r.states} states, ${r.distinct} distinct without counters, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB`);
-    console.log(`labels ${JSON.stringify(r.labels)}\nbounded ${JSON.stringify(r.bounded)}`);
+  test("core/ticket.ts makes exactly the transitions of Ticket.conf", async () => {
+    const r = await check(conf, T);
+    report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(ACTIONS).toHaveLength(36);
     expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 36 fire, and no Next
     expect(r.labels).not.toHaveProperty("Next");
   });
 
+  test("core/ticket.ts makes exactly the transitions of Ticket.reapprove", async () => {
+    const r = await check(reapprove, T);
+    report(reapprove, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+  });
+
   for (const m of MUTANTS)
     test(`the check reports a mutant: ${m.name}`, async () => {
-      const r = await check(m.impl, m.action);
+      const r = await check(m.config, m.impl, m.action);
       expect(r.failures.length).toBeGreaterThan(0);
       const f = r.failures[0]!;
       console.log(`${m.name}:\n${explain(f)}`);
