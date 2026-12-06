@@ -1658,4 +1658,336 @@ marked *defect* (contradicts spec/DESIGN.md or leaves a hole), *question*
 Verdicts: APPROVE / CHANGES_REQUESTED at the PR's head, as usual. Leo
 merges; nobody else does.
 
+---
+
+## Appendix A — Primitive map (added Dec 6, 2026, for review)
+
+Every object the system creates, its fields, and its enums/states, in one
+diagram. Sources: §3.2, §5, §6, `DESIGN.md`'s job contract, `spec/*.tla`.
+Items marked PROPOSED are not yet specced (in WaitingReason:
+`dependency-failed` is PROPOSED with §5.6, `budget-leases` is unspecced
+per §3.12, `budget-ci` is the §3.5 backstop; in EntityType, `epic` /
+`initiative` are reserved for post-v0). Transitions for the state
+enums live in §5.1–§5.3; this map is the data, §5 is the motion.
+
+```mermaid
+classDiagram
+  direction LR
+
+  class Fact {
+    +EntityType entity_type
+    +String entity_id
+    +String key
+    +JSON value
+    +int version
+    +String updated_by
+    +Time updated_at
+  }
+  class HistoryRow {
+    +int seq
+    +Time ts
+    +EntityType entity_type
+    +String entity_id
+    +String key
+    +HistoryKind kind
+    +JSON old_value
+    +JSON new_value
+    +String actor
+    +int causation_seq
+  }
+  class Ticket {
+    +String id
+    +Phase phase
+    +WaitingReason waiting_reason
+    +String spec_hash
+    +bool spec_ok
+    +bool approved
+    +PrState pr
+    +int pr_number
+    +String head_sha
+    +String diff_fingerprint
+    +CiState ci
+    +bool up_to_date
+    +bool owner_lane
+    +bool owner_ok
+    +bool rev_ok
+    +Time rev_at
+    +bool job_fresh
+    +int work_used
+    +int env_used
+  }
+  class Job {
+    +String id
+    +String ticket_id
+    +JobKind kind
+    +JobState state
+    +int gen
+    +String runner_id
+    +String head_sha_started
+    +JSON result
+    +FailedStep failed_step
+    +TerminalReason terminal_reason
+    +int created_seq
+    +int settled_seq
+  }
+  class Lease {
+    +String job_id
+    +int token
+    +String holder
+    +int gen
+    +int leased_seq
+    +Time expires_at
+  }
+  class Runner {
+    +String id
+    +String[] capabilities
+    +String model_family
+    +Lane lane
+    +Time last_heartbeat
+    +int load
+  }
+  class Approval {
+    +String ticket_id
+    +String spec_hash
+    +String actor
+    +int max_work
+    +int max_env
+    +int event_seq
+  }
+  class Verdict {
+    +String diff_fingerprint
+    +String sha
+    +VerdictValue verdict
+    +String findings_ref
+  }
+  class Plan {
+    <<PROPOSED>>
+    +String ticket_id
+    +String plan_hash
+    +PlanState state
+    +String artifact_ref
+  }
+  class Artifact {
+    +String id
+    +ArtifactKind kind
+    +String content_hash
+    +String storage_ref
+    +String ticket_id
+  }
+  class Fault {
+    +String id
+    +String ticket_id
+    +FaultClass class
+    +String detail
+    +int raised_seq
+    +int resolved_seq
+  }
+  class OutboxEffect {
+    +String id
+    +int event_seq
+    +OutboxKind kind
+    +JSON payload
+    +OutboxState state
+    +int attempts
+  }
+  class FactoryState {
+    +bool hold
+    +String hold_ref
+    +FactoryMode mode
+    +int config_version
+    +JSON lane_budget_counters
+  }
+  class Listener {
+    <<PROPOSED>>
+    +String id
+    +String on_ticket
+    +String subscriber_ticket
+    +String[] filter_keys
+    +HistoryKind[] filter_kinds
+    +String registered_by
+  }
+  class MergeBatch {
+    <<PROPOSED>>
+    +String id
+    +String[] ticket_ids
+    +BatchState state
+    +String combined_sha
+  }
+  class ClientReplica {
+    <<UI-side>>
+    +int cursor_seq
+    +OutboxEffect[] pending_writes
+  }
+
+  Ticket "1" --> "0..*" Job : spawns
+  Job "1" --> "0..1" Lease : held under
+  Job --> Runner : runs on
+  Ticket --> Approval : current approval
+  Ticket --> Verdict : reviewed by
+  Ticket --> Plan : gated by (risk/owner lanes)
+  Ticket --> Artifact : spec / summaries
+  Job --> Artifact : produces summary
+  OutboxEffect --> Ticket : acts on
+  Fault --> Ticket : raised against
+  Listener --> Ticket : subscriber → depended-on
+  MergeBatch --> Ticket : promotes together
+  ClientReplica ..> Fact : mirrors
+  HistoryRow ..> Fact : every change to
+
+  class EntityType {
+    <<enumeration>>
+    ticket
+    epic
+    initiative
+    job
+    lease
+    factory
+  }
+  class Phase {
+    <<enumeration>>
+    idle
+    build
+    ci
+    review
+    merge
+    owner
+    merging
+    merged
+    hold
+    parked
+  }
+  class WaitingReason {
+    <<enumeration>>
+    idle
+    hold
+    owner
+    no-runner
+    budget-work
+    budget-env
+    budget-ci
+    budget-leases
+    pr-closed
+    dependency-failed
+  }
+  class PrState {
+    <<enumeration>>
+    none
+    open
+    closed
+  }
+  class CiState {
+    <<enumeration>>
+    pending
+    pass
+    fail
+  }
+  class JobKind {
+    <<enumeration>>
+    build
+    review
+  }
+  class JobState {
+    <<enumeration>>
+    queued
+    leased
+    succeeded
+    parked
+  }
+  class TerminalReason {
+    <<enumeration>>
+    completed-pushed
+    completed-no-change
+    completed-verdict
+    failed-model
+    failed-env
+    crashed-no-report
+    expired-zombie
+    report-rejected-stale
+    report-duplicate
+  }
+  class FailedStep {
+    <<enumeration>>
+    clone
+    model
+    push
+  }
+  class VerdictValue {
+    <<enumeration>>
+    approve
+    changes
+  }
+  class FaultClass {
+    <<enumeration>>
+    BASELINE
+    CHANGE
+    ENVIRONMENT
+  }
+  class OutboxKind {
+    <<enumeration>>
+    lease-job
+    merge-call
+    status-post
+    notify
+  }
+  class OutboxState {
+    <<enumeration>>
+    pending
+    sent
+    failed
+  }
+  class ArtifactKind {
+    <<enumeration>>
+    spec
+    plan
+    summary
+    holdout-ref
+  }
+  class Lane {
+    <<enumeration>>
+    gating
+    routine
+  }
+  class PlanState {
+    <<enumeration>>
+    draft
+    checked
+    approved
+    stale
+  }
+  class BatchState {
+    <<enumeration>>
+    forming
+    trial-merging
+    ci
+    promoted
+    bisecting
+    done
+  }
+  class FactoryMode {
+    <<enumeration>>
+    normal
+    held-propose-only
+  }
+```
+
+Enums too long for the diagram, listed here in full:
+
+- **KeyKind** (§3.2 registry): `state` (overwrite) / `record` (accumulate
+  under own id) / `transient` (history-exempt: `last_heartbeat`, `load`).
+- **HistoryKind** (§6.1, one writer each — the server): Human
+  (`TicketApproved`, `TicketEdited`, `TicketStopped`, `HoldSet`ᴾ,
+  `HoldCleared`ᴾ) · Decisions (`ActionApplied`) · Jobs (`JobQueued`,
+  `JobLeased`, `JobReported`, `JobAccepted`, `JobRejectedStale`,
+  `JobExpired`, `JobParked`, `JobRequeued`) · External facts
+  (`BuildPushed`, `BuildNoChange`, `BuildFailed`, `BuildEnvFailed`,
+  `ReviewReported`, `ReviewEnvFailed`, `CiFinished`, `OtherPushSeen`,
+  `MainAdvancedSeen`, `PrClosedSeen`, `MergeAnswered`) · Gates
+  (`TierClassified`ᴾ, `GateEvaluated`ᴾ, `OwnerApprovalSeen`) · Faults
+  (`FaultRaised`, `InvariantViolated`) · Lifecycle (`TicketCreated`,
+  `TicketMerged`, `TicketArchived`, `CondensationAppended`ᴾ). ᴾ = PROPOSED,
+  no spec action yet.
+- **Tier** (§4 note): v0 has exactly two values in force — `owner` /
+  `non-owner` (the spec's `ownerLane`). `risk-path` / `low-risk` are
+  vocabulary awaiting a classifier defined as data.
+
 *End of DRAFT v0.3.*
