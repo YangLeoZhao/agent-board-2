@@ -10,7 +10,7 @@ Check the specs (needs Java 11 or later):
 
     scripts/fetch-tlc.sh && scripts/tlc.sh
 
-Status: phase 0, specs and CI. There is no server or runner code yet.
+Status: the shared types, the Lease reducers and the runner are built; there is no server yet.
 
 ## Research
 
