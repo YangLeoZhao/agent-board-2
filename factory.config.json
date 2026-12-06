@@ -1,0 +1,36 @@
+{
+  "repo": {"name": "owner/name", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
+  "budgets": {"max_work": 2, "max_env": 3},
+  "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
+  "agent": {
+    "max_turns": 150,
+    "build": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+              "--output-format", "stream-json", "--verbose",
+              "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
+              "--permission-mode", "acceptEdits",
+              "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep",
+              "--no-session-persistence", "--", "{prompt}"],
+    "review": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+               "--output-format", "stream-json", "--verbose",
+               "--model", "{model}", "--effort", "{effort}", "--max-turns", "{max_turns}",
+               "--permission-mode", "acceptEdits",
+               "--allowedTools", "Bash", "Read", "Write", "Glob", "Grep",
+               "--no-session-persistence", "--", "{prompt}"],
+    "probe": ["claude", "-p", "--setting-sources", "user", "--strict-mcp-config",
+              "--output-format", "stream-json", "--verbose", "--model", "{model}",
+              "--max-turns", "1", "--", "Reply with the single word ok."],
+    "probe_s": 300
+  },
+  "prices": {"claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_read": 200000}},
+  "limits": {
+    "build": {"wall_s": 2700},
+    "review": {"wall_s": 1200},
+    "diff": {"max_files": 60, "max_bytes": 400000}
+  },
+  "timers": {
+    "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600,
+    "sweep_active_s": 60, "sweep_job_s": 300,
+    "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
+  },
+  "alerts": {"repo": "owner/name", "mention": "<owner's GitHub login>", "repeat_s": [900, 3600]}
+}
