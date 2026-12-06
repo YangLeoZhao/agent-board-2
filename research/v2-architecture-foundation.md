@@ -174,8 +174,8 @@ Notes on the diagram:
   weekend of expired jobs does not fire at once. Lease expiry while zero
   runners are eligible charges the environment class, not the job's
   generation budget (**PROPOSED — `Lease.tla` change**, §5.2).
-- Sandbox: one container per job (§3.9). Docker by default; a lightweight VM
-  (Lima) for jobs whose tier touches secrets or production paths.
+- Sandbox: one VM per job (Lima, §3.9) — DECIDED by Leo (Dec 6, 2026):
+  Lima for all v0 jobs, not Docker.
 
 ---
 
@@ -819,13 +819,17 @@ only its own checkout.
   worktree, mounted read-write for the checkout and read-only or absent
   for everything else; no host keys, no `~/.ssh`, no personal accounts —
   Leo's Mac users are never reused as job identities.
-- **On Leo's Mac, honestly.** Default: Docker containers (fast start,
-  adequate isolation for ordinary build/review jobs). Jobs on tiers that
-  touch secrets or production paths: a lightweight VM (Lima) — stronger
-  boundary, slower start. Cost accounting: container start ≈ seconds;
-  VM start ≈ 15–30s per job. That cost is *inside* the job's wall-clock
-  budget (§3.5), so the tradeoff is visible in metrics instead of being
-  absorbed silently. Tier → sandbox mapping is config, reviewed like code.
+- **On Leo's Mac, honestly — DECIDED by Leo (Dec 6, 2026): a lightweight
+  VM (Lima) for every job at v0, not Docker.** The review's argument,
+  which Leo accepted: v0's repo set is the factory's own governance repo
+  (then finance-harness), so the first tier that exists is the protected
+  tier; and the blast radius of an escape is the *host's* identities —
+  the reviewer App that can merge, the proxy holding the model key —
+  which do not vary by tier. Docker shares a kernel (on the Mac, the
+  Docker Desktop VM every job shares); Lima gives each job its own VM
+  boundary. Cost accounting: VM start ≈ 15–30s per job, *inside* the
+  job's wall-clock budget (§3.5), so the tradeoff is visible in metrics
+  instead of being absorbed silently.
 - **Network.** The container reaches the model proxy and nothing else by
   default; a job needing more (package registries) declares it in config
   per repo, not per run.
@@ -842,11 +846,10 @@ scoped short-lived tokens, policy enforced outside the agent); DESIGN.md
 (job container holds no secrets — already decided; this principle extends
 it to the Mac runner reality Leo asked about).
 
-**Open questions.** **D4 (§10):** Docker-only at v0, or Lima from day
-one? The review flipped the recommendation to Lima for all v0 jobs (§10
-has the argument: v0's repo set is the governance repo, and the blast
-radius is the host's identities, not the job's tier) — but Leo decides
-the risk posture.
+**Open questions.** None on strength — **D4 is DECIDED (Leo, Dec 6,
+2026): Lima for all v0 jobs.** Remaining detail for the build: VM image
+contents and reuse policy (fresh image per job vs snapshot-restore),
+which is config, reviewed like code.
 
 ### 3.10 Principle 10 — Observable by default; every run reconstructable
 
@@ -1318,13 +1321,12 @@ flowchart TB
 PRs promote together: trial-merge the batch onto main, run CI on the
 combined tree (the exact tree that would land), promote all on green; on
 red, bisect the batch, isolate the offending PR, re-run the remainder.
-v0.2 deferred this post-v0; the review recommends flipping D5 (§10) so
-the train *is* the v0 shape (per-ticket into staging, batch promotion to
-main — the `Ticket.tla` loop above is unchanged, it governs PR→staging).
-Until Leo rules D5, the per-ticket shape above stands as written. Either
-way, the merge gate is CI on the trial-merged result at the front of the
-queue (§3.5) — never a standing re-run of every waiting PR on every
-advance of main.
+**DECIDED by Leo (Dec 6, 2026): the train is the v0 shape** — per-ticket
+merges into staging, batch promotion to main (the `Ticket.tla` loop above
+is unchanged; it governs PR→staging, and promotion is the batch gate
+below). Either way, the merge gate is CI on the trial-merged result at
+the front of the queue (§3.5) — never a standing re-run of every waiting
+PR on every advance of main.
 
 ```mermaid
 flowchart TB
@@ -1344,8 +1346,10 @@ ticket. The dependent registers a *listener* on the ticket it depends on;
 when that ticket's state changes, the listeners fire and each dependent
 learns what happened, then decides what to do. **Shape DECIDED by Leo
 (Dec 5, 2026, 23:48 EST): the listener is data — structured data, never a
-callback. PROPOSED — spec change first, and a scope question (D7):
-`DESIGN.md` and §8 currently put ticket dependencies outside v0.**
+callback. Scope DECIDED by Leo (Dec 6, 2026, 00:04 EST): design now,
+build one step at a time. PROPOSED — spec change first; `DESIGN.md` and
+§8 still list dependencies as post-v0 scope and are updated by this
+ruling.**
 
 The V2-shaped version of the mechanism (the shape is what's proposed; the
 review fight is over exactly this):
@@ -1594,10 +1598,10 @@ New from this document:
 | D1 | Where does this document live? | (a) Exempt `docs/architecture.md` in `text-budget.sh` and move it there; (b) keep in `research/`. **Recommend (a)** with a line cap sized for a design doc (e.g. 2,000) **and an expiry date on the exemption** (§8) — the budget's purpose is stopping prose-as-spec, and §0/Law 3 already assigns truth to the specs |
 | D2 | Design stage timing | **DECIDED by Leo (Dec 6, 2026): plan stage at v0 for risk-path and owner-lane tickets** (§3.3); low-risk stays ticket+approval as a scoped exception. Spec change (`Plan.tla` / `Ticket.tla` extension) precedes build |
 | D3 | `MaxNoChange` no-progress budget | **DECIDED by Leo (Dec 6, 2026): struck.** Every cycle back into a build already burns `MaxWork` or `MaxEnv` (review-traced, §3.5); Leo's condition — the cycles must stay auditable — is met by construction (every cycle is a history row; `work_used`/`env_used` are facts). The per-ticket CI counter survives only as the merge-queue backstop (§3.5) |
-| D4 | Sandbox strength at v0 | Docker for all jobs, or Lima VMs from day one (§3.9). **Recommend (flipped in review): Lima for all v0 jobs.** v0's only repos are the governance repo and then finance-harness — the first tier that exists *is* the protected tier, and the blast radius is the host's identities (reviewer App, model key), which don't vary by tier. §3.9 already budgets VM start inside the job's wall-clock. Leo rules the risk posture |
-| D5 | Merge shape at v0 | Per-ticket pinned merges (DESIGN.md as written) vs carrying V1's staging train + bisection forward immediately (§3.11, §5.5). **Recommend (flipped in review): the train** — per-ticket into staging, batch promotion to main. The evidence order in v0.2 was inverted: the train is the *proven* shape (V1 analysis §1.6: cut CI burn, main always a previously validated SHA, natural bisect unit), while per-ticket strict-base merging at Dec 4 volume (54 PRs/day) is O(N²) CI reruns via `UpdateBranch` — the currency V1 went broke on. Leo rules |
+| D4 | Sandbox strength at v0 | **DECIDED by Leo (Dec 6, 2026): Lima VMs for all v0 jobs** (§3.9). Docker rejected: v0's repos are the governance repos and the blast radius is the host's identities, which don't vary by tier |
+| D5 | Merge shape at v0 | **DECIDED by Leo (Dec 6, 2026): the staging train is the v0 shape** — per-ticket merges into staging, batch promotion to main, CI on the trial-merged result at the front of the queue (§3.5, §5.5) |
 | D6 | Physical store (shape DECIDED by Leo, Dec 5, 2026: key-value current state + history table, §3.2) | **Recommend: Durable Object SQLite storage, conditional on a built-and-tested owner break-glass** (an owner-authenticated admin action that force-writes a fact, recorded in history like any override, plus scheduled history export — both exercised in the §9 cutover test). Only DO storage makes §3.2's one-transaction guarantee (fact CAS + history append + outbox row) literally true; D1 is itself a single Durable Object behind an RPC, so it buys no scale at v0 volume and adds a second consistency model. The honest cost: DO storage has no external SQL console — V1's freeze was *finished* by direct D1 writes when the API refused, and that path doesn't exist here without the break-glass. Fallback if Leo won't fund the break-glass: D1, chosen openly for operability. Cloudflare KV is excluded (eventual consistency breaks CAS) |
-| D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | Shape is DECIDED (listener = structured data, §5.6). Remaining: in v0, designed-now-built-later, or out? `DESIGN.md` currently says out for v0. **Recommend: design now, build post-v0** — the listener shape is cheap to spec alongside `Factory.tla`, but v0's one-ticket loop should prove itself before it gains a graph |
+| D7 | Ticket dependencies (Leo's listener proposal, Dec 5, 2026, §5.6) | **DECIDED by Leo (Dec 6, 2026): design now, build one step at a time.** Shape was already decided (listener = structured data, §5.6); the listener spec rides with `Factory.tla`, and the build lands incrementally rather than as one graph-sized step |
 
 Process decisions are Leo's alone; everything else in this document is
 open to reviewer challenge on evidence.
