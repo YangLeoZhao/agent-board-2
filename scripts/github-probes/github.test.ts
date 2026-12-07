@@ -93,6 +93,20 @@ describe("mint", () => {
   });
 });
 
+describe("mint with a token that is not text", () => {
+  for (const [what, token] of [["null", null], ["a number", 12345], ["an object", { a: 1 }]] as const)
+    test(`refuses a 201 whose token is ${what}, before masking or using it`, async () => {
+      const gh = await fakeGitHub(() => ({ status: 201, body: { token, permissions: {} } }));
+      close = gh.close;
+      const masked: string[] = [];
+      await expect(
+        mint(gh.url, { name: "builder", id: "1", installation: "2", key: PEM }, { repositories: [] }, [], (s) => masked.push(s), 0),
+      ).rejects.toThrow(/answered 201, expected 201: "no token in the answer"/);
+      expect(masked).toHaveLength(1); // the JWT only
+      expect(gh.seen).toHaveLength(1);
+    });
+});
+
 describe("client and must", () => {
   test("records every answer, refusals and non-JSON bodies included", async () => {
     const answers = [
@@ -119,7 +133,11 @@ describe("client and must", () => {
       server.closeAllConnections();
       return new Promise<void>((done) => server.close(() => done()));
     };
-    await expect(client(`http://127.0.0.1:${port}`, "builder", "t", [], 50).call("GET", "/x")).rejects.toThrow(/timeout|aborted/i);
+    const log: Exchange[] = [];
+    await expect(client(`http://127.0.0.1:${port}`, "builder", "t", log, 50).call("GET", "/x")).rejects.toThrow(
+      /^builder GET \/x got no answer within 50 ms: .*(timeout|aborted)/i,
+    );
+    expect(log).toEqual([]);
   });
 
   test("an error carries GitHub's answer, cut to a readable length", () => {

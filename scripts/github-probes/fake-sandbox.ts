@@ -37,6 +37,27 @@ export interface Quirks {
   commentsBlock: boolean; // 14
 }
 
+// Time that passes only when the code under test sleeps. A loop that reads the clock again and again
+// without sleeping fails here, where it would otherwise spin for ever; so does a sleep past `limitMs`.
+export function fakeClock(limitMs = Infinity) {
+  let t = 0;
+  let spins = 0;
+  const sleeps: number[] = [];
+  const clock: Clock = {
+    now: () => {
+      if (++spins > 1000) throw new Error("the clock was read 1000 times with no sleep: a wait is not sleeping");
+      return t;
+    },
+    sleep: async (ms) => {
+      spins = 0;
+      sleeps.push(ms);
+      t += ms;
+      if (t > limitMs) throw new Error(`waited ${t} ms in fake time, past the ${limitMs} ms allowed: a wait is not taking its length from ctx.time`);
+    },
+  };
+  return { clock, sleeps, elapsed: () => t };
+}
+
 export const DOCUMENTED: Quirks = {
   mergeIgnoresSha: false,
   mergeIgnoresBehind: false,
@@ -491,13 +512,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
   };
 
   const gh = await fakeGitHub((req) => answer?.(req) ?? handle(req));
-  let t = 0;
-  const clock: Clock = {
-    now: () => t,
-    sleep: async (ms) => {
-      t += ms;
-    },
-  };
+  const { clock } = fakeClock();
   const steps: (() => Promise<unknown>)[] = [];
   const ctx: Ctx = {
     repo: "o/r",

@@ -54,12 +54,18 @@ export function client(api: string, as: string, credential: string, log: Exchang
         "x-github-api-version": "2022-11-28",
       };
       if (body !== undefined) headers["content-type"] = "application/json";
-      const r = await fetch(api + path, {
-        method,
-        headers,
-        body: body === undefined ? null : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      let r: Response;
+      try {
+        r = await fetch(api + path, {
+          method,
+          headers,
+          body: body === undefined ? null : JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (e) {
+        // Nothing is recorded: there was no answer to record.
+        throw new Error(`${as} ${method} ${path} got no answer within ${timeoutMs} ms: ${(e as Error).message}`);
+      }
       const text = await r.text();
       let parsed: Json = null;
       if (text) {

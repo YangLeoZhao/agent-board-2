@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "vitest";
+import { PROBES } from "./probes/index.ts";
 import { fakeGitHub } from "./fake-github.ts";
 import { GitHubError, type Res, client } from "./github.ts";
-import { fakeSandbox } from "./fake-sandbox.ts";
-import { type Clock, type Ctx, green, judge, poll, pr, prWithTestCode, ready, rest, reviewState, waitFor } from "./sandbox.ts";
+import { fakeClock, fakeSandbox } from "./fake-sandbox.ts";
+import { type Clock, type Ctx, ciDone, green, judge, mergeableNow, poll, pr, prWithTestCode, ready, rest, reviewState, waitFor } from "./sandbox.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -129,20 +130,6 @@ describe("pr", () => {
   });
 });
 
-// Time that passes only when the code under test sleeps.
-function fakeClock() {
-  let t = 0;
-  const sleeps: number[] = [];
-  const clock: Clock = {
-    now: () => t,
-    sleep: async (ms) => {
-      sleeps.push(ms);
-      t += ms;
-    },
-  };
-  return { clock, sleeps };
-}
-
 describe("poll and waitFor", () => {
   test("poll reads until done, sleeping the interval between reads", async () => {
     const { clock, sleeps } = fakeClock();
@@ -163,6 +150,12 @@ describe("poll and waitFor", () => {
     const readAt: number[] = [];
     await poll(clock, async () => readAt.push(clock.now()), () => false, 2000, 700);
     expect(readAt).toEqual([0, 700, 1400, 2100]);
+  });
+
+  test("a poll that never sleeps fails by assertion, not by hanging", async () => {
+    const { clock } = fakeClock();
+    const spinning: Clock = { now: clock.now, sleep: async () => {} };
+    await expect(poll(spinning, async () => "pending", () => false, 9000, 3000)).rejects.toThrow(/no sleep: a wait is not sleeping/);
   });
 
   test("waitFor throws with what it saw last", async () => {
@@ -203,19 +196,84 @@ describe("judge", () => {
       ["mergeBlocked", 422],
       ["mergeBlocked", 429],
       ["mergeBlocked", 502],
+      ["mergeNamingAnotherSha", 201],
+      ["mergeNamingAnotherSha", 404],
       ["mergeNamingAnotherSha", 405],
       ["mergeNamingAnotherSha", 422],
+      ["review", 201],
       ["review", 403],
       ["review", 404],
+      ["review", 405],
+      ["mergeBranch", 200],
       ["mergeBranch", 202],
       ["mergeBranch", 404],
       ["mergeBranch", 422],
+      ["writeWithReadOnlyToken", 200],
       ["writeWithReadOnlyToken", 401],
       ["writeWithReadOnlyToken", 404],
       ["writeWithReadOnlyToken", 422],
     ];
     for (const [call, status] of table) expect(() => judge(res(status), call), `${call} ${status}`).toThrow(GitHubError);
     expect(() => judge(res(401), "mergeBlocked")).toThrow(/answered 401, expected 200 or 405: \{"message":"m"\}/);
+  });
+});
+
+describe("waits take their time from ctx.time", () => {
+  // Short minutes and an odd interval, so that no figure from the real run can pass for them.
+  const time = { pollMs: 7, minute: 100 };
+  const ctxWith = async (answer: Parameters<typeof fakeGitHub>[0], limitMs: number) => {
+    const gh = await fakeGitHub(answer);
+    close = gh.close;
+    const fc = fakeClock(limitMs);
+    const api = rest(client(gh.url, "reviewer", "t", []), "o/r");
+    const ctx: Ctx = { repo: "o/r", run: "x", builder: api, reviewer: api, clock: fc.clock, time, defer: () => {}, mint: () => Promise.reject(new Error("not used")) };
+    return { ctx, fc };
+  };
+  const between = (n: number, lo: number, hi: number) => {
+    expect(n).toBeGreaterThanOrEqual(lo);
+    expect(n).toBeLessThan(hi);
+  };
+
+  test("mergeableNow reads every ctx.time.pollMs for two ctx.time.minutes", async () => {
+    const { ctx, fc } = await ctxWith(() => ({ status: 200, body: { mergeable_state: "blocked" } }), 1000);
+    expect((await mergeableNow(ctx, 3)).mergeable_state).toBe("blocked");
+    expect(new Set(fc.sleeps)).toEqual(new Set([7]));
+    between(fc.elapsed(), 200, 207);
+  });
+
+  test("ciDone reads every ctx.time.pollMs for fifteen ctx.time.minutes", async () => {
+    const { ctx, fc } = await ctxWith(() => ({ status: 200, body: { check_runs: [{ status: "queued" }] } }), 5000);
+    await expect(ciDone(ctx, "abc")).rejects.toThrow(/gave up after 1.5s waiting for ci to complete on abc/);
+    expect(new Set(fc.sleeps)).toEqual(new Set([7]));
+    between(fc.elapsed(), 1500, 1507);
+  });
+
+  test("probe 09 waits for the rerun every ctx.time.pollMs, and gives up after fifteen ctx.time.minutes", async () => {
+    const failed = { id: 1, status: "completed", conclusion: "failure", head_sha: "h", check_suite: { id: 5 } };
+    const s = await fakeSandbox({}, (req) =>
+      req.path.includes("/check-runs") ? { status: 200, body: { check_runs: [failed] } } : req.path.includes("/rerun-failed-jobs") ? { status: 201, body: {} } : undefined,
+    );
+    try {
+      const fc = fakeClock(5000);
+      const o = await PROBES[8]!.run({ ...s.ctx, clock: fc.clock, time });
+      expect(o).toMatchObject({ status: "fail", observed: { finished: false } });
+      expect(new Set(fc.sleeps)).toEqual(new Set([7]));
+      between(fc.elapsed(), 1500, 1507);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("probe 09 sleeps by ctx.time.pollMs while a rerun runs", async () => {
+    const s = await fakeSandbox();
+    try {
+      const fc = fakeClock(5000);
+      expect((await PROBES[8]!.run({ ...s.ctx, clock: fc.clock, time })).status).toBe("pass");
+      expect(fc.sleeps.length).toBeGreaterThan(0);
+      expect(new Set(fc.sleeps)).toEqual(new Set([7]));
+    } finally {
+      await s.close();
+    }
   });
 });
 
