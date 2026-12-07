@@ -7,7 +7,7 @@
   },
   "scripts": {
     "test": "tsc --noEmit && vitest run",
-    "conformance": "scripts/tlc-graph.sh Lease spec/Lease.cfg && scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg && scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg && vitest run -c vitest.conformance.config.ts"
+    "conformance": "scripts/tlc-graph.sh Lease spec/Lease.cfg && scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg && scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg && scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg && scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg && scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg && vitest run -c vitest.conformance.config.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
