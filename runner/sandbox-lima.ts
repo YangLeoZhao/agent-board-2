@@ -198,6 +198,7 @@ export class LimaSandbox implements Sandbox {
   private readonly deps: LimaDeps;
   private readonly groups = new Set<number>();
   private destroyed = false;
+  private destroying: Promise<void> | null = null;
 
   constructor(name: string, deps: LimaDeps) {
     this.name = name;
@@ -300,14 +301,23 @@ export class LimaSandbox implements Sandbox {
   }
 
   async destroy(): Promise<void> {
-    if (this.destroyed) return;
+    // One cleanup, shared by every caller. runJob's abort listener
+    // fires destroy without awaiting it, and runJob's finally awaits
+    // destroy again — when the second call saw the flag and returned
+    // at once, the finally stopped waiting and the process could exit
+    // with the cleanup (stop, delete, verify) still in flight,
+    // leaving the machine running: lima-check, Dec 7, 2026 — the
+    // worlds passed and their machines were still listed minutes
+    // later, though the same commands run by hand worked instantly.
+    if (this.destroying) return this.destroying;
     this.destroyed = true;
     for (const pid of this.groups) killGroup(pid);
     this.groups.clear();
     // cleanup owns the stop: LimaSandboxes.delete stops, deletes, and
     // verifies the instance is actually gone, retrying — a second stop
     // here would just duplicate its first attempt.
-    await this.deps.cleanup();
+    this.destroying = this.deps.cleanup();
+    return this.destroying;
   }
 }
 

@@ -255,6 +255,35 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(calls.map((c) => c.slice(0, 2)).filter((c) => c[1] === "list")).toHaveLength(2);
   });
 
+  test("a second destroy awaits the cleanup the first one started", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    let releaseStop: () => void = () => {};
+    const stopHeld = new Promise<void>((r) => { releaseStop = r; });
+    let stops = 0;
+    const run: RunCmd = async (argv) => {
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return { code: 0, stdout: Buffer.alloc(0) };
+      if (sub === "shell") return { code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") };
+      if (sub === "stop") { stops++; await stopHeld; }
+      if (sub === "list") return { code: 0, stdout: Buffer.alloc(0) };
+      return { code: 0, stdout: Buffer.alloc(0) };
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    const sandbox = await sandboxes.create();
+    void sandbox.destroy(); // the abort listener's fire-and-forget call
+    let settled = false;
+    const second = sandbox.destroy().then(() => { settled = true; });
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false); // runJob's finally is still waiting on the cleanup
+    releaseStop();
+    await second;
+    expect(settled).toBe(true);
+    expect(stops).toBe(1); // and the cleanup itself ran exactly once
+  });
+
   test("a machine whose fence is not up is destroyed, never handed out", async () => {
     const { calls, sandboxes } = setup("-P OUTPUT ACCEPT");
     await expect(sandboxes.create()).rejects.toThrow(/network fence is not up/);
