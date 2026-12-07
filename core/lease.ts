@@ -2,6 +2,7 @@
 // state and its arguments to the next state, or null when its guard is false.
 // Guards and effects come in the spec's order. The state is the spec's
 // variables: the server side, the runners, the network and the ghost `stale`.
+import { at, except, type Fn } from "./fn.ts";
 
 export type Job = string; // a member of Jobs
 export type Runner = string; // a member of Runners
@@ -22,8 +23,6 @@ export interface LeaseConst {
   readonly fenced: boolean; // Fenced: the server checks the report's token
 }
 
-type Fn<K extends string, V> = Readonly<Record<K, V>>;
-
 export interface LeaseState {
   readonly st: Fn<Job, JobSt>;
   readonly gen: Fn<Job, number>; // leases issued for the job
@@ -34,18 +33,6 @@ export interface LeaseState {
   readonly rtok: Fn<Runner, number>;
   readonly net: readonly Msg[]; // a set, kept sorted by msgOrder
   readonly stale: boolean; // ghost: a report from a dead lease was accepted
-}
-
-function at<V>(f: Fn<string, V>, k: string): V {
-  const v = f[k];
-  if (v === undefined) throw new Error(`Lease: ${k} is not in the domain`);
-  return v;
-}
-
-// [f EXCEPT ![k] = v]
-function except<V>(f: Fn<string, V>, k: string, v: V): Fn<string, V> {
-  at(f, k);
-  return { ...f, [k]: v };
 }
 
 export function msgOrder(a: Msg, b: Msg): number {
