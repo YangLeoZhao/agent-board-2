@@ -1,0 +1,247 @@
+// core/ticket.ts against TLC's state graphs of three configurations:
+//   Ticket.conf      one approval, one rework, every other bound at 1
+//   Ticket.reapprove two approvals: Approve again from hold and parked, after
+//                    a review, with budgets spent and a closed PR. One approval
+//                    never reaches those, so a wrong Approve would pass.
+//   Ticket.budgets   MaxWork 2, MaxEnv 3: a count told from a constant, one budget from the other.
+// Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
+import { existsSync, readFileSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+import * as T from "../ticket.ts";
+import type { CiResult, Head, MergeRec, TicketState, UpdateOutcome } from "../ticket.ts";
+import { conform, explain, type Action, type Report } from "./conform.ts";
+import { bool, num, parseValue, recField, str, type TlaState, type TlaValue } from "./tla.ts";
+
+const root = new URL("../../", import.meta.url);
+
+// Model-only: they bound TLC's search and the code has none of them.
+const COUNTERS = ["nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke"];
+const KEPT = [
+  "approved", "breach", "ci", "ciRetried", "envs", "halted", "job", "jobFresh", "mrec", "nApprove", "ownerLane",
+  "ownerOk", "phase", "pinned", "pr", "revAt", "revOk", "slot", "specOk", "upToDate", "work",
+];
+
+class Config {
+  readonly graph: string;
+  readonly name: string;
+  readonly cfg = new Map<string, TlaValue>(); // the constants, read from the cfg so the two cannot drift
+  constructor(name: string) {
+    this.name = name;
+    this.graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
+    for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
+      this.cfg.set(m[1]!, parseValue(m[2]!));
+    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
+  }
+  K(name: string): number {
+    return num(this.cfg.get(name));
+  }
+  // The guard a model-only counter adds: counter < its bound.
+  under(counter: string, max: string): (v: TlaState) => boolean {
+    const n = this.K(max);
+    return (v) => num(v.get(counter)) < n;
+  }
+  // Plain checks, not expect: decode runs twice on each of 702,160 states.
+  decode = (v: TlaState): TicketState => {
+    const keys = [...v.keys()].sort().join();
+    if (keys !== KEPT.join()) throw new Error(`Ticket: variables ${keys}`);
+    // `breach` is a ghost the code does not have. HaltGates keeps it false.
+    if (bool(v.get("breach"))) throw new Error("Ticket: breach is true");
+    const mrec = v.get("mrec");
+    const rec: MergeRec = {
+      tested: bool(recField(mrec, "tested")),
+      reviewed: bool(recField(mrec, "reviewed")),
+      owner: bool(recField(mrec, "owner")),
+      approved: bool(recField(mrec, "approved")),
+    };
+    const set = bool(recField(mrec, "set"));
+    if (!set && Object.values(rec).some((x) => x)) throw new Error("Ticket: mrec is not set, and is not NoRec");
+    return {
+      phase: str(v.get("phase")) as TicketState["phase"],
+      job: str(v.get("job")) as TicketState["job"],
+      jobFresh: bool(v.get("jobFresh")),
+      approved: bool(v.get("approved")),
+      specOk: bool(v.get("specOk")),
+      pr: str(v.get("pr")) as TicketState["pr"],
+      ci: str(v.get("ci")) as TicketState["ci"],
+      ciRetried: bool(v.get("ciRetried")),
+      upToDate: bool(v.get("upToDate")),
+      ownerLane: bool(v.get("ownerLane")),
+      ownerOk: bool(v.get("ownerOk")),
+      revOk: bool(v.get("revOk")),
+      revAt: num(v.get("revAt")),
+      approvalNo: num(v.get("nApprove")),
+      pinned: bool(v.get("pinned")),
+      slot: bool(v.get("slot")),
+      halted: bool(v.get("halted")),
+      work: num(v.get("work")),
+      envs: num(v.get("envs")),
+      mergeRec: set ? rec : null,
+      maxWork: this.K("MaxWork"),
+      maxEnv: this.K("MaxEnv"),
+    };
+  };
+}
+
+type Impl = typeof T;
+type S = TicketState;
+
+function table(c: Config, impl: Impl): Action<S>[] {
+  const under = c.under.bind(c);
+  const plain = (name: string, fn: (s: S) => S | null, bound?: (v: TlaState) => boolean): Action<S> =>
+    bound ? { name, params: [], fn, bound } : { name, params: [], fn };
+  return [
+    plain("Approve", impl.Approve, under("nApprove", "MaxApprove")),
+    plain("Edit", impl.Edit, under("nEdit", "MaxEdit")),
+    plain("Stop", impl.Stop, under("nStop", "MaxStop")),
+    plain("Halt", impl.Halt, under("nHalt", "MaxHalt")),
+    plain("Resume", impl.Resume),
+    plain("OwnerApprove", impl.OwnerApprove),
+    plain("OwnerRevoke", impl.OwnerRevoke, under("nRevoke", "MaxRevoke")),
+    { name: "BuildPush", params: [T.HEADS], fn: (s: S, h: Head) => impl.BuildPush(s, h) },
+    plain("BuildNoChange", impl.BuildNoChange),
+    plain("BuildFail", impl.BuildFail),
+    plain("BuildEnvFail", impl.BuildEnvFail),
+    plain("ReviewApprove", impl.ReviewApprove),
+    plain("ReviewChanges", impl.ReviewChanges),
+    plain("ReviewEnvFail", impl.ReviewEnvFail),
+    { name: "CIDone", params: [T.CI_RESULTS], fn: (s: S, r: CiResult) => impl.CIDone(s, r) },
+    plain("CiPass", impl.CiPass),
+    plain("CiRetry", impl.CiRetry),
+    plain("CiBlame", impl.CiBlame),
+    plain("Baseline", impl.Baseline, under("nRed", "MaxRed")),
+    plain("CiEnv", impl.CiEnv),
+    plain("CiAgain", impl.CiAgain),
+    plain("Unqueue", impl.Unqueue),
+    plain("NeedReview", impl.NeedReview),
+    plain("ToOwner", impl.ToOwner),
+    plain("FromOwner", impl.FromOwner),
+    plain("SlotGrant", impl.SlotGrant),
+    { name: "UpdateBranch", params: [T.UPDATE_OUTCOMES], fn: (s: S, o: UpdateOutcome) => impl.UpdateBranch(s, o) },
+    plain("UpdateError", impl.UpdateError),
+    plain("RequestMerge", impl.RequestMerge),
+    plain("PrClosed", impl.PrClosed),
+    plain("MergeOk", impl.MergeOk),
+    plain("MergeRefused", impl.MergeRefused),
+    plain("MergeError", impl.MergeError),
+    { name: "OtherPush", params: [T.HEADS], fn: (s: S, h: Head) => impl.OtherPush(s, h), bound: under("nPush", "MaxPush") },
+    plain("MainAdvances", impl.MainAdvances, under("nAdvance", "MaxAdvance")),
+    plain("OtherClose", impl.OtherClose, under("nClose", "MaxClose")),
+  ];
+}
+
+const conf = new Config("Ticket.conf");
+const reapprove = new Config("Ticket.reapprove");
+const budgets = new Config("Ticket.budgets");
+const ACTIONS = table(conf, T).map((a) => a.name);
+
+// `only`: check one action and leave the other labels out, which is enough to
+// see a mutant of that action, for a fraction of the full check's time.
+const check = (c: Config, impl: Impl, only?: string): Promise<Report> =>
+  conform({
+    graph: c.graph,
+    decode: c.decode,
+    actions: table(c, impl).filter((a) => only === undefined || a.name === only),
+    init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
+    ignore: COUNTERS,
+    // Wait is UNCHANGED vars, where the ticket is at rest or halted.
+    stutter: ["Wait", ...ACTIONS.filter((a) => only !== undefined && a !== only)],
+  });
+
+// Deliberate mistakes. The check must report each one.
+const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = [
+  {
+    name: "RequestMerge without the halt guard",
+    action: "RequestMerge",
+    config: conf,
+    impl: { ...T, RequestMerge: (s) => { const n = T.RequestMerge({ ...s, halted: false }); return n && { ...n, halted: s.halted }; } },
+  },
+  {
+    name: "OtherPush that keeps revOk",
+    action: "OtherPush",
+    config: conf,
+    impl: { ...T, OtherPush: (s, h) => { const n = T.OtherPush(s, h); return n && { ...n, revOk: s.revOk }; } },
+  },
+  {
+    name: "CiBlame that does not charge work",
+    action: "CiBlame",
+    config: conf,
+    impl: { ...T, CiBlame: (s) => { const n = T.CiBlame(s); return n && { ...n, work: s.work }; } },
+  },
+  {
+    name: "Approve that keeps a closed PR",
+    action: "Approve",
+    config: reapprove,
+    impl: { ...T, Approve: (s) => { const n = T.Approve(s); return n && { ...n, pr: s.pr }; } },
+  },
+  {
+    name: "BuildFail that reworks on a budget of 1",
+    action: "BuildFail",
+    config: budgets,
+    impl: { ...T, BuildFail: (s) => { const n = T.BuildFail({ ...s, maxWork: 1 }); return n && { ...n, maxWork: s.maxWork }; } },
+  },
+  {
+    name: "CiEnv that reads the work budget",
+    action: "CiEnv",
+    config: budgets,
+    impl: { ...T, CiEnv: (s) => { const n = T.CiEnv({ ...s, maxEnv: s.maxWork }); return n && { ...n, maxEnv: s.maxEnv }; } },
+  },
+  {
+    name: "MergeError that sets envs to 1",
+    action: "MergeError",
+    config: budgets,
+    impl: { ...T, MergeError: (s) => { const n = T.MergeError(s); return n && n.envs !== s.envs ? { ...n, envs: 1 } : n; } },
+  },
+];
+
+const report = (c: Config, r: Report): void => {
+  const mb = Math.round(process.resourceUsage().maxRSS / 1024);
+  console.log(`${c.name}: ${r.states} states, ${r.distinct} distinct without counters, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB`);
+  console.log(`labels ${JSON.stringify(r.labels)}\nbounded ${JSON.stringify(r.bounded)}`);
+};
+
+describe("Ticket conformance", () => {
+  test("the graphs exist", () => {
+    for (const c of [conf, reapprove, budgets])
+      expect(existsSync(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.conf", async () => {
+    const r = await check(conf, T);
+    report(conf, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(ACTIONS).toHaveLength(36);
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 36 fire, and no Next
+    expect(r.labels).not.toHaveProperty("Next");
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.reapprove", async () => {
+    const r = await check(reapprove, T);
+    report(reapprove, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.budgets", async () => {
+    expect(budgets.K("MaxWork")).toBeGreaterThanOrEqual(2);
+    expect(budgets.K("MaxEnv")).toBeGreaterThanOrEqual(2);
+    expect(budgets.K("MaxWork")).not.toBe(budgets.K("MaxEnv"));
+    const r = await check(budgets, T);
+    report(budgets, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+    // The actions that spend a budget, or retry on one.
+    for (const a of ["BuildFail", "BuildEnvFail", "ReviewEnvFail", "CiBlame", "CiEnv", "UpdateBranch", "UpdateError", "MergeError"])
+      expect(r.labels[a] ?? 0, a).toBeGreaterThan(0);
+  });
+
+  for (const m of MUTANTS)
+    test(`the check reports a mutant: ${m.name}`, async () => {
+      const r = await check(m.config, m.impl, m.action);
+      expect(r.failures.length).toBeGreaterThan(0);
+      const f = r.failures[0]!;
+      console.log(`${m.name}:\n${explain(f)}`);
+      expect(f.action).toBe(m.action);
+      expect(f.state).toMatch(/^-?\d+$/);
+      expect(r.failures.every((x) => x.action === m.action)).toBe(true);
+    });
+});
