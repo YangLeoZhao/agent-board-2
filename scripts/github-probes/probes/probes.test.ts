@@ -173,6 +173,12 @@ describe("10 fingerprint", () => {
     expect(o.observed.before).toBe(o.observed.after_update);
     expect(o.observed.after_change).not.toBe(o.observed.after_update);
   });
+  test("records whether a main edit two lines from the change moves the fingerprint, without judging it", async () => {
+    const o = await run(10);
+    expect(o.status).toBe("pass");
+    expect(o.observed.near_edit_keeps_fingerprint).toBe(false);
+    expect(o.observed.after_near_edit).not.toBe(o.observed.after_update);
+  });
   test("a comparison that keeps main's changes after the update fails", async () =>
     expect((await run(10, { compareKeepsForkPoint: true })).status).toBe("fail"));
   test("a fingerprint that does not change with the content fails", async () =>

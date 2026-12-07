@@ -37,6 +37,12 @@ export const probe: Probe = {
     await land(ctx, "10-main", { [PATH]: `${main.join("\n")}\n` });
     const update = must(await ctx.builder.mergeBranch(b.name, "main"), 201);
     const after = await compare();
+    // Recorded, not judged: main edits line 17, two lines from the branch's change at line 19. The update is
+    // still clean, but the patch's three context lines now show main's edit, so the fingerprint may move.
+    const near = main.map((l) => (l === "line 17" ? "line 17, edited on main" : l));
+    await land(ctx, "10-main-near", { [PATH]: `${near.join("\n")}\n` });
+    const nearUpdate = must(await ctx.builder.mergeBranch(b.name, "main"), 201);
+    const afterNear = fingerprint(await compare());
     const current = await readText(ctx, PATH, b.name);
     if (!current) throw new Error(`${PATH} is missing from ${b.name}`);
     const edited = current.text.replace("line 18\n", "line 18, changed after the update\n");
@@ -48,6 +54,9 @@ export const probe: Probe = {
       updated_head: update.body.sha,
       before: fp[0],
       after_update: fp[1],
+      after_near_edit: afterNear,
+      near_edit_keeps_fingerprint: afterNear === fp[1],
+      near_edit_head: nearUpdate.body.sha,
       after_change: fp[2],
     });
   },
