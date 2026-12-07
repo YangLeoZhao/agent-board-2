@@ -34,7 +34,9 @@ fi
 if ! id agent >/dev/null 2>&1; then
   useradd -m -s /bin/bash agent
 fi
-passwd -l agent
+# '*' = no password can ever match, without the '!' lock that sshd
+# (UsePAM) treats as a locked account and refuses even for key logins.
+usermod -p '*' agent
 install -d -m 700 -o agent -g agent /home/agent/.ssh
 install -m 600 -o agent -g agent /tmp/factory-agent.pub /home/agent/.ssh/authorized_keys
 for d in work job home; do
