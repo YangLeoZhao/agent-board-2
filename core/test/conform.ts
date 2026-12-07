@@ -27,7 +27,8 @@ export interface ConformSpec<S> {
   readonly actions: readonly Action<S>[];
   readonly init?: readonly S[]; // the code's initial states, compared with TLC's
   readonly ignore?: readonly string[]; // model-only variables, dropped before decode
-  readonly stutter?: readonly string[]; // labels left out of the check, such as Done
+  readonly stutter?: readonly string[]; // labels such as Done: each edge must be a self-loop, and is not checked further
+  readonly skip?: readonly string[]; // labels left out of the check unexamined, to check one action alone
   readonly maxFailures?: number;
 }
 
@@ -91,6 +92,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const t0 = Date.now();
   const ignore = new Set(spec.ignore ?? []);
   const stutter = new Set(spec.stutter ?? []);
+  const skip = new Set(spec.skip ?? []);
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
@@ -128,7 +130,9 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       if (item.initial) inits.push(hashes[i]!);
     } else {
       labels[item.action] = (labels[item.action] ?? 0) + 1;
-      if (stutter.has(item.action)) continue;
+      if (stutter.has(item.action) && item.from !== item.to)
+        throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
+      if (stutter.has(item.action) || skip.has(item.action)) continue;
       const a = actionIx.get(item.action);
       if (a === undefined) continue; // reported below, once per label
       src.push(num(item.from));
@@ -139,7 +143,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   for (let i = 0; i < idOf.length; i++)
     if (hashes[i] === undefined) throw new Error(`an edge names state ${idOf[i]}, which ${spec.graph} never defines`);
   for (const [label, n] of Object.entries(labels))
-    if (!stutter.has(label) && !actionIx.has(label))
+    if (!stutter.has(label) && !skip.has(label) && !actionIx.has(label))
       failures.push({ action: label, state: "graph", at: "", extra: [], missing: [`${n} edges labelled ${label}, which names no action`] });
 
   // Group the edges by source state (a counting sort).

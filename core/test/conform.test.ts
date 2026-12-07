@@ -62,6 +62,17 @@ describe("conform", () => {
     await expect(check(counter(undefined, ["-1 -> 2;"]))).rejects.toThrow(/not a line of TLC/);
   });
 
+  test("a stutter label on a self-loop is left out of the check", async () => {
+    const r = await check(counter([["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Reset", "-1"], ["3", "Wait", "3"]]), { stutter: ["Wait"] });
+    expect(r.failures).toEqual([]);
+    expect(r.labels).toEqual({ Inc: 2, Reset: 1, Wait: 1 });
+  });
+
+  test("a stutter label on an edge between two states throws, naming the edge", async () => {
+    const g = counter([["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Reset", "-1"], ["2", "Wait", "3"]]);
+    await expect(check(g, { stutter: ["Wait"] })).rejects.toThrow(/a Wait edge that is not a self-loop: 2 -> 3$/);
+  });
+
   test("a wrong init is reported", async () => {
     const r = await check(counter(), { init: [{ x: 1 }] });
     expect(r.failures).toEqual([{ action: "Init", state: "init", at: "", extra: ['{"x":1}'], missing: ['{"x":0} (TLC state -1)'] }]);
@@ -85,13 +96,13 @@ describe("conform with model-only variables", () => {
   const run = (p: Action<X>) => conform<X>({ graph, decode: decodeX, actions: [flip, p], init: [{ x: 0 }], ignore: ["n"] });
 
   test("ignore collapses states and the check still passes where nothing is bounded", async () => {
-    const r = await conform<X>({ graph, decode: decodeX, actions: [flip], init: [{ x: 0 }], ignore: ["n"], stutter: ["Push"] });
+    const r = await conform<X>({ graph, decode: decodeX, actions: [flip], init: [{ x: 0 }], ignore: ["n"], skip: ["Push"] });
     expect(r.failures).toEqual([]);
     expect(r).toMatchObject({ states: 4, distinct: 2 });
   });
 
   test("without ignore, the decoder rejects n", async () => {
-    await expect(conform<X>({ graph, decode: decodeX, actions: [flip], stutter: ["Push"] })).rejects.toThrow(/decodeX: variables/);
+    await expect(conform<X>({ graph, decode: decodeX, actions: [flip], skip: ["Push"] })).rejects.toThrow(/decodeX: variables/);
   });
 
   test("without a bound, the code's Push is extra where TLC's counter is spent", async () => {

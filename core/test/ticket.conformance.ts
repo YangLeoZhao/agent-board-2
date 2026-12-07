@@ -144,7 +144,8 @@ const check = (c: Config, impl: Impl, only?: string): Promise<Report> =>
     init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
     ignore: COUNTERS,
     // Wait is UNCHANGED vars, where the ticket is at rest or halted.
-    stutter: ["Wait", ...ACTIONS.filter((a) => only !== undefined && a !== only)],
+    stutter: ["Wait"],
+    skip: ACTIONS.filter((a) => only !== undefined && a !== only),
   });
 
 // Deliberate mistakes. The check must report each one.
