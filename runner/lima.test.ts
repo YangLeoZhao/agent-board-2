@@ -153,6 +153,16 @@ describe("listTree and writeTree", () => {
     expect(lstatSync(join(dest, "run.sh")).mode & 0o7000).toBe(0);
   });
 
+  test("writeTree creates a destination root that does not exist yet", async () => {
+    const dest = join(mkdtempSync(join(tmpdir(), "lima-test-out-")), "fresh", "out");
+    const entries: TarEntry[] = [
+      { path: "sub", type: "dir", mode: 0o755 },
+      { path: "sub/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ];
+    await writeTree(entries, dest, () => true);
+    expect(readFileSync(join(dest, "sub", "b.ts"), "utf8")).toBe("new\n");
+  });
+
   test("writeTree will not write through a link planted by an earlier entry", async () => {
     const dest = mkdtempSync(join(tmpdir(), "lima-test-out-"));
     const entries: TarEntry[] = [

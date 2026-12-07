@@ -154,6 +154,14 @@ export async function listTree(root: string, keep: Keep, rel = "", out: TarEntry
 // copyTree's protections: directories are merged into only when they are
 // real directories, never links, and a file is created exclusively.
 export async function writeTree(entries: readonly TarEntry[], destRoot: string, keep: Keep): Promise<void> {
+  // The root itself is the caller's own path, never archive data, and it
+  // may not exist yet — a job's copyOut target is a fresh directory.
+  // ensureDir only creates components UNDER the root, so without this
+  // the first nested entry's mkdir failed ENOENT (found by lima-check,
+  // Dec 7, 2026: every Lima job died in copyOut, reported as the model
+  // step; the local sandbox's copyOut is copyTree, which creates its
+  // directories, so no local test ever met it).
+  await mkdir(destRoot, { recursive: true });
   for (const e of entries) {
     if (!keep(e.path)) continue;
     const dest = join(destRoot, e.path);
