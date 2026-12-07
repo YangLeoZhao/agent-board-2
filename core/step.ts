@@ -1,0 +1,974 @@
+// step(state, event): one event in, the changed rows, the effects and the
+// spec actions out. It reads only its arguments.
+//
+// Every transition goes through a reducer of core/ticket.ts or core/lease.ts:
+// the row is abstracted, the reducer is called, its fields are written back,
+// and only then are the concrete fields set. Nothing here decides a phase.
+// The concrete rules are the design's tables for actions (§5.1, §5.2),
+// events (§4.2) and effects (§4.3); the rules for readings are core/observe.ts.
+import { createHash } from "node:crypto";
+import * as L from "./lease.ts";
+import { LATER_RULES, PR_RULES, RULES, ownerApproved, type ReadingAction, type Rule } from "./observe.ts";
+import * as Q from "./queue.ts";
+import * as T from "./ticket.ts";
+import type {
+  Actor, BuildResult, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
+  FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
+  ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
+} from "./types.ts";
+
+// ---------------------------------------------------------------- shapes
+
+export interface PromptRef {
+  readonly file: string;
+  readonly hash: Hash;
+}
+
+export interface State {
+  readonly config: Config;
+  readonly prompts: { readonly build: PromptRef; readonly review: PromptRef };
+  readonly factory: FactoryRow;
+  readonly tickets: Readonly<Record<TicketId, TicketRow>>;
+  readonly jobs: Readonly<Record<JobId, JobRow>>;
+  readonly runners: Readonly<Record<RunnerId, RunnerRow>>;
+  readonly faults: Readonly<Record<FaultId, FaultRow>>;
+  // The next id of each table: the rows step creates are numbered here.
+  readonly next: { readonly ticket: TicketId; readonly job: JobId; readonly effect: EffectId; readonly fault: FaultId; readonly runner: RunnerId };
+}
+
+// `ticket_id` is read only by EffectFailed, whose payload names the effect and not the ticket.
+export type StepEvent = { readonly seq: Seq; readonly ts: Ts; readonly actor: Actor; readonly ticket_id: TicketId | null } & Event;
+
+export type NewEffect = { readonly id: EffectId; readonly ticket_id: TicketId | null } & Effect;
+
+export interface Snapshot {
+  readonly factory: FactoryRow;
+  readonly ticket: TicketRow | null;
+  readonly job: JobRow | null;
+}
+
+// One applied spec action, with the rows around it, for the tests that hold step to the reducers.
+export type Applied =
+  | { readonly spec: "Ticket"; readonly action: TicketAction; readonly args: readonly TicketArg[]; readonly ticket: TicketId | null; readonly before: Snapshot; readonly after: Snapshot }
+  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
+
+export interface StepResult {
+  readonly state: State;
+  readonly rows: {
+    readonly factory: FactoryRow | null;
+    readonly tickets: readonly TicketRow[];
+    readonly jobs: readonly JobRow[];
+    readonly runners: readonly RunnerRow[];
+    readonly faults: readonly FaultRow[];
+  };
+  readonly effects: readonly NewEffect[];
+  readonly actions: readonly string[];
+  readonly rejected: EventRejection | null;
+  readonly trace: readonly Applied[];
+}
+
+export type TicketAction =
+  | "Approve" | "Edit" | "Stop" | "Halt" | "Resume" | "OwnerApprove" | "OwnerRevoke"
+  | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail"
+  | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "CIDone"
+  | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
+  | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "PrClosed"
+  | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose";
+export type TicketArg = T.Head | T.CiResult | T.UpdateOutcome;
+export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
+
+// ---------------------------------------------------------------- abstraction
+
+export function specHash(title: string, body: string): Hash {
+  return createHash("sha256").update(`${title}\n${body}`).digest("hex");
+}
+
+// The TicketState a row stands for. `job` is the ticket's job, if it has one.
+export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.TicketState {
+  if (t.job_id !== null && job?.id !== t.job_id) throw new Error(`abstract: T${t.id} needs its job J${t.job_id}`);
+  return {
+    phase: t.phase,
+    job: t.job_id === null || job === null ? "none" : job.kind,
+    jobFresh: t.job_fresh,
+    approved: t.approved,
+    specOk: t.approved_hash !== null && t.approved_hash === t.spec_hash,
+    pr: t.pr,
+    ci: t.ci,
+    ciRetried: t.ci_retried,
+    upToDate: t.up_to_date,
+    ownerLane: t.owner_lane,
+    ownerOk: t.owner_ok,
+    revOk: t.rev_ok,
+    revAt: t.rev_at,
+    approvalNo: t.approval_no,
+    pinned: t.pinned,
+    slot: t.slot,
+    halted: f.halted,
+    work: t.work_used,
+    envs: t.env_used,
+    mergeRec: t.merge_rec,
+    maxWork: t.max_work,
+    maxEnv: t.max_env,
+  };
+}
+
+// Halt and Resume belong to the factory, not to a ticket: they act on a ticket that has none of its own state.
+export function factoryAbstract(f: FactoryRow): T.TicketState {
+  return { ...T.Init(0, 0), halted: f.halted };
+}
+
+function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
+  return {
+    ...t,
+    phase: s.phase,
+    job_id: s.job === "none" ? null : t.job_id,
+    job_fresh: s.jobFresh,
+    approved: s.approved,
+    // specOk is approved_hash = spec_hash: it is made false by clearing the hash.
+    approved_hash: s.specOk ? t.spec_hash : t.approved_hash === t.spec_hash ? null : t.approved_hash,
+    pr: s.pr,
+    ci: s.ci,
+    ci_retried: s.ciRetried,
+    up_to_date: s.upToDate,
+    owner_lane: s.ownerLane,
+    owner_ok: s.ownerOk,
+    rev_ok: s.revOk,
+    rev_at: s.revAt,
+    approval_no: s.approvalNo,
+    pinned: s.pinned,
+    slot: s.slot,
+    work_used: s.work,
+    env_used: s.envs,
+    merge_rec: s.mergeRec,
+  };
+}
+
+export function callTicket(action: TicketAction, s: T.TicketState, args: readonly TicketArg[]): T.TicketState | null {
+  switch (action) {
+    case "BuildPush":
+    case "OtherPush":
+      return T[action](s, args[0] as T.Head);
+    case "CIDone":
+      return T.CIDone(s, args[0] as T.CiResult);
+    case "UpdateBranch":
+      return T.UpdateBranch(s, args[0] as T.UpdateOutcome);
+    default:
+      return T[action](s);
+  }
+}
+
+const jobName = (id: JobId): L.Job => `J${id}`;
+const runnerName = (id: RunnerId): L.Runner => `R${id}`;
+
+// The Lease state of one job. `runner` is the runner the action names, if any;
+// `runnerBusy` says it holds another job.
+export function leaseAbstract(
+  job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean,
+): { k: L.LeaseConst; s: L.LeaseState; j: L.Job } {
+  const j = jobName(job.id);
+  const ids = [...new Set([job.runner_id, runner].filter((r): r is RunnerId => r !== null))];
+  const held = (r: RunnerId) => job.state === "leased" && job.runner_id === r;
+  return {
+    j,
+    k: { jobs: [j], runners: ids.map(runnerName), maxGen: job.max_gen, fenced: true },
+    s: {
+      st: { [j]: job.state },
+      gen: { [j]: job.gen },
+      tok: { [j]: job.token ?? 0 },
+      holder: { [j]: job.runner_id === null ? null : runnerName(job.runner_id) },
+      next: f.next_token,
+      rjob: Object.fromEntries(ids.map((r) => [runnerName(r), held(r) ? j : r === runner && runnerBusy ? "other" : null])),
+      rtok: Object.fromEntries(ids.map((r) => [runnerName(r), held(r) ? (job.token ?? 0) : 0])),
+      net: [],
+      stale: false,
+    },
+  };
+}
+
+export function callLease(
+  action: LeaseAction, k: L.LeaseConst, s: L.LeaseState, j: L.Job, runner: RunnerId | null, msg: L.Msg | null,
+): L.LeaseState | null {
+  switch (action) {
+    case "Lease":
+      return runner === null ? null : L.Lease(k, s, runnerName(runner), j);
+    case "Expire":
+      return L.Expire(k, s, j);
+    case "Cancel":
+      return L.Cancel(k, s, j);
+    case "Deliver":
+      return msg === null ? null : L.Deliver(k, { ...s, net: [msg] }, msg);
+  }
+}
+
+// ---------------------------------------------------------------- the event
+
+class Rejected extends Error {
+  readonly reason: EventRejection;
+  constructor(reason: EventRejection) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+const REST_PHASES = new Set(["idle", "hold", "parked", "owner", "merged"]);
+const UNOBSERVED = new Set(["idle", "hold", "parked", "merged"]);
+const SWEEP_ACTIVE = new Set(["ci", "queued", "merge", "merging", "owner"]);
+
+// The cause of the job an action starts. EnvRetry starts no job: Lease requeues the same one.
+const JOB_CAUSE: Partial<Record<TicketAction, JobCause>> = {
+  Approve: "approve", BuildNoChange: "no-change", BuildFail: "build-failed", ReviewChanges: "review-changes",
+  CiBlame: "ci-failed", UpdateBranch: "conflict", CiPass: "ci-passed", NeedReview: "ci-passed",
+};
+
+const PARK_REASON: Partial<Record<TicketAction, TicketParkReason | "closed">> = {
+  BuildNoChange: "budget-work", BuildFail: "budget-work", ReviewChanges: "budget-work", CiBlame: "budget-work",
+  UpdateBranch: "budget-work",
+  BuildEnvFail: "budget-env", ReviewEnvFail: "budget-env", CiEnv: "budget-env", UpdateError: "budget-env",
+  MergeError: "budget-env",
+  PrClosed: "closed", MergeRefused: "closed",
+};
+
+// Concrete facts an action needs from its event.
+interface Extra {
+  readonly reading?: ReadingAction;
+  readonly pushed?: Sha;
+  readonly pr_number?: number;
+  readonly diff_fp?: Hash | null;
+  readonly head_sha?: Sha;
+  readonly main_sha?: Sha;
+  readonly merge_sha?: Sha;
+  readonly runs?: readonly number[];
+  readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
+  readonly haltReason?: HaltReason;
+  readonly edit?: { readonly title: string; readonly body: string };
+}
+
+class Ctx {
+  factory: FactoryRow;
+  tickets: Record<TicketId, TicketRow>;
+  jobs: Record<JobId, JobRow>;
+  runners: Record<RunnerId, RunnerRow>;
+  faults: Record<FaultId, FaultRow>;
+  next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; runner: RunnerId };
+  readonly effects: NewEffect[] = [];
+  readonly actions: string[] = [];
+  readonly trace: Applied[] = [];
+  readonly posts = new Map<TicketId, JobId>(); // review findings to post with the status
+
+  readonly s: State;
+  readonly e: StepEvent;
+
+  constructor(s: State, e: StepEvent) {
+    this.s = s;
+    this.e = e;
+    this.factory = s.factory;
+    this.tickets = { ...s.tickets };
+    this.jobs = { ...s.jobs };
+    this.runners = { ...s.runners };
+    this.faults = { ...s.faults };
+    this.next = { ...s.next };
+  }
+
+  get cfg(): Config {
+    return this.s.config;
+  }
+
+  ticket(id: TicketId): TicketRow {
+    const t = this.tickets[id];
+    if (t === undefined) throw new Rejected("invalid");
+    return t;
+  }
+
+  job(id: JobId): JobRow {
+    const j = this.jobs[id];
+    if (j === undefined) throw new Rejected("invalid");
+    return j;
+  }
+
+  jobOf(t: TicketRow | null): JobRow | null {
+    return t === null || t.job_id === null ? null : (this.jobs[t.job_id] ?? null);
+  }
+
+  snap(t: TicketRow | null, job: JobRow | null = this.jobOf(t)): Snapshot {
+    return { factory: this.factory, ticket: t, job };
+  }
+
+  emit<K extends EffectKind>(kind: K, ticket: TicketId | null, payload: EffectPayloads[K]): EffectId {
+    const id = this.next.effect++;
+    this.effects.push({ id, ticket_id: ticket, kind, payload } as NewEffect);
+    return id;
+  }
+
+  halt(halted: boolean, reason: HaltReason): void {
+    if (halted === this.factory.halted) return;
+    this.factory = halted
+      ? { ...this.factory, halted, halt_reason: reason, halt_seq: this.e.seq }
+      : { ...this.factory, halted, halt_reason: null, halt_seq: null };
+  }
+
+  // ---------------------------------------------------------- applying actions
+
+  // A Ticket action on one ticket. False when its guard does not hold.
+  ticketAction(id: TicketId, action: TicketAction, args: readonly TicketArg[] = [], x: Extra = {}): boolean {
+    const t0 = this.ticket(id);
+    const job0 = this.jobOf(t0);
+    const before = this.snap(t0, job0);
+    const s1 = callTicket(action, abstract(t0, this.factory, job0), args);
+    if (s1 === null) return false;
+    this.halt(s1.halted, x.haltReason ?? "baseline");
+    let t = writeBack(t0, s1);
+    t = this.concrete(action, t0, t, s1, args, x);
+    t = this.normalize(action, t0, t);
+    this.tickets[id] = t;
+    this.trace.push({ spec: "Ticket", action, args, ticket: id, before, after: this.snap(t) });
+    this.actions.push(action);
+    // A job the ticket no longer has, and that is still live, is cancelled in the same event.
+    if (job0 !== null && t.job_id !== job0.id) {
+      const j = this.job(job0.id);
+      if (j.state === "queued" || j.state === "leased") this.leaseAction(j.id, "Cancel");
+    }
+    return true;
+  }
+
+  factoryAction(action: "Halt" | "Resume", reason: HaltReason): boolean {
+    const before = this.snap(null);
+    const s1 = callTicket(action, factoryAbstract(this.factory), []);
+    if (s1 === null) return false;
+    this.halt(s1.halted, reason);
+    this.trace.push({ spec: "Ticket", action, args: [], ticket: null, before, after: this.snap(null) });
+    this.actions.push(action);
+    return true;
+  }
+
+  leaseAction(id: JobId, action: LeaseAction, runner: RunnerId | null = null, msg: L.Msg | null = null): boolean {
+    const j0 = this.job(id);
+    const busy = runner !== null && Object.values(this.jobs).some((j) => j.state === "leased" && j.runner_id === runner && j.id !== id);
+    const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy);
+    const s1 = callLease(action, k, s, name, runner, msg);
+    if (s1 === null) return false;
+    const before = { factory: this.factory, ticket: null, job: j0 };
+    const st = s1.st[name]!;
+    const tok = s1.tok[name]!;
+    const holder = s1.holder[name]!;
+    let j: JobRow = {
+      ...j0,
+      state: st,
+      gen: s1.gen[name]!,
+      token: tok === 0 ? null : tok,
+      runner_id: holder === null ? null : Number(holder.slice(1)),
+    };
+    this.factory = { ...this.factory, next_token: s1.next };
+    const ts = this.e.ts;
+    if (action === "Lease") {
+      j = { ...j, leased_at: ts, expires_at: ts + this.cfg.timers.lease_ttl_s * 1000, head_at_lease: this.ticket(j.ticket_id).head_sha };
+    } else if (j.token === null) {
+      j = { ...j, leased_at: null, expires_at: null, head_at_lease: null };
+    }
+    if (st === "parked" && j0.state !== "parked") j = { ...j, park_reason: action === "Cancel" ? "cancelled" : "budget-env" };
+    if ((st === "parked" || st === "succeeded") && j0.settled_seq === null) j = { ...j, settled_seq: this.e.seq };
+    this.jobs[id] = j;
+    this.trace.push({ spec: "Lease", action, runner, runnerBusy: busy, out: msg?.out ?? null, tok: msg?.tok ?? null, job: id, before, after: { factory: this.factory, ticket: null, job: j } });
+    this.actions.push(action);
+    return true;
+  }
+
+  // ---------------------------------------------------------- concrete fields
+
+  private concrete(action: TicketAction, t0: TicketRow, t: TicketRow, s1: T.TicketState, args: readonly TicketArg[], x: Extra): TicketRow {
+    const { ts } = this.e;
+    const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, rev_fp: null, rev_job_id: null, pinned_sha: null,
+      owner_review_sha: null,
+    });
+    const rerun = (r: TicketRow): TicketRow => {
+      this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
+      return { ...r, ci_since: ts };
+    };
+    switch (action) {
+      case "Approve": {
+        t = { ...t, approved_by: this.e.actor, approved_seq: this.e.seq };
+        if (t0.pr === "closed") {
+          t = {
+            ...t, pr_number: null, head_sha: null, diff_fp: null, owner_review_sha: null, observed_at: null,
+            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
+          };
+        }
+        if (t0.pr === "closed" || t0.branch === null) t = { ...t, pr_gen: t.pr_gen + 1, branch: `factory/T${t.id}-${t.pr_gen + 1}` };
+        t = { ...t, rev_fp: null, rev_job_id: null };
+        break;
+      }
+      case "Edit": {
+        const { title, body } = x.edit!;
+        t = { ...t, title, body, spec_hash: specHash(title, body), version: t.version + 1 };
+        break;
+      }
+      case "OwnerApprove":
+        t = { ...t, owner_review_sha: x.reading?.action === "OwnerApprove" ? x.reading.sha : null };
+        break;
+      case "OwnerRevoke":
+        t = { ...t, owner_review_sha: null };
+        break;
+      case "BuildPush":
+        t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null) };
+        break;
+      case "ReviewApprove":
+        if (s1.revOk && !t0.rev_ok) t = { ...t, rev_fp: t.diff_fp, rev_job_id: t0.job_id };
+        break;
+      case "CIDone":
+        if (x.runs !== undefined) t = { ...t, ci_seen: [...x.runs] };
+        break;
+      case "CiRetry":
+      case "CiAgain":
+        t = rerun(t);
+        break;
+      case "CiEnv":
+        if (s1.ci === "pending") t = rerun(t);
+        break;
+      case "Baseline":
+        t = { ...t, ci_since: null };
+        break;
+      case "SlotGrant":
+        t = { ...t, observe_due: ts }; // read the PR now: the merge decision waits for a reading after the grant
+        break;
+      case "UpdateBranch":
+        if (args[0] !== "conflict") {
+          t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null), rev_fp: t0.rev_fp, rev_job_id: t0.rev_job_id, owner_review_sha: s1.ownerOk ? t0.owner_review_sha : null };
+        }
+        break;
+      case "RequestMerge":
+        t = { ...t, pinned_sha: t.head_sha, effect_id: this.emit("MergePr", t.id, { ticket: t.id, pr: t.pr_number!, sha: t.head_sha!, method: this.cfg.repo.merge_method }) };
+        break;
+      case "MergeOk":
+        t = { ...t, merge_sha: x.merge_sha! };
+        break;
+      case "MergeRefused":
+      case "MergeError":
+        t = { ...t, pinned_sha: null };
+        break;
+      case "OtherPush":
+        if (x.reading?.action === "OtherPush") t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp) };
+        break;
+      case "OtherClose":
+        if (x.reading?.action === "OtherClose" && x.reading.merge_sha !== null) t = { ...t, merge_sha: x.reading.merge_sha };
+        break;
+      default:
+        break;
+    }
+    const cause = JOB_CAUSE[action];
+    if (s1.job !== "none" && cause !== undefined) t = this.newJob(t, s1.job, cause, x);
+    return t;
+  }
+
+  private newJob(t: TicketRow, kind: JobKind, cause: JobCause, x: Extra): TicketRow {
+    const id = this.next.job++;
+    const c = this.cfg;
+    const context: JobContext =
+      cause === "review-changes"
+        ? { cause, review_job: x.review!.job, findings: [...x.review!.findings] }
+        : cause === "ci-failed"
+          ? { cause, sha: t.head_sha!, runs: [...(t.ci_seen ?? [])] }
+          : cause === "conflict"
+            ? { cause, main_sha: x.main_sha! }
+            : { cause };
+    this.jobs[id] = {
+      id, ticket_id: t.id, kind, approval_no: t.approval_no, cause,
+      inputs: {
+        ticket: { id: t.id, title: t.title, body: t.body, spec_hash: t.spec_hash },
+        repo: c.repo.name,
+        branch: t.branch!,
+        pr_number: t.pr_number,
+        prompt: { ...this.s.prompts[kind] },
+        model: c.models[kind],
+        limits: { wall_s: c.limits[kind].wall_s, max_turns: c.agent.max_turns, max_files: c.limits.diff.max_files, max_bytes: c.limits.diff.max_bytes },
+        context,
+        config_hash: this.factory.config_hash,
+      },
+      state: "queued", park_reason: null, gen: 0,
+      max_gen: 1 + t.max_env - t.env_used, // the retries the ticket can still afford, plus the first run
+      token: null, runner_id: null, leased_at: null, expires_at: null, head_at_lease: null,
+      result: null, outcome: null, usage: null, created_seq: this.e.seq, settled_seq: null,
+    };
+    return { ...t, job_id: id };
+  }
+
+  // The fields that follow from the phase the reducer chose.
+  private normalize(action: TicketAction, t0: TicketRow, t: TicketRow): TicketRow {
+    const { seq, ts } = this.e;
+    const entered = t.phase !== t0.phase;
+    let park: TicketParkReason | null = null;
+    if (t.phase === "parked") {
+      const r = PARK_REASON[action];
+      if (!entered) park = t0.park_reason;
+      else if (r === "closed") park = t.merge_sha !== null ? "merged-outside" : "pr-closed";
+      else if (r !== undefined) park = r;
+      else throw new Error(`step: ${action} parked T${t.id} with no reason`);
+    }
+    const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
+    return {
+      ...t,
+      phase_seq: entered ? seq : t.phase_seq,
+      slot_seq: !t.slot ? null : t0.slot ? t0.slot_seq : seq,
+      queued_seq: t.phase !== "queued" ? null : entered ? seq : t.queued_seq,
+      park_reason: park,
+      observe_due: !observed ? null : (t.observe_due ?? ts + this.sweep(t) * 1000),
+    };
+  }
+
+  sweep(t: TicketRow): number {
+    return SWEEP_ACTIVE.has(t.phase) ? this.cfg.timers.sweep_active_s : this.cfg.timers.sweep_job_s;
+  }
+
+  // ---------------------------------------------------------- readings
+
+  reading(id: TicketId, o: Observation, rules: readonly Rule[] = RULES): void {
+    for (const rule of rules) {
+      const r = rule(this.ticket(id), o, this.cfg.repo.main);
+      if (r === null) continue;
+      switch (r.action) {
+        case "OtherPush":
+          this.ticketAction(id, "OtherPush", [r.head], { reading: r });
+          break;
+        case "CIDone":
+          this.ticketAction(id, "CIDone", [r.result], { runs: r.runs });
+          break;
+        default:
+          this.ticketAction(id, r.action, [], { reading: r });
+      }
+    }
+  }
+
+  read(id: TicketId, o: Observation): void {
+    const t = this.ticket(id);
+    const { ts } = this.e;
+    const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
+    this.tickets[id] = { ...t, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
+    if (o.main_sha !== this.factory.main_sha) this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
+  }
+}
+
+// ---------------------------------------------------------------- settle and grant
+
+type Choice =
+  | "CiPass" | "CiRetry" | "CiFailTwice" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview" | "ToOwner" | "FromOwner"
+  | "RequestMerge" | "PrClosed" | "Update";
+
+// The factory actions settle takes. CiBlame and Baseline share a guard and are
+// one choice, settled by main's state; so are UpdateBranch and UpdateError,
+// settled by GitHub's answer. SlotGrant is grant's.
+const CHOICES: readonly [Choice, (s: T.TicketState) => T.TicketState | null][] = [
+  ["CiPass", T.CiPass], ["CiRetry", T.CiRetry], ["CiFailTwice", T.CiBlame], ["CiEnv", T.CiEnv],
+  ["CiAgain", T.CiAgain], ["Unqueue", T.Unqueue], ["NeedReview", T.NeedReview], ["ToOwner", T.ToOwner],
+  ["FromOwner", T.FromOwner], ["RequestMerge", T.RequestMerge], ["PrClosed", T.PrClosed],
+  ["Update", (s) => T.UpdateBranch(s, "clean-kept")],
+];
+
+export const SETTLE_LIMIT = 16;
+
+export function enabledFactoryActions(s: T.TicketState): Choice[] {
+  return CHOICES.filter(([, guard]) => guard(s) !== null).map(([c]) => c);
+}
+
+// The holder reads the PR once more before it decides. A reading in the event
+// that granted the slot came before the grant, so it does not count.
+function readSinceGrant(t: TicketRow): boolean {
+  return t.slot_seq !== null && t.observed_seq !== null && t.observed_seq > t.slot_seq;
+}
+
+function settle(c: Ctx, id: TicketId): void {
+  for (let applied = 0; ; applied++) {
+    const t = c.ticket(id);
+    if (t.effect_id !== null) return; // waiting on a branch update or a merge call
+    const on = enabledFactoryActions(abstract(t, c.factory, c.jobOf(t)));
+    if (on.length > 1) throw new Error(`settle: T${id} has ${on.join(" and ")} enabled at once`);
+    const choice = on[0];
+    if (choice === undefined) return;
+    if (applied === SETTLE_LIMIT) throw new Error(`settle: T${id} took more than ${SETTLE_LIMIT} actions`);
+    const f = c.factory;
+    switch (choice) {
+      case "Update":
+        if (!readSinceGrant(t)) return;
+        c.tickets[id] = {
+          ...t,
+          effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha! }),
+        };
+        return;
+      case "RequestMerge":
+        if (!readSinceGrant(t)) return;
+        c.ticketAction(id, "RequestMerge");
+        break;
+      case "CiFailTwice":
+        if (f.main_sha === null) return;
+        if (f.baseline_sha !== f.main_sha || (f.baseline !== "green" && f.baseline !== "red")) {
+          if (f.baseline_sha !== f.main_sha || f.baseline !== "probing") {
+            c.factory = { ...f, baseline: "probing", baseline_sha: f.main_sha };
+            c.emit("ProbeMain", null, { main_sha: f.main_sha });
+          }
+          return;
+        }
+        c.ticketAction(id, f.baseline === "green" ? "CiBlame" : "Baseline", [], { haltReason: "baseline" });
+        break;
+      default:
+        c.ticketAction(id, choice);
+    }
+  }
+}
+
+function settleAll(c: Ctx): void {
+  for (const t of Object.values(c.tickets).sort((a, b) => a.id - b.id)) if (!REST_PHASES.has(t.phase)) settle(c, t.id);
+}
+
+function grant(c: Ctx): void {
+  for (;;) {
+    if (c.factory.halted) return;
+    const all = Object.values(c.tickets);
+    const holder = all.find((t) => t.slot) ?? null;
+    const queue = all
+      .filter((t) => t.phase === "queued")
+      .sort((a, b) => a.queued_seq! - b.queued_seq! || a.id - b.id)
+      .map((t) => String(t.id));
+    const next = Q.nextHolder(queue, holder === null ? null : String(holder.id));
+    if (next === null) return;
+    if (!c.ticketAction(Number(next), "SlotGrant")) throw new Error(`grant: T${next} is first in line and SlotGrant is not enabled`);
+    settle(c, Number(next));
+  }
+}
+
+// ---------------------------------------------------------------- events
+
+function need(ok: boolean, reason: EventRejection = "not-enabled"): void {
+  if (!ok) throw new Rejected(reason);
+}
+
+function openTicket(c: Ctx, pr: number): TicketRow {
+  const t = Object.values(c.tickets).find((x) => x.pr === "open" && x.pr_number === pr);
+  if (t === undefined) throw new Rejected("invalid");
+  return t;
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+
+// What a report means: the Lease outcome, the Ticket action and the job's outcome (design §3.4, §3.7).
+function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult) {
+  if (job.kind === "build") {
+    const b = r as BuildResult;
+    // A malformed SHA is output the runner should have rejected: the session failed.
+    const failed = b.pushed !== null && !SHA.test(b.pushed) ? "model" : b.failed_step;
+    if (failed === null && b.pushed !== null)
+      return { out: "ok", action: t.job_fresh ? "BuildPush" : "BuildNoChange", outcome: "pushed" } as const;
+    if (failed === null) return { out: "ok", action: "BuildNoChange", outcome: "no-change" } as const;
+    if (failed === "model") return { out: "ok", action: "BuildFail", outcome: "model-failed" } as const;
+    return { out: "fail", action: "BuildEnvFail", outcome: null } as const;
+  }
+  const v = r as ReviewResult;
+  // The verdict must be about the head the lease started on, and a request for changes must say what.
+  // (Findings on lines the diff did not change are the server's to reject: step has no diff.)
+  const valid = v.sha === job.head_at_lease && (v.verdict !== "changes" || v.findings.length > 0);
+  if (valid && v.failed_step === null && v.verdict === "approve") return { out: "ok", action: "ReviewApprove", outcome: "approve" } as const;
+  if (valid && v.failed_step === null && v.verdict === "changes") return { out: "ok", action: "ReviewChanges", outcome: "changes" } as const;
+  return { out: "fail", action: "ReviewEnvFail", outcome: null } as const; // a review that gave no verdict is the environment's
+}
+
+function apply(c: Ctx): void {
+  const e = c.e;
+  const settled: TicketId[] = [];
+  switch (e.kind) {
+    // ------------------------------------------------ the owner
+    case "TicketCreated": {
+      const id = c.next.ticket++;
+      const { title, body } = e.payload;
+      c.tickets[id] = {
+        id, title, body, spec_hash: specHash(title, body), version: 1, created_seq: e.seq, archived: false,
+        phase: "idle", phase_seq: e.seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
+        queued_seq: null, effect_id: null,
+        approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
+        max_work: 0, max_env: 0, work_used: 0, env_used: 0,
+        pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
+        owner_lane: false, owner_ok: false, owner_review_sha: null, observed_at: null, observed_seq: null, observe_due: null,
+        ci: "none", ci_retried: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
+        rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
+      };
+      return;
+    }
+    case "TicketEdited": {
+      const t = c.ticket(e.payload.ticket);
+      const { version, title, body } = e.payload;
+      need(version === t.version && specHash(title, body) !== t.spec_hash);
+      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body } }));
+      break;
+    }
+    case "Approved": {
+      const t = c.ticket(e.payload.ticket);
+      need(e.payload.spec_hash === t.spec_hash);
+      c.tickets[t.id] = { ...t, max_work: c.cfg.budgets.max_work, max_env: c.cfg.budgets.max_env };
+      need(c.ticketAction(t.id, "Approve"));
+      settled.push(t.id);
+      break;
+    }
+    case "Stopped":
+      need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));
+      break;
+    case "Halted":
+      need(c.factoryAction("Halt", e.payload.reason));
+      return;
+    case "InvariantViolated":
+      need(c.factoryAction("Halt", "invariant"));
+      return;
+    case "Resumed":
+      need(c.factoryAction("Resume", "owner"));
+      settleAll(c);
+      break;
+    case "TicketArchived": {
+      const t = c.ticket(e.payload.ticket);
+      need(REST_PHASES.has(t.phase) && !t.archived);
+      c.tickets[t.id] = { ...t, archived: true };
+      return;
+    }
+    case "FaultAcked": {
+      const f = c.faults[e.payload.fault];
+      need(f !== undefined, "invalid");
+      need(f!.acked_seq === null);
+      c.faults[f!.id] = { ...f!, acked_seq: e.seq };
+      return;
+    }
+    case "RunnerRegistered": {
+      need(!Object.values(c.runners).some((r) => r.name === e.payload.name), "invalid");
+      const id = c.next.runner++;
+      // The credential's hash is not in the event's payload (design §4.2); the server must add it.
+      c.runners[id] = { id, name: e.payload.name, token_hash: "", enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
+      return;
+    }
+    case "RunnerDisabled":
+    case "RunnerLimited":
+    case "RunnerRecovered": {
+      const r = c.runners[e.payload.runner];
+      need(r !== undefined, "invalid");
+      c.runners[r!.id] =
+        e.kind === "RunnerDisabled"
+          ? { ...r!, enabled: false }
+          : e.kind === "RunnerLimited"
+            ? { ...r!, limited: true, limited_since: r!.limited_since ?? e.ts }
+            : { ...r!, limited: false, limited_since: null };
+      return;
+    }
+    // ------------------------------------------------ runners and timers
+    case "LeaseGranted": {
+      const { job: jid, runner: rid, token, head_at_lease } = e.payload;
+      const j = c.job(jid);
+      const r = c.runners[rid];
+      need(r !== undefined, "invalid");
+      need(token === c.factory.next_token && head_at_lease === c.ticket(j.ticket_id).head_sha, "invalid");
+      need(r!.enabled && !r!.limited && !c.factory.halted);
+      need(c.leaseAction(jid, "Lease", rid));
+      return;
+    }
+    case "JobReported":
+    case "LeaseExpired": {
+      const j = c.job(e.payload.job);
+      const t = c.ticket(j.ticket_id);
+      need(j.state === "leased" && j.token === e.payload.token, "stale-token");
+      if (e.kind === "LeaseExpired") {
+        need(c.leaseAction(j.id, "Expire"));
+        need(c.ticketAction(t.id, j.kind === "build" ? "BuildEnvFail" : "ReviewEnvFail"));
+        settled.push(t.id);
+        break;
+      }
+      const { result, observation: o } = e.payload;
+      need(("pushed" in result) === (j.kind === "build"), "invalid");
+      const m = outcomeOf(j, t, result);
+      need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
+      need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: e.payload.token, out: m.out }));
+      c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
+      const x: Extra =
+        m.action === "BuildPush"
+          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp }
+          : m.action === "ReviewChanges"
+            ? { review: { job: j.id, findings: (result as ReviewResult).findings } }
+            : {};
+      const head: T.Head[] = m.action === "BuildPush" ? [{ upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane }] : [];
+      need(c.ticketAction(t.id, m.action, head, x));
+      if (m.outcome === "approve" || m.outcome === "changes") {
+        if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
+      }
+      if (o !== null && c.ticket(t.id).pr === "open") {
+        need(c.ticket(t.id).pr_number === o.pr_number, "invalid");
+        c.reading(t.id, o);
+        c.read(t.id, o);
+      }
+      settled.push(t.id);
+      break;
+    }
+    case "CiTimedOut": {
+      const t = c.ticket(e.payload.ticket);
+      need(t.head_sha === e.payload.head_sha);
+      need(c.ticketAction(t.id, "CIDone", ["error"]));
+      settled.push(t.id);
+      break;
+    }
+    case "FaultRaised": {
+      const { class: cls, subject, detail } = e.payload;
+      need(!Object.values(c.faults).some((f) => f.class === cls && f.subject === subject && f.resolved_seq === null));
+      const id = c.next.fault++;
+      c.faults[id] = { id, class: cls, subject, detail, raised_seq: e.seq, acked_seq: null, resolved_seq: null, notified_at: null, notify_count: 0, issue_number: null };
+      c.emit("Notify", null, { fault: id });
+      return;
+    }
+    case "FaultResolved": {
+      const f = c.faults[e.payload.fault];
+      need(f !== undefined, "invalid");
+      need(f!.resolved_seq === null);
+      c.faults[f!.id] = { ...f!, resolved_seq: e.seq };
+      c.emit("Notify", null, { fault: f!.id });
+      return;
+    }
+    // ------------------------------------------------ GitHub
+    case "PrObserved": {
+      const t = openTicket(c, e.payload.pr_number);
+      need(t.effect_id === null); // a branch update or merge call is out: its answer comes first
+      c.reading(t.id, e.payload);
+      c.read(t.id, e.payload);
+      settled.push(t.id);
+      break;
+    }
+    case "MainObserved": {
+      const f = c.factory;
+      const { main_sha, ci } = e.payload;
+      const baseline = ci === "pass" ? "green" : ci === "fail" ? "red" : "unknown";
+      c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha };
+      if (baseline === "red" && !c.factory.halted) c.factoryAction("Halt", "baseline");
+      if (baseline !== f.baseline || main_sha !== f.baseline_sha) settleAll(c);
+      break;
+    }
+    case "BranchAnswered": {
+      const t0 = c.ticket(e.payload.ticket);
+      need(t0.effect_id !== null);
+      c.tickets[t0.id] = { ...t0, effect_id: null };
+      const o = e.payload.observation;
+      const t = c.ticket(t0.id);
+      const may = T.UpdateBranch(abstract(t, c.factory, c.jobOf(t)), "clean-kept") !== null;
+      // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
+      if (may && e.payload.outcome === "updated" && o.diff_fp === t.diff_fp) {
+        c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
+          head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp,
+        });
+      } else if (may && e.payload.outcome === "conflict") {
+        c.ticketAction(t.id, "UpdateBranch", ["conflict"], { main_sha: o.main_sha });
+      } else if (may && e.payload.outcome === "error") {
+        c.ticketAction(t.id, "UpdateError");
+      }
+      c.reading(t.id, o);
+      c.read(t.id, o);
+      settled.push(t.id);
+      break;
+    }
+    case "MergeAnswered": {
+      const t0 = c.ticket(e.payload.ticket);
+      need(t0.effect_id !== null && t0.phase === "merging");
+      c.tickets[t0.id] = { ...t0, effect_id: null };
+      const { outcome, merge_sha, observation: o } = e.payload;
+      if (outcome === "merged") {
+        need(merge_sha !== null, "invalid");
+        need(c.ticketAction(t0.id, "MergeOk", [], { merge_sha: merge_sha! }));
+        if (o !== null) c.read(t0.id, o);
+      } else {
+        need(o !== null, "invalid");
+        // The PR's own changes first; then the answer; then the owner and CI, now that they are enabled again.
+        c.reading(t0.id, o!, PR_RULES);
+        const s = abstract(c.ticket(t0.id), c.factory, null);
+        need(c.ticketAction(t0.id, T.MergeRefused(s) !== null ? "MergeRefused" : "MergeError"));
+        c.reading(t0.id, o!, LATER_RULES);
+        c.read(t0.id, o!);
+      }
+      settled.push(t0.id);
+      break;
+    }
+    case "EffectFailed": {
+      if (e.payload.kind !== "RerunCi") return; // a fault only: the fault conditions see the failed effect
+      need(e.ticket_id !== null, "invalid");
+      need(c.ticketAction(c.ticket(e.ticket_id!).id, "CIDone", ["error"]));
+      settled.push(e.ticket_id!);
+      break;
+    }
+  }
+  for (const id of settled) settle(c, id);
+  grant(c);
+}
+
+export function step(state: State, event: StepEvent): StepResult {
+  const c = new Ctx(state, event);
+  try {
+    apply(c);
+  } catch (err) {
+    if (!(err instanceof Rejected)) throw err;
+    return { state, rows: { factory: null, tickets: [], jobs: [], runners: [], faults: [] }, effects: [], actions: [], rejected: err.reason, trace: [] };
+  }
+  // One status per ticket whose phase changed, with the review findings this event accepted.
+  for (const t of Object.values(c.tickets)) {
+    const before = state.tickets[t.id];
+    if (before !== undefined && before.phase !== t.phase && t.head_sha !== null) {
+      c.emit("PostStatus", t.id, { ticket: t.id, sha: t.head_sha, phase: t.phase, review_job: c.posts.get(t.id) ?? null });
+    }
+  }
+  const changed = <V>(now: Record<number, V>, was: Readonly<Record<number, V>>): V[] =>
+    Object.keys(now).map(Number).filter((k) => now[k] !== was[k]).map((k) => now[k]!);
+  const next: State = {
+    ...state, factory: c.factory, tickets: c.tickets, jobs: c.jobs, runners: c.runners, faults: c.faults, next: c.next,
+  };
+  return {
+    state: next,
+    rows: {
+      factory: c.factory === state.factory ? null : c.factory,
+      tickets: changed(c.tickets, state.tickets),
+      jobs: changed(c.jobs, state.jobs),
+      runners: changed(c.runners, state.runners),
+      faults: changed(c.faults, state.faults),
+    },
+    effects: c.effects,
+    actions: c.actions,
+    rejected: null,
+    trace: c.trace,
+  };
+}
+
+// ---------------------------------------------------------------- waitingOn
+
+export interface Waiting {
+  readonly on: WaitingOn;
+  readonly detail: string | null; // why: stopped, edited, the park or halt reason
+}
+
+// What a ticket is waiting on (design §3.2). `seen` is the runners seen in the
+// last 2 minutes; the queue position is the caller's to add.
+export function waitingOn(t: TicketRow, f: FactoryRow, job: JobRow | null, seen: readonly RunnerRow[]): Waiting {
+  const w = (on: WaitingOn, detail: string | null = null): Waiting => ({ on, detail });
+  switch (t.phase) {
+    case "merged":
+      return w("nothing");
+    case "idle":
+      return w("owner:approve");
+    case "hold":
+      return w("owner:approve", t.approved ? "edited" : "stopped");
+    case "parked":
+      return w("owner:approve", t.park_reason);
+    case "owner":
+      return w("owner:github-review");
+    default:
+      break;
+  }
+  const queuedJob = (t.phase === "build" || t.phase === "review") && job?.state === "queued";
+  const gated =
+    queuedJob ||
+    (t.phase === "ci" && ((t.ci === "fail" && !t.ci_retried) || t.ci === "error" || t.ci === "none")) ||
+    t.phase === "queued" || t.phase === "merge";
+  if (f.halted && gated) return w("owner:resume", f.halt_reason);
+  if (queuedJob) {
+    if (seen.length === 0) return w("runner:none-online");
+    return w(seen.every((r) => r.limited) ? "runner:model-limit" : "runner:busy");
+  }
+  if (t.phase === "build" || t.phase === "review") return w("job:running");
+  if (t.phase === "ci") {
+    const known = f.baseline_sha === f.main_sha && (f.baseline === "green" || f.baseline === "red");
+    return w(t.ci === "fail" && t.ci_retried && !known ? "baseline-probe" : "ci");
+  }
+  if (t.phase === "queued") return w("merge-slot");
+  return w("github:merge");
+}

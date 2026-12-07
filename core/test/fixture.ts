@@ -1,0 +1,175 @@
+// A factory for step's tests: the starting state, readable SHAs, readings of a
+// ticket's PR, and a driver that feeds events in order.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseConfig } from "../config.ts";
+import { step, type State, type StepEvent, type StepResult } from "../step.ts";
+import type { Actor, Event, EventPayloads, EventKind, JobRow, Observation, Sha, TicketId, TicketRow } from "../types.ts";
+
+const parsed = parseConfig(JSON.parse(readFileSync(new URL("../../factory.config.json", import.meta.url), "utf8")));
+if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+export const CONFIG = parsed.config;
+
+// A 40-character SHA with a readable name: sha("abc").
+export function sha(label: string): Sha {
+  return createHash("sha1").update(label).digest("hex");
+}
+
+export function fp(label: string): string {
+  return createHash("sha256").update(`fp:${label}`).digest("hex");
+}
+
+export function initial(runners = 2): State {
+  return {
+    config: CONFIG,
+    prompts: { build: { file: "prompts/build.md", hash: "b".repeat(64) }, review: { file: "prompts/review.md", hash: "r".repeat(64) } },
+    factory: {
+      id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: sha("m0"), main_seen_at: 0,
+      baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 0,
+    },
+    tickets: {},
+    jobs: {},
+    runners: Object.fromEntries(
+      Array.from({ length: runners }, (_, i) => [i + 1, {
+        id: i + 1, name: `r${i + 1}`, token_hash: "h", enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null,
+      }]),
+    ),
+    faults: {},
+    next: { ticket: 1, job: 1, effect: 1, fault: 1, runner: runners + 1 },
+  };
+}
+
+// The reading GitHub would give of the ticket's PR as the row knows it. `over` changes what has moved.
+export function reading(s: State, t: TicketRow, over: Partial<Observation> = {}): Observation {
+  const head = t.head_sha ?? sha("none");
+  return {
+    pr_number: t.pr_number ?? 0,
+    state: "open",
+    merged: false,
+    merge_sha: null,
+    base_ref: s.config.repo.main,
+    head_sha: head,
+    main_sha: s.factory.main_sha ?? sha("m0"),
+    behind_by: t.up_to_date ? 0 : 1,
+    diff_fp: t.diff_fp,
+    files: [],
+    owner_lane: t.owner_lane,
+    owner_review: t.owner_ok && t.diff_fp !== null ? { state: "approved", sha: head, fp: t.diff_fp } : null,
+    ci: { sha: head, state: t.ci === "none" ? "pending" : t.ci, runs: [...(t.ci_seen ?? [])] },
+    ...over,
+  };
+}
+
+const actorOf = (kind: EventKind): Actor =>
+  ["LeaseGranted", "JobReported", "RunnerLimited", "RunnerRecovered"].includes(kind)
+    ? "runner:1"
+    : ["PrObserved", "MainObserved", "BranchAnswered", "MergeAnswered"].includes(kind)
+      ? "github"
+      : ["LeaseExpired", "CiTimedOut", "FaultRaised", "FaultResolved"].includes(kind)
+        ? "timer"
+        : kind === "EffectFailed" || kind === "InvariantViolated"
+          ? "server"
+          : "owner:leo";
+
+// Feeds events in order, keeping the state and the last result.
+export class Run {
+  state: State;
+  seq = 0;
+  ts = 1_000_000;
+  last: StepResult | null = null;
+
+  constructor(state: State = initial()) {
+    this.state = state;
+  }
+
+  send<K extends EventKind>(kind: K, payload: EventPayloads[K], ticket_id: TicketId | null = null): StepResult {
+    this.seq += 1;
+    this.ts += 1000;
+    const e = { seq: this.seq, ts: this.ts, actor: actorOf(kind), ticket_id, kind, payload } as StepEvent & Event;
+    const r = step(this.state, e);
+    this.state = r.state;
+    this.last = r;
+    return r;
+  }
+
+  ticket(id: TicketId): TicketRow {
+    const t = this.state.tickets[id];
+    if (t === undefined) throw new Error(`no T${id}`);
+    return t;
+  }
+
+  job(id: number): JobRow {
+    const j = this.state.jobs[id];
+    if (j === undefined) throw new Error(`no J${id}`);
+    return j;
+  }
+
+  jobOf(id: TicketId): JobRow {
+    return this.job(this.ticket(id).job_id!);
+  }
+
+  read(id: TicketId, over: Partial<Observation> = {}): Observation {
+    return reading(this.state, this.ticket(id), over);
+  }
+
+  // ---- common steps
+
+  create(title = "Add a thing", body = "Make it so."): TicketId {
+    this.send("TicketCreated", { title, body });
+    return this.state.next.ticket - 1;
+  }
+
+  approve(id: TicketId): StepResult {
+    return this.send("Approved", { ticket: id, spec_hash: this.ticket(id).spec_hash });
+  }
+
+  lease(id: TicketId, runner = 1): number {
+    const j = this.jobOf(id);
+    const token = this.state.factory.next_token;
+    this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha });
+    return token;
+  }
+
+  // A build that pushes `head`, with the server's reading of the PR.
+  push(id: TicketId, head: Sha, over: Partial<Observation> = {}): StepResult {
+    const j = this.jobOf(id);
+    const t = this.ticket(id);
+    const pr = t.pr_number ?? 50 + id;
+    const o: Observation = {
+      ...reading(this.state, t),
+      pr_number: pr, head_sha: head, behind_by: 0, diff_fp: fp(head), owner_lane: false, owner_review: null,
+      ci: { sha: head, state: "pending", runs: [] }, ...over,
+    };
+    return this.send("JobReported", {
+      job: j.id, token: j.token!,
+      result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null },
+      observation: o,
+    });
+  }
+
+  review(id: TicketId, verdict: "approve" | "changes", findings = 1): StepResult {
+    const j = this.jobOf(id);
+    return this.send("JobReported", {
+      job: j.id, token: j.token!,
+      result: {
+        sha: j.head_at_lease!, verdict,
+        findings: Array.from({ length: findings }, (_, i) => ({ path: "src/a.ts", line: i + 1, text: `finding ${i + 1}` })),
+        failed_step: null, note: null, usage: null,
+      },
+      observation: null,
+    });
+  }
+
+  ci(id: TicketId, state: "pass" | "fail" | "error", runs: number[], over: Partial<Observation> = {}): StepResult {
+    const t = this.ticket(id);
+    return this.send("PrObserved", this.read(id, { ci: { sha: t.head_sha!, state, runs }, ...over }));
+  }
+
+  // Approve, build, CI, and stop where the review job is queued.
+  toReview(id: TicketId, head = sha(`head-${id}`)): void {
+    this.approve(id);
+    this.lease(id);
+    this.push(id, head);
+    this.ci(id, "pass", [id * 100]);
+  }
+}
