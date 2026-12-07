@@ -1,0 +1,272 @@
+// One event, one transaction: load the state, call `step`, check the runtime
+// invariants (design §13.4), then write the changed rows, the effects and the
+// event. Nothing here decides anything about a ticket.
+//
+// A transition that breaks an invariant or a constraint is rolled back. A
+// second transaction then records the event as rejected and feeds
+// InvariantViolated through `step`, which halts the factory.
+import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
+import type {
+  Actor, Config, Event, EventKind, EventRejection, FactoryRow, JobRow, Seq, TicketId, TicketRow, Ts,
+} from "../core/types.ts";
+import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
+
+export interface Env {
+  readonly config: Config;
+  readonly prompts: State["prompts"];
+}
+
+// An event as it arrives: the store numbers it. `ticket_id` is the caller's
+// when it knows the ticket (EffectFailed needs it); otherwise the store files
+// the event under the first ticket `step` acted on.
+export type Incoming = { readonly ts: Ts; readonly actor: Actor; readonly ticket_id: TicketId | null; readonly dedup: string | null } & Event;
+
+export interface Answer {
+  readonly seq: Seq;
+  readonly actions: readonly string[];
+  readonly rejected: EventRejection | null;
+}
+
+// ---------------------------------------------------------------- rows
+
+type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
+
+// The columns stored as 0/1 and as JSON text. The rest are stored as they are.
+const BOOL: Record<Table, readonly string[]> = {
+  factory: ["halted"],
+  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "rev_ok", "pinned"],
+  jobs: [],
+  runners: ["enabled", "limited"],
+  events: [],
+  effects: [],
+  faults: [],
+};
+const JSON_COLS: Record<Table, readonly string[]> = {
+  factory: [],
+  tickets: ["ci_seen", "merge_rec"],
+  jobs: ["inputs", "result", "usage"],
+  runners: [],
+  events: ["payload", "actions", "ticket_after"],
+  effects: ["payload"],
+  faults: ["detail"],
+};
+
+function encode(table: Table, row: object): [string[], SqlValue[]] {
+  const cols = Object.keys(row);
+  const vals = Object.values(row).map((v: unknown, i): SqlValue => {
+    const c = cols[i]!;
+    if (BOOL[table].includes(c)) return v ? 1 : 0;
+    if (JSON_COLS[table].includes(c)) return v === null ? null : JSON.stringify(v);
+    return v as SqlValue;
+  });
+  return [cols, vals];
+}
+
+function decode<R>(table: Table, row: SqlRow): R {
+  const out: Record<string, unknown> = {};
+  for (const [c, v] of Object.entries(row)) {
+    out[c] = BOOL[table].includes(c) ? v === 1 : JSON_COLS[table].includes(c) ? JSON.parse(v as string) : v;
+  }
+  return out as R;
+}
+
+function insert(db: Sql, table: Table, row: object): void {
+  const [cols, vals] = encode(table, row);
+  db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, vals);
+}
+
+function upsert(db: Sql, table: Table, row: { id: number }): void {
+  const [cols, vals] = encode(table, row);
+  const set = cols.map((c) => `${c} = excluded.${c}`).join(", ");
+  db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (id) DO UPDATE SET ${set}`, vals);
+}
+
+function byId<R extends { id: number }>(db: Sql, table: Table): Record<number, R> {
+  const rows = db.exec(`SELECT * FROM ${table} ORDER BY id`).map((r) => decode<R>(table, r));
+  return Object.fromEntries(rows.map((r) => [r.id, r]));
+}
+
+const nextId = (db: Sql, table: Table): number => db.exec(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`)[0]!.n as number;
+const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
+
+// The whole state `step` reads.
+export function load(db: Sql, env: Env): State {
+  return {
+    config: env.config,
+    prompts: env.prompts,
+    factory: decode<FactoryRow>("factory", db.exec("SELECT * FROM factory WHERE id = 1")[0]!),
+    tickets: byId(db, "tickets"),
+    jobs: byId(db, "jobs"),
+    runners: byId(db, "runners"),
+    faults: byId(db, "faults"),
+    next: {
+      ticket: nextId(db, "tickets"), job: nextId(db, "jobs"), effect: nextId(db, "effects"),
+      fault: nextId(db, "faults"), runner: nextId(db, "runners"),
+    },
+  };
+}
+
+// A new database: the schema, and the factory row it starts from.
+export function init(db: Sql, schema: string, factory: FactoryRow): void {
+  db.transaction(() => {
+    for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") db.exec(statement);
+    upsert(db, "factory", factory);
+  });
+}
+
+// ---------------------------------------------------------------- invariants
+
+// The rows one transition changed, with the states around it.
+export interface Transition {
+  readonly before: State;
+  readonly after: State;
+  readonly tickets: readonly TicketRow[];
+  readonly jobs: readonly JobRow[];
+  readonly effects: readonly NewEffect[];
+}
+
+// An invariant names the ticket it finds broken, or null if it holds.
+export type Invariant = readonly [name: string, breach: (x: Transition) => TicketId | null];
+
+const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "owner", "queued", "merge", "merging"]);
+const live = (j: JobRow | undefined): boolean => j !== undefined && (j.state === "queued" || j.state === "leased");
+const find = <V>(xs: readonly V[], bad: (v: V) => boolean, ticket: (v: V) => TicketId): TicketId | null => {
+  const v = xs.find(bad);
+  return v === undefined ? null : ticket(v);
+};
+// The changed tickets, and the tickets of the changed jobs, as they are after.
+const touched = (x: Transition): TicketRow[] => {
+  const ids = new Set([...x.tickets.map((t) => t.id), ...x.jobs.map((j) => j.ticket_id)]);
+  return [...ids].map((id) => x.after.tickets[id]!);
+};
+const merged = (field: "tested" | "reviewed" | "owner" | "approved") => (x: Transition) =>
+  find(x.tickets, (t) => t.merge_rec !== null && !t.merge_rec[field], (t) => t.id);
+
+export const INVARIANTS: readonly Invariant[] = [
+  ["OneJob", (x) => find(touched(x), (t) => {
+    const j = t.job_id === null ? undefined : x.after.jobs[t.job_id];
+    return t.phase === "build" || t.phase === "review" ? !live(j) || j!.kind !== t.phase : t.job_id !== null;
+  }, (t) => t.id)],
+  ["WorkNeedsApproval", (x) => find(x.tickets, (t) => BUSY.has(t.phase) && !(t.approved && t.approved_hash === t.spec_hash), (t) => t.id)],
+  ["SlotShape", (x) => {
+    const holders = Object.values(x.after.tickets).filter((t) => t.slot).length;
+    return find(x.tickets, (t) =>
+      ((t.phase === "merge" || t.phase === "merging") && !t.slot) ||
+      (t.slot && t.phase !== "merge" && t.phase !== "ci" && t.phase !== "merging") ||
+      (t.slot && holders > 1), (t) => t.id);
+  }],
+  ["MergeRecorded", (x) => find(x.tickets, (t) => (t.phase === "merged") !== (t.merge_rec !== null), (t) => t.id)],
+  ["MainGreen", merged("tested")],
+  ["ReviewedMerge", merged("reviewed")],
+  ["OwnerMerge", merged("owner")],
+  ["ApprovedMerge", merged("approved")],
+  ["NoHaltBreach", (x) => (x.after.factory.halted ? find(x.effects, (e) => e.kind === "MergePr", (e) => e.ticket_id!) : null)],
+  ["LeaseShape", (x) => find(x.jobs, (j) => (j.state === "leased") !== (j.token !== null) || (j.token !== null) !== (j.runner_id !== null), (j) => j.ticket_id)],
+  ["OneLiveHolder", (x) => find(x.jobs, (j) =>
+    j.state === "leased" && Object.values(x.after.jobs).some((k) => k.id !== j.id && k.state === "leased" && k.runner_id === j.runner_id),
+  (j) => j.ticket_id)],
+  ["MergedStays", (x) => find(x.tickets, (t) => x.before.tickets[t.id]?.phase === "merged" && t.phase !== "merged", (t) => t.id)],
+];
+
+class Violation extends Error {
+  readonly invariant: string;
+  readonly ticket: TicketId | null;
+  constructor(invariant: string, ticket: TicketId | null) {
+    super(`${invariant} broken at T${ticket}`);
+    this.invariant = invariant;
+    this.ticket = ticket;
+  }
+}
+
+// ---------------------------------------------------------------- one event
+
+// The ticket an event is filed under: the caller's, else the first one an action touched, else the row it made.
+function subject(e: Incoming, r: StepResult): TicketId | null {
+  if (e.ticket_id !== null) return e.ticket_id;
+  for (const a of r.trace) {
+    if (a.spec === "Lease") return r.state.jobs[a.job]!.ticket_id;
+    if (a.ticket !== null) return a.ticket;
+  }
+  return r.rows.tickets[0]?.id ?? null;
+}
+
+function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null): Answer {
+  const lease = r?.trace.find((a) => a.spec === "Lease");
+  const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invalid" : r.rejected };
+  insert(db, "events", {
+    seq, ts: e.ts, kind: e.kind, actor: e.actor, ticket_id: ticket, job_id: lease?.spec === "Lease" ? lease.job : null,
+    dedup: e.dedup, payload: e.payload, actions: answer.actions, rejected: answer.rejected,
+    ticket_after: r?.rows.tickets.find((t) => t.id === ticket) ?? null,
+    config_hash: (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
+  });
+  return answer;
+}
+
+// Step, check and write, or throw Violation. The caller's transaction rolls it back.
+function commit(db: Sql, env: Env, e: Incoming, seq: Seq): Answer {
+  const before = load(db, env);
+  const r = step(before, { ...e, seq } as StepEvent);
+  const ticket = subject(e, r);
+  const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects };
+  for (const [name, breach] of INVARIANTS) {
+    const t = breach(x);
+    if (t !== null) throw new Violation(name, t);
+  }
+  try {
+    if (r.rows.factory !== null) upsert(db, "factory", r.rows.factory);
+    for (const row of r.rows.runners) upsert(db, "runners", row);
+    for (const row of r.rows.faults) upsert(db, "faults", row);
+    for (const row of r.rows.jobs) upsert(db, "jobs", row);
+    for (const f of r.effects) {
+      insert(db, "effects", { ...f, state: "pending", attempts: 0, due: e.ts, error: null, created_seq: seq, result_seq: null });
+    }
+    // `one_slot` is checked at each statement: a ticket giving up the slot is written before one taking it.
+    for (const row of [...r.rows.tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
+    return record(db, e, seq, ticket, r);
+  } catch (err) {
+    if (err instanceof ConstraintError) throw new Violation("constraint", ticket);
+    throw err;
+  }
+}
+
+const answerOf = (row: SqlRow): Answer => ({
+  seq: row.seq as number, actions: JSON.parse(row.actions as string), rejected: row.rejected as EventRejection | null,
+});
+
+// Apply one event. A repeated `dedup` key writes nothing and gets the first answer.
+export function apply(db: Sql, env: Env, e: Incoming): Answer {
+  try {
+    return db.transaction(() => {
+      const first = e.dedup === null ? undefined : db.exec("SELECT seq, actions, rejected FROM events WHERE dedup = ?", [e.dedup])[0];
+      return first === undefined ? commit(db, env, e, nextSeq(db)) : answerOf(first);
+    });
+  } catch (err) {
+    if (!(err instanceof Violation)) throw err;
+    return db.transaction(() => {
+      const seq = nextSeq(db);
+      const answer = record(db, e, seq, e.ticket_id, null);
+      const payload = { invariant: err.invariant, ticket: err.ticket, event: seq };
+      commit(db, env, { ts: e.ts, actor: "server", ticket_id: err.ticket, dedup: null, kind: "InvariantViolated", payload }, seq + 1);
+      return answer;
+    });
+  }
+}
+
+// Replay every event of `from` through `step` into `into`, a database that
+// `init` made with the same factory row. An event rejected for a broken
+// invariant is rejected again; the InvariantViolated after it is in the log.
+export function rebuild(from: Sql, into: Sql, env: Env): void {
+  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload FROM events ORDER BY seq")) {
+    const e = {
+      ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
+      kind: row.kind as EventKind, payload: JSON.parse(row.payload as string),
+    } as Incoming;
+    const seq = row.seq as Seq;
+    try {
+      into.transaction(() => commit(into, env, e, seq));
+    } catch (err) {
+      if (!(err instanceof Violation)) throw err;
+      into.transaction(() => record(into, e, seq, e.ticket_id, null));
+    }
+  }
+}

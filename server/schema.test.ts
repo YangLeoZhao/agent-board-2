@@ -1,0 +1,207 @@
+// Every constraint in server/schema.sql refuses a row the spec forbids and
+// accepts the nearest legal one. Each bad row breaks exactly the constraint it
+// is filed under: SQLite names the first one that fails, and the test checks
+// the name. A last test fails if the schema has a constraint with no case.
+import { describe, expect, test } from "vitest";
+import type { Sql, SqlValue } from "./sql.ts";
+import { ConstraintError } from "./sql.ts";
+import { init } from "./store.ts";
+import { SCHEMA, memory } from "./test/harness.ts";
+
+type Row = Record<string, SqlValue>;
+type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
+
+// A new row for each table, legal on top of the base rows below.
+const NEW: Record<Table, Row> = {
+  factory: { id: 1, config_hash: "c" },
+  tickets: { id: 3, title: "t", body: "b", spec_hash: "s", created_seq: 1, phase_seq: 1 },
+  jobs: { id: 3, ticket_id: 1, kind: "build", approval_no: 1, cause: "approve", inputs: "{}", max_gen: 1, created_seq: 1, state: "succeeded", outcome: "pushed" },
+  runners: { id: 3, name: "r3", token_hash: "h" },
+  events: { ts: 0, kind: "TicketCreated", actor: "server", payload: "{}", config_hash: "c" },
+  effects: { kind: "Notify", payload: "{}", due: 0, created_seq: 1 },
+  faults: { class: "parked", subject: "T3", detail: "{}", raised_seq: 1 },
+};
+
+function insert(db: Sql, table: string, row: Row): void {
+  const cols = Object.keys(row);
+  db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, Object.values(row));
+}
+
+// Two runners, two idle tickets with a finished job each, an event, an effect and an open fault.
+function base(): Sql {
+  const db = memory();
+  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0 });
+  for (const id of [1, 2]) insert(db, "runners", { ...NEW.runners, id, name: `r${id}` });
+  for (const id of [1, 2]) insert(db, "tickets", { ...NEW.tickets, id });
+  for (const id of [1, 2]) insert(db, "jobs", { ...NEW.jobs, id, ticket_id: id });
+  insert(db, "events", { ...NEW.events, dedup: "k" });
+  insert(db, "effects", NEW.effects);
+  insert(db, "faults", { ...NEW.faults, subject: "T1" });
+  return db;
+}
+
+const OK = { approved: 1, approved_hash: "s" }; // a current approval
+const LIVE = { outcome: null }; // a job not yet settled
+
+interface Case {
+  readonly table: Table;
+  readonly constraint: string; // as the schema writes it
+  readonly error: string; // what SQLite says
+  readonly bad: Row;
+  readonly good: Row;
+  readonly setup?: string;
+}
+
+const check = (table: Table, constraint: string, bad: Row, good: Row, setup?: string): Case =>
+  ({ table, constraint: `${table}: ${constraint}`, error: `CHECK constraint failed: ${constraint}`, bad, good, ...(setup === undefined ? {} : { setup }) });
+const unique = (table: Table, constraint: string, error: string, setup: string | undefined, bad: Row, good: Row): Case =>
+  ({ table, constraint, error: `UNIQUE constraint failed: ${error}`, bad, good, ...(setup === undefined ? {} : { setup }) });
+const fk = (table: Table, column: string, bad: Row, good: Row): Case =>
+  ({ table, constraint: `${table}.${column} REFERENCES`, error: "FOREIGN KEY constraint failed", bad, good });
+
+const CASES: readonly Case[] = [
+  check("factory", "id = 1", { id: 2 }, {}, "DELETE FROM factory"),
+  check("factory", "halted IN (0, 1)", { halted: 2 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
+  check("factory", "halt_reason IN ('owner', 'baseline', 'invariant')", { halted: 1, halt_reason: "bored" }, { halted: 1, halt_reason: "invariant" }, "DELETE FROM factory"),
+  check("factory", "baseline IN ('unknown', 'probing', 'green', 'red')", { baseline: "pink" }, { baseline: "red" }, "DELETE FROM factory"),
+  check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halted: 1 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
+  check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halt_reason: "owner" }, {}, "DELETE FROM factory"),
+
+  check("tickets", "phase IN ('idle', 'build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging', 'merged', 'hold', 'parked')", { phase: "done" }, { phase: "hold" }),
+  check("tickets", "park_reason IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside')", { phase: "parked", park_reason: "tired" }, { phase: "parked", park_reason: "pr-closed" }),
+  check("tickets", "slot IN (0, 1)", { phase: "ci", slot: 2, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
+  check("tickets", "pr IN ('none', 'open', 'closed')", { pr: "gone", pr_number: 9 }, { pr: "closed", pr_number: 9 }),
+  check("tickets", "ci IN ('none', 'pending', 'pass', 'fail', 'error')", { ci: "weird" }, { ci: "error" }),
+  check("tickets", "slot = 0 OR phase IN ('merge', 'ci', 'merging')", { phase: "queued", slot: 1, slot_seq: 1, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
+  check("tickets", "phase NOT IN ('merge', 'merging') OR slot = 1", { phase: "merging", ...OK }, { phase: "merging", slot: 1, slot_seq: 1, ...OK }),
+  check("tickets", "(slot = 1) = (slot_seq IS NOT NULL)", { slot_seq: 5 }, { slot_seq: null }),
+  check("tickets", "(slot = 1) = (slot_seq IS NOT NULL)", { phase: "ci", slot: 1, ...OK }, { phase: "ci", slot: 1, slot_seq: 5, ...OK }),
+  check("tickets", "(phase IN ('build', 'review')) = (job_id IS NOT NULL)", { phase: "review", ...OK }, { phase: "review", job_id: 1, ...OK }),
+  check("tickets", "(phase IN ('build', 'review')) = (job_id IS NOT NULL)", { job_id: 1 }, {}),
+  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash = spec_hash)", { phase: "owner", approved: 1, approved_hash: "other" }, { phase: "owner", ...OK }),
+  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash = spec_hash)", { phase: "queued", approved: 0, approved_hash: "s" }, { phase: "hold", approved_hash: "s" }),
+  check("tickets", "(phase = 'merged') = (merge_rec IS NOT NULL)", { phase: "merged" }, { phase: "merged", merge_rec: "{}" }),
+  check("tickets", "(phase = 'merged') = (merge_rec IS NOT NULL)", { merge_rec: "{}" }, {}),
+  check("tickets", "work_used BETWEEN 0 AND max_work", { work_used: 2, max_work: 1 }, { work_used: 1, max_work: 1 }),
+  check("tickets", "work_used BETWEEN 0 AND max_work", { work_used: -1 }, { work_used: 0 }),
+  check("tickets", "env_used BETWEEN 0 AND max_env", { env_used: 4, max_env: 3 }, { env_used: 3, max_env: 3 }),
+  check("tickets", "env_used BETWEEN 0 AND max_env", { env_used: -1 }, { env_used: 0 }),
+  check("tickets", "(phase = 'parked') = (park_reason IS NOT NULL)", { phase: "parked" }, { phase: "parked", park_reason: "budget-env" }),
+  check("tickets", "(phase = 'parked') = (park_reason IS NOT NULL)", { park_reason: "budget-env" }, {}),
+  check("tickets", "(pr = 'none') = (pr_number IS NULL)", { pr_number: 9 }, { pr: "open", pr_number: 9 }),
+  check("tickets", "(pr = 'none') = (pr_number IS NULL)", { pr: "open" }, { pr: "open", pr_number: 9 }),
+  unique("tickets", "one_slot", "tickets.slot", "UPDATE tickets SET phase = 'merge', slot = 1, slot_seq = 1, approved = 1, approved_hash = 's' WHERE id = 1",
+    { phase: "ci", slot: 1, slot_seq: 2, ...OK }, { phase: "ci", ...OK }),
+  unique("tickets", "pr_of", "tickets.pr_number", "UPDATE tickets SET pr = 'open', pr_number = 9 WHERE id = 1", { pr: "open", pr_number: 9 }, { pr: "closed", pr_number: 9 }),
+  fk("tickets", "job_id", { phase: "build", job_id: 99, ...OK }, { phase: "build", job_id: 1, ...OK }),
+  fk("tickets", "effect_id", { effect_id: 99 }, { effect_id: 1 }),
+  fk("tickets", "rev_job_id", { rev_job_id: 99 }, { rev_job_id: 1 }),
+
+  check("jobs", "kind IN ('build', 'review')", { kind: "deploy" }, { kind: "review" }),
+  check("jobs", "cause IN ('approve', 'review-changes', 'ci-failed', 'conflict', 'build-failed', 'no-change', 'ci-passed')", { cause: "whim" }, { cause: "conflict" }),
+  check("jobs", "state IN ('queued', 'leased', 'succeeded', 'parked')", { state: "lost", ...LIVE }, { state: "queued", ticket_id: 2, ...LIVE }),
+  check("jobs", "park_reason IN ('budget-env', 'cancelled')", { state: "parked", park_reason: "bored", ...LIVE }, { state: "parked", park_reason: "budget-env", ...LIVE }),
+  check("jobs", "max_gen >= 1", { max_gen: 0 }, { max_gen: 2 }),
+  check("jobs", "outcome IN ('pushed', 'no-change', 'model-failed', 'approve', 'changes')", { outcome: "meh" }, { outcome: "changes" }),
+  check("jobs", "(state = 'leased') = (token IS NOT NULL)", { state: "leased", ...LIVE }, { state: "leased", token: 1, runner_id: 1, ...LIVE }),
+  check("jobs", "(state = 'leased') = (token IS NOT NULL)", { token: 1, runner_id: 1 }, {}),
+  check("jobs", "(token IS NOT NULL) = (runner_id IS NOT NULL)", { state: "leased", token: 1, ...LIVE }, { state: "leased", token: 1, runner_id: 1, ...LIVE }),
+  check("jobs", "(token IS NOT NULL) = (runner_id IS NOT NULL)", { runner_id: 1 }, {}),
+  check("jobs", "gen <= max_gen", { gen: 2, max_gen: 1 }, { gen: 1, max_gen: 1 }),
+  check("jobs", "(state = 'succeeded') = (outcome IS NOT NULL)", { ...LIVE }, {}),
+  check("jobs", "(state = 'succeeded') = (outcome IS NOT NULL)", { state: "queued", ticket_id: 2 }, { state: "queued", ticket_id: 2, ...LIVE }),
+  check("jobs", "(state = 'parked') = (park_reason IS NOT NULL)", { park_reason: "cancelled" }, { state: "parked", park_reason: "cancelled", ...LIVE }),
+  check("jobs", "(state = 'parked') = (park_reason IS NOT NULL)", { state: "parked", ...LIVE }, { state: "parked", park_reason: "cancelled", ...LIVE }),
+  unique("jobs", "live_job", "jobs.ticket_id", "UPDATE jobs SET state = 'queued', outcome = NULL WHERE id = 1", { state: "queued", ...LIVE }, { state: "queued", ticket_id: 2, ...LIVE }),
+  unique("jobs", "runner_job", "jobs.runner_id", "UPDATE jobs SET state = 'leased', outcome = NULL, token = 1, runner_id = 1 WHERE id = 1",
+    { state: "leased", ticket_id: 2, token: 2, runner_id: 1, ...LIVE }, { state: "leased", ticket_id: 2, token: 2, runner_id: 2, ...LIVE }),
+  fk("jobs", "ticket_id", { ticket_id: 99 }, { ticket_id: 2 }),
+  fk("jobs", "runner_id", { state: "leased", token: 1, runner_id: 99, ...LIVE }, { state: "leased", token: 1, runner_id: 2, ...LIVE }),
+
+  unique("runners", "runners.name UNIQUE", "runners.name", undefined, { name: "r1" }, { name: "r9" }),
+
+  check("events", "kind IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')",
+    { kind: "Nope" }, { kind: "InvariantViolated" }),
+  check("events", "rejected IN ('stale-token', 'not-enabled', 'invalid', 'duplicate')", { rejected: "tired" }, { rejected: "duplicate" }),
+  unique("events", "events.dedup UNIQUE", "events.dedup", undefined, { dedup: "k" }, { dedup: "k2" }),
+
+  check("effects", "kind IN ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')", { kind: "Email" }, { kind: "PostStatus" }),
+  check("effects", "state IN ('pending', 'running', 'done', 'failed', 'dropped')", { state: "lost" }, { state: "dropped" }),
+
+  check("faults", "class IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck')", { class: "boredom" }, { class: "stuck" }),
+  unique("faults", "open_fault", "faults.class, faults.subject", undefined, { subject: "T1" }, { subject: "T1", resolved_seq: 2 }),
+];
+
+const squash = (s: string) => s.replace(/\s+/g, " ");
+
+function refused(run: () => void): string {
+  try {
+    run();
+  } catch (err) {
+    expect(err).toBeInstanceOf(ConstraintError);
+    return squash((err as Error).message);
+  }
+  throw new Error("accepted");
+}
+
+describe("each constraint refuses a forbidden row and accepts the nearest legal one", () => {
+  test.each(CASES.map((c) => [c.constraint, c] as const))("%s", (_, c) => {
+    const db = base();
+    if (c.setup !== undefined) db.exec(c.setup);
+    expect(refused(() => insert(db, c.table, { ...NEW[c.table], ...c.bad }))).toContain(squash(c.error));
+    insert(db, c.table, { ...NEW[c.table], ...c.good });
+  });
+});
+
+describe("the append-only triggers", () => {
+  test.each(["events_no_update", "events_no_delete"])("%s refuses; a new event is accepted", (name) => {
+    const db = base();
+    const statement = name === "events_no_update" ? "UPDATE events SET actor = 'x' WHERE seq = 1" : "DELETE FROM events WHERE seq = 1";
+    expect(refused(() => db.exec(statement))).toContain("events is append-only");
+    insert(db, "events", NEW.events);
+    expect(db.exec("SELECT COUNT(*) AS n FROM events")[0]!.n).toBe(2);
+  });
+});
+
+describe("NOT NULL", () => {
+  const db = base();
+  const columns = Object.keys(NEW).flatMap((t) =>
+    db.exec(`PRAGMA table_info(${t})`).filter((c) => c.notnull === 1).map((c) => [t as Table, c.name as string] as const));
+
+  test.each(columns)("%s.%s refuses NULL", (table, column) => {
+    const fresh = base();
+    if (table === "factory") fresh.exec("DELETE FROM factory");
+    expect(refused(() => insert(fresh, table, { ...NEW[table], [column]: null }))).toContain(`NOT NULL constraint failed: ${table}.${column}`);
+    insert(fresh, table, NEW[table]);
+  });
+});
+
+// Found while writing these cases: SQL's NULL makes the WorkNeedsApproval CHECK
+// pass for a busy ticket whose approved_hash is NULL. The store's own
+// WorkNeedsApproval predicate refuses that row (store.test.ts).
+test("the WorkNeedsApproval CHECK lets a NULL approved_hash through", () => {
+  const db = base();
+  insert(db, "tickets", { ...NEW.tickets, phase: "ci", approved: 1, approved_hash: null });
+});
+
+test("every constraint in the schema has a case", () => {
+  const found = new Set<string>();
+  for (const m of SCHEMA.matchAll(/CREATE TABLE (\w+) \(\n([\s\S]*?)\n\);/g)) {
+    const [, table, body] = m as unknown as [string, string, string];
+    for (let i = body.indexOf("CHECK ("); i >= 0; i = body.indexOf("CHECK (", i + 1)) {
+      let depth = 0;
+      let j = i + 6;
+      for (; ; j++) {
+        if (body[j] === "(") depth++;
+        if (body[j] === ")" && --depth === 0) break;
+      }
+      found.add(`${table}: ${squash(body.slice(i + 7, j))}`);
+    }
+    for (const c of body.matchAll(/^ {2}(\w+) .*\bUNIQUE\b/gm)) found.add(`${table}.${c[1]} UNIQUE`);
+    for (const c of body.matchAll(/^ {2}(\w+) .*\bREFERENCES\b/gm)) found.add(`${table}.${c[1]} REFERENCES`);
+  }
+  for (const m of SCHEMA.matchAll(/CREATE UNIQUE INDEX (\w+)/g)) found.add(m[1]!);
+  expect(found.size).toBe(36 + 5 + 2 + 5);
+  expect(new Set(CASES.map((c) => c.constraint))).toEqual(found);
+  expect([...SCHEMA.matchAll(/CREATE TRIGGER (\w+)/g)].map((m) => m[1])).toEqual(["events_no_update", "events_no_delete"]);
+});

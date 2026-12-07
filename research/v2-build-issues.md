@@ -644,8 +644,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `server/github/alerts.ts`: `AlertPort` implemented with GitHub issues, as design §3.12 describes. Raise: open an issue titled `ALERT: <class> <subject>` in `alerts.repo`, mentioning `alerts.mention`. Repeat: a comment on that issue. Resolve: a comment, then close it.
 - Reading the acknowledgement: the server reads the state of every open fault's issue on its sweep, and when a webhook names an issue. A closed issue becomes a `FaultAcked` event.
 - A second, separate scheduled Worker that reads `factory.tick_at` every 5 minutes and, if it is more than 5 minutes old, opens `ALERT: factory down` itself.
-- A scheduled export of `events` to object storage.
-- `POST /factory/sql`: owner only, read-only queries.
+- `server/export.ts`: a scheduled export of `events` to object storage, and `POST /factory/sql`, owner only, for read-only queries.
 
 **How.**
 - The issue text is built from the fault's class, subject and codes. It carries no free text from a model, except a `model-account` fault's note, which is quoted as a note.
@@ -666,7 +665,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Dashboards. A second alert channel. Reading anything from an alert issue but whether it is closed.
 
-**Read first.** Design §3.12, §4.3, §8 "Getting the data out", §11.
+**Read first.** Design §3.12, §4.3, §8.1, §11.
 
 ---
 
