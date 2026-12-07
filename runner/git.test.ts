@@ -142,3 +142,11 @@ test.each([
   const fetch = hostGits().find((s) => s.args[0] === "fetch")!;
   expect(await groupGone(fetch.pid!)).toBe(true);
 }, T);
+
+test("a git whose output passes 64 MiB is ended", async () => {
+  const w = await world();
+  const dir = join(w.dir, "big");
+  execFileSync("git", ["init", "-q", dir]);
+  const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: Buffer.alloc((64 << 20) + 1, 0x61), encoding: "utf8" }).trim();
+  await expect(hostGit(dir, "unused").run(["cat-file", "blob", blob])).rejects.toThrow(/more than 67108864 bytes of output/);
+}, T);
