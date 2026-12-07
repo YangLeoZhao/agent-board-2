@@ -42,6 +42,9 @@ test("runner and fault rows are written, and rebuild", () => {
   run.send("FaultResolved", { fault: 1 });
   const s = load(run.db, envOf(run.state));
   expect(s.runners[1]).toMatchObject({ name: "r1", enabled: true, limited: true });
+  // RunnerRegistered carries no credential hash, so step writes "" and rebuild
+  // restores "", not the real hash. Where the hash lives is issue 08's to decide.
+  expect(s.runners[1]!.token_hash).toBe("");
   expect(s.faults[1]).toMatchObject({ detail: { code: "x" }, raised_seq: 3, acked_seq: 4, resolved_seq: 5 });
   run.rebuilt();
 });

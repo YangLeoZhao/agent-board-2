@@ -478,6 +478,21 @@ describe("6.9 someone else touches the PR", () => {
   });
 });
 
+describe("InvariantViolated", () => {
+  test("halts the factory, or makes invariant the reason it is halted for", () => {
+    const run = new Run();
+    const violated = () => run.send("InvariantViolated", { invariant: "SlotShape", ticket: null, event: 1 });
+    expect(violated().actions).toEqual(["Halt"]);
+    expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: 1 });
+    run.send("Resumed", {});
+    run.send("Halted", { reason: "owner", note: null });
+    const r = violated();
+    expect(r).toMatchObject({ actions: [], rejected: null });
+    expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: 3 });
+    expect(violated().rows.factory).toBeNull(); // already the reason: nothing to write
+  });
+});
+
 describe("rejections", () => {
   test("an unknown ticket or job is invalid; a dead token is stale; nothing changes", () => {
     const run = new Run();

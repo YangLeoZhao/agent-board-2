@@ -95,7 +95,7 @@ CREATE TABLE tickets (
   CHECK ((phase IN ('build', 'review')) = (job_id IS NOT NULL)),
   -- WorkNeedsApproval
   CHECK (phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging')
-         OR (approved = 1 AND approved_hash = spec_hash)),
+         OR (approved = 1 AND approved_hash IS spec_hash)),
   -- MergeRecorded
   CHECK ((phase = 'merged') = (merge_rec IS NOT NULL)),
   -- budgets
@@ -179,7 +179,7 @@ CREATE TABLE events (
   payload       TEXT NOT NULL,
   actions       TEXT NOT NULL DEFAULT '[]',
   rejected      TEXT CHECK (rejected IN
-                ('stale-token', 'not-enabled', 'invalid', 'duplicate')),
+                ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')),
   ticket_after  TEXT,
   config_hash   TEXT NOT NULL
 );

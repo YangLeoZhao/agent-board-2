@@ -78,8 +78,9 @@ const CASES: readonly Case[] = [
   check("tickets", "(slot = 1) = (slot_seq IS NOT NULL)", { phase: "ci", slot: 1, ...OK }, { phase: "ci", slot: 1, slot_seq: 5, ...OK }),
   check("tickets", "(phase IN ('build', 'review')) = (job_id IS NOT NULL)", { phase: "review", ...OK }, { phase: "review", job_id: 1, ...OK }),
   check("tickets", "(phase IN ('build', 'review')) = (job_id IS NOT NULL)", { job_id: 1 }, {}),
-  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash = spec_hash)", { phase: "owner", approved: 1, approved_hash: "other" }, { phase: "owner", ...OK }),
-  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash = spec_hash)", { phase: "queued", approved: 0, approved_hash: "s" }, { phase: "hold", approved_hash: "s" }),
+  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash IS spec_hash)", { phase: "owner", approved: 1, approved_hash: "other" }, { phase: "owner", ...OK }),
+  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash IS spec_hash)", { phase: "queued", approved: 0, approved_hash: "s" }, { phase: "hold", approved_hash: "s" }),
+  check("tickets", "phase NOT IN ('build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging') OR (approved = 1 AND approved_hash IS spec_hash)", { phase: "ci", approved: 1, approved_hash: null }, { phase: "ci", ...OK }),
   check("tickets", "(phase = 'merged') = (merge_rec IS NOT NULL)", { phase: "merged" }, { phase: "merged", merge_rec: "{}" }),
   check("tickets", "(phase = 'merged') = (merge_rec IS NOT NULL)", { merge_rec: "{}" }, {}),
   check("tickets", "work_used BETWEEN 0 AND max_work", { work_used: 2, max_work: 1 }, { work_used: 1, max_work: 1 }),
@@ -122,7 +123,7 @@ const CASES: readonly Case[] = [
 
   check("events", "kind IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')",
     { kind: "Nope" }, { kind: "InvariantViolated" }),
-  check("events", "rejected IN ('stale-token', 'not-enabled', 'invalid', 'duplicate')", { rejected: "tired" }, { rejected: "duplicate" }),
+  check("events", "rejected IN ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')", { rejected: "tired" }, { rejected: "invariant" }),
   unique("events", "events.dedup UNIQUE", "events.dedup", undefined, { dedup: "k" }, { dedup: "k2" }),
 
   check("effects", "kind IN ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')", { kind: "Email" }, { kind: "PostStatus" }),
@@ -174,14 +175,6 @@ describe("NOT NULL", () => {
     expect(refused(() => insert(fresh, table, { ...NEW[table], [column]: null }))).toContain(`NOT NULL constraint failed: ${table}.${column}`);
     insert(fresh, table, NEW[table]);
   });
-});
-
-// Found while writing these cases: SQL's NULL makes the WorkNeedsApproval CHECK
-// pass for a busy ticket whose approved_hash is NULL. The store's own
-// WorkNeedsApproval predicate refuses that row (store.test.ts).
-test("the WorkNeedsApproval CHECK lets a NULL approved_hash through", () => {
-  const db = base();
-  insert(db, "tickets", { ...NEW.tickets, phase: "ci", approved: 1, approved_hash: null });
 });
 
 test("every constraint in the schema has a case", () => {

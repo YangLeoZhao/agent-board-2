@@ -76,16 +76,16 @@ describe("a step that grants the slot twice", () => {
 
     broken.mode = "grant-twice";
     try {
-      expect(apply(run.db, envOf(run.state), merged)).toEqual({ seq, actions: [], rejected: "invalid" });
+      expect(apply(run.db, envOf(run.state), merged)).toEqual({ seq, actions: [], rejected: "invariant" });
       expect(dump(run.db, ["tickets", "jobs", "runners", "effects", "faults"])).toBe(unchanged);
       expect(load(run.db, envOf(run.state)).factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: seq + 1 });
       expect(events(run.db)).toEqual([
-        { seq, kind: "MergeAnswered", actor: "github", ticket_id: null, payload: merged.payload, actions: [], rejected: "invalid" },
+        { seq, kind: "MergeAnswered", actor: "github", ticket_id: null, payload: merged.payload, actions: [], rejected: "invariant" },
         { seq: seq + 1, kind: "InvariantViolated", actor: "server", ticket_id: b, payload: { invariant: "SlotShape", ticket: b, event: seq }, actions: ["Halt"], rejected: null },
       ]);
       // Sent again, it is answered from the record and writes nothing.
       const after = dump(run.db);
-      expect(apply(run.db, envOf(run.state), merged)).toEqual({ seq, actions: [], rejected: "invalid" });
+      expect(apply(run.db, envOf(run.state), merged)).toEqual({ seq, actions: [], rejected: "invariant" });
       expect(dump(run.db)).toBe(after);
       // Replayed with the same step, the log gives the same tables.
       const into = seeded(run.start);
@@ -94,6 +94,28 @@ describe("a step that grants the slot twice", () => {
     } finally {
       broken.mode = null;
     }
+  });
+});
+
+describe("an invariant broken while the factory is already halted", () => {
+  test.each([
+    ["owner", (run: Run) => run.send("Halted", { reason: "owner", note: null })],
+    ["baseline", (run: Run) => run.send("MainObserved", { main_sha: sha("m9"), ci: "fail" })],
+  ] as const)("changes the halt reason from %s to invariant", (reason, halt) => {
+    const run = new StoreRun();
+    const t = run.create();
+    halt(run);
+    const halted = load(run.db, envOf(run.state)).factory;
+    expect(halted).toMatchObject({ halted: true, halt_reason: reason });
+    broken.mode = "constraint";
+    try {
+      const approve = event(run, { kind: "Approved", payload: { ticket: t, spec_hash: run.ticket(t).spec_hash } });
+      expect(apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" }).rejected).toBe("invariant");
+    } finally {
+      broken.mode = null;
+    }
+    expect(load(run.db, envOf(run.state)).factory).toEqual({ ...halted, halt_reason: "invariant" });
+    expect(events(run.db)[1]).toMatchObject({ kind: "InvariantViolated", actions: [], rejected: null });
   });
 });
 
@@ -106,7 +128,7 @@ describe("a step that writes a row a CHECK refuses", () => {
     broken.mode = "constraint";
     try {
       const approve = event(run, { kind: "Approved", payload: { ticket: t, spec_hash: run.ticket(t).spec_hash } });
-      expect(apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" })).toEqual({ seq, actions: [], rejected: "invalid" });
+      expect(apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" })).toEqual({ seq, actions: [], rejected: "invariant" });
     } finally {
       broken.mode = null;
     }

@@ -94,7 +94,7 @@ export const WAITING_ON = [
 export type WaitingOn = (typeof WAITING_ON)[number];
 
 // §3.10
-export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate"] as const;
+export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate", "invariant"] as const;
 export type EventRejection = (typeof EVENT_REJECTIONS)[number];
 
 // §7.2, the reasons a report is refused.

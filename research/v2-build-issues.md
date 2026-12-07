@@ -313,6 +313,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A review result naming a line outside the diff is treated as a failed session. So is one whose `sha` is empty: the runner sends that when the lease had no head.
 - `lease` answers `204` while halted, and gives a review before an older build.
 - A limited runner is given no job, and tickets waiting on it report `runner:model-limit`.
+- Where the runner's token hash lives is decided so that `rebuild` restores it, or `runners` is stated not to be rebuilt from the log. Today `RunnerRegistered` carries no hash and `rebuild` restores `""`.
 - A runner's credential cannot read a ticket, send an owner command, or report on another runner's job.
 - Design §7.1 and §7.2 are deleted.
 

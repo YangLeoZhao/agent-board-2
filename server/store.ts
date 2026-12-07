@@ -192,7 +192,7 @@ function subject(e: Incoming, r: StepResult): TicketId | null {
 
 function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null): Answer {
   const lease = r?.trace.find((a) => a.spec === "Lease");
-  const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invalid" : r.rejected };
+  const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invariant" : r.rejected };
   insert(db, "events", {
     seq, ts: e.ts, kind: e.kind, actor: e.actor, ticket_id: ticket, job_id: lease?.spec === "Lease" ? lease.job : null,
     dedup: e.dedup, payload: e.payload, actions: answer.actions, rejected: answer.rejected,
