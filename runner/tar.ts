@@ -96,8 +96,17 @@ export function unpackTar(buf: Buffer): TarEntry[] {
     if (type === "K") { longLink = data.toString("utf8").replace(/\0+$/, ""); continue; }
     if (type === "x" || type === "g") throw new Error("tar: pax headers are not supported");
     const prefix = text(h, 345, 155);
-    const path = clean(longName ?? (prefix === "" ? text(h, 0, 100) : `${prefix}/${text(h, 0, 100)}`));
+    const raw = longName ?? (prefix === "" ? text(h, 0, 100) : `${prefix}/${text(h, 0, 100)}`);
     longName = null;
+    // An archive of `.` — copyOut's form, `tar -cf - -C <dir> .` — carries
+    // a root entry named "." or "./": the tree itself, not an entry in
+    // it (listTree never emits one). Skip it; clean() below rightly
+    // refuses an empty path, which is what the root would reduce to.
+    // Found by lima-check (Dec 7, 2026): every Lima job that finished
+    // its session died here, in what the runner reports as the model
+    // step, the first time unpackTar met a real tar archive.
+    if (raw === "." || raw === "./") { longLink = null; continue; }
+    const path = clean(raw);
     const mode = octal(h, 100, 8);
     const linkname = longLink ?? text(h, 157, 100);
     longLink = null;

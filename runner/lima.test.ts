@@ -98,6 +98,20 @@ describe("tar", () => {
     expect(out[1]).toEqual({ path: "b", type: "file", mode: 0o644, data });
   });
 
+  test("the root entry of a real tar of `.` is skipped, not refused", () => {
+    // GNU tar archiving `.` emits the root as its own entry and prefixes
+    // the rest with ./ — the shape copyOut streams out of the sandbox.
+    const buf = packTar([
+      { path: "./", type: "dir", mode: 0o755 },
+      { path: "./src", type: "dir", mode: 0o755 },
+      { path: "./src/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ]);
+    expect(unpackTar(buf)).toEqual([
+      { path: "src", type: "dir", mode: 0o755 },
+      { path: "src/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ]);
+  });
+
   test("a corrupt or escaping archive is refused", () => {
     const buf = packTar([{ path: "a", type: "file", mode: 0o644, data: Buffer.from("x") }]);
     buf[10] = buf[10]! + 1; // break the checksum
