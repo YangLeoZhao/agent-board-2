@@ -22,7 +22,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
-import { Git, type PullRequests } from "./git.ts";
+import { Git, GIT_TIMEOUT_MS, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
 export interface JobDeps {
@@ -200,7 +200,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
 // ---------------------------------------------------------------- steps
 
 function hostGit(d: JobDeps): Git {
-  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal });
+  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
 }
 
 function need(sha: string | null, what: string): string {
