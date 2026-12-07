@@ -1,8 +1,9 @@
-// core/ticket.ts against TLC's state graphs of two configurations:
+// core/ticket.ts against TLC's state graphs of three configurations:
 //   Ticket.conf      one approval, one rework, every other bound at 1
 //   Ticket.reapprove two approvals: Approve again from hold and parked, after
 //                    a review, with budgets spent and a closed PR. One approval
 //                    never reaches those, so a wrong Approve would pass.
+//   Ticket.budgets   MaxWork 2, MaxEnv 3: a count told from a constant, one budget from the other.
 // Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -130,6 +131,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
 
 const conf = new Config("Ticket.conf");
 const reapprove = new Config("Ticket.reapprove");
+const budgets = new Config("Ticket.budgets");
 const ACTIONS = table(conf, T).map((a) => a.name);
 
 // `only`: check one action and leave the other labels out, which is enough to
@@ -171,6 +173,24 @@ const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = 
     config: reapprove,
     impl: { ...T, Approve: (s) => { const n = T.Approve(s); return n && { ...n, pr: s.pr }; } },
   },
+  {
+    name: "BuildFail that reworks on a budget of 1",
+    action: "BuildFail",
+    config: budgets,
+    impl: { ...T, BuildFail: (s) => { const n = T.BuildFail({ ...s, maxWork: 1 }); return n && { ...n, maxWork: s.maxWork }; } },
+  },
+  {
+    name: "CiEnv that reads the work budget",
+    action: "CiEnv",
+    config: budgets,
+    impl: { ...T, CiEnv: (s) => { const n = T.CiEnv({ ...s, maxEnv: s.maxWork }); return n && { ...n, maxEnv: s.maxEnv }; } },
+  },
+  {
+    name: "MergeError that sets envs to 1",
+    action: "MergeError",
+    config: budgets,
+    impl: { ...T, MergeError: (s) => { const n = T.MergeError(s); return n && n.envs !== s.envs ? { ...n, envs: 1 } : n; } },
+  },
 ];
 
 const report = (c: Config, r: Report): void => {
@@ -181,7 +201,7 @@ const report = (c: Config, r: Report): void => {
 
 describe("Ticket conformance", () => {
   test("the graphs exist", () => {
-    for (const c of [conf, reapprove])
+    for (const c of [conf, reapprove, budgets])
       expect(existsSync(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
   });
 
@@ -199,6 +219,19 @@ describe("Ticket conformance", () => {
     report(reapprove, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.labels).not.toHaveProperty("Next");
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.budgets", async () => {
+    expect(budgets.K("MaxWork")).toBeGreaterThanOrEqual(2);
+    expect(budgets.K("MaxEnv")).toBeGreaterThanOrEqual(2);
+    expect(budgets.K("MaxWork")).not.toBe(budgets.K("MaxEnv"));
+    const r = await check(budgets, T);
+    report(budgets, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+    // The actions that spend a budget, or retry on one.
+    for (const a of ["BuildFail", "BuildEnvFail", "ReviewEnvFail", "CiBlame", "CiEnv", "UpdateBranch", "UpdateError", "MergeError"])
+      expect(r.labels[a] ?? 0, a).toBeGreaterThan(0);
   });
 
   for (const m of MUTANTS)
