@@ -66,6 +66,8 @@ export interface Ctx {
   // Registers a cleanup step. They run in reverse order after the probe, whatever happened.
   defer(step: () => Promise<unknown>): void;
   clock: Clock;
+  // Every wait takes its interval and its length from here, so tests can shorten them.
+  time: { pollMs: number; minute: number };
   // Another installation token, revoked after the probe.
   mint(app: "builder" | "reviewer", scope: Scope): Promise<{ rest: Rest; grant: Json }>;
 }
@@ -87,8 +89,6 @@ export const verdict = (ok: boolean, observed: Record<string, unknown>): Outcome
   observed,
 });
 
-export const MINUTE = 60_000;
-
 export interface Clock {
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -105,7 +105,7 @@ export async function poll<T>(
   read: () => Promise<T>,
   done: (v: T) => boolean,
   timeoutMs: number,
-  intervalMs = 3000,
+  intervalMs: number,
 ): Promise<{ value: T; done: boolean }> {
   const end = clock.now() + timeoutMs;
   for (;;) {
@@ -122,7 +122,7 @@ export async function waitFor<T>(
   read: () => Promise<T>,
   done: (v: T) => boolean,
   timeoutMs: number,
-  intervalMs = 3000,
+  intervalMs: number,
 ): Promise<T> {
   const r = await poll(clock, read, done, timeoutMs, intervalMs);
   if (!r.done)
@@ -205,7 +205,8 @@ export async function ciDone(ctx: Ctx, sha: string): Promise<Json> {
     `ci to complete on ${sha}`,
     async () => must(await ctx.reviewer.checkRuns(sha, "latest"), 200).body.check_runs[0],
     (run: Json) => run?.status === "completed",
-    15 * MINUTE,
+    15 * ctx.time.minute,
+    ctx.time.pollMs,
   );
 }
 
@@ -228,13 +229,14 @@ export async function settled(ctx: Ctx, n: number): Promise<Json> {
     `GitHub to compute the mergeability of #${n}`,
     () => getPr(ctx, n),
     (p: Json) => p.mergeable !== null,
-    2 * MINUTE,
+    2 * ctx.time.minute,
+    ctx.time.pollMs,
   );
 }
 
 // Gives GitHub time to count a change as making the PR mergeable, and returns the PR either way.
 export async function mergeableNow(ctx: Ctx, n: number): Promise<Json> {
-  return (await poll(ctx.clock, () => getPr(ctx, n), (p: Json) => READY.includes(p.mergeable_state), 2 * MINUTE)).value;
+  return (await poll(ctx.clock, () => getPr(ctx, n), (p: Json) => READY.includes(p.mergeable_state), 2 * ctx.time.minute, ctx.time.pollMs)).value;
 }
 
 // CI green and the reviewer App's approval: everything the branch rules ask of a PR off the owner's paths.
@@ -246,7 +248,8 @@ export async function ready(ctx: Ctx, p: Pr): Promise<void> {
     `#${p.number} to become mergeable`,
     () => getPr(ctx, p.number),
     (x: Json) => READY.includes(x.mergeable_state),
-    2 * MINUTE,
+    2 * ctx.time.minute,
+    ctx.time.pollMs,
   );
 }
 

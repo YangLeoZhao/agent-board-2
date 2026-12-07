@@ -98,6 +98,7 @@ describe("pr", () => {
       builder: api,
       reviewer: api,
       clock: fakeClock().clock,
+      time: { pollMs: 3000, minute: 60_000 },
       defer: (s) => {
         steps.push(s);
       },
@@ -152,9 +153,16 @@ describe("poll and waitFor", () => {
 
   test("poll returns the last reading when time is up", async () => {
     const { clock, sleeps } = fakeClock();
-    const r = await poll(clock, async () => "pending", (v) => v === "completed", 9000);
+    const r = await poll(clock, async () => "pending", (v) => v === "completed", 9000, 3000);
     expect(r).toEqual({ value: "pending", done: false });
     expect(sleeps).toEqual([3000, 3000, 3000]);
+  });
+
+  test("poll does not read again before the interval has passed", async () => {
+    const { clock } = fakeClock();
+    const readAt: number[] = [];
+    await poll(clock, async () => readAt.push(clock.now()), () => false, 2000, 700);
+    expect(readAt).toEqual([0, 700, 1400, 2100]);
   });
 
   test("waitFor throws with what it saw last", async () => {

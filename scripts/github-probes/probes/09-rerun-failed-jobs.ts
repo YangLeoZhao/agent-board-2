@@ -1,5 +1,5 @@
 import { type Json, must } from "../github.ts";
-import { MINUTE, type Probe, ciDone, poll, prWithTestCode, verdict } from "../sandbox.ts";
+import { type Probe, ciDone, poll, prWithTestCode, verdict } from "../sandbox.ts";
 
 // Fails after a pause, so that a rerun is pending long enough to be seen.
 const FAIL = 'import time\ntime.sleep(30)\nraise RuntimeError("github-probes: this test fails on purpose")';
@@ -31,7 +31,7 @@ export const probe: Probe = {
     const finished = (all: Json[]) =>
       all.some((c) => c.status === "completed" && (c.id !== first.id || restarted(first.id)));
     // Every run read here is on the head: the check runs are read for that SHA.
-    const end = await poll(ctx.clock, read, finished, 15 * MINUTE, 2000);
+    const end = await poll(ctx.clock, read, finished, 15 * ctx.time.minute, ctx.time.pollMs);
     const fresh = end.value.find((c: Json) => c.id !== first.id && c.status === "completed");
     return verdict(fresh !== undefined && restarted(fresh.id), {
       head: p.head,

@@ -505,6 +505,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     builder: rest(client(gh.url, "builder", "tb", []), "o/r"),
     reviewer: rest(client(gh.url, "reviewer", "tr", []), "o/r"),
     clock,
+    time: { pollMs: 3000, minute: 60_000 },
     defer: (s) => {
       steps.push(s);
     },

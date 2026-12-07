@@ -73,6 +73,7 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
         builder: rest((await signIn("builder", repoOnly)).client, cfg.repo),
         reviewer: rest((await signIn("reviewer", repoOnly)).client, cfg.repo),
         clock: realClock,
+        time: { pollMs: 3000, minute: 60_000 },
         defer: (step) => {
           steps.push(step);
         },

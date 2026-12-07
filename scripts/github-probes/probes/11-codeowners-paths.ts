@@ -1,5 +1,5 @@
 import type { Json } from "../github.ts";
-import { MINUTE, type Probe, getPr, poll, pr, readText } from "../sandbox.ts";
+import { type Probe, getPr, poll, pr, readText } from "../sandbox.ts";
 
 // Paths around the sandbox's `owned/` rule: inside it, nested, by case, by prefix, and elsewhere.
 const PATHS = [
@@ -32,7 +32,8 @@ export const probe: Probe = {
         () => getPr(ctx, p.number),
         (x: Json) => x.requested_reviewers.length + x.requested_teams.length > 0,
         // Reviewer requests are filled asynchronously; a short window can record "no owner" early.
-        MINUTE,
+        ctx.time.minute,
+        ctx.time.pollMs,
       );
       owners[path] = {
         users: asked.value.requested_reviewers.map((u: Json) => u.login),

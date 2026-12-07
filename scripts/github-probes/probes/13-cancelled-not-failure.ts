@@ -1,5 +1,5 @@
 import { type Json, must } from "../github.ts";
-import { MINUTE, type Probe, ciDone, prWithTestCode, verdict, waitFor } from "../sandbox.ts";
+import { type Probe, ciDone, prWithTestCode, verdict, waitFor } from "../sandbox.ts";
 
 // Keeps the job running long enough to be cancelled.
 const SLOW = "import time\ntime.sleep(600)";
@@ -16,7 +16,8 @@ export const probe: Probe = {
       "ci to start",
       async () => must(await ctx.reviewer.checkRuns(p.head, "latest"), 200).body.check_runs[0],
       (c: Json) => c !== undefined,
-      5 * MINUTE,
+      5 * ctx.time.minute,
+      ctx.time.pollMs,
     );
     if (started.status === "completed") throw new Error(`ci completed before it could be cancelled: ${started.conclusion}`);
     const runs: Json[] = must(await ctx.reviewer.runsOfSuite(started.check_suite.id), 200).body.workflow_runs;

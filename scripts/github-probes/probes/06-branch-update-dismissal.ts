@@ -1,5 +1,5 @@
 import { must } from "../github.ts";
-import { MINUTE, type Probe, land, poll, pr, reviewState } from "../sandbox.ts";
+import { type Probe, land, poll, pr, reviewState } from "../sandbox.ts";
 
 export const probe: Probe = {
   name: "06-branch-update-dismissal",
@@ -12,7 +12,7 @@ export const probe: Probe = {
     const id: number = must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200).body.id;
     const main = await land(ctx, "06-main", { "probes/probe-06-main.txt": `${ctx.run}\n` });
     const update = must(await ctx.builder.mergeBranch(p.name, "main"), 201);
-    const state = await poll(ctx.clock, () => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", MINUTE);
+    const state = await poll(ctx.clock, () => reviewState(ctx, p.number, id), (s) => s === "DISMISSED", ctx.time.minute, ctx.time.pollMs);
     return {
       status: "answered",
       observed: {
