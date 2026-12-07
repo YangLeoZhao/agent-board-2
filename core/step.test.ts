@@ -1,0 +1,551 @@
+// The nine scenarios of design §6, each fed through step event by event:
+// the actions each event becomes, and the state it leaves.
+import { describe, expect, test } from "vitest";
+import { abstract, specHash, waitingOn } from "./step.ts";
+import * as T from "./ticket.ts";
+import { Run, fp, sha } from "./test/fixture.ts";
+
+const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
+
+describe("6.1 the straight path", () => {
+  test("nine events, one CI run, two jobs", () => {
+    const run = new Run();
+    const t = run.create();
+    expect(run.ticket(t).phase).toBe("idle");
+    expect(abstract(run.ticket(t), run.state.factory, null)).toEqual(T.Init(0, 0));
+
+    expect(run.approve(t).actions).toEqual(["Approve"]);
+    const j1 = run.jobOf(t);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 0, max_work: 2, env_used: 0, max_env: 3, branch: `factory/T${t}-1` });
+    expect(j1).toMatchObject({ kind: "build", cause: "approve", state: "queued", max_gen: 4, inputs: { context: { cause: "approve" } } });
+
+    run.lease(t);
+    expect(run.last!.actions).toEqual(["Lease"]);
+    expect(run.job(j1.id)).toMatchObject({ state: "leased", gen: 1, token: 1, runner_id: 1 });
+
+    expect(run.push(t, sha("abc")).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", pr: "open", pr_number: 50 + t, head_sha: sha("abc"), ci: "pending" });
+    expect(run.job(j1.id)).toMatchObject({ state: "succeeded", outcome: "pushed", token: null });
+
+    expect(run.ci(t, "pass", [1]).actions).toEqual(["CIDone", "CiPass"]);
+    const j2 = run.jobOf(t);
+    expect(j2).toMatchObject({ kind: "review", cause: "ci-passed", state: "queued" });
+    expect(run.ticket(t).phase).toBe("review");
+
+    run.lease(t);
+    expect(run.job(j2.id)).toMatchObject({ state: "leased", token: 2, head_at_lease: sha("abc") });
+
+    const r7 = run.review(t, "approve");
+    expect(r7.actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, slot: true, rev_fp: fp(sha("abc")), rev_job_id: j2.id });
+    expect(r7.effects).toContainEqual(expect.objectContaining({ kind: "PostStatus", payload: expect.objectContaining({ phase: "merge", review_job: j2.id }) }));
+
+    const r8 = run.send("PrObserved", run.read(t));
+    expect(r8.actions).toEqual(["RequestMerge"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merging", pinned: true, pinned_sha: sha("abc") });
+    expect(r8.effects).toContainEqual(expect.objectContaining({ kind: "MergePr", payload: { ticket: t, pr: 50 + t, sha: sha("abc"), method: "squash" } }));
+
+    const r9 = run.send("MergeAnswered", { ticket: t, outcome: "merged", merge_sha: sha("def"), observation: null });
+    expect(r9.actions).toEqual(["MergeOk"]);
+    expect(run.ticket(t)).toMatchObject({
+      phase: "merged", slot: false, pinned: false, merge_sha: sha("def"), effect_id: null,
+      merge_rec: { tested: true, reviewed: true, owner: true, approved: true },
+    });
+    expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("nothing");
+  });
+});
+
+describe("6.2 the review asks for changes", () => {
+  test("a rework, then approval", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    const j2 = run.jobOf(t);
+    run.lease(t);
+
+    expect(run.review(t, "changes", 2).actions).toEqual(["Deliver", "ReviewChanges"]);
+    const j3 = run.jobOf(t);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 1 });
+    expect(j3.inputs.context).toEqual({ cause: "review-changes", review_job: j2.id, findings: [expect.anything(), expect.anything()] });
+
+    run.lease(t);
+    expect(run.push(t, sha("abd")).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", rev_ok: false, ci: "pending", head_sha: sha("abd") });
+    expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass"]);
+    run.lease(t);
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(t).phase).toBe("merge");
+  });
+
+  test("a third request for changes finds the budget spent and parks", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    for (let i = 1; i <= 3; i++) {
+      run.lease(t);
+      run.review(t, "changes");
+      if (i === 3) break;
+      run.lease(t);
+      run.push(t, sha(`rework-${i}`));
+      run.ci(t, "pass", [10 + i]);
+    }
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "budget-work", work_used: 2, job_id: null });
+    expect(waitingOn(run.ticket(t), run.state.factory, null, [])).toEqual({ on: "owner:approve", detail: "budget-work" });
+  });
+});
+
+describe("6.3 a runner dies, and comes back as a zombie", () => {
+  test("the zombie costs one environment retry", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "changes"); // the rework build J
+    const j = run.jobOf(t).id;
+
+    const t91 = run.lease(t, 1);
+    expect(run.send("LeaseExpired", { job: j, token: t91 }).actions).toEqual(["Expire", "BuildEnvFail"]);
+    expect(run.job(j)).toMatchObject({ state: "queued", gen: 1, token: null });
+    expect(run.ticket(t)).toMatchObject({ phase: "build", env_used: 1, job_id: j, job_fresh: true });
+
+    const t95 = run.lease(t, 2);
+    expect(run.job(j)).toMatchObject({ state: "leased", gen: 2, runner_id: 2 });
+
+    const before = run.state;
+    const late = run.send("JobReported", {
+      job: j, token: t91, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { head_sha: sha("zzz") }),
+    });
+    expect(late.rejected).toBe("stale-token");
+    expect(run.state).toBe(before);
+
+    expect(run.send("PrObserved", run.read(t, { head_sha: sha("zzz"), diff_fp: fp("zzz"), ci: { sha: sha("zzz"), state: "pending", runs: [] } })).actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ job_fresh: false, ci: "pending", head_sha: sha("zzz") });
+
+    const failed = run.send("JobReported", {
+      job: j, token: t95, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null,
+    });
+    expect(failed.actions).toEqual(["Deliver", "BuildEnvFail"]);
+    expect(run.job(j)).toMatchObject({ state: "queued", gen: 2 });
+    expect(run.ticket(t)).toMatchObject({ env_used: 2, job_fresh: true });
+
+    run.lease(t, 2);
+    expect(run.job(j)).toMatchObject({ state: "leased", gen: 3, head_at_lease: sha("zzz") });
+  });
+});
+
+describe("6.4 two tickets and a moving main", () => {
+  function twoQueued() {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    run.toReview(a);
+    run.toReview(b);
+    run.lease(a);
+    expect(run.review(a, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    run.lease(b);
+    expect(run.review(b, "approve").actions).toEqual(["Deliver", "ReviewApprove"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "queued", slot: false });
+    expect(waitingOn(run.ticket(b), run.state.factory, null, []).on).toBe("merge-slot");
+    return { run, a, b };
+  }
+
+  test("one branch update for the ticket behind, and none while it waits", () => {
+    const { run, a, b } = twoQueued();
+    expect(run.send("PrObserved", run.read(a)).actions).toEqual(["RequestMerge"]);
+    const r4 = run.send("MergeAnswered", { ticket: a, outcome: "merged", merge_sha: sha("m1"), observation: null });
+    expect(r4.actions).toEqual(["MergeOk", "SlotGrant"]);
+    expect(run.ticket(a).phase).toBe("merged");
+    expect(run.ticket(b)).toMatchObject({ phase: "merge", slot: true });
+
+    const r5 = run.send("PrObserved", run.read(b, { behind_by: 1, main_sha: sha("m1") }));
+    expect(r5.actions).toEqual(["MainAdvances"]);
+    expect(kinds(r5)).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ up_to_date: false, effect_id: r5.effects[0]!.id });
+
+    const h2 = sha("h2");
+    const r6 = run.send("BranchAnswered", {
+      ticket: b, outcome: "updated", sha: h2,
+      observation: run.read(b, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), ci: { sha: h2, state: "pending", runs: [] } }),
+    });
+    expect(r6.actions).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", slot: true, ci: "pending", rev_ok: true, head_sha: h2, effect_id: null });
+
+    expect(run.ci(b, "pass", [77]).actions).toEqual(["CIDone", "CiPass", "RequestMerge"]);
+    expect(run.send("MergeAnswered", { ticket: b, outcome: "merged", merge_sha: sha("m2"), observation: null }).actions).toEqual(["MergeOk"]);
+    expect(run.ticket(b).phase).toBe("merged");
+  });
+
+  test("a second CI failure at the front with main green gives up the slot and reworks", () => {
+    const { run, a, b } = twoQueued();
+    run.send("PrObserved", run.read(a));
+    run.send("MergeAnswered", { ticket: a, outcome: "merged", merge_sha: sha("m1"), observation: null });
+    run.send("PrObserved", run.read(b, { behind_by: 1, main_sha: sha("m1") }));
+    const h2 = sha("h2");
+    run.send("BranchAnswered", { ticket: b, outcome: "updated", sha: h2, observation: run.read(b, { head_sha: h2, behind_by: 0, main_sha: sha("m1") }) });
+    expect(run.ci(b, "fail", [5]).actions).toEqual(["CIDone", "CiRetry"]);
+    const probe = run.ci(b, "fail", [6]);
+    expect(probe.actions).toEqual(["CIDone"]);
+    expect(kinds(probe)).toEqual(["ProbeMain"]);
+    expect(waitingOn(run.ticket(b), run.state.factory, null, []).on).toBe("baseline-probe");
+    const r = run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    expect(r.actions).toEqual(["CiBlame"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "build", slot: false, work_used: 1 });
+    expect(run.jobOf(b).inputs.context).toEqual({ cause: "ci-failed", sha: h2, runs: [6] });
+  });
+});
+
+describe("6.5 a ticket on the owner's paths", () => {
+  test("the owner is asked twice when GitHub dismisses the approval", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    expect(run.push(t, sha("abc"), { owner_lane: true }).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t)).toMatchObject({ owner_lane: true, phase: "ci" });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "ToOwner"]);
+    expect(run.ticket(t).phase).toBe("owner");
+    expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("owner:github-review");
+
+    const approval = { state: "approved" as const, sha: sha("abc"), fp: fp(sha("abc")) };
+    expect(run.send("PrObserved", run.read(t, { owner_review: approval })).actions).toEqual(["OwnerApprove", "FromOwner", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", owner_ok: true, owner_review_sha: sha("abc") });
+
+    expect(run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") })).actions).toEqual(["MainAdvances"]);
+    const h2 = sha("h2");
+    expect(run.send("BranchAnswered", {
+      ticket: t, outcome: "updated", sha: h2,
+      observation: run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), owner_review: null, ci: { sha: h2, state: "pending", runs: [] } }),
+    }).actions).toEqual(["UpdateBranch"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", slot: true, owner_ok: false });
+
+    expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass", "ToOwner"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", slot: false });
+
+    const again = { state: "approved" as const, sha: h2, fp: fp(sha("abc")) };
+    expect(run.send("PrObserved", run.read(t, { owner_review: again })).actions).toEqual(["OwnerApprove", "FromOwner", "SlotGrant"]);
+    expect(run.ticket(t).phase).toBe("merge");
+  });
+});
+
+describe("6.6 CI fails: four different causes", () => {
+  function inCi() {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"));
+    return { run, t };
+  }
+
+  test("a flaky test costs nothing, and a stale result is not read twice", () => {
+    const { run, t } = inCi();
+    const r = run.ci(t, "fail", [1]);
+    expect(r.actions).toEqual(["CIDone", "CiRetry"]);
+    expect(r.effects).toContainEqual(expect.objectContaining({ kind: "RerunCi", payload: { ticket: t, sha: sha("abc"), runs: [1] } }));
+    expect(run.ci(t, "fail", [1]).actions).toEqual([]); // GitHub has not registered the rerun yet
+    expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", work_used: 0, env_used: 0 });
+  });
+
+  test("the change is wrong: fail twice with main green", () => {
+    const { run, t } = inCi();
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "pass" });
+    run.ci(t, "fail", [1]);
+    expect(run.ci(t, "fail", [2]).actions).toEqual(["CIDone", "CiBlame"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 1 });
+  });
+
+  test("main is broken: the factory halts, and the ticket is not charged", () => {
+    const { run, t } = inCi();
+    run.ci(t, "fail", [1]);
+    const probe = run.ci(t, "fail", [2]);
+    expect(kinds(probe)).toEqual(["ProbeMain"]);
+    const red = run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(red.actions).toEqual(["Halt", "Baseline"]);
+    expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "none", work_used: 0, env_used: 0 });
+    expect(waitingOn(run.ticket(t), run.state.factory, null, [])).toEqual({ on: "owner:resume", detail: "baseline" });
+    const resumed = run.send("Resumed", {});
+    expect(resumed.actions).toEqual(["Resume", "CiAgain"]);
+    expect(kinds(resumed)).toEqual(["RerunCi"]);
+  });
+
+  test("CI itself broke: one environment retry", () => {
+    const { run, t } = inCi();
+    const r = run.ci(t, "error", [1]);
+    expect(r.actions).toEqual(["CIDone", "CiEnv"]);
+    expect(kinds(r)).toEqual(["RerunCi"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", env_used: 1 });
+  });
+
+  test("a red main seen on its own halts the factory before any ticket is tested", () => {
+    const run = new Run();
+    expect(run.send("MainObserved", { main_sha: sha("m9"), ci: "fail" }).actions).toEqual(["Halt"]);
+    expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", baseline: "red" });
+  });
+});
+
+describe("6.7 the owner intervenes", () => {
+  test("stop while building cancels the job", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    const j = run.jobOf(t).id;
+    expect(run.send("Stopped", { ticket: t }).actions).toEqual(["Stop", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", approved: false, job_id: null });
+    expect(run.job(j)).toMatchObject({ state: "parked", park_reason: "cancelled", token: null, runner_id: null });
+    expect(waitingOn(run.ticket(t), run.state.factory, null, [])).toEqual({ on: "owner:approve", detail: "stopped" });
+  });
+
+  test("edit while queued: the approval is stale, and the new one needs the new hash and a new review", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const x of [a, b]) {
+      run.toReview(x);
+      run.lease(x);
+      run.review(x, "approve");
+    }
+    expect(run.ticket(b).phase).toBe("queued");
+    const v = run.ticket(b).version;
+    expect(run.send("TicketEdited", { ticket: b, version: v + 1, title: "B", body: "other" }).rejected).toBe("not-enabled");
+    expect(run.send("TicketEdited", { ticket: b, version: v, title: "B", body: "other" }).actions).toEqual(["Edit"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "hold", approved: true, approved_hash: null, spec_hash: specHash("B", "other"), version: v + 1 });
+    expect(waitingOn(run.ticket(b), run.state.factory, null, []).detail).toBe("edited");
+    expect(run.send("Approved", { ticket: b, spec_hash: specHash("B", "Make it so.") }).rejected).toBe("not-enabled");
+    expect(run.approve(b).actions).toEqual(["Approve"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "build", rev_ok: false, pr: "open", approval_no: 2, branch: `factory/T${b}-1` });
+  });
+
+  test("stop while a merge call is out is refused", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    expect(run.ticket(t).phase).toBe("merging");
+    expect(run.send("Stopped", { ticket: t }).rejected).toBe("not-enabled");
+    expect(run.send("TicketEdited", { ticket: t, version: 1, title: "x", body: "y" }).rejected).toBe("not-enabled");
+  });
+
+  test("halt: tickets advance until their next step is gated, and resume carries on", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    run.approve(a);
+    run.lease(a);
+    run.push(a, sha("abc"));
+    run.approve(b);
+    expect(run.send("Halted", { reason: "owner", note: null }).actions).toEqual(["Halt"]);
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null }).rejected).toBe("not-enabled");
+    expect(waitingOn(run.ticket(b), run.state.factory, run.jobOf(b), [run.state.runners[1]!])).toEqual({ on: "owner:resume", detail: "owner" });
+    expect(run.ci(a, "fail", [1]).actions).toEqual(["CIDone"]);
+    expect(run.ticket(a)).toMatchObject({ ci: "fail", ci_retried: false });
+    expect(run.send("Resumed", {}).actions).toEqual(["Resume", "CiRetry"]);
+    expect(run.ticket(a)).toMatchObject({ ci: "pending", ci_retried: true });
+  });
+});
+
+describe("6.8 crashes and lost answers", () => {
+  test("a report sent twice is applied once", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    const j = run.jobOf(t);
+    const report = {
+      job: j.id, token: j.token!, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }),
+    };
+    expect(run.send("JobReported", report).actions).toEqual(["Deliver", "BuildPush"]);
+    const before = run.state;
+    expect(run.send("JobReported", report).rejected).toBe("stale-token");
+    expect(run.state).toBe(before);
+  });
+
+  test("a merge call that GitHub failed is retried on the environment budget, pinned to the same head", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    const r = run.send("MergeAnswered", { ticket: t, outcome: "error", merge_sha: null, observation: run.read(t) });
+    expect(r.actions).toEqual(["MergeError", "RequestMerge"]);
+    expect(r.effects).toContainEqual(expect.objectContaining({ kind: "MergePr", payload: expect.objectContaining({ sha: sha("abc") }) }));
+    expect(run.ticket(t)).toMatchObject({ phase: "merging", env_used: 1 });
+    expect(run.send("MergeAnswered", { ticket: t, outcome: "merged", merge_sha: sha("def"), observation: null }).actions).toEqual(["MergeOk"]);
+  });
+
+  test("a reading is held back while a merge call is out", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    expect(run.send("PrObserved", run.read(t, { behind_by: 1 })).rejected).toBe("not-enabled");
+  });
+
+  test("a merge refused because main moved goes back to deciding, slot kept", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    const r = run.send("MergeAnswered", { ticket: t, outcome: "refused", merge_sha: null, observation: run.read(t, { behind_by: 1, main_sha: sha("m1") }) });
+    expect(r.actions).toEqual(["MainAdvances", "MergeRefused"]);
+    expect(kinds(r)).toContain("UpdateBranch");
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", slot: true, pinned: false, env_used: 0 });
+  });
+
+  test("a dismissed owner approval in a merge answer costs one MergeError and goes to the owner", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"), { owner_lane: true });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", sha: sha("abc"), fp: fp(sha("abc")) } }));
+    run.send("PrObserved", run.read(t));
+    expect(run.ticket(t).phase).toBe("merging");
+    const r = run.send("MergeAnswered", { ticket: t, outcome: "refused", merge_sha: null, observation: run.read(t, { owner_review: null }) });
+    expect(r.actions).toEqual(["MergeError", "OwnerRevoke", "ToOwner"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", slot: false, env_used: 1 });
+  });
+});
+
+describe("6.9 someone else touches the PR", () => {
+  test("a person pushes to a queued PR: it leaves the queue and is tested and reviewed again", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const x of [a, b]) {
+      run.toReview(x);
+      run.lease(x);
+      run.review(x, "approve");
+    }
+    const r = run.send("PrObserved", run.read(b, { head_sha: sha("theirs"), diff_fp: fp("theirs"), ci: { sha: sha("theirs"), state: "pending", runs: [] } }));
+    expect(r.actions).toEqual(["OtherPush", "Unqueue"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", rev_ok: false, rev_fp: null, queued_seq: null });
+    expect(run.ci(b, "pass", [9]).actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(b).phase).toBe("review");
+  });
+
+  test("a person closes the PR: parked, and the next approval opens a new branch", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "changes");
+    const j = run.jobOf(t).id;
+    const r = run.send("PrObserved", run.read(t, { state: "closed" }));
+    expect(r.actions).toEqual(["OtherClose", "PrClosed", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "pr-closed", pr: "closed" });
+    expect(run.job(j)).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    run.approve(t);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", pr: "none", pr_number: null, head_sha: null, branch: `factory/T${t}-2`, pr_gen: 2 });
+  });
+
+  test("a person merges the PR on GitHub: parked as merged outside", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"));
+    const r = run.send("PrObserved", run.read(t, { state: "closed", merged: true, merge_sha: sha("outside") }));
+    expect(r.actions).toEqual(["OtherClose", "PrClosed"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "merged-outside" });
+  });
+
+  test("a person merges something else into main: only MainAdvances", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"));
+    expect(run.send("PrObserved", run.read(t, { behind_by: 2, main_sha: sha("m5") })).actions).toEqual(["MainAdvances"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", up_to_date: false });
+    expect(run.state.factory.main_sha).toBe(sha("m5"));
+  });
+});
+
+describe("rejections", () => {
+  test("an unknown ticket or job is invalid; a dead token is stale; nothing changes", () => {
+    const run = new Run();
+    const before = run.state;
+    expect(run.send("Approved", { ticket: 99, spec_hash: "x" }).rejected).toBe("invalid");
+    expect(run.send("LeaseExpired", { job: 99, token: 1 }).rejected).toBe("invalid");
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    expect(run.send("LeaseExpired", { job: run.jobOf(t).id, token: 7 }).rejected).toBe("stale-token");
+    expect(run.state.tickets[99]).toBeUndefined();
+    expect(before.tickets).toEqual({});
+  });
+
+  test("a review of another head than the lease's is no verdict: an environment retry", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, observation: null,
+      result: { sha: sha("other"), verdict: "approve", findings: [], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", env_used: 1 });
+  });
+});
+
+describe("waitingOn: every row of the design's table", () => {
+  // A ticket with an open PR, and its build job; each case changes what it needs.
+  const run = new Run();
+  const id = run.create();
+  run.approve(id);
+  run.lease(id);
+  run.push(id, sha("abc"));
+  const base = run.ticket(id);
+  const f = run.state.factory;
+  const job = { ...run.job(1), state: "queued" as const, token: null, runner_id: null };
+  const r1 = run.state.runners[1]!;
+  const limited = { ...r1, id: 2, limited: true };
+  const halted = { ...f, halted: true, halt_reason: "owner" as const };
+
+  test.each([
+    ["merged", { phase: "merged" }, f, null, [r1], "nothing", null],
+    ["idle", { phase: "idle" }, f, null, [r1], "owner:approve", null],
+    ["hold, stopped", { phase: "hold", approved: false }, f, null, [r1], "owner:approve", "stopped"],
+    ["hold, text edited", { phase: "hold", approved: true, approved_hash: null }, f, null, [r1], "owner:approve", "edited"],
+    ["parked", { phase: "parked", park_reason: "pr-closed" }, f, null, [r1], "owner:approve", "pr-closed"],
+    ["owner", { phase: "owner" }, f, null, [r1], "owner:github-review", null],
+    ["halted, job not leased", { phase: "build" }, halted, job, [r1], "owner:resume", "owner"],
+    ["halted, CI to rerun", { phase: "ci", ci: "fail", ci_retried: false }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, queued", { phase: "queued" }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, merge", { phase: "merge", slot: true }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, job leased runs on", { phase: "build" }, halted, { ...job, state: "leased" }, [r1], "job:running", null],
+    ["halted, CI pending runs on", { phase: "ci", ci: "pending" }, halted, null, [r1], "ci", null],
+    ["halted, merge call out", { phase: "merging", slot: true }, halted, null, [r1], "github:merge", null],
+    ["no runner seen", { phase: "build" }, f, job, [], "runner:none-online", null],
+    ["every runner limited", { phase: "review" }, f, { ...job, kind: "review" }, [limited], "runner:model-limit", null],
+    ["a runner free of limits", { phase: "build" }, f, job, [r1, limited], "runner:busy", null],
+    ["job leased", { phase: "build" }, f, { ...job, state: "leased" }, [], "job:running", null],
+    ["CI pending", { phase: "ci", ci: "pending" }, f, null, [], "ci", null],
+    ["failed twice, main unknown", { phase: "ci", ci: "fail", ci_retried: true }, f, null, [], "baseline-probe", null],
+    ["failed twice, main known", { phase: "ci", ci: "fail", ci_retried: true }, { ...f, baseline: "green", baseline_sha: f.main_sha }, null, [], "ci", null],
+    ["queued", { phase: "queued" }, f, null, [], "merge-slot", null],
+    ["merge", { phase: "merge", slot: true }, f, null, [], "github:merge", null],
+    ["merging", { phase: "merging", slot: true }, f, null, [], "github:merge", null],
+  ] as const)("%s", (_, over, factory, j, seen, on, detail) => {
+    expect(waitingOn({ ...base, ...over } as typeof base, factory, j, seen)).toEqual({ on, detail });
+  });
+});
