@@ -310,8 +310,9 @@ exhausted budget goes to `parked` from wherever the budget is charged.
 `core/step.ts` has every action.
 
 **What a ticket is waiting on** is a pure function of the ticket and the factory
-row, `waitingOn(ticket, factory, job)`. It is computed, never stored, so the
-status page cannot disagree with the state.
+row, `waitingOn(ticket, factory, job, seen)`, where `seen` is the runners seen
+in the last 2 minutes. It is computed, never stored, so the status page cannot
+disagree with the state.
 
 | Condition | `waitingOn` |
 |---|---|

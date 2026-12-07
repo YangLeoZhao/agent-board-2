@@ -507,23 +507,45 @@ describe("rejections", () => {
   });
 });
 
-describe("waitingOn", () => {
-  test("runners, jobs, CI and the merge", () => {
-    const run = new Run();
-    const t = run.create();
-    run.approve(t);
-    const r1 = run.state.runners[1]!;
-    const w = () => waitingOn(run.ticket(t), run.state.factory, run.jobOf(t), []).on;
-    expect(waitingOn(run.ticket(t), run.state.factory, run.jobOf(t), []).on).toBe("runner:none-online");
-    expect(waitingOn(run.ticket(t), run.state.factory, run.jobOf(t), [{ ...r1, limited: true }]).on).toBe("runner:model-limit");
-    expect(waitingOn(run.ticket(t), run.state.factory, run.jobOf(t), [r1, { ...r1, id: 2, limited: true }]).on).toBe("runner:busy");
-    run.lease(t);
-    expect(w()).toBe("job:running");
-    run.push(t, sha("abc"));
-    expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("ci");
-    run.ci(t, "pass", [1]);
-    run.lease(t);
-    run.review(t, "approve");
-    expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("github:merge");
+describe("waitingOn: every row of the design's table", () => {
+  // A ticket with an open PR, and its build job; each case changes what it needs.
+  const run = new Run();
+  const id = run.create();
+  run.approve(id);
+  run.lease(id);
+  run.push(id, sha("abc"));
+  const base = run.ticket(id);
+  const f = run.state.factory;
+  const job = { ...run.job(1), state: "queued" as const, token: null, runner_id: null };
+  const r1 = run.state.runners[1]!;
+  const limited = { ...r1, id: 2, limited: true };
+  const halted = { ...f, halted: true, halt_reason: "owner" as const };
+
+  test.each([
+    ["merged", { phase: "merged" }, f, null, [r1], "nothing", null],
+    ["idle", { phase: "idle" }, f, null, [r1], "owner:approve", null],
+    ["hold, stopped", { phase: "hold", approved: false }, f, null, [r1], "owner:approve", "stopped"],
+    ["hold, text edited", { phase: "hold", approved: true, approved_hash: null }, f, null, [r1], "owner:approve", "edited"],
+    ["parked", { phase: "parked", park_reason: "pr-closed" }, f, null, [r1], "owner:approve", "pr-closed"],
+    ["owner", { phase: "owner" }, f, null, [r1], "owner:github-review", null],
+    ["halted, job not leased", { phase: "build" }, halted, job, [r1], "owner:resume", "owner"],
+    ["halted, CI to rerun", { phase: "ci", ci: "fail", ci_retried: false }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, queued", { phase: "queued" }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, merge", { phase: "merge", slot: true }, halted, null, [r1], "owner:resume", "owner"],
+    ["halted, job leased runs on", { phase: "build" }, halted, { ...job, state: "leased" }, [r1], "job:running", null],
+    ["halted, CI pending runs on", { phase: "ci", ci: "pending" }, halted, null, [r1], "ci", null],
+    ["halted, merge call out", { phase: "merging", slot: true }, halted, null, [r1], "github:merge", null],
+    ["no runner seen", { phase: "build" }, f, job, [], "runner:none-online", null],
+    ["every runner limited", { phase: "review" }, f, { ...job, kind: "review" }, [limited], "runner:model-limit", null],
+    ["a runner free of limits", { phase: "build" }, f, job, [r1, limited], "runner:busy", null],
+    ["job leased", { phase: "build" }, f, { ...job, state: "leased" }, [], "job:running", null],
+    ["CI pending", { phase: "ci", ci: "pending" }, f, null, [], "ci", null],
+    ["failed twice, main unknown", { phase: "ci", ci: "fail", ci_retried: true }, f, null, [], "baseline-probe", null],
+    ["failed twice, main known", { phase: "ci", ci: "fail", ci_retried: true }, { ...f, baseline: "green", baseline_sha: f.main_sha }, null, [], "ci", null],
+    ["queued", { phase: "queued" }, f, null, [], "merge-slot", null],
+    ["merge", { phase: "merge", slot: true }, f, null, [], "github:merge", null],
+    ["merging", { phase: "merging", slot: true }, f, null, [], "github:merge", null],
+  ] as const)("%s", (_, over, factory, j, seen, on, detail) => {
+    expect(waitingOn({ ...base, ...over } as typeof base, factory, j, seen)).toEqual({ on, detail });
   });
 });
