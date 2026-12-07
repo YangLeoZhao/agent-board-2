@@ -390,7 +390,7 @@ class Ctx {
         if (t0.pr === "closed") {
           t = {
             ...t, pr_number: null, head_sha: null, diff_fp: null, owner_review_sha: null, observed_at: null,
-            observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
+            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
           };
         }
         if (t0.pr === "closed" || t0.branch === null) t = { ...t, pr_gen: t.pr_gen + 1, branch: `factory/T${t.id}-${t.pr_gen + 1}` };
@@ -428,8 +428,7 @@ class Ctx {
         t = { ...t, ci_since: null };
         break;
       case "SlotGrant":
-        // Read the PR now. The merge decision waits for that reading: observed_at is "not since the grant".
-        t = { ...t, observed_at: null, observe_due: ts };
+        t = { ...t, observe_due: ts }; // read the PR now: the merge decision waits for a reading after the grant
         break;
       case "UpdateBranch":
         if (args[0] !== "conflict") {
@@ -508,6 +507,7 @@ class Ctx {
     return {
       ...t,
       phase_seq: entered ? seq : t.phase_seq,
+      slot_seq: !t.slot ? null : t0.slot ? t0.slot_seq : seq,
       queued_seq: t.phase !== "queued" ? null : entered ? seq : t.queued_seq,
       park_reason: park,
       observe_due: !observed ? null : (t.observe_due ?? ts + this.sweep(t) * 1000),
@@ -541,7 +541,7 @@ class Ctx {
     const t = this.ticket(id);
     const { ts } = this.e;
     const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
-    this.tickets[id] = { ...t, observed_at: ts, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
+    this.tickets[id] = { ...t, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
     if (o.main_sha !== this.factory.main_sha) this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
   }
 }
@@ -568,6 +568,12 @@ export function enabledFactoryActions(s: T.TicketState): Choice[] {
   return CHOICES.filter(([, guard]) => guard(s) !== null).map(([c]) => c);
 }
 
+// The holder reads the PR once more before it decides. A reading in the event
+// that granted the slot came before the grant, so it does not count.
+function readSinceGrant(t: TicketRow): boolean {
+  return t.slot_seq !== null && t.observed_seq !== null && t.observed_seq > t.slot_seq;
+}
+
 function settle(c: Ctx, id: TicketId): void {
   for (let applied = 0; ; applied++) {
     const t = c.ticket(id);
@@ -580,14 +586,14 @@ function settle(c: Ctx, id: TicketId): void {
     const f = c.factory;
     switch (choice) {
       case "Update":
-        if (t.observed_at === null) return;
+        if (!readSinceGrant(t)) return;
         c.tickets[id] = {
           ...t,
           effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha! }),
         };
         return;
       case "RequestMerge":
-        if (t.observed_at === null) return;
+        if (!readSinceGrant(t)) return;
         c.ticketAction(id, "RequestMerge");
         break;
       case "CiFailTwice":
@@ -672,12 +678,12 @@ function apply(c: Ctx): void {
       const { title, body } = e.payload;
       c.tickets[id] = {
         id, title, body, spec_hash: specHash(title, body), version: 1, created_seq: e.seq, archived: false,
-        phase: "idle", phase_seq: e.seq, park_reason: null, job_id: null, job_fresh: false, slot: false,
+        phase: "idle", phase_seq: e.seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
         queued_seq: null, effect_id: null,
         approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
         max_work: 0, max_env: 0, work_used: 0, env_used: 0,
         pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
-        owner_lane: false, owner_ok: false, owner_review_sha: null, observed_at: null, observe_due: null,
+        owner_lane: false, owner_ok: false, owner_review_sha: null, observed_at: null, observed_seq: null, observe_due: null,
         ci: "none", ci_retried: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
         rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
       };

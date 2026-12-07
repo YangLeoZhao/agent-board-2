@@ -311,6 +311,7 @@ function checkRows(r: StepResult): void {
     const bad =
       (t.slot && !["merge", "ci", "merging"].includes(t.phase)) ? "SlotShape" :
       (["merge", "merging"].includes(t.phase) && !t.slot) ? "SlotShape" :
+      (t.slot !== (t.slot_seq !== null)) ? "slot_seq" :
       (["build", "review"].includes(t.phase) !== (j !== null)) ? "OneJob" :
       (j !== null && (j.kind !== t.phase || !["queued", "leased"].includes(j.state))) ? "OneJob kind" :
       (["build", "ci", "review", "owner", "queued", "merge", "merging"].includes(t.phase) && !(t.approved && t.approved_hash === t.spec_hash)) ? "WorkNeedsApproval" :

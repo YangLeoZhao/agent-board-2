@@ -175,6 +175,7 @@ export interface TicketRow {
   job_id: JobId | null;
   job_fresh: boolean;
   slot: boolean;
+  slot_seq: Seq | null;
   queued_seq: Seq | null;
   effect_id: EffectId | null;
 
@@ -199,6 +200,7 @@ export interface TicketRow {
   owner_ok: boolean;
   owner_review_sha: Sha | null;
   observed_at: Ts | null;
+  observed_seq: Seq | null;
   observe_due: Ts | null;
 
   ci: CiState;

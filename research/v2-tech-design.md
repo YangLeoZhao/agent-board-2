@@ -192,6 +192,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `job_id` | int? | The job in flight | `job` is that job's kind, or `none` |
 | `job_fresh` | bool | The head has not moved since the job was started | `jobFresh` |
 | `slot` | bool | This ticket holds the merge slot | `slot` |
+| `slot_seq` | seq? | The event that granted the slot. Null when the slot is not held. The merge decision waits for a reading after it | |
 | `queued_seq` | seq? | When it entered `queued`. The queue is ordered by this | order of `queue` in Queue |
 | `effect_id` | int? | A branch update or merge call that is out and unanswered | |
 
@@ -224,6 +225,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `owner_ok` | bool | The owner approved this diff on GitHub | `ownerOk` |
 | `owner_review_sha` | sha? | The commit the owner's approval was given at | |
 | `observed_at` | ts? | When the PR was last read | |
+| `observed_seq` | seq? | The event that carried that reading | |
 | `observe_due` | ts? | When to read it next | |
 
 **CI, review and merge**
@@ -1318,6 +1320,7 @@ CREATE TABLE tickets (
   job_id        INTEGER REFERENCES jobs (id),
   job_fresh     INTEGER NOT NULL DEFAULT 0,
   slot          INTEGER NOT NULL DEFAULT 0 CHECK (slot IN (0, 1)),
+  slot_seq      INTEGER,
   queued_seq    INTEGER,
   effect_id     INTEGER REFERENCES effects (id),
 
@@ -1342,6 +1345,7 @@ CREATE TABLE tickets (
   owner_ok      INTEGER NOT NULL DEFAULT 0,
   owner_review_sha TEXT,
   observed_at   INTEGER,
+  observed_seq  INTEGER,
   observe_due   INTEGER,
 
   ci            TEXT NOT NULL DEFAULT 'none'
@@ -1361,6 +1365,7 @@ CREATE TABLE tickets (
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),
   CHECK (phase NOT IN ('merge', 'merging') OR slot = 1),
+  CHECK ((slot = 1) = (slot_seq IS NOT NULL)),
   -- OneJob: a job exactly in the two job phases (its kind is checked in code)
   CHECK ((phase IN ('build', 'review')) = (job_id IS NOT NULL)),
   -- WorkNeedsApproval
