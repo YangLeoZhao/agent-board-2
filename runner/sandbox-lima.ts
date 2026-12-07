@@ -200,6 +200,10 @@ export class LimaSandbox implements Sandbox {
   private sshArgv(command: string): string[] {
     return [
       "ssh", "-F", this.deps.sshConfig, "-l", AGENT,
+      // Lima's ssh.config enables a ControlMaster opened as the default
+      // user (passwordless sudo). Reusing it would run "agent" commands
+      // as that user and void the sandbox boundary, so: never multiplex.
+      "-o", "ControlMaster=no", "-o", "ControlPath=none",
       "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
       // Lima names the Host block in its ssh.config "lima-<instance>":
       // the bare instance name resolves nowhere (ssh exits 255).
