@@ -4,23 +4,31 @@
 // says what to do; the output is stream-json ending in a `result` line. It
 // uses no model and no network.
 
-import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 interface Script {
   write?: Record<string, string>; // files in the tree
   remove?: string[];
   job?: Record<string, string>; // files in the job directory, `../job`
+  job_pad?: number; // spaces appended to each of those, past what an argument can hold
+  chmod?: Record<string, number>;
   links?: Record<string, string>; // symlinks, path to target
   plant?: string; // plant a hook and config in the tree's .git that create this file
   list?: boolean; // the result text lists the tree, the job files and the environment
   pidfile?: string;
+  child?: string; // start a process in the background, in the agent's group, and write its pid here
   sleep_ms?: number;
+  wait_for?: string; // wait until this file exists
   exit?: number;
   subtype?: string;
   is_error?: boolean;
   result?: string;
   no_result?: boolean;
+  type?: string; // the result line's `type`
+  usage?: object;
+  after?: string; // a line printed after the result line
 }
 
 const argv = process.argv.slice(2);
@@ -38,10 +46,20 @@ for (const [path, text] of Object.entries(script.write ?? {})) {
   writeFileSync(path, text);
 }
 for (const path of script.remove ?? []) rmSync(path, { recursive: true });
-for (const [name, text] of Object.entries(script.job ?? {})) writeFileSync(join(job, name), text);
+for (const [name, text] of Object.entries(script.job ?? {})) {
+  writeFileSync(join(job, name), text);
+  if (script.job_pad !== undefined) appendFileSync(join(job, name), " ".repeat(script.job_pad));
+}
+for (const [path, mode] of Object.entries(script.chmod ?? {})) chmodSync(path, mode);
 for (const [path, target] of Object.entries(script.links ?? {})) symlinkSync(target, path);
 if (script.plant !== undefined) plant(script.plant);
+if (script.child !== undefined) {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
+  writeFileSync(script.child, String(child.pid));
+  child.unref();
+}
 if (script.sleep_ms !== undefined) await new Promise((r) => setTimeout(r, script.sleep_ms));
+while (script.wait_for !== undefined && !existsSync(script.wait_for)) await new Promise((r) => setTimeout(r, 10));
 
 let result = script.result ?? "done";
 if (script.list === true) {
@@ -50,10 +68,11 @@ if (script.list === true) {
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
 if (script.no_result !== true) {
   console.log(JSON.stringify({
-    type: "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: 3,
-    usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
+    type: script.type ?? "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: 3,
+    usage: script.usage ?? { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
   }));
 }
+if (script.after !== undefined) console.log(script.after);
 process.exit(script.exit ?? 0);
 
 // Every way git could run something: hooks, an fsmonitor, a clean filter

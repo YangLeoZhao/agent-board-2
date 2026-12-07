@@ -1,11 +1,15 @@
 // The runner end to end: `main` against local git repositories, a fake server
 // and the scripted agent. No model and no network.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
-import { FakeOs, git, world, type World } from "./test/world.ts";
+import { LeaseLost, runJob } from "./job.ts";
+import { LocalSandboxes } from "./sandbox.ts";
+import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
 
 const T = 30_000;
 const BRANCH = "factory/T12-1";
@@ -20,6 +24,17 @@ const FACTORY = `${AUTHOR.name} <${AUTHOR.email}>`;
 const MESSAGE = "T12: Add a feature\n\nTicket: T12\nJob: J40";
 
 const show = (w: World, sha: string, path: string) => git(w.origin, "show", `${sha}:${path}`);
+
+const basic = (token: string) => `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+// The Authorization header of every request to the git server whose URL names `service`.
+const gitAuth = (w: World, service: string) => w.gitHttp.requests.filter((r) => r.url.includes(service)).map((r) => r.auth);
+
+// No process of the job and no file of it is left: only the empty sandboxes directory.
+async function nothingLeft(w: World, ...pidfiles: string[]) {
+  for (const f of pidfiles) expect(await dies(Number(readFileSync(f, "utf8"))), f).toBe(true);
+  expect(readdirSync(w.work)).toEqual(["sandboxes"]);
+  expect(readdirSync(join(w.work, "sandboxes"))).toEqual([]);
+}
 
 describe("a build", () => {
   test("that changes files pushes one commit and reports its SHA and the PR", async () => {
@@ -148,6 +163,64 @@ describe("a build", () => {
     expect(w.result.pr_number).toBe(57);
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
   }, T);
+
+  test("fetches with the lease's GitHub token and pushes with the one a heartbeat handed over", async () => {
+    const w = await world();
+    const pidfile = join(w.dir, "agent.pid");
+    const go = join(w.dir, "go");
+    let handed = false;
+    // The agent waits for the heartbeat after the one that hands over the new
+    // token, so the runner has taken it before the push.
+    w.heartbeat = () => {
+      if (handed) writeFileSync(go, "");
+      handed ||= existsSync(pidfile);
+      return { live: true, github: handed ? { token: "ghs_second", expires: Date.now() + 3_600_000 } : null };
+    };
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 0.1 });
+    await w.run();
+    expect(w.result.pushed).toBe(w.head(BRANCH));
+    expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
+    expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_second")]));
+  }, T);
+
+  test("leaves no process and no file behind", async () => {
+    const w = await world();
+    const child = join(w.dir, "child.pid");
+    w.grant("build", { write: { "x.txt": "x\n" }, child });
+    await w.run();
+    expect(w.result.pushed).toBe(w.head(BRANCH));
+    await nothingLeft(w, child);
+  }, T);
+
+  test("pushes a change of exactly the file and byte limits", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "0123456789" } }, { max_files: 1, max_bytes: 10 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
+  }, T);
+
+  test("commits a change of the execute bit alone", async () => {
+    const w = await world();
+    w.grant("build", { chmod: { "src/a.ts": 0o755 } });
+    await w.run();
+    expect(git(w.origin, "ls-tree", w.result.pushed!, "src/a.ts")).toMatch(/^100755 blob /);
+  }, T);
+
+  test("reports no usage when a count is negative, and the build still counts", async () => {
+    const w = await world();
+    const usage = { input_tokens: -1, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 };
+    w.grant("build", { write: { "x.txt": "x\n" }, usage });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null, usage: null });
+  }, T);
+
+  test("opens a new PR when the branch's only PR is closed", async () => {
+    const w = await world();
+    w.pulls.push({ number: 60, head: BRANCH, base: "main", title: "T12: Add a feature", state: "closed" });
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    await w.run();
+    expect(w.result).toMatchObject({ pr_number: 58, failed_step: null });
+  }, T);
 });
 
 describe("failed_step", () => {
@@ -177,6 +250,8 @@ describe("failed_step", () => {
     ["a non-zero exit", { exit: 1, result: "it broke" }, "it broke"],
     ["an error subtype", { subtype: "error_max_turns", result: "out of turns" }, "out of turns"],
     ["no result line", { no_result: true }, null],
+    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, null],
+    ["a last line whose type is not result", { type: "assistant" }, null],
   ])("model: %s", async (_, script, note) => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, ...script });
@@ -253,6 +328,45 @@ describe("failed_step", () => {
     expect(w.head(BRANCH)).toBe(ancestor);
   }, T);
 
+  test("model: the wall clock kills everything the agent started", async () => {
+    const w = await world();
+    const child = join(w.dir, "child.pid");
+    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { wall_s: 1 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    await nothingLeft(w, child);
+  }, T);
+
+  test("clone: a prompt path that climbs out of the factory through a subdirectory", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "x\n" } });
+    writeFileSync(join(w.dir, "outside.md"), readFileSync(join(w.factory, "prompts", "build.md")));
+    g.inputs.prompt.file = "prompts/../../outside.md";
+    await w.run();
+    expect(w.result.failed_step).toBe("clone");
+  }, T);
+
+  test("clone: main cannot be merged into the branch", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "--orphan", "unrelated");
+    const main = w.commit("unrelated", { "src/a.ts": "no common history\n" });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "clone" });
+    expect(w.head(BRANCH)).toBe(head);
+  }, T);
+
+  test("push: the lookup of open PRs fails, so no second PR is opened", async () => {
+    const w = await world();
+    w.pulls.push({ number: 60, head: BRANCH, base: "main", title: "T12: Add a feature" });
+    w.failPulls = "GET";
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    await w.run();
+    expect(w.result).toMatchObject({ pr_number: null, failed_step: "push" });
+    expect(w.pulls).toHaveLength(1);
+  }, T);
+
   test("push: opening the PR fails", async () => {
     const w = await world();
     w.failPulls = true;
@@ -324,6 +438,24 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ verdict: null, failed_step: "model" });
   }, T);
 
+  test("judges the diff from where the branch left main, however far main has moved", async () => {
+    const { w, head } = await reviewWorld();
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    w.main_sha = w.commit("main", { "README.md": "hello again\n" });
+    const review = { verdict: "changes", findings: [{ path: "README.md", line: 1, text: "a line only main changed" }] };
+    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, verdict: null, failed_step: "model" });
+  }, T);
+
+  test("whose findings file is over 1 MiB is a failed session", async () => {
+    const { w, head } = await reviewWorld();
+    const review = JSON.stringify({ verdict: "approve", findings: [] });
+    w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model" });
+  }, T);
+
   test("approves with no findings and pushes nothing", async () => {
     const { w, head } = await reviewWorld();
     w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" } }, { head_at_lease: head, pr_number: 57 });
@@ -375,24 +507,51 @@ describe("what the agent sees", () => {
 });
 
 describe("the lease", () => {
-  test("a lost lease kills the sandbox within one heartbeat, and nothing is pushed or reported", async () => {
+  // The agent would sleep past the test's own timeout: only the lease's loss can end it.
+  test("one heartbeat answered with a lost lease kills everything the agent started and removes the job; nothing is pushed or reported", async () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
-    w.heartbeat = () => ({ live: false });
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, sleep_ms: 60_000 }, { heartbeat_s: 0.3 });
-    let killedAt = 0;
-    const until = (async () => {
-      while (!existsSync(pidfile) || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 10));
-      const pid = Number(readFileSync(pidfile, "utf8"));
-      while (alive(pid)) await new Promise((r) => setTimeout(r, 5));
-      killedAt = Date.now();
-      while (readdirSync(join(w.work, "sandboxes")).length > 0) await new Promise((r) => setTimeout(r, 5));
-    })();
-    await w.run({ until });
-    expect(killedAt - w.onLiveFalse!).toBeLessThan(300);
+    const child = join(w.dir, "child.pid");
+    let lost = false;
+    w.heartbeat = () => {
+      if (lost || !existsSync(child)) return { live: true, github: null };
+      lost = true;
+      return { live: false };
+    };
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 0.1 });
+    await w.run({ until: waitFor(() => w.leases > 1) }); // the runner is back for its next lease
+    expect(lost).toBe(true);
+    await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
-    expect(w.heartbeats).toBe(1);
+  }, T);
+
+  test("a lease lost while the report is retried ends the retries", async () => {
+    const w = await world();
+    w.failReports = 1;
+    w.heartbeat = () => (w.reportAttempts === 0 ? { live: true, github: null } : { live: false });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.1 });
+    await w.run({ until: waitFor(() => w.leases > 1 || w.reports.length > 0) });
+    expect(w.reportAttempts).toBe(1);
+    expect(w.reports).toEqual([]);
+  }, T);
+
+  test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result", async (kind) => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    const pidfile = join(w.dir, "agent.pid");
+    const grant = w.grant(kind, { pidfile, sleep_ms: 60_000 }, { pr_number: 57, head_at_lease: head });
+    const parsed = parseConfig(JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")));
+    if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+    const lost = new AbortController();
+    void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
+    await expect(runJob({
+      grant, config: parsed.config, modelToken: "model-token-for-tests", promptRoot: w.factory,
+      sandboxes: new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" }),
+      workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${REPO}.git`, githubToken: () => w.githubToken,
+      pulls: { findOrOpen: () => Promise.reject(new Error("a lost lease opens no PR")) }, signal: lost.signal,
+    })).rejects.toBeInstanceOf(LeaseLost);
+    await nothingLeft(w, pidfile);
   }, T);
 
   test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
@@ -424,6 +583,14 @@ describe("start-up", () => {
     await refused(w, {}, /config\.agent\.review\[\d+\]: \{token\} is not one of/);
   });
 
+  test.each([
+    ["an unknown key", { extra: "x" }, /runner config: extra: unknown key$/m],
+    ["a missing key", { github_api: undefined }, /runner config: github_api: must be a non-empty string$/m],
+    ["an empty value", { git_url: "" }, /runner config: git_url: must be a non-empty string$/m],
+  ])("refuses a runner.json with %s", async (_, runner, reason) => {
+    await refused(await world(), { runner }, reason);
+  });
+
   test("refuses while V1's runner is loaded in launchd", async () => {
     await refused(await world(), { os: new FakeOs(true) }, /com\.agentboard\.runner loaded/);
   });
@@ -450,11 +617,22 @@ describe("start-up", () => {
   }, T);
 });
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+async function waitFor(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise((r) => setTimeout(r, 10));
+}
+
+// Whether `pid` is gone, or a zombie: an orphan's parent may not reap it.
+// The kill is sent before the job ends; dying takes the kernel a moment.
+async function dies(pid: number): Promise<boolean> {
+  for (let i = 0; i < 500; i++) {
+    let stat = "";
+    try {
+      stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    } catch {
+      // ps exits 1 when there is no such process
+    }
+    if (stat === "" || stat.startsWith("Z")) return true;
+    await new Promise((r) => setTimeout(r, 10));
   }
+  return false;
 }

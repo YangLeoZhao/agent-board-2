@@ -1,7 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { fillTemplate } from "./agent.ts";
 import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
@@ -40,6 +40,11 @@ describe("changedLines", () => {
   test("names the new-side lines each file adds, and nothing for a deleted file", () => {
     expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["new.ts", new Set([1, 2])]]));
   });
+
+  test("an added line that reads like a file header is still a line", () => {
+    const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,3 @@\n x\n+++ b/other\n+y\n";
+    expect(changedLines(diff)).toEqual(new Map([["x", new Set([2, 3])]]));
+  });
 });
 
 describe("parseReview", () => {
@@ -50,6 +55,7 @@ describe("parseReview", () => {
   test("accepts findings on changed lines", () => {
     ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x" }, { path: "new.ts", line: 2, text: "y" }] });
     ok({ verdict: "approve", findings: [] });
+    ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2000) }] });
   });
 
   test("refuses anything else", () => {
@@ -62,6 +68,9 @@ describe("parseReview", () => {
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2001) }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x", severity: 1 }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: 7 }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: ["x"] }] }));
+    bad(JSON.stringify({ verdict: "approve", findings: "" }));
   });
 });
 
@@ -72,6 +81,16 @@ describe("what goes into the sandbox", () => {
       expect(keepReview(p), p).toBe(false);
     }
     expect(keepBuild(".github/workflows/ci.yml")).toBe(true);
+  });
+
+  test("never a .git spelled with any character git's HFS+ check ignores", () => {
+    const ignored = [[0x200c, 0x200f], [0x202a, 0x202e], [0x206a, 0x206f], [0xfeff, 0xfeff]];
+    for (const [from, to] of ignored) {
+      for (let c = from!; c <= to!; c++) {
+        const p = `.g${String.fromCodePoint(c)}it/config`;
+        expect(keepBuild(p), c.toString(16)).toBe(false);
+      }
+    }
   });
 
   test("a build leaves out the settings and MCP files only", () => {
@@ -112,6 +131,7 @@ describe("loadedFromExit", () => {
 describe("copyTree", () => {
   test("copies contents, the execute bit and links, never setuid or other mode bits", async () => {
     const dir = mkdtempSync(join(tmpdir(), "copy-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const src = join(dir, "src");
     mkdirSync(src);
     writeFileSync(join(src, "run"), "#!/bin/sh\n");

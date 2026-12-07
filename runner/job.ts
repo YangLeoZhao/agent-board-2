@@ -368,9 +368,9 @@ export function parseReview(text: string, lines: Map<string, Set<number>>): { ve
   if (verdict === "changes" && findings.length === 0) return null;
   for (const f of findings) {
     if (!exactKeys(f, ["path", "line", "text"])) return null;
-    const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
-    if (typeof path !== "string" || typeof line !== "number" || typeof text !== "string") return null;
-    if (text === "" || text.length > FINDING_TEXT_MAX || !lines.get(path)?.has(line)) return null;
+    // A path or line of any other type names no entry of `lines`.
+    const { path, line, text } = f as { path: string; line: number; text: unknown };
+    if (typeof text !== "string" || text === "" || text.length > FINDING_TEXT_MAX || !lines.get(path)?.has(line)) return null;
   }
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }

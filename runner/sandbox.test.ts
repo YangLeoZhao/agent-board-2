@@ -1,0 +1,82 @@
+// copyTree against a tree that is changed under it: a destination that is a
+// link or already holds a file, a FIFO, and a source swapped for a link
+// between the look and the open.
+
+import { execFileSync } from "node:child_process";
+import { constants as C, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import type * as Fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { copyTree } from "./sandbox.ts";
+
+// Runs after copyTree has looked at a path and before it opens it.
+const afterLstat = new Map<string, () => void>();
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof Fs>();
+  return {
+    ...real,
+    lstat: async (p: string) => {
+      const st = await real.lstat(p);
+      afterLstat.get(p)?.();
+      return st;
+    },
+  };
+});
+
+const all = () => true;
+
+function tree() {
+  const dir = mkdtempSync(join(tmpdir(), "copy-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const src = join(dir, "src");
+  const dst = join(dir, "dst");
+  const outside = join(dir, "outside");
+  for (const d of [src, dst, outside]) mkdirSync(d);
+  writeFileSync(join(outside, "secret"), "outside\n");
+  return { dir, src, dst, outside };
+}
+
+test("never merges into a destination directory that is a link", async () => {
+  const { src, dst, outside } = tree();
+  mkdirSync(join(src, "sub"));
+  writeFileSync(join(src, "sub", "planted"), "x");
+  symlinkSync(outside, join(dst, "sub"));
+  await expect(copyTree(src, dst, all)).rejects.toThrow(/EEXIST/);
+  expect(existsSync(join(outside, "planted"))).toBe(false);
+});
+
+test("never writes into a file the destination already holds, nor through a link there", async () => {
+  const { src, dst, outside } = tree();
+  writeFileSync(join(src, "a"), "from the sandbox\n");
+  writeFileSync(join(dst, "a"), "already here\n");
+  await expect(copyTree(src, dst, all)).rejects.toThrow(/EEXIST/);
+  expect(readFileSync(join(dst, "a"), "utf8")).toBe("already here\n");
+  unlinkSync(join(dst, "a"));
+  symlinkSync(join(outside, "secret"), join(dst, "a"));
+  await expect(copyTree(src, dst, all)).rejects.toThrow(/EEXIST/);
+  expect(readFileSync(join(outside, "secret"), "utf8")).toBe("outside\n");
+});
+
+test("never reads through a source file swapped for a link after it was looked at", async () => {
+  const { src, dst, outside } = tree();
+  const a = join(src, "a");
+  writeFileSync(a, "a file when looked at\n");
+  afterLstat.set(a, () => {
+    unlinkSync(a);
+    symlinkSync(join(outside, "secret"), a);
+  });
+  onTestFinished(() => void afterLstat.clear());
+  await expect(copyTree(src, dst, all)).rejects.toThrow(/ELOOP/);
+  expect(existsSync(join(dst, "a"))).toBe(false);
+});
+
+test("skips a FIFO instead of waiting on it", async () => {
+  const { src, dst } = tree();
+  const fifo = join(src, "fifo");
+  execFileSync("mkfifo", [fifo]);
+  // If the copy opens the FIFO, it waits for a writer: give it one, and fail.
+  const writer = setTimeout(() => closeSync(openSync(fifo, C.O_WRONLY | C.O_NONBLOCK)), 2_000);
+  await copyTree(src, dst, all).finally(() => clearTimeout(writer));
+  expect(existsSync(join(dst, "fifo"))).toBe(false);
+});
