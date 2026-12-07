@@ -1720,33 +1720,6 @@ It is used in three places: an owner approval counts only if its commit has
 the current fingerprint, a branch update keeps the review only if the
 fingerprint is unchanged, and `rev_fp` records what a review approved.
 
-### 10.4 Assumptions about GitHub, as tests
-
-<!-- delete-when: scripts/github-probes/ -->
-
-The design assumes specific GitHub behaviour. Each assumption is a probe: a
-script that sets up the situation on a sandbox repository and asserts the
-outcome. They run in milestone 3, and again whenever a setting changes.
-
-| # | Assumption |
-|---|---|
-| 1 | A merge call naming a SHA that is not the head is refused |
-| 2 | A merge of a head that is behind main is refused |
-| 3 | A merge without the required approval is refused, also for the builder App |
-| 4 | An App cannot approve a PR it authored, and an approval by another App counts as the required review |
-| 5 | A new commit dismisses earlier approvals |
-| 6 | Whether a clean merge of main into the branch dismisses a code owner's approval. The design works either way. The answer sets how often §6.5's second ask happens |
-| 7 | "Merge a branch" returns the new commit at once, and reports a conflict as a distinct answer |
-| 8 | A squash merge of an up-to-date head produces a tree identical to the head's |
-| 9 | Rerunning failed jobs turns the check to pending and then to a final state, on the same SHA, under new check-run ids |
-| 10 | The fingerprint is equal before and after a clean branch update, and differs after any content change |
-| 11 | The CODEOWNERS matcher agrees with GitHub on a set of sample paths |
-| 12 | An installation token can be limited to one repository and to read-only |
-| 13 | A timed-out or cancelled workflow reports a conclusion other than `failure` |
-| 14 | With "conversations must be resolved" on, an ordinary PR comment does not block a merge, and an unresolved review thread does |
-
-A probe that fails is a design bug found before it is a production incident.
-
 ---
 
 ## 11. Observability
@@ -1913,11 +1886,12 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
 
 ### 13.5 Two more checks
 
-- **GitHub probes** (§10.4): the assumptions about GitHub, run against a real
-  repository. They run from a GitHub Actions workflow started by hand, with
-  a second private key per App kept as secrets of an Actions environment
-  that needs Leo's approval for every run. The keys the server uses are
-  write-only in Cloudflare's secret store and cannot be read by a script.
+- **GitHub probes** (`scripts/github-probes/`): the assumptions about GitHub,
+  run against a real repository. They run from a GitHub Actions workflow
+  started by hand, with a second private key per App kept as secrets of an
+  Actions environment that releases them only to runs from main. The keys the
+  server uses are write-only in Cloudflare's secret store and cannot be read
+  by a script.
 - **`scripts/doc-check.py`**: this document's action tables against the specs,
   on every push.
 
@@ -1954,7 +1928,7 @@ pull request adds a file and deletes the section it replaces.
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
 | `prompts/` | `build.md` and `review.md` | |
-| `scripts/github-probes/` | the 14 probes | §10.4 |
+| `scripts/github-probes/` | the 14 probes | |
 
 **The cutover test**, fixed before it starts: 20 tickets in a row reach
 `merged` on a real repository with no owner action other than approvals, and

@@ -44,10 +44,10 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 | Needed | Blocks | State on Dec 6, 2026 |
 |---|---|---|
 | The sandbox repository, the two Apps, the branch rules | 10, 12, 17 | done: `YangLeoZhao/factory-sandbox`, on a personal paid account |
-| App keys that a probe can read | 10 | **not done**: walkthrough follow-up F3. The server's keys are write-only in Cloudflare's secret store |
-| The reviewer App's Actions and Issues permissions | 10, 12, 18 | **not done**: walkthrough follow-up F2. Without Actions, rerunning CI is refused |
+| App keys that a probe can read | 10 | done: walkthrough follow-up F3. A second key per App in the `probes` environment, released only to runs from main |
+| The reviewer App's Actions and Issues permissions | 10, 12, 18 | done: walkthrough follow-up F2 |
 | Lima on the Mac, the runner's macOS user, the subscription token | 13, 14, 15, 17 | done |
-| V1's runner not loaded on the same Mac | 13 | **to check**: walkthrough follow-up F4 |
+| V1's runner not loaded on the same Mac | 13 | done: walkthrough follow-up F4, unloaded until the Mac reboots |
 | The Cloudflare account | 17 | done |
 | The alert channel | 18 | ruled: a GitHub issue |
 | The cost ceiling per merge | 20 | ruled: $20, against the estimate |
@@ -358,11 +358,11 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Why.** The design leans on GitHub to enforce half its guarantees, and assumes fourteen specific things about how GitHub behaves. Some are documented, some are folklore, one is unknown. A wrong assumption found by a script on a sandbox costs an afternoon. Found in production it is a wrong merge. This issue needs no factory code.
 
 **What.**
-- `scripts/github-probes/`: one script per assumption in design §10.4, and a runner that executes them and writes `results.json`. Each probe creates the situation on `YangLeoZhao/factory-sandbox`, makes the call, asserts the outcome, and cleans up.
+- `scripts/github-probes/`: one script per assumption about GitHub, each stating its assumption in one sentence, and a runner that executes them and writes `results.json`. Each probe creates the situation on `YangLeoZhao/factory-sandbox`, makes the call, asserts the outcome, and cleans up.
 - `.github/workflows/probes.yml`: started by hand, in the Actions environment `probes`.
 
 **How.**
-- **Where the keys come from.** The Apps' keys that the server will use are write-only in Cloudflare's secret store, so no script can read them. The probes use a second private key per App, kept as secrets of the Actions environment `probes`: `PROBE_BUILDER_APP_KEY` and `PROBE_REVIEWER_APP_KEY`. That environment requires Leo's approval for every run. The App ids and installation ids are in `research/setup-record.md` and are not secret.
+- **Where the keys come from.** The Apps' keys that the server will use are write-only in Cloudflare's secret store, so no script can read them. The probes use a second private key per App, kept as secrets of the Actions environment `probes`: `PROBE_BUILDER_APP_KEY` and `PROBE_REVIEWER_APP_KEY`. That environment has no required reviewers and releases its secrets only to runs from main, so a branch cannot run the probes (setup record, F3). The App ids and installation ids are in `research/setup-record.md` and are not secret.
 - The probes never print a key or a token. The workflow uploads `results.json` and the fixtures as an artifact, and a pull request commits them.
 - The settings of design §10.1 are already applied to the sandbox. Do not change them. A probe that needs a different setting is a question for Leo.
 - A probe states its assumption in one sentence, and fails loudly with what GitHub actually did.
@@ -395,7 +395,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `server/github/auth.ts`: App authentication. A signed JWT, then an installation token, cached until near expiry.
 - `server/github/observe.ts`: `observePr(pr)` returning an `Observation`, and `observeMain()`.
 - `server/github/ci.ts`: the state of the required checks on a commit, by the table in design §10.2.
-- `server/github/fingerprint.ts`: `diff_fp`, by design §10.3.
+- `server/github/fingerprint.ts`: `diff_fp`, by design §10.3. It replaces the copy in `scripts/github-probes/probes/10-fingerprint-stability.ts` with an import of this function.
 - `server/github/codeowners.ts`: the pattern matcher. CODEOWNERS is read from main, never from the PR.
 
 **How.**
