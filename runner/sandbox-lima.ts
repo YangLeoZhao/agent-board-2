@@ -145,8 +145,33 @@ export class LimaSandboxes implements Sandboxes {
   }
 
   private async delete(name: string): Promise<void> {
-    await this.run([this.limactl, "delete", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
-    await rm(join(this.home, ".lima", name), { recursive: true, force: true });
+    const dir = join(this.home, ".lima", name);
+    // A single stop+delete does not always take: in two full lima-check
+    // runs (Dec 7, 2026) the step-1 instance was still Running
+    // afterwards, its directory intact, while the same destroy in
+    // isolation cleaned up — a stop or delete lost to timing or to
+    // another limactl operation in flight, with the error swallowed by
+    // the catch below. Verify and retry instead: the instance counts as
+    // deleted only when limactl no longer lists it and its directory is
+    // gone. Still best-effort after the attempts — the runner's job loop
+    // must not wedge on cleanup; lima-check's leftover report is the
+    // verifier that catches a survivor.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 1_000));
+      await this.run([this.limactl, "stop", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
+      await this.run([this.limactl, "delete", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+      const dirGone = await lstat(dir).then(() => false, () => true);
+      if (!(await this.listed(name)) && dirGone) return;
+    }
+  }
+
+  private async listed(name: string): Promise<boolean> {
+    const r = await this.run([this.limactl, "list", "--format", "{{.Name}}"], { timeoutMs: 30_000 }).catch(() => null);
+    // An unreadable list proves nothing: treat the instance as still
+    // there, so the caller keeps trying rather than declaring success.
+    if (r === null || r.code !== 0) return true;
+    return r.stdout.toString("utf8").split("\n").map((s) => s.trim()).includes(name);
   }
 
   private async must(argv: readonly string[], timeoutMs: number, what: string): Promise<void> {
@@ -279,7 +304,9 @@ export class LimaSandbox implements Sandbox {
     this.destroyed = true;
     for (const pid of this.groups) killGroup(pid);
     this.groups.clear();
-    await this.deps.run([this.deps.limactl, "stop", "--force", this.name], { timeoutMs: 120_000 }).catch(() => {});
+    // cleanup owns the stop: LimaSandboxes.delete stops, deletes, and
+    // verifies the instance is actually gone, retrying — a second stop
+    // here would just duplicate its first attempt.
     await this.deps.cleanup();
   }
 }

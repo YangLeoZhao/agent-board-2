@@ -23,10 +23,10 @@ async function leftovers(): Promise<string[]> {
     execFile("limactl", ["list", "--format", "{{.Name}}"], (e, stdout) => resolve(e === null ? stdout : ""));
   });
   const dirs = await readdir(join(homedir(), ".lima")).catch(() => [] as string[]);
-  return [
+  return [...new Set([
     ...list.split("\n").filter((n) => n.startsWith("factory-")),
     ...dirs.filter((n) => n.startsWith("factory-")),
-  ];
+  ])];
 }
 
 async function cycles(n: number): Promise<void> {
