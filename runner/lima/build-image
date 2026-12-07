@@ -49,7 +49,7 @@ limactl stop "$NAME"
 
 # The instance's diff disk, converted to a standalone image: this file is
 # the base every job instance is created from.
-"$QEMU_IMG" convert -O qcow2 "$HOME/.lima/$NAME/diffdisk" "$IMG.tmp"
+"$QEMU_IMG" convert -O qcow2 "$HOME/.lima/$NAME/disk" "$IMG.tmp"
 mv "$IMG.tmp" "$IMG"
 printf '{"claude_code": "%s", "image": "factory-base.qcow2", "built_at": "%s"}\n' \
   "$PIN" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LIMA_DIR/factory-base.json"
