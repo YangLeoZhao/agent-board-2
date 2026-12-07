@@ -71,6 +71,16 @@ iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 for dns in $dns_servers; do
   iptables -A OUTPUT -p udp -d "$dns" --dport 53 -j ACCEPT
   iptables -A OUTPUT -p tcp -d "$dns" --dport 53 -j ACCEPT
+  # Lima rewrites DNS before the filter sees it: its LIMADNS nat chain
+  # DNATs <dns>:53 to the host-side proxy at 192.168.5.2 on high ports,
+  # and nat OUTPUT runs before filter OUTPUT — so the plain rules above
+  # never match a real query once Lima's boot provisioning lands (they
+  # only worked in the minutes before it). Match the packet's original
+  # destination from conntrack instead; that survives the rewrite
+  # whatever ports Lima picks (found by lima-check, Dec 7, 2026: the
+  # drop log showed the queries landing on 192.168.5.2:53568/63411).
+  iptables -A OUTPUT -p udp -m conntrack --ctorigdst "$dns" --ctorigdstport 53 -j ACCEPT
+  iptables -A OUTPUT -p tcp -m conntrack --ctorigdst "$dns" --ctorigdstport 53 -j ACCEPT
 done
 
 for host in "${!HOST_IPS[@]}"; do
