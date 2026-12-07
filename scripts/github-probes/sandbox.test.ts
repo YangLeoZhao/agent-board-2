@@ -232,6 +232,19 @@ describe("flows on the fake sandbox", () => {
     }
   });
 
+  test("ready counts each state GitHub gives a PR that nothing blocks", async () => {
+    for (const readyState of ["clean", "has_hooks", "unstable"]) {
+      const s = await fakeSandbox({ readyState });
+      try {
+        const p = await pr(s.ctx, "c", { "a.txt": "1\n" });
+        await ready(s.ctx, p);
+        expect((await s.ctx.reviewer.getPr(p.number)).body.mergeable_state, readyState).toBe(readyState);
+      } finally {
+        await s.close();
+      }
+    }
+  });
+
   test("reviewState reads the review it is asked about, not the first", async () => {
     const s = await fakeSandbox({ authorCanApprove: true });
     try {

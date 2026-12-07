@@ -31,6 +31,8 @@ export interface Quirks {
   cancelConcludes: string; // 13
   ciFinishesBeforeCancel: boolean; // 13
   threadsDoNotBlock: boolean; // 14
+  // What GitHub calls a PR that nothing blocks: clean, or has_hooks or unstable.
+  readyState: string;
   commentsBlock: boolean; // 14
 }
 
@@ -59,6 +61,7 @@ export const DOCUMENTED: Quirks = {
   cancelConcludes: "cancelled",
   ciFinishesBeforeCancel: false,
   threadsDoNotBlock: false,
+  readyState: "clean",
   commentsBlock: false,
 };
 
@@ -400,7 +403,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
             merged: p.merged,
             head: { sha: head.sha, ref: p.branch },
             mergeable: unknown ? null : true,
-            mergeable_state: unknown ? "unknown" : blockedBy.length === 0 ? "clean" : !upToDate ? "behind" : "blocked",
+            mergeable_state: unknown ? "unknown" : blockedBy.length === 0 ? q.readyState : !upToDate ? "behind" : "blocked",
             requested_reviewers: visible ? p.owners.map((login) => ({ login })) : [],
             requested_teams: [],
           },
