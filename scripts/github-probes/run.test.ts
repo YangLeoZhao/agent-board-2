@@ -160,6 +160,24 @@ describe("runProbes, credentials and order", () => {
     }
   });
 
+  test("a token from one probe is scrubbed from a later probe's output", async () => {
+    const { cfg, out } = await harness();
+    let earlier = "";
+    const holds: Probe = {
+      name: "h-holds",
+      assumption: "H.",
+      async run(ctx) {
+        earlier = (await ctx.builder.getRepo()).body.echoed;
+        return { status: "pass", observed: {} };
+      },
+    };
+    const echoes: Probe = { name: "e-echoes", assumption: "E.", run: async () => ({ status: "pass", observed: { earlier } }) };
+    const results = await runProbes(cfg, [holds, echoes]);
+    expect(earlier).toBe(`Bearer ${token(1)}`);
+    expect(results[1]!.observed).toEqual({ earlier: "Bearer [scrubbed]" });
+    expect(readFileSync(join(out, "results.json"), "utf8")).not.toContain(token(1));
+  });
+
   test("results.json holds each probe's result before the next probe starts", async () => {
     const { cfg, out } = await harness();
     const reads: Probe = {

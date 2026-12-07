@@ -17,8 +17,8 @@ export const probe: Probe = {
     const conflicted = await ctx.builder.mergeBranch(conflict.name, "main");
     const conflictRefused = judge(conflicted, "mergeBranch") === "refused";
     return verdict(
-      merged.status === 201 &&
-        parents.includes(main) &&
+      // A clean merge that answered 204 has no commit to read, so its parents are empty.
+      parents.includes(main) &&
         parents.includes(clean.head) &&
         conflictRefused,
       {

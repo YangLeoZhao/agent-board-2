@@ -10,6 +10,7 @@ export interface Quirks {
   mergeIgnoresSha: boolean; // 01
   mergeIgnoresBehind: boolean; // 02
   mergeIgnoresApproval: boolean; // 03
+  refusesButMerges: boolean; // 01, 02, 03
   authorCanApprove: boolean; // 04
   appApprovalIgnored: boolean; // 04
   pushKeepsApproval: boolean; // 05
@@ -17,12 +18,18 @@ export interface Quirks {
   conflictAnswer: number; // 07
   mergeCommitLate: boolean; // 07
   mergeCommitLacksMain: boolean; // 07
+  mergeCommitLacksBranch: boolean; // 07
   squashTreeDiffers: boolean; // 08
+  deletesMergedBranches: boolean; // 08
   rerunKeepsId: boolean; // 09
   rerunSkipsPending: boolean; // 09
   compareKeepsForkPoint: boolean; // 10
+  compareStale: boolean; // 10
   tokenScopeIgnored: boolean; // 12
+  tokenRepositories: string[]; // 12
+  tokenExtraWrite: boolean; // 12
   cancelConcludes: string; // 13
+  ciFinishesBeforeCancel: boolean; // 13
   threadsDoNotBlock: boolean; // 14
   commentsBlock: boolean; // 14
 }
@@ -31,6 +38,7 @@ export const DOCUMENTED: Quirks = {
   mergeIgnoresSha: false,
   mergeIgnoresBehind: false,
   mergeIgnoresApproval: false,
+  refusesButMerges: false,
   authorCanApprove: false,
   appApprovalIgnored: false,
   pushKeepsApproval: false,
@@ -38,12 +46,18 @@ export const DOCUMENTED: Quirks = {
   conflictAnswer: 409,
   mergeCommitLate: false,
   mergeCommitLacksMain: false,
+  mergeCommitLacksBranch: false,
   squashTreeDiffers: false,
+  deletesMergedBranches: false,
   rerunKeepsId: false,
   rerunSkipsPending: false,
   compareKeepsForkPoint: false,
+  compareStale: false,
   tokenScopeIgnored: false,
+  tokenRepositories: ["o/r"],
+  tokenExtraWrite: false,
   cancelConcludes: "cancelled",
+  ciFinishesBeforeCancel: false,
   threadsDoNotBlock: false,
   commentsBlock: false,
 };
@@ -77,6 +91,8 @@ interface Pull {
   owners: string[];
   ownersHiddenReads: number;
   unknownReads: number;
+  // The head it merged at, which outlives its branch.
+  mergedHead: string | null;
 }
 
 const hash = (v: unknown) => createHash("sha1").update(JSON.stringify(v)).digest("hex");
@@ -185,6 +201,7 @@ function patch(a: string[], b: string[]): string {
 }
 
 const MAIN_FILES: Files = {
+  "app/main.py": "def answer():\n    return 42\n",
   "README.md": "sandbox\n",
   "CODEOWNERS": "/owned/ @leo\n",
   "tests/test_app.py": "def test_ok():\n    assert True\n",
@@ -201,6 +218,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     ["tr", { app: "reviewer", readOnly: false }],
   ]);
   let ids = 100;
+  // The last comparison of each branch, for the quirk compareStale.
+  const compared = new Map<string, Reply>();
   // Merge commits not yet readable, for the quirk mergeCommitLate.
   const late = new Set<string>();
 
@@ -215,14 +234,20 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
   const prOf = (branch: string) => [...pulls.values()].find((p) => p.branch === branch && p.state === "open");
 
   const startCi = (sha: string) => {
-    const text = Object.values(commits.get(sha)!.files).join("\n");
+    const files = commits.get(sha)!.files;
+    const text = Object.keys(files)
+      .filter((n) => /(^|\/)(test_[^/]*|[^/]*_test)\.py$/.test(n))
+      .map((n) => files[n])
+      .join("\n");
     const id = ids++;
     const slow = text.includes("sleep(600)");
     const outcome = text.includes("RuntimeError") ? "failure" : "success";
-    runs.push({ id, head_sha: sha, status: "queued", conclusion: null, readsLeft: slow ? null : 1, outcome });
+    if (slow && q.ciFinishesBeforeCancel)
+      runs.push({ id, head_sha: sha, status: "completed", conclusion: "success", readsLeft: 0, outcome: "success" });
+    else runs.push({ id, head_sha: sha, status: "queued", conclusion: null, readsLeft: slow ? null : 1, outcome });
   };
   const mergeable = (p: Pull) => {
-    const head = tip(p.branch);
+    const head = p.mergedHead ? commits.get(p.mergedHead)! : tip(p.branch);
     const upToDate = head.mainBase === refs.get("main");
     const run = runs.findLast((r) => r.head_sha === head.sha);
     const approved = p.reviews.some((r) => r.app === "reviewer" && r.state === "APPROVED") && !q.appApprovalIgnored;
@@ -257,7 +282,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const readOnly = !!body.permissions && Object.values(body.permissions).every((v) => v === "read") && !q.tokenScopeIgnored;
       tokens.set(token, { app: "builder", readOnly });
       const permissions = q.tokenScopeIgnored || !body.permissions ? { contents: "write", metadata: "read" } : { ...body.permissions, metadata: "read" };
-      return { status: 201, body: { token, permissions, repositories: [{ full_name: "o/r" }] } };
+      if (q.tokenExtraWrite) permissions.issues = "write";
+      return { status: 201, body: { token, permissions, repositories: q.tokenRepositories.map((full_name) => ({ full_name })) } };
     }
     if (!auth) return { status: 401, body: { message: "Bad credentials" } };
     if (req.method === "DELETE" && path === "/installation/token") return { status: 204 };
@@ -305,6 +331,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       return { status: 200, body: { sha: c.sha, tree: { sha: hash(c.files) }, parents: c.parents.map((sha) => ({ sha })) } };
     }
     if (req.method === "GET" && (x = /^\/compare\/main\.\.\.(.+)$/.exec(r))) {
+      const cached = compared.get(x[1]!);
+      if (q.compareStale && cached) return cached;
       const head = tip(x[1]!);
       const base = commits.get(q.compareKeepsForkPoint ? head.forkBase : head.mainBase)!.files;
       const names = [...new Set([...Object.keys(base), ...Object.keys(head.files)])].filter((n) => base[n] !== head.files[n]);
@@ -314,6 +342,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         sha: blob(head.files[n] ?? ""),
         patch: patch(lines(base[n]), lines(head.files[n])),
       }));
+      compared.set(x[1]!, { status: 200, body: { files } });
       return { status: 200, body: { files } };
     }
     if (req.method === "POST" && r === "/merges") {
@@ -327,7 +356,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         if (merged === "conflict") return { status: q.conflictAnswer, body: { message: "Merge conflict" } };
         if (merged !== undefined) files[n] = merged;
       }
-      const c = commit(files, q.mergeCommitLacksMain ? [ours.sha] : [ours.sha, main.sha], main.sha, ours.forkBase);
+      const parents = [q.mergeCommitLacksBranch ? null : ours.sha, q.mergeCommitLacksMain ? null : main.sha].filter((x) => x !== null);
+      const c = commit(files, parents, main.sha, ours.forkBase);
       refs.set(body.base, c.sha);
       changed(body.base, "update");
       if (q.mergeCommitLate) late.add(c.sha);
@@ -349,6 +379,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         owners: owned ? ["leo"] : [],
         ownersHiddenReads: 1,
         unknownReads: 1,
+        mergedHead: null,
       });
       startCi(head.sha);
       return { status: 201, body: { number } };
@@ -356,7 +387,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     if ((x = /^\/pulls\/(\d+)(\/.*)?$/.exec(r))) {
       const p = pulls.get(Number(x[1]))!;
       const rest = x[2] ?? "";
-      const head = tip(p.branch);
+      const head = p.mergedHead ? commits.get(p.mergedHead)! : tip(p.branch);
       if (req.method === "GET" && rest === "") {
         const { upToDate, blockedBy } = mergeable(p);
         const unknown = p.state === "open" && p.unknownReads-- > 0;
@@ -402,16 +433,21 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         return { status: 201, body: { id } };
       }
       if (req.method === "PUT" && rest === "/merge") {
-        if (body.sha !== head.sha && !q.mergeIgnoresSha)
-          return { status: 409, body: { message: "Head branch was modified. Review and try the merge again." } };
-        if (mergeable(p).blockedBy.length > 0) return { status: 405, body: { message: "Pull Request is not mergeable" } };
+        const refusal =
+          body.sha !== head.sha && !q.mergeIgnoresSha
+            ? { status: 409, body: { message: "Head branch was modified. Review and try the merge again." } }
+            : mergeable(p).blockedBy.length > 0
+              ? { status: 405, body: { message: "Pull Request is not mergeable" } }
+              : null;
+        if (refusal && !q.refusesButMerges) return refusal;
         const main = tip("main");
         const files = q.squashTreeDiffers ? { ...head.files, "extra.txt": "x" } : head.files;
         const c = commit(files, [main.sha], null, null);
         refs.set("main", c.sha);
-        Object.assign(p, { merged: true, state: "closed" });
+        Object.assign(p, { merged: true, state: "closed", mergedHead: head.sha });
+        if (q.deletesMergedBranches) refs.delete(p.branch);
         for (const other of pulls.values()) other.unknownReads = 1;
-        return { status: 200, body: { sha: c.sha, merged: true } };
+        return refusal ?? { status: 200, body: { sha: c.sha, merged: true } };
       }
     }
     if (req.method === "DELETE" && (x = /^\/pulls\/comments\/(\d+)$/.exec(r))) {

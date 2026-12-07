@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
 import { GitHubError, type Res, client } from "./github.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
-import { type Clock, type Ctx, green, judge, poll, pr, prWithTestCode, rest, reviewState, waitFor } from "./sandbox.ts";
+import { type Clock, type Ctx, green, judge, poll, pr, prWithTestCode, ready, rest, reviewState, waitFor } from "./sandbox.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -217,6 +217,16 @@ describe("flows on the fake sandbox", () => {
     try {
       const p = await prWithTestCode(s.ctx, "g", 'raise RuntimeError("x")');
       await expect(green(s.ctx, p)).rejects.toThrow(/ci concluded failure on /);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("ready waits for GitHub to call the PR mergeable, and a blocked PR is not", async () => {
+    const s = await fakeSandbox({ appApprovalIgnored: true });
+    try {
+      const p = await pr(s.ctx, "b", { "a.txt": "1\n" });
+      await expect(ready(s.ctx, p)).rejects.toThrow(/waiting for #\d+ to become mergeable; last seen: .*"mergeable_state":"blocked"/);
     } finally {
       await s.close();
     }

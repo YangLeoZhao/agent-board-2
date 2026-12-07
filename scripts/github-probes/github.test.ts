@@ -122,6 +122,13 @@ describe("client and must", () => {
     await expect(client(`http://127.0.0.1:${port}`, "builder", "t", [], 50).call("GET", "/x")).rejects.toThrow(/timeout|aborted/i);
   });
 
+  test("an error carries GitHub's answer, cut to a readable length", () => {
+    const res = { as: "b", method: "GET", path: "/x", status: 500, body: { message: "x".repeat(10_000) } };
+    const message = new GitHubError(res, [200]).message;
+    expect(message).toMatch(/^b GET \/x answered 500, expected 200: \{"message":"xxx/);
+    expect(message.length).toBeLessThan(2100);
+  });
+
   test("must accepts only the statuses named, not any success", () => {
     const res = { as: "b", method: "PUT", path: "/x", status: 200, body: {} };
     expect(must(res, 200)).toBe(res);

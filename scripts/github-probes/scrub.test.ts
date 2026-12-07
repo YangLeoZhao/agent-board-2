@@ -47,6 +47,10 @@ describe("scrub", () => {
     expect(scrub({ "Bearer secret-one": 1 }, ["secret-one"])).toEqual({ [`Bearer ${SCRUBBED}`]: 1 });
   });
 
+  test("an empty secret removes nothing", () => {
+    expect(scrub({ m: "abc" }, [""])).toEqual({ m: "abc" });
+  });
+
   test("leaves everything else alone", () => {
     const v = { sha: "a".repeat(40), n: 3, ok: true, none: null, list: ["ghs_short", "main"] };
     expect(scrub(v, [])).toEqual(v);

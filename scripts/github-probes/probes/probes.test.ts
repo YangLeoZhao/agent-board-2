@@ -48,6 +48,7 @@ describe("01 merge names the head", () => {
     expect(o.observed.named).not.toBe(o.observed.head);
   });
   test("a merge that goes through fails", async () => expect((await run(1, { mergeIgnoresSha: true })).status).toBe("fail"));
+  test("a refusal that merges anyway fails", async () => expect((await run(1, { refusesButMerges: true })).status).toBe("fail"));
   test("any other refusal is an error", async () => {
     for (const status of [401, 405, 422]) await rejects(1, off("PUT", MERGE, status));
   });
@@ -60,6 +61,7 @@ describe("02 merge behind main", () => {
     expect(o.observed).toMatchObject({ mergeable_state: "behind", merge: { status: 405 }, merged: false });
   });
   test("a merge that goes through fails", async () => expect((await run(2, { mergeIgnoresBehind: true })).status).toBe("fail"));
+  test("a refusal that merges anyway fails", async () => expect((await run(2, { refusesButMerges: true })).status).toBe("fail"));
   test("any other refusal is an error", async () => {
     let merges = 0;
     await rejects(2, (req) => (req.method === "PUT" && MERGE.test(req.path) && ++merges === 2 ? { status: 409, body: {} } : undefined));
@@ -73,6 +75,7 @@ describe("03 merge needs approval", () => {
     expect(o.observed).toMatchObject({ reviewer: { status: 405 }, builder: { status: 405 }, merged: false });
   });
   test("a merge that goes through fails", async () => expect((await run(3, { mergeIgnoresApproval: true })).status).toBe("fail"));
+  test("a refusal that merges anyway fails", async () => expect((await run(3, { refusesButMerges: true })).status).toBe("fail"));
   test("any other answer to either App is an error", async () => {
     for (const by of ["tr", "tb"]) for (const status of [401, 404, 409, 500]) await rejects(3, off("PUT", MERGE, status, by));
   });
@@ -122,6 +125,8 @@ describe("07 merge a branch", () => {
   test("a merge commit not readable at once fails", async () => expect((await run(7, { mergeCommitLate: true })).status).toBe("fail"));
   test("a commit that does not bring main in fails", async () =>
     expect((await run(7, { mergeCommitLacksMain: true })).status).toBe("fail"));
+  test("a commit that does not sit on the branch fails", async () =>
+    expect((await run(7, { mergeCommitLacksBranch: true })).status).toBe("fail"));
   test("any other answer to the clean merge is an error", async () => {
     let merges = 0;
     await rejects(7, (req) => (req.method === "POST" && req.path.endsWith("/merges") && ++merges === 1 ? { status: 422, body: {} } : undefined));
@@ -145,6 +150,8 @@ describe("08 squash tree", () => {
     expect(o.observed.merged).not.toBe(o.observed.head);
   });
   test("a different tree fails", async () => expect((await run(8, { squashTreeDiffers: true })).status).toBe("fail"));
+  test("GitHub deleting the merged branch first leaves the cleanup content", async () =>
+    expect((await run(8, { deletesMergedBranches: true })).status).toBe("pass"));
 });
 
 describe("09 rerun failed jobs", () => {
@@ -168,6 +175,8 @@ describe("10 fingerprint", () => {
   });
   test("a comparison that keeps main's changes after the update fails", async () =>
     expect((await run(10, { compareKeepsForkPoint: true })).status).toBe("fail"));
+  test("a fingerprint that does not change with the content fails", async () =>
+    expect((await run(10, { compareStale: true })).status).toBe("fail"));
 });
 
 describe("11 CODEOWNERS paths", () => {
@@ -196,6 +205,11 @@ describe("12 token scope", () => {
   });
   test("a token that keeps its write access fails, and its branch is cleaned up", async () =>
     expect((await run(12, { tokenScopeIgnored: true })).status).toBe("fail"));
+  test("a token for more than one repository, or for another, fails", async () => {
+    expect((await run(12, { tokenRepositories: ["o/r", "o/other"] })).status).toBe("fail");
+    expect((await run(12, { tokenRepositories: ["o/other"] })).status).toBe("fail");
+  });
+  test("a token with any write permission fails", async () => expect((await run(12, { tokenExtraWrite: true })).status).toBe("fail"));
   test("any other answer to the write is an error", async () => {
     for (const status of [401, 404, 422]) await rejects(12, off("POST", /\/git\/refs$/, status));
   });
@@ -209,6 +223,14 @@ describe("13 cancelled run", () => {
   });
   test("a cancelled run concluding failure fails", async () =>
     expect((await run(13, { cancelConcludes: "failure" })).status).toBe("fail"));
+  test("a run that finished before the cancel is an error, not a pass", async () => {
+    const s = await fakeSandbox({ ciFinishesBeforeCancel: true });
+    try {
+      await expect(probe(13).run(s.ctx)).rejects.toThrow(/ci completed before it could be cancelled: success/);
+    } finally {
+      await s.close();
+    }
+  });
 });
 
 describe("14 conversation resolution", () => {
