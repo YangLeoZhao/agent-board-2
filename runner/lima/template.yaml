@@ -9,6 +9,7 @@
 # (runner/lima/factory-net.service) before sshd starts. Lima's own defaults
 # mount the host home and forward the host's proxy environment; both are off.
 arch: "x86_64"
+vmType: "qemu"
 images:
   - location: "__IMAGE_URL__"
     arch: "x86_64"
