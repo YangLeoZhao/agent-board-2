@@ -60,7 +60,8 @@ async function full(tokenFile: string): Promise<void> {
   report("create", true, { startup_ms: sandbox.startupMs });
   try {
     const policy = (await sandbox.rootShell("iptables -S OUTPUT | head -n 1")).trim();
-    report("the fence is root's and up", policy === "-P OUTPUT DROP", policy);
+    const policy6 = (await sandbox.rootShell("ip6tables -S OUTPUT | head -n 1")).trim();
+    report("the fence is root's and up", policy === "-P OUTPUT DROP" && policy6 === "-P OUTPUT DROP", `${policy} / ${policy6}`);
 
     report("the agent is not the default user", (await sandbox.ssh("id -un")).trim() === "agent");
     const sudo = await sandbox.ssh("sudo -n true 2>&1 || echo REFUSED");
@@ -69,7 +70,11 @@ async function full(tokenFile: string): Promise<void> {
     report("the agent cannot change the network rule", rule.includes("REFUSED"), rule.trim());
 
     const mounts = await sandbox.ssh("mount");
-    report("no host directory is mounted", !/virtiofs|9p|sshfs|lima/i.test(mounts), null);
+    // The filesystems that carry a host directory into a Lima guest. The
+    // cidata ISO (/mnt/lima-cidata, iso9660) is Lima's own boot config,
+    // not a host mount — matching the bare word "lima" flagged it as one
+    // (lima-check, Dec 7, 2026).
+    report("no host directory is mounted", !/virtiofs|9p|sshfs|fuse/i.test(mounts), null);
     const root = await sandbox.ssh("ls /");
     report("no host path is visible", !/\b(Users|Applications|System)\b/.test(root), root.split("\n").join(" "));
     const keys = await sandbox.ssh("ls -a /home/agent/.ssh");
