@@ -1,0 +1,295 @@
+// The Lima sandbox: one virtual machine per job on Leo's Mac, from the
+// prepared image built by runner/lima/build-image. This is the sandbox the
+// design's section 9.1 describes; LocalSandbox in sandbox.ts is the test
+// stand-in that isolates nothing.
+//
+// Trust boundary: the host talks to the guest only through limactl and ssh.
+// Nothing is mounted, so no host path exists inside. Files move as tar
+// archives over ssh (runner/tar.ts on this side, GNU tar in the guest), and
+// the host never reads the guest's .git. Every process the job runs is the
+// guest user `agent`: no sudo, a locked password, the runner's ssh key as
+// its only way in. The network rule is root's, set by a systemd unit baked
+// into the image before sshd starts (runner/lima/factory-net.sh); create()
+// still checks the OUTPUT policy is DROP before it hands the sandbox out,
+// so a machine whose fence did not come up is never used.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { STDOUT_KEEP, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+
+export const AGENT = "agent";
+export const GUEST_WORK = "/home/agent/work";
+export const GUEST_JOB = "/home/agent/job";
+export const GUEST_HOME = "/home/agent/home";
+export const GUEST_PATH = "/usr/local/bin:/usr/bin:/bin";
+
+const LIMA_DIR = fileURLToPath(new URL("./lima/", import.meta.url));
+
+// A short command whose whole output is wanted: limactl, and ssh carrying a
+// tar archive or a one-line question. Long-running work goes through exec().
+export interface CmdResult {
+  code: number | null;
+  stdout: Buffer;
+}
+export type RunCmd = (argv: readonly string[], opts?: { input?: Buffer; timeoutMs?: number }) => Promise<CmdResult>;
+
+export interface LimaOptions {
+  image?: string; // the prepared image; default ~/.factory/lima/factory-base.qcow2
+  limactl?: string; // default "limactl"
+  home?: string; // the runner user's home; default os.homedir()
+  run?: RunCmd; // tests substitute a fake
+  name?: () => string; // tests substitute a counter
+}
+
+function defaultRun(argv: readonly string[], opts: { input?: Buffer; timeoutMs?: number } = {}): Promise<CmdResult> {
+  const [cmd, ...args] = argv;
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
+    const timer = opts.timeoutMs === undefined ? null : setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
+    const out: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    child.on("error", (e) => {
+      if (timer !== null) clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      if (timer !== null) clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(out) });
+    });
+    child.stdin.end(opts.input);
+  });
+}
+
+// POSIX single-quoting: the one safe way to put a string into a shell line.
+export function quote(s: string): string {
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+// The hosts file with its comments stripped: the list factory-net enforces,
+// and the list lima-check tests reachability against.
+export function allowedHosts(text: string): string[] {
+  return text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+}
+
+// The instance definition for one job: the template with the prepared
+// image's URL in place. Anything else the template says is final.
+export function renderTemplate(template: string, imageUrl: string): string {
+  if (!template.includes("__IMAGE_URL__")) throw new Error("lima template: the __IMAGE_URL__ placeholder is missing");
+  if (!template.includes("mounts: []")) throw new Error("lima template: mounts must stay empty: no host directory is mounted");
+  return template.replaceAll("__IMAGE_URL__", imageUrl);
+}
+
+export class LimaSandboxes implements Sandboxes {
+  private readonly image: string;
+  private readonly limactl: string;
+  private readonly home: string;
+  private readonly run: RunCmd;
+  private readonly nextName: () => string;
+  private counter = 0;
+
+  constructor(opts: LimaOptions = {}) {
+    this.home = opts.home ?? homedir();
+    this.image = opts.image ?? join(this.home, ".factory", "lima", "factory-base.qcow2");
+    this.limactl = opts.limactl ?? "limactl";
+    this.run = opts.run ?? defaultRun;
+    this.nextName = opts.name ?? (() => `factory-${process.pid}-${++this.counter}-${randomBytes(3).toString("hex")}`);
+  }
+
+  async create(): Promise<Sandbox> {
+    const name = this.nextName();
+    try {
+      await lstat(this.image);
+    } catch {
+      throw new Error(`the prepared Lima image is missing: ${this.image} (run runner/lima/build-image on the Mac)`);
+    }
+    const template = await readFile(join(LIMA_DIR, "template.yaml"), "utf8");
+    const yaml = renderTemplate(template, pathToFileURL(this.image).href);
+    const dir = join(this.home, ".factory", "lima");
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `instance-${name}.yaml`);
+    await writeFile(file, yaml);
+    const started = Date.now();
+    try {
+      await this.must([this.limactl, "create", "--name", name, file], 600_000, "create");
+      await this.must([this.limactl, "start", name], 900_000, "start");
+    } catch (e) {
+      await this.delete(name);
+      throw e;
+    } finally {
+      await rm(file, { force: true });
+    }
+    const sandbox = new LimaSandbox(name, {
+      limactl: this.limactl,
+      run: this.run,
+      sshConfig: join(this.home, ".lima", name, "ssh.config"),
+      startupMs: Date.now() - started,
+      cleanup: () => this.delete(name),
+    });
+    try {
+      // The fence check: the OUTPUT policy must already be DROP. The image's
+      // unit sets it before sshd starts; this proves it, per job, rather
+      // than trusting the boot order.
+      const rules = await sandbox.rootShell("iptables -S OUTPUT | head -n 1");
+      if (rules.trim() !== "-P OUTPUT DROP") throw new Error(`the sandbox's network fence is not up: OUTPUT policy is ${rules.trim() || "unknown"}`);
+      await sandbox.ssh(`mkdir -p ${GUEST_WORK} ${GUEST_JOB} ${GUEST_HOME}`);
+    } catch (e) {
+      await sandbox.destroy();
+      throw e;
+    }
+    return sandbox;
+  }
+
+  private async delete(name: string): Promise<void> {
+    await this.run([this.limactl, "delete", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
+    await rm(join(this.home, ".lima", name), { recursive: true, force: true });
+  }
+
+  private async must(argv: readonly string[], timeoutMs: number, what: string): Promise<void> {
+    const r = await this.run(argv, { timeoutMs });
+    if (r.code !== 0) throw new Error(`limactl ${what} failed (exit ${r.code})`);
+  }
+}
+
+interface LimaDeps {
+  limactl: string;
+  run: RunCmd;
+  sshConfig: string;
+  startupMs: number;
+  cleanup: () => Promise<void>;
+}
+
+export class LimaSandbox implements Sandbox {
+  readonly work = GUEST_WORK;
+  readonly job = GUEST_JOB;
+  readonly home = GUEST_HOME;
+  readonly path = GUEST_PATH;
+  readonly startupMs: number; // create to ready: counts inside the job's limit
+  private readonly name: string;
+  private readonly deps: LimaDeps;
+  private readonly groups = new Set<number>();
+  private destroyed = false;
+
+  constructor(name: string, deps: LimaDeps) {
+    this.name = name;
+    this.deps = deps;
+    this.startupMs = deps.startupMs;
+  }
+
+  // ssh as the agent user, returning stdout. The command is one shell line;
+  // callers build it from quoted parts.
+  async ssh(command: string, input?: Buffer, timeoutMs = 300_000): Promise<string> {
+    const r = await this.deps.run(this.sshArgv(command), { ...(input === undefined ? {} : { input }), timeoutMs });
+    if (r.code !== 0) throw new Error(`ssh to the sandbox failed (exit ${r.code}): ${command}`);
+    return r.stdout.toString("utf8");
+  }
+
+  // A command as root, through Lima's own shell (the instance user, whose
+  // sudo is passwordless). Only create()'s fence check and lima-check use
+  // this; a job never does.
+  async rootShell(command: string): Promise<string> {
+    const r = await this.deps.run([this.deps.limactl, "shell", this.name, "--", "sudo", "-n", "sh", "-c", command], { timeoutMs: 120_000 });
+    if (r.code !== 0) throw new Error(`a root command in the sandbox failed (exit ${r.code}): ${command}`);
+    return r.stdout.toString("utf8");
+  }
+
+  private sshArgv(command: string): string[] {
+    return [
+      "ssh", "-F", this.deps.sshConfig, "-l", AGENT,
+      "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
+      this.name, command,
+    ];
+  }
+
+  async copyIn(from: string, to: string, keep: Keep): Promise<void> {
+    const st = await lstat(from);
+    if (st.isDirectory()) {
+      const buf = packTar(await listTree(from, keep));
+      await this.ssh(`mkdir -p ${quote(to)} && tar -xp -f - -C ${quote(to)}`, buf);
+    } else if (st.isSymbolicLink()) {
+      await this.ssh(`mkdir -p ${quote(dirname(to))} && ln -s ${quote(await readlink(from))} ${quote(to)}`);
+    } else if (st.isFile()) {
+      const entry: TarEntry = { path: basename(to), type: "file", mode: st.mode, data: await readFile(from) };
+      await this.ssh(`mkdir -p ${quote(dirname(to))} && tar -xp -f - -C ${quote(dirname(to))}`, packTar([entry]));
+    }
+  }
+
+  async copyOut(from: string, to: string, keep: Keep): Promise<void> {
+    const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
+    if (isDir) {
+      const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(from)} .`));
+      if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
+      const entries = unpackTar(r.stdout).filter((e) => e.path !== ".");
+      await writeTree(entries, to, keep);
+      return;
+    }
+    const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(dirname(from))} ${quote(basename(from))}`));
+    if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
+    const [entry] = unpackTar(r.stdout);
+    if (entry === undefined) throw new Error(`copyOut: ${from} is not in the sandbox`);
+    entry.path = basename(to);
+    await writeTree([entry], dirname(to), () => true);
+  }
+
+  exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult> {
+    if (this.destroyed) return Promise.reject(new Error("sandbox destroyed"));
+    const [cmd, ...rest] = argv;
+    if (cmd === undefined) return Promise.reject(new Error("empty command"));
+    const command = remoteCommand([cmd, ...rest], opts);
+    return new Promise((resolve, reject) => {
+      const child = spawn("ssh", this.sshArgv(command).slice(1), { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      const pid = child.pid;
+      if (pid !== undefined) this.groups.add(pid);
+      let out = Buffer.alloc(0);
+      let timedOut = false;
+      child.stdout.on("data", (b: Buffer) => {
+        out = Buffer.concat([out, b]);
+        if (out.length > STDOUT_KEEP) out = out.subarray(out.length - STDOUT_KEEP);
+      });
+      // The guest's `timeout` is the real limit; this timer is the backstop
+      // for an ssh that never comes back.
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (pid !== undefined) killGroup(pid);
+      }, opts.timeoutMs + 30_000);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (pid !== undefined) this.groups.delete(pid);
+        resolve({ code, timedOut: timedOut || code === 124 || code === 137, stdout: out.toString("utf8") });
+      });
+    });
+  }
+
+  async destroy(): Promise<void> {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const pid of this.groups) killGroup(pid);
+    this.groups.clear();
+    await this.deps.run([this.deps.limactl, "stop", "--force", this.name], { timeoutMs: 120_000 }).catch(() => {});
+    await this.deps.cleanup();
+  }
+}
+
+// The one shell line an exec runs: enter the directory, set exactly the
+// given environment, and let the guest's timeout enforce the wall clock.
+export function remoteCommand(argv: readonly string[], opts: ExecOptions): string {
+  const env = Object.entries(opts.env).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
+  const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
+  return `cd ${quote(opts.cwd)} && timeout -k 5 ${secs} env -i ${env} ${argv.map(quote).join(" ")}`;
+}
+
+function killGroup(pid: number): void {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // the group has already exited
+  }
+}

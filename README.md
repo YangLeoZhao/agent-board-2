@@ -10,7 +10,7 @@ Check the specs (needs Java 11 or later):
 
     scripts/fetch-tlc.sh && scripts/tlc.sh
 
-Status: the shared types, the reducers of all three specs, `step` and the runner are built; there is no server yet.
+Status: the shared types, the reducers of all three specs, `step` and the runner are built; the runner's Lima sandbox is built and awaiting its Mac checks. There is no server yet.
 
 ## Research
 

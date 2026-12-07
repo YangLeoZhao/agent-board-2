@@ -1521,49 +1521,6 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 boundary, the steps and how a session's outcome is read. What it does not yet
 carry is below, each part deleted by the issue that builds it.
 
-### 9.1 The sandbox, and where the runner runs
-
-<!-- delete-when: runner/sandbox-lima.ts -->
-
-**The sandbox**
-
-- One per lease, started from a prepared image, destroyed after the report
-  is accepted. The image already holds the toolchain and a pinned version of
-  Claude Code, because a job's network cannot reach an installer.
-- The agent runs as a guest user that cannot become root. Lima's default
-  guest user can, so it is not that user. The network rule is set by root
-  before the agent starts, and the agent cannot change it. Without this the
-  fence around the token is a suggestion.
-- One credential, the model subscription token. No GitHub token, no server
-  credential, no access to the host's files.
-- Network: the model API's hosts, and the package registries the repository's
-  config lists. Nothing else: not GitHub, not the server.
-- It gets a copy of the tree with its own throwaway `.git`, so the model can
-  use git inside. The host never reads that `.git`. The host keeps its own
-  clone and moves only file contents between the two. This matters because git
-  metadata written inside the sandbox, such as hooks and config, would
-  otherwise run on the host under the host's token.
-
-**Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
-is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
-that escapes a container on the Mac would reach the host's identities, and a
-VM boundary is the stronger one. VM start time counts inside the job's
-wall-clock limit, so its cost shows in the metrics. Measured on this Mac, an
-Intel MacBook Pro: 53 seconds from a cached image.
-
-The runner holds a `caffeinate` assertion for as long as it runs, as V1's
-runner did, so the Mac stays awake until Leo stops the runner. It runs as the
-macOS user `fafactoryctory`, reused from V1 by Leo's choice. V1's own runner
-must not be loaded on the same Mac: after each job it kills every process of
-its job user, which would include V2's runner and its virtual machines.
-
-The consequence is stated, not hidden: the factory builds and reviews only
-while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
-with the `no-runner` fault after 10 minutes. Everything on the server keeps
-working without a runner: observation, the merge of a ticket that is already
-through review, owner commands, alerts. The protocol does not change when an
-always-on runner is added later. It is one more row in `runners`.
-
 ### 9.2 The model account
 
 <!-- delete-when: runner/account.ts -->

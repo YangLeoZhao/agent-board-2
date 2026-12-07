@@ -1,0 +1,13 @@
+[Unit]
+Description=Factory job network fence (runner/lima/factory-net.sh)
+After=network-pre.target
+Wants=network-pre.target
+Before=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/factory-net
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

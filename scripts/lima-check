@@ -1,0 +1,39 @@
+#!/bin/bash
+# The integration test of issue 14, run on the Mac as the user the runner
+# runs as (in production fafactoryctory; the instances belong to whoever
+# runs this). It proves, on the real machine, what runner/lima.test.ts can
+# only assert about the parts:
+#   1. the fence (runner/lima-check.ts): no host path, credential or key is
+#      visible inside; the agent cannot become root or touch the network
+#      rule; a session on the subscription token completes while GitHub,
+#      the installer hosts and an arbitrary host are unreachable;
+#   2. twenty create and destroy cycles leave no machine and no disk;
+#   3. the runner's tests of issue 13 pass with the Lima sandbox in place
+#      of the local one (a VM boot per test: this step takes a while).
+# Usage: scripts/lima-check [token-file]   (default ~/.factory/model-token)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TOKEN="${1:-$HOME/.factory/model-token}"
+fail=0
+step() { echo "== $*"; }
+
+command -v limactl >/dev/null || { echo "lima-check: limactl is not on PATH" >&2; exit 1; }
+[ -f "$HOME/.factory/lima/factory-base.qcow2" ] || {
+  echo "lima-check: no prepared image at ~/.factory/lima/factory-base.qcow2" >&2
+  echo "lima-check: run runner/lima/build-image first" >&2
+  exit 1
+}
+[ -f "$TOKEN" ] || { echo "lima-check: no token file at $TOKEN" >&2; exit 1; }
+
+step "the fence, the network, a session"
+node runner/lima-check.ts "$TOKEN" || fail=1
+
+step "20 create and destroy cycles"
+node runner/lima-check.ts cycles 20 || fail=1
+
+step "the runner's tests, against Lima"
+RUNNER_SANDBOX=lima npx vitest run runner/runner.test.ts runner/units.test.ts || fail=1
+
+if [ "$fail" -eq 0 ]; then echo "lima-check: PASS"; else echo "lima-check: FAIL"; fi
+exit "$fail"

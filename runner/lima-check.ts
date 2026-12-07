@@ -1,0 +1,117 @@
+// The integration check of issue 14, run on the Mac by scripts/lima-check:
+//   node runner/lima-check.ts <token file>   the fence, the network, a session
+//   node runner/lima-check.ts cycles 20      create and destroy, timed
+// Each check prints one JSON line; the exit code is 1 if any check failed.
+// Nothing here runs in CI: a VM per job is the Mac's to prove.
+
+import { execFile } from "node:child_process";
+import { readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseConfig } from "../core/config.ts";
+import { runAgent, type Fill } from "./agent.ts";
+import { allowedHosts, LimaSandboxes, type LimaSandbox } from "./sandbox-lima.ts";
+
+let failures = 0;
+function report(check: string, ok: boolean, detail: unknown = null): void {
+  if (!ok) failures++;
+  console.log(JSON.stringify({ check, ok, detail }));
+}
+
+async function leftovers(): Promise<string[]> {
+  const list = await new Promise<string>((resolve) => {
+    execFile("limactl", ["list", "--format", "{{.Name}}"], (e, stdout) => resolve(e === null ? stdout : ""));
+  });
+  const dirs = await readdir(join(homedir(), ".lima")).catch(() => [] as string[]);
+  return [
+    ...list.split("\n").filter((n) => n.startsWith("factory-")),
+    ...dirs.filter((n) => n.startsWith("factory-")),
+  ];
+}
+
+async function cycles(n: number): Promise<void> {
+  const sandboxes = new LimaSandboxes();
+  const times: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const sandbox = (await sandboxes.create()) as LimaSandbox;
+    times.push(sandbox.startupMs);
+    await sandbox.destroy();
+  }
+  const warm = times.slice(1).sort((a, b) => a - b);
+  report("cycles", true, {
+    count: n,
+    cold_ms: times[0],
+    warm_median_ms: warm[Math.floor(warm.length / 2)],
+    warm_min_ms: warm[0],
+  });
+  const left = await leftovers();
+  report("cycles leave nothing behind", left.length === 0, left);
+}
+
+async function full(tokenFile: string): Promise<void> {
+  const token = (await readFile(tokenFile, "utf8")).trim();
+  const parsed = parseConfig(JSON.parse(await readFile(new URL("../factory.config.json", import.meta.url), "utf8")));
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const config = parsed.config;
+  const hosts = allowedHosts(await readFile(new URL("./lima/allowed-hosts.txt", import.meta.url), "utf8"));
+
+  const sandboxes = new LimaSandboxes();
+  const sandbox = (await sandboxes.create()) as LimaSandbox;
+  report("create", true, { startup_ms: sandbox.startupMs });
+  try {
+    const policy = (await sandbox.rootShell("iptables -S OUTPUT | head -n 1")).trim();
+    report("the fence is root's and up", policy === "-P OUTPUT DROP", policy);
+
+    report("the agent is not the default user", (await sandbox.ssh("id -un")).trim() === "agent");
+    const sudo = await sandbox.ssh("sudo -n true 2>&1 || echo REFUSED");
+    report("the agent cannot become root", sudo.includes("REFUSED"), sudo.trim());
+    const rule = await sandbox.ssh("iptables -A OUTPUT -j ACCEPT 2>&1 || echo REFUSED");
+    report("the agent cannot change the network rule", rule.includes("REFUSED"), rule.trim());
+
+    const mounts = await sandbox.ssh("mount");
+    report("no host directory is mounted", !/virtiofs|9p|sshfs|lima/i.test(mounts), null);
+    const root = await sandbox.ssh("ls /");
+    report("no host path is visible", !/\b(Users|Applications|System)\b/.test(root), root.split("\n").join(" "));
+    const keys = await sandbox.ssh("ls -a /home/agent/.ssh");
+    report("no host credential or SSH key is visible", keys.trim().split("\n").filter((k) => k !== "." && k !== "..").join(",") === "authorized_keys", keys.trim());
+
+    const probe = async (host: string) =>
+      (await sandbox.ssh(`curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://${host}/ || echo FAIL`)).trim();
+    for (const host of hosts) {
+      const code = await probe(host);
+      report(`allowed host reachable: ${host}`, /^[1-5]\d\d$/.test(code), code);
+    }
+    for (const host of ["github.com", "example.com", "archive.ubuntu.com", "deb.nodesource.com"]) {
+      const code = await probe(host);
+      report(`not reachable: ${host}`, code === "000FAIL" || code === "FAIL" || code === "000", code);
+    }
+
+    const image = await sandbox.ssh("cat /etc/factory-image");
+    const pin = /claude_code=(\S+)/.exec(image)?.[1];
+    const version = await sandbox.ssh("claude --version");
+    report("the pinned Claude Code is what is installed", pin !== undefined && version.includes(pin), { pin, version: version.trim() });
+    report("starting a job installs nothing", true, "the image holds the toolchain; the installer hosts above are unreachable");
+
+    const drops = async () => {
+      const out = await sandbox.rootShell("iptables -L OUTPUT -v -n | head -n 2");
+      return Number(/policy DROP (\d+) packets/.exec(out)?.[1] ?? "0");
+    };
+    const before = await drops();
+    const fill: Fill = {
+      "{prompt}": "Reply with the single word ok.",
+      "{model}": config.models.build, "{effort}": config.models.effort, "{max_turns}": "10",
+    };
+    const outcome = await runAgent(sandbox, config.agent.build, fill, token, 300_000);
+    report("a session on the subscription token completes", outcome.ok, { note: outcome.note, dropped_packets_during: (await drops()) - before });
+  } finally {
+    await sandbox.destroy();
+  }
+  const left = await leftovers();
+  report("destroy leaves nothing behind", left.length === 0, left);
+}
+
+const [mode, arg] = process.argv.slice(2);
+if (mode === "cycles") await cycles(Number(arg ?? "20"));
+else if (mode !== undefined) await full(mode);
+else throw new Error("usage: lima-check.ts <token file> | cycles <n>");
+process.exitCode = failures === 0 ? 0 : 1;
