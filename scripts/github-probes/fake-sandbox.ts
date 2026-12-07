@@ -25,6 +25,7 @@ export interface Quirks {
   rerunSkipsPending: boolean; // 09
   compareKeepsForkPoint: boolean; // 10
   compareStale: boolean; // 10
+  ownersHiddenReads: number; // 11
   tokenScopeIgnored: boolean; // 12
   tokenRepositories: string[]; // 12
   tokenExtraWrite: boolean; // 12
@@ -55,6 +56,7 @@ export const DOCUMENTED: Quirks = {
   rerunSkipsPending: false,
   compareKeepsForkPoint: false,
   compareStale: false,
+  ownersHiddenReads: 1,
   tokenScopeIgnored: false,
   tokenRepositories: ["o/r"],
   tokenExtraWrite: false,
@@ -380,7 +382,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         threads: new Set(),
         comments: 0,
         owners: owned ? ["leo"] : [],
-        ownersHiddenReads: 1,
+        ownersHiddenReads: q.ownersHiddenReads,
         unknownReads: 1,
         mergedHead: null,
       });

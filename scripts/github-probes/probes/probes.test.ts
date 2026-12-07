@@ -195,6 +195,13 @@ describe("11 CODEOWNERS paths", () => {
       },
     });
   });
+  // Pins the poll window: with it cut (20s, 1ms), GitHub still has the reviewers hidden and the
+  // probe would record "no owner". At a full minute it waits long enough to record them.
+  test("records the owner when GitHub is slow to ask", async () => {
+    const o = await run(11, { ownersHiddenReads: 10 });
+    expect(o.status).toBe("answered");
+    expect(o.observed).toMatchObject({ owners: { "owned/probe-11.txt": { users: ["leo"], teams: [] } } });
+  });
 });
 
 describe("12 token scope", () => {
