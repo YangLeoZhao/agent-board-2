@@ -201,7 +201,9 @@ export class LimaSandbox implements Sandbox {
     return [
       "ssh", "-F", this.deps.sshConfig, "-l", AGENT,
       "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
-      this.name, command,
+      // Lima names the Host block in its ssh.config "lima-<instance>":
+      // the bare instance name resolves nowhere (ssh exits 255).
+      `lima-${this.name}`, command,
     ];
   }
 

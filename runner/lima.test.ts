@@ -189,6 +189,8 @@ describe("LimaSandboxes against a fake limactl", () => {
     ]);
     expect(calls[0]).toContain("--name");
     expect(calls[0]).toContain("factory-test-1");
+    // ssh must target the Host block Lima writes, "lima-<instance>".
+    expect(calls[3]).toContain("lima-factory-test-1");
     await sandbox.destroy();
     await sandbox.destroy(); // safe to call twice: no further calls
     expect(calls.map((c) => c.slice(0, 2))).toEqual([
