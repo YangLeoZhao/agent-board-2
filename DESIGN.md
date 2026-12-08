@@ -75,6 +75,7 @@ The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 | Settles | every run ends at rest or halted: no livelock, no deadlock |
 | MergedStays | merged is final |
 | CiLinear (Queue) | one re-test per turn at the front, plus one per outside merge |
+| FrontTested (Queue) | a ticket at the front has passed CI on its current head |
 | NoStarve, AllSettle (Queue) | every waiting ticket gets the slot or leaves; all settle |
 | OneLiveHolder, LeaseShape (Lease) | at most one runner holds a job's live lease |
 | NoStaleAccept (Lease) | a report from an expired lease is never accepted |
