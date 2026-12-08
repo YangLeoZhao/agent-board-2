@@ -22,6 +22,7 @@ const merge = (e: EffectRow) => e.payload as EffectPayloads["MergePr"];
 async function failThrough(w: World, e: EffectRow, delays: readonly number[]): Promise<void> {
   for (const [i, d] of delays.entries()) {
     expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: i + 1, due: w.clock.now() + d * S, error: "call-failed" });
+    if (d * S < 15 * S) expect(w.alarms.at(-1)).toBeLessThanOrEqual(w.clock.now() + d * S); // the alarm comes for it
     w.clock.advance(d * S - 1);
     await w.alarm();
     expect(row(w, e.id).attempts).toBe(i + 1); // not due a millisecond early
@@ -109,17 +110,14 @@ describe("MergePr", () => {
     w.github.failures.mergePr = 3;
     await w.alarm();
     await failThrough(w, e, ANSWER_BACKOFF_S.slice(0, 2));
-    w.github.failures.observePr = 3; // the fourth attempt's reading, its error answer's, and the fifth's
+    w.github.failures.observePr = 2; // the fourth attempt's reading, and its error answer's
     w.clock.advance(ANSWER_BACKOFF_S[2] * S);
     await w.alarm();
     expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 4, due: w.clock.now() + 40 * S });
     w.clock.advance(40 * S);
     await w.alarm();
-    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 5, due: w.clock.now() + 40 * S });
-    w.clock.advance(40 * S);
-    await w.alarm();
-    expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 6 });
-    expect(w.github.count("mergePr")).toBe(3); // given up: no merge call after the third
+    expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 5 });
+    expect(w.github.count("mergePr")).toBe(3); // given up: the fifth attempt only reads
     expect(w.events("MergeAnswered")[0]!.payload).toMatchObject({ outcome: "error" });
   });
 

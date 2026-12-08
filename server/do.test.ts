@@ -329,6 +329,16 @@ describe("the observer", () => {
     expect(w.events("MainObserved").map((e) => e.payload.main_sha)).toEqual([sha("m0"), sha("m1")]);
   });
 
+  test("the alarm is set for a PR's reading when it is the first thing due", async () => {
+    const [w, t] = await inCi();
+    const due = w.ticket(t).observe_due!;
+    w.clock.t = due - 30 * S;
+    await w.alarm(); // main is read now, and next a minute from now
+    w.clock.t = due - 10 * S;
+    await w.alarm();
+    expect(w.alarms.at(-1)).toBe(due);
+  });
+
   test("the alarm is set for a quiet ticket's next reading, and for main's", async () => {
     const [w, t] = await inCi();
     w.clock.t = w.ticket(t).observe_due!;
