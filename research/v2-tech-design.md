@@ -712,7 +712,7 @@ there and is carried out on restart.
 | `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This and the four below are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
 | `attempts` | int | |
 | `due` | ts | Not before this time. Backoff sets it |
-| `error` | text? | A code, never free text: `call-failed` |
+| `error` | text? | A code, never free text: `call-failed` (the call rejected, or passed its deadline), `answer-failed` (`apply` threw on its answer) |
 | `created_seq` | seq | The event that produced it |
 | `result_seq` | seq? | The event that recorded its result |
 
@@ -771,8 +771,10 @@ resolved. Acknowledging stops the alerts. It does not resolve the fault.
 `alerts.repeat_s` holds the offsets from the raise, then the period: `[900, 3600]`
 alerts at 0, 15, 60, 120 minutes and so on. The first alert is the raise's
 `Notify` effect; the repeats are sent by the alarm (`server/faults.ts`,
-`server/do.ts`). A failed `Notify` raises `effect-failed` with the subject
-`effect:Notify`, so a channel that is down raises one fault, not a chain.
+`server/do.ts`), from the raise's time whether or not the first went out, and a
+repeat that fails is tried again a minute later. A failed `Notify` raises
+`effect-failed` with the subject `effect:Notify`, so a channel that is down raises
+one fault, not a chain.
 
 **The alert is a GitHub issue.**
 

@@ -174,6 +174,36 @@ test("an alert channel that is down: the Notify failures raise one fault, not a 
   expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // the repeat alerts that fail are not retried at once
 });
 
+test("a fault's first alert goes out in the alarm that raises it", async () => {
+  const w = await new World().start();
+  await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github");
+  await w.alarm();
+  expect(w.alerts.sent.map((a) => a.fault.class)).toEqual(["halted"]);
+});
+
+test("a Notify that failed while its subject's fault was open raises one once that fault is resolved, whatever other faults came since", async () => {
+  const w = await new World().start();
+  const t = await w.create();
+  w.alerts.failures = 10; // the first Notify, then the alert of its own fault: five attempts each
+  await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+  const back = async () => { for (const s of [0, 5, 15, 60, 300]) (w.clock.advance(s * 1000), await w.alarm()); };
+  await back(); // N1 fails; effect:Notify is raised, and its Notify N2 starts failing
+  await back(); // N2 fails while effect:Notify is open: nothing more
+  const notify = () => Object.values(w.state.faults).filter((f) => f.subject === "effect:Notify");
+  expect(notify()).toHaveLength(1);
+  w.github.failures.postStatus = 100; // another effect fails since, and raises its own fault
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  await back();
+  await w.alarm();
+  expect(Object.values(w.state.faults).some((f) => f.subject.startsWith("effect:") && f.subject !== "effect:Notify" && f.subject !== "effect:99")).toBe(true);
+  await w.send("FaultAcked", { fault: notify()[0]!.id });
+  await w.alarm(); // resolved
+  await w.alarm();
+  expect(notify().map((f) => f.resolved_seq === null)).toEqual([false, true]);
+});
+
 test("a repeat alert that fails is tried again ALERT_RETRY_MS later, not at every alarm", async () => {
   const w = await new World().start();
   await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
@@ -355,6 +385,17 @@ describe("faultEvents", () => {
     const limited = (l: boolean) => [{ ...w.state.runners[1]!, limited: l }, { ...w.state.runners[1]!, id: 2, limited: true }];
     expect(faultEvents(tables(w, { runners: limited(true), faults: [f] }), 0, timers).map((e) => e.kind)).toEqual(["FaultRaised"]);
     expect(faultEvents(tables(w, { runners: limited(false), faults: [f] }), 0, timers).map((e) => e.kind)).toEqual(["FaultResolved", "FaultRaised"]);
+  });
+
+  test("a failed effect whose EffectFailed was not recorded is not raised again once its fault is resolved", async () => {
+    const w = await w0();
+    const e = { id: 1, kind: "PostStatus", state: "failed", ticket_id: null, payload: {}, attempts: 5, due: 0, error: "call-failed", created_seq: 4, result_seq: null } as never;
+    const resolved = fault({ class: "effect-failed", subject: "effect:1", raised_seq: 8, acked_seq: 9, resolved_seq: 10 });
+    expect(faultEvents(tables(w, { effects: [e], faults: [resolved] }), 0, timers)).toEqual([]);
+    // A Notify, whose subject is shared: a fault resolved before this one failed does not cover it.
+    const n = { ...(e as object), kind: "Notify", created_seq: 20 } as never;
+    const older = fault({ class: "effect-failed", subject: "effect:Notify", raised_seq: 10, acked_seq: 11, resolved_seq: 12 });
+    expect(faultEvents(tables(w, { effects: [n], faults: [older] }), 0, timers).map((x) => x.kind)).toEqual(["FaultRaised"]);
   });
 
   test("effect-failed: only failed effects; a failed Notify shares one subject", async () => {

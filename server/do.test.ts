@@ -4,18 +4,54 @@
 import { describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { TicketId } from "../core/types.ts";
-import { ALARM_MS, HARD_LIMIT_GRACE_MS } from "./do.ts";
+import { DatabaseSync } from "node:sqlite";
+import { ALARM_MS, HARD_LIMIT_GRACE_MS, factoryObject, type DurableState } from "./do.ts";
+import type { SqlValue } from "./sql.ts";
 import type { Sql } from "./sql.ts";
 import { init, rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, gate } from "./test/world.ts";
 
 const S = 1000;
+const MIN = 60 * S;
 
 async function world(runners = 1): Promise<[World, TicketId]> {
   const w = await new World().start(runners);
   return [w, await w.create()];
 }
+
+test("the Durable Object starts the factory, and keeps itself up for each alarm's work (waitUntil)", async () => {
+  const db = new DatabaseSync(":memory:");
+  const waited: Promise<unknown>[] = [];
+  const alarms: number[] = [];
+  const w = new World();
+  const ctx: DurableState = {
+    storage: {
+      sql: { exec: (q: string, ...b: SqlValue[]) => ({ toArray: () => db.prepare(q).all(...b) as Record<string, SqlValue>[] }) },
+      transactionSync: (fn) => {
+        db.exec("BEGIN");
+        try {
+          const r = fn();
+          db.exec("COMMIT");
+          return r;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
+      setAlarm: async (at) => void alarms.push(at),
+    },
+    blockConcurrencyWhile: (fn) => fn(),
+    waitUntil: (p) => void waited.push(p),
+  };
+  const Obj = factoryObject(() => ({ github: w.github, alerts: w.alerts, clock: w.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64) }));
+  const obj = new Obj(ctx, {});
+  await vi.waitFor(() => expect(alarms).toHaveLength(1));
+  await obj.alarm();
+  await obj.alarm();
+  expect(waited).toHaveLength(2);
+  await Promise.all(waited);
+});
 
 describe("start", () => {
   test("a new database gets the schema and a factory row; a second start keeps the data", async () => {
@@ -706,6 +742,105 @@ describe("a call that never settles, or work that throws, stops nothing else", (
     await w.restart().start();
     await w.alarm();
     expect(w.effects().find((x) => x.id === e.id)).toMatchObject({ state: "done", result_seq: answer.seq });
+  });
+
+  test("a step of the alarm that throws stops none after it: faults, tick_at and the next alarm, then the alarm throws", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github"); // a halt: a fault to raise
+    const failing: Sql = {
+      exec: (q, p) => {
+        if (q.startsWith("INSERT INTO events") && p?.includes("LeaseExpired")) throw new Error("disk full");
+        return w.db.exec(q, p);
+      },
+      transaction: (fn) => w.db.transaction(fn),
+    };
+    w.restart(failing);
+    w.clock.advance(ENV.config.timers.lease_ttl_s * S); // the lease is due to expire: the first step throws
+    await expect(w.factory.alarm()).rejects.toMatchObject({ errors: [expect.objectContaining({ message: "disk full" })] });
+    expect(Object.values(w.state.faults).map((f) => f.class)).toContain("halted");
+    expect(w.state.factory.tick_at).toBe(w.clock.now());
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now() - 1);
+  });
+
+  test("work that failed in the background is thrown by the next alarm, after its own work", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    w.github.prs.set(50 + t, { ...w.github.pr(50 + t), ci: null as never });
+    w.clock.t = w.ticket(t).observe_due!;
+    await w.factory.alarm(); // the reading is started, and throws in the background
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(1));
+    await new Promise((r) => setImmediate(r));
+    w.clock.advance(S);
+    await expect(w.factory.alarm()).rejects.toBeInstanceOf(AggregateError);
+    expect(w.state.factory.tick_at).toBe(w.clock.now());
+  });
+
+  test("settled waits for work that work started: the status a merge's answer asks for", async () => {
+    const [w, t] = await world();
+    await w.toMerging(t);
+    const post = gate();
+    const postStatus = w.github.postStatus.bind(w.github);
+    w.github.postStatus = async (p) => {
+      if (p.phase === "merged") await post.promise; // only the status that the merge's answer asks for waits
+      return postStatus(p);
+    };
+    let done = false;
+    const alarm = w.alarm().then(() => (done = true));
+    await vi.waitFor(() => expect(w.ticket(t).phase).toBe("merged"));
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    post.open();
+    await alarm;
+    expect(w.effect("PostStatus").every((e) => e.state !== "running")).toBe(true);
+  });
+
+  test("a reading that hangs is not started again, nor counted due", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    w.github.gates.observePr = new Promise(() => undefined);
+    w.clock.t = w.ticket(t).observe_due!;
+    await w.factory.alarm();
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(1));
+    w.clock.advance(10 * 60 * S);
+    await w.factory.alarm();
+    expect(w.github.count("observePr")).toBe(1);
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+  });
+
+  test("a CI timeout does not read a PR whose reading is already out", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    const at = w.ticket(t).ci_since! + ENV.config.timers.ci_timeout_s * S;
+    w.github.gates.observePr = new Promise(() => undefined);
+    w.clock.t = at - 1;
+    await w.factory.alarm(); // a sweep's reading, hung
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(1));
+    w.clock.t = at;
+    await w.factory.alarm();
+    expect(w.github.count("observePr")).toBe(1);
+  });
+
+  test("a repeat alert that hangs is not sent again while it is out", async () => {
+    const w = await new World().start();
+    await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+    const t0 = w.clock.now();
+    await w.alarm();
+    w.alerts.loseResponse = true;
+    w.clock.t = t0 + 15 * MIN;
+    await w.factory.alarm();
+    await vi.waitFor(() => expect(w.alerts.sent).toHaveLength(2));
+    w.clock.t = t0 + 61 * MIN;
+    await w.factory.alarm();
+    await new Promise((r) => setImmediate(r));
+    expect(w.alerts.sent).toHaveLength(2);
   });
 
   test("an open stuck fault whose ticket has merged since still resolves", async () => {

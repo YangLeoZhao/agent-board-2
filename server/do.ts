@@ -189,15 +189,18 @@ export class Factory {
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
   async alarm(): Promise<void> {
     const now = this.now();
-    this.guard(() => this.expireLeases());
-    this.guard(() => this.ciTimeouts(now));
-    this.guard(() => this.observer.start(now, (w) => this.spawn(w)));
-    this.guard(() => this.repeatAlerts(now));
-    this.guard(() => this.kick());
-    this.guard(() => {
-      for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
-    });
-    this.guard(() => this.kick()); // the raised faults' alerts
+    const steps = [
+      () => this.expireLeases(),
+      () => this.ciTimeouts(now),
+      () => this.observer.start(now, (w) => this.spawn(w)),
+      () => this.repeatAlerts(now),
+      () => this.kick(),
+      () => {
+        for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
+      },
+      () => this.kick(), // the raised faults' first alerts
+    ];
+    for (const step of steps) this.guard(step);
     this.x.db.exec("UPDATE factory SET tick_at = ? WHERE id = 1", [this.now()]);
     await this.schedule();
     this.raise();
@@ -210,7 +213,7 @@ export class Factory {
   // Each open fault's next repeat alert, unless one is out, or failed and waits to be tried again.
   private alerts(): [FaultId, Ts][] {
     const repeat = this.x.env.config.alerts.repeat_s;
-    return Object.values(byId<FaultRow>(this.x.db, "faults", "acked_seq IS NULL AND resolved_seq IS NULL")).flatMap((f) => {
+    return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
       const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
       const retry = this.alerting.get(f.id) ?? -Infinity;
       return at === null || retry === Infinity ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
