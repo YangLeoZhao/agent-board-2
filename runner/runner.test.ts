@@ -1,6 +1,7 @@
 // The runner end to end: `main` against local git repositories, a fake server
 // and the scripted agent. No model and no network.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -389,6 +390,24 @@ describe("the lease", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, sleep_ms: 60_000 }, { heartbeat_s: 0.3 });
     let killedAt = 0;
     const until = (async () => {
+      if (process.env.RUNNER_SANDBOX === "lima") {
+        // The pidfile and the sandboxes directory are observations
+        // through a shared filesystem, which the Lima sandbox does
+        // not have — nothing is mounted, so the guest agent's pid is
+        // a guest pid and its pidfile never reaches the host. The
+        // same fact is watched where it exists: the job's instance
+        // appears, the lease is lost, the instance is destroyed
+        // without the job proceeding. The lease is lost ~0.3s in,
+        // while the machine is still booting; the kill lands when
+        // the boot completes and the sandbox is destroyed instead of
+        // being handed out, so the bound is the boot plus teardown,
+        // not the local 300ms.
+        const names = () => execFileSync("limactl", ["list", "--format", "{{.Name}}"], { encoding: "utf8" }).split("\n").filter((s) => s.startsWith("factory-"));
+        while (names().length === 0 || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 100));
+        while (names().length > 0) await new Promise((r) => setTimeout(r, 50));
+        killedAt = Date.now();
+        return;
+      }
       while (!existsSync(pidfile) || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 10));
       const pid = Number(readFileSync(pidfile, "utf8"));
       while (alive(pid)) await new Promise((r) => setTimeout(r, 5));
@@ -396,7 +415,7 @@ describe("the lease", () => {
       while (readdirSync(join(w.work, "sandboxes")).length > 0) await new Promise((r) => setTimeout(r, 5));
     })();
     await w.run({ until });
-    expect(killedAt - w.onLiveFalse!).toBeLessThan(300);
+    expect(killedAt - w.onLiveFalse!).toBeLessThan(process.env.RUNNER_SANDBOX === "lima" ? 45_000 : 300);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
     expect(w.heartbeats).toBe(1);
