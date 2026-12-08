@@ -7,10 +7,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 TMPDIR=$tmp node_modules/.bin/vitest run
 status=$?
 left=$(ls -A "$tmp")
-rm -rf "$tmp"
 if [[ -n $left ]]; then
   echo "::error::the tests left these in the temporary directory:"
   echo "$left"
