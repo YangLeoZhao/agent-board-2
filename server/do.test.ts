@@ -303,6 +303,21 @@ describe("the observer", () => {
     await a;
   });
 
+  test("the alarm waits for its readings before it goes on", async () => {
+    const [w, t] = await inCi();
+    const hold = gate();
+    w.github.gates.observePr = hold.promise;
+    w.clock.t = w.ticket(t).observe_due!;
+    let done = false;
+    const a = w.alarm().then(() => (done = true));
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(1));
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    hold.open();
+    await a;
+    expect(done).toBe(true);
+  });
+
   test("main is read every sweep while a ticket is busy, and logged only if it changed something", async () => {
     const [w, t] = await world();
     await w.alarm();
@@ -381,6 +396,11 @@ describe("the alarm", () => {
 test("a rebuild after effects ran brings none of them back as pending", async () => {
   const [w, t] = await world();
   await w.toMerging(t);
+  const u = await w.create(); // a second ticket, whose lease a heartbeat moves
+  await w.approve(u);
+  const token = await w.lease(u);
+  w.clock.advance(1000);
+  expect(w.factory.heartbeat(w.ticket(u).job_id!, token)).toBe(true);
   w.github.failures.postStatus = 1;
   await w.alarm();
   w.factory.seen(1);

@@ -49,12 +49,10 @@ export class Observer {
     await Promise.all([...prs, ...main]);
   }
 
-  // Applies the event if it changes something. Returns whether it did.
-  private offer(e: Incoming): boolean {
+  // Applies the event if it changes something.
+  private offer(e: Incoming): void {
     const { db, env } = this.x;
-    if (!changes(load(db, env).factory, preview(db, env, e))) return false;
-    apply(db, env, e);
-    return true;
+    if (changes(load(db, env).factory, preview(db, env, e))) apply(db, env, e);
   }
 
   private async readPr(t: TicketRow, now: Ts): Promise<void> {
@@ -65,7 +63,8 @@ export class Observer {
     } catch {
       return void quiet();
     }
-    if (!this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o })) quiet();
+    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o });
+    quiet(); // a reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back
   }
 
   private async readMain(now: Ts): Promise<void> {

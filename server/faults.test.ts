@@ -280,7 +280,7 @@ describe("faultEvents", () => {
     const window = timers.no_runner_s * 1000;
     const now = 10 * window;
     const job = { ...w.state.jobs[1], id: 1, state: "queued", created_seq: 1 } as never;
-    const runner = (seen: number | null) => [{ ...w.state.runners[1]!, last_seen_at: seen }];
+    const runner = (seen: number | null) => [{ ...w.state.runners[1]!, last_seen_at: seen }, { ...w.state.runners[1]!, id: 2, last_seen_at: null }];
     const raise = (seen: number | null) => faultEvents(tables(w, { jobs: [job], runners: runner(seen) }), now, timers).length;
     expect(raise(null)).toBe(1);
     expect(raise(now - window)).toBe(1);
