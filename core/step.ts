@@ -711,7 +711,9 @@ function apply(c: Ctx): void {
       need(c.factoryAction("Halt", e.payload.reason));
       return;
     case "InvariantViolated":
-      need(c.factoryAction("Halt", "invariant"));
+      // The gravest reason: a factory already halted for another one now gives this one.
+      if (!c.factory.halted) need(c.factoryAction("Halt", "invariant"));
+      else if (c.factory.halt_reason !== "invariant") c.factory = { ...c.factory, halt_reason: "invariant" };
       return;
     case "Resumed":
       need(c.factoryAction("Resume", "owner"));

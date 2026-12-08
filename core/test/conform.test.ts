@@ -62,6 +62,33 @@ describe("conform", () => {
     await expect(check(counter(undefined, ["-1 -> 2;"]))).rejects.toThrow(/not a line of TLC/);
   });
 
+  test("a stutter label on a self-loop is left out of the check", async () => {
+    const r = await check(counter([["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Reset", "-1"], ["3", "Wait", "3"]]), { stutter: ["Wait"] });
+    expect(r.failures).toEqual([]);
+    expect(r.labels).toEqual({ Inc: 2, Reset: 1, Wait: 1 });
+  });
+
+  test("a stutter label on an edge between two states throws, naming the edge", async () => {
+    const g = counter([["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Reset", "-1"], ["2", "Wait", "3"]]);
+    await expect(check(g, { stutter: ["Wait"] })).rejects.toThrow(/a Wait edge that is not a self-loop: 2 -> 3$/);
+  });
+
+  test("only: a wrong other action passes, a wrong only action fails", async () => {
+    const wrongReset = { ...reset, fn: (s: X) => (s.x >= 1 ? { x: 0 } : null) };
+    const wrongInc = { ...inc, fn: (s: X) => (s.x < 1 ? { x: s.x + 1 } : null) };
+    expect((await check(counter(), { actions: [inc, wrongReset], only: "Inc" })).failures).toEqual([]);
+    expect((await check(counter(), { actions: [wrongInc, reset], only: "Inc" })).failures.map((f) => [f.action, f.state])).toEqual([["Inc", "2"]]);
+  });
+
+  test("only: an edge label that names no action still fails", async () => {
+    const r = await check(counter([["-1", "Inc", "2"], ["2", "Inc", "3"], ["3", "Next", "-1"]]), { only: "Inc" });
+    expect(r.failures).toEqual([{ action: "Next", state: "graph", at: "", extra: [], missing: ["1 edges labelled Next, which names no action"] }]);
+  });
+
+  test("only: a name that is no action throws", async () => {
+    await expect(check(counter(), { only: "Inc2" })).rejects.toThrow(/only: Inc2 names no action/);
+  });
+
   test("a wrong init is reported", async () => {
     const r = await check(counter(), { init: [{ x: 1 }] });
     expect(r.failures).toEqual([{ action: "Init", state: "init", at: "", extra: ['{"x":1}'], missing: ['{"x":0} (TLC state -1)'] }]);
@@ -84,14 +111,14 @@ describe("conform with model-only variables", () => {
   const push: Action<X> = { name: "Push", params: [], fn: (s: X) => ({ x: 1 - s.x }) };
   const run = (p: Action<X>) => conform<X>({ graph, decode: decodeX, actions: [flip, p], init: [{ x: 0 }], ignore: ["n"] });
 
-  test("ignore collapses states and the check still passes where nothing is bounded", async () => {
-    const r = await conform<X>({ graph, decode: decodeX, actions: [flip], init: [{ x: 0 }], ignore: ["n"], stutter: ["Push"] });
+  test("ignore collapses states and the check still passes", async () => {
+    const r = await run({ ...push, bound: (v) => num(v.get("n")) < 1 });
     expect(r.failures).toEqual([]);
     expect(r).toMatchObject({ states: 4, distinct: 2 });
   });
 
   test("without ignore, the decoder rejects n", async () => {
-    await expect(conform<X>({ graph, decode: decodeX, actions: [flip], stutter: ["Push"] })).rejects.toThrow(/decodeX: variables/);
+    await expect(conform<X>({ graph, decode: decodeX, actions: [flip, push] })).rejects.toThrow(/decodeX: variables/);
   });
 
   test("without a bound, the code's Push is extra where TLC's counter is spent", async () => {
@@ -103,6 +130,13 @@ describe("conform with model-only variables", () => {
     const r = await run({ ...push, bound: (v) => num(v.get("n")) < 1 });
     expect(r.failures).toEqual([]);
     expect(r.bounded).toEqual({ Push: 2 });
+  });
+
+  test("only: bounded counts only the checked action", async () => {
+    const bounded = { ...push, bound: (v: TlaState) => num(v.get("n")) < 1 };
+    const runOnly = (only: string) => conform<X>({ graph, decode: decodeX, actions: [flip, bounded], init: [{ x: 0 }], ignore: ["n"], only });
+    expect((await runOnly("Push")).bounded).toEqual({ Push: 2 });
+    expect((await runOnly("Flip")).bounded).toEqual({});
   });
 
   test("a bound that is false where TLC has an edge fails", async () => {
