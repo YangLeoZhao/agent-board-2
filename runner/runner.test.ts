@@ -373,6 +373,31 @@ describe("what the agent sees", () => {
     const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
     expect(files).toEqual([".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "only.txt"]);
   }, T);
+
+  test("a ci-failed build receives failing job logs, capped and scrubbed of tokens, and tolerates fetch errors", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
+    const big = `${"noise\n".repeat(20_000)}FAIL src/a.test.ts\nleaked model-token-for-tests and ghs_first\n`;
+    w.jobLogs.set(101, big);
+    w.jobLogs.set(102, 502);
+    const dumped = join(w.dir, "seen-ci-logs.txt");
+    w.grant(
+      "build",
+      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [101, 102] } },
+    );
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    const text = readFileSync(dumped, "utf8");
+    expect(text).toContain("=== run 101 ===");
+    expect(text).toContain("FAIL src/a.test.ts");
+    expect(text).toContain("=== run 102 ===");
+    expect(text).toContain("Could not fetch CI log");
+    expect(text).not.toContain("model-token-for-tests");
+    expect(text).not.toContain("ghs_first");
+    expect(text).toContain("[REDACTED]");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024 + 1);
+  }, T);
 });
 
 describe("the lease", () => {

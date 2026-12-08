@@ -52,6 +52,7 @@ export class World {
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
   onLiveFalse: number | null = null; // when the server first answered `live: false`
   pulls: Pr[] = [];
+  jobLogs = new Map<number, string | number>(); // job id -> plain text or HTTP error status
   githubToken = "ghs_first";
   githubAuth: string[] = []; // the token on each GitHub call
   failPulls = false;
@@ -205,6 +206,17 @@ export class World {
       const pr = { number: 57 + this.pulls.length, head, base, title };
       this.pulls.push(pr);
       return send(201, pr);
+    }
+    const logsPrefix = `/repos/${REPO}/actions/jobs/`;
+    if (req.url?.startsWith(logsPrefix) && req.url.endsWith("/logs")) {
+      this.githubAuth.push(auth.replace(/^Bearer /, ""));
+      const id = Number(req.url.slice(logsPrefix.length, -"/logs".length));
+      const entry = this.jobLogs.get(id);
+      if (entry === undefined) return send(404);
+      if (typeof entry === "number") return send(entry);
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end(entry);
+      return;
     }
     send(404);
   }

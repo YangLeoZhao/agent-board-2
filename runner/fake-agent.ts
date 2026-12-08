@@ -4,7 +4,7 @@
 // says what to do; the output is stream-json ending in a `result` line. It
 // uses no model and no network.
 
-import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 interface Script {
@@ -14,6 +14,7 @@ interface Script {
   links?: Record<string, string>; // symlinks, path to target
   plant?: string; // plant a hook and config in the tree's .git that create this file
   list?: boolean; // the result text lists the tree, the job files and the environment
+  dump_job?: { name: string; to: string }; // copy `../job/<name>` to `<to>`
   pidfile?: string;
   sleep_ms?: number;
   exit?: number;
@@ -43,6 +44,9 @@ for (const [path, target] of Object.entries(script.links ?? {})) symlinkSync(tar
 if (script.plant !== undefined) plant(script.plant);
 if (script.sleep_ms !== undefined) await new Promise((r) => setTimeout(r, script.sleep_ms));
 
+if (script.dump_job !== undefined) {
+  writeFileSync(script.dump_job.to, readFileSync(join(job, script.dump_job.name), "utf8"));
+}
 let result = script.result ?? "done";
 if (script.list === true) {
   result = JSON.stringify({ tree: walk("."), job: walk(job), env: Object.keys(process.env).sort() });

@@ -123,7 +123,14 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
-      await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "context.json": JSON.stringify(inputs.context, null, 2) });
+      const files: Record<string, string> = {
+        "ticket.md": ticketText(inputs),
+        "context.json": JSON.stringify(inputs.context, null, 2),
+      };
+      if (inputs.context.cause === "ci-failed") {
+        files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
+      }
+      await jobFiles(d, sandbox, files);
       return { sandbox, fill, before };
     });
 
@@ -244,6 +251,42 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
   if (!outcome.ok) throw new StepFailed("model", "the session failed", outcome);
   return outcome;
+}
+
+export const CI_LOG_MAX_BYTES = 64 * 1024;
+
+// Fetches the tail of each failing job's log for a `ci-failed` build. Never
+// fails the job if GitHub cannot be reached, caps size, and scrubs secrets.
+async function ciLogsText(d: JobDeps, runs: readonly number[]): Promise<string> {
+  if (runs.length === 0 || d.pulls.jobLog === undefined) {
+    return "CI logs could not be fetched: no failing runs recorded.\n";
+  }
+  const perRun = Math.max(1024, Math.floor(CI_LOG_MAX_BYTES / runs.length));
+  const parts: string[] = [];
+  for (const id of runs) {
+    try {
+      const raw = await d.pulls.jobLog(id);
+      const scrubbed = scrubSecrets(raw, [d.modelToken, d.githubToken()]);
+      parts.push(`=== run ${id} ===\n${tailUtf8(scrubbed, perRun)}`);
+    } catch (e) {
+      parts.push(`=== run ${id} ===\nCould not fetch CI log (${e instanceof Error ? e.message : String(e)}).`);
+    }
+  }
+  return tailUtf8(parts.join("\n\n"), CI_LOG_MAX_BYTES) + "\n";
+}
+
+function scrubSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
+  return out;
+}
+
+function tailUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let start = buf.length - maxBytes;
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+  return buf.subarray(start).toString("utf8");
 }
 
 function ticketText(inputs: JobInputs): string {

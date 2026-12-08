@@ -75,6 +75,8 @@ export class Git {
 export interface PullRequests {
   // The number of the open PR from `branch`, opening one if there is none.
   findOrOpen(branch: string, title: string): Promise<number>;
+  // Plain-text log of one Actions job (check-run id), if available.
+  jobLog?(jobId: number): Promise<string>;
 }
 
 export class GitHubPulls implements PullRequests {
@@ -96,6 +98,29 @@ export class GitHubPulls implements PullRequests {
     const open = await this.call("GET", `pulls?head=${head}&state=open&per_page=100`);
     if (Array.isArray(open) && open.length > 0) return number(open[0]);
     return number(await this.call("POST", "pulls", { title, head: branch, base: this.base, body: "" }));
+  }
+
+  async jobLog(jobId: number): Promise<string> {
+    const res = await fetch(`${this.api}/repos/${this.repo}/actions/jobs/${jobId}/logs`, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${this.token()}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) throw new Error(`GitHub jobLog ${jobId}: redirect without location`);
+      // Follow the signed log URL without forwarding the GitHub token.
+      const blob = await fetch(location, { signal: AbortSignal.timeout(30_000) });
+      if (!blob.ok) throw new Error(`GitHub jobLog ${jobId}: ${blob.status}`);
+      return blob.text();
+    }
+    if (!res.ok) throw new Error(`GitHub jobLog ${jobId}: ${res.status}`);
+    return res.text();
   }
 
   private async call(method: string, path: string, body?: object): Promise<unknown> {
