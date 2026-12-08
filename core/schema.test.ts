@@ -1,23 +1,12 @@
-// The types must not drift from the schema. This reads the SQL of design §8
-// (server/schema.sql once that file replaces it) and checks every
-// CHECK (x IN (...)) list against its enum array, and every column's name and
-// nullability against the row types.
+// The types must not drift from the schema. This reads server/schema.sql and
+// checks every CHECK (x IN (...)) list against its enum array, and every
+// column's name and nullability against the row types.
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as T from "./types.ts";
 
-const root = new URL("../", import.meta.url);
-
-function schemaSql(): string {
-  const file = new URL("server/schema.sql", root);
-  if (existsSync(file)) return readFileSync(file, "utf8");
-  const doc = readFileSync(new URL("research/v2-tech-design.md", root), "utf8");
-  const section = doc.slice(doc.indexOf("\n## 8. Storage"), doc.indexOf("\n## 9. "));
-  const sql = /```sql\n([\s\S]*?)```/.exec(section)?.[1];
-  if (sql === undefined) throw new Error("no sql block in design §8");
-  return sql;
-}
+const schemaSql = (): string => readFileSync(new URL("../server/schema.sql", import.meta.url), "utf8");
 
 interface Table {
   columns: Map<string, { nullable: boolean }>;
