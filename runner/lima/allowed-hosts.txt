@@ -1,0 +1,19 @@
+# The hosts a job's network may reach, one per line. Baked into the prepared
+# image by runner/lima/build-image (as /etc/factory-allowed-hosts) and enforced
+# there by root's firewall script: HTTPS (tcp 443) to these hosts, DNS to the
+# guest's resolver, and nothing else. Not GitHub, not the factory server.
+# Changing this list means rebuilding the image.
+#
+# Measured for a Claude Code session on a subscription token, with
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 (the runner always sets it, so
+# telemetry, update and error-reporting hosts are never contacted):
+#   api.anthropic.com       the model API, and the OAuth token endpoint
+#   console.anthropic.com   the OAuth sign-in and refresh endpoint
+# The registries below are for the jobs themselves (design section 9.1: the
+# package registries the repository's config lists). The prepared image holds
+# the toolchain, so these serve a job's own dependency installs, never the
+# sandbox's: the Ubuntu archive and the NodeSource repo stay unreachable.
+#   registry.npmjs.org      npm, for this repository's `npm ci`
+api.anthropic.com
+console.anthropic.com
+registry.npmjs.org

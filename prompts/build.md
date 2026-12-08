@@ -5,7 +5,7 @@ why this build started, in its `cause` field:
 - `approve`: do what the ticket asks.
 - `review-changes`: a review asked for changes. Each of its `findings` names a file, a line
   and the problem. Address exactly those, and keep the rest of the change as it is.
-- `ci-failed`: CI failed on commit `sha`. You cannot see its logs, so run the tests yourself,
+- `ci-failed`: CI failed on commit `sha`. Read `../job/ci-logs.txt`, run the tests yourself,
   find the failure and fix it.
 - `conflict`: main has been merged in and some files hold conflict markers. Resolve every one
   so that both main's change and the ticket's change survive.

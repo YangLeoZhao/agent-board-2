@@ -10,8 +10,9 @@
 (* freshness flags: the only question ever asked of a version is "is it   *)
 (* the current one?".                                                      *)
 (*                                                                         *)
-(* Merging is serialized. A ticket waits in "queued" for the merge slot,  *)
-(* and only the slot holder may update its branch or call the merge.      *)
+(* Merging is serialized. A ticket waits in "queued" for the merge slot;  *)
+(* only the slot holder may update a queued/merge branch or call the      *)
+(* merge. A ticket retrying CI when behind main may also update once.     *)
 (* Queue.tla shows the slot is exclusive and that every waiter gets it.   *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -30,7 +31,7 @@ CONSTANTS
     MaxRevoke,   \* times the owner withdraws an approval on GitHub
     StrictBase,  \* GitHub refuses to merge a head that is behind main
     PinnedMerge, \* the merge call names the head SHA it was decided for
-    HaltGates    \* a halted factory issues no merge call
+    HaltGates    \* a halted factory issues no merge call or branch update
 ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxEdit, MaxStop, MaxHalt, MaxPush,
            MaxAdvance, MaxClose, MaxRed, MaxRevoke} \subseteq Nat
        /\ {StrictBase, PinnedMerge, HaltGates} \subseteq BOOLEAN
@@ -57,7 +58,7 @@ VARIABLES
     nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
                 \* bounds on what humans and other people do
     mrec,       \* ghost: the facts at the moment of the merge
-    breach      \* ghost: a merge call was issued while halted
+    breach      \* ghost: a merge call or branch update was issued while halted
 
 env  == <<pr, ci, ciRetried, upToDate, ownerLane, ownerOk>>
 cnt  == <<nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke>>
@@ -281,9 +282,11 @@ CiPass ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
 
-\* The first failure on a head is free: run CI once more on the same head.
+\* The first failure on a head is free: run CI once more on the same head
+\* when it is up to date; if main moved, UpdateBranch brings main in instead.
 CiRetry ==
-    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ~ciRetried /\ ~halted
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ~ciRetried /\ upToDate
+    /\ ~halted
     /\ ci' = "pending" /\ ciRetried' = TRUE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
                    ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work,
@@ -317,8 +320,8 @@ CiEnv ==
     /\ UNCHANGED <<approved, specOk, pr, ciRetried, upToDate, ownerLane, ownerOk,
                    revOk, revAt, pinned, halted, work, cnt, mrec, breach>>
 
-\* A result was thrown away (Baseline) and main did not move: ask for CI again.
-\* If main moved, UpdateBranch brings the fix in first.
+\* A result was thrown away (Baseline): ask for CI again when up to date.
+\* If main moved, UpdateBranch brings main in instead.
 CiAgain ==
     /\ phase = "ci" /\ pr = "open" /\ ci = "none" /\ upToDate /\ ~halted
     /\ ci' = "pending"
@@ -363,17 +366,20 @@ SlotGrant ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
 
-\* Either the slot holder is behind main, or a ticket resuming from Baseline
-\* needs the fix that landed on main before CI runs again.
+\* Ready for a branch update: either the slot holder before merging, or a
+\* ticket in ci whose head is behind main when retrying CI (after Baseline or
+\* a first failure). Waiting tickets in queued/owner never update.
 NeedsUpdate ==
-    /\ \/ (phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone)
-       \/ (phase = "ci" /\ ci = "none")
-    /\ pr = "open" /\ ~upToDate /\ ~halted
+    /\ pr = "open" /\ ~upToDate
+    /\ \/ phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone
+       \/ phase = "ci" /\ (ci = "none" \/ (ci = "fail" /\ ~ciRetried))
 
 \* Bring main into the PR: a new head with the same own diff, so the review
 \* stands, and CI runs again. GitHub may dismiss the owner's approval.
 UpdateBranch ==
     /\ NeedsUpdate
+    /\ HaltGates => ~halted
+    /\ breach' = (breach \/ halted)
     /\ \/ /\ upToDate' = TRUE /\ NewHead /\ pinned' = FALSE
           /\ ownerOk' \in {ownerOk, FALSE}
           /\ Go("ci", slot)
@@ -381,17 +387,19 @@ UpdateBranch ==
        \/ /\ Rework  \* a conflict: a build resolves it
           /\ UNCHANGED <<upToDate, ci, ciRetried, pinned, ownerOk>>
     /\ UNCHANGED <<approved, specOk, pr, ownerLane, revOk, revAt, halted, envs,
-                   cnt, mrec, breach>>
+                   cnt, mrec>>
 
 \* GitHub fails to update the branch for a reason the factory does not model.
 \* That is an environment failure: try again on that budget, then park.
 UpdateError ==
     /\ NeedsUpdate
+    /\ HaltGates => ~halted
+    /\ breach' = (breach \/ halted)
     /\ IF envs < MaxEnv
        THEN envs' = envs + 1 /\ UNCHANGED <<phase, job, jobFresh, slot>>
        ELSE Go("parked", FALSE) /\ UNCHANGED envs
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
-                   cnt, mrec, breach>>
+                   cnt, mrec>>
 
 \* The merge call names the head SHA. Note what is NOT checked here: the
 \* approval. Edits and stops cancel work instead (Hold), and the invariants
@@ -517,11 +525,13 @@ MergeRecorded == (phase = "merged") <=> mrec.set
 \* the factory's own branch update.
 SlotShape == /\ phase \in {"merge", "merging"} => slot
              /\ slot => phase \in {"merge", "ci", "merging"}
-NoHaltBreach == ~breach  \* no merge call is issued while halted
+NoHaltBreach == ~breach  \* no merge call or branch update starts while halted
 
 \* Every run ends at rest, or halted by a human: no livelock, no deadlock.
 Settles == <>[](phase \in Rest \/ halted)
 MergedStays == [][phase = "merged" => phase' = "merged"]_vars
+\* Only SlotGrant can give a ticket the merge slot.
+SlotFromGrant == [][(~slot /\ slot') => (phase = "queued" /\ phase' = "merge")]_vars
 
 \* Reachability: TLC must find a state violating this (an owner-lane merge).
 NeverOwnerMerge == ~(mrec.set /\ ownerLane)

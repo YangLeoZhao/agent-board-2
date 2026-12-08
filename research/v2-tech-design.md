@@ -281,7 +281,7 @@ stateDiagram-v2
     ci --> review: CiPass, not reviewed
     ci --> queued: CiPass, reviewed
     ci --> merge: CiPass, slot held
-    ci --> build: CiBlame
+    ci --> build: CiBlame, UpdateBranch conflict
     review --> queued: ReviewApprove
     review --> ci: verdict for a stale head
     review --> build: ReviewChanges
@@ -629,8 +629,10 @@ Readings that change nothing are not logged. Only `observed_at` moves.
 
 ### 3.9 Merge slot and queue
 
-The merge slot is the right to do three things: bring main into a PR branch,
-run CI on the result, and call the merge. One ticket holds it at a time.
+The merge slot is the right to do three things once a ticket is ready: bring
+main into its PR branch, run CI on the result, and call the merge. One ticket
+holds it at a time. (A ticket still in `ci` retrying after a `Baseline` halt or
+a first failure may also update its branch once if main moved.)
 
 The queue is not a table. It is the tickets in phase `queued`, ordered by
 `queued_seq`. The slot is the `slot` column, and a unique index allows one row
@@ -872,7 +874,7 @@ own time and turn limits. A push to the PR by someone else can add a review on t
 | Identity | Held by | Can | Cannot |
 |---|---|---|---|
 | **Owner** | Leo | Every owner command (§7.1). Approve code-owner paths on GitHub | |
-| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write | Push PR branches, open PRs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
+| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write; Actions, read | Push PR branches, open PRs, download failed CI job logs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
 | **Reviewer App** | Private key on the server only. Permissions: Contents, Pull requests, Commit statuses, Actions and Issues, read and write, and Checks, read. Actions is what lets it rerun CI. Issues is what lets it open alerts | Approve a PR, call the merge, rerun CI, open and close alert issues | Leave the server. No runner ever holds it |
 | **Runner** | One credential per runner | Ask for work, heartbeat, report, for its own leases | Read tickets it does not hold, send owner commands |
 | **Model login** | A Claude subscription token, in a file on the runner's host that only the runner's user can read. The runner passes it into the sandbox for the length of a job | Run model sessions on the subscription | Reach GitHub or the server: the sandbox has no network route to either |
@@ -1117,7 +1119,7 @@ often the owner is asked twice.
 |---|---|---|---|
 | A flaky test | `fail`, then `pass` on the rerun | `CIDone` fail, `CiRetry`, `CIDone` pass, `CiPass` | none |
 | The change is wrong | `fail` twice, and main is green | `CiRetry`, `CiBlame` | one rework |
-| Main is broken | `fail` twice, and main is red | `CiRetry`, `Baseline` | none. The factory halts and alerts. After the owner resumes, `CiAgain` asks for CI once more |
+| Main is broken | `fail` twice, and main is red | `CiRetry`, `Baseline` | none. The factory halts and alerts. After the owner resumes, `UpdateBranch` brings main in if main moved (otherwise `CiAgain` asks for CI once more); a ticket that failed once while main was broken also updates via `UpdateBranch` if behind |
 | CI itself broke: timed out, cancelled, never started | `error` | `CiEnv` | one environment retry |
 
 Main is also read on its own schedule. If it turns red while no ticket is
@@ -1173,7 +1175,8 @@ it.
   `merged-outside`, and a fault. The factory did not gate that merge and does
   not claim it.
 - **A person merges something else into main.** `MainAdvances` on each ticket
-  as it is next read. Only the slot holder acts on it.
+  as it is next read. Waiting tickets ignore it; only the slot holder (or a
+  ticket in `ci` retrying after a `Baseline` halt or first failure) acts on it.
 
 ---
 
@@ -1233,8 +1236,9 @@ The job chosen is the oldest queued review job, or if there is none the oldest
 queued build job. Reviews go first because a review is short and its ticket is
 one step from the queue. The GitHub token is created before the transaction
 that issues the lease, so a failure to create one never spends a lease. For a
-build it can write to the repository's branches and pull requests. For a
-review it can only read.
+build it can write to the repository's branches and pull requests, and read
+Actions (to download failed CI job logs) — nothing wider. For a review it can
+only read.
 
 A runner that sends `limited: true` is recorded as limited and always gets
 `204`. The first request without it clears the flag. The model login is not
@@ -1296,49 +1300,6 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 `runner/` is the reference for the runner: its file headers carry the trust
 boundary, the steps and how a session's outcome is read. What it does not yet
 carry is below, each part deleted by the issue that builds it.
-
-### 9.1 The sandbox, and where the runner runs
-
-<!-- delete-when: runner/sandbox-lima.ts -->
-
-**The sandbox**
-
-- One per lease, started from a prepared image, destroyed after the report
-  is accepted. The image already holds the toolchain and a pinned version of
-  Claude Code, because a job's network cannot reach an installer.
-- The agent runs as a guest user that cannot become root. Lima's default
-  guest user can, so it is not that user. The network rule is set by root
-  before the agent starts, and the agent cannot change it. Without this the
-  fence around the token is a suggestion.
-- One credential, the model subscription token. No GitHub token, no server
-  credential, no access to the host's files.
-- Network: the model API's hosts, and the package registries the repository's
-  config lists. Nothing else: not GitHub, not the server.
-- It gets a copy of the tree with its own throwaway `.git`, so the model can
-  use git inside. The host never reads that `.git`. The host keeps its own
-  clone and moves only file contents between the two. This matters because git
-  metadata written inside the sandbox, such as hooks and config, would
-  otherwise run on the host under the host's token.
-
-**Where the runner runs.** On Leo's Mac for now (§15, D1). The sandbox there
-is one Lima virtual machine per job, as Leo confirmed on Dec 6, 2026: a job
-that escapes a container on the Mac would reach the host's identities, and a
-VM boundary is the stronger one. VM start time counts inside the job's
-wall-clock limit, so its cost shows in the metrics. Measured on this Mac, an
-Intel MacBook Pro: 53 seconds from a cached image.
-
-The runner holds a `caffeinate` assertion for as long as it runs, as V1's
-runner did, so the Mac stays awake until Leo stops the runner. It runs as the
-macOS user `fafactoryctory`, reused from V1 by Leo's choice. V1's own runner
-must not be loaded on the same Mac: after each job it kills every process of
-its job user, which would include V2's runner and its virtual machines.
-
-The consequence is stated, not hidden: the factory builds and reviews only
-while the Mac is awake. That is the normal `runner:none-online` state (§3.6),
-with the `no-runner` fault after 10 minutes. Everything on the server keeps
-working without a runner: observation, the merge of a ticket that is already
-through review, owner commands, alerts. The protocol does not change when an
-always-on runner is added later. It is one more row in `runners`.
 
 ### 9.2 The model account
 

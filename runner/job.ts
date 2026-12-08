@@ -22,7 +22,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
-import { Git, type PullRequests } from "./git.ts";
+import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
 export interface JobDeps {
@@ -34,6 +34,8 @@ export interface JobDeps {
   workDir: string; // a fresh host directory for this job
   gitUrl: string; // the remote of `inputs.repo`
   githubToken: () => string;
+  githubTokens?: () => readonly string[]; // every GitHub token held during this job, for scrubbing
+  logTimeoutMs?: number; // total wall-clock bound for fetching all CI logs
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
 }
@@ -63,16 +65,29 @@ const parts = (rel: string) => rel.split("/").map((p) => p.normalize("NFC").repl
 const WITHHELD = new Set([".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]);
 // A review also leaves out every instruction file, so a change cannot
 // instruct its own reviewer.
-const INSTRUCTIONS = new Set(["claude.md", "claude.local.md"]);
+const INSTRUCTIONS = new Set([
+  "claude.md", "claude.local.md", "agents.md", "agents.local.md", "agents.override.md",
+  ".cursorrules", ".windsurfrules",
+]);
+const INSTRUCTION_DIRS = new Set([".claude", ".cursor"]);
+const INSTRUCTION_PATHS = new Set([".github/copilot-instructions.md"]);
 
-export const keepBuild: Keep = (rel) => {
+// prune: the guest's .git (the throwaway repo jobFiles makes, and anything
+// the agent puts in it) is never brought back, so it is not shipped back:
+// it would count against the Lima sandbox's archive bound for nothing.
+export const keepBuild: Keep = Object.assign((rel: string) => {
   const p = parts(rel);
   return !p.includes(".git") && !WITHHELD.has(p.join("/"));
-};
+}, { prune: [".git"] });
 
 export const keepReview: Keep = (rel) => {
   const p = parts(rel);
-  return keepBuild(rel) && !p.includes(".claude") && !INSTRUCTIONS.has(p.at(-1)!);
+  const joined = p.join("/");
+  return keepBuild(rel)
+    && !p.some((seg) => INSTRUCTION_DIRS.has(seg))
+    && !INSTRUCTIONS.has(p.at(-1)!)
+    && !INSTRUCTION_PATHS.has(joined)
+    && !joined.startsWith(".github/instructions/");
 };
 
 const all: Keep = () => true;
@@ -123,7 +138,14 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
-      await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "context.json": JSON.stringify(inputs.context, null, 2) });
+      const files: Record<string, string> = {
+        "ticket.md": ticketText(inputs),
+        "context.json": JSON.stringify(inputs.context, null, 2),
+      };
+      if (inputs.context.cause === "ci-failed") {
+        files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
+      }
+      await jobFiles(d, sandbox, files);
       return { sandbox, fill, before };
     });
 
@@ -133,7 +155,8 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await sandbox.copyOut(sandbox.work, out, keepBuild);
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
-      const changed = changes(before, await manifest(git.dir, keepBuild));
+      const ignored = await ignoredPaths(git);
+      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
@@ -246,6 +269,61 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
   return outcome;
 }
 
+export const CI_LOG_MAX_BYTES = 64 * 1024;
+const CI_LOG_MAX_RUNS = 32;
+
+// Fetches the tail of each failing job's log for a `ci-failed` build. Never
+// fails the job if GitHub cannot be reached, bounds total time and size, and
+// scrubs secrets before trimming.
+export async function ciLogsText(
+  d: Pick<JobDeps, "pulls" | "modelToken" | "githubToken" | "githubTokens" | "signal" | "logTimeoutMs">,
+  runs: readonly number[],
+  maxBytes: number = CI_LOG_MAX_BYTES,
+): Promise<string> {
+  if (d.pulls.jobLog === undefined) {
+    return "CI logs could not be fetched: log fetching is not configured.\n";
+  }
+  if (runs.length === 0) {
+    return "CI logs could not be fetched: no failing runs recorded.\n";
+  }
+  const timeoutMs = d.logTimeoutMs ?? CI_LOG_DEFAULT_TIMEOUT_MS;
+  const totalTimeout = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = AbortSignal.any([d.signal, totalTimeout]);
+  const selected = runs.slice(0, CI_LOG_MAX_RUNS);
+  const headers = selected.map((id) => `=== run ${id} ===\n`);
+  const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (selected.length - 1) * 2 + 1;
+  const perRun = Math.max(0, Math.floor((maxBytes - overhead) / selected.length));
+  const secrets = () => [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])];
+  const parts: string[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    if (d.signal.aborted) break;
+    const id = selected[i]!;
+    const header = headers[i]!;
+    if (totalTimeout.aborted) {
+      parts.push(`${header}${tailUtf8("Could not fetch CI log (timed out).", perRun)}`);
+      continue;
+    }
+    try {
+      const raw = await d.pulls.jobLog(id, {
+        signal: fetchSignal,
+        timeoutMs,
+        tailBytes: perRun,
+        secrets: secrets(),
+      });
+      const scrubbed = scrubSecrets(raw, secrets());
+      parts.push(`${header}${tailUtf8(scrubbed, perRun)}`);
+    } catch (e) {
+      if (d.signal.aborted) break;
+      const reason = e instanceof JobLogError
+        ? e.message
+        : totalTimeout.aborted ? "timed out" : "unavailable";
+      parts.push(`${header}${tailUtf8(`Could not fetch CI log (${reason}).`, perRun)}`);
+    }
+  }
+  if (parts.length === 0) return "";
+  return tailUtf8(`${parts.join("\n\n")}\n`, maxBytes);
+}
+
 function ticketText(inputs: JobInputs): string {
   return `# T${inputs.ticket.id}: ${inputs.ticket.title}\n\n${inputs.ticket.body}\n`;
 }
@@ -324,7 +402,57 @@ async function readRegular(file: string, max: number): Promise<string> {
   }
 }
 
+// Untracked files and wholly-ignored directories git's own ignore rules skip.
+async function ignoredPaths(git: Git): Promise<Set<string>> {
+  const out = await git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+  const ignored = new Set<string>();
+  for (const entry of out.split("\0")) {
+    if (entry === "") continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored;
+}
+
 // ---------------------------------------------------------------- the review file
+
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34 };
+
+function unquoteGitPath(raw: string): string | null {
+  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) return null;
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      const cp = raw.codePointAt(i)!;
+      const full = String.fromCodePoint(cp);
+      bytes.push(...Buffer.from(full, "utf8"));
+      i += full.length - 1;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) return null;
+    if (next >= "0" && next <= "7") {
+      const oct = raw.slice(i, i + 3);
+      if (!/^[0-7]{3}$/.test(oct)) return null;
+      bytes.push(parseInt(oct, 8));
+      i += 2;
+    } else if (C_ESCAPES[next] !== undefined) {
+      bytes.push(C_ESCAPES[next]!);
+    } else {
+      return null;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+// Reads the new-side path from a git diff `+++ ` line: strips the trailing tab
+// git appends for names with spaces, and unquotes C-quoted names (`"b/..."`).
+function parseDiffPath(raw: string): string | null {
+  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
+  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
+  if (path === null || !path.startsWith("b/")) return null;
+  return path.slice(2);
+}
 
 // The new-side lines each file's diff adds: the lines a finding may name.
 export function changedLines(diff: string): Map<string, Set<number>> {
@@ -337,9 +465,9 @@ export function changedLines(diff: string): Map<string, Set<number>> {
       file = null;
       inHunk = false;
     } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = line.slice(4);
-      file = path.startsWith("b/") ? new Set() : null;
-      if (file !== null) lines.set(path.slice(2), file);
+      const path = parseDiffPath(line.slice(4));
+      file = path === null ? null : new Set();
+      if (file !== null && path !== null) lines.set(path, file);
     } else if (line.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       inHunk = m !== null;

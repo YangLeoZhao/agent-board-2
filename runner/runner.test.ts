@@ -2,12 +2,20 @@
 // and the scripted agent. No model and no network.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { AUTHOR } from "./git.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 
-const T = 30_000;
+// A Lima job spends most of its time booting the machine (~24s on
+// Leo's Mac, measured by lima-check); the local sandbox starts at
+// once. Whole-job time bounds allow for the boot when the suite runs
+// against Lima. What the bounds assert is unchanged: the wall clock
+// kills the session, a lost lease kills the sandbox within one
+// heartbeat of the reply, the report is retried until answered.
+const BOOT = process.env.RUNNER_SANDBOX === "lima" ? 40_000 : 0;
+const T = 30_000 + BOOT;
 const BRANCH = "factory/T12-1";
 
 // Author, committer, parents and the whole message of a pushed commit.
@@ -148,6 +156,33 @@ describe("a build", () => {
     expect(w.result.pr_number).toBe(57);
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
   }, T);
+
+  test("ignored build output does not count toward diff limits and is never pushed", async () => {
+    const w = await world();
+    w.main_sha = w.commit("main", { ".gitignore": "node_modules/\n" });
+    w.grant("build", {
+      write: {
+        "src/b.ts": "ok\n",
+        "node_modules/a.js": "x".repeat(50),
+        "node_modules/b.js": "y".repeat(50),
+        "node_modules/c.js": "z".repeat(50),
+      },
+    }, { max_files: 1, max_bytes: 10 });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
+    expect(files).toContain("src/b.ts");
+    expect(files.some((f) => f.startsWith("node_modules/"))).toBe(false);
+  }, T);
+
+  test("adding a tracked file to .gitignore cannot hide its changes from diff limits", async () => {
+    const w = await world();
+    w.grant("build", {
+      write: { ".gitignore": "src/a.ts\n", "src/a.ts": "0123456789".repeat(5) },
+    }, { max_bytes: 20 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  }, T);
 });
 
 describe("failed_step", () => {
@@ -192,7 +227,7 @@ describe("failed_step", () => {
     const t0 = Date.now();
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
-    expect(Date.now() - t0).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(8_000 + BOOT);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
@@ -332,6 +367,21 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", findings: [], failed_step: null });
     expect(w.head(BRANCH)).toBe(head);
   }, T);
+
+  test("accepts findings on files with spaces or characters git quotes", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "a file.txt": "hello\n", 'q"u\\o.ts': "quoted\n" });
+    const review = {
+      verdict: "changes",
+      findings: [
+        { path: "a file.txt", line: 1, text: "space" },
+        { path: 'q"u\\o.ts', line: 1, text: "quoted" },
+      ],
+    };
+    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, ...review, failed_step: null });
+  }, T);
 });
 
 describe("what the agent sees", () => {
@@ -373,6 +423,52 @@ describe("what the agent sees", () => {
     const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
     expect(files).toEqual([".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "only.txt"]);
   }, T);
+
+  test("a ci-failed build receives failing job logs via redirect without forwarding auth, capped, scrubbed, and tolerating errors", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
+    const big = `${"noise\n".repeat(20_000)}FAIL src/a.test.ts\nleaked model-token-for-tests and ghs_first\n`;
+    w.jobLogs.set(101, big);
+    w.jobLogs.set(102, 502);
+    w.jobLogs.set(103, { status: 403, body: "STORAGE_ERROR_PAGE" });
+    w.jobLogs.set(104, { redirect: "http://[bad?sig=SAS_SECRET" });
+    const dumped = join(w.dir, "seen-ci-logs.txt");
+    w.grant(
+      "build",
+      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [101, 102, 103, 104] } },
+    );
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    // Redirected storage requests must never receive the GitHub authorization header.
+    expect(w.logStorageAuth).toEqual([undefined, undefined]);
+    const text = readFileSync(dumped, "utf8");
+    expect(text).toContain("=== run 101 ===");
+    expect(text).toContain("FAIL src/a.test.ts");
+    expect(text).toContain("=== run 102 ===\nCould not fetch CI log (HTTP 502).");
+    expect(text).toContain("=== run 103 ===\nCould not fetch CI log (HTTP 403).");
+    expect(text).not.toContain("STORAGE_ERROR_PAGE");
+    expect(text).toContain("=== run 104 ===\nCould not fetch CI log (unavailable).");
+    expect(text).not.toContain("SAS_SECRET");
+    expect(text).not.toContain("model-token-for-tests");
+    expect(text).not.toContain("ghs_first");
+    expect(text).toContain("[REDACTED]");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
+  }, T);
+
+  test("a ci-failed build with no recorded failing runs still writes a clear ci-logs.txt", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
+    const dumped = join(w.dir, "seen-empty-ci-logs.txt");
+    w.grant(
+      "build",
+      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [] } },
+    );
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(readFileSync(dumped, "utf8")).toBe("CI logs could not be fetched: no failing runs recorded.\n");
+  }, T);
 });
 
 describe("the lease", () => {
@@ -383,6 +479,30 @@ describe("the lease", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, sleep_ms: 60_000 }, { heartbeat_s: 1 });
     let killedAt = 0;
     const until = (async () => {
+      if (process.env.RUNNER_SANDBOX === "lima") {
+        // The pidfile and the sandboxes directory are observations
+        // through a shared filesystem, which the Lima sandbox does
+        // not have — nothing is mounted, so the guest agent's pid is
+        // a guest pid and its pidfile never reaches the host. The
+        // same fact is watched where it exists: the job's instance
+        // appears, the lease is lost, the instance is destroyed
+        // without the job proceeding. The lease is lost ~0.3s in,
+        // while the machine is still booting; the kill lands when
+        // the boot completes and the sandbox is destroyed instead of
+        // being handed out, so the bound is the boot plus teardown,
+        // not the local 300ms.
+        // Watched on the instance directories, not `limactl list`:
+        // polling limactl ten times a second kept the list empty
+        // for a whole run (the runner's own limactl calls and the
+        // polling do not mix), while plain directory reads cannot
+        // interfere with anything.
+        const limaHome = join(userInfo().homedir, ".lima");
+        const names = () => { try { return readdirSync(limaHome).filter((s) => s.startsWith("factory-")); } catch { return []; } };
+        while (names().length === 0 || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 100));
+        while (names().length > 0) await new Promise((r) => setTimeout(r, 50));
+        killedAt = Date.now();
+        return;
+      }
       while (!existsSync(pidfile) || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 10));
       const pid = Number(readFileSync(pidfile, "utf8"));
       while (alive(pid)) await new Promise((r) => setTimeout(r, 5));
@@ -390,7 +510,7 @@ describe("the lease", () => {
       while (readdirSync(join(w.work, "sandboxes")).length > 0) await new Promise((r) => setTimeout(r, 5));
     })();
     await w.run({ until });
-    expect(killedAt - w.onLiveFalse!).toBeLessThan(300);
+    expect(killedAt - w.onLiveFalse!).toBeLessThan(process.env.RUNNER_SANDBOX === "lima" ? 45_000 : 300);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
     expect(w.heartbeats).toBe(1);
