@@ -9,7 +9,7 @@ import { createServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { AUTHOR, Git, GitHubPulls } from "./git.ts";
+import { AUTHOR, Git, GIT_TIMEOUT_MS, GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { GitHttp } from "./test/git-http.ts";
 import { REPO, world } from "./test/world.ts";
 
@@ -140,6 +140,11 @@ async function stalled(): Promise<string> {
   });
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/${REPO}.git`;
 }
+
+test("git gets 10 minutes per command, and GitHub 30 s per call", () => {
+  expect(GIT_TIMEOUT_MS).toBe(600_000);
+  expect(GITHUB_TIMEOUT_MS).toBe(30_000);
+});
 
 test("a GitHub call that gets no answer is given up", async () => {
   const api = (await stalled()).replace(`/${REPO}.git`, "");

@@ -846,6 +846,13 @@ describe("start-up", () => {
       expect(w.result.failed_step).toBeNull();
     }, T);
 
+  test.each([["empty", ""], ["only a newline", "\n"]])("refuses a credential file that is %s", async (_, text) => {
+    const w = await world();
+    const file = join(w.dir, "credential-file");
+    writeFileSync(file, text);
+    await refused(w, { runner: { credential_file: file } }, /credential_file: must hold printable ASCII with no spaces/);
+  });
+
   test("refuses a credential with a space inside, and writes it nowhere", async () => {
     const w = await world();
     const file = join(w.dir, "credential-file");

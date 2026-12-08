@@ -4,7 +4,7 @@ import { createServer as createNetServer, type AddressInfo, type Socket } from "
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
-import { HttpServer } from "./server.ts";
+import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -103,6 +103,24 @@ describe("HttpServer's status codes", () => {
     await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } }))
       .rejects.toThrow(`server report: ${status}`);
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(`server heartbeat: ${status}`);
+  });
+
+  // The server holds a lease request up to 25 s before it answers 204.
+  test("each call has its own timeout, and a lease request outwaits the server's hold", async () => {
+    expect(SERVER_TIMEOUTS_MS).toEqual({ lease: 40_000, heartbeat: 20_000, report: 30_000 });
+    const http = createServer((_, res) => void setTimeout(() => {
+      res.writeHead(204);
+      res.end();
+    }, 250));
+    await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+    onTestFinished(() => {
+      http.closeAllConnections();
+      http.close();
+    });
+    const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 400, heartbeat: 100, report: 100 });
+    expect(await s.lease({ limited: false })).toBeNull();
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
   });
 
   test("a call the server never answers is given up", async () => {
