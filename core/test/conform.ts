@@ -28,7 +28,7 @@ export interface ConformSpec<S> {
   readonly init?: readonly S[]; // the code's initial states, compared with TLC's
   readonly ignore?: readonly string[]; // model-only variables, dropped before decode
   readonly stutter?: readonly string[]; // labels such as Done: each edge must be a self-loop, and is not checked further
-  readonly skip?: readonly string[]; // labels left out of the check unexamined, to check one action alone
+  readonly only?: string; // check this action alone: the others' edges are dropped, their labels still known
   readonly maxFailures?: number;
 }
 
@@ -92,8 +92,9 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const t0 = Date.now();
   const ignore = new Set(spec.ignore ?? []);
   const stutter = new Set(spec.stutter ?? []);
-  const skip = new Set(spec.skip ?? []);
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
+  if (spec.only !== undefined && !actionIx.has(spec.only)) throw new Error(`only: ${spec.only} names no action`);
+  const checked = spec.actions.filter((a) => spec.only === undefined || a.name === spec.only);
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
   const decode = (vars: TlaState): S => {
@@ -132,9 +133,10 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       labels[item.action] = (labels[item.action] ?? 0) + 1;
       if (stutter.has(item.action) && item.from !== item.to)
         throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
-      if (stutter.has(item.action) || skip.has(item.action)) continue;
+      if (stutter.has(item.action)) continue;
       const a = actionIx.get(item.action);
       if (a === undefined) continue; // reported below, once per label
+      if (spec.only !== undefined && item.action !== spec.only) continue; // saves time only: pass 2 checks only that action
       src.push(num(item.from));
       dst.push(num(item.to));
       act.push(a);
@@ -143,7 +145,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   for (let i = 0; i < idOf.length; i++)
     if (hashes[i] === undefined) throw new Error(`an edge names state ${idOf[i]}, which ${spec.graph} never defines`);
   for (const [label, n] of Object.entries(labels))
-    if (!stutter.has(label) && !skip.has(label) && !actionIx.has(label))
+    if (!stutter.has(label) && !actionIx.has(label))
       failures.push({ action: label, state: "graph", at: "", extra: [], missing: [`${n} edges labelled ${label}, which names no action`] });
 
   // Group the edges by source state (a counting sort).
@@ -174,9 +176,9 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     record("Init", "init", () => "", code, new Set(inits));
   }
 
-  // Pass 2: run every action on every state and compare.
+  // Pass 2: run every checked action on every state and compare.
   let states = 0;
-  const bounded: Record<string, number> = Object.fromEntries(spec.actions.filter((a) => a.bound).map((a) => [a.name, 0]));
+  const bounded: Record<string, number> = Object.fromEntries(checked.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
     if (item.kind !== "state") continue;
     states++;
@@ -184,7 +186,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     const s = decode(item.vars);
     const tlc = spec.actions.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
-    spec.actions.forEach((a, ai) => {
+    checked.forEach((a) => {
       const code = new Map<string, string>();
       if (a.bound !== undefined && !a.bound(item.vars)) bounded[a.name]!++;
       else for (const args of combos(a.params)) {
@@ -194,7 +196,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
           code.set(hash(json), json);
         }
       }
-      record(a.name, item.id, () => canon(s), code, tlc[ai]!);
+      record(a.name, item.id, () => canon(s), code, tlc[actionIx.get(a.name)!]!);
     });
   }
 
