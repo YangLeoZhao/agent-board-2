@@ -4,12 +4,12 @@
 // scripts/lima-check, on the Mac.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { allowedHosts, defaultRun, LimaSandboxes, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 const TEMPLATE = "images:\n  - location: \"__IMAGE_URL__\"\nmounts: []\n";
 
@@ -95,7 +95,7 @@ describe("tar", () => {
   });
 
   test("the system tar reads the same names and targets", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tar-long-"));
+    const dir = tempDir("tar-long-");
     const file = join(dir, "a.tar");
     writeFileSync(file, packTar([{ path: "d", type: "dir", mode: 0o755 }, { path: "t", type: "dir", mode: 0o755 }, ...LONG]));
     const out = join(dir, "out");
@@ -154,7 +154,7 @@ describe("tar", () => {
 
 describe("listTree and writeTree", () => {
   function tree(): string {
-    const root = mkdtempSync(join(tmpdir(), "lima-test-"));
+    const root = tempDir("lima-test-");
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "a.ts"), "a\n");
     writeFileSync(join(root, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
@@ -172,7 +172,7 @@ describe("listTree and writeTree", () => {
   test("writeTree writes what listTree read, with copyTree's modes", async () => {
     const root = tree();
     const entries = await listTree(root, () => true);
-    const dest = mkdtempSync(join(tmpdir(), "lima-test-out-"));
+    const dest = tempDir("lima-test-out-");
     await writeTree(entries, dest, () => true);
     expect(readFileSync(join(dest, "src", "a.ts"), "utf8")).toBe("a\n");
     expect(lstatSync(join(dest, "alias")).isSymbolicLink()).toBe(true);
@@ -184,7 +184,7 @@ describe("listTree and writeTree", () => {
   });
 
   test("writeTree creates a destination root that does not exist yet", async () => {
-    const dest = join(mkdtempSync(join(tmpdir(), "lima-test-out-")), "fresh", "out");
+    const dest = join(tempDir("lima-test-out-"), "fresh", "out");
     const entries: TarEntry[] = [
       { path: "sub", type: "dir", mode: 0o755 },
       { path: "sub/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
@@ -194,7 +194,7 @@ describe("listTree and writeTree", () => {
   });
 
   test("writeTree will not write through a link planted by an earlier entry", async () => {
-    const dest = mkdtempSync(join(tmpdir(), "lima-test-out-"));
+    const dest = tempDir("lima-test-out-");
     const entries: TarEntry[] = [
       { path: "dir", type: "link", mode: 0o777, linkname: "/tmp" },
       { path: "dir/evil", type: "file", mode: 0o644, data: Buffer.from("x") },
@@ -235,7 +235,7 @@ describe("defaultRun", () => {
 
 describe("LimaSandboxes against a fake limactl", () => {
   function setup(fence = "-P OUTPUT DROP") {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const { calls, run } = fakeRun(fence);
@@ -275,7 +275,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("destroy retries when the first delete does not take", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const calls: string[][] = [];
@@ -299,7 +299,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("children run with the account home pinned, whatever the process env says", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const envs: (NodeJS.ProcessEnv | undefined)[] = [];
@@ -329,7 +329,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("a second destroy awaits the cleanup the first one started", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     let releaseStop: () => void = () => {};
@@ -358,7 +358,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("a delete that never takes leaves the instance and its directory to Lima", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const lines: string[] = [];
@@ -381,7 +381,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   }, 15_000);
 
   test("reclaim deletes only the machines of runners that are gone", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const deleted: string[] = [];
     const live = ["factory-image-build", "other-vm", `factory-${process.pid}-1-aaaaaa`, "factory-222-1-bbbbbb"];
     const dead = ["factory-111-1-cccccc", "factory-111-2-dddddd"];
@@ -397,7 +397,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("copyOut leaves out what the policy prunes, and only that", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const tars: string[] = [];
@@ -418,7 +418,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("tarOut drops a pruned name at any depth, and nothing that merely resembles it", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tar-out-"));
+    const dir = tempDir("tar-out-");
     for (const d of [".git/objects", "sub/.git", "foo.git"]) mkdirSync(join(dir, d), { recursive: true });
     for (const f of [".git/objects/o", "sub/.git/y", "foo.git/z", ".gitignore", "a.ts", "sub/b.ts"]) writeFileSync(join(dir, f), f);
     const archive = execFileSync("sh", ["-c", tarOut(dir, [".git"])], { maxBuffer: 1 << 24 });
@@ -428,7 +428,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("copyOut bounds the guest's archive", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
     writeFileSync(image, "qcow2");
     const bounds: (number | undefined)[] = [];
@@ -452,7 +452,7 @@ describe("LimaSandboxes against a fake limactl", () => {
   });
 
   test("a missing image is refused before limactl is called", async () => {
-    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const home = tempDir("lima-home-");
     const { calls, run } = fakeRun("-P OUTPUT DROP");
     const sandboxes = new LimaSandboxes({ home, image: join(home, "nope.qcow2"), run });
     await expect(sandboxes.create()).rejects.toThrow(/build-image/);

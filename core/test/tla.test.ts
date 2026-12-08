@@ -1,10 +1,10 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { canon } from "./conform.ts";
 import { readGraph, type GraphItem } from "./graph.ts";
 import { parseState, parseValue } from "./tla.ts";
+import { tempDir } from "./temp.ts";
 
 const mv = (name: string) => ({ t: "mv", name });
 
@@ -59,7 +59,7 @@ describe("parseState", () => {
 
 describe("readGraph", () => {
   const write = (lines: string[]) => {
-    const f = join(mkdtempSync(join(tmpdir(), "graph-")), "g.dot");
+    const f = join(tempDir("graph-"), "g.dot");
     writeFileSync(f, lines.join("\n") + "\n");
     return f;
   };

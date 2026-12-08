@@ -4,16 +4,16 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, ReportReply, ReviewResult,
 } from "../../core/types.ts";
 import { main, type Os } from "../main.ts";
+import { tempDir } from "../../core/test/temp.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const FAKE_AGENT = join(ROOT, "runner", "fake-agent.ts");
@@ -35,7 +35,7 @@ export interface Pr {
 }
 
 export class World {
-  readonly dir = mkdtempSync(join(tmpdir(), "runner-test-"));
+  readonly dir = tempDir("runner-test-");
   readonly origin = join(this.dir, "remote", `${REPO}.git`);
   readonly seed = join(this.dir, "seed");
   readonly factory = join(this.dir, "factory");

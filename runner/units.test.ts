@@ -1,11 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { fillTemplate } from "./agent.ts";
 import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
 import { copyTree } from "./sandbox.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -160,7 +160,7 @@ describe("loadedFromExit", () => {
 
 describe("copyTree", () => {
   test("copies contents, the execute bit and links, never setuid or other mode bits", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "copy-"));
+    const dir = tempDir("copy-");
     const src = join(dir, "src");
     mkdirSync(src);
     writeFileSync(join(src, "run"), "#!/bin/sh\n");
