@@ -63,6 +63,11 @@ async function update(w: World, t: TicketId): Promise<EffectRow> {
 
 const raise = (w: World) => w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
 
+test("the backoff is the design's: 5, 15, 60 and 300 seconds; a merge or branch update retries at 5, 15 and 40", () => {
+  expect(BACKOFF_S).toEqual([5, 15, 60, 300]);
+  expect(ANSWER_BACKOFF_S).toEqual([5, 15, 40]);
+});
+
 describe("MergePr", () => {
   test("success: one reading, one merge call, the answer applied with the effect's dedup key", async () => {
     const [w, t] = await world();
@@ -179,6 +184,23 @@ describe("UpdateBranch", () => {
     expect(w.events("BranchAnswered")[0]!.payload).toMatchObject({ outcome: "updated" });
   });
 
+  test("exhausted, the error's reading is of the ticket's own PR, whatever its number", async () => {
+    const w = await new World().start();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t, sha("head"), { pr_number: 77 });
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t);
+    await w.send("PrObserved", w.sync(t, { behind_by: 1 }), "github");
+    const e = w.effect("UpdateBranch").at(-1)!;
+    w.github.failures.updateBranch = 4;
+    await w.alarm();
+    await failThrough(w, e, ANSWER_BACKOFF_S);
+    expect(w.events("BranchAnswered")[0]!.payload).toMatchObject({ outcome: "error", observation: { pr_number: 77 } });
+  });
+
   test("exhausted: the answer error, with a reading of the ticket's PR", async () => {
     const [w, t] = await world();
     const e = await update(w, t);
@@ -238,6 +260,7 @@ describe.each([
     expect(failed[0]).toMatchObject({ dedup: `effect:${e.id}`, actor: "server", ticket_id: e.ticket_id });
     expect(failed[0]!.actions.slice(0, 1)).toEqual(kind === "RerunCi" ? ["CIDone"] : []);
     expect(row(w, e.id)).toMatchObject({ state: "failed", attempts: 5, error: "call-failed", result_seq: failed[0]!.seq });
+    await w.alarm(); // the next alarm raises its fault
     expect(Object.values(w.state.faults).filter((f) => f.class === "effect-failed").map((f) => [f.subject, f.detail]))
       .toContainEqual([kind === "Notify" ? "effect:Notify" : `effect:${e.id}`, { effect: e.id, kind, code: "call-failed" }]);
   });

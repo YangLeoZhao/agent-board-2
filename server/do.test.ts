@@ -74,7 +74,7 @@ describe("restarts lose nothing and duplicate nothing", () => {
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(dying);
-    await expect(w.alarm()).rejects.toThrow("died");
+    await expect(w.alarm()).rejects.toMatchObject({ errors: expect.arrayContaining([expect.objectContaining({ message: "died" })]) });
     expect(w.ticket(t).phase).toBe("merged");
     const calls = w.github.calls.length;
     await w.restart().start();
@@ -102,6 +102,41 @@ describe("restarts lose nothing and duplicate nothing", () => {
     expect(w.github.count("postStatus")).toBe(2);
     expect(dump(w.db, ["tickets", "jobs", "events", "faults"])).toBe(before);
     expect(w.effect("PostStatus").map((e) => e.state)).toEqual(["done"]);
+  });
+});
+
+describe("restarts and writes that must not repeat", () => {
+  test("a restart while the raise's alert is out opens no second issue", async () => {
+    const w = await new World().start();
+    await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+    w.alerts.loseResponse = true;
+    await w.factory.alarm(); // the issue is opened; the answer never comes
+    await vi.waitFor(() => expect(w.alerts.issues.size).toBe(1));
+    w.alerts.loseResponse = false;
+    await w.restart().start();
+    await w.alarm();
+    expect([...w.alerts.issues.values()]).toEqual([{ number: 100, open: true }]);
+    expect(Object.values(w.state.faults)[0]).toMatchObject({ issue_number: 100, notify_count: 1 });
+  });
+
+  test("a restart while review findings are being posted posts them once", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t, "changes"); // a status with the findings
+    const e = w.effect("PostStatus").at(-1)!;
+    expect(e.payload).toMatchObject({ review_job: 2 });
+    w.github.loseStatusResponse = true;
+    await w.factory.alarm();
+    await vi.waitFor(() => expect(w.github.comments.size).toBe(1));
+    w.github.loseStatusResponse = false;
+    await w.restart().start();
+    await w.alarm();
+    expect(w.effects().find((x) => x.id === e.id)!.state).toBe("done");
+    expect([...w.github.comments]).toEqual([[2, 1]]);
   });
 });
 
@@ -283,6 +318,15 @@ describe("the CI timeout", () => {
     expect(w.events("CiTimedOut")).toHaveLength(1);
   });
 
+  test("CI pending times out in any phase, not only in ci: here, a ticket stopped while CI ran", async () => {
+    const [w, t, at] = await pending();
+    await w.send("Stopped", { ticket: t });
+    expect(w.ticket(t)).toMatchObject({ phase: "hold", ci: "pending" });
+    w.clock.t = at;
+    await w.alarm();
+    expect(w.events("CiTimedOut").map((e) => e.actions)).toEqual([["CIDone"]]);
+  });
+
   test("the alarm is set for the timeout", async () => {
     const [w, , at] = await pending();
     w.github.failures.observePr = 1000;
@@ -368,14 +412,14 @@ describe("the observer", () => {
     await w.toMerging(t);
     const hang = gate();
     w.github.gates.mergePr = hang.promise;
-    const a = w.alarm();
+    await w.factory.alarm(); // the merge call starts, and hangs
     await vi.waitFor(() => expect(w.github.count("mergePr")).toBe(1));
     const reads = w.github.count("observePr");
     w.clock.advance(10 * 60 * S);
-    await w.alarm();
+    await w.factory.alarm();
     expect(w.github.count("observePr")).toBe(reads);
     hang.open();
-    await a;
+    await w.factory.settled();
   });
 
   test("a reading whose only consequence is an effect is applied", async () => {
@@ -542,4 +586,135 @@ test("rebuild refuses a source that lacks a row it rebuilt", async () => {
     from.exec(`INSERT INTO events (${Object.keys(e).join(", ")}) VALUES (${Object.keys(e).map(() => "?").join(", ")})`, Object.values(e) as never);
   }
   expect(() => rebuild(from, into, ENV)).toThrow("runners 1 is not in the source");
+});
+
+describe("a call that never settles, or work that throws, stops nothing else", () => {
+  test("a status post that hangs across two alarms: leases expire, faults are raised, tick_at moves, a later merge is made", async () => {
+    const [w, t] = await world(2);
+    const u = await w.create();
+    await w.approve(u);
+    await w.lease(u, 2); // a lease that will expire while the post hangs
+    w.github.gates.postStatus = new Promise(() => undefined); // never settles
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t); // its PostStatus starts at the next alarm, and hangs
+    await w.factory.alarm();
+    await vi.waitFor(() => expect(w.github.count("postStatus")).toBeGreaterThan(0));
+    expect(w.state.factory.tick_at).toBe(w.clock.now());
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+    // Later: the ticket reaches the merge while the first post still hangs.
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t);
+    await w.send("PrObserved", w.github.pr(50 + t), "github");
+    w.clock.advance(ENV.config.timers.lease_ttl_s * S);
+    await w.factory.alarm();
+    await vi.waitFor(() => expect(w.ticket(t).phase).toBe("merged"));
+    expect(w.events("LeaseExpired").map((e) => e.ticket_id)).toEqual([u]);
+    expect(w.state.factory.tick_at).toBe(w.clock.now());
+    expect(w.effect("PostStatus").some((e) => e.state === "running")).toBe(true);
+  });
+
+  test("a reading that step throws on is discarded: the alarm still raises faults, writes tick_at and sets the next alarm, then throws", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    w.github.prs.set(50 + t, { ...w.github.pr(50 + t), ci: null as never }); // a broken reading
+    await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github"); // a halt: a fault to raise
+    w.clock.t = w.ticket(t).observe_due!;
+    await expect(w.alarm()).rejects.toBeInstanceOf(AggregateError);
+    expect(Object.values(w.state.faults).map((f) => f.class)).toContain("halted");
+    expect(w.state.factory.tick_at).toBe(w.clock.now());
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+    expect(w.events("PrObserved")).toEqual([]);
+    const reads = w.github.count("observePr");
+    await w.alarm().catch(() => undefined); // the reading waits its sweep: it is not taken, and thrown on, at every alarm
+    expect(w.github.count("observePr")).toBe(reads);
+  });
+
+  test("an answer that apply throws on is a failed attempt: backed off as answer-failed, not left running", async () => {
+    const [w, t] = await world();
+    const e = await w.toMerging(t);
+    // GitHub refuses the merge, and the reading it attaches is broken: step throws on it.
+    w.github.prs.set(50 + t, { ...w.github.pr(50 + t), head_sha: sha("theirs"), ci: null as never });
+    await w.alarm(); // recorded on the effect, not thrown
+    expect(w.effects().find((x) => x.id === e.id)).toMatchObject({ state: "pending", attempts: 1, error: "answer-failed", due: w.clock.now() + 5 * S });
+    expect(w.events("MergeAnswered")).toEqual([]);
+  });
+
+  test("an EffectFailed that cannot be recorded still leaves the effect failed, and its fault is raised once", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    const e = w.effect("PostStatus").at(-1)!;
+    w.github.failures.postStatus = 100;
+    const failing: Sql = {
+      exec: (q, p) => {
+        if (q.startsWith("INSERT INTO events") && p?.includes("EffectFailed")) throw new Error("disk full");
+        return w.db.exec(q, p);
+      },
+      transaction: (fn) => w.db.transaction(fn),
+    };
+    w.restart(failing);
+    await w.factory.start();
+    for (const wait of [0, 5, 15, 60, 300]) (w.clock.advance(wait * S), await w.alarm().catch(() => undefined));
+    expect(w.effects().find((x) => x.id === e.id)).toMatchObject({ state: "failed", result_seq: null, error: "call-failed" });
+    await w.alarm();
+    const faults = () => Object.values(w.state.faults).filter((f) => f.class === "effect-failed");
+    expect(faults().map((f) => f.subject)).toEqual([`effect:${e.id}`]);
+    await w.send("FaultAcked", { fault: faults()[0]!.id });
+    await w.alarm();
+    await w.alarm();
+    expect(faults().map((f) => f.resolved_seq !== null)).toEqual([true]); // resolved, and not raised again
+  });
+
+  test("a rejected event does not count as the ticket's event: it is still stuck", async () => {
+    const [w, t] = await world();
+    await w.approve(t); // build, with no runner to take the job
+    const stuck = w.clock.now() + ENV.config.timers.stuck_s * S;
+    w.clock.t = stuck - 1000;
+    expect(await w.factory.submit({ ts: w.clock.now(), actor: "owner:leo", ticket_id: t, dedup: null, kind: "Approved", payload: { ticket: t, spec_hash: "wrong" } }))
+      .toMatchObject({ rejected: "not-enabled" });
+    w.clock.t = stuck;
+    await w.alarm();
+    expect(Object.values(w.state.faults).map((f) => [f.class, f.subject])).toContainEqual(["stuck", `T${t}`]);
+  });
+
+  test("after a restart, a ProbeMain whose answer was recorded ends done, not dropped", async () => {
+    const [w, t] = await world();
+    w.github.main = { main_sha: sha("m0"), ci: "pending" };
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github");
+    await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [2] } }), "github");
+    const e = w.effect("ProbeMain").at(-1)!;
+    w.github.main = { main_sha: sha("m0"), ci: "pass" };
+    const dying: Sql = {
+      exec: (q, p) => {
+        if (q.startsWith("UPDATE effects SET state = ?, result_seq") && p?.[2] === null && p[3] === e.id) throw new Error("died");
+        return w.db.exec(q, p);
+      },
+      transaction: (fn) => w.db.transaction(fn),
+    };
+    w.restart(dying);
+    await w.alarm().catch(() => undefined);
+    const answer = w.events().find((x) => x.dedup === `effect:${e.id}`)!;
+    expect(answer.kind).toBe("MainObserved");
+    await w.restart().start();
+    await w.alarm();
+    expect(w.effects().find((x) => x.id === e.id)).toMatchObject({ state: "done", result_seq: answer.seq });
+  });
+
+  test("an open stuck fault whose ticket has merged since still resolves", async () => {
+    const [w, t] = await world();
+    await w.toMerging(t);
+    await w.send("FaultRaised", { class: "stuck", subject: `T${t}`, detail: {} }, "timer");
+    await w.alarm(); // the merge
+    expect(w.ticket(t).phase).toBe("merged");
+    await w.alarm();
+    expect(Object.values(w.state.faults).find((f) => f.class === "stuck")!.resolved_seq).not.toBe(null);
+  });
 });

@@ -81,13 +81,20 @@ function upsert(db: Sql, table: Table, row: { id: number }): void {
   db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (id) DO UPDATE SET ${set}`, vals);
 }
 
-function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
+export function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
   const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`} ORDER BY id`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
 const nextId = (db: Sql, table: Table): number => db.exec(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`)[0]!.n as number;
 const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
+
+// One row by id, decoded. The factory's is id 1.
+export function row<R>(db: Sql, table: Table, id: number): R | undefined {
+  const r = db.exec(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
+  return r === undefined ? undefined : decode<R>(table, r);
+}
+export const factoryRow = (db: Sql): FactoryRow => row<FactoryRow>(db, "factory", 1)!;
 
 // The whole state `step` reads.
 export function load(db: Sql, env: Env): State {

@@ -14,8 +14,8 @@ export interface Tables {
   readonly faults: readonly FaultRow[];
   readonly effects: readonly EffectRow[];
   readonly ts: (seq: Seq) => Ts; // when an event happened
-  readonly lastEvent: ReadonlyMap<TicketId, { readonly seq: Seq; readonly ts: Ts }>; // the last applied event of each ticket
-  readonly invariant: EventPayloads["InvariantViolated"] | null; // the last InvariantViolated, applied or not
+  readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
+  readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
 }
 
 interface Candidate {
@@ -67,7 +67,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   },
   invariant: {
     raise: (v) =>
-      v.factory.halt_reason === "invariant" ? factory({ ...v.invariant! }) : [],
+      v.factory.halt_reason === "invariant" ? factory({ ...v.invariant() }) : [],
     ended: (_, v) => !v.factory.halted,
   },
   "wait-owner": waiting("owner", (t) => t.wait_owner_s),
@@ -94,7 +94,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         .map((e) => ({
           subject: e.kind === "Notify" ? "effect:Notify" : `effect:${e.id}`,
           detail: { effect: e.id, kind: e.kind, code: e.error },
-          since: e.result_seq!,
+          since: e.result_seq ?? e.created_seq, // no result if its EffectFailed could not be applied
         })),
     ended: "ack",
   },
@@ -110,11 +110,11 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.factory.halted
         ? []
         : v.tickets
-            .filter((t) => BUSY.has(t.phase) && now - v.lastEvent.get(t.id)!.ts >= timers.stuck_s * 1000)
+            .filter((t) => BUSY.has(t.phase) && now - v.lastEvent(t.id).ts >= timers.stuck_s * 1000)
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;
-      return v.lastEvent.get(t.id)!.seq > f.raised_seq;
+      return v.lastEvent(t.id).seq > f.raised_seq;
     },
   },
 };
@@ -148,11 +148,12 @@ export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): Fault
 // The alert schedule: at the raise, then at each offset of `repeat_s` from it,
 // then every last offset (900 and 3600: at 0, 15, 60, 120 ... minutes). The first
 // alert is the Notify effect of the raise; this says when the next one is due, or
-// null if none is: the fault is acknowledged, resolved, or not yet alerted at all.
+// null once the fault is acknowledged or resolved. A fault whose first alert has not
+// gone out yet is due at the first offset all the same.
 export function alertDue(f: FaultRow, raisedAt: Ts, repeat_s: readonly number[]): Ts | null {
-  if (f.acked_seq !== null || f.resolved_seq !== null || f.notified_at === null) return null;
+  if (f.acked_seq !== null || f.resolved_seq !== null) return null;
   const last = repeat_s[repeat_s.length - 1]!;
-  const sent = (f.notified_at - raisedAt) / 1000; // the latest point this alert already covers
+  const sent = f.notified_at === null ? 0 : (f.notified_at - raisedAt) / 1000; // the latest point already covered
   const next = sent < last ? Math.min(...repeat_s.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
   return raisedAt + next * 1000;
 }

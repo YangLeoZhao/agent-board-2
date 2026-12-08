@@ -879,6 +879,8 @@ function apply(c: Ctx): void {
       } else {
         need(o !== null, "invalid");
         // The PR's own changes first; then the answer; then the owner and CI, now that they are enabled again.
+        // In this order a dismissed owner approval costs one MergeError and sends the ticket to `owner`;
+        // read first, it would be dropped while `merging`, and the merge retried until the environment budget ran out.
         c.reading(t0.id, o!, PR_RULES);
         const s = abstract(c.ticket(t0.id), c.factory, null);
         need(c.ticketAction(t0.id, T.MergeRefused(s) !== null ? "MergeRefused" : "MergeError"));

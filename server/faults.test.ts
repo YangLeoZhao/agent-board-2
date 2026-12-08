@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { FaultClass, FaultRow, TicketRow, Ts } from "../core/types.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { ALERT_RETRY_MS } from "./do.ts";
 import { ENV, World } from "./test/world.ts";
 
 const MIN = 60_000;
@@ -128,7 +129,8 @@ describe.each(CASES)("$cls", (c) => {
     expect(raised().map((e) => e.payload)).toEqual([{ class: c.cls, subject: c.subject, detail: c.detail(w) }]);
     const f = Object.values(w.state.faults).find((x) => x.class === c.cls)!;
     const t0 = raised()[0]!.ts;
-    const alerts = () => w.alerts.sent.filter((a) => a.fault.id === f.id).map((a) => (a.at - t0) / MIN);
+    // The alerts of the open fault; the one its resolution sends is checked below.
+    const alerts = () => w.alerts.sent.filter((a) => a.fault.id === f.id && a.fault.resolved_seq === null).map((a) => (a.at - t0) / MIN);
 
     await w.alarm(); // the raise's Notify
     expect(alerts()).toEqual([0]);
@@ -157,7 +159,7 @@ describe.each(CASES)("$cls", (c) => {
     expect(resolved).toHaveLength(1);
     expect(w.state.faults[f.id]!.resolved_seq).toBe(resolved[0]!.seq);
     await w.alarm(); // the resolution's Notify closes the issue
-    expect(w.alerts.sent.at(-1)!.fault).toMatchObject({ id: f.id, resolved_seq: resolved[0]!.seq, issue_number: issue });
+    expect(w.alerts.sent.filter((a) => a.fault.id === f.id).at(-1)!.fault).toMatchObject({ id: f.id, resolved_seq: resolved[0]!.seq, issue_number: issue });
     expect(raised()).toHaveLength(1);
   });
 });
@@ -172,7 +174,7 @@ test("an alert channel that is down: the Notify failures raise one fault, not a 
   expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // the repeat alerts that fail are not retried at once
 });
 
-test("a repeat alert that fails is tried again at the next alarm", async () => {
+test("a repeat alert that fails is tried again ALERT_RETRY_MS later, not at every alarm", async () => {
   const w = await new World().start();
   await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
   const t0 = w.clock.now();
@@ -181,10 +183,26 @@ test("a repeat alert that fails is tried again at the next alarm", async () => {
   w.clock.t = t0 + 15 * MIN;
   await w.alarm();
   expect(w.alerts.sent).toHaveLength(1);
-  expect(w.alarms.at(-1)).toBe(w.clock.now() + 15_000);
-  w.clock.advance(15_000);
+  expect(ALERT_RETRY_MS).toBe(60_000);
+  w.clock.advance(ALERT_RETRY_MS - 1);
+  await w.alarm();
+  expect(w.alerts.sent).toHaveLength(1);
+  expect(w.alarms.at(-1)).toBe(t0 + 15 * MIN + ALERT_RETRY_MS);
+  w.clock.advance(1);
   await w.alarm();
   expect(w.alerts.sent.map((a) => a.at)).toEqual([t0, w.clock.now()]);
+});
+
+test("a fault raised while the alert channel is down is alerted once it recovers", async () => {
+  const w = await new World().start();
+  w.alerts.failures = 1000;
+  await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github"); // halted: baseline
+  for (let i = 0; i < 12; i++) (w.clock.advance(400_000), await w.alarm());
+  const halted = Object.values(w.state.faults).find((f) => f.class === "halted")!;
+  expect(halted.notified_at).toBe(null);
+  w.alerts.failures = 0;
+  for (let i = 0; i < 40; i++) (w.clock.advance(300_000), await w.alarm());
+  expect(w.alerts.sent.filter((a) => a.fault.id === halted.id).length).toBeGreaterThan(1);
 });
 
 test("the alarm is set for the next repeat alert", async () => {
@@ -209,8 +227,8 @@ describe("alertDue", () => {
     expect([0, 300, 600].map((s) => due(s, [300]))).toEqual([300, 600, 900]);
   });
 
-  test("none before the first alert, or once the fault is acknowledged or resolved", () => {
-    expect(alertDue(f({ notified_at: null }), 0, [900])).toBe(null);
+  test("a fault never alerted is due at its first offset; none once it is acknowledged or resolved", () => {
+    expect(alertDue(f({ notified_at: null }), 0, [900, 3600])).toBe(900_000);
     expect(alertDue(f({ acked_seq: 2 }), 0, [900])).toBe(null);
     expect(alertDue(f({ resolved_seq: 2 }), 0, [900])).toBe(null);
   });
@@ -224,7 +242,7 @@ describe("faultEvents", () => {
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
     factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], runners: Object.values(w.state.runners),
-    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: new Map([[1, { seq: 2, ts: 2000 }]]), invariant: null, ...over,
+    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
     id: 1, class: "parked", subject: "T1", detail: {}, raised_seq: 5, acked_seq: null, resolved_seq: null,
@@ -252,6 +270,28 @@ describe("faultEvents", () => {
     expect(faultEvents(tables(w, { tickets: [parked], faults: [done, fault({ id: 2 })] }), 0, timers)).toEqual([]);
     expect(faultEvents(tables(w, { tickets: [{ ...parked, phase_seq: 13 }], faults: [done, fault({ id: 2 })] }), 0, timers).map((e) => e.payload))
       .toEqual([{ class: "merged-outside", subject: "T1", detail: { ticket: 1, pr: null, merge_sha: null } }]);
+  });
+
+  test("a resolved fault early in the list does not stop a later one resolving", async () => {
+    const w = await w0();
+    const idle = [ticket(w, { id: 1 }), ticket(w, { id: 2 })];
+    const faults = [fault({ id: 1, subject: "T1", resolved_seq: 6 }), fault({ id: 2, subject: "T2" })];
+    expect(faultEvents(tables(w, { tickets: idle, faults }), 0, timers)).toEqual([{ kind: "FaultResolved", payload: { fault: 2 } }]);
+  });
+
+  test("an acknowledged merged-outside fault on one ticket does not hold back another ticket's", async () => {
+    const w = await w0();
+    const parked = (id: number) => ticket(w, { id, phase: "parked", park_reason: "merged-outside", phase_seq: 9 });
+    const acked = fault({ id: 1, class: "merged-outside", subject: "T1", raised_seq: 10, acked_seq: 11, resolved_seq: 12 });
+    const raised = faultEvents(tables(w, { tickets: [parked(1), parked(2)], faults: [acked] }), 0, timers)
+      .map((e) => e.payload as { class: string; subject: string }).filter((p) => p.class === "merged-outside");
+    expect(raised.map((p) => p.subject)).toEqual(["T2"]);
+  });
+
+  test("an archived parked ticket raises no parked fault", async () => {
+    const w = await w0();
+    const archived = ticket(w, { phase: "parked", park_reason: "pr-closed", phase_seq: 9, archived: true });
+    expect(faultEvents(tables(w, { tickets: [archived] }), 0, timers)).toEqual([]);
   });
 
   test("a ticket parked for any other reason has no merged-outside fault", async () => {
@@ -300,11 +340,12 @@ describe("faultEvents", () => {
     expect(faultEvents(tables(w, { tickets: [busy] }), late, timers)).toHaveLength(1);
     expect(faultEvents(tables(w, { tickets: [busy] }), late - 1, timers)).toHaveLength(0);
     expect(faultEvents(tables(w, { tickets: [ticket(w, { phase: "owner" })] }), late, timers)).toHaveLength(0);
+    expect(faultEvents(tables(w, { tickets: [ticket(w, { phase: "queued" })] }), late, timers)).toHaveLength(1);
     const factory = { ...w.state.factory, halted: true, halt_reason: "owner" as const, halt_seq: 3 };
     expect(faultEvents(tables(w, { tickets: [busy], factory }), late, timers)).toHaveLength(0);
     const f = fault({ class: "stuck", raised_seq: 2 });
     expect(faultEvents(tables(w, { tickets: [busy], faults: [f] }), 0, timers)).toEqual([]);
-    expect(faultEvents(tables(w, { tickets: [busy], faults: [f], lastEvent: new Map([[1, { seq: 3, ts: 3000 }]]) }), 0, timers))
+    expect(faultEvents(tables(w, { tickets: [busy], faults: [f], lastEvent: () => ({ seq: 3, ts: 3000 }) }), 0, timers))
       .toEqual([{ kind: "FaultResolved", payload: { fault: 1 } }]);
   });
 

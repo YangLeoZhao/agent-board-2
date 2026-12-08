@@ -7,11 +7,10 @@
 // found again, and never applied twice. This file writes only the effect's run
 // state and a fault's alert columns (store.ts, UNLOGGED); every other change is
 // an event.
-import type { State } from "../core/step.ts";
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
-import type { EffectId, EffectKind, EffectRow, Event, FaultId, Seq, Ts } from "../core/types.ts";
+import type { EffectId, EffectKind, EffectRow, Event, FaultId, FaultRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Sql } from "./sql.ts";
-import { apply, load, type Env } from "./store.ts";
+import { apply, factoryRow, row, type Env } from "./store.ts";
 
 export interface Ctx {
   readonly db: Sql;
@@ -49,20 +48,23 @@ class Deferred extends Error {
   }
 }
 
-const halted = (x: Ctx): boolean => load(x.db, x.env).factory.halted;
+const halted = (x: Ctx): boolean => factoryRow(x.db).halted;
+const ticket = (x: Ctx, id: TicketId): TicketRow => row<TicketRow>(x.db, "tickets", id)!;
 
 // The ticket moved on before the effect ran, so it would do nothing useful.
-function dropped(s: State, e: EffectRow): boolean {
+function dropped(x: Ctx, e: EffectRow): boolean {
   switch (e.kind) {
     case "RerunCi": {
-      const t = s.tickets[e.payload.ticket]!;
+      const t = ticket(x, e.payload.ticket);
       return t.head_sha !== e.payload.sha || t.ci !== "pending";
     }
-    case "ProbeMain":
-      return s.factory.baseline !== "probing" || s.factory.baseline_sha !== e.payload.main_sha;
+    case "ProbeMain": {
+      const f = factoryRow(x.db);
+      return f.baseline !== "probing" || f.baseline_sha !== e.payload.main_sha;
+    }
     case "PostStatus": {
       // A status for a phase or head that is gone. Review findings are posted whatever came after.
-      const t = s.tickets[e.payload.ticket]!;
+      const t = ticket(x, e.payload.ticket);
       return e.payload.review_job === null && (t.phase !== e.payload.phase || t.head_sha !== e.payload.sha);
     }
     default:
@@ -72,7 +74,7 @@ function dropped(s: State, e: EffectRow): boolean {
 
 // Sends a fault's alert, and records it on the fault.
 export async function notify(x: Ctx, fault: FaultId): Promise<void> {
-  const f = load(x.db, x.env).faults[fault]!;
+  const f = row<FaultRow>(x.db, "faults", fault)!;
   const { issue_number } = await x.alerts.notify(f);
   x.db.exec("UPDATE faults SET notified_at = ?, notify_count = notify_count + 1, issue_number = ? WHERE id = ?", [x.clock.now(), issue_number, fault]);
 }
@@ -98,7 +100,7 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
     case "UpdateBranch": {
       const p = e.payload;
       if (giveUp) {
-        const o = await gh.observePr(load(x.db, x.env).tickets[p.ticket]!.pr_number!);
+        const o = await gh.observePr(ticket(x, p.ticket).pr_number!);
         return { kind: "BranchAnswered", payload: { ticket: p.ticket, outcome: "error", sha: null, observation: o } };
       }
       return { kind: "BranchAnswered", payload: { ticket: p.ticket, ...(await gh.updateBranch(p)) } };
@@ -107,10 +109,10 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
       await gh.rerunCi(e.payload);
       return null;
     case "ProbeMain": {
-      const seen = load(x.db, x.env).factory.main_seen_at;
+      const seen = factoryRow(x.db).main_seen_at;
       const m = await gh.observeMain();
       // Main read since this one began: this reading may be of an older main. The newer one decides.
-      if (load(x.db, x.env).factory.main_seen_at !== seen) return null;
+      if (factoryRow(x.db).main_seen_at !== seen) return null;
       // Main's checks are still running: ask again at the next sweep, without counting an attempt.
       if (m.ci === "pending") throw new Deferred(x.clock.now() + x.env.config.timers.sweep_active_s * 1000);
       return { kind: "MainObserved", payload: m };
@@ -133,24 +135,29 @@ function answer(x: Ctx, e: EffectRow, ev: Event): Seq {
   return apply(x.db, x.env, { ts: x.clock.now(), actor, ticket_id: e.ticket_id, dedup: dedupOf(e.id), ...ev }).seq;
 }
 
-// Carries out one pending effect that is due.
+// Carries out one pending effect that is due. A call that fails, or an answer that
+// `apply` throws on, is a failed attempt: backed off, and at the last attempt failed.
 export async function carryOut(x: Ctx, e: EffectRow): Promise<void> {
   const attempts = e.attempts + 1;
   x.db.exec("UPDATE effects SET state = 'running', attempts = ? WHERE id = ?", [attempts, e.id]);
   // Its answer was recorded before a restart: only the bookkeeping was lost.
   const before = x.db.exec("SELECT seq FROM events WHERE dedup = ?", [dedupOf(e.id)])[0];
   if (before !== undefined) return finish(x, e.id, "done", before.seq as Seq, null);
-  if (dropped(load(x.db, x.env), e)) return finish(x, e.id, "dropped", null, null);
+  if (dropped(x, e)) return finish(x, e.id, "dropped", null, null);
   const answers = ANSWERED.has(e.kind);
   const delays: readonly number[] = answers ? ANSWER_BACKOFF_S : BACKOFF_S;
-  let ev: Event | null;
+  let code = "call-failed";
+  let result: Seq | null;
   try {
+    let ev: Event | null;
     try {
       ev = await call(x, e, answers && attempts > delays.length + 1);
     } catch (err) {
       if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev = await call(x, e, true);
       else throw err;
     }
+    code = "answer-failed";
+    result = ev === null ? null : answer(x, e, ev);
   } catch (err) {
     if (err instanceof Deferred) {
       x.db.exec("UPDATE effects SET state = 'pending', attempts = ?, due = ? WHERE id = ?", [e.attempts, err.due, e.id]);
@@ -158,11 +165,16 @@ export async function carryOut(x: Ctx, e: EffectRow): Promise<void> {
     }
     if (answers || attempts <= delays.length) {
       const wait = delays[Math.min(attempts, delays.length) - 1]!;
-      x.db.exec("UPDATE effects SET state = 'pending', due = ?, error = 'call-failed' WHERE id = ?", [x.clock.now() + wait * 1000, e.id]);
+      x.db.exec("UPDATE effects SET state = 'pending', due = ?, error = ? WHERE id = ?", [x.clock.now() + wait * 1000, code, e.id]);
       return;
     }
-    const seq = answer(x, e, { kind: "EffectFailed", payload: { effect: e.id, kind: e.kind, code: "call-failed" } });
-    return finish(x, e.id, "failed", seq, "call-failed");
+    let seq: Seq | null = null;
+    try {
+      seq = answer(x, e, { kind: "EffectFailed", payload: { effect: e.id, kind: e.kind, code } });
+    } finally {
+      finish(x, e.id, "failed", seq, code); // the fault follows from this row, even if the event could not be applied
+    }
+    return;
   }
-  finish(x, e.id, "done", ev === null ? null : answer(x, e, ev), null);
+  finish(x, e.id, "done", result, null);
 }

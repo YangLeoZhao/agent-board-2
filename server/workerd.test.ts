@@ -41,7 +41,7 @@ let now = ${NOW};
 const unused = () => Promise.reject(new Error("GitHub is not called here"));
 const wire = (env) => ({
   github: { observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, mintToken: unused },
-  alerts: { notify: async (fault) => (sent.push(fault), { issue_number: 7 }) },
+  alerts: { notify: (fault) => fault.subject === "effect:hang" ? new Promise(() => {}) : (sent.push(fault), Promise.resolve({ issue_number: 7 })) },
   clock: { now: () => now },
   env: { config: env.CONFIG, prompts: env.PROMPTS },
   schema: env.SCHEMA,
@@ -58,6 +58,7 @@ export class ${CLASS} extends factoryObject(wire) {
       case "rollback": return Response.json(run(() => db.transaction(() => { db.exec(q.query); throw new Error("boom"); })));
       case "submit": now += 1000; return Response.json(await this.factory.submit({ ts: now, ...q.event }));
       case "alarm": await this.alarm(); return Response.json({ sent, alarm: await this.ctx.storage.getAlarm(), now });
+      case "tick": now += q.ms; return Response.json(now);
       case "getAlarm": return Response.json(await this.ctx.storage.getAlarm());
     }
   }
@@ -140,5 +141,14 @@ describe("the object in workerd", () => {
     expect((await exec("SELECT state, attempts FROM effects")).rows).toEqual([{ state: "done", attempts: 1 }]);
     expect((await exec("SELECT notified_at, notify_count, issue_number FROM faults")).rows).toEqual([{ notified_at: r.now, notify_count: 1, issue_number: 7 }]);
     expect(r.alarm).toBe(r.now + 15_000);
+  });
+
+  test("an alarm whose alert call never settles returns, with the next alarm set and tick_at written", async () => {
+    await call({ op: "submit", event: { actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "effect-failed", subject: "effect:hang", detail: {} } } });
+    const now = await call({ op: "tick", ms: 1000 });
+    const r = await call({ op: "alarm" });
+    expect((await exec("SELECT state FROM effects ORDER BY id DESC LIMIT 1")).rows).toEqual([{ state: "running" }]);
+    expect((await exec("SELECT tick_at FROM factory")).rows).toEqual([{ tick_at: now }]);
+    expect(r.alarm).toBe(now + 15_000);
   });
 });

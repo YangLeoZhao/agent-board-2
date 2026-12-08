@@ -1,5 +1,11 @@
 // The interfaces the server calls and the tests fake. A rejected promise is a
 // failure the caller retries (server/effects.ts); a refusal by GitHub is a resolved answer.
+// Every call settles, resolved or rejected, within 60 seconds: the adapter gives each
+// request a deadline (AbortSignal.timeout), and a call past it rejects. The server
+// waits for no call before its timers run, but an effect waits for its own call.
+// Every write is safe to repeat after a restart: mergePr and updateBranch are pinned
+// (§4.3), postStatus posts a review's findings once per review job, and notify opens
+// one issue per open fault, finding it by its title before opening another (§3.12).
 
 import type {
   EffectPayloads,
@@ -15,6 +21,8 @@ type Answer<K extends "BranchAnswered" | "MergeAnswered"> = Omit<EventPayloads[K
 
 export interface GitHubPort {
   observePr(pr_number: number): Promise<Observation>;
+  // Main's required checks. Red only after a failed run was rerun once and failed
+  // again (issue 11), for the observer's reading and ProbeMain's alike.
   observeMain(): Promise<EventPayloads["MainObserved"]>;
   mergePr(effect: EffectPayloads["MergePr"]): Promise<Answer<"MergeAnswered">>;
   updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Answer<"BranchAnswered">>;

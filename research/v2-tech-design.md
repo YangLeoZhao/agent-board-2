@@ -1593,8 +1593,8 @@ pull request adds a file and deletes the section it replaces.
 | `server/schema.sql` | the tables and constraints | §8 |
 | `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
 | `server/export.ts` | the export of `events`, and the read-only query | §8.1 |
-| `server/effects.ts` | the effect executor | §4.3 |
-| `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4 |
+| `server/effects.ts` | the effect executor | the catalogue and rules of §4.3, which issue 07 deleted |
+| `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4, which issue 07 deleted |
 | `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 |
 | `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §4.3, §7.3, §10.2, §10.3 |
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |

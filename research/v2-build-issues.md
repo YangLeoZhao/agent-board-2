@@ -409,6 +409,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The owner's approval counts only if it is the latest review by a code owner, is an approval, and the fingerprint of its commit equals the current one.
 - `observeMain` reports red only after main's checks failed on a second run. Starting that second run needs the reviewer App's Actions permission (walkthrough follow-up F2).
 - Use `fetch`. No GitHub client library.
+- Every call settles within 60 seconds: give each request `AbortSignal.timeout`, and reject past it (`core/ports.ts`). The server does not wait for a call before its timers run, but a hung reading is not read again until it settles.
 
 **Done when.**
 - For each recorded fixture, `observePr` returns the expected `Observation`.
@@ -453,6 +454,8 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Not in this issue.** Deciding when to merge. That is `step`.
 
 - A rejected promise is a failure the executor retries (`server/effects.ts`): it answers `error` itself after three retries, and reads the PR before every merge attempt.
+- Every call settles within 60 seconds (`AbortSignal.timeout`); past it, it rejects (`core/ports.ts`).
+- A write is safe to repeat after a restart. `postStatus` marks the findings comment with its review job and posts nothing if a comment with that mark exists. Done when: posting the same review job's findings twice leaves one comment.
 
 **Read first.** Design §4.3 (what each effect does on GitHub), §7.3, §10.1, §10.2.
 
@@ -661,6 +664,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - Opening issues needs the reviewer App's Issues permission (walkthrough follow-up F2).
 - The export is append-only and restartable from the last exported `seq`.
 - `rebuild` copies the columns written outside `step` (`UNLOGGED` in `server/store.ts`) from its source database: an export of `events` alone cannot restore them. Export those columns too, or a restore would carry out again every effect that already ran.
+- `notify` opens an issue only if no open issue has the title `ALERT: <class> <subject>`; otherwise it comments on that one. A restart while the raise's `Notify` is out then opens no second issue. Done when: two `notify` calls for a fault with no `issue_number` open one issue. Every call settles within 60 seconds (`AbortSignal.timeout`).
 - The first alert of a fault is the `Notify` effect of its raise. Repeats are sent by the alarm (`server/do.ts`) through the same `AlertPort.notify`, with the fault row as it is: the adapter opens an issue when `issue_number` is null, comments when it is set and the fault is open, and comments and closes when `resolved_seq` is set.
 
 **Done when.**

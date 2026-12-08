@@ -94,17 +94,25 @@ export class FakeGitHub implements GitHubPort {
     return { ...a, observation: structuredClone(this.pr(o.pr_number)) };
   }
 
-  // The tests number a ticket's PR 50 + its id, as the fixture does.
+  // Each ticket's PR, as its build opened it.
+  readonly prOf = new Map<TicketId, number>();
+
   private byBranch(ticket: TicketId): number {
-    return 50 + ticket;
+    return this.prOf.get(ticket)!;
   }
 
   async rerunCi(p: EffectPayloads["RerunCi"]): Promise<void> {
     await this.enter("rerunCi", p);
   }
 
+  // Review findings posted as comments, by review job. A second post of the same job's findings adds none (core/ports.ts).
+  readonly comments = new Map<number, number>();
+  loseStatusResponse = false; // GitHub posts, and the response never arrives
+
   async postStatus(p: EffectPayloads["PostStatus"]): Promise<void> {
     await this.enter("postStatus", p);
+    if (p.review_job !== null && !this.comments.has(p.review_job)) this.comments.set(p.review_job, this.comments.size + 1);
+    if (this.loseStatusResponse) await new Promise(() => undefined);
   }
 
   mintToken(): Promise<GitHubGrant> {
@@ -112,10 +120,12 @@ export class FakeGitHub implements GitHubPort {
   }
 }
 
+// The alert channel. An issue per open fault, found by its title before another is opened (core/ports.ts).
 export class FakeAlerts implements AlertPort {
   readonly sent: { fault: FaultRow; at: Ts }[] = [];
+  readonly issues = new Map<string, { number: number; open: boolean }>(); // by title
   failures = 0;
-  gate: Promise<void> | undefined;
+  loseResponse = false; // the issue is written, and the response never arrives
   private next = 100;
   private readonly clock: Clock;
 
@@ -124,13 +134,17 @@ export class FakeAlerts implements AlertPort {
   }
 
   async notify(fault: FaultRow): Promise<{ issue_number: number }> {
-    await this.gate;
     if (this.failures > 0) {
       this.failures -= 1;
       throw new Error("alert failed");
     }
+    const title = `ALERT: ${fault.class} ${fault.subject}`;
+    const open = this.issues.get(title);
+    const issue = open !== undefined && open.open ? open : { number: this.next++, open: true };
+    this.issues.set(title, { number: issue.number, open: fault.resolved_seq === null });
     this.sent.push({ fault: structuredClone(fault), at: this.clock.now() });
-    return { issue_number: fault.issue_number ?? this.next++ };
+    if (this.loseResponse) await new Promise(() => undefined);
+    return { issue_number: issue.number };
   }
 }
 
@@ -210,8 +224,10 @@ export class World {
     return o;
   }
 
+  // One alarm, and the work it started, to the end.
   async alarm(): Promise<void> {
     await this.factory.alarm();
+    await this.factory.settled();
   }
 
   async create(): Promise<TicketId> {
@@ -233,7 +249,8 @@ export class World {
   async push(id: TicketId, head: Sha = sha(`head-${id}`), over: Partial<Observation> = {}): Promise<void> {
     const t = this.ticket(id);
     const j = this.state.jobs[t.job_id!]!;
-    const pr = 50 + id;
+    const pr = over.pr_number ?? t.pr_number ?? 50 + id; // 50 + the ticket's id, as the fixture numbers them, unless given
+    this.github.prOf.set(id, pr);
     const o: Observation = {
       ...reading(this.state, t), pr_number: pr, head_sha: head, behind_by: 0, diff_fp: fp(head), owner_lane: false,
       owner_review: null, main_sha: this.github.main.main_sha, ci: { sha: head, state: "pending", runs: [] }, ...over,

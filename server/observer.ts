@@ -8,7 +8,7 @@
 import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { FactoryRow, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
-import { apply, load, preview, type Incoming } from "./store.ts";
+import { apply, byId, factoryRow, preview, type Incoming } from "./store.ts";
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
@@ -23,65 +23,76 @@ export function changes(before: FactoryRow, r: StepResult): boolean {
 export class Observer {
   // Tickets whose last reading changed nothing, or failed: the observe_due it was for, and when to read again.
   private readonly quiet = new Map<TicketId, { readonly due: Ts; readonly until: Ts; readonly failed: boolean }>();
-  private mainAt: Ts = -Infinity;
+  private readonly out = new Set<TicketId>(); // readings whose call is out
+  private mainAt: Ts = -Infinity; // main is read again at this time, or never while its reading is out
   private readonly x: Ctx;
 
   constructor(x: Ctx) {
     this.x = x;
   }
 
-  // When the ticket's PR is next read. Never while a branch update or merge call is out: its answer comes first.
+  // When the ticket's PR is next read. Never while a branch update or merge call is out (its
+  // answer comes first), and never while a reading of it is out.
   dueAt(t: TicketRow): Ts | null {
-    if (t.observe_due === null || t.effect_id !== null) return null;
+    if (t.observe_due === null || t.effect_id !== null || this.out.has(t.id)) return null;
     const q = this.quiet.get(t.id);
     return q !== undefined && q.due === t.observe_due ? q.until : t.observe_due;
   }
 
-  // Whether the ticket's PR may be read out of turn now: not until a sweep after a reading that failed.
+  // Whether the ticket's PR may be read out of turn now: not while a reading is out, nor
+  // until a sweep after a reading that failed.
   mayRead(t: TicketRow, now: Ts): boolean {
     const q = this.quiet.get(t.id);
-    return q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now;
+    return !this.out.has(t.id) && (q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now);
   }
 
-  // When main is next read on its own, if it is.
-  mainDueAt(tickets: readonly TicketRow[]): Ts | null {
-    return tickets.some((t) => BUSY.has(t.phase)) ? this.mainAt : null;
+  // When main is next read on its own, if it is: while a ticket is busy.
+  mainDueAt(): Ts | null {
+    const busy = this.x.db.exec(`SELECT 1 FROM tickets WHERE phase IN (${[...BUSY].map((p) => `'${p}'`).join(", ")}) LIMIT 1`);
+    return busy.length > 0 ? this.mainAt : null;
   }
 
-  async observe(now: Ts): Promise<void> {
-    const tickets = Object.values(load(this.x.db, this.x.env).tickets);
-    const prs = tickets.filter((t) => (this.dueAt(t) ?? Infinity) <= now).map((t) => this.readPr(t, now));
-    const main = (this.mainDueAt(tickets) ?? Infinity) <= now ? [this.readMain(now)] : [];
-    await Promise.all([...prs, ...main]);
+  // Starts the readings that are due. Each runs on its own (`spawn`).
+  start(now: Ts, spawn: (work: () => Promise<unknown>) => void): void {
+    for (const t of Object.values(byId<TicketRow>(this.x.db, "tickets", "observe_due IS NOT NULL"))) {
+      if ((this.dueAt(t) ?? Infinity) <= now) spawn(() => this.readPr(t, now));
+    }
+    if ((this.mainDueAt() ?? Infinity) <= now) spawn(() => this.readMain());
   }
 
   // Applies the event if it changes something.
   private offer(e: Incoming): void {
     const { db, env } = this.x;
-    if (changes(load(db, env).factory, preview(db, env, e))) apply(db, env, e);
+    if (changes(factoryRow(db), preview(db, env, e))) apply(db, env, e);
   }
 
-  // Reads the ticket's PR now. False if the reading failed.
+  // Reads the ticket's PR now. False if the call failed. A reading that `step` throws on
+  // is discarded, and the error is the caller's.
   async readPr(t: TicketRow, now: Ts): Promise<boolean> {
     const quiet = (failed: boolean) => this.quiet.set(t.id, { due: t.observe_due!, until: now + sweepSeconds(this.x.env.config, t) * 1000, failed });
+    this.out.add(t.id);
     let o;
     try {
       o = await this.x.github.observePr(t.pr_number!);
     } catch {
       quiet(true);
       return false;
+    } finally {
+      this.out.delete(t.id);
     }
+    // A reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back.
+    quiet(false);
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o });
-    quiet(false); // a reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back
     return true;
   }
 
-  private async readMain(now: Ts): Promise<void> {
-    this.mainAt = now + this.x.env.config.timers.sweep_active_s * 1000;
-    const seen = load(this.x.db, this.x.env).factory.main_seen_at;
+  private async readMain(): Promise<void> {
+    this.mainAt = Infinity;
+    const seen = factoryRow(this.x.db).main_seen_at;
     const payload = await this.x.github.observeMain().catch(() => null);
+    this.mainAt = this.x.clock.now() + this.x.env.config.timers.sweep_active_s * 1000;
     // Main read since this one began (by a PR's reading): this reading may be of an older main.
-    if (payload === null || load(this.x.db, this.x.env).factory.main_seen_at !== seen) return;
+    if (payload === null || factoryRow(this.x.db).main_seen_at !== seen) return;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
   }
 }
