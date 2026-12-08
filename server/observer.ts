@@ -22,7 +22,7 @@ export function changes(before: FactoryRow, r: StepResult): boolean {
 
 export class Observer {
   // Tickets whose last reading changed nothing, or failed: the observe_due it was for, and when to read again.
-  private readonly quiet = new Map<TicketId, { readonly due: Ts; readonly until: Ts }>();
+  private readonly quiet = new Map<TicketId, { readonly due: Ts; readonly until: Ts; readonly failed: boolean }>();
   private mainAt: Ts = -Infinity;
   private readonly x: Ctx;
 
@@ -35,6 +35,12 @@ export class Observer {
     if (t.observe_due === null || t.effect_id !== null) return null;
     const q = this.quiet.get(t.id);
     return q !== undefined && q.due === t.observe_due ? q.until : t.observe_due;
+  }
+
+  // Whether the ticket's PR may be read out of turn now: not until a sweep after a reading that failed.
+  mayRead(t: TicketRow, now: Ts): boolean {
+    const q = this.quiet.get(t.id);
+    return q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now;
   }
 
   // When main is next read on its own, if it is.
@@ -55,21 +61,27 @@ export class Observer {
     if (changes(load(db, env).factory, preview(db, env, e))) apply(db, env, e);
   }
 
-  private async readPr(t: TicketRow, now: Ts): Promise<void> {
-    const quiet = () => this.quiet.set(t.id, { due: t.observe_due!, until: now + sweepSeconds(this.x.env.config, t) * 1000 });
+  // Reads the ticket's PR now. False if the reading failed.
+  async readPr(t: TicketRow, now: Ts): Promise<boolean> {
+    const quiet = (failed: boolean) => this.quiet.set(t.id, { due: t.observe_due!, until: now + sweepSeconds(this.x.env.config, t) * 1000, failed });
     let o;
     try {
       o = await this.x.github.observePr(t.pr_number!);
     } catch {
-      return void quiet();
+      quiet(true);
+      return false;
     }
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o });
-    quiet(); // a reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back
+    quiet(false); // a reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back
+    return true;
   }
 
   private async readMain(now: Ts): Promise<void> {
     this.mainAt = now + this.x.env.config.timers.sweep_active_s * 1000;
+    const seen = load(this.x.db, this.x.env).factory.main_seen_at;
     const payload = await this.x.github.observeMain().catch(() => null);
-    if (payload !== null) this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
+    // Main read since this one began (by a PR's reading): this reading may be of an older main.
+    if (payload === null || load(this.x.db, this.x.env).factory.main_seen_at !== seen) return;
+    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
   }
 }

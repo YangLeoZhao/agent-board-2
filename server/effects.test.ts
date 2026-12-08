@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { EffectPayloads, EffectRow, TicketId } from "../core/types.ts";
 import { ANSWER_BACKOFF_S, BACKOFF_S } from "./effects.ts";
-import { World, gate } from "./test/world.ts";
+import { ENV, World, gate } from "./test/world.ts";
 
 const S = 1000;
 
@@ -57,8 +57,7 @@ async function probe(w: World, t: TicketId): Promise<EffectRow> {
 // A ticket at the front, behind main: its UpdateBranch is pending.
 async function update(w: World, t: TicketId): Promise<EffectRow> {
   await w.toMerge(t);
-  w.sync(t, { behind_by: 1 });
-  await w.alarm();
+  await w.send("PrObserved", w.sync(t, { behind_by: 1 }), "github");
   return w.effect("UpdateBranch").at(-1)!;
 }
 
@@ -70,7 +69,7 @@ describe("MergePr", () => {
     const e = await w.toMerging(t);
     const calls = w.github.calls.length;
     await w.alarm();
-    expect(w.github.calls.slice(calls).map((c) => c.method).filter((m) => m !== "postStatus")).toEqual(["observePr", "mergePr"]);
+    expect(w.github.calls.slice(calls).map((c) => c.method).filter((m) => m === "observePr" || m === "mergePr")).toEqual(["observePr", "mergePr"]);
     expect(w.ticket(t)).toMatchObject({ phase: "merged", merge_sha: sha(`merge-${merge(e).sha}`) });
     const answer = w.events("MergeAnswered")[0]!;
     expect(answer).toMatchObject({ dedup: `effect:${e.id}`, actor: "github", ticket_id: t, actions: ["MergeOk"] });
@@ -95,7 +94,9 @@ describe("MergePr", () => {
     w.github.failures.mergePr = 4;
     await w.alarm();
     await failThrough(w, e, ANSWER_BACKOFF_S);
-    expect(w.github.count("mergePr")).toBe(4);
+    // Four calls for this effect. The error sends the ticket back to `merge`, which requests a new merge: the fifth.
+    expect(w.github.count("mergePr")).toBe(5);
+    expect(w.effect("MergePr").map((m) => m.id)).toEqual([e.id, e.id + 2]);
     const answer = w.events("MergeAnswered")[0]!;
     expect(answer.payload).toMatchObject({ outcome: "error", merge_sha: null, observation: { pr_number: 50 + t } });
     expect(answer.actions).toContain("MergeError");
@@ -117,7 +118,7 @@ describe("MergePr", () => {
     w.clock.advance(40 * S);
     await w.alarm();
     expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 5 });
-    expect(w.github.count("mergePr")).toBe(3); // given up: the fifth attempt only reads
+    expect(w.github.count("mergePr")).toBe(4); // given up: the fifth attempt only reads. The fourth call is the new merge the error requested
     expect(w.events("MergeAnswered")[0]!.payload).toMatchObject({ outcome: "error" });
   });
 
@@ -188,7 +189,7 @@ describe("UpdateBranch", () => {
     expect(answer.payload).toMatchObject({ ticket: t, outcome: "error", sha: null, observation: { pr_number: 50 + t } });
     expect(answer.actions).toContain("UpdateError");
     expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 4 });
-    expect(w.github.count("updateBranch")).toBe(4);
+    expect(w.github.count("updateBranch")).toBe(5); // four for this effect; the error sends the ticket to `merge`, which updates again
   });
 });
 
@@ -322,12 +323,108 @@ describe("independence", () => {
     await w.toMerge(t);
     const hang = gate();
     w.github.gates.postStatus = hang.promise;
-    const first = w.alarm(); // reads the PR, requests the merge; its statuses hang
-    await vi.waitFor(() => expect(w.ticket(t).phase).toBe("merging"));
-    const second = w.alarm();
+    // One alarm: it reads the PR, which requests the merge while the statuses hang, and carries the merge out.
+    const alarm = w.alarm();
     await vi.waitFor(() => expect(w.ticket(t).phase).toBe("merged"));
     expect(w.effect("PostStatus").some((s) => s.state === "running")).toBe(true);
     hang.open();
-    await Promise.all([first, second]);
+    await alarm;
+  });
+});
+
+describe("while the factory is halted", () => {
+  test("no merge call, branch update or CI rerun is started, and Resume starts them", async () => {
+    const cases = [[(w: World, t: TicketId) => w.toMerging(t), "mergePr"], [update, "updateBranch"], [rerun, "rerunCi"]] as const;
+    for (const [make, method] of cases) {
+      const [w, t] = await world();
+      const e = await make(w, t);
+      await w.send("Halted", { reason: "owner", note: null });
+      w.clock.advance(60 * S);
+      await w.alarm();
+      expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 0 });
+      expect(w.github.count(method)).toBe(0);
+      expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // it is not due while halted
+      await w.send("Resumed", {});
+      expect(w.alarms.at(-1)).toBe(w.clock.now());
+      await w.alarm();
+      expect(row(w, e.id).attempts).toBe(1);
+    }
+  });
+
+  test("a status is still posted", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.send("Halted", { reason: "owner", note: null });
+    await w.alarm();
+    expect(w.effect("PostStatus").map((e) => e.state)).toContain("done");
+  });
+
+  test("a halt during the last attempt's reading defers the merge: it does not give up and answer error", async () => {
+    const [w, t] = await world();
+    const e = await w.toMerging(t);
+    w.github.failures.mergePr = 3;
+    await w.alarm();
+    await failThrough(w, e, ANSWER_BACKOFF_S.slice(0, 2));
+    const read = gate();
+    w.github.gates.observePr = read.promise;
+    w.clock.advance(ANSWER_BACKOFF_S[2] * S);
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(row(w, e.id).attempts).toBe(4));
+    await w.send("Halted", { reason: "owner", note: null });
+    delete w.github.gates.observePr;
+    read.open();
+    await alarm;
+    expect(w.events("MergeAnswered")).toEqual([]);
+    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 3 });
+  });
+
+  test("a halt that arrives during the merge's reading stops the call: the effect waits, its attempt not counted", async () => {
+    const [w, t] = await world();
+    const e = await w.toMerging(t);
+    const read = gate();
+    w.github.gates.observePr = read.promise;
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBeGreaterThan(0));
+    await w.send("Halted", { reason: "owner", note: null });
+    delete w.github.gates.observePr;
+    read.open();
+    await alarm;
+    expect(w.github.count("mergePr")).toBe(0);
+    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 0, error: null });
+    await w.send("Resumed", {});
+    await w.alarm();
+    expect(w.ticket(t).phase).toBe("merged");
+  });
+});
+
+describe("ProbeMain", () => {
+  test("main's checks still running: asked again at the next sweep, without an attempt or an answer", async () => {
+    const [w, t] = await world();
+    const e = await probe(w, t);
+    w.github.main = { main_sha: sha("m0"), ci: "pending" };
+    await w.alarm();
+    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 0, due: w.clock.now() + ENV.config.timers.sweep_active_s * S });
+    expect(w.events().filter((x) => x.dedup === `effect:${e.id}`)).toEqual([]);
+    expect(w.effect("ProbeMain")).toHaveLength(1);
+    w.github.main = { main_sha: sha("m0"), ci: "pass" };
+    w.clock.advance(ENV.config.timers.sweep_active_s * S);
+    await w.alarm();
+    expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 1 });
+  });
+
+  test("main read by someone else while the probe was out: its answer is not applied", async () => {
+    const [w, t] = await world();
+    const e = await probe(w, t);
+    const hold = gate();
+    w.github.gates.observeMain = hold.promise;
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("observeMain")).toBeGreaterThan(0));
+    await w.send("MainObserved", { main_sha: sha("m1"), ci: "pass" }, "github");
+    hold.open();
+    await alarm;
+    expect(row(w, e.id)).toMatchObject({ state: "done", result_seq: null });
+    expect(w.events().filter((x) => x.dedup === `effect:${e.id}`)).toEqual([]);
   });
 });

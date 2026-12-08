@@ -179,6 +179,28 @@ describe("leases", () => {
     expect(w.factory.heartbeat(1, token)).toBe(false);
   });
 
+  test("a report that arrives after the lease ended, before the alarm, is stale: the lease is expired first", async () => {
+    const [w, , token] = await leased();
+    w.clock.t = w.state.jobs[1]!.expires_at! - 1000; // send() moves the clock one second: to the deadline
+    const answer = await w.send("JobReported", {
+      job: 1, token, observation: null,
+      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
+    }, "runner:1");
+    expect(answer.rejected).toBe("stale-token");
+    expect(w.events().slice(-2).map((e) => [e.kind, e.rejected])).toEqual([["LeaseExpired", null], ["JobReported", "stale-token"]]);
+  });
+
+  test("a report a millisecond before the deadline is taken", async () => {
+    const [w, , token] = await leased();
+    w.clock.t = w.state.jobs[1]!.expires_at! - 1001;
+    const answer = await w.send("JobReported", {
+      job: 1, token, observation: null,
+      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
+    }, "runner:1");
+    expect(answer.rejected).toBe(null);
+    expect(w.events("LeaseExpired")).toEqual([]);
+  });
+
   test("seen marks a runner", async () => {
     const [w] = await world(2);
     w.factory.seen(2);
@@ -187,30 +209,83 @@ describe("leases", () => {
 });
 
 describe("the CI timeout", () => {
-  test("CI pending for ci_timeout_s on the head is an error", async () => {
+  // A ticket in `ci` whose PR GitHub still reports pending, and the moment its CI times out.
+  async function pending(): Promise<[World, TicketId, number]> {
     const [w, t] = await world();
     await w.approve(t);
     await w.lease(t);
     await w.push(t);
-    const since = w.ticket(t).ci_since!;
-    const timeout = ENV.config.timers.ci_timeout_s * S;
-    w.github.failures.observePr = 1000; // no reading arrives
-    w.clock.t = since + timeout - 1;
+    return [w, t, w.ticket(t).ci_since! + ENV.config.timers.ci_timeout_s * S];
+  }
+
+  test("CI still pending on the head after ci_timeout_s, by a reading taken then, is an error", async () => {
+    const [w, t, at] = await pending();
+    w.clock.t = at - 1;
     await w.alarm();
     expect(w.events("CiTimedOut")).toEqual([]);
-    w.clock.t = since + timeout;
+    const reads = w.github.count("observePr");
+    w.clock.t = at;
     await w.alarm();
+    expect(w.github.count("observePr")).toBe(reads + 1);
     const out = w.events("CiTimedOut");
     expect(out.map((e) => [e.payload, e.ticket_id, e.actions.slice(0, 1)])).toEqual([[{ ticket: t, head_sha: w.ticket(t).head_sha }, t, ["CIDone"]]]);
   });
 
+  test("a pass that the reading at the timeout finds is applied, and nothing times out", async () => {
+    const [w, t, at] = await pending();
+    w.clock.t = at - 1;
+    await w.alarm();
+    w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "pass", runs: [9] } });
+    w.clock.t = at;
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toEqual([]);
+    expect(w.events("PrObserved").at(-1)!.actions).toContain("CIDone");
+    expect(w.ticket(t).ci).not.toBe("pending");
+  });
+
+  test("a head moved by the reading at the timeout is not timed out", async () => {
+    const [w, t, at] = await pending();
+    w.clock.t = at - 1;
+    await w.alarm();
+    w.sync(t, { head_sha: sha("moved"), ci: { sha: sha("moved"), state: "pending", runs: [] } });
+    w.clock.t = at;
+    await w.alarm();
+    expect(w.events("PrObserved").at(-1)!.actions).toEqual(["OtherPush"]);
+    expect(w.events("CiTimedOut")).toEqual([]);
+  });
+
+  test("if the PR cannot be read, the timeout waits for a reading, without an alarm at once", async () => {
+    const [w, , at] = await pending();
+    w.clock.t = at - 1;
+    await w.alarm();
+    w.github.failures.observePr = 1;
+    w.clock.t = at;
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toEqual([]);
+    await w.alarm(); // the stuck fault raised in that alarm sends its alert
+    expect(w.events("CiTimedOut")).toEqual([]);
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+    w.clock.advance(60 * S);
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toHaveLength(1);
+  });
+
+  test("after a failed reading, a new observe_due lets the timeout read again at once", async () => {
+    const [w, t, at] = await pending();
+    w.clock.t = at - 1;
+    await w.alarm();
+    w.github.failures.observePr = 1;
+    w.clock.t = at;
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toEqual([]);
+    await w.send("PrObserved", w.sync(t, { main_sha: sha("m9") }), "github"); // main moved: logged, a new observe_due
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toHaveLength(1);
+  });
+
   test("the alarm is set for the timeout", async () => {
-    const [w, t] = await world();
-    await w.approve(t);
-    await w.lease(t);
-    await w.push(t);
+    const [w, , at] = await pending();
     w.github.failures.observePr = 1000;
-    const at = w.ticket(t).ci_since! + ENV.config.timers.ci_timeout_s * S;
     w.clock.t = at - 10 * S;
     await w.alarm(); // reads fail, and are due again in a minute
     expect(w.alarms.at(-1)).toBe(at);
@@ -315,6 +390,33 @@ describe("the observer", () => {
     await w.alarm();
     expect(w.events("PrObserved").at(-1)!.actions).toEqual([]);
     expect(w.effect("UpdateBranch")).toHaveLength(1);
+  });
+
+  test("a main reading begun before a PR's reading recorded a newer main is not applied", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    w.github.main = { main_sha: sha("m-old"), ci: "fail" }; // red, and already replaced
+    const hold = gate();
+    w.github.gates.observeMain = hold.promise;
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("observeMain")).toBe(1));
+    await w.send("PrObserved", w.sync(t, { main_sha: sha("m-new") }), "github");
+    expect(w.state.factory.main_sha).toBe(sha("m-new"));
+    hold.open();
+    await alarm;
+    expect(w.events("MainObserved")).toEqual([]);
+    expect(w.state.factory).toMatchObject({ main_sha: sha("m-new"), halted: false });
+  });
+
+  test("an effect that becomes due while the alarm's work is out is carried out in that alarm", async () => {
+    const [w, t] = await world();
+    await w.toMerging(t);
+    await w.alarm(); // the merge, then the status its answer requests
+    expect(w.ticket(t).phase).toBe("merged");
+    const merged = w.effect("PostStatus").filter((e) => (e.payload as { phase: string }).phase === "merged");
+    expect(merged.map((e) => e.state)).toEqual(["done"]);
   });
 
   test("the alarm waits for its readings before it goes on", async () => {

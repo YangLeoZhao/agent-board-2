@@ -33,7 +33,23 @@ export const dedupOf = (id: EffectId): string => `effect:${id}`;
 const read = (db: Sql, where: string, params: (string | number)[]): EffectRow[] =>
   db.exec(`SELECT * FROM effects WHERE ${where} ORDER BY id`, params).map((r) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow);
 
-export const dueEffects = (db: Sql, now: Ts): EffectRow[] => read(db, "state = 'pending' AND due <= ?", [now]);
+// While the factory is halted, no merge call, branch update or CI rerun is started
+// (DESIGN.md, Humans): they wait, pending, for the owner's Resume.
+const WRITES: readonly EffectKind[] = ["MergePr", "UpdateBranch", "RerunCi"];
+export const WAITING = `state = 'pending' AND (kind NOT IN (${WRITES.map((k) => `'${k}'`).join(", ")}) OR (SELECT halted FROM factory WHERE id = 1) = 0)`;
+
+export const dueEffects = (db: Sql, now: Ts): EffectRow[] => read(db, `${WAITING} AND due <= ?`, [now]);
+
+// Not carried out now, and not a failed attempt: tried again at `due`.
+class Deferred extends Error {
+  readonly due: Ts;
+  constructor(due: Ts) {
+    super("deferred");
+    this.due = due;
+  }
+}
+
+const halted = (x: Ctx): boolean => load(x.db, x.env).factory.halted;
 
 // The ticket moved on before the effect ran, so it would do nothing useful.
 function dropped(s: State, e: EffectRow): boolean {
@@ -73,6 +89,7 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
         return { kind: "MergeAnswered", payload: { ticket: p.ticket, outcome: "merged", merge_sha: o.merge_sha, observation: null } };
       }
       if (giveUp) return { kind: "MergeAnswered", payload: { ticket: p.ticket, outcome: "error", merge_sha: null, observation: o } };
+      if (halted(x)) throw new Deferred(x.clock.now()); // halted during the reading: the call is not started
       const a = await gh.mergePr(p);
       // step needs a reading with every answer but `merged`: one without is a failed attempt.
       if (a.outcome !== "merged" && a.observation === null) throw new Error("answer without a reading");
@@ -89,8 +106,15 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
     case "RerunCi":
       await gh.rerunCi(e.payload);
       return null;
-    case "ProbeMain":
-      return { kind: "MainObserved", payload: await gh.observeMain() };
+    case "ProbeMain": {
+      const seen = load(x.db, x.env).factory.main_seen_at;
+      const m = await gh.observeMain();
+      // Main read since this one began: this reading may be of an older main. The newer one decides.
+      if (load(x.db, x.env).factory.main_seen_at !== seen) return null;
+      // Main's checks are still running: ask again at the next sweep, without counting an attempt.
+      if (m.ci === "pending") throw new Deferred(x.clock.now() + x.env.config.timers.sweep_active_s * 1000);
+      return { kind: "MainObserved", payload: m };
+    }
     case "Notify":
       await notify(x, e.payload.fault);
       return null;
@@ -124,10 +148,14 @@ export async function carryOut(x: Ctx, e: EffectRow): Promise<void> {
     try {
       ev = await call(x, e, answers && attempts > delays.length + 1);
     } catch (err) {
-      if (answers && attempts === delays.length + 1) ev = await call(x, e, true);
+      if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev = await call(x, e, true);
       else throw err;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof Deferred) {
+      x.db.exec("UPDATE effects SET state = 'pending', attempts = ?, due = ? WHERE id = ?", [e.attempts, err.due, e.id]);
+      return;
+    }
     if (answers || attempts <= delays.length) {
       const wait = delays[Math.min(attempts, delays.length) - 1]!;
       x.db.exec("UPDATE effects SET state = 'pending', due = ?, error = 'call-failed' WHERE id = ?", [x.clock.now() + wait * 1000, e.id]);

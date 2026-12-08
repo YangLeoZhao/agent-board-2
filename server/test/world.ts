@@ -268,10 +268,10 @@ export class World {
     this.sync(id);
   }
 
-  // ...then the alarm reads the PR and the merge is requested.
+  // ...then the PR is read and the merge is requested: the MergePr is pending.
   async toMerging(id: TicketId): Promise<EffectRow> {
     await this.toMerge(id);
-    await this.alarm();
+    await this.send("PrObserved", this.github.pr(50 + id), "github");
     return this.effect("MergePr").at(-1)!;
   }
 }
