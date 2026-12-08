@@ -131,19 +131,18 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     tWhere.push("id IN (SELECT ticket_id FROM jobs WHERE id = ?)");
     tParams.push(jobId);
   }
-  const tickets = byId<TicketRow>(db, "tickets", tWhere.join(" OR "), tParams);
+  const tCond = tWhere.join(" OR ");
+  const tickets = byId<TicketRow>(db, "tickets", tCond, tParams);
 
-  const jobIds = new Set<number>();
-  if (jobId !== null) jobIds.add(jobId);
-  for (const t of Object.values(tickets)) {
-    if (t.job_id !== null) jobIds.add(t.job_id);
-    if (t.rev_job_id !== null) jobIds.add(t.rev_job_id);
-  }
-  const jWhere = ["state IN ('queued', 'leased')"];
-  const jParams: SqlValue[] = [];
-  if (jobIds.size > 0) {
-    jWhere.push(`id IN (${[...jobIds].map(() => "?").join(", ")})`);
-    jParams.push(...jobIds);
+  const jWhere = [
+    "state IN ('queued', 'leased')",
+    `id IN (SELECT job_id FROM tickets WHERE (${tCond}) AND job_id IS NOT NULL)`,
+    `id IN (SELECT rev_job_id FROM tickets WHERE (${tCond}) AND rev_job_id IS NOT NULL)`,
+  ];
+  const jParams: SqlValue[] = [...tParams, ...tParams];
+  if (jobId !== null) {
+    jWhere.push("id = ?");
+    jParams.push(jobId);
   }
   const jobs = byId<JobRow>(db, "jobs", jWhere.join(" OR "), jParams);
 
