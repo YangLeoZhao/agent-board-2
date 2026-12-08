@@ -71,7 +71,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
   const credential = await readFile(runner.credential_file, "utf8"); // fetch trims a header's value
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
-  return { server: new HttpServer(runner.server, credential), config: parsed.config, runner, sandboxes, modelToken, log };
+  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };
 }
 
 function runnerConfig(v: unknown): RunnerConfig {

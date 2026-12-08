@@ -160,7 +160,7 @@ describe("a build", () => {
   test("the GitHub token a heartbeat hands over is the one used next", async () => {
     const w = await world();
     w.heartbeat = () => ({ live: true, github: { token: "ghs_second", expires: Date.now() + 3_600_000 } });
-    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 1500 }, { heartbeat_s: 0.2 });
+    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 2500 }, { heartbeat_s: 1 });
     await w.run();
     expect(w.result.pr_number).toBe(57);
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
@@ -178,7 +178,7 @@ describe("a build", () => {
       handed ||= existsSync(pidfile);
       return { live: true, github: handed ? { token: "ghs_second", expires: Date.now() + 3_600_000 } : null };
     };
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 0.1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 1 });
     await w.run();
     expect(w.result.pushed).toBe(w.head(BRANCH));
     expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
@@ -227,7 +227,10 @@ describe("a build", () => {
 
   test("runs the template with the lease's model and turns and the config's effort", async () => {
     const w = await world();
-    w.config((c) => void (c.models.effort = "low"));
+    w.config((c) => {
+      c.models.effort = "low";
+      c.prices["claude-under-test"] = { input: 1, output: 1, cache_read: 1, cache_write: 1 }; // a lease names only a priced model
+    });
     const g = w.grant("build", { show: "argv" });
     g.inputs.model = "claude-under-test";
     g.inputs.limits.max_turns = 7;
@@ -251,6 +254,7 @@ describe("a build", () => {
 describe("failed_step", () => {
   test("clone: the repository cannot be cloned", async () => {
     const w = await world();
+    w.config((c) => (c.repo.name = "owner/missing"));
     w.grant("build", { write: { "x.txt": "x\n" } }).inputs.repo = "owner/missing";
     await w.run();
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null });
@@ -567,7 +571,7 @@ describe("the lease", () => {
       lost = true;
       return { live: false };
     };
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 0.1 });
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
     await w.run({ until: waitFor(() => w.leases > 1) }); // the runner is back for its next lease
     expect(lost).toBe(true);
     await nothingLeft(w, pidfile, child);
@@ -577,11 +581,16 @@ describe("the lease", () => {
 
   test("a lease lost while the report is retried ends the retries", async () => {
     const w = await world();
-    w.failReports = 1;
-    w.heartbeat = () => (w.reportAttempts === 0 ? { live: true, github: null } : { live: false });
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.1 });
+    // Every report is refused until the lease is lost; one sent after it would be accepted.
+    w.failReports = Number.POSITIVE_INFINITY;
+    w.heartbeat = () => {
+      if (w.reportAttempts === 0) return { live: true, github: null };
+      w.failReports = 0;
+      return { live: false };
+    };
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
     await w.run({ until: waitFor(() => w.leases > 1 || w.reports.length > 0) });
-    expect(w.reportAttempts).toBe(1);
+    expect(w.failReports).toBe(0);
     expect(w.reports).toEqual([]);
   }, T);
 
@@ -643,7 +652,7 @@ describe("the lease", () => {
   test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
     const w = await world();
     w.failReports = 2;
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.2 });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
     await w.run();
     expect(w.reportAttempts).toBe(3);
     expect(w.result.failed_step).toBeNull();
