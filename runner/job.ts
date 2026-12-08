@@ -22,7 +22,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
-import { Git, type PullRequests } from "./git.ts";
+import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
 export interface JobDeps {
@@ -34,6 +34,8 @@ export interface JobDeps {
   workDir: string; // a fresh host directory for this job
   gitUrl: string; // the remote of `inputs.repo`
   githubToken: () => string;
+  githubTokens?: () => readonly string[]; // every GitHub token held during this job, for scrubbing
+  logTimeoutMs?: number; // total wall-clock bound for fetching all CI logs
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
 }
@@ -268,46 +270,54 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
 }
 
 export const CI_LOG_MAX_BYTES = 64 * 1024;
+const CI_LOG_MAX_RUNS = 32;
 
 // Fetches the tail of each failing job's log for a `ci-failed` build. Never
-// fails the job if GitHub cannot be reached, caps size, and scrubs secrets.
-async function ciLogsText(d: JobDeps, runs: readonly number[]): Promise<string> {
-  if (runs.length === 0 || d.pulls.jobLog === undefined) {
+// fails the job if GitHub cannot be reached, bounds total time and size, and
+// scrubs secrets before trimming.
+export async function ciLogsText(d: Pick<JobDeps, "pulls" | "modelToken" | "githubToken" | "githubTokens" | "signal" | "logTimeoutMs">, runs: readonly number[]): Promise<string> {
+  if (d.pulls.jobLog === undefined) {
+    return "CI logs could not be fetched: log fetching is not configured.\n";
+  }
+  if (runs.length === 0) {
     return "CI logs could not be fetched: no failing runs recorded.\n";
   }
-  const headers = runs.map((id) => `=== run ${id} ===\n`);
-  const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (runs.length - 1) * 2 + 1;
-  const perRun = Math.max(0, Math.floor((CI_LOG_MAX_BYTES - overhead) / runs.length));
+  const timeoutMs = d.logTimeoutMs ?? CI_LOG_DEFAULT_TIMEOUT_MS;
+  const totalTimeout = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = AbortSignal.any([d.signal, totalTimeout]);
+  const selected = runs.slice(0, CI_LOG_MAX_RUNS);
+  const headers = selected.map((id) => `=== run ${id} ===\n`);
+  const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (selected.length - 1) * 2 + 1;
+  const perRun = Math.max(0, Math.floor((CI_LOG_MAX_BYTES - overhead) / selected.length));
+  const secrets = () => [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])];
   const parts: string[] = [];
-  for (let i = 0; i < runs.length; i++) {
+  for (let i = 0; i < selected.length; i++) {
     if (d.signal.aborted) break;
-    const id = runs[i]!;
+    const id = selected[i]!;
     const header = headers[i]!;
+    if (totalTimeout.aborted) {
+      parts.push(`${header}${tailUtf8("Could not fetch CI log (timed out).", perRun)}`);
+      continue;
+    }
     try {
-      const raw = await d.pulls.jobLog(id, d.signal);
-      const scrubbed = scrubSecrets(raw, [d.modelToken, d.githubToken()]);
+      const raw = await d.pulls.jobLog(id, {
+        signal: fetchSignal,
+        timeoutMs,
+        tailBytes: perRun,
+        secrets: secrets(),
+      });
+      const scrubbed = scrubSecrets(raw, secrets());
       parts.push(`${header}${tailUtf8(scrubbed, perRun)}`);
     } catch (e) {
       if (d.signal.aborted) break;
-      const msg = `Could not fetch CI log (${e instanceof Error ? e.message : String(e)}).`;
-      parts.push(`${header}${tailUtf8(msg, perRun)}`);
+      const reason = e instanceof JobLogError
+        ? e.message
+        : totalTimeout.aborted ? "timed out" : "unavailable";
+      parts.push(`${header}${tailUtf8(`Could not fetch CI log (${reason}).`, perRun)}`);
     }
   }
-  return parts.length === 0 ? "" : `${parts.join("\n\n")}\n`;
-}
-
-function scrubSecrets(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
-  return out;
-}
-
-function tailUtf8(text: string, maxBytes: number): string {
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= maxBytes) return text;
-  let start = buf.length - maxBytes;
-  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
-  return buf.subarray(start).toString("utf8");
+  if (parts.length === 0) return "";
+  return tailUtf8(`${parts.join("\n\n")}\n`, CI_LOG_MAX_BYTES);
 }
 
 function ticketText(inputs: JobInputs): string {

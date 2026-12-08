@@ -424,29 +424,50 @@ describe("what the agent sees", () => {
     expect(files).toEqual([".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "only.txt"]);
   }, T);
 
-  test("a ci-failed build receives failing job logs, capped and scrubbed of tokens, and tolerates fetch errors", async () => {
+  test("a ci-failed build receives failing job logs via redirect without forwarding auth, capped, scrubbed, and tolerating errors", async () => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
     const big = `${"noise\n".repeat(20_000)}FAIL src/a.test.ts\nleaked model-token-for-tests and ghs_first\n`;
     w.jobLogs.set(101, big);
     w.jobLogs.set(102, 502);
+    w.jobLogs.set(103, { status: 403, body: "STORAGE_ERROR_PAGE" });
+    w.jobLogs.set(104, { redirect: "http://[bad?sig=SAS_SECRET" });
     const dumped = join(w.dir, "seen-ci-logs.txt");
     w.grant(
       "build",
       { dump_job: { name: "ci-logs.txt", to: dumped } },
-      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [101, 102] } },
+      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [101, 102, 103, 104] } },
     );
     await w.run();
     expect(w.result.failed_step).toBeNull();
+    // Redirected storage requests must never receive the GitHub authorization header.
+    expect(w.logStorageAuth).toEqual([undefined, undefined]);
     const text = readFileSync(dumped, "utf8");
     expect(text).toContain("=== run 101 ===");
     expect(text).toContain("FAIL src/a.test.ts");
-    expect(text).toContain("=== run 102 ===");
-    expect(text).toContain("Could not fetch CI log");
+    expect(text).toContain("=== run 102 ===\nCould not fetch CI log (HTTP 502).");
+    expect(text).toContain("=== run 103 ===\nCould not fetch CI log (HTTP 403).");
+    expect(text).not.toContain("STORAGE_ERROR_PAGE");
+    expect(text).toContain("=== run 104 ===\nCould not fetch CI log (unavailable).");
+    expect(text).not.toContain("SAS_SECRET");
     expect(text).not.toContain("model-token-for-tests");
     expect(text).not.toContain("ghs_first");
     expect(text).toContain("[REDACTED]");
     expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
+  }, T);
+
+  test("a ci-failed build with no recorded failing runs still writes a clear ci-logs.txt", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
+    const dumped = join(w.dir, "seen-empty-ci-logs.txt");
+    w.grant(
+      "build",
+      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [] } },
+    );
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(readFileSync(dumped, "utf8")).toBe("CI logs could not be fetched: no failing runs recorded.\n");
   }, T);
 });
 

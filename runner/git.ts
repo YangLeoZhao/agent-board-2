@@ -72,11 +72,132 @@ export class Git {
   }
 }
 
+export interface JobLogOptions {
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly maxReadBytes?: number;
+  readonly tailBytes?: number;
+  readonly secrets?: readonly string[];
+}
+
+export class JobLogError extends Error {
+  readonly reason: "status" | "timeout" | "unavailable";
+  readonly status: number | undefined;
+
+  constructor(reason: "status" | "timeout" | "unavailable", status?: number) {
+    super(status !== undefined ? `HTTP ${status}` : reason === "timeout" ? "timed out" : "unavailable");
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
+export const CI_LOG_READ_MAX_BYTES = 4 * 1024 * 1024;
+export const CI_LOG_DEFAULT_TIMEOUT_MS = 30_000;
+
+// Same credential shapes as scripts/github-probes/scrub.ts.
+// A token split across lines (e.g. by a newline or Actions timestamp prefix)
+// cannot be detected by text search.
+const SECRET_SHAPES = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g,
+];
+
+export function scrubSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of secrets) if (s.length > 0) out = out.split(s).join("[REDACTED]");
+  for (const shape of SECRET_SHAPES) out = out.replace(shape, "[REDACTED]");
+  return out;
+}
+
+export function tailUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let start = buf.length - maxBytes;
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+  return buf.subarray(start).toString("utf8");
+}
+
+// Reads a byte stream up to `maxReadBytes`, scrubbing secrets with an overlap
+// window before trimming to a rolling `tailBytes` buffer so memory stays
+// bounded even on huge logs and secrets across chunk or tail boundaries are
+// still redacted.
+export async function readScrubbedTail(
+  body: ReadableStream<Uint8Array> | null,
+  opts: { maxReadBytes: number; tailBytes: number; secrets: readonly string[] },
+): Promise<string> {
+  if (body === null || opts.tailBytes <= 0) {
+    if (body !== null) await body.cancel().catch(() => {});
+    return "";
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const maxSecret = opts.secrets.reduce((m, s) => Math.max(m, s.length), 0);
+  const overlap = Math.max(maxSecret - 1, 256);
+  const tailChunks: Buffer[] = [];
+  let tailLen = 0;
+  const pushTail = (s: string) => {
+    if (s.length === 0) return;
+    const b = Buffer.from(s, "utf8");
+    tailChunks.push(b);
+    tailLen += b.length;
+    while (tailChunks.length > 1 && tailLen - tailChunks[0]!.length >= opts.tailBytes) {
+      tailLen -= tailChunks.shift()!.length;
+    }
+  };
+  let pending = "";
+  let totalRead = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      let chunk = value;
+      const remaining = opts.maxReadBytes - totalRead;
+      const hitCap = chunk.byteLength >= remaining;
+      if (chunk.byteLength > remaining) chunk = chunk.subarray(0, remaining);
+      totalRead += chunk.byteLength;
+      pending += decoder.decode(chunk, { stream: !hitCap });
+      // Hold an unclosed PEM private key block (up to 16 KiB) un-scrubbed until
+      // its END line arrives (or EOF) so later chunks of the key are also redacted.
+      const pemRe = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/;
+      const pemMatch = !hitCap ? pemRe.exec(pending) : null;
+      if (pemMatch !== null && pending.length - pemMatch.index < 16_384) {
+        const prefix = scrubSecrets(pending.slice(0, pemMatch.index), opts.secrets);
+        const holdFrom = Math.max(0, prefix.length - overlap);
+        if (holdFrom > 0) pushTail(prefix.slice(0, holdFrom));
+        pending = prefix.slice(holdFrom) + pending.slice(pemMatch.index);
+      } else {
+        pending = scrubSecrets(pending, opts.secrets);
+        const holdFrom = Math.max(0, pending.length - overlap);
+        if (holdFrom > 0) {
+          pushTail(pending.slice(0, holdFrom));
+          pending = pending.slice(holdFrom);
+        }
+      }
+      if (hitCap) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  pending += decoder.decode();
+  pushTail(scrubSecrets(pending, opts.secrets));
+  const combined = Buffer.concat(tailChunks);
+  if (combined.length <= opts.tailBytes) return combined.toString("utf8");
+  let start = combined.length - opts.tailBytes;
+  while (start < combined.length && (combined[start]! & 0xc0) === 0x80) start++;
+  return combined.subarray(start).toString("utf8");
+}
+
 export interface PullRequests {
   // The number of the open PR from `branch`, opening one if there is none.
   findOrOpen(branch: string, title: string): Promise<number>;
   // Plain-text log of one Actions job (check-run id), if available.
-  jobLog?(jobId: number, signal?: AbortSignal): Promise<string>;
+  jobLog?(jobId: number, opts?: JobLogOptions): Promise<string>;
 }
 
 export class GitHubPulls implements PullRequests {
@@ -100,28 +221,63 @@ export class GitHubPulls implements PullRequests {
     return number(await this.call("POST", "pulls", { title, head: branch, base: this.base, body: "" }));
   }
 
-  async jobLog(jobId: number, signal?: AbortSignal): Promise<string> {
-    const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000);
-    const res = await fetch(`${this.api}/repos/${this.repo}/actions/jobs/${jobId}/logs`, {
-      method: "GET",
-      headers: {
-        authorization: `Bearer ${this.token()}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-      },
-      redirect: "manual",
-      signal: sig,
-    });
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get("location");
-      if (!location) throw new Error(`GitHub jobLog ${jobId}: redirect without location`);
-      // Follow the signed log URL without forwarding the GitHub token.
-      const blob = await fetch(location, { signal: sig });
-      if (!blob.ok) throw new Error(`GitHub jobLog ${jobId}: ${blob.status}`);
-      return blob.text();
+  async jobLog(jobId: number, opts: JobLogOptions = {}): Promise<string> {
+    const timeoutMs = opts.timeoutMs ?? CI_LOG_DEFAULT_TIMEOUT_MS;
+    const maxReadBytes = opts.maxReadBytes ?? CI_LOG_READ_MAX_BYTES;
+    const tailBytes = opts.tailBytes ?? 64 * 1024;
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    const sig = opts.signal ? AbortSignal.any([opts.signal, timeoutSig]) : timeoutSig;
+    const currentToken = this.token();
+    const secrets = opts.secrets ? [...opts.secrets, currentToken] : [currentToken];
+    const classify = (e: unknown): never => {
+      if (e instanceof JobLogError) throw e;
+      if (opts.signal?.aborted) throw e;
+      if (timeoutSig.aborted || (e instanceof DOMException && e.name === "TimeoutError")) {
+        throw new JobLogError("timeout");
+      }
+      throw new JobLogError("unavailable");
+    };
+    try {
+      const res = await fetch(`${this.api}/repos/${this.repo}/actions/jobs/${jobId}/logs`, {
+        method: "GET",
+        headers: {
+          authorization: `Bearer ${currentToken}`,
+          accept: "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+        },
+        redirect: "manual",
+        signal: sig,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        await res.body?.cancel().catch(() => {});
+        if (!location) throw new JobLogError("unavailable");
+        // Reject malformed or non-HTTP(S) redirect targets without leaking the URL.
+        let target: URL;
+        try {
+          target = new URL(location);
+        } catch {
+          throw new JobLogError("unavailable");
+        }
+        if (target.protocol !== "https:" && target.protocol !== "http:") {
+          throw new JobLogError("unavailable");
+        }
+        // Follow the signed log URL without forwarding the GitHub token.
+        const blob = await fetch(target.href, { signal: sig });
+        if (!blob.ok) {
+          await blob.body?.cancel().catch(() => {});
+          throw new JobLogError("status", blob.status);
+        }
+        return await readScrubbedTail(blob.body, { maxReadBytes, tailBytes, secrets });
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new JobLogError("status", res.status);
+      }
+      return await readScrubbedTail(res.body, { maxReadBytes, tailBytes, secrets });
+    } catch (e) {
+      return classify(e);
     }
-    if (!res.ok) throw new Error(`GitHub jobLog ${jobId}: ${res.status}`);
-    return res.text();
   }
 
   private async call(method: string, path: string, body?: object): Promise<unknown> {

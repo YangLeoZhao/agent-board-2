@@ -1,9 +1,12 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { fillTemplate } from "./agent.ts";
-import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
+import { GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
+import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
 import { copyTree } from "./sandbox.ts";
 
@@ -173,5 +176,138 @@ describe("copyTree", () => {
     expect(statSync(join(dir, "dst", "secret")).mode & 0o7777).toBe(0o644);
     expect(readFileSync(join(dir, "dst", "run"), "utf8")).toBe("#!/bin/sh\n");
     expect(readlinkSync(join(dir, "dst", "link"))).toBe("/etc/hostname");
+  });
+});
+
+describe("CI log streaming, scrubbing, and caps", () => {
+  test("scrubSecrets redacts exact secrets, GitHub token shapes, JWTs, and PEM private keys", () => {
+    const ghp = "ghp_" + "A".repeat(36);
+    const pat = "github_pat_" + "B1_".repeat(12);
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+    const truncatedPem = "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA";
+    const input = `a ${ghp} b ${pat} c ${jwt} d ${pem} e secret-1 f secret-2 g ${truncatedPem}`;
+    const out = scrubSecrets(input, ["secret-1", "secret-2"]);
+    for (const s of [ghp, pat, jwt, "MIIEpAIBAAKCAQEA", "secret-1", "secret-2"]) {
+      expect(out).not.toContain(s);
+    }
+    expect(out).toContain("[REDACTED]");
+  });
+
+  test("readScrubbedTail stops at maxReadBytes and scrubs secrets split across chunk and tail boundaries", async () => {
+    const secret = "MY_SUPER_SECRET_TOKEN_XYZ";
+    const pem = "-----BEGIN EC PRIVATE KEY-----\nCHUNKED_KEY_BODY\n-----END EC PRIVATE KEY-----";
+    // Build chunks where `secret` and `pem` are each split across consecutive chunks,
+    // followed by enough chunks to exceed maxReadBytes.
+    const chunks: Uint8Array[] = [];
+    const enc = new TextEncoder();
+    chunks.push(enc.encode("prefix " + secret.slice(0, 10)));
+    chunks.push(enc.encode(secret.slice(10) + " mid " + pem.slice(0, 35)));
+    chunks.push(enc.encode(pem.slice(35) + " suffix\n"));
+    for (let i = 0; i < 64; i++) chunks.push(enc.encode("x".repeat(1024)));
+
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= chunks.length) return controller.close();
+        controller.enqueue(chunks[pulled++]!);
+      },
+    });
+    const out = await readScrubbedTail(stream, {
+      maxReadBytes: 8 * 1024,
+      tailBytes: 8 * 1024,
+      secrets: [secret],
+    });
+    expect(pulled).toBeLessThan(20); // stopped well before reading all 64 KiB
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain("CHUNKED_KEY_BODY");
+    expect(out).toContain("[REDACTED]");
+
+    // Scrub-before-tail: a secret straddling the exact tailBytes cut boundary must not leak its second half.
+    const boundary = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("aaaa" + secret + "END"));
+        c.close();
+      },
+    });
+    const tail = await readScrubbedTail(boundary, {
+      maxReadBytes: 1024,
+      tailBytes: 15,
+      secrets: [secret],
+    });
+    expect(tail).not.toContain("TOKEN_XYZ");
+    expect(tail).toBe("aa[REDACTED]END");
+  });
+
+  test("tailUtf8 never splits a multi-byte UTF-8 character", () => {
+    const s = "a🚀é"; // 1 + 4 + 2 = 7 bytes
+    expect(tailUtf8(s, 5)).toBe("é"); // cutting inside 🚀 skips continuation bytes
+    expect(tailUtf8(s, 5)).not.toContain("\uFFFD");
+    expect(tailUtf8(s, 6)).toBe("🚀é");
+  });
+
+  test("ciLogsText redacts rotated GitHub tokens, bounds total size for 6000 runs, and distinguishes unconfigured jobLog", async () => {
+    const base = {
+      modelToken: "model-tok",
+      githubToken: () => "ghs_second",
+      githubTokens: () => ["ghs_first", "ghs_second"],
+      signal: new AbortController().signal,
+    };
+    const unconfigured = await ciLogsText({ ...base, pulls: { findOrOpen: async () => 1 } }, [1]);
+    expect(unconfigured).toBe("CI logs could not be fetched: log fetching is not configured.\n");
+
+    const rotated = await ciLogsText({
+      ...base,
+      pulls: {
+        findOrOpen: async () => 1,
+        jobLog: async () => "old ghs_first and new ghs_second and model-tok",
+      },
+    }, [1]);
+    expect(rotated).not.toContain("ghs_first");
+    expect(rotated).not.toContain("ghs_second");
+    expect(rotated).not.toContain("model-tok");
+
+    const manyRuns = Array.from({ length: 6000 }, (_, i) => i + 1);
+    const capped = await ciLogsText({
+      ...base,
+      pulls: {
+        findOrOpen: async () => 1,
+        jobLog: async () => "line\n".repeat(100),
+      },
+    }, manyRuns);
+    expect(Buffer.byteLength(capped, "utf8")).toBeLessThanOrEqual(CI_LOG_MAX_BYTES);
+  });
+
+  test("GitHubPulls.jobLog respects timeout, lease abort, and strips auth on redirect", async () => {
+    const hanging = createServer(() => {}); // never answers
+    await new Promise<void>((r) => hanging.listen(0, "127.0.0.1", r));
+    const hangUrl = `http://127.0.0.1:${(hanging.address() as AddressInfo).port}`;
+    try {
+      const pulls = new GitHubPulls(hangUrl, "owner/repo", "main", () => "ghs_tok");
+      // Per-call timeout rejects with JobLogError("timeout").
+      await expect(pulls.jobLog(1, { timeoutMs: 100 })).rejects.toMatchObject({ reason: "timeout" });
+
+      // Lease abort cancels immediately instead of waiting for timeoutMs.
+      const lease = new AbortController();
+      setTimeout(() => lease.abort(), 50);
+      const t0 = Date.now();
+      await expect(pulls.jobLog(1, { signal: lease.signal, timeoutMs: 30_000 })).rejects.toThrow();
+      expect(Date.now() - t0).toBeLessThan(1000);
+
+      // Total time bound across multiple runs in ciLogsText.
+      const t1 = Date.now();
+      const out = await ciLogsText({
+        pulls,
+        modelToken: "m",
+        githubToken: () => "ghs_tok",
+        signal: new AbortController().signal,
+        logTimeoutMs: 150,
+      }, [1, 2, 3]);
+      expect(Date.now() - t1).toBeLessThan(1500);
+      expect(out).toContain("Could not fetch CI log (timed out).");
+      expect(JobLogError).toBeDefined();
+    } finally {
+      hanging.close();
+    }
   });
 });
