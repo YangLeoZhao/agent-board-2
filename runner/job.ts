@@ -22,7 +22,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
-import { Git, type PullRequests } from "./git.ts";
+import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
 export interface JobDeps {
@@ -34,6 +34,8 @@ export interface JobDeps {
   workDir: string; // a fresh host directory for this job
   gitUrl: string; // the remote of `inputs.repo`
   githubToken: () => string;
+  githubTokens?: () => readonly string[]; // every GitHub token held during this job, for scrubbing
+  logTimeoutMs?: number; // total wall-clock bound for fetching all CI logs
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
 }
@@ -136,7 +138,14 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
-      await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "context.json": JSON.stringify(inputs.context, null, 2) });
+      const files: Record<string, string> = {
+        "ticket.md": ticketText(inputs),
+        "context.json": JSON.stringify(inputs.context, null, 2),
+      };
+      if (inputs.context.cause === "ci-failed") {
+        files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
+      }
+      await jobFiles(d, sandbox, files);
       return { sandbox, fill, before };
     });
 
@@ -258,6 +267,61 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
   if (!outcome.ok) throw new StepFailed("model", "the session failed", outcome);
   return outcome;
+}
+
+export const CI_LOG_MAX_BYTES = 64 * 1024;
+const CI_LOG_MAX_RUNS = 32;
+
+// Fetches the tail of each failing job's log for a `ci-failed` build. Never
+// fails the job if GitHub cannot be reached, bounds total time and size, and
+// scrubs secrets before trimming.
+export async function ciLogsText(
+  d: Pick<JobDeps, "pulls" | "modelToken" | "githubToken" | "githubTokens" | "signal" | "logTimeoutMs">,
+  runs: readonly number[],
+  maxBytes: number = CI_LOG_MAX_BYTES,
+): Promise<string> {
+  if (d.pulls.jobLog === undefined) {
+    return "CI logs could not be fetched: log fetching is not configured.\n";
+  }
+  if (runs.length === 0) {
+    return "CI logs could not be fetched: no failing runs recorded.\n";
+  }
+  const timeoutMs = d.logTimeoutMs ?? CI_LOG_DEFAULT_TIMEOUT_MS;
+  const totalTimeout = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = AbortSignal.any([d.signal, totalTimeout]);
+  const selected = runs.slice(0, CI_LOG_MAX_RUNS);
+  const headers = selected.map((id) => `=== run ${id} ===\n`);
+  const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (selected.length - 1) * 2 + 1;
+  const perRun = Math.max(0, Math.floor((maxBytes - overhead) / selected.length));
+  const secrets = () => [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])];
+  const parts: string[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    if (d.signal.aborted) break;
+    const id = selected[i]!;
+    const header = headers[i]!;
+    if (totalTimeout.aborted) {
+      parts.push(`${header}${tailUtf8("Could not fetch CI log (timed out).", perRun)}`);
+      continue;
+    }
+    try {
+      const raw = await d.pulls.jobLog(id, {
+        signal: fetchSignal,
+        timeoutMs,
+        tailBytes: perRun,
+        secrets: secrets(),
+      });
+      const scrubbed = scrubSecrets(raw, secrets());
+      parts.push(`${header}${tailUtf8(scrubbed, perRun)}`);
+    } catch (e) {
+      if (d.signal.aborted) break;
+      const reason = e instanceof JobLogError
+        ? e.message
+        : totalTimeout.aborted ? "timed out" : "unavailable";
+      parts.push(`${header}${tailUtf8(`Could not fetch CI log (${reason}).`, perRun)}`);
+    }
+  }
+  if (parts.length === 0) return "";
+  return tailUtf8(`${parts.join("\n\n")}\n`, maxBytes);
 }
 
 function ticketText(inputs: JobInputs): string {
