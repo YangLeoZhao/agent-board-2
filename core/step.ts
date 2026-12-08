@@ -5,7 +5,7 @@
 // the row is abstracted, the reducer is called, its fields are written back,
 // and only then are the concrete fields set. Nothing here decides a phase.
 // The concrete rules are the design's tables for actions (§5.1, §5.2),
-// events (§4.2) and effects (§4.3); the rules for readings are core/observe.ts.
+// events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerApproved, type ReadingAction, type Rule } from "./observe.ts";
@@ -515,7 +515,7 @@ class Ctx {
   }
 
   sweep(t: TicketRow): number {
-    return SWEEP_ACTIVE.has(t.phase) ? this.cfg.timers.sweep_active_s : this.cfg.timers.sweep_job_s;
+    return sweepSeconds(this.cfg, t);
   }
 
   // ---------------------------------------------------------- readings
@@ -544,6 +544,11 @@ class Ctx {
     this.tickets[id] = { ...t, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
     if (o.main_sha !== this.factory.main_sha) this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
   }
+}
+
+// How often a ticket's PR is read when nothing calls for it sooner (design §3.8).
+export function sweepSeconds(config: Config, t: TicketRow): number {
+  return SWEEP_ACTIVE.has(t.phase) ? config.timers.sweep_active_s : config.timers.sweep_job_s;
 }
 
 // ---------------------------------------------------------------- settle and grant

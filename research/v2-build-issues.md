@@ -306,6 +306,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - `lease` waits up to 25 seconds. It picks the oldest queued review, else the oldest queued build. It creates the GitHub token through `GitHubPort.mintToken` before the transaction, and grants nothing while the factory is halted.
 - `report` validates the result by design §3.7 before it becomes an event. For a build that pushed, it takes a reading of the PR first and attaches it.
 - A runner may act only on a job it holds.
+- A heartbeat is `Factory.heartbeat(job, token)` in `server/do.ts`: it moves `expires_at` and marks the runner seen, and refuses a lease past its end. A lease request calls `Factory.seen(runner)`, which the `no-runner` fault reads. Events go in through `Factory.submit`. The Worker exports `factoryObject(wire)` (`server/do.ts`) under the class name in `wrangler.toml`, and sets that file's `main`.
 - A lease request with `limited: true` records the runner as limited and gets `204`. The first request without it clears the flag. Each change is an event.
 
 **Done when.**
@@ -434,7 +435,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `server/github/webhook.ts`: verifies the signature, finds the ticket by PR number or head SHA, and sets `observe_due` to now.
 
 **How.**
-- `mergePr` follows the five steps of design §4.3: read the PR and answer `merged` if it already is, approve at the SHA as the reviewer App, merge naming the SHA, classify the answer, and attach a fresh reading to every answer but `merged`.
+- `mergePr` follows the five steps of design §4.3, the part of it issue 07 kept: read the PR and answer `merged` if it already is, approve at the SHA as the reviewer App, merge naming the SHA, classify the answer, and attach a fresh reading to every answer but `merged`.
 - `updateBranch` uses the merge-a-branch call as the builder App, then takes a reading. It answers `updated`, `conflict` or `error`.
 - `mintToken` asks for one repository and the least permissions for the job kind: branches and pull requests for a build, read-only for a review.
 - `postStatus` posts a review's findings as one ordinary comment on the pull request. It never opens a review thread: the sandbox's branch rules require every thread to be resolved, so a thread would block the merge.
@@ -451,7 +452,9 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Deciding when to merge. That is `step`.
 
-**Read first.** Design §4.3, §7.3, §10.1, §10.2.
+- A rejected promise is a failure the executor retries (`server/effects.ts`): it answers `error` itself after three retries, and reads the PR before every merge attempt.
+
+**Read first.** Design §4.3 (what each effect does on GitHub), §7.3, §10.1, §10.2.
 
 ---
 
@@ -657,6 +660,8 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - The health Worker shares the GitHub sign-in code with the server and nothing else. It keeps one issue open while the factory is down and closes it when `tick_at` is fresh again.
 - Opening issues needs the reviewer App's Issues permission (walkthrough follow-up F2).
 - The export is append-only and restartable from the last exported `seq`.
+- `rebuild` copies the columns written outside `step` (`UNLOGGED` in `server/store.ts`) from its source database: an export of `events` alone cannot restore them. Export those columns too, or a restore would carry out again every effect that already ran.
+- The first alert of a fault is the `Notify` effect of its raise. Repeats are sent by the alarm (`server/do.ts`) through the same `AlertPort.notify`, with the fault row as it is: the adapter opens an issue when `issue_number` is null, comments when it is set and the fault is open, and comments and closes when `resolved_seq` is set.
 
 **Done when.**
 - Parking a ticket opens one alert issue within 1 minute, adds a comment at 15 minutes, and stops when the issue is closed.
@@ -669,7 +674,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Dashboards. A second alert channel. Reading anything from an alert issue but whether it is closed.
 
-**Read first.** Design §3.12, §4.3, §8.1, §11.
+**Read first.** Design §3.12, §4.3 (what each effect does on GitHub), §8.1, §11.
 
 ---
 

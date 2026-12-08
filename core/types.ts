@@ -1,5 +1,5 @@
 // The shared shapes of research/v2-tech-design.md: §3 (rows, results, the
-// observation, config), §4.2 (events), §4.3 (effects), §7.2 (runner messages)
+// observation, config), §4.2 (events), the effects, §7.2 (runner messages)
 // and server/schema.sql. Names are the design's, character for character.
 //
 // Rows are the decoded form of a SQLite row: an INTEGER 0/1 column is a
@@ -353,7 +353,7 @@ export interface EventPayloads {
   RunnerLimited: { runner: RunnerId };
   RunnerRecovered: { runner: RunnerId };
   JobReported: { job: JobId; token: number; result: BuildResult | ReviewResult; observation: Observation | null };
-  // from timers (§4.4)
+  // from timers (server/do.ts)
   LeaseExpired: { job: JobId; token: number };
   CiTimedOut: { ticket: TicketId; head_sha: Sha };
   FaultRaised: { class: FaultClass; subject: string; detail: { [key: string]: Json } };
@@ -361,7 +361,7 @@ export interface EventPayloads {
   // from GitHub, by observation (§3.8)
   PrObserved: Observation;
   MainObserved: { main_sha: Sha; ci: ObservedCiState };
-  // answers to effects (§4.3)
+  // answers to effects (server/effects.ts)
   BranchAnswered: { ticket: TicketId; outcome: BranchOutcome; sha: Sha | null; observation: Observation };
   MergeAnswered: { ticket: TicketId; outcome: MergeOutcome; merge_sha: Sha | null; observation: Observation | null };
   EffectFailed: { effect: EffectId; kind: EffectKind; code: string };
@@ -397,7 +397,7 @@ interface EventRowBase {
 
 export type EventRow = EventRowBase & Event;
 
-// ---------------------------------------------------------------- effects (§4.3)
+// ---------------------------------------------------------------- effects (carried out by server/effects.ts)
 
 export interface EffectPayloads {
   MergePr: { ticket: TicketId; pr: number; sha: Sha; method: MergeMethod };

@@ -1,0 +1,277 @@
+// A factory on an in-process database, with fake ports and a virtual clock: the
+// Durable Object's logic (server/do.ts) without workerd. Helpers drive a ticket
+// along the straight path as core/test/fixture.ts does for `step`, but through
+// `submit`, and keep the fake GitHub's PR in step with what was pushed.
+import type { AlertPort, Clock, GitHubPort } from "../../core/ports.ts";
+import { fp, initial, reading, sha } from "../../core/test/fixture.ts";
+import type {
+  EffectPayloads, EffectRow, EventKind, EventPayloads, FaultRow, GitHubGrant, Observation, Sha, TicketId, Ts,
+} from "../../core/types.ts";
+import { Factory } from "../do.ts";
+import type { Sql } from "../sql.ts";
+import { load, type Answer, type Env } from "../store.ts";
+import { SCHEMA, memory } from "./harness.ts";
+
+export class VirtualClock implements Clock {
+  t: Ts;
+  constructor(t: Ts = 1_000_000) {
+    this.t = t;
+  }
+  now(): Ts {
+    return this.t;
+  }
+  advance(ms: number): void {
+    this.t += ms;
+  }
+}
+
+// A promise the test resolves or rejects by hand.
+export function gate<V = void>(): { promise: Promise<V>; open: (v: V) => void; fail: (e: Error) => void } {
+  let open!: (v: V) => void;
+  let fail!: (e: Error) => void;
+  const promise = new Promise<V>((res, rej) => ((open = res), (fail = rej)));
+  return { promise, open, fail };
+}
+
+type Method = Exclude<keyof GitHubPort, "mintToken">;
+
+export class FakeGitHub implements GitHubPort {
+  readonly calls: { method: Method; arg: unknown }[] = [];
+  readonly prs = new Map<number, Observation>();
+  main: EventPayloads["MainObserved"] = { main_sha: sha("m0"), ci: "pass" };
+  readonly failures: Partial<Record<Method, number>> = {}; // calls to reject before the next succeeds
+  readonly gates: Partial<Record<Method, Promise<void>>> = {}; // calls wait for this first
+  loseMergeResponse = false; // GitHub merges, and the response never arrives
+  branch: Omit<EventPayloads["BranchAnswered"], "ticket" | "observation"> | null = null; // the next updateBranch outcome
+  mergeWithoutReading = false;
+
+  count(m: Method): number {
+    return this.calls.filter((c) => c.method === m).length;
+  }
+
+  private async enter(method: Method, arg: unknown): Promise<void> {
+    this.calls.push({ method, arg });
+    await this.gates[method];
+    const n = this.failures[method] ?? 0;
+    if (n > 0) {
+      this.failures[method] = n - 1;
+      throw new Error(`${method} failed`);
+    }
+  }
+
+  pr(n: number): Observation {
+    const o = this.prs.get(n);
+    if (o === undefined) throw new Error(`no PR ${n}`);
+    return o;
+  }
+
+  async observePr(n: number): Promise<Observation> {
+    await this.enter("observePr", n);
+    return structuredClone(this.pr(n));
+  }
+
+  async observeMain(): Promise<EventPayloads["MainObserved"]> {
+    await this.enter("observeMain", null);
+    return { ...this.main };
+  }
+
+  async mergePr(p: EffectPayloads["MergePr"]) {
+    await this.enter("mergePr", p);
+    const o = this.pr(p.pr);
+    if (o.head_sha !== p.sha || o.behind_by > 0) return { outcome: "refused" as const, merge_sha: null, observation: structuredClone(o) };
+    const merged = { ...o, state: "closed" as const, merged: true, merge_sha: sha(`merge-${p.sha}`) };
+    this.prs.set(p.pr, merged);
+    if (this.loseMergeResponse) throw new Error("response lost");
+    if (this.mergeWithoutReading) return { outcome: "error" as const, merge_sha: null, observation: null };
+    return { outcome: "merged" as const, merge_sha: merged.merge_sha, observation: null };
+  }
+
+  async updateBranch(p: EffectPayloads["UpdateBranch"]) {
+    await this.enter("updateBranch", p);
+    const o = this.pr(this.byBranch(p.ticket));
+    const a = this.branch ?? { outcome: "updated" as const, sha: sha(`update-${p.head_sha}`) };
+    if (a.outcome === "updated") this.prs.set(o.pr_number, { ...o, head_sha: a.sha!, behind_by: 0, main_sha: p.main_sha, ci: { sha: a.sha!, state: "pending", runs: [] } });
+    return { ...a, observation: structuredClone(this.pr(o.pr_number)) };
+  }
+
+  // The tests number a ticket's PR 50 + its id, as the fixture does.
+  private byBranch(ticket: TicketId): number {
+    return 50 + ticket;
+  }
+
+  async rerunCi(p: EffectPayloads["RerunCi"]): Promise<void> {
+    await this.enter("rerunCi", p);
+  }
+
+  async postStatus(p: EffectPayloads["PostStatus"]): Promise<void> {
+    await this.enter("postStatus", p);
+  }
+
+  mintToken(): Promise<GitHubGrant> {
+    throw new Error("not used by the server's timers or effects");
+  }
+}
+
+export class FakeAlerts implements AlertPort {
+  readonly sent: { fault: FaultRow; at: Ts }[] = [];
+  failures = 0;
+  gate: Promise<void> | undefined;
+  private next = 100;
+  private readonly clock: Clock;
+
+  constructor(clock: Clock) {
+    this.clock = clock;
+  }
+
+  async notify(fault: FaultRow): Promise<{ issue_number: number }> {
+    await this.gate;
+    if (this.failures > 0) {
+      this.failures -= 1;
+      throw new Error("alert failed");
+    }
+    this.sent.push({ fault: structuredClone(fault), at: this.clock.now() });
+    return { issue_number: fault.issue_number ?? this.next++ };
+  }
+}
+
+export interface Logged {
+  readonly seq: number;
+  readonly ts: Ts;
+  readonly kind: EventKind;
+  readonly actor: string;
+  readonly ticket_id: TicketId | null;
+  readonly dedup: string | null;
+  readonly payload: any;
+  readonly actions: string[];
+  readonly rejected: string | null;
+}
+
+export const ENV: Env = { config: initial().config, prompts: initial().prompts };
+
+export class World {
+  readonly clock = new VirtualClock();
+  readonly github = new FakeGitHub();
+  readonly alerts = new FakeAlerts(this.clock);
+  readonly alarms: Ts[] = [];
+  readonly db: Sql;
+  factory: Factory;
+
+  constructor(db: Sql = memory()) {
+    this.db = db;
+    this.factory = this.restart();
+  }
+
+  // A new Factory on the same database: what a restart of the Durable Object gives.
+  restart(db: Sql = this.db): Factory {
+    this.factory = new Factory(db, {
+      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64),
+    }, async (at) => void this.alarms.push(at));
+    return this.factory;
+  }
+
+  async start(runners = 1): Promise<this> {
+    await this.factory.start();
+    for (let i = 1; i <= runners; i++) await this.send("RunnerRegistered", { name: `r${i}` });
+    return this;
+  }
+
+  get state() {
+    return load(this.db, ENV);
+  }
+
+  ticket(id: TicketId) {
+    return this.state.tickets[id]!;
+  }
+
+  effects(): EffectRow[] {
+    return this.db.exec("SELECT * FROM effects ORDER BY id").map((r) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow);
+  }
+
+  effect(kind: EffectRow["kind"]): EffectRow[] {
+    return this.effects().filter((e) => e.kind === kind);
+  }
+
+  events(kind?: EventKind): Logged[] {
+    return this.db.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected FROM events ORDER BY seq")
+      .map((r) => ({ ...r, payload: JSON.parse(r.payload as string), actions: JSON.parse(r.actions as string) }) as Logged)
+      .filter((r) => kind === undefined || r.kind === kind);
+  }
+
+  async send<K extends EventKind>(kind: K, payload: EventPayloads[K], actor = "owner:leo"): Promise<Answer> {
+    this.clock.advance(1000);
+    return this.factory.submit({ ts: this.clock.now(), actor, ticket_id: null, dedup: null, kind, payload } as never);
+  }
+
+  // GitHub's PR as the ticket row knows it.
+  sync(id: TicketId, over: Partial<Observation> = {}): Observation {
+    const t = this.ticket(id);
+    const o = { ...reading(this.state, t), main_sha: this.github.main.main_sha, ...over };
+    this.github.prs.set(t.pr_number!, o);
+    return o;
+  }
+
+  async alarm(): Promise<void> {
+    await this.factory.alarm();
+  }
+
+  async create(): Promise<TicketId> {
+    await this.send("TicketCreated", { title: `t${this.state.next.ticket}`, body: "b" });
+    return this.state.next.ticket - 1;
+  }
+
+  async approve(id: TicketId): Promise<Answer> {
+    return this.send("Approved", { ticket: id, spec_hash: this.ticket(id).spec_hash });
+  }
+
+  async lease(id: TicketId, runner = 1): Promise<number> {
+    const t = this.ticket(id);
+    const token = this.state.factory.next_token;
+    await this.send("LeaseGranted", { job: t.job_id!, runner, token, head_at_lease: t.head_sha }, `runner:${runner}`);
+    return token;
+  }
+
+  async push(id: TicketId, head: Sha = sha(`head-${id}`), over: Partial<Observation> = {}): Promise<void> {
+    const t = this.ticket(id);
+    const j = this.state.jobs[t.job_id!]!;
+    const pr = 50 + id;
+    const o: Observation = {
+      ...reading(this.state, t), pr_number: pr, head_sha: head, behind_by: 0, diff_fp: fp(head), owner_lane: false,
+      owner_review: null, main_sha: this.github.main.main_sha, ci: { sha: head, state: "pending", runs: [] }, ...over,
+    };
+    this.github.prs.set(pr, o);
+    await this.send("JobReported", {
+      job: j.id, token: j.token!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null }, observation: o,
+    }, "runner:1");
+  }
+
+  async ciPass(id: TicketId): Promise<void> {
+    const t = this.ticket(id);
+    await this.send("PrObserved", this.sync(id, { ci: { sha: t.head_sha!, state: "pass", runs: [id * 100] } }), "github");
+  }
+
+  async review(id: TicketId, verdict: "approve" | "changes" = "approve"): Promise<void> {
+    const j = this.state.jobs[this.ticket(id).job_id!]!;
+    await this.send("JobReported", {
+      job: j.id, token: j.token!, observation: null,
+      result: { sha: j.head_at_lease!, verdict, findings: [{ path: "a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
+    }, "runner:1");
+  }
+
+  // Approve, build, CI, review: the ticket waits in `merge` for the reading after its slot grant.
+  async toMerge(id: TicketId): Promise<void> {
+    await this.approve(id);
+    await this.lease(id);
+    await this.push(id);
+    await this.ciPass(id);
+    await this.lease(id);
+    await this.review(id);
+    this.sync(id);
+  }
+
+  // ...then the alarm reads the PR and the merge is requested.
+  async toMerging(id: TicketId): Promise<EffectRow> {
+    await this.toMerge(id);
+    await this.alarm();
+    return this.effect("MergePr").at(-1)!;
+  }
+}

@@ -1,0 +1,156 @@
+// The fault conditions of design §3.12, as pure functions of the tables and the
+// time: which faults to raise, which to resolve, and when an alert is due again.
+// The server turns them into FaultRaised and FaultResolved events (server/do.ts).
+import type {
+  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultRow, JobRow, Json, RunnerRow, Seq, TicketId,
+  TicketRow, Ts,
+} from "../core/types.ts";
+
+export interface Tables {
+  readonly factory: FactoryRow;
+  readonly tickets: readonly TicketRow[];
+  readonly jobs: readonly JobRow[];
+  readonly runners: readonly RunnerRow[];
+  readonly faults: readonly FaultRow[];
+  readonly effects: readonly EffectRow[];
+  readonly ts: (seq: Seq) => Ts; // when an event happened
+  readonly lastEvent: ReadonlyMap<TicketId, { readonly seq: Seq; readonly ts: Ts }>; // the last applied event of each ticket
+  readonly invariant: EventPayloads["InvariantViolated"] | null; // the last InvariantViolated, applied or not
+}
+
+interface Candidate {
+  readonly subject: string;
+  readonly detail: { [key: string]: Json };
+  readonly since: Seq; // the event its condition began with
+}
+
+interface Condition {
+  readonly raise: (v: Tables, now: Ts, timers: Config["timers"]) => Candidate[];
+  // "ack": resolved when the owner acknowledges it. Otherwise, whether the condition has ended.
+  readonly ended: "ack" | ((f: FaultRow, v: Tables) => boolean);
+}
+
+// Spec `Busy`: the phases the factory moves on its own.
+const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
+const T = (id: TicketId) => `T${id}`;
+const ticketOf = (f: FaultRow, v: Tables) => v.tickets.find((t) => T(t.id) === f.subject);
+const factory = (detail: { [key: string]: Json }, since: Seq): Candidate[] => [{ subject: "factory", detail, since }];
+
+// A ticket waiting in `phase` for `s` seconds; the fault ends when it leaves, or leaves and comes back.
+const waiting = (phase: string, s: (t: Config["timers"]) => number): Condition => ({
+  raise: (v, now, timers) =>
+    v.tickets
+      .filter((t) => t.phase === phase && now - v.ts(t.phase_seq) >= s(timers) * 1000)
+      .map((t) => ({ subject: T(t.id), detail: { ticket: t.id }, since: t.phase_seq })),
+  ended: (f, v) => {
+    const t = ticketOf(f, v);
+    return t?.phase !== phase || t.phase_seq > f.raised_seq;
+  },
+});
+
+export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
+  parked: {
+    raise: (v) =>
+      v.tickets
+        .filter((t) => t.phase === "parked" && !t.archived)
+        .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, reason: t.park_reason }, since: t.phase_seq })),
+    ended: (f, v) => {
+      const t = ticketOf(f, v);
+      return t?.phase !== "parked" || t.archived;
+    },
+  },
+  halted: {
+    raise: (v) => (v.factory.halted && v.factory.halt_reason !== "owner" ? factory({ reason: v.factory.halt_reason }, v.factory.halt_seq!) : []),
+    ended: (_, v) => !v.factory.halted,
+  },
+  invariant: {
+    raise: (v) =>
+      v.factory.halt_reason === "invariant" ? factory({ ...v.invariant! }, v.factory.halt_seq!) : [],
+    ended: (_, v) => !v.factory.halted,
+  },
+  "wait-owner": waiting("owner", (t) => t.wait_owner_s),
+  "wait-approve": waiting("hold", (t) => t.wait_approve_s),
+  "no-runner": {
+    raise: (v, now, timers) => {
+      const window = timers.no_runner_s * 1000;
+      if (v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at > now - window)) return [];
+      const job = v.jobs.find((j) => j.state === "queued" && now - v.ts(j.created_seq) >= window);
+      return job === undefined ? [] : factory({ job: job.id }, 0);
+    },
+    ended: (f, v) => v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq)),
+  },
+  "model-account": {
+    raise: (v) => v.runners.filter((r) => r.limited).map((r) => ({ subject: `R${r.id}`, detail: { runner: r.id }, since: 0 })),
+    ended: (f, v) => !v.runners.some((r) => `R${r.id}` === f.subject && r.limited),
+  },
+  // A failed Notify is about the alert channel itself: all of them share one subject,
+  // so that a Notify failing for that fault's own alert does not raise another.
+  "effect-failed": {
+    raise: (v) =>
+      v.effects
+        .filter((e) => e.state === "failed")
+        .map((e) => ({
+          subject: e.kind === "Notify" ? "effect:Notify" : `effect:${e.id}`,
+          detail: { effect: e.id, kind: e.kind, code: e.error },
+          since: e.result_seq!,
+        })),
+    ended: "ack",
+  },
+  "merged-outside": {
+    raise: (v) =>
+      v.tickets
+        .filter((t) => t.phase === "parked" && t.park_reason === "merged-outside")
+        .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, pr: t.pr_number, merge_sha: t.merge_sha }, since: t.phase_seq })),
+    ended: "ack",
+  },
+  stuck: {
+    raise: (v, now, timers) =>
+      v.factory.halted
+        ? []
+        : v.tickets
+            .filter((t) => BUSY.has(t.phase) && now - v.lastEvent.get(t.id)!.ts >= timers.stuck_s * 1000)
+            .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase }, since: v.lastEvent.get(t.id)!.seq })),
+    ended: (f, v) => {
+      const t = ticketOf(f, v)!;
+      return v.lastEvent.get(t.id)!.seq > f.raised_seq;
+    },
+  },
+};
+
+export type FaultEvent =
+  | { readonly kind: "FaultRaised"; readonly payload: EventPayloads["FaultRaised"] }
+  | { readonly kind: "FaultResolved"; readonly payload: EventPayloads["FaultResolved"] };
+
+// The faults to resolve, then the faults to raise. One fault is open per class and
+// subject; one that the owner acknowledged is not raised again for the same start.
+export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): FaultEvent[] {
+  const out: FaultEvent[] = [];
+  for (const f of v.faults) {
+    if (f.resolved_seq !== null) continue;
+    const ended = CONDITIONS[f.class].ended;
+    if (ended === "ack" ? f.acked_seq !== null : ended(f, v)) out.push({ kind: "FaultResolved", payload: { fault: f.id } });
+  }
+  const raised = new Set<string>();
+  for (const [cls, c] of Object.entries(CONDITIONS) as [FaultClass, Condition][]) {
+    for (const k of c.raise(v, now, timers)) {
+      const same = v.faults.filter((f) => f.class === cls && f.subject === k.subject);
+      if (same.some((f) => f.resolved_seq === null) || raised.has(`${cls} ${k.subject}`)) continue;
+      if (c.ended === "ack" && same.some((f) => f.raised_seq > k.since)) continue;
+      raised.add(`${cls} ${k.subject}`);
+      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });
+    }
+  }
+  return out;
+}
+
+// The alert schedule: at the raise, then at each offset of `repeat_s` from it,
+// then every last offset (900 and 3600: at 0, 15, 60, 120 ... minutes). The first
+// alert is the Notify effect of the raise; this says when the next one is due, or
+// null if none is: the fault is acknowledged, resolved, or not yet alerted at all.
+export function alertDue(f: FaultRow, raisedAt: Ts, repeat_s: readonly number[]): Ts | null {
+  if (f.acked_seq !== null || f.resolved_seq !== null || f.notified_at === null) return null;
+  const last = repeat_s[repeat_s.length - 1]!;
+  const sent = (f.notified_at - raisedAt) / 1000; // the latest point this alert already covers
+  const next = sent < last ? Math.min(...repeat_s.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
+  return raisedAt + next * 1000;
+}

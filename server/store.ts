@@ -29,7 +29,7 @@ export interface Answer {
 
 // ---------------------------------------------------------------- rows
 
-type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
+export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
 
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
@@ -243,6 +243,12 @@ const answerOf = (row: SqlRow): Answer => ({
   seq: row.seq as number, actions: JSON.parse(row.actions as string), rejected: row.rejected as EventRejection | null,
 });
 
+// What `step` would do with an event now, writing nothing. The timers and the
+// observer apply an event only if this shows it would be taken, or change something.
+export function preview(db: Sql, env: Env, e: Incoming): StepResult {
+  return step(load(db, env), { ...e, seq: nextSeq(db) } as StepEvent);
+}
+
 // Apply one event. A repeated `dedup` key writes nothing and gets the first answer.
 export function apply(db: Sql, env: Env, e: Incoming): Answer {
   try {
@@ -284,10 +290,23 @@ function refuse(db: Sql, e: Incoming, seq: Seq): void {
   }
 }
 
+// The columns written outside `step` (server/do.ts, server/effects.ts). They are
+// not logged: no decision of `step` reads them, so the log does not need them.
+// `rebuild` copies them from the source database, so an effect that ran is never
+// brought back as `pending`.
+export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
+  factory: ["tick_at"],
+  jobs: ["expires_at"],
+  runners: ["last_seen_at", "version"],
+  effects: ["state", "attempts", "due", "error", "result_seq"],
+  faults: ["notified_at", "notify_count", "issue_number"],
+};
+
 // Replay every event of `from` through `step` into `into`, a database that
 // `init` made with the same factory row. An event the log rejected for an
 // invariant was not applied, and is recorded so again without `step`. Every
 // other event must replay to the answer the log holds, or rebuild throws.
+// Then the UNLOGGED columns are copied from `from`, row by row.
 export function rebuild(from: Sql, into: Sql, env: Env): void {
   for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected FROM events ORDER BY seq")) {
     const e = {
@@ -307,4 +326,14 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
       }
     });
   }
+  into.transaction(() => {
+    for (const [table, cols] of Object.entries(UNLOGGED)) {
+      for (const r of into.exec(`SELECT id FROM ${table} ORDER BY id`)) {
+        const id = r.id as number;
+        const row = from.exec(`SELECT ${cols.join(", ")} FROM ${table} WHERE id = ?`, [id])[0];
+        if (row === undefined) throw new Error(`rebuild: ${table} ${id} is not in the source`);
+        into.exec(`UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => row[c] as SqlValue), id]);
+      }
+    }
+  });
 }

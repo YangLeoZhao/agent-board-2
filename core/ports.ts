@@ -1,5 +1,5 @@
 // The interfaces the server calls and the tests fake. A rejected promise is a
-// failure the caller retries (§4.3); a refusal by GitHub is a resolved answer.
+// failure the caller retries (server/effects.ts); a refusal by GitHub is a resolved answer.
 
 import type {
   EffectPayloads,
