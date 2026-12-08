@@ -7,9 +7,10 @@ why this build started, in its `cause` field:
   and the problem. Address exactly those, and keep the rest of the change as it is.
 - `ci-failed`: CI failed on commit `sha`. You cannot see its logs, so run the tests yourself,
   find the failure and fix it.
-- `conflict`: main has been merged in and some files hold conflict markers. Resolve them so
-  that both main's change and the ticket's change survive.
-- `build-failed` or `no-change`: the last build failed or changed nothing. Start from the ticket.
+- `conflict`: main has been merged in and some files hold conflict markers. Resolve every one
+  so that both main's change and the ticket's change survive.
+- `build-failed` or `no-change`: the last build failed or changed nothing. The branch holds any
+  earlier work: read the ticket again and finish it.
 
 Read the code around the change before you write it, and follow the repository's own
 conventions and instruction files. Make the change the ticket asks for and nothing else: a
@@ -20,7 +21,8 @@ changes what it checks: a test loosened until it passes hides the bug it was wri
 Run the checks the project's CI runs, its tests and type checks, and fix what fails.
 
 Leave your work in the working tree. The runner commits it, pushes it and opens the pull
-request; you have no access to GitHub. If the ticket needs no change, change nothing.
+request; you have no access to GitHub. If the ticket needs no change, or cannot be done as
+written, change nothing and say why.
 
 Your last message is shown to the owner. In a few sentences, say what you changed, how you
 tested it, and anything you could not do.
