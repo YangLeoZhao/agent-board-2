@@ -203,6 +203,9 @@ SlotShape ==
 \* Every merged head was tested on the main it was merged into.
 MainGreen == ~bad
 
+\* Only Update clears tested, into testing; only CiPass, which sets it, returns.
+FrontTested == \A t \in Tickets: st[t] = "front" => tested[t]
+
 \* A ticket is re-tested at most once per turn at the front, plus once for
 \* each merge made by someone outside: waiting costs no CI.
 CiLinear == \A t \in Tickets: upd[t] <= grants[t] + nAdvance
