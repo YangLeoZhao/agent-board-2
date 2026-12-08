@@ -57,7 +57,9 @@ export class ${CLASS} extends factoryObject(wire) {
       case "exec": return Response.json(run(() => db.exec(q.query, q.params)));
       case "rollback": return Response.json(run(() => db.transaction(() => { db.exec(q.query); throw new Error("boom"); })));
       case "submit": now += 1000; return Response.json(await this.factory.submit({ ts: now, ...q.event }));
-      case "alarm": await this.alarm(); return Response.json({ sent, alarm: await this.ctx.storage.getAlarm(), now });
+      case "alarm":
+        try { await this.alarm(); } catch (e) { return Response.json({ error: e.message, alarm: await this.ctx.storage.getAlarm() }); }
+        return Response.json({ sent, alarm: await this.ctx.storage.getAlarm(), now });
       case "tick": now += q.ms; return Response.json(now);
       case "getAlarm": return Response.json(await this.ctx.storage.getAlarm());
     }
@@ -141,6 +143,14 @@ describe("the object in workerd", () => {
     expect((await exec("SELECT state, attempts FROM effects")).rows).toEqual([{ state: "done", attempts: 1 }]);
     expect((await exec("SELECT notified_at, notify_count, issue_number FROM faults")).rows).toEqual([{ notified_at: r.now, notify_count: 1, issue_number: 7 }]);
     expect(r.alarm).toBe(r.now + 15_000);
+  });
+
+  test("an alarm whose work throws rejects, after setting its next alarm", async () => {
+    await exec("ALTER TABLE runners RENAME TO runners_gone"); // the fault conditions read runners: that step throws
+    const now = await call({ op: "tick", ms: 1000 });
+    const r = await call({ op: "alarm" });
+    await exec("ALTER TABLE runners_gone RENAME TO runners");
+    expect(r).toEqual({ error: "factory: work failed", alarm: now + 15_000 });
   });
 
   test("an alarm whose alert call never settles returns, with the next alarm set and tick_at written", async () => {

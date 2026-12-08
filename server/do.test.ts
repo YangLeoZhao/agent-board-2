@@ -409,6 +409,21 @@ describe("the CI timeout", () => {
     expect(w.alarms.at(-1)).toBe(w.clock.now() + ALARM_MS);
   });
 
+  test("a ticket whose PR cannot be read at its timeout stops no other ticket's timeout", async () => {
+    const [w, t] = await pending();
+    const u = await w.create();
+    await w.approve(u);
+    await w.lease(u);
+    await w.push(u);
+    w.github.prs.delete(50 + t); // t's PR cannot be read
+    const at = w.ticket(u).ci_since! + ENV.config.timers.ci_timeout_s * S;
+    w.clock.t = at - 1;
+    await w.alarm(); // t's reading fails, and waits a sweep
+    w.clock.t = at; // both are past their timeout; t, first by id, may not be read yet
+    await w.alarm();
+    expect(w.events("CiTimedOut").map((e) => e.ticket_id)).toEqual([u]);
+  });
+
   test("the alarm is set for the timeout", async () => {
     const [w, , at] = await pending();
     w.github.failures.observePr = 1000;
@@ -889,8 +904,11 @@ describe("a call that never settles, or work that throws, stops nothing else", (
     expect(w.alerts.sent).toHaveLength(2);
   });
 
-  test("an open stuck fault whose ticket has merged since still resolves", async () => {
-    const [w, t] = await world();
+  test("an open stuck fault whose ticket has merged since still resolves (ticket 9: a one-digit id other than 1)", async () => {
+    const [w] = await world();
+    for (let i = 0; i < 7; i++) await w.create();
+    const t = await w.create();
+    expect(t).toBe(9);
     await w.toMerging(t);
     await w.send("FaultRaised", { class: "stuck", subject: `T${t}`, detail: {} }, "timer");
     await w.alarm(); // the merge
