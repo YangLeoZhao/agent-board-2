@@ -2,7 +2,7 @@
 // runner. A thrown error is "no answer": the caller asks again.
 
 import type {
-  HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ReportReply, ReportRequest,
+  Config, HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ReportReply, ReportRequest,
 } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
 
@@ -15,15 +15,17 @@ export interface Server {
 export class HttpServer implements Server {
   private readonly url: string;
   private readonly credential: string;
+  private readonly config: Config; // a grant is checked against it
 
-  constructor(url: string, credential: string) {
+  constructor(url: string, credential: string, config: Config) {
     this.url = url;
     this.credential = credential;
+    this.config = config;
   }
 
   async lease(req: LeaseRequest): Promise<LeaseGrant | null> {
     const res = await this.post("lease", req, 40_000); // the server waits up to 25 s
-    return res.status === 204 ? null : parseLeaseGrant(await res.json());
+    return res.status === 204 ? null : parseLeaseGrant(await res.json(), this.config);
   }
 
   async heartbeat(req: HeartbeatRequest): Promise<HeartbeatReply> {

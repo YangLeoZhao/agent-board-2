@@ -1,11 +1,16 @@
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { LeaseGrant } from "../core/types.ts";
+import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
 import { HttpServer } from "./server.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+// The factory's config: repo owner/name, a lease lives 120 s. A second priced model.
+const CONFIG = JSON.parse(readFileSync(new URL("../factory.config.json", import.meta.url), "utf8")) as Config;
+CONFIG.prices["claude-haiku-5-5"] = { input: 1, output: 1, cache_read: 1, cache_write: 1 };
 
 function grant(): LeaseGrant {
   return {
@@ -47,7 +52,7 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
     url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
   });
   afterAll(() => void http.close());
-  const server = () => new HttpServer(url, "credential");
+  const server = () => new HttpServer(url, "credential", CONFIG);
 
   test("a lease grant missing a field the runner reads is no answer", async () => {
     body = withField("inputs.branch", undefined);
@@ -87,20 +92,21 @@ describe("parseLeaseGrant", () => {
     ["inputs.ticket.body", ""],
     ["inputs.context", { cause: "conflict", main_sha: SHA }],
     ["inputs.context", { cause: "ci-failed", sha: SHA, runs: [1] }],
-    ["inputs.repo", "my-org/repo.js"],
-    ["inputs.repo", "o/a_b"],
-    ["inputs.repo", "owner/.github"],
-    ["inputs.branch", "a.b/c_d-e"],
-    ["inputs.branch", "factory/T1-2/x"],
-    ["heartbeat_s", 0.2],
+    ["inputs.branch", "factory/T12-2"],
+    ["inputs.branch", "factory/T12-10"],
+    ["inputs.model", "claude-haiku-5-5"],
+    ["inputs.limits.wall_s", 2147483],
+    ["github.token", "ghs_!~"],
+    ["heartbeat_s", 1],
+    ["heartbeat_s", 119],
   ])("accepts %s = %j", (path, value) => {
     const g = withField(path, value);
-    expect(parseLeaseGrant(g)).toBe(g);
+    expect(parseLeaseGrant(g, CONFIG)).toBe(g);
   });
 
   test("returns a well-formed grant as it is", () => {
     const g = grant();
-    expect(parseLeaseGrant(g)).toBe(g);
+    expect(parseLeaseGrant(g, CONFIG)).toBe(g);
     expect(g).toEqual(grant());
   });
 
@@ -115,15 +121,16 @@ describe("parseLeaseGrant", () => {
     ["inputs.ticket.id", undefined], ["inputs.ticket.id", "12"], ["inputs.ticket.id", 0],
     ["inputs.ticket.title", undefined], ["inputs.ticket.title", 7],
     ["inputs.ticket.body", undefined], ["inputs.ticket.body", null],
-    ...[undefined, 5, "", "owner", "owner/name/x", "/name", "owner/", "-owner/name", "../name", "owner/..", "owner/.",
-      "owner/na?me", "owner/name#x", "ow ner/name", "owner/na me", ["owner/name"]].map((v): [string, unknown] => ["inputs.repo", v]),
-    ...[undefined, 5, "", "-f", "--upload-pack=x", ".hidden", "a/.b", "a..b", "a/../b", "a.", "a.lock", "a/b.lock/c",
-      "/a", "a/", "a//b", "a b", "a~1", "a^", "a:b", "a\\b", "a@{1}", "a*", "a?", "a[b", ["factory/T12-1"]]
-      .map((v): [string, unknown] => ["inputs.branch", v]),
+    ...[undefined, 5, "", "evil/other", "owner/name/x", "owner/name ", ["owner/name"]].map((v): [string, unknown] => ["inputs.repo", v]),
+    ...[undefined, 5, "", "main", "HEAD", "-f", "refs/tags/x", "refs/heads/factory/T12-1", "factory/T13-1", "factory/T1-1",
+      "factory/T121-1", "factory/T012-1", "factory/T12-0", "factory/T12-01", "factory/T12-", "factory/T12-1x", "factory/T12-1/x",
+      "xfactory/T12-1", "factory/T12-1\n", ["factory/T12-1"]].map((v): [string, unknown] => ["inputs.branch", v]),
     ["inputs.pr_number", undefined], ["inputs.pr_number", "57"], ["inputs.pr_number", 0], ["inputs.pr_number", 1.5],
     ["inputs.prompt", undefined], ["inputs.prompt.file", undefined], ["inputs.prompt.file", ""],
     ["inputs.prompt.hash", undefined], ["inputs.prompt.hash", 5], ["inputs.prompt.hash", ""],
-    ["inputs.model", undefined], ["inputs.model", ""],
+    ...[undefined, "", "--dangerously-skip-permissions", "claude-sonnet-5-5", "toString", ["claude-opus-5-5"]]
+      .map((v): [string, unknown] => ["inputs.model", v]),
+    ["inputs.limits.wall_s", 2147484],
     ["inputs.limits", undefined],
     ...["wall_s", "max_turns", "max_files", "max_bytes"].flatMap((k): [string, unknown][] =>
       [[`inputs.limits.${k}`, undefined], [`inputs.limits.${k}`, "1"], [`inputs.limits.${k}`, 0], [`inputs.limits.${k}`, 1.5]]),
@@ -131,12 +138,13 @@ describe("parseLeaseGrant", () => {
     ...BAD_SHAS.map((v): [string, unknown] => ["inputs.context", { cause: "conflict", main_sha: v }]),
     ...BAD_SHAS.map((v): [string, unknown] => ["head_at_lease", v]),
     ...[null, ...BAD_SHAS].map((v): [string, unknown] => ["main_sha", v]),
-    ["github", undefined], ["github", null], ["github.token", undefined], ["github.token", ""], ["github.token", 5],
-    ["heartbeat_s", undefined], ["heartbeat_s", "30"], ["heartbeat_s", 0], ["heartbeat_s", -1],
+    ["github", undefined], ["github", null],
+    ...[undefined, "", 5, "a b", "a\nb", "a\r\nX-Evil: 1", "tökén", ["ghs_x"]].map((v): [string, unknown] => ["github.token", v]),
+    ...[undefined, "30", 0, -1, 0.2, 1.5, 120, 1e400].map((v): [string, unknown] => ["heartbeat_s", v]),
   ])("refuses %s = %j", (path, value) => {
     const g = path === "" ? value : withField(path, value);
     const named = path === "inputs.context" && typeof value === "object" ? "inputs.context.main_sha" : path;
-    expect(() => parseLeaseGrant(g)).toThrow(`lease${named === "" ? "" : `.${named}`} must be`);
+    expect(() => parseLeaseGrant(g, CONFIG)).toThrow(`lease${named === "" ? "" : `.${named}`} must be`);
   });
 });
 
@@ -154,6 +162,7 @@ describe("parseHeartbeatReply", () => {
     [{ live: true, github: "ghs_y" }, "heartbeat.github"],
     [{ live: true, github: {} }, "heartbeat.github.token"],
     [{ live: true, github: { token: "" } }, "heartbeat.github.token"],
+    [{ live: true, github: { token: "a\nb" } }, "heartbeat.github.token"],
   ])("refuses %j", (r, named) => {
     expect(() => parseHeartbeatReply(r)).toThrow(`${named} must be`);
   });
