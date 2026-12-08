@@ -74,6 +74,15 @@ describe("what goes into the sandbox", () => {
     expect(keepBuild(".github/workflows/ci.yml")).toBe(true);
   });
 
+  test("what a build prunes at the source, it rejects at every depth", () => {
+    // A sandbox may leave pruned names out of copyOut entirely; that is
+    // only safe while the filter would have dropped them anyway.
+    expect(keepBuild.prune).toEqual([".git"]);
+    for (const name of keepBuild.prune ?? []) {
+      for (const p of [name, `${name}/x`, `a/${name}`, `a/${name}/b/c`]) expect(keepBuild(p), p).toBe(false);
+    }
+  });
+
   test("a build leaves out the settings and MCP files only", () => {
     for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".Claude/Settings.json", ".MCP.json"]) {
       expect(keepBuild(p), p).toBe(false);

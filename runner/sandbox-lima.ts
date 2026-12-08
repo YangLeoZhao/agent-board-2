@@ -352,7 +352,7 @@ export class LimaSandbox implements Sandbox {
   async copyOut(from: string, to: string, keep: Keep): Promise<void> {
     const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
-      const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(from)} .`), { maxStdout: this.deps.maxArchive });
+      const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [])), { maxStdout: this.deps.maxArchive });
       if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
       const entries = unpackTar(r.stdout).filter((e) => e.path !== ".");
       await writeTree(entries, to, keep);
@@ -418,6 +418,19 @@ export class LimaSandbox implements Sandbox {
     this.destroying = this.deps.cleanup();
     return this.destroying;
   }
+}
+
+// The guest command that archives a directory for copyOut, leaving out
+// every component named in `prune` at any depth. --no-wildcards makes each
+// a literal name: `.git` drops `.git` and `sub/.git`, never `foo.git` or
+// `.gitignore`. Leaving out is only ever narrower than the host's filter,
+// which still judges every entry that arrives.
+export function tarOut(from: string, prune: readonly string[]): string {
+  for (const name of prune) {
+    if (name === "" || name === "." || name === ".." || name.includes("/")) throw new Error(`copyOut: cannot prune ${JSON.stringify(name)}`);
+  }
+  const excludes = prune.map((name) => `--exclude=${quote(name)} `).join("");
+  return `tar -cf - ${prune.length > 0 ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
 }
 
 // The one shell line an exec runs: enter the directory, set exactly the
