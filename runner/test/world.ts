@@ -100,10 +100,13 @@ export class World {
     }
   }
 
-  // factory.config.json with the scripted agent in place of `claude`.
+  // factory.config.json with the scripted agent in place of `claude`. Under
+  // the Lima sandbox the script's host path means nothing inside the VM, so
+  // the image's copy of it is named instead (build-image installs it there).
   config(edit: (c: Config) => void = () => {}): void {
     const c = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8")) as Config;
-    for (const k of ["build", "review", "probe"] as const) c.agent[k] = [FAKE_AGENT, ...c.agent[k].slice(1)];
+    const agent0 = process.env["RUNNER_SANDBOX"] === "lima" ? "/usr/local/lib/factory/fake-agent.ts" : FAKE_AGENT;
+    for (const k of ["build", "review", "probe"] as const) c.agent[k] = [agent0, ...c.agent[k].slice(1)];
     edit(c);
     writeFileSync(join(this.factory, "factory.config.json"), JSON.stringify(c));
   }
@@ -150,7 +153,10 @@ export class World {
     const stop = new AbortController();
     const reported = new Promise<void>((r) => (this.onReport = r));
     void (opts.until ?? reported).then(() => stop.abort());
-    const env = opts.env ?? { RUNNER_UNSAFE_LOCAL: "1" };
+    const env = opts.env ?? {
+      RUNNER_UNSAFE_LOCAL: "1",
+      ...(process.env["RUNNER_SANDBOX"] === "lima" ? { RUNNER_SANDBOX: "lima" } : {}),
+    };
     return main([this.runnerConfig()], env, opts.os ?? new FakeOs(), stop.signal, (l) => this.log.push(l));
   }
 

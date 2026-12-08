@@ -9,7 +9,12 @@ import { lstat, mkdir, mkdtemp, open, readdir, readlink, rm, symlink } from "nod
 import { dirname, join } from "node:path";
 
 // Which paths to copy, relative to the copy's root with `/` separators.
-export type Keep = (rel: string) => boolean;
+export type Keep = ((rel: string) => boolean) & {
+  // Path components the filter rejects wherever they occur. A sandbox may
+  // leave them out at the source, so they never cross its boundary; it
+  // still asks the filter about every entry that does.
+  readonly prune?: readonly string[];
+};
 
 export interface ExecResult {
   code: number | null; // null when killed by a signal
