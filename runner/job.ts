@@ -346,7 +346,10 @@ function unquoteGitPath(raw: string): string | null {
   for (let i = 1; i < raw.length - 1; i++) {
     const ch = raw[i]!;
     if (ch !== "\\") {
-      bytes.push(...Buffer.from(ch, "utf8"));
+      const cp = raw.codePointAt(i)!;
+      const full = String.fromCodePoint(cp);
+      bytes.push(...Buffer.from(full, "utf8"));
+      i += full.length - 1;
       continue;
     }
     const next = raw[++i];

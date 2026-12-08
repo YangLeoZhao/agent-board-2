@@ -58,12 +58,18 @@ describe("changedLines", () => {
       '+++ "b/caf\\303\\251.ts"',
       "@@ -0,0 +1 @@",
       "+utf8",
+      'diff --git "a/🚀\\"fire.ts" "b/🚀\\"fire.ts"',
+      "--- /dev/null",
+      '+++ "b/🚀\\"fire.ts"',
+      "@@ -0,0 +1 @@",
+      "+emoji",
       "",
     ].join("\n");
     expect(changedLines(special)).toEqual(new Map([
       ["a file.txt", new Set([1])],
       ['q"u\\o.ts', new Set([1])],
       ["café.ts", new Set([1])],
+      ['🚀"fire.ts', new Set([1])],
     ]));
   });
 });
