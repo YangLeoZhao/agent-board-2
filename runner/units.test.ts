@@ -133,6 +133,15 @@ describe("what goes into the sandbox", () => {
     }
   });
 
+  test("what a build prunes at the source, it rejects at every depth", () => {
+    // A sandbox may leave pruned names out of copyOut entirely; that is
+    // only safe while the filter would have dropped them anyway.
+    expect(keepBuild.prune).toEqual([".git"]);
+    for (const name of keepBuild.prune ?? []) {
+      for (const p of [name, `${name}/x`, `a/${name}`, `a/${name}/b/c`]) expect(keepBuild(p), p).toBe(false);
+    }
+  });
+
   test("a build leaves out the settings and MCP files only", () => {
     for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".Claude/Settings.json", ".MCP.json"]) {
       expect(keepBuild(p), p).toBe(false);
@@ -141,10 +150,18 @@ describe("what goes into the sandbox", () => {
   });
 
   test("a review also leaves out every CLAUDE.md and every .claude directory", () => {
-    for (const p of ["CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md"]) {
+    for (const p of [
+      "CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md",
+      "AGENTS.md", "sub/agents.md", "A\u200CGENTS.md", "AGENTS.local.md", "AGENTS.override.md",
+      ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", "sub/.Cursor/rules/x.md",
+      ".github/copilot-instructions.md", ".github/instructions/ts.instructions.md",
+    ]) {
       expect(keepReview(p), p).toBe(false);
     }
-    for (const p of ["README.md", "docs/CLAUDE.md.bak"]) expect(keepReview(p), p).toBe(true);
+    for (const p of ["AGENTS.md", "AGENTS.local.md", ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", ".github/copilot-instructions.md"]) {
+      expect(keepBuild(p), p).toBe(true);
+    }
+    for (const p of ["README.md", "docs/CLAUDE.md.bak", ".github/workflows/ci.yml"]) expect(keepReview(p), p).toBe(true);
   });
 });
 

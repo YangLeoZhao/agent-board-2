@@ -64,16 +64,29 @@ const parts = (rel: string) => rel.split("/").map((p) => p.replace(IGNORABLE, ""
 const WITHHELD = new Set([".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]);
 // A review also leaves out every instruction file, so a change cannot
 // instruct its own reviewer.
-const INSTRUCTIONS = new Set(["claude.md", "claude.local.md"]);
+const INSTRUCTIONS = new Set([
+  "claude.md", "claude.local.md", "agents.md", "agents.local.md", "agents.override.md",
+  ".cursorrules", ".windsurfrules",
+]);
+const INSTRUCTION_DIRS = new Set([".claude", ".cursor"]);
+const INSTRUCTION_PATHS = new Set([".github/copilot-instructions.md"]);
 
-export const keepBuild: Keep = (rel) => {
+// prune: the guest's .git (the throwaway repo jobFiles makes, and anything
+// the agent puts in it) is never brought back, so it is not shipped back:
+// it would count against the Lima sandbox's archive bound for nothing.
+export const keepBuild: Keep = Object.assign((rel: string) => {
   const p = parts(rel);
   return !p.includes(".git") && !WITHHELD.has(p.join("/"));
-};
+}, { prune: [".git"] });
 
 export const keepReview: Keep = (rel) => {
   const p = parts(rel);
-  return keepBuild(rel) && !p.includes(".claude") && !INSTRUCTIONS.has(p.at(-1)!);
+  const joined = p.join("/");
+  return keepBuild(rel)
+    && !p.some((seg) => INSTRUCTION_DIRS.has(seg))
+    && !INSTRUCTIONS.has(p.at(-1)!)
+    && !INSTRUCTION_PATHS.has(joined)
+    && !joined.startsWith(".github/instructions/");
 };
 
 const all: Keep = () => true;

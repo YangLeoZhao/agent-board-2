@@ -1,0 +1,19 @@
+# The throwaway instance runner/lima/build-image provisions and then turns
+# into the prepared image. Stock Ubuntu, network open: installing the
+# toolchain happens here, at build time, never at job time. The instance is
+# deleted once its disk has been converted; no job ever runs in it.
+arch: "x86_64"
+vmType: "qemu"
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+cpus: 4
+memory: "8GiB"
+disk: "20GiB"
+mounts: []
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+containerd:
+  system: false
+  user: false

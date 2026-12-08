@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
@@ -14,7 +15,19 @@ import { main } from "./main.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
 
-const T = 30_000;
+// A Lima job spends most of its time booting the machine (~24s on
+// Leo's Mac, measured by lima-check); the local sandbox starts at
+// once. Whole-job time bounds allow for the boot when the suite runs
+// against Lima. What the bounds assert is unchanged: the wall clock
+// kills the session, a lost lease kills the sandbox within one
+// heartbeat of the reply, the report is retried until answered.
+const LIMA = process.env.RUNNER_SANDBOX === "lima";
+const BOOT = LIMA ? 40_000 : 0;
+// A test about the local sandbox's own processes, directories or environment
+// runs with it whichever sandbox the suite is given: under Lima those live in
+// the guest, and lima.test.ts and scripts/lima-check assert them there.
+const LOCAL = { env: { RUNNER_UNSAFE_LOCAL: "1" } };
+const T = 30_000 + BOOT;
 const BRANCH = "factory/T12-1";
 
 // Author, committer, parents and the whole message of a pushed commit.
@@ -182,7 +195,7 @@ describe("a build", () => {
       return { live: true, github: token === undefined ? null : { token, expires: Date.now() + 3_600_000 } };
     };
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 1 });
-    await w.run();
+    await w.run(LOCAL);
     expect(w.result.pushed).toBe(w.head(BRANCH));
     expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
     expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_third")]));
@@ -192,7 +205,7 @@ describe("a build", () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, child });
-    await w.run();
+    await w.run(LOCAL);
     expect(w.result.pushed).toBe(w.head(BRANCH));
     await nothingLeft(w, child);
   }, T);
@@ -370,7 +383,7 @@ describe("failed_step", () => {
     const t0 = Date.now();
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
-    expect(Date.now() - t0).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(8_000 + BOOT);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
@@ -443,7 +456,7 @@ describe("failed_step", () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { wall_s: 1 });
-    await w.run();
+    await w.run(LOCAL);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     await nothingLeft(w, child);
   }, T);
@@ -617,7 +630,7 @@ describe("what the agent sees", () => {
   test("the agent's token is the token file's, without its newline", async () => {
     const w = await world();
     w.grant("build", { show: "env" });
-    await w.run();
+    await w.run(LOCAL);
     const seen = JSON.parse(w.result.note!) as { env: Record<string, string>; cwd: string; home: string[] | null; stdin_null: boolean };
     expect(seen.env).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", TERM: "dumb", LANG: "C.UTF-8",
@@ -673,16 +686,23 @@ describe("the lease", () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     const child = join(w.dir, "child.pid");
-    let lost = false;
+    // Under Lima nothing is mounted: the agent's files stay in the guest, so
+    // the job's machine is watched instead, by its instance directory.
+    const limaHome = join(userInfo().homedir, ".lima");
+    const machines = () => { try { return readdirSync(limaHome).filter((s) => s.startsWith("factory-")); } catch { return []; } };
+    const started = LIMA ? () => machines().length > 0 : () => existsSync(child);
+    let beatsAtLoss = 0;
     w.heartbeat = () => {
-      if (lost || !existsSync(child)) return { live: true, github: null };
-      lost = true;
+      if (beatsAtLoss > 0 || !started()) return { live: true, github: null };
+      beatsAtLoss = w.heartbeats;
       return { live: false };
     };
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
     await w.run({ until: waitFor(() => w.leases > 1) }); // the runner is back for its next lease
-    expect(lost).toBe(true);
-    await nothingLeft(w, pidfile, child);
+    expect(beatsAtLoss).toBeGreaterThan(0);
+    expect(w.heartbeats).toBe(beatsAtLoss); // a lost lease is not beaten again
+    if (LIMA) expect(machines()).toEqual([]);
+    else await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
   }, T);
@@ -763,7 +783,7 @@ describe("the lease", () => {
     const pidfile = join(w.dir, "agent.pid");
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
-    expect(await w.run({ until: waitFor(() => existsSync(child)) })).toBe(0);
+    expect(await w.run({ ...LOCAL, until: waitFor(() => existsSync(child)) })).toBe(0);
     await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
