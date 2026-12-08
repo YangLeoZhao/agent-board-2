@@ -278,6 +278,8 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A failing `PostStatus` never delays a `MergePr` queued after it.
 - Each fault class is raised, alerted at 0, 15 and 60 minutes, stopped by an acknowledgement, and resolved when its condition ends.
 - A lease expires at 120 seconds of silence, and at its hard limit despite heartbeats.
+- `durableSql` (`server/sql.ts`) is run against workerd itself: each refused constraint is a `ConstraintError`, foreign keys are enforced, and `transactionSync` rolls back. Issue 06 tested it on a stand-in only.
+- For each column written outside `step` (`effects.state`, `attempts`, `error`, `result_seq`; `faults.notified_at`, `notify_count`, `issue_number`; `runners.last_seen_at`, `version`; `factory.tick_at`), it is decided whether it is logged or excluded from `rebuild`. A rebuild must not bring back as `pending` an effect that already ran.
 - Design §4.3 and §4.4 are deleted.
 
 **Not in this issue.** The real GitHub adapter (issues 11, 12), the HTTP interfaces (08), the alert channel itself (18).
@@ -314,6 +316,7 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - `lease` answers `204` while halted, and gives a review before an older build.
 - A limited runner is given no job, and tickets waiting on it report `runner:model-limit`.
 - Where the runner's token hash lives is decided so that `rebuild` restores it, or `runners` is stated not to be rebuilt from the log. Today `RunnerRegistered` carries no hash and `rebuild` restores `""`.
+- The answer to a report whose event was rolled back as `invariant` is decided: `REPORT_REFUSALS` has no such reason.
 - A runner's credential cannot read a ticket, send an owner command, or report on another runner's job.
 - Design §7.1 and §7.2 are deleted.
 

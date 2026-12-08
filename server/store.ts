@@ -129,7 +129,7 @@ export interface Transition {
 export type Invariant = readonly [name: string, breach: (x: Transition) => TicketId | null];
 
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "owner", "queued", "merge", "merging"]);
-const live = (j: JobRow | undefined): boolean => j !== undefined && (j.state === "queued" || j.state === "leased");
+const live = (j: JobRow): boolean => j.state === "queued" || j.state === "leased";
 const find = <V>(xs: readonly V[], bad: (v: V) => boolean, ticket: (v: V) => TicketId): TicketId | null => {
   const v = xs.find(bad);
   return v === undefined ? null : ticket(v);
@@ -143,17 +143,25 @@ const merged = (field: "tested" | "reviewed" | "owner" | "approved") => (x: Tran
   find(x.tickets, (t) => t.merge_rec !== null && !t.merge_rec[field], (t) => t.id);
 
 export const INVARIANTS: readonly Invariant[] = [
-  ["OneJob", (x) => find(touched(x), (t) => {
-    const j = t.job_id === null ? undefined : x.after.jobs[t.job_id];
-    return t.phase === "build" || t.phase === "review" ? !live(j) || j!.kind !== t.phase : t.job_id !== null;
-  }, (t) => t.id)],
+  // A ticket's live jobs are exactly its job_id, of its phase's kind, in build and review, and none otherwise.
+  ["OneJob", (x) => {
+    const liveOf = new Map<TicketId, JobRow[]>();
+    for (const j of Object.values(x.after.jobs)) if (live(j)) liveOf.set(j.ticket_id, [...(liveOf.get(j.ticket_id) ?? []), j]);
+    return find(touched(x), (t) => {
+      const js = liveOf.get(t.id) ?? [];
+      return t.phase === "build" || t.phase === "review"
+        ? js.length !== 1 || js[0]!.id !== t.job_id || js[0]!.kind !== t.phase
+        : js.length !== 0 || t.job_id !== null;
+    }, (t) => t.id);
+  }],
   ["WorkNeedsApproval", (x) => find(x.tickets, (t) => BUSY.has(t.phase) && !(t.approved && t.approved_hash === t.spec_hash), (t) => t.id)],
   ["SlotShape", (x) => {
     const holders = Object.values(x.after.tickets).filter((t) => t.slot).length;
     return find(x.tickets, (t) =>
       ((t.phase === "merge" || t.phase === "merging") && !t.slot) ||
       (t.slot && t.phase !== "merge" && t.phase !== "ci" && t.phase !== "merging") ||
-      (t.slot && holders > 1), (t) => t.id);
+      (t.slot && holders > 1) ||
+      (t.phase === "queued") !== (t.queued_seq !== null), (t) => t.id); // Queue's SlotShape: the queue is the waiting tickets
   }],
   ["MergeRecorded", (x) => find(x.tickets, (t) => (t.phase === "merged") !== (t.merge_rec !== null), (t) => t.id)],
   ["MainGreen", merged("tested")],
@@ -242,13 +250,35 @@ export function apply(db: Sql, env: Env, e: Incoming): Answer {
     });
   } catch (err) {
     if (!(err instanceof Violation)) throw err;
-    return db.transaction(() => {
-      const seq = nextSeq(db);
-      const answer = record(db, e, seq, e.ticket_id, null);
-      const payload = { invariant: err.invariant, ticket: err.ticket, event: seq };
-      commit(db, env, { ts: e.ts, actor: "server", ticket_id: err.ticket, dedup: null, kind: "InvariantViolated", payload }, seq + 1);
-      return answer;
+    const violated = (seq: Seq): Incoming => ({
+      ts: e.ts, actor: "server", ticket_id: err.ticket, dedup: null, kind: "InvariantViolated",
+      payload: { invariant: err.invariant, ticket: err.ticket, event: seq },
     });
+    try {
+      return db.transaction(() => {
+        const seq = nextSeq(db);
+        const answer = record(db, e, seq, e.ticket_id, null);
+        commit(db, env, violated(seq), seq + 1);
+        return answer;
+      });
+    } catch {
+      // InvariantViolated could not be applied either: the factory still halts.
+      return db.transaction(() => {
+        const seq = nextSeq(db);
+        const answer = record(db, e, seq, e.ticket_id, null);
+        refuse(db, violated(seq), seq + 1);
+        return answer;
+      });
+    }
+  }
+}
+
+// Record an event as rejected for an invariant. An InvariantViolated that could
+// not be applied halts the factory by a direct write.
+function refuse(db: Sql, e: Incoming, seq: Seq): void {
+  record(db, e, seq, e.ticket_id, null);
+  if (e.kind === "InvariantViolated") {
+    db.exec("UPDATE factory SET halted = 1, halt_reason = 'invariant', halt_seq = COALESCE(halt_seq, ?) WHERE id = 1", [seq]);
   }
 }
 
@@ -265,8 +295,8 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
     try {
       into.transaction(() => commit(into, env, e, seq));
     } catch (err) {
-      if (!(err instanceof Violation)) throw err;
-      into.transaction(() => record(into, e, seq, e.ticket_id, null));
+      if (!(err instanceof Violation) && e.kind !== "InvariantViolated") throw err;
+      into.transaction(() => refuse(into, e, seq));
     }
   }
 }

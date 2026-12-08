@@ -8,7 +8,9 @@ import type { Sql } from "./sql.ts";
 import { apply, load, rebuild, type Incoming } from "./store.ts";
 import { backed, dump, envOf, seeded } from "./test/harness.ts";
 
-const broken = vi.hoisted(() => ({ mode: null as null | "grant-twice" | "constraint" | "throw" }));
+type Mode = "grant-twice" | "constraint" | "throw" | "bad-column" | "every-event" | "constraint-then-throw";
+// `from`: the first seq the "every-event" and "constraint-then-throw" modes break.
+const broken = vi.hoisted(() => ({ mode: null as Mode | null, from: 0 }));
 
 // The same changes to the returned state and to the changed rows.
 function change(r: StepResult, t: TicketRow): StepResult {
@@ -28,15 +30,23 @@ vi.mock("../core/step.ts", async (importOriginal) => {
         broken.mode = null; // once: a halt after it would go through
         throw new Error("step is broken");
       }
+      const late = args[1].seq >= broken.from;
+      if (broken.mode === "constraint-then-throw" && late && args[1].kind === "InvariantViolated") throw new Error("step is broken");
       const r = real.step(...args);
       if (broken.mode === "grant-twice" && r.actions.includes("SlotGrant")) {
         // Every queued ticket is granted the slot, not only the first in line.
         const queued = Object.values(r.state.tickets).filter((t) => t.phase === "queued");
         return queued.reduce((acc, t) => change(acc, { ...t, phase: "merge", slot: true, slot_seq: args[1].seq, queued_seq: null }), r);
       }
-      if (broken.mode === "constraint" && r.rows.tickets.length > 0) {
+      if ((broken.mode === "constraint" || (broken.mode === "constraint-then-throw" && late)) && r.rows.tickets.length > 0) {
         const t = r.rows.tickets[0]!;
         return change(r, { ...t, pr_number: 7 }); // a PR number with no PR
+      }
+      if (broken.mode === "bad-column" && r.rows.tickets.length > 0) {
+        return change(r, { ...r.rows.tickets[0]!, bogus: 1 } as TicketRow); // a column the table does not have
+      }
+      if (broken.mode === "every-event" && late && r.rejected === null) {
+        return change(r, { ...r.state.tickets[1]!, pr_number: 7 }); // InvariantViolated included
       }
       return r;
     },
@@ -65,7 +75,7 @@ const event = (run: Run, e: Omit<Incoming, "ts" | "actor" | "dedup" | "ticket_id
 // The last two events.
 const events = (db: Sql) =>
   db.exec("SELECT seq, kind, actor, ticket_id, payload, actions, rejected FROM events ORDER BY seq DESC LIMIT 2").reverse()
-    .map((r) => ({ ...r, payload: JSON.parse(r.payload as string), actions: JSON.parse(r.actions as string) }));
+    .map((r) => ({ ...r, payload: JSON.parse(r.payload as string), actions: JSON.parse(r.actions as string) }) as Record<string, unknown>);
 
 describe("a step that grants the slot twice", () => {
   test("is rolled back, recorded as rejected, and halts the factory with reason invariant", () => {
@@ -149,4 +159,76 @@ test("a step that throws is not swallowed, and writes nothing", () => {
     broken.mode = null;
   }
   expect(dump(run.db)).toBe(before);
+});
+
+describe("a step broken for InvariantViolated too", () => {
+  test.each([["running", false], ["halted by the owner", true]] as const)("still records the event and halts the factory, %s", (_, ownerHalt) => {
+    const run = new StoreRun();
+    const t = run.create();
+    if (ownerHalt) run.send("Halted", { reason: "owner", note: null });
+    const haltSeq = ownerHalt ? run.seq : null;
+    const unchanged = dump(run.db, ["tickets", "jobs", "effects"]);
+    const seq = run.seq + 1;
+    const approve: Incoming = { ...event(run, { kind: "Approved", payload: { ticket: t, spec_hash: run.ticket(t).spec_hash } }), actor: "owner:leo" };
+    broken.mode = "every-event";
+    broken.from = seq;
+    try {
+      expect(apply(run.db, envOf(run.state), approve)).toEqual({ seq, actions: [], rejected: "invariant" });
+      expect(dump(run.db, ["tickets", "jobs", "effects"])).toBe(unchanged);
+      expect(load(run.db, envOf(run.state)).factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: haltSeq ?? seq + 1 });
+      expect(events(run.db)).toEqual([
+        { seq, kind: "Approved", actor: "owner:leo", ticket_id: null, payload: approve.payload, actions: [], rejected: "invariant" },
+        { seq: seq + 1, kind: "InvariantViolated", actor: "server", ticket_id: t, payload: { invariant: "constraint", ticket: t, event: seq }, actions: [], rejected: "invariant" },
+      ]);
+      const into = seeded(run.start);
+      rebuild(run.db, into, envOf(run.start));
+      expect(dump(into)).toBe(dump(run.db));
+    } finally {
+      broken.mode = null;
+    }
+  });
+});
+
+test("a write that fails for another reason is not swallowed, and writes nothing", () => {
+  const run = new StoreRun();
+  const t = run.create();
+  const before = dump(run.db);
+  broken.mode = "bad-column";
+  try {
+    const approve = event(run, { kind: "Approved", payload: { ticket: t, spec_hash: run.ticket(t).spec_hash } });
+    expect(() => apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" })).toThrow(/bogus/);
+  } finally {
+    broken.mode = null;
+  }
+  expect(dump(run.db)).toBe(before);
+});
+
+test("rebuild does not swallow an error from step", () => {
+  const run = new StoreRun();
+  run.create();
+  broken.mode = "throw";
+  try {
+    expect(() => rebuild(run.db, seeded(run.start), envOf(run.start))).toThrow("step is broken");
+  } finally {
+    broken.mode = null;
+  }
+});
+
+test("a step that throws on InvariantViolated still halts the factory, and the log rebuilds", () => {
+  const run = new StoreRun();
+  const t = run.create();
+  const seq = run.seq + 1;
+  broken.mode = "constraint-then-throw";
+  broken.from = seq;
+  try {
+    const approve = event(run, { kind: "Approved", payload: { ticket: t, spec_hash: run.ticket(t).spec_hash } });
+    expect(apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" })).toEqual({ seq, actions: [], rejected: "invariant" });
+    expect(load(run.db, envOf(run.state)).factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: seq + 1 });
+    expect(events(run.db).map((e) => [e.kind, e.rejected])).toEqual([["Approved", "invariant"], ["InvariantViolated", "invariant"]]);
+    const into = seeded(run.start);
+    rebuild(run.db, into, envOf(run.start));
+    expect(dump(into)).toBe(dump(run.db));
+  } finally {
+    broken.mode = null;
+  }
 });

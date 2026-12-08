@@ -30,6 +30,8 @@ test("a ticket giving up the slot is written before the one taking it, whatever 
   run.send("PrObserved", run.read(b));
   expect(run.send("MergeAnswered", { ticket: b, outcome: "merged", merge_sha: sha("m1"), observation: null }).actions).toEqual(["MergeOk", "SlotGrant"]);
   expect(load(run.db, envOf(run.state)).tickets[a]).toMatchObject({ phase: "merge", slot: true });
+  // Filed under B, the ticket its first action touched, not A, the first row it changed.
+  expect(run.db.exec("SELECT ticket_id FROM events WHERE kind = 'MergeAnswered'")).toEqual([{ ticket_id: b }]);
   run.rebuilt();
 });
 
@@ -161,12 +163,18 @@ describe("the runtime invariants", () => {
     ["OneJob", "a job of the other kind", x([], [{ ...JB, kind: "review" }]), b],
     ["OneJob", "a job no longer live, seen through the job alone", x([], [{ ...JB, state: "succeeded", token: null, runner_id: null, outcome: "pushed" }]), b],
     ["OneJob", "a job outside build and review", x([{ ...A, job_id: JB.id }]), a],
+    ["OneJob", "a ticket leaves build and its job stays live", x([{ ...B, phase: "hold", approved: false, job_id: null }]), b],
+    ["OneJob", "a job_id naming another ticket's live job", x([{ ...B, job_id: 99 }], [{ ...JB, state: "succeeded", token: null, runner_id: null, outcome: "pushed" }, { ...JB, id: 99, ticket_id: a, runner_id: 2 }]), b],
+    ["WorkNeedsApproval", "the owner phase without approval", x([{ ...A, phase: "owner", slot: false, slot_seq: null, approved: false }]), a],
     ["WorkNeedsApproval", "no approval", x([{ ...A, approved: false }]), a],
     ["WorkNeedsApproval", "an approval with no hash", x([{ ...A, approved_hash: null }]), a],
     ["WorkNeedsApproval", "an approval of other text", x([{ ...A, approved_hash: "x" }]), a],
     ["SlotShape", "deciding without the slot", x([{ ...A, slot: false, slot_seq: null }]), a],
     ["SlotShape", "the slot while queued", x([{ ...A, phase: "queued" }]), a],
     ["SlotShape", "two holders", x([A, { ...B, phase: "ci", job_id: null, slot: true, slot_seq: 1 }]), a],
+    ["SlotShape", "taking the slot from an unchanged holder", x([{ ...B, phase: "ci", job_id: null, slot: true, slot_seq: 1 }]), b],
+    ["SlotShape", "queued with no place in the queue", x([{ ...A, phase: "queued", slot: false, slot_seq: null, queued_seq: null }]), a],
+    ["SlotShape", "a place in the queue while not queued", x([{ ...A, queued_seq: 5 }]), a],
     ["MergeRecorded", "merged with no record", x([{ ...merged, merge_rec: null }]), a],
     ["MergeRecorded", "a record before the merge", x([{ ...A, merge_rec: rec }]), a],
     ["MainGreen", "an untested merge", x([{ ...merged, merge_rec: { ...rec, tested: false } }]), a],
@@ -187,6 +195,7 @@ describe("the runtime invariants", () => {
     ["OneJob", x([{ ...B, phase: "hold", approved: false, job_id: null }], [{ ...JB, state: "parked", park_reason: "cancelled", token: null, runner_id: null }])],
     ["WorkNeedsApproval", x([{ ...A, phase: "hold", slot: false, slot_seq: null, approved: false }])],
     ["SlotShape", x([{ ...A, phase: "ci" }])],
+    ["SlotShape", x([{ ...A, phase: "queued", slot: false, slot_seq: null, queued_seq: 5 }])],
     ["MergeRecorded", x([merged])],
     ["MainGreen", x([merged])],
     ["NoHaltBreach", x([], [], { effects: [mergePr] })],

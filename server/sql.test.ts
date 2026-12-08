@@ -5,7 +5,9 @@ import { describe, expect, test } from "vitest";
 import { ConstraintError, durableSql, nodeSql, type DurableStorage, type Sql, type SqlValue } from "./sql.ts";
 
 // A stand-in for a Durable Object's storage, on node's SQLite. Its errors read
-// as the Durable Object's do: the message, then the SQLite code.
+// as workerd's do (seen with miniflare 4.20260730.0), for example
+// "CHECK constraint failed: x > 0: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)"
+// and "no such table: nowhere: SQLITE_ERROR". Issue 07 proves it against workerd itself.
 function fakeStorage(db: DatabaseSync): DurableStorage {
   return {
     sql: {
@@ -14,7 +16,7 @@ function fakeStorage(db: DatabaseSync): DurableStorage {
           const rows = db.prepare(query).all(...bindings);
           return { toArray: () => rows as Record<string, SqlValue>[] };
         } catch (err) {
-          const code = (err as { errcode: number }).errcode % 256 === 19 ? "SQLITE_CONSTRAINT" : "SQLITE_ERROR";
+          const code = (err as { errcode: number }).errcode % 256 === 19 ? "SQLITE_CONSTRAINT (extended: …)" : "SQLITE_ERROR";
           throw new Error(`${(err as Error).message}: ${code}`);
         }
       },
@@ -74,11 +76,11 @@ describe.each(IMPLS)("%s", (_, make) => {
     expect(() => db.exec("INSERT INTO t (x) VALUES (NULL)")).toThrow(ConstraintError);
   });
 
-  test("any other error is not", () => {
+  test("any other error is not, even one that names a constraint", () => {
     const db = table();
     let err: unknown;
     try {
-      db.exec("INSERT INTO nowhere (x) VALUES (1)");
+      db.exec("INSERT INTO CONSTRAINTS (x) VALUES (1)"); // "no such table: CONSTRAINTS"
     } catch (e) {
       err = e;
     }
