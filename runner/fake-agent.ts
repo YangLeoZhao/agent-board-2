@@ -20,6 +20,7 @@ interface Script {
   // The result text is the agent's arguments; its environment, directory, HOME's
   // entries and whether stdin is /dev/null; or its job files' contents.
   show?: "argv" | "env" | "job";
+  dump_job?: { name: string; to: string }; // copy `../job/<name>` to `<to>`
   pidfile?: string;
   child?: string; // start a process in the background, in the agent's group, that ignores SIGTERM, and write its pid here
   sleep_ms?: number;
@@ -64,6 +65,9 @@ if (script.child !== undefined) {
 if (script.sleep_ms !== undefined) await new Promise((r) => setTimeout(r, script.sleep_ms));
 while (script.wait_for !== undefined && !existsSync(script.wait_for)) await new Promise((r) => setTimeout(r, 10));
 
+if (script.dump_job !== undefined) {
+  writeFileSync(script.dump_job.to, readFileSync(join(job, script.dump_job.name), "utf8"));
+}
 let result = script.result ?? "done";
 if (script.list === true) {
   result = JSON.stringify({ tree: walk("."), job: walk(job), env: Object.keys(process.env).sort() });

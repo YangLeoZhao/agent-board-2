@@ -112,6 +112,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   const lost = new AbortController();
   const signal = AbortSignal.any([lost.signal, stop]);
   let github = g.github;
+  const seenGithubTokens = new Set<string>([g.github.token]);
   const beating = new AbortController();
   const beats = every(g.heartbeat_s * 1000, beating.signal, async () => {
     const r = await d.server.heartbeat({ job: g.job, token: g.token }).catch(() => null);
@@ -120,7 +121,10 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       d.log(`runner: J${g.job}: lease lost, killing the sandbox`);
       lost.abort();
       beating.abort(); // the lease is dead; stop beating it
-    } else if (r.github !== null) github = r.github;
+    } else if (r.github !== null) {
+      github = r.github;
+      seenGithubTokens.add(r.github.token);
+    }
   });
   try {
     d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
@@ -133,6 +137,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
       gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
       githubToken: () => github.token,
+      githubTokens: () => [...seenGithubTokens],
       pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, signal, GITHUB_TIMEOUT_MS),
       signal,
     });

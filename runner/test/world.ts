@@ -59,10 +59,13 @@ export class World {
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
   pulls: Pr[] = [];
+  jobLogs = new Map<number, string | number | { status?: number; body?: string; redirect?: string }>();
   githubToken = "ghs_first";
   githubAuth: string[] = []; // the token on each GitHub call
+  logStorageAuth: (string | undefined)[] = []; // authorization header received by the redirect target
   failPulls: boolean | "GET" = false; // fail every pulls call, or only the lookup
   private url = "";
+  private logStorageUrl = "";
   private onReport: (() => void) | null = null;
 
   constructor() {
@@ -177,10 +180,33 @@ export class World {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     server.unref();
     this.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const storage = createServer((req, res) => {
+      this.logStorageAuth.push(req.headers.authorization);
+      const id = Number(req.url?.replace(/^\/blob\//, ""));
+      const entry = this.jobLogs.get(id);
+      if (typeof entry === "string") {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        res.end(entry);
+        return;
+      }
+      if (entry && typeof entry === "object") {
+        res.writeHead(entry.status ?? 200, { "content-type": "text/plain; charset=utf-8" });
+        res.end(entry.body ?? "");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => storage.listen(0, "127.0.0.1", r));
+    storage.unref();
+    this.logStorageUrl = `http://127.0.0.1:${(storage.address() as AddressInfo).port}`;
     await this.gitHttp.listen();
     onTestFinished(async () => {
       server.closeAllConnections();
       server.close();
+      storage.closeAllConnections();
+      storage.close();
       await this.gitHttp.close();
       rmSync(this.dir, { recursive: true, force: true });
     });
@@ -227,6 +253,20 @@ export class World {
       const pr = { number: 57 + this.pulls.length, head, base, title };
       this.pulls.push(pr);
       return send(201, pr);
+    }
+    const logsPrefix = `/repos/${REPO}/actions/jobs/`;
+    if (req.url?.startsWith(logsPrefix) && req.url.endsWith("/logs")) {
+      this.githubAuth.push(auth.replace(/^Bearer /, ""));
+      const id = Number(req.url.slice(logsPrefix.length, -"/logs".length));
+      const entry = this.jobLogs.get(id);
+      if (entry === undefined) return send(404);
+      if (typeof entry === "number") return send(entry);
+      const location = typeof entry === "object" && entry.redirect !== undefined
+        ? entry.redirect
+        : `${this.logStorageUrl}/blob/${id}`;
+      res.writeHead(302, { location });
+      res.end();
+      return;
     }
     send(404);
   }

@@ -1,10 +1,13 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { getEventListeners } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { fillTemplate, runAgent } from "./agent.ts";
-import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
+import { GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
+import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
 import { sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
@@ -233,5 +236,289 @@ describe("copyTree", () => {
     expect(statSync(join(dir, "dst", "secret")).mode & 0o7777).toBe(0o644);
     expect(readFileSync(join(dir, "dst", "run"), "utf8")).toBe("#!/bin/sh\n");
     expect(readlinkSync(join(dir, "dst", "link"))).toBe("/etc/hostname");
+  });
+});
+
+describe("CI log streaming, scrubbing, and caps", () => {
+  test("scrubSecrets redacts exact secrets, GitHub token shapes, JWTs, and PEM private keys", () => {
+    const ghp = "ghp_" + "A".repeat(36);
+    const pat = "github_pat_" + "B1_".repeat(12);
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+    const truncatedPem = "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA";
+    const input = `a ${ghp} b ${pat} c ${jwt} d ${pem} e secret-1 f secret-2 g ${truncatedPem}`;
+    const out = scrubSecrets(input, ["secret-1", "secret-2"]);
+    for (const s of [ghp, pat, jwt, "MIIEpAIBAAKCAQEA", "secret-1", "secret-2"]) {
+      expect(out).not.toContain(s);
+    }
+    expect(out).toContain("[REDACTED]");
+  });
+
+  test("readScrubbedTail stops at maxReadBytes and scrubs secrets split across chunk and tail boundaries", async () => {
+    const secret = "MY_SUPER_SECRET_TOKEN_XYZ";
+    const ghs = "ghs_0a1B2c3D4e5F6g7H8i9J0k1l2M3n4O5p6Q7r8S";
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"A".repeat(480)}.${"B".repeat(40)}`;
+    const pemChunk1 = "-----BEGIN EC PRIVATE KEY-----\nCHUNK1_KEY_BODY\n";
+    const pemChunk2 = "CHUNK2_KEY_BODY\n-----END EC PRIVATE KEY-----\n";
+    // Build chunks where `secret`, `ghs` (split at char 25), a 520+ char JWT,
+    // and a multi-line PEM key are each split across consecutive chunks,
+    // followed by enough chunks to exceed maxReadBytes.
+    const chunks: Uint8Array[] = [];
+    const enc = new TextEncoder();
+    chunks.push(enc.encode("prefix " + secret.slice(0, 10)));
+    chunks.push(enc.encode(secret.slice(10) + "\n" + ghs.slice(0, 25)));
+    chunks.push(enc.encode(ghs.slice(25) + "\n" + jwt.slice(0, 260)));
+    chunks.push(enc.encode(jwt.slice(260) + "\n" + pemChunk1));
+    chunks.push(enc.encode(pemChunk2 + "suffix\n"));
+    for (let i = 0; i < 64; i++) chunks.push(enc.encode("x".repeat(1024)));
+
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= chunks.length) return controller.close();
+        controller.enqueue(chunks[pulled++]!);
+      },
+    });
+    const out = await readScrubbedTail(stream, {
+      maxReadBytes: 8 * 1024,
+      tailBytes: 8 * 1024,
+      secrets: [secret, ghs],
+    });
+    expect(pulled).toBeLessThan(20); // stopped well before reading all 64 KiB
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain(ghs.slice(25)); // no leaked tail after shape regex
+    expect(out).not.toContain("A".repeat(40)); // long split JWT fully redacted
+    expect(out).not.toContain("CHUNK1_KEY_BODY");
+    expect(out).not.toContain("CHUNK2_KEY_BODY"); // PEM hold kept block across \n
+    expect(out).toContain("[REDACTED]");
+    expect(out).toContain("[CI log truncated at read limit]");
+
+    // One-byte-per-chunk delivery of a 40-char ghs_ token must not leak its suffix.
+    const oneByte = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const b of enc.encode(`tok=${ghs}\n`)) c.enqueue(new Uint8Array([b]));
+        c.close();
+      },
+    });
+    const oneByteOut = await readScrubbedTail(oneByte, {
+      maxReadBytes: 4096,
+      tailBytes: 4096,
+      secrets: [ghs],
+    });
+    expect(oneByteOut).toBe("tok=[REDACTED]\n");
+
+    // Surrogate pair (emoji) landing directly on the pending-flush boundary must not be corrupted.
+    const emojiStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("a".repeat(255) + "🚀" + "b".repeat(256)));
+        c.close();
+      },
+    });
+    const emojiOut = await readScrubbedTail(emojiStream, {
+      maxReadBytes: 4096,
+      tailBytes: 4096,
+      secrets: [],
+    });
+    expect(emojiOut).toBe("a".repeat(255) + "🚀" + "b".repeat(256));
+    expect(emojiOut).not.toContain("\uFFFD");
+
+    // Scrub-before-tail: a secret straddling the exact tailBytes cut boundary must not leak its second half.
+    const boundary = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("aaaa" + secret + "END"));
+        c.close();
+      },
+    });
+    const tail = await readScrubbedTail(boundary, {
+      maxReadBytes: 1024,
+      tailBytes: 15,
+      secrets: [secret],
+    });
+    expect(tail).not.toContain("TOKEN_XYZ");
+    expect(tail).toBe("aa[REDACTED]END");
+
+    // Read cap landing mid-PEM body must still scrub the trailing PEM line.
+    const capMidPem = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("-----BEGIN RSA PRIVATE KEY-----\nLINE1\nTRAILING_KEY_BODY_XYZ\n-----END RSA PRIVATE KEY-----\n"));
+        c.close();
+      },
+    });
+    const capPemOut = await readScrubbedTail(capMidPem, {
+      maxReadBytes: 55, // cuts right inside TRAILING_KEY_BODY_XYZ
+      tailBytes: 1024,
+      secrets: [],
+    });
+    expect(capPemOut).not.toContain("LINE1");
+    expect(capPemOut).not.toContain("TRAILING");
+    expect(capPemOut).toContain("[REDACTED]");
+    expect(capPemOut).toContain("[CI log truncated at read limit]");
+
+    // Chunked ~70 KiB newline-free line exceeding lineHoldMax (64 KiB):
+    // place a >256-char JWT across `pending.length - 256` both with a space and
+    // with a non-space delimiter (`=`), plus a short exact secret right at the
+    // end of chunk 1, and assert no credential fragment leaks and tailBytes holds.
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"Q".repeat(300)}.${"R".repeat(40)}`; // 365 chars
+    for (const sep of [" ", "="]) {
+      const prefix = "a".repeat(65_300) + sep; // 65_301 chars
+      const chunk1 = prefix + longJwt.slice(0, 300); // 65_601 > 65_536; target = 65_345 lands inside longJwt
+      const chunk2 = longJwt.slice(300) + " " + "z".repeat(3_800) + "TAIL_END";
+      const stream70k = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(enc.encode(chunk1));
+          c.enqueue(enc.encode(chunk2));
+          c.close();
+        },
+      });
+      const out70k = await readScrubbedTail(stream70k, {
+        maxReadBytes: 128 * 1024,
+        tailBytes: 4096,
+        secrets: [],
+      });
+      expect(out70k).not.toContain("Q".repeat(20));
+      expect(out70k).not.toContain("R".repeat(20));
+      expect(out70k).toContain("[REDACTED]");
+      expect(out70k.endsWith("TAIL_END")).toBe(true);
+      expect(Buffer.byteLength(out70k, "utf8")).toBe(4096);
+    }
+
+    // Exact secret split across the forced flush boundary with no delimiter must
+    // still be caught via the overlap window (catches overlap = 0).
+    const noDelimChunk1 = "a".repeat(65_530) + secret.slice(0, 12); // > 65_536, no delimiters
+    const noDelimChunk2 = secret.slice(12) + "DONE";
+    const noDelimStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(noDelimChunk1));
+        c.enqueue(enc.encode(noDelimChunk2));
+        c.close();
+      },
+    });
+    const noDelimOut = await readScrubbedTail(noDelimStream, {
+      maxReadBytes: 128 * 1024,
+      tailBytes: 64,
+      secrets: [secret],
+    });
+    expect(noDelimOut).not.toContain(secret.slice(12));
+    expect(noDelimOut).toContain("[REDACTED]DONE");
+  });
+
+  test("tailUtf8 never splits a multi-byte UTF-8 character", () => {
+    const s = "a🚀é"; // 1 + 4 + 2 = 7 bytes
+    expect(tailUtf8(s, 5)).toBe("é"); // cutting inside 🚀 skips continuation bytes
+    expect(tailUtf8(s, 5)).not.toContain("\uFFFD");
+    expect(tailUtf8(s, 6)).toBe("🚀é");
+  });
+
+  test("ciLogsText redacts rotated GitHub tokens, enforces 32-run and final byte caps, and distinguishes unconfigured jobLog", async () => {
+    const base = {
+      modelToken: "model-tok",
+      githubToken: () => "ghs_second",
+      githubTokens: () => ["ghs_first", "ghs_second"],
+      signal: new AbortController().signal,
+    };
+    const unconfigured = await ciLogsText({ ...base, pulls: { findOrOpen: async () => 1 } }, [1]);
+    expect(unconfigured).toBe("CI logs could not be fetched: log fetching is not configured.\n");
+
+    const rotated = await ciLogsText({
+      ...base,
+      pulls: {
+        findOrOpen: async () => 1,
+        jobLog: async () => "old ghs_first and new ghs_second and model-tok",
+      },
+    }, [1]);
+    expect(rotated).not.toContain("ghs_first");
+    expect(rotated).not.toContain("ghs_second");
+    expect(rotated).not.toContain("model-tok");
+
+    // 32-run cap: passing 40 runs invokes jobLog at most 32 times.
+    let calls = 0;
+    const forty = Array.from({ length: 40 }, (_, i) => i + 1);
+    const cappedRuns = await ciLogsText({
+      ...base,
+      pulls: {
+        findOrOpen: async () => 1,
+        jobLog: async () => { calls++; return "ok\n"; },
+      },
+    }, forty);
+    expect(calls).toBe(32);
+    expect(Buffer.byteLength(cappedRuns, "utf8")).toBeLessThanOrEqual(CI_LOG_MAX_BYTES);
+
+    // Final byte cap: even when headers alone exceed maxBytes, output is bounded to maxBytes.
+    const tinyCap = await ciLogsText({
+      ...base,
+      pulls: {
+        findOrOpen: async () => 1,
+        jobLog: async () => "ok\n",
+      },
+    }, [1001, 1002, 1003, 1004, 1005], 40);
+    expect(Buffer.byteLength(tinyCap, "utf8")).toBeLessThanOrEqual(40);
+  });
+
+  test("GitHubPulls.jobLog and ciLogsText respect per-call timeout, total timeout, lease abort, and safe network errors", async () => {
+    const hanging = createServer(() => {}); // never answers
+    await new Promise<void>((r) => hanging.listen(0, "127.0.0.1", r));
+    const hangUrl = `http://127.0.0.1:${(hanging.address() as AddressInfo).port}`;
+    // Also grab an unused port (listen then close) to trigger a raw fetch network error.
+    const closed = createServer(() => {});
+    await new Promise<void>((r) => closed.listen(0, "127.0.0.1", r));
+    const closedUrl = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`;
+    await new Promise<void>((r) => closed.close(() => r()));
+    try {
+      const pulls = new GitHubPulls(hangUrl, "owner/repo", "main", () => "ghs_tok", new AbortController().signal, GITHUB_TIMEOUT_MS);
+      // Per-call timeout rejects with JobLogError("timeout").
+      await expect(pulls.jobLog(1, { timeoutMs: 100 })).rejects.toMatchObject({ reason: "timeout" });
+
+      // Raw fetch network error is mapped to plain JobLogError("unavailable") with no raw message leaked.
+      const deadPulls = new GitHubPulls(closedUrl, "owner/repo", "main", () => "ghs_tok", new AbortController().signal, GITHUB_TIMEOUT_MS);
+      await expect(deadPulls.jobLog(1, { timeoutMs: 2_000 })).rejects.toMatchObject({
+        reason: "unavailable",
+        message: "unavailable",
+      });
+
+      // Lease abort cancels jobLog immediately instead of waiting for timeoutMs.
+      const lease = new AbortController();
+      setTimeout(() => lease.abort(), 50);
+      const t0 = Date.now();
+      await expect(pulls.jobLog(1, { signal: lease.signal, timeoutMs: 30_000 })).rejects.toThrow();
+      expect(Date.now() - t0).toBeLessThan(1000);
+
+      // Lease abort passed through ciLogsText cancels an in-flight jobLog immediately.
+      const lease2 = new AbortController();
+      setTimeout(() => lease2.abort(), 50);
+      const tLease = Date.now();
+      const abortedOut = await ciLogsText({
+        pulls,
+        modelToken: "m",
+        githubToken: () => "ghs_tok",
+        signal: lease2.signal,
+        logTimeoutMs: 30_000,
+      }, [1]);
+      expect(Date.now() - tLease).toBeLessThan(1000);
+      expect(abortedOut).toBe("");
+
+      // Total timeout across multiple runs: each run takes 80ms (< 150ms per-call timeout),
+      // so run 1 succeeds while later runs hit the shared 150ms total budget.
+      const slowPulls = {
+        findOrOpen: async () => 1,
+        jobLog: (id: number, opts?: { signal?: AbortSignal }) => new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(`ok-${id}`), 80);
+          opts?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(new JobLogError("timeout"));
+          });
+        }),
+      };
+      const out = await ciLogsText({
+        pulls: slowPulls,
+        modelToken: "m",
+        githubToken: () => "ghs_tok",
+        signal: new AbortController().signal,
+        logTimeoutMs: 150,
+      }, [1, 2, 3, 4]);
+      expect(out).toContain("=== run 1 ===\nok-1");
+      expect(out).toContain("Could not fetch CI log (timed out).");
+    } finally {
+      hanging.close();
+    }
   });
 });
