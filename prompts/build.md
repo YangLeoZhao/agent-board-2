@@ -3,8 +3,8 @@ Your inputs are next to it: `../job/ticket.md` is the ticket, and `../job/contex
 why this build started, in its `cause` field:
 
 - `approve`: do what the ticket asks.
-- `review-changes`: a review asked for changes. Each of its `findings` names a file, a line
-  and the problem. Address exactly those, and keep the rest of the change as it is.
+- `review-changes`: a review asked for changes. Each of its `findings` names a file, a line or
+  `null` for the whole file, and the problem. Address exactly those, and keep the rest as it is.
 - `ci-failed`: CI failed on commit `sha`. You cannot see its logs, so run the tests yourself,
   find the failure and fix it.
 - `conflict`: main has been merged in and some files hold conflict markers. Resolve every one

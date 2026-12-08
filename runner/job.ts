@@ -381,7 +381,7 @@ function unquoteGitPath(raw: string): string | null {
   return Buffer.from(bytes).toString("utf8");
 }
 
-// Reads a path from a git diff header (`--- `, `+++ `, `rename from `, `rename to `):
+// Reads a path from a git diff header (`diff --git`, `+++ `, `rename from `, `rename to `):
 // strips the trailing tab git appends for names with spaces and unquotes C-quoted names.
 function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
   const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
@@ -422,9 +422,6 @@ export function changedLines(diff: string): Map<string, Set<number>> {
       if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("rename to ")) {
       const path = parseDiffPath(line.slice(10));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("--- ")) {
-      const path = parseDiffPath(line.slice(4), "a/");
       if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("+++ ")) {
       const path = parseDiffPath(line.slice(4), "b/");

@@ -17,7 +17,7 @@ Write the review to `../job/review.json`: one JSON object, no code fence, with e
 `verdict` and `findings`, where `findings` is a list, `[]` when there are none. Each finding has
 exactly the keys `path`, `line` and `text`. The runner rejects the whole review for any other
 key, or for a finding it cannot place:
-- `path` is a file the diff changes (added, deleted, renamed or modified).
+- `path` is a file the diff changes, named as in the diff without its `a/` or `b/`.
 - `line` is a line the diff adds (a `+` line), numbered as in the new file, or `null` for a
   finding about a whole file or removed code.
 - `text` is not empty and has at most 2000 characters.

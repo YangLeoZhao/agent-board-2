@@ -46,6 +46,17 @@ describe("changedLines", () => {
     expect(changedLines(rename)).toEqual(new Map([["old.ts", new Set()], ["new.ts", new Set()]]));
   });
 
+  test("does not invent bogus paths from a rename header whose midpoint splits on a space", () => {
+    const rename = [
+      "diff --git a/y b/zz b/wwwwww",
+      "similarity index 100%",
+      "rename from y",
+      "rename to zz b/wwwwww",
+      "",
+    ].join("\n");
+    expect(changedLines(rename)).toEqual(new Map([["y", new Set()], ["zz b/wwwwww", new Set()]]));
+  });
+
   test("records binary, permission-only, and empty file diffs with empty line sets", () => {
     const hunkless = [
       "diff --git a/img/logo.png b/img/logo.png",
