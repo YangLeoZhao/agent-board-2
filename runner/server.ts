@@ -2,8 +2,9 @@
 // runner. A thrown error is "no answer": the caller asks again.
 
 import type {
-  HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ReportReply, ReportRequest,
+  Config, HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ReportReply, ReportRequest,
 } from "../core/types.ts";
+import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
 
 export interface Server {
   lease(req: LeaseRequest): Promise<LeaseGrant | null>; // null: no work (204)
@@ -14,23 +15,25 @@ export interface Server {
 export class HttpServer implements Server {
   private readonly url: string;
   private readonly credential: string;
+  private readonly config: Config; // a grant is checked against it
 
-  constructor(url: string, credential: string) {
+  constructor(url: string, credential: string, config: Config) {
     this.url = url;
     this.credential = credential;
+    this.config = config;
   }
 
   async lease(req: LeaseRequest): Promise<LeaseGrant | null> {
     const res = await this.post("lease", req, 40_000); // the server waits up to 25 s
-    return res.status === 204 ? null : ((await res.json()) as LeaseGrant);
+    return res.status === 204 ? null : parseLeaseGrant(await res.json(), this.config);
   }
 
   async heartbeat(req: HeartbeatRequest): Promise<HeartbeatReply> {
-    return (await (await this.post("heartbeat", req, 20_000)).json()) as HeartbeatReply;
+    return parseHeartbeatReply(await (await this.post("heartbeat", req, 20_000)).json());
   }
 
   async report(req: ReportRequest): Promise<ReportReply> {
-    return (await (await this.post("report", req, 30_000)).json()) as ReportReply;
+    return parseReportReply(await (await this.post("report", req, 30_000)).json());
   }
 
   private async post(path: string, body: object, timeoutMs: number): Promise<Response> {

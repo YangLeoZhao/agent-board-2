@@ -5,6 +5,7 @@
 // (st, base, tested, work, queue, holder, main), the ghosts its invariants
 // read (grants, upd, bad), and the counters that bound outside events
 // (nAdvance, nFail), which a caller that wants no bound runs with Infinity.
+import { at, except, type Fn as F } from "./fn.ts";
 
 export type Ticket = string; // a member of Tickets
 export type St = "work" | "queued" | "front" | "testing" | "merging" | "merged" | "parked";
@@ -18,7 +19,7 @@ export interface QueueConst {
   readonly strictBase: boolean; // GitHub refuses to merge a head that is behind main
 }
 
-type Fn<V> = Readonly<Record<Ticket, V>>;
+type Fn<V> = F<Ticket, V>;
 
 export interface QueueState {
   readonly st: Fn<St>;
@@ -33,18 +34,6 @@ export interface QueueState {
   readonly nAdvance: number; // merges into main by anyone else, so far
   readonly nFail: number; // failed merge calls, so far
   readonly bad: boolean; // ghost: a head merged that was never tested on the main it met
-}
-
-function at<V>(f: Fn<V>, t: Ticket): V {
-  const v = f[t];
-  if (v === undefined) throw new Error(`Queue: ${t} is not a ticket`);
-  return v;
-}
-
-// [f EXCEPT ![t] = v]
-function except<V>(f: Fn<V>, t: Ticket, v: V): Fn<V> {
-  at(f, t);
-  return { ...f, [t]: v };
 }
 
 const all = <V>(k: QueueConst, v: V): Fn<V> => Object.fromEntries(k.tickets.map((t) => [t, v]));
