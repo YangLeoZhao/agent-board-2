@@ -1,6 +1,8 @@
-// core/queue.ts against TLC's state graphs of the two conformance configs:
-// core/test/Queue.conf.cfg, and Queue.noslot-nostrict.conf.cfg for the branches
-// that only UseSlot = FALSE and StrictBase = FALSE reach. Needs the graphs:
+// core/queue.ts against TLC's state graphs of the three conformance configs:
+// core/test/Queue.conf.cfg, Queue.noslot-nostrict.conf.cfg for the branches
+// that only UseSlot = FALSE and StrictBase = FALSE reach, and
+// Queue.3t-noslot-strict.conf.cfg for queue order and the switches apart.
+// Needs the graphs:
 // scripts/tlc-graph.sh Queue core/test/<config>
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -67,6 +69,7 @@ function model(name: string) {
 
 const STRICT = model("Queue.conf");
 const LOOSE = model("Queue.noslot-nostrict.conf");
+const THREE = model("Queue.3t-noslot-strict.conf");
 
 // Deliberate mistakes. The check must report each one, on the graph named.
 const MUTANTS: { name: string; action: string; on: ReturnType<typeof model>; impl: Impl }[] = [
@@ -105,6 +108,7 @@ const MUTANTS: { name: string; action: string; on: ReturnType<typeof model>; imp
 describe.each([
   [STRICT, []],
   [LOOSE, ["Refused"]], // its guard needs StrictBase
+  [THREE, ["Outside", "Failed"]], // their bounds are 0
 ])("Queue conformance on $name", (m, never: string[]) => {
   test("the graph exists", () => {
     expect(existsSync(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Queue core/test/${m.name}.cfg`).toBe(true);
