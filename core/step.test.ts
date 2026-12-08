@@ -176,6 +176,26 @@ describe("6.4 two tickets and a moving main", () => {
     expect(run.ticket(b).phase).toBe("merged");
   });
 
+  test("the slot holder waits for a reading after SlotGrant before updating a behind branch", () => {
+    const { run, a, b } = twoQueued();
+    // Mark b behind main while it is still queued (no update while waiting).
+    const behind = run.send("PrObserved", run.read(b, { behind_by: 1, main_sha: sha("m1") }));
+    expect(behind.actions).toEqual(["MainAdvances"]);
+    expect(kinds(behind)).toEqual([]);
+    expect(run.ticket(b)).toMatchObject({ phase: "queued", up_to_date: false, effect_id: null });
+
+    // a merges and b gets the slot, but must not emit UpdateBranch until read again after the grant.
+    expect(run.send("PrObserved", run.read(a, { behind_by: 0, main_sha: sha("m1") })).actions).toEqual(["RequestMerge"]);
+    const granted = run.send("MergeAnswered", { ticket: a, outcome: "merged", merge_sha: sha("m2"), observation: null });
+    expect(granted.actions).toEqual(["MergeOk", "SlotGrant"]);
+    expect(kinds(granted)).not.toContain("UpdateBranch");
+    expect(run.ticket(b)).toMatchObject({ phase: "merge", slot: true, up_to_date: false, effect_id: null });
+
+    // Once read after the grant, b emits UpdateBranch.
+    const readAfter = run.send("PrObserved", run.read(b, { behind_by: 1, main_sha: sha("m2") }));
+    expect(kinds(readAfter)).toEqual(["UpdateBranch"]);
+  });
+
   test("a second CI failure at the front with main green gives up the slot and reworks", () => {
     const { run, a, b } = twoQueued();
     run.send("PrObserved", run.read(a));
@@ -293,6 +313,41 @@ describe("6.6 CI fails: four different causes", () => {
     });
     expect(updated.actions).toEqual(["UpdateBranch"]);
     expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: sha("h2"), ci: "pending", up_to_date: true, slot: false });
+  });
+
+  test("resuming after main moves waits for a fresh PR reading before CiAgain or CiRetry", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    // Ticket A fails twice on red main -> Baseline halts the factory.
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // Ticket B's first failure arrives while the factory is halted.
+    run.ci(b, "fail", [3]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, up_to_date: true });
+
+    // Fix lands on main and owner resumes immediately, before any PrObserved for A or B.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    const resumed = run.send("Resumed", {});
+    expect(resumed.actions).toEqual(["Resume"]);
+    expect(kinds(resumed)).toEqual([]);
+    expect(run.ticket(a)).toMatchObject({ phase: "ci", ci: "none", observed_seq: null });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, observed_seq: null });
+
+    // Once observed as behind main, both A (CiAgain path) and B (CiRetry path) emit UpdateBranch, never RerunCi.
+    const obsA = run.send("PrObserved", run.read(a, { main_sha: sha("m1"), behind_by: 1 }));
+    expect(obsA.actions).toEqual(["MainAdvances"]);
+    expect(kinds(obsA)).toEqual(["UpdateBranch"]);
+
+    const obsB = run.send("PrObserved", run.read(b, { main_sha: sha("m1"), behind_by: 1 }));
+    expect(obsB.actions).toEqual(["MainAdvances"]);
+    expect(kinds(obsB)).toEqual(["UpdateBranch"]);
   });
 
   test("CI itself broke: one environment retry", () => {
