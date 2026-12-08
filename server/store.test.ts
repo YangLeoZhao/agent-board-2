@@ -151,7 +151,7 @@ describe("the runtime invariants", () => {
 
   test("are the list of design §13.4, and all hold on a legal transition", () => {
     expect(INVARIANTS.map(([n]) => n)).toEqual([
-      "OneJob", "WorkNeedsApproval", "SlotShape", "MergeRecorded", "MainGreen", "ReviewedMerge", "OwnerMerge",
+      "OneJob", "WorkNeedsApproval", "SlotShape", "FrontTested", "MergeRecorded", "MainGreen", "ReviewedMerge", "OwnerMerge",
       "ApprovedMerge", "NoHaltBreach", "LeaseShape", "OneLiveHolder", "MergedStays",
     ]);
     const legal = x([A, B], [JB]);
@@ -176,6 +176,7 @@ describe("the runtime invariants", () => {
     ["SlotShape", "taking the slot from an unchanged holder", x([{ ...B, phase: "ci", job_id: null, slot: true, slot_seq: 1 }]), b],
     ["SlotShape", "queued with no place in the queue", x([{ ...A, phase: "queued", slot: false, slot_seq: null, queued_seq: null }]), a],
     ["SlotShape", "a place in the queue while not queued", x([{ ...A, queued_seq: 5 }]), a],
+    ["FrontTested", "deciding on an untested head", x([{ ...A, ci: "pending" }]), a],
     ["MergeRecorded", "merged with no record", x([{ ...merged, merge_rec: null }]), a],
     ["MergeRecorded", "a record before the merge", x([{ ...A, merge_rec: rec }]), a],
     ["MainGreen", "an untested merge", x([{ ...merged, merge_rec: { ...rec, tested: false } }]), a],
@@ -197,6 +198,7 @@ describe("the runtime invariants", () => {
     ["WorkNeedsApproval", x([{ ...A, phase: "hold", slot: false, slot_seq: null, approved: false }])],
     ["SlotShape", x([{ ...A, phase: "ci" }])],
     ["SlotShape", x([{ ...A, phase: "queued", slot: false, slot_seq: null, queued_seq: 5 }])],
+    ["FrontTested", x([{ ...A, phase: "ci", ci: "pending" }])],
     ["MergeRecorded", x([merged])],
     ["MainGreen", x([merged])],
     ["NoHaltBreach", x([], [], { effects: [mergePr] })],

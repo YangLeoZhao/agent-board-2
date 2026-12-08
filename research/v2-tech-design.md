@@ -1636,6 +1636,7 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
 | `OneJob` | the ticket has a live job exactly in `build` or `review`, of the matching kind |
 | `WorkNeedsApproval` | a ticket in a busy phase or `owner` has a current approval |
 | `SlotShape` | the slot is held exactly as the spec allows, and by at most one ticket |
+| `FrontTested` | a ticket in `merge` has CI passed on its head |
 | `MergeRecorded` | `merged` exactly when `merge_rec` is set |
 | `MainGreen`, `ReviewedMerge`, `OwnerMerge`, `ApprovedMerge` | at `MergeOk`, all four fields of `merge_rec` are true |
 | `NoHaltBreach` | no `MergePr` effect is written while halted |

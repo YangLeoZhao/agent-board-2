@@ -163,6 +163,8 @@ export const INVARIANTS: readonly Invariant[] = [
       (t.slot && holders > 1) ||
       (t.phase === "queued") !== (t.queued_seq !== null), (t) => t.id); // Queue's SlotShape: the queue is the waiting tickets
   }],
+  // Queue's FrontTested: the ticket at the front, deciding, passed CI on its head.
+  ["FrontTested", (x) => find(x.tickets, (t) => t.phase === "merge" && t.ci !== "pass", (t) => t.id)],
   ["MergeRecorded", (x) => find(x.tickets, (t) => (t.phase === "merged") !== (t.merge_rec !== null), (t) => t.id)],
   ["MainGreen", merged("tested")],
   ["ReviewedMerge", merged("reviewed")],
