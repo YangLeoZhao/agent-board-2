@@ -7,7 +7,7 @@
 // InvariantViolated through `step`, which halts the factory.
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type {
-  Actor, Config, Event, EventKind, EventRejection, FactoryRow, JobRow, Seq, TicketId, TicketRow, Ts,
+  Actor, Config, Event, EventKind, EventRejection, FactoryRow, FaultRow, JobRow, Seq, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 
@@ -81,8 +81,8 @@ function upsert(db: Sql, table: Table, row: { id: number }): void {
   db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (id) DO UPDATE SET ${set}`, vals);
 }
 
-function byId<R extends { id: number }>(db: Sql, table: Table): Record<number, R> {
-  const rows = db.exec(`SELECT * FROM ${table} ORDER BY id`).map((r) => decode<R>(table, r));
+function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
+  const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`} ORDER BY id`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
@@ -99,6 +99,66 @@ export function load(db: Sql, env: Env): State {
     jobs: byId(db, "jobs"),
     runners: byId(db, "runners"),
     faults: byId(db, "faults"),
+    next: {
+      ticket: nextId(db, "tickets"), job: nextId(db, "jobs"), effect: nextId(db, "effects"),
+      fault: nextId(db, "faults"), runner: nextId(db, "runners"),
+    },
+  };
+}
+
+// The working set `step` and `INVARIANTS` need for one event: active tickets,
+// live/referenced jobs, open faults, and any historical row the event names.
+export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
+  const p = e.payload as Record<string, unknown>;
+  const ticketIds = new Set<number>();
+  if (e.ticket_id !== null) ticketIds.add(e.ticket_id);
+  if (typeof p.ticket === "number") ticketIds.add(p.ticket);
+  const jobId = typeof p.job === "number" ? p.job : null;
+  const faultId = typeof p.fault === "number" ? p.fault : null;
+  const pr = typeof p.pr_number === "number" ? p.pr_number : null;
+
+  const tWhere = ["archived = 0", "phase NOT IN ('idle', 'hold', 'parked', 'merged')"];
+  const tParams: SqlValue[] = [];
+  if (ticketIds.size > 0) {
+    tWhere.push(`id IN (${[...ticketIds].map(() => "?").join(", ")})`);
+    tParams.push(...ticketIds);
+  }
+  if (pr !== null) {
+    tWhere.push("pr_number = ?");
+    tParams.push(pr);
+  }
+  if (jobId !== null) {
+    tWhere.push("id IN (SELECT ticket_id FROM jobs WHERE id = ?)");
+    tParams.push(jobId);
+  }
+  const tickets = byId<TicketRow>(db, "tickets", tWhere.join(" OR "), tParams);
+
+  const jobIds = new Set<number>();
+  if (jobId !== null) jobIds.add(jobId);
+  for (const t of Object.values(tickets)) {
+    if (t.job_id !== null) jobIds.add(t.job_id);
+    if (t.rev_job_id !== null) jobIds.add(t.rev_job_id);
+  }
+  const jWhere = ["state IN ('queued', 'leased')"];
+  const jParams: SqlValue[] = [];
+  if (jobIds.size > 0) {
+    jWhere.push(`id IN (${[...jobIds].map(() => "?").join(", ")})`);
+    jParams.push(...jobIds);
+  }
+  const jobs = byId<JobRow>(db, "jobs", jWhere.join(" OR "), jParams);
+
+  const faults = faultId === null
+    ? byId<FaultRow>(db, "faults", "resolved_seq IS NULL")
+    : byId<FaultRow>(db, "faults", "resolved_seq IS NULL OR id = ?", [faultId]);
+
+  return {
+    config: env.config,
+    prompts: env.prompts,
+    factory: decode<FactoryRow>("factory", db.exec("SELECT * FROM factory WHERE id = 1")[0]!),
+    tickets,
+    jobs,
+    runners: byId(db, "runners"),
+    faults,
     next: {
       ticket: nextId(db, "tickets"), job: nextId(db, "jobs"), effect: nextId(db, "effects"),
       fault: nextId(db, "faults"), runner: nextId(db, "runners"),
@@ -214,7 +274,7 @@ function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: Step
 
 // Step, check and write, or throw Violation. The caller's transaction rolls it back.
 function commit(db: Sql, env: Env, e: Incoming, seq: Seq): Answer {
-  const before = load(db, env);
+  const before = loadForEvent(db, env, e);
   const r = step(before, { ...e, seq } as StepEvent);
   const ticket = subject(e, r);
   const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects };
