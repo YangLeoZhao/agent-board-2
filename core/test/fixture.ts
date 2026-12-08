@@ -86,10 +86,15 @@ export class Run {
     this.seq += 1;
     this.ts += 1000;
     const e = { seq: this.seq, ts: this.ts, actor: actorOf(kind), ticket_id, kind, payload } as StepEvent & Event;
-    const r = step(this.state, e);
+    const r = this.step(this.state, e);
     this.state = r.state;
     this.last = r;
     return r;
+  }
+
+  // The store's tests override this to apply each event to a database as well.
+  step(state: State, e: StepEvent): StepResult {
+    return step(state, e);
   }
 
   ticket(id: TicketId): TicketRow {

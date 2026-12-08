@@ -1,6 +1,6 @@
 // The shared shapes of research/v2-tech-design.md: §3 (rows, results, the
 // observation, config), §4.2 (events), §4.3 (effects), §7.2 (runner messages)
-// and the SQL of §8. Names are the design's, character for character.
+// and server/schema.sql. Names are the design's, character for character.
 //
 // Rows are the decoded form of a SQLite row: an INTEGER 0/1 column is a
 // boolean, and a json column is its parsed value. A nullable field is
@@ -94,7 +94,7 @@ export const WAITING_ON = [
 export type WaitingOn = (typeof WAITING_ON)[number];
 
 // §3.10
-export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate"] as const;
+export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate", "invariant"] as const;
 export type EventRejection = (typeof EVENT_REJECTIONS)[number];
 
 // §7.2, the reasons a report is refused.
@@ -366,7 +366,7 @@ export interface EventPayloads {
   MergeAnswered: { ticket: TicketId; outcome: MergeOutcome; merge_sha: Sha | null; observation: Observation | null };
   EffectFailed: { effect: EffectId; kind: EffectKind; code: string };
   // from the server itself
-  InvariantViolated: { invariant: string; ticket: TicketId; event: Seq };
+  InvariantViolated: { invariant: string; ticket: TicketId | null; event: Seq };
 }
 
 export const EVENT_KINDS = [

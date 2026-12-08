@@ -18,5 +18,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["core/**/*.ts", "runner/**/*.ts", "scripts/**/*.ts"]
+  "include": ["core/**/*.ts", "runner/**/*.ts", "scripts/**/*.ts", "server/**/*.ts"]
 }
