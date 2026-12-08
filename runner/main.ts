@@ -1,6 +1,9 @@
 // The runner: ask for a lease, run the job, heartbeat throughout, report until
 // answered. It keeps the Mac awake while it runs. Usage:
 //   RUNNER_UNSAFE_LOCAL=1 node runner/main.ts runner.json
+//   RUNNER_SANDBOX=lima node runner/main.ts runner.json
+// The second is production: one Lima VM per job (sandbox-lima.ts). The first
+// is the test stand-in, which isolates nothing and so must be asked for.
 // runner.json: {server, credential_file, token_file, work_dir, github_api,
 // git_url ("https://github.com/{repo}.git"), factory_config}.
 
@@ -13,6 +16,7 @@ import { FORBIDDEN_ENV } from "./agent.ts";
 import { GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
+import { LimaSandboxes } from "./sandbox-lima.ts";
 import { HttpServer, type Server } from "./server.ts";
 
 export interface Os {
@@ -68,7 +72,15 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const runner = runnerConfig(JSON.parse(await readFile(args[0]!, "utf8")));
   const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
-  const sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
+  let sandboxes: Sandboxes;
+  if (env["RUNNER_SANDBOX"] === "lima") {
+    const lima = new LimaSandboxes({ log });
+    // Before any lease: a runner killed mid-job left its machine behind.
+    await lima.reclaim();
+    sandboxes = lima;
+  } else {
+    sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
+  }
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };
@@ -105,6 +117,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
     if (!r.live) {
       d.log(`runner: J${g.job}: lease lost, killing the sandbox`);
       lost.abort();
+      beating.abort(); // the lease is dead; stop beating it
     } else if (r.github !== null) github = r.github;
   });
   try {
