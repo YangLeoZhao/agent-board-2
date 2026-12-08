@@ -220,3 +220,18 @@ describe("rebuild against a log that step no longer agrees with", () => {
     expect(() => rebuild(db, seeded(s), envOf(s))).toThrow(/rebuild: event 1 was logged as .* and replays as/);
   });
 });
+
+test("a job's result and usage are stored and read back", () => {
+  const run = new StoreRun();
+  const t = run.create();
+  run.approve(t);
+  run.lease(t);
+  const j = run.jobOf(t);
+  const usage = { input: 10, output: 20, cache_read: 3, cache_write: 4, turns: 5 };
+  run.send("JobReported", {
+    job: j.id, token: j.token!, observation: null,
+    result: { pushed: null, pr_number: null, failed_step: null, note: "nothing to do", usage },
+  });
+  expect(load(run.db, envOf(run.state)).jobs[j.id]).toMatchObject({ usage, result: { note: "nothing to do", usage } });
+  run.rebuilt();
+});
