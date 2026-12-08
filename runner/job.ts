@@ -64,7 +64,7 @@ const WITHHELD = new Set([".claude/settings.json", ".claude/settings.local.json"
 // A review also leaves out every instruction file, so a change cannot
 // instruct its own reviewer.
 const INSTRUCTIONS = new Set([
-  "claude.md", "claude.local.md", "agents.md", "agents.override.md",
+  "claude.md", "claude.local.md", "agents.md", "agents.local.md", "agents.override.md",
   ".cursorrules", ".windsurfrules",
 ]);
 const INSTRUCTION_DIRS = new Set([".claude", ".cursor"]);

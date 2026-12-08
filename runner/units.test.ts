@@ -116,13 +116,13 @@ describe("what goes into the sandbox", () => {
   test("a review also leaves out every CLAUDE.md and every .claude directory", () => {
     for (const p of [
       "CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md",
-      "AGENTS.md", "sub/agents.md", "A\u200CGENTS.md", "AGENTS.override.md",
+      "AGENTS.md", "sub/agents.md", "A\u200CGENTS.md", "AGENTS.local.md", "AGENTS.override.md",
       ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", "sub/.Cursor/rules/x.md",
       ".github/copilot-instructions.md", ".github/instructions/ts.instructions.md",
     ]) {
       expect(keepReview(p), p).toBe(false);
     }
-    for (const p of ["AGENTS.md", ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", ".github/copilot-instructions.md"]) {
+    for (const p of ["AGENTS.md", "AGENTS.local.md", ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", ".github/copilot-instructions.md"]) {
       expect(keepBuild(p), p).toBe(true);
     }
     for (const p of ["README.md", "docs/CLAUDE.md.bak", ".github/workflows/ci.yml"]) expect(keepReview(p), p).toBe(true);
