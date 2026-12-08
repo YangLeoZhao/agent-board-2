@@ -303,6 +303,20 @@ describe("the observer", () => {
     await a;
   });
 
+  test("a reading whose only consequence is an effect is applied", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.send("PrObserved", w.sync(t, { behind_by: 1 }), "github"); // main moved while it was reviewed
+    await w.review(t); // granted the slot, behind main
+    await w.alarm();
+    expect(w.events("PrObserved").at(-1)!.actions).toEqual([]);
+    expect(w.effect("UpdateBranch")).toHaveLength(1);
+  });
+
   test("the alarm waits for its readings before it goes on", async () => {
     const [w, t] = await inCi();
     const hold = gate();
