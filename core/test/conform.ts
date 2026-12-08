@@ -95,6 +95,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
   if (spec.only !== undefined && !actionIx.has(spec.only)) throw new Error(`only: ${spec.only} names no action`);
   const checked = spec.actions.filter((a) => spec.only === undefined || a.name === spec.only);
+  const checkedIx = new Map(checked.map((a, i) => [a.name, i]));
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
   const decode = (vars: TlaState): S => {
@@ -134,9 +135,8 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       if (stutter.has(item.action) && item.from !== item.to)
         throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
       if (stutter.has(item.action)) continue;
-      const a = actionIx.get(item.action);
-      if (a === undefined) continue; // reported below, once per label
-      if (spec.only !== undefined && item.action !== spec.only) continue; // saves time only: pass 2 checks only that action
+      const a = checkedIx.get(item.action);
+      if (a === undefined) continue; // no such action (reported below, once per label), or one `only` leaves out
       src.push(num(item.from));
       dst.push(num(item.to));
       act.push(a);
@@ -184,9 +184,9 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     states++;
     const i = ids.get(BigInt(item.id))!;
     const s = decode(item.vars);
-    const tlc = spec.actions.map(() => new Set<string>());
+    const tlc = checked.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
-    checked.forEach((a) => {
+    checked.forEach((a, ai) => {
       const code = new Map<string, string>();
       if (a.bound !== undefined && !a.bound(item.vars)) bounded[a.name]!++;
       else for (const args of combos(a.params)) {
@@ -196,7 +196,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
           code.set(hash(json), json);
         }
       }
-      record(a.name, item.id, () => canon(s), code, tlc[actionIx.get(a.name)!]!);
+      record(a.name, item.id, () => canon(s), code, tlc[ai]!);
     });
   }
 
