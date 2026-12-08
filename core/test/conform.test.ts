@@ -132,6 +132,13 @@ describe("conform with model-only variables", () => {
     expect(r.bounded).toEqual({ Push: 2 });
   });
 
+  test("only: bounded counts only the checked action", async () => {
+    const bounded = { ...push, bound: (v: TlaState) => num(v.get("n")) < 1 };
+    const runOnly = (only: string) => conform<X>({ graph, decode: decodeX, actions: [flip, bounded], init: [{ x: 0 }], ignore: ["n"], only });
+    expect((await runOnly("Push")).bounded).toEqual({ Push: 2 });
+    expect((await runOnly("Flip")).bounded).toEqual({});
+  });
+
   test("a bound that is false where TLC has an edge fails", async () => {
     const r = await run({ ...push, bound: () => false });
     expect(r.failures.map((f) => [f.action, f.state, f.missing.length])).toEqual([["Push", "10", 1], ["Push", "11", 1]]);
