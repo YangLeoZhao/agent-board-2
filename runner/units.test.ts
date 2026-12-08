@@ -294,23 +294,52 @@ describe("CI log streaming, scrubbing, and caps", () => {
     expect(capPemOut).toContain("[REDACTED]");
     expect(capPemOut).toContain("[CI log truncated at read limit]");
 
-    // Newline-free line > 64 KiB with a JWT straddling the flush boundary must not leak a JWT fragment.
-    const longJwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"Q".repeat(200)}.${"R".repeat(40)}`;
-    const longLine = "a ".repeat(32_700) + longJwt + " " + "z".repeat(400);
-    const longStream = new ReadableStream<Uint8Array>({
+    // Chunked ~70 KiB newline-free line exceeding lineHoldMax (64 KiB):
+    // place a >256-char JWT across `pending.length - 256` both with a space and
+    // with a non-space delimiter (`=`), plus a short exact secret right at the
+    // end of chunk 1, and assert no credential fragment leaks and tailBytes holds.
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"Q".repeat(300)}.${"R".repeat(40)}`; // 365 chars
+    for (const sep of [" ", "="]) {
+      const prefix = "a".repeat(65_300) + sep; // 65_301 chars
+      const chunk1 = prefix + longJwt.slice(0, 300); // 65_601 > 65_536; target = 65_345 lands inside longJwt
+      const chunk2 = longJwt.slice(300) + " " + "z".repeat(3_800) + "TAIL_END";
+      const stream70k = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(enc.encode(chunk1));
+          c.enqueue(enc.encode(chunk2));
+          c.close();
+        },
+      });
+      const out70k = await readScrubbedTail(stream70k, {
+        maxReadBytes: 128 * 1024,
+        tailBytes: 4096,
+        secrets: [],
+      });
+      expect(out70k).not.toContain("Q".repeat(20));
+      expect(out70k).not.toContain("R".repeat(20));
+      expect(out70k).toContain("[REDACTED]");
+      expect(out70k.endsWith("TAIL_END")).toBe(true);
+      expect(Buffer.byteLength(out70k, "utf8")).toBe(4096);
+    }
+
+    // Exact secret split across the forced flush boundary with no delimiter must
+    // still be caught via the overlap window (catches overlap = 0).
+    const noDelimChunk1 = "a".repeat(65_530) + secret.slice(0, 12); // > 65_536, no delimiters
+    const noDelimChunk2 = secret.slice(12) + "DONE";
+    const noDelimStream = new ReadableStream<Uint8Array>({
       start(c) {
-        c.enqueue(enc.encode(longLine));
+        c.enqueue(enc.encode(noDelimChunk1));
+        c.enqueue(enc.encode(noDelimChunk2));
         c.close();
       },
     });
-    const longOut = await readScrubbedTail(longStream, {
+    const noDelimOut = await readScrubbedTail(noDelimStream, {
       maxReadBytes: 128 * 1024,
-      tailBytes: 4096,
-      secrets: [],
+      tailBytes: 64,
+      secrets: [secret],
     });
-    expect(longOut).not.toContain("Q".repeat(20));
-    expect(longOut).not.toContain("R".repeat(20));
-    expect(longOut).toContain("[REDACTED]");
+    expect(noDelimOut).not.toContain(secret.slice(12));
+    expect(noDelimOut).toContain("[REDACTED]DONE");
   });
 
   test("tailUtf8 never splits a multi-byte UTF-8 character", () => {

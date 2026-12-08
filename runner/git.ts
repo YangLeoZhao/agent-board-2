@@ -191,11 +191,18 @@ export async function readScrubbedTail(
           pushTail(scrubSecrets(pending.slice(0, lastNl + 1), opts.secrets));
           pending = pending.slice(lastNl + 1);
         } else if (pending.length > lineHoldMax) {
-          // Bound memory on pathological newline-free streams; split on a token
-          // boundary (whitespace) when available so a JWT/token is never cut in half.
+          // Bound memory on pathological newline-free streams; back up to a
+          // non-token character (space, =, ", :, etc.) so a JWT or GitHub token
+          // crossing the boundary is never cut in half.
           const target = safeSlice(pending, pending.length - overlap);
-          const ws = pending.lastIndexOf(" ", target);
-          const cut = ws > 0 ? ws + 1 : target;
+          let cut = target;
+          const minCut = Math.max(0, target - 4096);
+          for (let i = target - 1; i >= minCut; i--) {
+            if (/[^A-Za-z0-9_.-]/.test(pending[i]!)) {
+              cut = i + 1;
+              break;
+            }
+          }
           pushTail(scrubSecrets(pending.slice(0, cut), opts.secrets));
           pending = pending.slice(cut);
         }
