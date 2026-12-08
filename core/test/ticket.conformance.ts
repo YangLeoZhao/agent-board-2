@@ -140,11 +140,12 @@ const check = (c: Config, impl: Impl, only?: string): Promise<Report> =>
   conform({
     graph: c.graph,
     decode: c.decode,
-    actions: table(c, impl).filter((a) => only === undefined || a.name === only),
+    actions: table(c, impl),
     init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
     ignore: COUNTERS,
     // Wait is UNCHANGED vars, where the ticket is at rest or halted.
-    stutter: ["Wait", ...ACTIONS.filter((a) => only !== undefined && a !== only)],
+    stutter: ["Wait"],
+    ...(only === undefined ? {} : { only }),
   });
 
 // Deliberate mistakes. The check must report each one.
