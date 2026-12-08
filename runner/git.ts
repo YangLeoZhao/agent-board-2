@@ -22,6 +22,7 @@ export interface GitOptions {
 
 // A stalled connection would otherwise hold the job, and its live lease, forever.
 export const GIT_TIMEOUT_MS = 10 * 60_000;
+export const GITHUB_TIMEOUT_MS = 30_000;
 const OUTPUT_MAX = 64 << 20;
 
 export class Git {
@@ -129,12 +130,14 @@ export class GitHubPulls implements PullRequests {
   private readonly repo: string;
   private readonly base: string;
   private readonly token: () => string;
+  private readonly timeoutMs: number;
 
-  constructor(api: string, repo: string, base: string, token: () => string) {
+  constructor(api: string, repo: string, base: string, token: () => string, timeoutMs: number) {
     this.api = api;
     this.repo = repo;
     this.base = base;
     this.token = token;
+    this.timeoutMs = timeoutMs;
   }
 
   async findOrOpen(branch: string, title: string): Promise<number> {
@@ -155,7 +158,7 @@ export class GitHubPulls implements PullRequests {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status}`);
     return res.json();

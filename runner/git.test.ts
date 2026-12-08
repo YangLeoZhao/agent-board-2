@@ -9,7 +9,7 @@ import { createServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { AUTHOR, Git } from "./git.ts";
+import { AUTHOR, Git, GitHubPulls } from "./git.ts";
 import { GitHttp } from "./test/git-http.ts";
 import { REPO, world } from "./test/world.ts";
 
@@ -106,6 +106,29 @@ test("a remote that redirects is not followed, so the token never reaches anothe
   expect(target.requests).toEqual([]);
 }, T);
 
+test("a git asked for after the lease is lost never starts", async () => {
+  const w = await world();
+  const lost = new AbortController();
+  lost.abort();
+  spawned.length = 0;
+  await expect(hostGit(join(w.dir, "clone"), await stalled(), lost.signal).run(["ls-remote", "origin"])).rejects.toThrow(/aborted/);
+  expect(hostGits()).toEqual([]);
+}, T);
+
+test("a PR GitHub answers with is used only if its number is a whole number of at least 1", async () => {
+  let number: unknown = 0;
+  const github = createHttpServer((req, res) => {
+    res.writeHead(req.method === "GET" ? 200 : 201, { "content-type": "application/json" });
+    res.end(JSON.stringify(req.method === "GET" ? [] : { number }));
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void github.close());
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", 60_000);
+  for (number of [0, 1.5, "5", null]) await expect(pulls.findOrOpen("b", "t"), String(number)).rejects.toThrow(/without a number/);
+  number = 5;
+  expect(await pulls.findOrOpen("b", "t")).toBe(5);
+});
+
 // A server that accepts connections and never answers.
 async function stalled(): Promise<string> {
   const sockets: Socket[] = [];
@@ -117,6 +140,11 @@ async function stalled(): Promise<string> {
   });
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/${REPO}.git`;
 }
+
+test("a GitHub call that gets no answer is given up", async () => {
+  const api = (await stalled()).replace(`/${REPO}.git`, "");
+  await expect(new GitHubPulls(api, REPO, "main", () => "ghs_t", 300).findOrOpen("b", "t")).rejects.toThrow(/aborted due to timeout/);
+});
 
 // Whether every live process of the group led by `pid` is gone.
 async function groupGone(pid: number): Promise<boolean> {

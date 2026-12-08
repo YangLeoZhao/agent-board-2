@@ -53,6 +53,7 @@ export class World {
   leases = 0; // lease requests
   reports: (BuildResult | ReviewResult)[] = [];
   reportAttempts = 0;
+  failLeases = 0; // answer the first N lease requests with 503
   failReports = 0; // answer the first N report attempts with 500
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
@@ -154,6 +155,7 @@ export class World {
   // Runs the runner until the server has a report, or until `until` resolves.
   async run(opts: { env?: Record<string, string>; os?: FakeOs; until?: Promise<void>; runner?: Record<string, string | undefined> } = {}): Promise<number> {
     const stop = new AbortController();
+    onTestFinished(() => stop.abort()); // a test that timed out leaves no runner behind
     const reported = new Promise<void>((r) => (this.onReport = r));
     void (opts.until ?? reported).then(() => stop.abort());
     const env = opts.env ?? { RUNNER_UNSAFE_LOCAL: "1" };
@@ -189,7 +191,7 @@ export class World {
     if (req.url?.startsWith("/runner/")) {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
-        this.leases++;
+        if (++this.leases <= this.failLeases) return send(503);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);
         return send(200, g);

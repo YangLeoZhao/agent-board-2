@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { FORBIDDEN_ENV } from "./agent.ts";
-import { GitHubPulls } from "./git.ts";
+import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { HttpServer, type Server } from "./server.ts";
@@ -69,7 +69,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
-  const credential = (await readFile(runner.credential_file, "utf8")).trim();
+  const credential = await readFile(runner.credential_file, "utf8"); // fetch trims a header's value
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential), config: parsed.config, runner, sandboxes, modelToken, log };
 }
@@ -118,7 +118,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
       gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
       githubToken: () => github.token,
-      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token),
+      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, GITHUB_TIMEOUT_MS),
       signal,
     });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);

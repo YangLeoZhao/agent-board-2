@@ -1,6 +1,6 @@
 // copyTree against a tree that is changed under it: a destination that is a
 // link or already holds a file, a FIFO, and a source swapped for a link
-// between the look and the open.
+// between the look and the open. Then LocalSandbox's exec.
 
 import { execFileSync } from "node:child_process";
 import { constants as C, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import type * as Fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { copyTree } from "./sandbox.ts";
+import { copyTree, LocalSandboxes, STDOUT_KEEP } from "./sandbox.ts";
 
 // Runs after copyTree has looked at a path and before it opens it.
 const afterLstat = new Map<string, () => void>();
@@ -79,4 +79,31 @@ test("skips a FIFO instead of waiting on it", async () => {
   const writer = setTimeout(() => closeSync(openSync(fifo, C.O_WRONLY | C.O_NONBLOCK)), 2_000);
   await copyTree(src, dst, all).finally(() => clearTimeout(writer));
   expect(existsSync(join(dst, "fifo"))).toBe(false);
+});
+
+async function sandbox() {
+  const { dir } = tree();
+  const s = await new LocalSandboxes(join(dir, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" }).create();
+  onTestFinished(() => s.destroy());
+  return s;
+}
+
+test("exec keeps the last STDOUT_KEEP bytes of output", async () => {
+  const s = await sandbox();
+  const r = await s.exec([process.execPath, "-e", `process.stdout.write("x".repeat(${STDOUT_KEEP} + 10) + "end")`], { cwd: s.work, env: {}, timeoutMs: 60_000 });
+  expect(r).toMatchObject({ code: 0, timedOut: false });
+  expect(r.stdout.length).toBe(STDOUT_KEEP);
+  expect(r.stdout.endsWith("xend")).toBe(true);
+});
+
+test("exec says when the wall clock ended a command", async () => {
+  const s = await sandbox();
+  expect(await s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 100 })).toMatchObject({ code: null, timedOut: true });
+});
+
+test("exec starts nothing once a destroy has begun, so nothing outlives its kill", async () => {
+  const s = await sandbox();
+  const destroyed = s.destroy();
+  await expect(s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 60_000 })).rejects.toThrow(/sandbox destroyed/);
+  await destroyed;
 });

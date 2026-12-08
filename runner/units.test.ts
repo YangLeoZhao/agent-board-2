@@ -2,10 +2,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { fillTemplate } from "./agent.ts";
+import { fillTemplate, runAgent } from "./agent.ts";
 import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
-import { copyTree } from "./sandbox.ts";
+import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -117,6 +117,26 @@ describe("fillTemplate", () => {
   test("refuses any other brace", () => {
     expect(() => fillTemplate(["{token}"], fill)).toThrow(/not a placeholder/);
     expect(() => fillTemplate(["--model={model}"], fill)).toThrow(/not a placeholder/);
+  });
+});
+
+describe("runAgent", () => {
+  const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
+  const ran = (run: ExecResult) => runAgent({
+    work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+    copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+  } satisfies Sandbox, ["agent"], fill, "t", 1000);
+  const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
+  const line = (over: object = {}) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "r", num_turns: 5, usage, ...over });
+
+  test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
+    expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
+    expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
+  });
+
+  test("usage is read only when every count, turns included, is a whole number of at least 0", async () => {
+    expect((await ran({ code: 0, timedOut: false, stdout: line() })).usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
+    for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
   });
 });
 

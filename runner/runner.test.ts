@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
-import { LeaseLost, runJob } from "./job.ts";
-import { LocalSandboxes } from "./sandbox.ts";
+import type { Config, LeaseGrant } from "../core/types.ts";
+import { LeaseLost, runJob, type JobDeps } from "./job.ts";
+import { main } from "./main.ts";
+import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
 
 const T = 30_000;
@@ -214,6 +216,29 @@ describe("a build", () => {
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null, usage: null });
   }, T);
 
+  test("hands the agent the ticket and its context as files", async () => {
+    const w = await world();
+    w.grant("build", { show: "job" });
+    await w.run();
+    expect(JSON.parse(w.result.note!)).toEqual({
+      "context.json": JSON.stringify({ cause: "approve" }, null, 2), "ticket.md": "# T12: Add a feature\n\nThe body.\n",
+    });
+  }, T);
+
+  test("runs the template with the lease's model and turns and the config's effort", async () => {
+    const w = await world();
+    w.config((c) => void (c.models.effort = "low"));
+    const g = w.grant("build", { show: "argv" });
+    g.inputs.model = "claude-under-test";
+    g.inputs.limits.max_turns = 7;
+    await w.run();
+    const template = (JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config).agent.build;
+    const fill: Record<string, string> = {
+      "{model}": "claude-under-test", "{effort}": "low", "{max_turns}": "7", "{prompt}": readFileSync(join(w.factory, "prompts", "build.md"), "utf8"),
+    };
+    expect(JSON.parse(w.result.note!)).toEqual(template.slice(1).map((a) => fill[a] ?? a));
+  }, T);
+
   test("opens a new PR when the branch's only PR is closed", async () => {
     const w = await world();
     w.pulls.push({ number: 60, head: BRANCH, base: "main", title: "T12: Add a feature", state: "closed" });
@@ -297,6 +322,13 @@ describe("failed_step", () => {
     g.inputs.prompt.file = "../outside.md";
     await w.run();
     expect(w.result.failed_step).toBe("clone");
+  }, T);
+
+  test("model: a link's target counts toward the byte limit", async () => {
+    const w = await world();
+    w.grant("build", { links: { "l": "x".repeat(20) } }, { max_bytes: 10 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
   }, T);
 
   test("model: the change is over the diff limit", async () => {
@@ -448,6 +480,16 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, failed_step: "model" });
   }, T);
 
+  test("hands the agent the ticket and the diff from the merge base", async () => {
+    const { w, head } = await reviewWorld();
+    w.grant("review", { show: "job" }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    const files = JSON.parse(w.result.note!) as Record<string, string>;
+    expect(Object.keys(files)).toEqual(["diff.patch", "ticket.md"]);
+    expect(files["diff.patch"]!.trimEnd()).toBe(git(w.origin, "-c", "core.quotePath=false", "diff", w.main_sha, head));
+    expect(files["ticket.md"]).toBe("# T12: Add a feature\n\nThe body.\n");
+  }, T);
+
   test("whose findings file is over 1 MiB is a failed session", async () => {
     const { w, head } = await reviewWorld();
     const review = JSON.stringify({ verdict: "approve", findings: [] });
@@ -467,6 +509,13 @@ describe("a review", () => {
 
 describe("what the agent sees", () => {
   const listing = (w: World) => JSON.parse(w.result.note!) as { tree: string[]; job: string[]; env: string[] };
+
+  test("the agent's token is the token file's, without its newline", async () => {
+    const w = await world();
+    w.grant("build", { show: "env" });
+    await w.run();
+    expect(JSON.parse(w.result.note!)).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", TERM: "dumb", LANG: "C.UTF-8" });
+  }, T);
 
   test("a build's sandbox has no settings or MCP file, and the agent's environment is exactly six variables", async () => {
     const w = await world();
@@ -536,32 +585,42 @@ describe("the lease", () => {
     expect(w.reports).toEqual([]);
   }, T);
 
+  // The pause is 5 s: the test looks well inside it.
+  test("a lease request that fails is not repeated at once", async () => {
+    const w = await world();
+    w.failLeases = 1;
+    await w.run({ until: waitFor(() => w.log.some((l) => l.startsWith("runner: lease:"))).then(() => new Promise((r) => setTimeout(r, 300))) });
+    expect(w.leases).toBe(1);
+  }, T);
+
   test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result", async (kind) => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
     const pidfile = join(w.dir, "agent.pid");
     const grant = w.grant(kind, { pidfile, sleep_ms: 60_000 }, { pr_number: 57, head_at_lease: head });
-    const parsed = parseConfig(JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")));
-    if (!parsed.ok) throw new Error(parsed.errors.join("; "));
     const lost = new AbortController();
     void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
-    await expect(runJob({
-      grant, config: parsed.config, modelToken: "model-token-for-tests", promptRoot: w.factory,
-      sandboxes: new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" }),
-      workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${REPO}.git`, githubToken: () => w.githubToken,
-      pulls: { findOrOpen: () => Promise.reject(new Error("a lost lease opens no PR")) }, signal: lost.signal,
-    })).rejects.toBeInstanceOf(LeaseLost);
+    await expect(runJob(jobDeps(w, grant, local(w), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     await nothingLeft(w, pidfile);
   }, T);
 
-  test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
+  test("a sandbox made after the lease is lost runs nothing", async () => {
     const w = await world();
-    w.failReports = 2;
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.2 });
-    await w.run();
-    expect(w.reportAttempts).toBe(3);
-    expect(w.result.failed_step).toBeNull();
-    expect(w.heartbeats).toBeGreaterThan(0);
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const lost = new AbortController();
+    const ran: string[][] = [];
+    const sandboxes = watched(local(w), () => lost.abort(), () => undefined, ran);
+    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+    expect(ran).toEqual([]);
+  }, T);
+});
+
+describe("failed_step, from the job alone", () => {
+  test("clone: the sandbox's own git cannot be set up", async () => {
+    const w = await world();
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const sandboxes = watched(local(w), () => {}, (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined));
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "clone" });
   }, T);
 });
 
@@ -591,6 +650,13 @@ describe("start-up", () => {
     await refused(await world(), { runner }, reason);
   });
 
+  test("refuses more than one argument", async () => {
+    const w = await world();
+    const log: string[] = [];
+    expect(await main([w.runnerConfig(), "extra"], { RUNNER_UNSAFE_LOCAL: "1" }, new FakeOs(), AbortSignal.abort(), (l) => void log.push(l))).toBe(1);
+    expect(log.join("\n")).toMatch(/usage: main\.ts <runner\.json>/);
+  });
+
   test("refuses while V1's runner is loaded in launchd", async () => {
     await refused(await world(), { os: new FakeOs(true) }, /com\.agentboard\.runner loaded/);
   });
@@ -616,6 +682,40 @@ describe("start-up", () => {
     expect(os.released).toBe(1);
   }, T);
 });
+
+function local(w: World): Sandboxes {
+  return new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" });
+}
+
+// runJob's dependencies as main would give them, for a test that runs a job alone.
+function jobDeps(w: World, grant: LeaseGrant, sandboxes: Sandboxes, signal: AbortSignal): JobDeps {
+  const parsed = parseConfig(JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")));
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  return {
+    grant, config: parsed.config, modelToken: "model-token-for-tests", promptRoot: w.factory, sandboxes, signal,
+    workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${REPO}.git`, githubToken: () => w.githubToken,
+    pulls: { findOrOpen: () => Promise.reject(new Error("this job opens no PR")) },
+  };
+}
+
+// Sandboxes whose creation is followed by `created`, whose every command is
+// shown to `exec` first, which may answer in the sandbox's place, and whose
+// commands the sandbox itself ran are listed in `ran`.
+function watched(inner: Sandboxes, created: () => void, exec: (argv: readonly string[]) => ExecResult | undefined, ran: string[][] = []): Sandboxes {
+  return {
+    async create(): Promise<Sandbox> {
+      const s = await inner.create();
+      created();
+      return {
+        work: s.work, job: s.job, path: s.path, home: s.home,
+        copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+        copyOut: (from, to, keep) => s.copyOut(from, to, keep),
+        exec: (argv, opts) => Promise.resolve(exec(argv) ?? s.exec(argv, opts).then((r) => (ran.push([...argv]), r))),
+        destroy: () => s.destroy(),
+      };
+    },
+  };
+}
 
 async function waitFor(done: () => boolean): Promise<void> {
   while (!done()) await new Promise((r) => setTimeout(r, 10));

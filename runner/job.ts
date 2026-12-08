@@ -56,7 +56,7 @@ class StepFailed extends Error {
 // Names compare as a case-insensitive file system and git's HFS+ check see
 // them, so `.GIT` or `.g‌it` cannot pass for something else.
 const IGNORABLE = /[‌-‏‪-‮⁪-⁯﻿]/g;
-const parts = (rel: string) => rel.split("/").map((p) => p.normalize("NFC").replace(IGNORABLE, "").toLowerCase());
+const parts = (rel: string) => rel.split("/").map((p) => p.replace(IGNORABLE, "").toLowerCase());
 
 // The repository's own configuration, which would make the agent run hooks or
 // connect servers. Left out going in, ignored coming back.
@@ -81,7 +81,10 @@ const all: Keep = () => true;
 
 export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   let sandbox: Sandbox | null = null;
-  const kill = () => void sandbox?.destroy();
+  // A copy may still be writing into the sandbox: the destroy in `finally`,
+  // after it, is the one that must succeed. Unhandled, a failure here would
+  // end the runner.
+  const kill = () => void sandbox?.destroy().catch(() => {});
   d.signal.addEventListener("abort", kill);
   const sandboxFor = async () => {
     sandbox = await d.sandboxes.create();
@@ -92,14 +95,13 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
     await mkdir(d.workDir, { recursive: true });
     return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
   } finally {
-    d.signal.removeEventListener("abort", kill);
     await (sandbox as Sandbox | null)?.destroy();
     await rm(d.workDir, { recursive: true, force: true });
   }
 }
 
+// Every step begins with a git or sandbox call, which refuses once the lease is lost.
 async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
-  if (d.signal.aborted) throw new LeaseLost();
   try {
     return await fn();
   } catch (e) {
@@ -317,7 +319,8 @@ async function readRegular(file: string, max: number): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
   try {
     const st = await f.stat();
-    if (!st.isFile() || st.size > max) throw new Error(`${file} is not a regular file under ${max} bytes`);
+    // A directory fails the read; a link the open. A FIFO the copy skipped.
+    if (st.size > max) throw new Error(`${file} is over ${max} bytes`);
     return await f.readFile("utf8");
   } finally {
     await f.close();

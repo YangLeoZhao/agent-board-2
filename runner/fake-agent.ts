@@ -5,7 +5,7 @@
 // uses no model and no network.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 interface Script {
@@ -17,6 +17,7 @@ interface Script {
   links?: Record<string, string>; // symlinks, path to target
   plant?: string; // plant a hook and config in the tree's .git that create this file
   list?: boolean; // the result text lists the tree, the job files and the environment
+  show?: "argv" | "env" | "job"; // the result text is the agent's arguments, environment, or job files' contents
   pidfile?: string;
   child?: string; // start a process in the background, in the agent's group, and write its pid here
   sleep_ms?: number;
@@ -65,6 +66,9 @@ let result = script.result ?? "done";
 if (script.list === true) {
   result = JSON.stringify({ tree: walk("."), job: walk(job), env: Object.keys(process.env).sort() });
 }
+if (script.show === "argv") result = JSON.stringify(argv);
+if (script.show === "env") result = JSON.stringify(process.env);
+if (script.show === "job") result = JSON.stringify(Object.fromEntries(walk(job).map((f) => [f, readFileSync(join(job, f), "utf8")])));
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
 if (script.no_result !== true) {
   console.log(JSON.stringify({
