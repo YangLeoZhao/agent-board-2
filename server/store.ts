@@ -283,20 +283,26 @@ function refuse(db: Sql, e: Incoming, seq: Seq): void {
 }
 
 // Replay every event of `from` through `step` into `into`, a database that
-// `init` made with the same factory row. An event rejected for a broken
-// invariant is rejected again; the InvariantViolated after it is in the log.
+// `init` made with the same factory row. An event the log rejected for an
+// invariant was not applied, and is recorded so again without `step`. Every
+// other event must replay to the answer the log holds, or rebuild throws.
 export function rebuild(from: Sql, into: Sql, env: Env): void {
-  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload FROM events ORDER BY seq")) {
+  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected FROM events ORDER BY seq")) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
       kind: row.kind as EventKind, payload: JSON.parse(row.payload as string),
     } as Incoming;
     const seq = row.seq as Seq;
-    try {
-      into.transaction(() => commit(into, env, e, seq));
-    } catch (err) {
-      if (!(err instanceof Violation) && e.kind !== "InvariantViolated") throw err;
+    if (row.rejected === "invariant") {
       into.transaction(() => refuse(into, e, seq));
+      continue;
     }
+    const logged = answerOf(row);
+    into.transaction(() => {
+      const replayed = commit(into, env, e, seq);
+      if (JSON.stringify(replayed) !== JSON.stringify(logged)) {
+        throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);
+      }
+    });
   }
 }

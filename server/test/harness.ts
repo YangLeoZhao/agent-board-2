@@ -2,6 +2,7 @@
 // that applies every event to a database as well as to `step`, and checks after
 // each one that the two agree.
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { expect } from "vitest";
 import type { NewEffect, State, StepEvent, StepResult } from "../../core/step.ts";
@@ -39,6 +40,11 @@ export function effectsAt(db: Sql, seq: number): NewEffect[] {
     .map((r) => ({ ...r, payload: JSON.parse(r.payload as string) }) as NewEffect);
 }
 
+// expect's deep equality is slow over 100,000 events: it is only called to explain a difference.
+function same<V>(actual: V, expected: V): void {
+  if (!isDeepStrictEqual(actual, expected)) expect(actual).toEqual(expected);
+}
+
 export interface Backed extends Run {
   readonly db: Sql;
   readonly start: State;
@@ -55,6 +61,7 @@ export function backed(Base: typeof Run): new (state?: State) => Backed {
 
     constructor(state?: State) {
       super(state);
+      for (const run of opened.splice(0)) run.rebuilt(); // a run ends when the next begins: few databases live at once
       this.start = this.state;
       this.db = seeded(this.state);
       opened.push(this);
@@ -63,9 +70,9 @@ export function backed(Base: typeof Run): new (state?: State) => Backed {
     override step(state: State, e: StepEvent): StepResult {
       const r = super.step(state, e);
       const env = envOf(state);
-      expect(apply(this.db, env, incoming(e))).toEqual({ seq: e.seq, actions: r.actions, rejected: r.rejected });
-      expect(load(this.db, env)).toEqual(r.state);
-      expect(effectsAt(this.db, e.seq)).toEqual(r.effects);
+      same(apply(this.db, env, incoming(e)), { seq: e.seq, actions: r.actions, rejected: r.rejected });
+      same(load(this.db, env), r.state);
+      same(effectsAt(this.db, e.seq), r.effects);
       return r;
     }
 

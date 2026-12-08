@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import type { NewEffect, State } from "../core/step.ts";
 import { Run, initial, sha } from "../core/test/fixture.ts";
 import type { JobRow, TicketRow } from "../core/types.ts";
-import { INVARIANTS, apply, init, load, type Incoming, type Transition } from "./store.ts";
+import { INVARIANTS, apply, init, load, rebuild, type Incoming, type Transition } from "./store.ts";
 import { SCHEMA, backed, dump, envOf, memory, seeded } from "./test/harness.ts";
 
 const StoreRun = backed(Run);
@@ -163,6 +163,7 @@ describe("the runtime invariants", () => {
     ["OneJob", "a job of the other kind", x([], [{ ...JB, kind: "review" }]), b],
     ["OneJob", "a job no longer live, seen through the job alone", x([], [{ ...JB, state: "succeeded", token: null, runner_id: null, outcome: "pushed" }]), b],
     ["OneJob", "a job outside build and review", x([{ ...A, job_id: JB.id }]), a],
+    ["OneJob", "two live jobs", x([], [{ ...JB, id: 99, state: "queued", token: null, runner_id: null }]), b],
     ["OneJob", "a ticket leaves build and its job stays live", x([{ ...B, phase: "hold", approved: false, job_id: null }]), b],
     ["OneJob", "a job_id naming another ticket's live job", x([{ ...B, job_id: 99 }], [{ ...JB, state: "succeeded", token: null, runner_id: null, outcome: "pushed" }, { ...JB, id: 99, ticket_id: a, runner_id: 2 }]), b],
     ["WorkNeedsApproval", "the owner phase without approval", x([{ ...A, phase: "owner", slot: false, slot_seq: null, approved: false }]), a],
@@ -170,7 +171,7 @@ describe("the runtime invariants", () => {
     ["WorkNeedsApproval", "an approval with no hash", x([{ ...A, approved_hash: null }]), a],
     ["WorkNeedsApproval", "an approval of other text", x([{ ...A, approved_hash: "x" }]), a],
     ["SlotShape", "deciding without the slot", x([{ ...A, slot: false, slot_seq: null }]), a],
-    ["SlotShape", "the slot while queued", x([{ ...A, phase: "queued" }]), a],
+    ["SlotShape", "the slot while queued", x([{ ...A, phase: "queued", queued_seq: 5 }]), a],
     ["SlotShape", "two holders", x([A, { ...B, phase: "ci", job_id: null, slot: true, slot_seq: 1 }]), a],
     ["SlotShape", "taking the slot from an unchanged holder", x([{ ...B, phase: "ci", job_id: null, slot: true, slot_seq: 1 }]), b],
     ["SlotShape", "queued with no place in the queue", x([{ ...A, phase: "queued", slot: false, slot_seq: null, queued_seq: null }]), a],
@@ -204,5 +205,18 @@ describe("the runtime invariants", () => {
     ["MergedStays", x([merged], [], { before: { ...S, tickets: { ...S.tickets, [a]: merged } } })],
   ] as const)("%s holds on the nearest legal transition", (name, t) => {
     expect(breach(name, t)).toBeNull();
+  });
+});
+
+describe("rebuild against a log that step no longer agrees with", () => {
+  test.each([
+    ["an event logged as invalid that step now accepts", "TicketCreated", { title: "t", body: "b" }, "[]", "invalid"],
+    ["an event logged with other actions", "Halted", { reason: "owner", note: null }, "[]", null],
+  ] as const)("throws for %s", (_, kind, payload, actions, rejected) => {
+    const s = initial();
+    const db = seeded(s);
+    db.exec("INSERT INTO events (seq, ts, kind, actor, payload, actions, rejected, config_hash) VALUES (1, 5, ?, 'owner:leo', ?, ?, ?, ?)",
+      [kind, JSON.stringify(payload), actions, rejected, s.factory.config_hash]);
+    expect(() => rebuild(db, seeded(s), envOf(s))).toThrow(/rebuild: event 1 was logged as .* and replays as/);
   });
 });

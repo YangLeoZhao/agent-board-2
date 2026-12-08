@@ -681,7 +681,7 @@ trigger rejects updates and deletes. It is the history of every change.
 | `job_id` | int? | |
 | `dedup` | text? | Unique when present. A second event with the same key is answered from the first |
 | `payload` | json | The event's content: a command, a report, an observation |
-| `actions` | json | The spec actions `step` applied for it, in order. Empty if it changed nothing |
+| `actions` | json | The spec actions `step` applied for it, in order. Empty if no spec action was taken |
 | `rejected` | text? | Why it was not applied: `stale-token`, `not-enabled`, `invalid`, `duplicate`, or `invariant`: rolled back for breaking an invariant or a constraint |
 | `ticket_after` | json? | The whole ticket row after the event, if it changed |
 | `config_hash` | hash | |

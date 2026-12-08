@@ -91,6 +91,8 @@ const CASES: readonly Case[] = [
   check("tickets", "(phase = 'parked') = (park_reason IS NOT NULL)", { park_reason: "budget-env" }, {}),
   check("tickets", "(pr = 'none') = (pr_number IS NULL)", { pr_number: 9 }, { pr: "open", pr_number: 9 }),
   check("tickets", "(pr = 'none') = (pr_number IS NULL)", { pr: "open" }, { pr: "open", pr_number: 9 }),
+  check("tickets", "(phase = 'queued') = (queued_seq IS NOT NULL)", { phase: "queued", ...OK }, { phase: "queued", queued_seq: 4, ...OK }),
+  check("tickets", "(phase = 'queued') = (queued_seq IS NOT NULL)", { queued_seq: 4 }, {}),
   unique("tickets", "one_slot", "tickets.slot", "UPDATE tickets SET phase = 'merge', slot = 1, slot_seq = 1, approved = 1, approved_hash = 's' WHERE id = 1",
     { phase: "ci", slot: 1, slot_seq: 2, ...OK }, { phase: "ci", ...OK }),
   unique("tickets", "pr_of", "tickets.pr_number", "UPDATE tickets SET pr = 'open', pr_number = 9 WHERE id = 1", { pr: "open", pr_number: 9 }, { pr: "closed", pr_number: 9 }),
@@ -194,7 +196,7 @@ test("every constraint in the schema has a case", () => {
     for (const c of body.matchAll(/^ {2}(\w+) .*\bREFERENCES\b/gm)) found.add(`${table}.${c[1]} REFERENCES`);
   }
   for (const m of SCHEMA.matchAll(/CREATE UNIQUE INDEX (\w+)/g)) found.add(m[1]!);
-  expect(found.size).toBe(36 + 5 + 2 + 5);
+  expect(found.size).toBe(37 + 5 + 2 + 5);
   expect(new Set(CASES.map((c) => c.constraint))).toEqual(found);
   expect([...SCHEMA.matchAll(/CREATE TRIGGER (\w+)/g)].map((m) => m[1])).toEqual(["events_no_update", "events_no_delete"]);
 });

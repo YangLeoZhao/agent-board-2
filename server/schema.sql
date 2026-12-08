@@ -102,7 +102,9 @@ CREATE TABLE tickets (
   CHECK (work_used BETWEEN 0 AND max_work),
   CHECK (env_used BETWEEN 0 AND max_env),
   CHECK ((phase = 'parked') = (park_reason IS NOT NULL)),
-  CHECK ((pr = 'none') = (pr_number IS NULL))
+  CHECK ((pr = 'none') = (pr_number IS NULL)),
+  -- Queue's SlotShape: the queue is exactly the waiting tickets
+  CHECK ((phase = 'queued') = (queued_seq IS NOT NULL))
 );
 -- one ticket holds the merge slot
 CREATE UNIQUE INDEX one_slot ON tickets (slot) WHERE slot = 1;

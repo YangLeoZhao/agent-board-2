@@ -72,6 +72,13 @@ function threeInLine() {
 const event = (run: Run, e: Omit<Incoming, "ts" | "actor" | "dedup" | "ticket_id">, dedup: string | null = null): Incoming =>
   ({ ts: run.ts + 1000, actor: "github", ticket_id: null, dedup, ...e }) as Incoming;
 
+// Replaying the log gives the same tables.
+function rebuilds(run: { db: Sql; start: Parameters<typeof seeded>[0] }): void {
+  const into = seeded(run.start);
+  rebuild(run.db, into, envOf(run.start));
+  expect(dump(into)).toBe(dump(run.db));
+}
+
 // The last two events.
 const events = (db: Sql) =>
   db.exec("SELECT seq, kind, actor, ticket_id, payload, actions, rejected FROM events ORDER BY seq DESC LIMIT 2").reverse()
@@ -97,13 +104,11 @@ describe("a step that grants the slot twice", () => {
       const after = dump(run.db);
       expect(apply(run.db, envOf(run.state), merged)).toEqual({ seq, actions: [], rejected: "invariant" });
       expect(dump(run.db)).toBe(after);
-      // Replayed with the same step, the log gives the same tables.
-      const into = seeded(run.start);
-      rebuild(run.db, into, envOf(run.start));
-      expect(dump(into)).toBe(dump(run.db));
+      rebuilds(run); // with step still broken
     } finally {
       broken.mode = null;
     }
+    rebuilds(run); // and once it is fixed: the log says the event was not applied
   });
 });
 
@@ -180,12 +185,11 @@ describe("a step broken for InvariantViolated too", () => {
         { seq, kind: "Approved", actor: "owner:leo", ticket_id: null, payload: approve.payload, actions: [], rejected: "invariant" },
         { seq: seq + 1, kind: "InvariantViolated", actor: "server", ticket_id: t, payload: { invariant: "constraint", ticket: t, event: seq }, actions: [], rejected: "invariant" },
       ]);
-      const into = seeded(run.start);
-      rebuild(run.db, into, envOf(run.start));
-      expect(dump(into)).toBe(dump(run.db));
+      rebuilds(run);
     } finally {
       broken.mode = null;
     }
+    rebuilds(run);
   });
 });
 
@@ -225,10 +229,9 @@ test("a step that throws on InvariantViolated still halts the factory, and the l
     expect(apply(run.db, envOf(run.state), { ...approve, actor: "owner:leo" })).toEqual({ seq, actions: [], rejected: "invariant" });
     expect(load(run.db, envOf(run.state)).factory).toMatchObject({ halted: true, halt_reason: "invariant", halt_seq: seq + 1 });
     expect(events(run.db).map((e) => [e.kind, e.rejected])).toEqual([["Approved", "invariant"], ["InvariantViolated", "invariant"]]);
-    const into = seeded(run.start);
-    rebuild(run.db, into, envOf(run.start));
-    expect(dump(into)).toBe(dump(run.db));
+    rebuilds(run);
   } finally {
     broken.mode = null;
   }
+  rebuilds(run);
 });
