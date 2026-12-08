@@ -36,7 +36,19 @@ export interface CmdResult {
   code: number | null;
   stdout: Buffer;
 }
-export type RunCmd = (argv: readonly string[], opts?: { input?: Buffer; timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<CmdResult>;
+export interface RunOpts {
+  input?: Buffer;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  maxStdout?: number; // the command is killed and rejected past this many bytes
+}
+export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdResult>;
+
+// The most a copyOut archive may hold in the host's memory. The guest
+// writes it, so its size is the guest's choice: without a bound a job
+// could exhaust the runner before build() ever sees the change limits.
+// A job's tree is the checkout plus the change; 1 GiB is far above both.
+export const MAX_ARCHIVE = 1 << 30;
 
 export interface LimaOptions {
   image?: string; // the prepared image; default ~/.factory/lima/factory-base.qcow2
@@ -44,6 +56,9 @@ export interface LimaOptions {
   home?: string; // the runner user's home; default the account's home (below)
   run?: RunCmd; // tests substitute a fake
   name?: () => string; // tests substitute a counter
+  log?: (line: string) => void; // default stderr
+  alive?: (pid: number) => boolean; // tests substitute a fake
+  maxArchive?: number; // default MAX_ARCHIVE
 }
 
 // The account's home, from the passwd entry — never $HOME. os.homedir()
@@ -70,17 +85,32 @@ function childEnv(home: string): NodeJS.ProcessEnv {
   return { ...process.env, HOME: home, LIMA_HOME: join(home, ".lima") };
 }
 
-function defaultRun(argv: readonly string[], opts: { input?: Buffer; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<CmdResult> {
+export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise<CmdResult> {
   const [cmd, ...args] = argv;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], env: opts.env });
     const timer = opts.timeoutMs === undefined ? null : setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
-    const out: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.on("error", (e) => {
+    const fail = (e: Error) => {
       if (timer !== null) clearTimeout(timer);
+      child.kill("SIGKILL");
       reject(e);
+    };
+    const out: Buffer[] = [];
+    let size = 0;
+    child.stdout.on("data", (b: Buffer) => {
+      size += b.length;
+      if (opts.maxStdout !== undefined && size > opts.maxStdout) {
+        child.stdout.destroy();
+        fail(new Error(`${cmd}: output exceeds ${opts.maxStdout} bytes`));
+        return;
+      }
+      out.push(b);
     });
+    child.on("error", fail);
+    // A child that exits before reading all its input (ssh dropped mid
+    // upload) raises EPIPE on stdin, not on the child. Unheard, that is an
+    // uncaught exception and the runner dies without unwinding the job.
+    child.stdin.on("error", fail);
     child.on("close", (code) => {
       if (timer !== null) clearTimeout(timer);
       resolve({ code, stdout: Buffer.concat(out) });
@@ -114,6 +144,9 @@ export class LimaSandboxes implements Sandboxes {
   private readonly home: string;
   private readonly run: RunCmd;
   private readonly nextName: () => string;
+  private readonly log: (line: string) => void;
+  private readonly alive: (pid: number) => boolean;
+  private readonly maxArchive: number;
   private counter = 0;
 
   constructor(opts: LimaOptions = {}) {
@@ -126,6 +159,35 @@ export class LimaSandboxes implements Sandboxes {
     const run = opts.run ?? defaultRun;
     this.run = (argv, runOpts) => run(argv, { ...runOpts, env: childEnv(this.home) });
     this.nextName = opts.name ?? (() => `factory-${process.pid}-${++this.counter}-${randomBytes(3).toString("hex")}`);
+    this.log = opts.log ?? ((l) => console.error(l));
+    this.alive = opts.alive ?? pidAlive;
+    this.maxArchive = opts.maxArchive ?? MAX_ARCHIVE;
+  }
+
+  // Deletes the machines a dead runner left behind. A job's machine is
+  // destroyed as the job unwinds, but a runner that is killed never
+  // unwinds, and its machine and disk stay on the Mac. Every name this
+  // class makes carries the pid of the process that made it, so an
+  // instance is reclaimed only when that process is gone: a live
+  // runner's (or lima-check's) machines are never touched, whatever
+  // else runs on the Mac. A recycled pid errs the safe way — the
+  // instance is kept until a later start. Returns the names deleted.
+  async reclaim(): Promise<string[]> {
+    const names = await this.instances();
+    if (names === null) {
+      this.log("lima: reclaim: limactl list failed; nothing reclaimed");
+      return [];
+    }
+    const dead = names.filter((n) => {
+      const m = /^factory-(\d+)-\d+-[0-9a-f]{6}$/.exec(n);
+      return m !== null && Number(m[1]) !== process.pid && !this.alive(Number(m[1]));
+    });
+    const reclaimed: string[] = [];
+    for (const name of dead) {
+      if (await this.delete(name)) reclaimed.push(name);
+    }
+    if (dead.length > 0) this.log(`lima: reclaimed ${reclaimed.length} of ${dead.length} machines left by dead runners: ${dead.join(", ")}`);
+    return reclaimed;
   }
 
   async create(): Promise<Sandbox> {
@@ -157,7 +219,8 @@ export class LimaSandboxes implements Sandboxes {
       sshConfig: join(this.home, ".lima", name, "ssh.config"),
       hostHome: this.home,
       startupMs: Date.now() - started,
-      cleanup: () => this.delete(name),
+      maxArchive: this.maxArchive,
+      cleanup: async () => void (await this.delete(name)),
     });
     try {
       // The fence check: the OUTPUT policy must already be DROP. The image's
@@ -173,34 +236,39 @@ export class LimaSandboxes implements Sandboxes {
     return sandbox;
   }
 
-  private async delete(name: string): Promise<void> {
+  // True when the machine is gone. Lima tracks an instance by its
+  // directory, so the directory is removed only once limactl no longer
+  // lists the instance: removing it after a failed stop or delete would
+  // hide a still-running machine from Lima and from every check after.
+  // A stop or delete can fail transiently (two lima-check runs on Dec 7,
+  // 2026 left a step-1 machine Running), so it is retried. After the
+  // last attempt the machine is left listed — and said so — for the next
+  // start's reclaim() and lima-check's leftover report; it is not
+  // thrown, because the runner's job loop must not wedge on cleanup.
+  private async delete(name: string): Promise<boolean> {
     const dir = join(this.home, ".lima", name);
-    // A single stop+delete does not always take: in two full lima-check
-    // runs (Dec 7, 2026) the step-1 instance was still Running
-    // afterwards, its directory intact, while the same destroy in
-    // isolation cleaned up — a stop or delete lost to timing or to
-    // another limactl operation in flight, with the error swallowed by
-    // the catch below. Verify and retry instead: the instance counts as
-    // deleted only when limactl no longer lists it and its directory is
-    // gone. Still best-effort after the attempts — the runner's job loop
-    // must not wedge on cleanup; lima-check's leftover report is the
-    // verifier that catches a survivor.
     for (let attempt = 0; attempt < 5; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 1_000));
       await this.run([this.limactl, "stop", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
       await this.run([this.limactl, "delete", "--force", name], { timeoutMs: 120_000 }).catch(() => {});
-      await rm(dir, { recursive: true, force: true });
-      const dirGone = await lstat(dir).then(() => false, () => true);
-      if (!(await this.listed(name)) && dirGone) return;
+      if (await this.listed(name)) continue;
+      await rm(dir, { recursive: true, force: true }); // residue only: Lima no longer tracks it
+      if (await lstat(dir).then(() => false, () => true)) return true;
     }
+    this.log(`lima: ${name} is still there after 5 stop/delete attempts; left for reclaim and lima-check`);
+    return false;
+  }
+
+  private async instances(): Promise<string[] | null> {
+    const r = await this.run([this.limactl, "list", "--format", "{{.Name}}"], { timeoutMs: 30_000 }).catch(() => null);
+    if (r === null || r.code !== 0) return null;
+    return r.stdout.toString("utf8").split("\n").map((s) => s.trim()).filter((s) => s !== "");
   }
 
   private async listed(name: string): Promise<boolean> {
-    const r = await this.run([this.limactl, "list", "--format", "{{.Name}}"], { timeoutMs: 30_000 }).catch(() => null);
     // An unreadable list proves nothing: treat the instance as still
     // there, so the caller keeps trying rather than declaring success.
-    if (r === null || r.code !== 0) return true;
-    return r.stdout.toString("utf8").split("\n").map((s) => s.trim()).includes(name);
+    return (await this.instances())?.includes(name) ?? true;
   }
 
   private async must(argv: readonly string[], timeoutMs: number, what: string): Promise<void> {
@@ -215,6 +283,7 @@ interface LimaDeps {
   sshConfig: string;
   hostHome: string; // the account home on the host, for exec's ssh env
   startupMs: number;
+  maxArchive: number; // copyOut's bound on the guest's archive
   cleanup: () => Promise<void>;
 }
 
@@ -283,13 +352,13 @@ export class LimaSandbox implements Sandbox {
   async copyOut(from: string, to: string, keep: Keep): Promise<void> {
     const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
-      const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(from)} .`));
+      const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(from)} .`), { maxStdout: this.deps.maxArchive });
       if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
       const entries = unpackTar(r.stdout).filter((e) => e.path !== ".");
       await writeTree(entries, to, keep);
       return;
     }
-    const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(dirname(from))} ${quote(basename(from))}`));
+    const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(dirname(from))} ${quote(basename(from))}`), { maxStdout: this.deps.maxArchive });
     if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
     const [entry] = unpackTar(r.stdout);
     if (entry === undefined) throw new Error(`copyOut: ${from} is not in the sandbox`);
@@ -357,6 +426,16 @@ export function remoteCommand(argv: readonly string[], opts: ExecOptions): strin
   const env = Object.entries(opts.env).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
   const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
   return `cd ${quote(opts.cwd)} && timeout -k 5 ${secs} env -i ${env} ${argv.map(quote).join(" ")}`;
+}
+
+// EPERM means the process exists under another user: alive.
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function killGroup(pid: number): void {

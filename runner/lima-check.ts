@@ -89,16 +89,21 @@ async function full(tokenFile: string): Promise<void> {
       const code = await probe(host);
       report(`allowed host reachable: ${host}`, /^[1-5]\d\d$/.test(code), code);
     }
+    const blocked = (code: string) => code === "000FAIL" || code === "FAIL" || code === "000";
+    const installers = new Map<string, string>();
     for (const host of ["github.com", "example.com", "archive.ubuntu.com", "deb.nodesource.com"]) {
       const code = await probe(host);
-      report(`not reachable: ${host}`, code === "000FAIL" || code === "FAIL" || code === "000", code);
+      if (host === "archive.ubuntu.com" || host === "deb.nodesource.com") installers.set(host, code);
+      report(`not reachable: ${host}`, blocked(code), code);
     }
 
     const image = await sandbox.ssh("cat /etc/factory-image");
     const pin = /claude_code=(\S+)/.exec(image)?.[1];
     const version = await sandbox.ssh("claude --version");
     report("the pinned Claude Code is what is installed", pin !== undefined && version.includes(pin), { pin, version: version.trim() });
-    report("starting a job installs nothing", true, "the image holds the toolchain; the installer hosts above are unreachable");
+    // The image holds the toolchain; what proves a job cannot install more
+    // is that the installer hosts are out of reach, so the line rests on those probes.
+    report("starting a job installs nothing", [...installers.values()].every(blocked), Object.fromEntries(installers));
 
     const drops = async () => {
       const out = await sandbox.rootShell("iptables -L OUTPUT -v -n | head -n 2");

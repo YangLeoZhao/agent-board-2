@@ -10,6 +10,14 @@
 # image build). A name that does not resolve fails the unit, and with it
 # the boot's fence check, rather than silently allowing nothing or
 # everything.
+#
+# What this fence does not close (PR #56 review): it filters by address
+# and port, not name. (1) The resolver forwards any query name, so DNS is
+# a narrow outbound channel. (2) registry.npmjs.org is on Cloudflare's
+# shared anycast addresses, which serve any Cloudflare-hosted site by SNI,
+# so HTTPS to it reaches more than npm. (2) is the wider channel; closing
+# (1) alone changes nothing. Both close only with a hostname-enforcing
+# egress proxy outside the agent's reach, or without npm on the list.
 set -euo pipefail
 
 HOSTS_FILE=/etc/factory-allowed-hosts
@@ -44,7 +52,9 @@ while read -r host; do
   [ -z "$FIRST_HOST" ] && FIRST_HOST="$host"
   ips=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    ips="$(getent ahosts "$host" | awk '$2 == "STREAM" && index($1, ":") == 0 { print $1 }' | sort -u)"
+    # getent fails while the resolver is still coming up; under set -e and
+    # pipefail that failure would end the script on the first try.
+    ips="$(getent ahosts "$host" | awk '$2 == "STREAM" && index($1, ":") == 0 { print $1 }' | sort -u)" || ips=""
     [ -n "$ips" ] && break
     sleep 2
   done
@@ -60,7 +70,7 @@ done < "$HOSTS_FILE"
 # Both are needed — the stub alone cannot resolve anything once the
 # fence blocks its forwarding.
 dns_servers="$( { awk '/^nameserver/ { print $2 }' /etc/resolv.conf
-                  awk '/^nameserver/ { print $2 }' /run/systemd/resolve/resolv.conf 2>/dev/null
+                  awk '/^nameserver/ { print $2 }' /run/systemd/resolve/resolv.conf 2>/dev/null || true
                 } | awk 'index($1, ":") == 0' | sort -u )"
 
 iptables -F OUTPUT

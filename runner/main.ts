@@ -72,9 +72,15 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const runner = runnerConfig(JSON.parse(await readFile(args[0]!, "utf8")));
   const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
-  const sandboxes = env["RUNNER_SANDBOX"] === "lima"
-    ? new LimaSandboxes()
-    : new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
+  let sandboxes: Sandboxes;
+  if (env["RUNNER_SANDBOX"] === "lima") {
+    const lima = new LimaSandboxes({ log });
+    // Before any lease: a runner killed mid-job left its machine behind.
+    await lima.reclaim();
+    sandboxes = lima;
+  } else {
+    sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
+  }
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };

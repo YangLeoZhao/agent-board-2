@@ -21,47 +21,76 @@ export interface TarEntry {
 
 const BLOCK = 512;
 
-function header(e: TarEntry): Buffer {
-  const h = Buffer.alloc(BLOCK);
-  let name = e.path;
-  let prefix = "";
-  if (name.length > 100) {
-    // Split at a `/` that leaves a prefix of at most 155 and a name of at
-    // most 100: the latest such slash, searched in that window.
-    let cut = -1;
-    for (let i = Math.min(155, name.length - 1); i >= name.length - 101; i--) {
-      if (name[i] === "/") { cut = i; break; }
-    }
-    if (cut < 0) throw new Error(`tar: ${e.path} is too long to name`);
-    prefix = name.slice(0, cut);
-    name = name.slice(cut + 1);
+const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
+
+// The ustar name and prefix for a path, measured in UTF-8 bytes (the
+// fields' unit, not string length): the whole path as the name if it fits
+// in 100, else a split at the latest `/` leaving a prefix of at most 155
+// and a name of at most 100. Null when no split fits.
+function ustarName(path: string): { name: string; prefix: string } | null {
+  if (bytes(path) <= 100) return { name: path, prefix: "" };
+  for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+    const name = path.slice(i + 1);
+    if (bytes(name) > 100) return null; // an earlier slash only makes it longer
+    if (bytes(path.slice(0, i)) <= 155) return { name, prefix: path.slice(0, i) };
   }
-  const size = e.type === "file" ? (e.data?.length ?? 0) : 0;
+  return null;
+}
+
+function block(typeflag: string, mode: number, size: number, name: string, prefix = "", linkname = ""): Buffer {
+  const h = Buffer.alloc(BLOCK);
   h.write(name, 0, 100);
-  h.write((e.mode & 0o7777).toString(8).padStart(7, "0") + "\0", 100);
+  h.write((mode & 0o7777).toString(8).padStart(7, "0") + "\0", 100);
   h.write("0000000\0", 108); // uid
   h.write("0000000\0", 116); // gid
   h.write(size.toString(8).padStart(11, "0") + "\0", 124);
   h.write("00000000000\0", 136); // mtime: the archive carries no times
-  h.write(e.type === "dir" ? "5" : e.type === "link" ? "2" : "0", 156);
-  if (e.type === "link") h.write(e.linkname ?? "", 157, 100);
+  h.write(typeflag, 156);
+  h.write(linkname, 157, 100);
   h.write("ustar\0" + "00", 257);
-  if (prefix !== "") h.write(prefix, 345, 155);
+  h.write(prefix, 345, 155);
   let sum = 0;
   for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : h[i]!;
   h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
   return h;
 }
 
+function body(data: Buffer): Buffer[] {
+  const pad = (BLOCK - (data.length % BLOCK)) % BLOCK;
+  return data.length === 0 ? [] : pad === 0 ? [data] : [data, Buffer.alloc(pad)];
+}
+
+// A GNU long-name ("L") or long-link ("K") record: the full value as the
+// data of a pseudo-entry the next header inherits. GNU tar (the guest's),
+// bsdtar and unpackTar all read it.
+function longRecord(type: "L" | "K", value: string): Buffer[] {
+  const data = Buffer.from(`${value}\0`, "utf8");
+  return [block(type, 0, data.length, "././@LongLink"), ...body(data)];
+}
+
+// One entry's headers. Every field write above is guarded here: a name or
+// link target that does not fit its field travels in a long record, never
+// truncated — Buffer.write drops the bytes that do not fit, and a
+// shortened name comes back out of the sandbox as an edit nobody made.
+function headers(e: TarEntry): Buffer[] {
+  const out: Buffer[] = [];
+  const ustar = ustarName(e.path);
+  if (ustar === null) out.push(...longRecord("L", e.path));
+  const link = e.type === "link" ? (e.linkname ?? "") : "";
+  const longLink = bytes(link) > 100;
+  if (longLink) out.push(...longRecord("K", link));
+  const type = e.type === "dir" ? "5" : e.type === "link" ? "2" : "0";
+  const size = e.type === "file" ? (e.data?.length ?? 0) : 0;
+  // Under a long name the header's own name is a placeholder the record overrides.
+  out.push(block(type, e.mode, size, ustar?.name ?? "././@LongLink", ustar?.prefix ?? "", longLink ? "" : link));
+  return out;
+}
+
 export function packTar(entries: readonly TarEntry[]): Buffer {
   const parts: Buffer[] = [];
   for (const e of entries) {
-    parts.push(header(e));
-    if (e.type === "file" && e.data !== undefined && e.data.length > 0) {
-      parts.push(e.data);
-      const pad = (BLOCK - (e.data.length % BLOCK)) % BLOCK;
-      if (pad > 0) parts.push(Buffer.alloc(pad));
-    }
+    parts.push(...headers(e));
+    if (e.type === "file" && e.data !== undefined) parts.push(...body(e.data));
   }
   parts.push(Buffer.alloc(BLOCK * 2));
   return Buffer.concat(parts);
