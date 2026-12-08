@@ -150,6 +150,7 @@ export async function readScrubbedTail(
   let pending = "";
   let totalRead = 0;
   let truncated = false;
+  const lineHoldMax = 64 * 1024;
   // Never slice between a UTF-16 high/low surrogate pair when flushing `pending`.
   const safeSlice = (s: string, idx: number): number => {
     if (idx > 0 && idx < s.length) {
@@ -168,21 +169,28 @@ export async function readScrubbedTail(
       if (hitCap) chunk = chunk.subarray(0, remaining);
       totalRead += chunk.byteLength;
       pending += decoder.decode(chunk, { stream: !hitCap });
-      // Hold an unclosed PEM private key block (up to 16 KiB) un-scrubbed until
-      // its END line arrives (or EOF) so later chunks of the key are also redacted.
+      // Only scrub complete lines so a token split across chunks (e.g. a 40-char
+      // ghs_ token or a long JWT) is never partially matched and truncated by a
+      // shape regex before the rest of the line arrives. Also hold an unclosed
+      // PEM private key block (up to 64 KiB) until its END line arrives.
       const pemRe = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/;
       const pemMatch = !hitCap ? pemRe.exec(pending) : null;
-      if (pemMatch !== null && pending.length - pemMatch.index < 16_384) {
-        const prefix = scrubSecrets(pending.slice(0, pemMatch.index), opts.secrets);
-        const holdFrom = safeSlice(prefix, Math.max(0, prefix.length - overlap));
-        if (holdFrom > 0) pushTail(prefix.slice(0, holdFrom));
-        pending = prefix.slice(holdFrom) + pending.slice(pemMatch.index);
+      if (pemMatch !== null && pending.length - pemMatch.index < lineHoldMax) {
+        if (pemMatch.index > 0) {
+          pushTail(scrubSecrets(pending.slice(0, pemMatch.index), opts.secrets));
+          pending = pending.slice(pemMatch.index);
+        }
       } else {
-        pending = scrubSecrets(pending, opts.secrets);
-        const holdFrom = safeSlice(pending, Math.max(0, pending.length - overlap));
-        if (holdFrom > 0) {
-          pushTail(pending.slice(0, holdFrom));
-          pending = pending.slice(holdFrom);
+        const lastNl = pending.lastIndexOf("\n");
+        if (lastNl !== -1) {
+          pushTail(scrubSecrets(pending.slice(0, lastNl + 1), opts.secrets));
+          pending = pending.slice(lastNl + 1);
+        } else if (pending.length > lineHoldMax) {
+          // Bound memory on pathological newline-free streams while keeping overlap.
+          const cut = safeSlice(pending, pending.length - overlap);
+          const scrubbed = scrubSecrets(pending.slice(0, cut), opts.secrets);
+          pushTail(scrubbed);
+          pending = pending.slice(cut);
         }
       }
       if (hitCap) {

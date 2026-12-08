@@ -275,7 +275,11 @@ const CI_LOG_MAX_RUNS = 32;
 // Fetches the tail of each failing job's log for a `ci-failed` build. Never
 // fails the job if GitHub cannot be reached, bounds total time and size, and
 // scrubs secrets before trimming.
-export async function ciLogsText(d: Pick<JobDeps, "pulls" | "modelToken" | "githubToken" | "githubTokens" | "signal" | "logTimeoutMs">, runs: readonly number[]): Promise<string> {
+export async function ciLogsText(
+  d: Pick<JobDeps, "pulls" | "modelToken" | "githubToken" | "githubTokens" | "signal" | "logTimeoutMs">,
+  runs: readonly number[],
+  maxBytes: number = CI_LOG_MAX_BYTES,
+): Promise<string> {
   if (d.pulls.jobLog === undefined) {
     return "CI logs could not be fetched: log fetching is not configured.\n";
   }
@@ -288,7 +292,7 @@ export async function ciLogsText(d: Pick<JobDeps, "pulls" | "modelToken" | "gith
   const selected = runs.slice(0, CI_LOG_MAX_RUNS);
   const headers = selected.map((id) => `=== run ${id} ===\n`);
   const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (selected.length - 1) * 2 + 1;
-  const perRun = Math.max(0, Math.floor((CI_LOG_MAX_BYTES - overhead) / selected.length));
+  const perRun = Math.max(0, Math.floor((maxBytes - overhead) / selected.length));
   const secrets = () => [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])];
   const parts: string[] = [];
   for (let i = 0; i < selected.length; i++) {
@@ -317,7 +321,7 @@ export async function ciLogsText(d: Pick<JobDeps, "pulls" | "modelToken" | "gith
     }
   }
   if (parts.length === 0) return "";
-  return tailUtf8(`${parts.join("\n\n")}\n`, CI_LOG_MAX_BYTES);
+  return tailUtf8(`${parts.join("\n\n")}\n`, maxBytes);
 }
 
 function ticketText(inputs: JobInputs): string {
