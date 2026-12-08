@@ -276,6 +276,41 @@ describe("CI log streaming, scrubbing, and caps", () => {
     });
     expect(tail).not.toContain("TOKEN_XYZ");
     expect(tail).toBe("aa[REDACTED]END");
+
+    // Read cap landing mid-PEM body must still scrub the trailing PEM line.
+    const capMidPem = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("-----BEGIN RSA PRIVATE KEY-----\nLINE1\nTRAILING_KEY_BODY_XYZ\n-----END RSA PRIVATE KEY-----\n"));
+        c.close();
+      },
+    });
+    const capPemOut = await readScrubbedTail(capMidPem, {
+      maxReadBytes: 55, // cuts right inside TRAILING_KEY_BODY_XYZ
+      tailBytes: 1024,
+      secrets: [],
+    });
+    expect(capPemOut).not.toContain("LINE1");
+    expect(capPemOut).not.toContain("TRAILING");
+    expect(capPemOut).toContain("[REDACTED]");
+    expect(capPemOut).toContain("[CI log truncated at read limit]");
+
+    // Newline-free line > 64 KiB with a JWT straddling the flush boundary must not leak a JWT fragment.
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.eyJ${"Q".repeat(200)}.${"R".repeat(40)}`;
+    const longLine = "a ".repeat(32_700) + longJwt + " " + "z".repeat(400);
+    const longStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(longLine));
+        c.close();
+      },
+    });
+    const longOut = await readScrubbedTail(longStream, {
+      maxReadBytes: 128 * 1024,
+      tailBytes: 4096,
+      secrets: [],
+    });
+    expect(longOut).not.toContain("Q".repeat(20));
+    expect(longOut).not.toContain("R".repeat(20));
+    expect(longOut).toContain("[REDACTED]");
   });
 
   test("tailUtf8 never splits a multi-byte UTF-8 character", () => {

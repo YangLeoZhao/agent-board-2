@@ -169,12 +169,17 @@ export async function readScrubbedTail(
       if (hitCap) chunk = chunk.subarray(0, remaining);
       totalRead += chunk.byteLength;
       pending += decoder.decode(chunk, { stream: !hitCap });
+      if (hitCap) {
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
       // Only scrub complete lines so a token split across chunks (e.g. a 40-char
       // ghs_ token or a long JWT) is never partially matched and truncated by a
       // shape regex before the rest of the line arrives. Also hold an unclosed
       // PEM private key block (up to 64 KiB) until its END line arrives.
       const pemRe = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/;
-      const pemMatch = !hitCap ? pemRe.exec(pending) : null;
+      const pemMatch = pemRe.exec(pending);
       if (pemMatch !== null && pending.length - pemMatch.index < lineHoldMax) {
         if (pemMatch.index > 0) {
           pushTail(scrubSecrets(pending.slice(0, pemMatch.index), opts.secrets));
@@ -186,17 +191,14 @@ export async function readScrubbedTail(
           pushTail(scrubSecrets(pending.slice(0, lastNl + 1), opts.secrets));
           pending = pending.slice(lastNl + 1);
         } else if (pending.length > lineHoldMax) {
-          // Bound memory on pathological newline-free streams while keeping overlap.
-          const cut = safeSlice(pending, pending.length - overlap);
-          const scrubbed = scrubSecrets(pending.slice(0, cut), opts.secrets);
-          pushTail(scrubbed);
+          // Bound memory on pathological newline-free streams; split on a token
+          // boundary (whitespace) when available so a JWT/token is never cut in half.
+          const target = safeSlice(pending, pending.length - overlap);
+          const ws = pending.lastIndexOf(" ", target);
+          const cut = ws > 0 ? ws + 1 : target;
+          pushTail(scrubSecrets(pending.slice(0, cut), opts.secrets));
           pending = pending.slice(cut);
         }
-      }
-      if (hitCap) {
-        truncated = true;
-        await reader.cancel().catch(() => {});
-        break;
       }
     }
   } finally {
