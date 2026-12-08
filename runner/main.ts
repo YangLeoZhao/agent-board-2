@@ -69,7 +69,9 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
-  const credential = await readFile(runner.credential_file, "utf8"); // fetch trims a header's value
+  const credential = (await readFile(runner.credential_file, "utf8")).trim();
+  // Anything else fails in the header, and the error would quote it.
+  if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };
 }
@@ -118,7 +120,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
       gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
       githubToken: () => github.token,
-      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, GITHUB_TIMEOUT_MS),
+      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, signal, GITHUB_TIMEOUT_MS),
       signal,
     });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
@@ -143,7 +145,7 @@ async function every(ms: number, signal: AbortSignal, fn: () => Promise<void>): 
   }
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
     const done = () => {

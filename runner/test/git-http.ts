@@ -46,6 +46,10 @@ export class GitHttp {
         GIT_HTTP_EXPORT_ALL: "1",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
+        // GitHub serves a commit by its id after a force-push has left it on no branch.
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "uploadpack.allowAnySHA1InWant",
+        GIT_CONFIG_VALUE_0: "true",
         REMOTE_USER: "x-access-token", // lets http-backend accept a push
         REQUEST_METHOD: req.method ?? "GET",
         PATH_INFO: decodeURIComponent(url.pathname),

@@ -54,9 +54,10 @@ class StepFailed extends Error {
 // ---------------------------------------------------------------- what the sandbox sees
 
 // Names compare as a case-insensitive file system and git's HFS+ check see
-// them, so `.GIT` or `.g‌it` cannot pass for something else.
+// them, so `.GIT`, `.g‌it` or `.mcp.jſon` cannot pass for something else.
+// NFKC folds `ſ` to `s`, which toLowerCase does not.
 const IGNORABLE = /[‌-‏‪-‮⁪-⁯﻿]/g;
-const parts = (rel: string) => rel.split("/").map((p) => p.replace(IGNORABLE, "").toLowerCase());
+const parts = (rel: string) => rel.split("/").map((p) => p.replace(IGNORABLE, "").normalize("NFKC").toLowerCase());
 
 // The repository's own configuration, which would make the agent run hooks or
 // connect servers. Left out going in, ignored coming back.
@@ -100,10 +101,14 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   }
 }
 
-// Every step begins with a git or sandbox call, which refuses once the lease is lost.
+// A step that ends after the lease is lost gives no result, however it ended.
+// It starts no work after the loss either: the step before it ended in
+// LeaseLost, and the first one begins with a git call, which refuses.
 async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
   try {
-    return await fn();
+    const v = await fn();
+    if (d.signal.aborted) throw new LeaseLost();
+    return v;
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
     throw e instanceof StepFailed ? e : new StepFailed(name, e);
@@ -186,8 +191,9 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     return await step(d, "model", async () => {
       const outcome = await session(d, sandbox, d.config.agent.review, fill);
       const file = join(d.workDir, "review.json");
-      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, all)
-        .then(() => readRegular(file, REVIEW_MAX), () => null);
+      // The file alone: a directory there comes out empty.
+      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false)
+        .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
       const verdict = text === null ? null : parseReview(text, lines);
       if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
       return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage };
@@ -214,7 +220,7 @@ function need(sha: string | null, what: string): string {
 async function promptFill(d: JobDeps, effort: string): Promise<Fill> {
   const { file, hash } = d.grant.inputs.prompt;
   const rel = normalize(file);
-  if (rel.startsWith("..") || rel.startsWith("/")) throw new Error(`prompt ${file} is outside the factory`);
+  if (rel.startsWith("..")) throw new Error(`prompt ${file} is outside the factory`);
   const text = await readFile(join(d.promptRoot, rel), "utf8");
   if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error(`prompt ${file} does not match its hash`);
   const { model, limits } = d.grant.inputs;

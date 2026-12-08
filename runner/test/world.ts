@@ -54,6 +54,7 @@ export class World {
   reports: (BuildResult | ReviewResult)[] = [];
   reportAttempts = 0;
   failLeases = 0; // answer the first N lease requests with 503
+  failHeartbeats = false; // answer every heartbeat with 500
   failReports = 0; // answer the first N report attempts with 500
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
@@ -197,6 +198,7 @@ export class World {
       }
       if (req.url === "/runner/heartbeat") {
         this.heartbeats++;
+        if (this.failHeartbeats) return send(500);
         return send(200, this.heartbeat());
       }
       if (req.url === "/runner/report") {

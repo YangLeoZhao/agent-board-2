@@ -1,10 +1,12 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { fillTemplate, runAgent } from "./agent.ts";
 import { changedLines, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
+import { sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
@@ -93,6 +95,12 @@ describe("what goes into the sandbox", () => {
     }
   });
 
+  test("withheld names spelled with letters a case-insensitive file system folds onto them", () => {
+    for (const p of [".mcp.j\u017fon", ".claude/\u017fettings.json", ".claude/settings.local.j\u017fon", ".claude/\u017fettings.local.json"]) {
+      expect(keepBuild(p), p).toBe(false);
+    }
+  });
+
   test("a build leaves out the settings and MCP files only", () => {
     for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".Claude/Settings.json", ".MCP.json"]) {
       expect(keepBuild(p), p).toBe(false);
@@ -137,6 +145,18 @@ describe("runAgent", () => {
   test("usage is read only when every count, turns included, is a whole number of at least 0", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
     for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
+  });
+});
+
+describe("sleep", () => {
+  test("leaves no listener on the signal, however it ends", async () => {
+    const stop = new AbortController();
+    for (let i = 0; i < 3; i++) await sleep(1, stop.signal);
+    expect(getEventListeners(stop.signal, "abort")).toEqual([]);
+    const s = sleep(60_000, stop.signal);
+    stop.abort();
+    await s;
+    expect(getEventListeners(stop.signal, "abort")).toEqual([]);
   });
 });
 

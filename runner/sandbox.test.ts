@@ -101,9 +101,28 @@ test("exec says when the wall clock ended a command", async () => {
   expect(await s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 100 })).toMatchObject({ code: null, timedOut: true });
 });
 
-test("exec starts nothing once a destroy has begun, so nothing outlives its kill", async () => {
+test("exec starts nothing and no copy runs once a destroy has begun, so nothing outlives its kill", async () => {
   const s = await sandbox();
+  const { src, dst } = tree();
+  writeFileSync(join(src, "a"), "a");
   const destroyed = s.destroy();
   await expect(s.exec(["sleep", "30"], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 60_000 })).rejects.toThrow(/sandbox destroyed/);
+  await expect(s.copyIn(src, s.work, all)).rejects.toThrow(/sandbox destroyed/);
+  await expect(s.copyOut(src, dst, all)).rejects.toThrow(/sandbox destroyed/);
+  expect(existsSync(join(dst, "a"))).toBe(false);
   await destroyed;
+});
+
+// The group id of a command that has ended may belong to another process by now.
+test("a command's group is killed once when it ends, for what it left running, and never again", async () => {
+  const s = await sandbox();
+  const kill = vi.spyOn(process, "kill");
+  onTestFinished(() => kill.mockRestore());
+  const pids: number[] = [];
+  const pidfile = join(s.job, "pid");
+  await s.exec(["sh", "-c", `echo $$ > ${pidfile}`], { cwd: s.work, env: { PATH: s.path }, timeoutMs: 100 });
+  pids.push(Number(readFileSync(pidfile, "utf8")));
+  await new Promise((r) => setTimeout(r, 300)); // past its timeout
+  await s.destroy();
+  expect(kill.mock.calls.filter(([p]) => p === -pids[0]!)).toEqual([[-pids[0]!, "SIGKILL"]]);
 });

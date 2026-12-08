@@ -5,7 +5,7 @@
 // uses no model and no network.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, statSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 interface Script {
@@ -17,9 +17,11 @@ interface Script {
   links?: Record<string, string>; // symlinks, path to target
   plant?: string; // plant a hook and config in the tree's .git that create this file
   list?: boolean; // the result text lists the tree, the job files and the environment
-  show?: "argv" | "env" | "job"; // the result text is the agent's arguments, environment, or job files' contents
+  // The result text is the agent's arguments; its environment, directory, HOME's
+  // entries and whether stdin is /dev/null; or its job files' contents.
+  show?: "argv" | "env" | "job";
   pidfile?: string;
-  child?: string; // start a process in the background, in the agent's group, and write its pid here
+  child?: string; // start a process in the background, in the agent's group, that ignores SIGTERM, and write its pid here
   sleep_ms?: number;
   wait_for?: string; // wait until this file exists
   exit?: number;
@@ -55,7 +57,7 @@ for (const [path, mode] of Object.entries(script.chmod ?? {})) chmodSync(path, m
 for (const [path, target] of Object.entries(script.links ?? {})) symlinkSync(target, path);
 if (script.plant !== undefined) plant(script.plant);
 if (script.child !== undefined) {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
   writeFileSync(script.child, String(child.pid));
   child.unref();
 }
@@ -67,7 +69,13 @@ if (script.list === true) {
   result = JSON.stringify({ tree: walk("."), job: walk(job), env: Object.keys(process.env).sort() });
 }
 if (script.show === "argv") result = JSON.stringify(argv);
-if (script.show === "env") result = JSON.stringify(process.env);
+if (script.show === "env") {
+  const home = process.env["HOME"]!;
+  result = JSON.stringify({
+    env: process.env, cwd: process.cwd(), home: existsSync(home) ? readdirSync(home) : null,
+    stdin_null: fstatSync(0).rdev === statSync("/dev/null").rdev && fstatSync(0).isCharacterDevice(),
+  });
+}
 if (script.show === "job") result = JSON.stringify(Object.fromEntries(walk(job).map((f) => [f, readFileSync(join(job, f), "utf8")])));
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
 if (script.no_result !== true) {

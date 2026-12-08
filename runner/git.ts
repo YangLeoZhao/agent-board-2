@@ -72,11 +72,12 @@ export class Git {
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let size = 0;
-      child.stdout.on("data", (b: Buffer) => {
-        out.push(b);
+      const keep = (into: Buffer[]) => (b: Buffer) => {
+        into.push(b);
         if ((size += b.length) > OUTPUT_MAX) kill(`more than ${OUTPUT_MAX} bytes of output`);
-      });
-      child.stderr.on("data", (b: Buffer) => err.push(b));
+      };
+      child.stdout.on("data", keep(out));
+      child.stderr.on("data", keep(err));
       const onAbort = () => kill("aborted");
       signal.addEventListener("abort", onAbort);
       const timer = setTimeout(() => kill(`no answer in ${timeoutMs} ms`), timeoutMs);
@@ -130,13 +131,15 @@ export class GitHubPulls implements PullRequests {
   private readonly repo: string;
   private readonly base: string;
   private readonly token: () => string;
+  private readonly signal: AbortSignal; // the job's: no call is made, or finished, once the lease is lost
   private readonly timeoutMs: number;
 
-  constructor(api: string, repo: string, base: string, token: () => string, timeoutMs: number) {
+  constructor(api: string, repo: string, base: string, token: () => string, signal: AbortSignal, timeoutMs: number) {
     this.api = api;
     this.repo = repo;
     this.base = base;
     this.token = token;
+    this.signal = signal;
     this.timeoutMs = timeoutMs;
   }
 
@@ -158,7 +161,7 @@ export class GitHubPulls implements PullRequests {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.any([this.signal, AbortSignal.timeout(this.timeoutMs)]),
     });
     if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status}`);
     return res.json();

@@ -123,7 +123,7 @@ test("a PR GitHub answers with is used only if its number is a whole number of a
   });
   await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
   onTestFinished(() => void github.close());
-  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", 60_000);
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", new AbortController().signal, 60_000);
   for (number of [0, 1.5, "5", null]) await expect(pulls.findOrOpen("b", "t"), String(number)).rejects.toThrow(/without a number/);
   number = 5;
   expect(await pulls.findOrOpen("b", "t")).toBe(5);
@@ -143,7 +143,7 @@ async function stalled(): Promise<string> {
 
 test("a GitHub call that gets no answer is given up", async () => {
   const api = (await stalled()).replace(`/${REPO}.git`, "");
-  await expect(new GitHubPulls(api, REPO, "main", () => "ghs_t", 300).findOrOpen("b", "t")).rejects.toThrow(/aborted due to timeout/);
+  await expect(new GitHubPulls(api, REPO, "main", () => "ghs_t", new AbortController().signal, 300).findOrOpen("b", "t")).rejects.toThrow(/aborted due to timeout/);
 });
 
 // Whether every live process of the group led by `pid` is gone.
@@ -178,3 +178,43 @@ test("a git whose output passes 64 MiB is ended", async () => {
   const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: Buffer.alloc((64 << 20) + 1, 0x61), encoding: "utf8" }).trim();
   await expect(hostGit(dir, "unused").run(["cat-file", "blob", blob])).rejects.toThrow(/more than 67108864 bytes of output/);
 }, T);
+
+test("stderr counts toward the 64 MiB", async () => {
+  const w = await world();
+  const dir = join(w.dir, "big");
+  execFileSync("git", ["init", "-q", dir]);
+  // One error line on stderr for each path that matches nothing.
+  const paths = Array.from({ length: 23_000 }, (_, i) => `${"p".repeat(3000)}${i}\n`).join("");
+  await expect(hostGit(dir, "unused").run(["checkout", "--pathspec-from-file=-"], paths)).rejects.toThrow(/more than 67108864 bytes of output/);
+}, T);
+
+// The group id of a git that has ended may belong to another process by now.
+test("no git's group is killed after the git has ended: not by its timer, nor by a later lease loss", async () => {
+  const w = await world();
+  const kill = vi.spyOn(process, "kill");
+  onTestFinished(() => kill.mockRestore());
+  const lost = new AbortController();
+  spawned.length = 0;
+  await hostGit(w.dir, "unused", lost.signal, 100).run(["--version"]);
+  const pid = hostGits()[0]!.pid!;
+  await new Promise((r) => setTimeout(r, 300));
+  lost.abort();
+  expect(kill.mock.calls.filter(([p]) => p === -pid)).toEqual([]);
+}, T);
+
+test("GitHub is not called, or not answered, once the lease is lost", async () => {
+  const seen: string[] = [];
+  const lost = new AbortController();
+  const github = createHttpServer((req, res) => {
+    seen.push(req.method!);
+    lost.abort(); // the loss comes while the lookup is out
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("[]");
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void github.close());
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", lost.signal, 60_000);
+  await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
+  await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
+  expect(seen).toEqual(["GET"]);
+});

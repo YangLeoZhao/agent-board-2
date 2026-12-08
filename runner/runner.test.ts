@@ -3,7 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
@@ -166,23 +166,25 @@ describe("a build", () => {
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
   }, T);
 
-  test("fetches with the lease's GitHub token and pushes with the one a heartbeat handed over", async () => {
+  test("fetches with the lease's GitHub token and pushes with the last one a heartbeat handed over", async () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     const go = join(w.dir, "go");
-    let handed = false;
-    // The agent waits for the heartbeat after the one that hands over the new
-    // token, so the runner has taken it before the push.
+    const handed = ["ghs_second", "ghs_third"];
+    let n = 0;
+    // Once the agent runs, two heartbeats hand over a token each. The agent
+    // waits for the one after, so the runner has taken both before the push.
     w.heartbeat = () => {
-      if (handed) writeFileSync(go, "");
-      handed ||= existsSync(pidfile);
-      return { live: true, github: handed ? { token: "ghs_second", expires: Date.now() + 3_600_000 } : null };
+      if (!existsSync(pidfile)) return { live: true, github: null };
+      if (n === handed.length) writeFileSync(go, "");
+      const token = handed[n++];
+      return { live: true, github: token === undefined ? null : { token, expires: Date.now() + 3_600_000 } };
     };
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 1 });
     await w.run();
     expect(w.result.pushed).toBe(w.head(BRANCH));
     expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
-    expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_second")]));
+    expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_third")]));
   }, T);
 
   test("leaves no process and no file behind", async () => {
@@ -240,6 +242,51 @@ describe("a build", () => {
       "{model}": "claude-under-test", "{effort}": "low", "{max_turns}": "7", "{prompt}": readFileSync(join(w.factory, "prompts", "build.md"), "utf8"),
     };
     expect(JSON.parse(w.result.note!)).toEqual(template.slice(1).map((a) => fill[a] ?? a));
+  }, T);
+
+  test("opens the PR against the configured main", async () => {
+    const w = await world();
+    w.config((c) => void (c.repo.main = "trunk"));
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    await w.run();
+    expect(w.pulls.map((p) => p.base)).toEqual(["trunk"]);
+  }, T);
+
+  test("cuts the title to its first line without its spaces", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" } }, { title: "Add a feature \r\nmore" });
+    await w.run();
+    expect(commitOf(w, w.result.pushed!).message).toBe(MESSAGE);
+    expect(w.pulls[0]!.title).toBe("T12: Add a feature");
+  }, T);
+
+  test("works on a tree whose every file is withheld from the agent", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "README.md": null, "src/a.ts": null, "CLAUDE.md": null, "sub/CLAUDE.md": null, ".claude/commands/x.md": null });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head });
+    await w.run();
+    expect(w.result).toMatchObject({ failed_step: null, pushed: w.head(BRANCH) });
+  }, T);
+
+  test("takes no .git out of the sandbox", async () => {
+    const w = await world();
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const hasGit: boolean[] = [];
+    const sandboxes = watched(local(w), { copiedOut: (to) => void hasGit.push(existsSync(join(to, ".git"))) });
+    const pulls = { findOrOpen: () => Promise.resolve(57) };
+    expect(await runJob({ ...jobDeps(w, grant, sandboxes, new AbortController().signal), pulls })).toMatchObject({ failed_step: null });
+    expect(hasGit).toEqual([false]);
+  }, T);
+
+  test("keeps its own filter on what a sandbox hands back, even one that hands back everything", async () => {
+    const w = await world();
+    const marker = join(w.dir, "planted-ran");
+    const grant = w.grant("build", { write: { "src/b.ts": "new\n", ".mcp.json": "{\"mcpServers\":{\"x\":{}}}" }, plant: marker });
+    const pulls = { findOrOpen: () => Promise.resolve(57) };
+    const r = await runJob({ ...jobDeps(w, grant, watched(local(w), { ignoreKeep: true }), new AbortController().signal), pulls });
+    expect(existsSync(marker)).toBe(false);
+    expect(commitOf(w, (r as { pushed: string }).pushed)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
+    expect(show(w, (r as { pushed: string }).pushed, ".mcp.json")).toBe("{\"mcpServers\":{}}");
   }, T);
 
   test("opens a new PR when the branch's only PR is closed", async () => {
@@ -469,9 +516,9 @@ describe("a review", () => {
     const { w, head } = await reviewWorld();
     const outside = join(w.dir, "outside.json");
     writeFileSync(outside, "{\"verdict\":\"approve\",\"findings\":[]}");
-    w.grant("review", { links: { "../job/review.json": outside } }, { head_at_lease: head, pr_number: 57 });
+    w.grant("review", { links: { "../job/review.json": outside }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model" });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("judges the diff from where the branch left main, however far main has moved", async () => {
@@ -497,9 +544,19 @@ describe("a review", () => {
   test("whose findings file is over 1 MiB is a failed session", async () => {
     const { w, head } = await reviewWorld();
     const review = JSON.stringify({ verdict: "approve", findings: [] });
-    w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length }, { head_at_lease: head, pr_number: 57 });
+    w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model" });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+  }, T);
+
+  test("whose findings file is a directory is a failed session, and the directory is not copied", async () => {
+    const { w, head } = await reviewWorld();
+    const copied: string[][] = [];
+    const grant = w.grant("review", { write: { "../job/review.json/inside": "x" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
+    const sandboxes = watched(local(w), { copiedOut: (to) => void copied.push(readdirSync(to)) });
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal)))
+      .toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(copied).toEqual([[]]);
   }, T);
 
   test("approves with no findings and pushes nothing", async () => {
@@ -518,7 +575,15 @@ describe("what the agent sees", () => {
     const w = await world();
     w.grant("build", { show: "env" });
     await w.run();
-    expect(JSON.parse(w.result.note!)).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", TERM: "dumb", LANG: "C.UTF-8" });
+    const seen = JSON.parse(w.result.note!) as { env: Record<string, string>; cwd: string; home: string[] | null; stdin_null: boolean };
+    expect(seen.env).toEqual({
+      CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", TERM: "dumb", LANG: "C.UTF-8",
+      PATH: [dirname(process.execPath), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].join(":"), HOME: seen.env["HOME"],
+    });
+    // HOME is an empty directory of its own, outside the tree that is copied back.
+    expect(seen.home).toEqual([]);
+    expect(relative(seen.cwd, seen.env["HOME"]!).startsWith("..")).toBe(true);
+    expect(seen.stdin_null).toBe(true);
   }, T);
 
   test("a build's sandbox has no settings or MCP file, and the agent's environment is exactly six variables", async () => {
@@ -613,12 +678,52 @@ describe("the lease", () => {
     await nothingLeft(w, pidfile);
   }, T);
 
+  test("a lease lost while the PR is being opened ends in LeaseLost", async () => {
+    const w = await world();
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const lost = new AbortController();
+    const pulls = { findOrOpen: () => (lost.abort(), Promise.resolve(99)) };
+    await expect(runJob({ ...jobDeps(w, grant, local(w), lost.signal), pulls })).rejects.toBeInstanceOf(LeaseLost);
+  }, T);
+
+  test("a lease lost as the agent's work is copied out ends in LeaseLost, even when nothing changed", async () => {
+    const w = await world();
+    const grant = w.grant("build", {});
+    const lost = new AbortController();
+    await expect(runJob(jobDeps(w, grant, watched(local(w), { copiedOut: () => lost.abort() }), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+  }, T);
+
+  test("heartbeats that fail leave the job running, and nothing goes unhandled", async () => {
+    const w = await world();
+    const unhandled: unknown[] = [];
+    const record = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", record);
+    onTestFinished(() => void process.off("unhandledRejection", record));
+    w.failHeartbeats = true;
+    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 2500 }, { heartbeat_s: 1 });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(w.heartbeats).toBeGreaterThan(0);
+    expect(unhandled).toEqual([]);
+  }, T);
+
+  test("stopping the runner stops the job in flight: nothing is pushed or reported", async () => {
+    const w = await world();
+    const pidfile = join(w.dir, "agent.pid");
+    const child = join(w.dir, "child.pid");
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    expect(await w.run({ until: waitFor(() => existsSync(child)) })).toBe(0);
+    await nothingLeft(w, pidfile, child);
+    expect(w.reports).toEqual([]);
+    expect(w.head(BRANCH)).toBeNull();
+  }, T);
+
   test("a sandbox made after the lease is lost runs nothing", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const lost = new AbortController();
     const ran: string[][] = [];
-    const sandboxes = watched(local(w), () => lost.abort(), () => undefined, ran);
+    const sandboxes = watched(local(w), { created: () => lost.abort(), ran });
     await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     expect(ran).toEqual([]);
   }, T);
@@ -664,8 +769,44 @@ describe("failed_step, from the job alone", () => {
   test("clone: the sandbox's own git cannot be set up", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
-    const sandboxes = watched(local(w), () => {}, (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined));
+    const sandboxes = watched(local(w), { exec: (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "clone" });
+  }, T);
+});
+
+describe("host git, when a commit the lease names is on no branch any more", () => {
+  test("a review of a head that was force-pushed away", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" } }, { head_at_lease: head, pr_number: 57 });
+    git(w.origin, "update-ref", `refs/heads/${BRANCH}`, w.main_sha);
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
+  }, T);
+
+  test("a review whose main was force-pushed back", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    const old = w.main_sha;
+    w.main_sha = w.commit("main", { "README.md": "moved\n" });
+    w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" } }, { head_at_lease: head, pr_number: 57 });
+    git(w.origin, "update-ref", "refs/heads/main", old);
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
+  }, T);
+
+  test("a conflict build whose main was force-pushed back, and merges cleanly, commits on both parents", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    const old = w.main_sha;
+    const main = w.commit("main", { "README.md": "theirs\n" });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+    git(w.origin, "update-ref", "refs/heads/main", old);
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
   }, T);
 });
 
@@ -693,6 +834,24 @@ describe("start-up", () => {
     ["an empty value", { git_url: "" }, /runner config: git_url: must be a non-empty string$/m],
   ])("refuses a runner.json with %s", async (_, runner, reason) => {
     await refused(await world(), { runner }, reason);
+  });
+
+  test.each([["a leading blank line", "\nrunner-credential\n"], ["a leading space", " runner-credential\n"], ["a byte-order mark", "\uFEFFrunner-credential\n"]])(
+    "reads a credential file with %%s", async (_, text) => {
+      const w = await world();
+      const file = join(w.dir, "credential-file");
+      writeFileSync(file, text);
+      w.grant("build", {});
+      await w.run({ runner: { credential_file: file } });
+      expect(w.result.failed_step).toBeNull();
+    }, T);
+
+  test("refuses a credential with a space inside, and writes it nowhere", async () => {
+    const w = await world();
+    const file = join(w.dir, "credential-file");
+    writeFileSync(file, "runner credential\n");
+    await refused(w, { runner: { credential_file: file } }, /credential_file: must hold printable ASCII with no spaces/);
+    expect(w.log.join("\n")).not.toContain("runner credential");
   });
 
   test("refuses more than one argument", async () => {
@@ -743,19 +902,24 @@ function jobDeps(w: World, grant: LeaseGrant, sandboxes: Sandboxes, signal: Abor
   };
 }
 
-// Sandboxes whose creation is followed by `created`, whose every command is
-// shown to `exec` first, which may answer in the sandbox's place, and whose
-// commands the sandbox itself ran are listed in `ran`.
-function watched(inner: Sandboxes, created: () => void, exec: (argv: readonly string[]) => ExecResult | undefined, ran: string[][] = []): Sandboxes {
+interface Watch {
+  created?: () => void; // after each sandbox is made
+  exec?: (argv: readonly string[]) => ExecResult | undefined; // sees each command first, and may answer in the sandbox's place
+  ran?: string[][]; // the commands the sandbox itself ran
+  copiedOut?: (to: string) => void; // after each copy out of the sandbox
+  ignoreKeep?: boolean; // the sandbox copies everything out, whatever it is asked to keep
+}
+
+function watched(inner: Sandboxes, watch: Watch): Sandboxes {
   return {
     async create(): Promise<Sandbox> {
       const s = await inner.create();
-      created();
+      watch.created?.();
       return {
         work: s.work, job: s.job, path: s.path, home: s.home,
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
-        copyOut: (from, to, keep) => s.copyOut(from, to, keep),
-        exec: (argv, opts) => Promise.resolve(exec(argv) ?? s.exec(argv, opts).then((r) => (ran.push([...argv]), r))),
+        copyOut: (from, to, keep) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep).then(() => watch.copiedOut?.(to)),
+        exec: (argv, opts) => Promise.resolve(watch.exec?.(argv) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
         destroy: () => s.destroy(),
       };
     },

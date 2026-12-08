@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
@@ -98,11 +98,25 @@ describe("HttpServer's status codes", () => {
     expect(await (await serving(204)).lease({ limited: false })).toBeNull();
   });
 
-  test("a 500 is no answer, even with a body that reads as one", async () => {
-    const s = await serving(500, { accepted: true, live: true, github: null });
+  test.each([500, 401, 404])("a %i is no answer, even with a body that reads as one", async (status) => {
+    const s = await serving(status, { accepted: true, live: true, github: null });
     await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } }))
-      .rejects.toThrow(/server report: 500/);
-    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/server heartbeat: 500/);
+      .rejects.toThrow(`server report: ${status}`);
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(`server heartbeat: ${status}`);
+  });
+
+  test("a call the server never answers is given up", async () => {
+    const sockets: Socket[] = [];
+    const silent = createNetServer((s) => void sockets.push(s));
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+    onTestFinished(() => {
+      for (const s of sockets) s.destroy();
+      silent.close();
+    });
+    const s = new HttpServer(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 200, heartbeat: 200, report: 200 });
+    await expect(s.lease({ limited: false })).rejects.toThrow(/timeout/);
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
   });
 });
 
