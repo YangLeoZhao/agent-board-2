@@ -143,7 +143,7 @@ describe("a build", () => {
   test("the GitHub token a heartbeat hands over is the one used next", async () => {
     const w = await world();
     w.heartbeat = () => ({ live: true, github: { token: "ghs_second", expires: Date.now() + 3_600_000 } });
-    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 1500 }, { heartbeat_s: 0.2 });
+    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 2500 }, { heartbeat_s: 1 });
     await w.run();
     expect(w.result.pr_number).toBe(57);
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
@@ -153,6 +153,7 @@ describe("a build", () => {
 describe("failed_step", () => {
   test("clone: the repository cannot be cloned", async () => {
     const w = await world();
+    w.config((c) => (c.repo.name = "owner/missing"));
     w.grant("build", { write: { "x.txt": "x\n" } }).inputs.repo = "owner/missing";
     await w.run();
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null });
@@ -379,7 +380,7 @@ describe("the lease", () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     w.heartbeat = () => ({ live: false });
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, sleep_ms: 60_000 }, { heartbeat_s: 0.3 });
+    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, sleep_ms: 60_000 }, { heartbeat_s: 1 });
     let killedAt = 0;
     const until = (async () => {
       while (!existsSync(pidfile) || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 10));
@@ -398,7 +399,7 @@ describe("the lease", () => {
   test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
     const w = await world();
     w.failReports = 2;
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.2 });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
     await w.run();
     expect(w.reportAttempts).toBe(3);
     expect(w.result.failed_step).toBeNull();
