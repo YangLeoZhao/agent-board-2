@@ -208,6 +208,20 @@ test("no git's group is killed after the git has ended: not by its timer, nor by
   expect(kill.mock.calls.filter(([p]) => p === -pid)).toEqual([]);
 }, T);
 
+test("a CI log asked for with no signal of its own is given up when the job's lease is lost", async () => {
+  const sockets: Socket[] = [];
+  const silent = createServer((s) => void sockets.push(s));
+  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+  onTestFinished(() => {
+    for (const s of sockets) s.destroy();
+    silent.close();
+  });
+  const lost = new AbortController();
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", lost.signal, 60_000);
+  setTimeout(() => lost.abort(), 200);
+  await expect(pulls.jobLog(1, { timeoutMs: 60_000 })).rejects.toThrow(/abort/);
+}, T);
+
 test("GitHub is not called, or not answered, once the lease is lost", async () => {
   const seen: string[] = [];
   const lost = new AbortController();
