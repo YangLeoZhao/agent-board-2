@@ -45,6 +45,25 @@ describe("changedLines", () => {
     const rename = "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n";
     expect(changedLines(rename)).toEqual(new Map([["old.ts", new Set()], ["new.ts", new Set()]]));
   });
+
+  test("records binary, permission-only, and empty file diffs with empty line sets", () => {
+    const hunkless = [
+      "diff --git a/img/logo.png b/img/logo.png",
+      "Binary files a/img/logo.png and b/img/logo.png differ",
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "diff --git a/empty file.txt b/empty file.txt",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "",
+    ].join("\n");
+    expect(changedLines(hunkless)).toEqual(new Map([
+      ["img/logo.png", new Set()],
+      ["scripts/run.sh", new Set()],
+      ["empty file.txt", new Set()],
+    ]));
+  });
 });
 
 describe("parseReview", () => {

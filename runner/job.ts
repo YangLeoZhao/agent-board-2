@@ -346,6 +346,11 @@ export function changedLines(diff: string): Map<string, Set<number>> {
     if (line.startsWith("diff --git ")) {
       file = null;
       inHunk = false;
+      const rest = line.slice(11);
+      const mid = (rest.length - 1) / 2;
+      if (Number.isInteger(mid) && rest[mid] === " " && rest.startsWith("a/") && rest.slice(mid + 1) === `b/${rest.slice(2, mid)}`) {
+        touch(rest.slice(2, mid));
+      }
     } else if (!inHunk && line.startsWith("rename from ")) {
       touch(line.slice(12));
     } else if (!inHunk && line.startsWith("rename to ")) {
