@@ -46,7 +46,7 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
-  private readonly rerunAt = new Map<TicketId, Ts>(); // when each ticket's last CI rerun was sent: lost on a restart, which falls back to ci_since
+  private readonly rerunAt = new Map<string, Ts>(); // when a rerun was last sent for `<ticket> <sha>`: lost on a restart, which falls back to ci_since
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
@@ -137,7 +137,8 @@ export class Factory {
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
     for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
-      if (e.kind === "RerunCi") this.rerunAt.set(e.payload.ticket, this.now());
+      // A rerun that is then dropped is for a head that moved, or a CI no longer pending: its time is never read.
+      if (e.kind === "RerunCi") this.rerunAt.set(`${e.payload.ticket} ${e.payload.sha}`, this.now());
       this.spawn(() => carryOut(this.x, e));
     }
   }
@@ -147,17 +148,18 @@ export class Factory {
     return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
   }
 
-  // The faults, or the tickets, that an effect of this kind is waiting or running for.
-  private outFor(kind: "Notify" | "RerunCi"): Set<number> {
-    const key = kind === "Notify" ? "json_extract(payload, '$.fault')" : "ticket_id";
-    return new Set(this.x.db.exec(`SELECT ${key} AS id FROM effects WHERE kind = ? AND state IN ('pending', 'running')`, [kind]).map((r) => r.id as number));
+  // The faults whose Notify, or the ticket heads whose RerunCi (`<ticket> <sha>`), is waiting or running.
+  private outFor(kind: "Notify" | "RerunCi"): Set<number | string> {
+    const key = kind === "Notify" ? "json_extract(payload, '$.fault')" : "ticket_id || ' ' || json_extract(payload, '$.sha')";
+    return new Set(this.x.db.exec(`SELECT ${key} AS id FROM effects WHERE kind = ? AND state IN ('pending', 'running')`, [kind]).map((r) => r.id as number | string));
   }
 
-  // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and its last
-  // rerun being sent. Never while a rerun is still waiting to be sent (a halt holds it back).
-  private ciDeadline(t: TicketRow, waiting: Set<number>): Ts {
-    if (waiting.has(t.id)) return Infinity;
-    return Math.max(t.ci_since!, this.rerunAt.get(t.id) ?? -Infinity) + this.x.env.config.timers.ci_timeout_s * 1000;
+  // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and the last
+  // rerun sent for its head. Never while a rerun for its head waits to be sent (a halt holds it back).
+  private ciDeadline(t: TicketRow, waiting: Set<number | string>): Ts {
+    const head = `${t.id} ${t.head_sha}`;
+    if (waiting.has(head)) return Infinity;
+    return Math.max(t.ci_since!, this.rerunAt.get(head) ?? -Infinity) + this.x.env.config.timers.ci_timeout_s * 1000;
   }
 
   // Resolves when no work is out, then throws what failed. The object waits for it after each alarm (`waitUntil`).
