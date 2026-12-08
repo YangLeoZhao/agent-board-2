@@ -438,7 +438,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **How.**
 - `mergePr` follows the five steps of design §4.3, the part of it issue 07 kept: read the PR and answer `merged` if it already is, approve at the SHA as the reviewer App, merge naming the SHA, classify the answer, and attach a fresh reading to every answer but `merged`.
 - `updateBranch` uses the merge-a-branch call as the builder App, then takes a reading. It answers `updated`, `conflict` or `error`.
-- `mintToken` asks for one repository and the least permissions for the job kind: branches and pull requests for a build, read-only for a review.
+- `mintToken` asks for one repository and the least permissions for the job kind: branches, pull requests, and `actions: read` (nothing wider) for a build, read-only for a review.
 - `postStatus` posts a review's findings as one ordinary comment on the pull request. It never opens a review thread: the sandbox's branch rules require every thread to be resolved, so a thread would block the merge.
 - `rerunCi` needs the reviewer App's Actions permission (walkthrough follow-up F2).
 - The webhook uses no field of the payload except to find the PR. No payload value reaches `step`.

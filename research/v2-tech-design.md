@@ -878,7 +878,7 @@ own time and turn limits. A push to the PR by someone else can add a review on t
 | Identity | Held by | Can | Cannot |
 |---|---|---|---|
 | **Owner** | Leo | Every owner command (§7.1). Approve code-owner paths on GitHub | |
-| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write | Push PR branches, open PRs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
+| **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write; Actions, read | Push PR branches, open PRs, download failed CI job logs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
 | **Reviewer App** | Private key on the server only. Permissions: Contents, Pull requests, Commit statuses, Actions and Issues, read and write, and Checks, read. Actions is what lets it rerun CI. Issues is what lets it open alerts | Approve a PR, call the merge, rerun CI, open and close alert issues | Leave the server. No runner ever holds it |
 | **Runner** | One credential per runner | Ask for work, heartbeat, report, for its own leases | Read tickets it does not hold, send owner commands |
 | **Model login** | A Claude subscription token, in a file on the runner's host that only the runner's user can read. The runner passes it into the sandbox for the length of a job | Run model sessions on the subscription | Reach GitHub or the server: the sandbox has no network route to either |
@@ -1189,8 +1189,9 @@ The job chosen is the oldest queued review job, or if there is none the oldest
 queued build job. Reviews go first because a review is short and its ticket is
 one step from the queue. The GitHub token is created before the transaction
 that issues the lease, so a failure to create one never spends a lease. For a
-build it can write to the repository's branches and pull requests. For a
-review it can only read.
+build it can write to the repository's branches and pull requests, and read
+Actions (to download failed CI job logs) — nothing wider. For a review it can
+only read.
 
 A runner that sends `limited: true` is recorded as limited and always gets
 `204`. The first request without it clears the flag. The model login is not

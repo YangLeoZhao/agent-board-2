@@ -30,7 +30,7 @@ describe("the prompts", () => {
   // The job files are pinned by "what the agent sees" in runner.test.ts.
   test("the build prompt names its job files and every cause a build can have", () => {
     const text = prompt("build");
-    for (const f of ["../job/ticket.md", "../job/context.json"]) expect(text).toContain(f);
+    for (const f of ["../job/ticket.md", "../job/context.json", "../job/ci-logs.txt"]) expect(text).toContain(f);
     // `ci-passed` starts a review, never a build (JOB_CAUSE in core/step.ts).
     for (const c of JOB_CAUSES.filter((c) => c !== "ci-passed")) expect(text).toContain(`\`${c}\``);
     for (const k of ["`findings`", "`sha`"]) expect(text).toContain(k);
