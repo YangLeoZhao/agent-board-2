@@ -396,7 +396,7 @@ describe("what the agent sees", () => {
     expect(text).not.toContain("model-token-for-tests");
     expect(text).not.toContain("ghs_first");
     expect(text).toContain("[REDACTED]");
-    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024 + 1);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
   }, T);
 });
 

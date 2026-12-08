@@ -261,18 +261,25 @@ async function ciLogsText(d: JobDeps, runs: readonly number[]): Promise<string> 
   if (runs.length === 0 || d.pulls.jobLog === undefined) {
     return "CI logs could not be fetched: no failing runs recorded.\n";
   }
-  const perRun = Math.max(1024, Math.floor(CI_LOG_MAX_BYTES / runs.length));
+  const headers = runs.map((id) => `=== run ${id} ===\n`);
+  const overhead = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0) + (runs.length - 1) * 2 + 1;
+  const perRun = Math.max(0, Math.floor((CI_LOG_MAX_BYTES - overhead) / runs.length));
   const parts: string[] = [];
-  for (const id of runs) {
+  for (let i = 0; i < runs.length; i++) {
+    if (d.signal.aborted) break;
+    const id = runs[i]!;
+    const header = headers[i]!;
     try {
-      const raw = await d.pulls.jobLog(id);
+      const raw = await d.pulls.jobLog(id, d.signal);
       const scrubbed = scrubSecrets(raw, [d.modelToken, d.githubToken()]);
-      parts.push(`=== run ${id} ===\n${tailUtf8(scrubbed, perRun)}`);
+      parts.push(`${header}${tailUtf8(scrubbed, perRun)}`);
     } catch (e) {
-      parts.push(`=== run ${id} ===\nCould not fetch CI log (${e instanceof Error ? e.message : String(e)}).`);
+      if (d.signal.aborted) break;
+      const msg = `Could not fetch CI log (${e instanceof Error ? e.message : String(e)}).`;
+      parts.push(`${header}${tailUtf8(msg, perRun)}`);
     }
   }
-  return tailUtf8(parts.join("\n\n"), CI_LOG_MAX_BYTES) + "\n";
+  return parts.length === 0 ? "" : `${parts.join("\n\n")}\n`;
 }
 
 function scrubSecrets(text: string, secrets: readonly string[]): string {
