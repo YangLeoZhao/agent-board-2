@@ -149,14 +149,23 @@ export async function readScrubbedTail(
   };
   let pending = "";
   let totalRead = 0;
+  let truncated = false;
+  // Never slice between a UTF-16 high/low surrogate pair when flushing `pending`.
+  const safeSlice = (s: string, idx: number): number => {
+    if (idx > 0 && idx < s.length) {
+      const code = s.charCodeAt(idx - 1);
+      if (code >= 0xd800 && code <= 0xdbff) return idx - 1;
+    }
+    return idx;
+  };
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       let chunk = value;
       const remaining = opts.maxReadBytes - totalRead;
-      const hitCap = chunk.byteLength >= remaining;
-      if (chunk.byteLength > remaining) chunk = chunk.subarray(0, remaining);
+      const hitCap = chunk.byteLength > remaining;
+      if (hitCap) chunk = chunk.subarray(0, remaining);
       totalRead += chunk.byteLength;
       pending += decoder.decode(chunk, { stream: !hitCap });
       // Hold an unclosed PEM private key block (up to 16 KiB) un-scrubbed until
@@ -165,18 +174,19 @@ export async function readScrubbedTail(
       const pemMatch = !hitCap ? pemRe.exec(pending) : null;
       if (pemMatch !== null && pending.length - pemMatch.index < 16_384) {
         const prefix = scrubSecrets(pending.slice(0, pemMatch.index), opts.secrets);
-        const holdFrom = Math.max(0, prefix.length - overlap);
+        const holdFrom = safeSlice(prefix, Math.max(0, prefix.length - overlap));
         if (holdFrom > 0) pushTail(prefix.slice(0, holdFrom));
         pending = prefix.slice(holdFrom) + pending.slice(pemMatch.index);
       } else {
         pending = scrubSecrets(pending, opts.secrets);
-        const holdFrom = Math.max(0, pending.length - overlap);
+        const holdFrom = safeSlice(pending, Math.max(0, pending.length - overlap));
         if (holdFrom > 0) {
           pushTail(pending.slice(0, holdFrom));
           pending = pending.slice(holdFrom);
         }
       }
       if (hitCap) {
+        truncated = true;
         await reader.cancel().catch(() => {});
         break;
       }
@@ -186,6 +196,7 @@ export async function readScrubbedTail(
   }
   pending += decoder.decode();
   pushTail(scrubSecrets(pending, opts.secrets));
+  if (truncated) pushTail("\n[CI log truncated at read limit]");
   const combined = Buffer.concat(tailChunks);
   if (combined.length <= opts.tailBytes) return combined.toString("utf8");
   let start = combined.length - opts.tailBytes;

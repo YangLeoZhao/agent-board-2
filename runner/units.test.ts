@@ -222,6 +222,22 @@ describe("CI log streaming, scrubbing, and caps", () => {
     expect(out).not.toContain(secret);
     expect(out).not.toContain("CHUNKED_KEY_BODY");
     expect(out).toContain("[REDACTED]");
+    expect(out).toContain("[CI log truncated at read limit]");
+
+    // Surrogate pair (emoji) landing directly on the pending-flush boundary must not be corrupted.
+    const emojiStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("a".repeat(255) + "🚀" + "b".repeat(256)));
+        c.close();
+      },
+    });
+    const emojiOut = await readScrubbedTail(emojiStream, {
+      maxReadBytes: 4096,
+      tailBytes: 4096,
+      secrets: [],
+    });
+    expect(emojiOut).toBe("a".repeat(255) + "🚀" + "b".repeat(256));
+    expect(emojiOut).not.toContain("\uFFFD");
 
     // Scrub-before-tail: a secret straddling the exact tailBytes cut boundary must not leak its second half.
     const boundary = new ReadableStream<Uint8Array>({
