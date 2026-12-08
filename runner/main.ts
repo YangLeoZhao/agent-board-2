@@ -111,6 +111,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
     if (!r.live) {
       d.log(`runner: J${g.job}: lease lost, killing the sandbox`);
       lost.abort();
+      beating.abort(); // the lease is dead; stop beating it
     } else if (r.github !== null) github = r.github;
   });
   try {

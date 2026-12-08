@@ -1,8 +1,8 @@
 // The runner end to end: `main` against local git repositories, a fake server
 // and the scripted agent. No model and no network.
 
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { AUTHOR } from "./git.ts";
@@ -402,7 +402,13 @@ describe("the lease", () => {
         // the boot completes and the sandbox is destroyed instead of
         // being handed out, so the bound is the boot plus teardown,
         // not the local 300ms.
-        const names = () => execFileSync("limactl", ["list", "--format", "{{.Name}}"], { encoding: "utf8" }).split("\n").filter((s) => s.startsWith("factory-"));
+        // Watched on the instance directories, not `limactl list`:
+        // polling limactl ten times a second kept the list empty
+        // for a whole run (the runner's own limactl calls and the
+        // polling do not mix), while plain directory reads cannot
+        // interfere with anything.
+        const limaHome = join(userInfo().homedir, ".lima");
+        const names = () => { try { return readdirSync(limaHome).filter((s) => s.startsWith("factory-")); } catch { return []; } };
         while (names().length === 0 || w.onLiveFalse === null) await new Promise((r) => setTimeout(r, 100));
         while (names().length > 0) await new Promise((r) => setTimeout(r, 50));
         killedAt = Date.now();
