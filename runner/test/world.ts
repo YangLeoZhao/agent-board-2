@@ -64,6 +64,7 @@ export class World {
   githubAuth: string[] = []; // the token on each GitHub call
   logStorageAuth: (string | undefined)[] = []; // authorization header received by the redirect target
   failPulls: boolean | "GET" = false; // fail every pulls call, or only the lookup
+  pullsGate: Promise<void> = Promise.resolve(); // the lookup of open PRs is answered once this resolves
   private url = "";
   private logStorageUrl = "";
   private onReport: (() => void) | null = null;
@@ -245,6 +246,7 @@ export class World {
       this.githubAuth.push(auth.replace(/^Bearer /, ""));
       if (this.failPulls === true || (this.failPulls === "GET" && req.method === "GET")) return send(502, { message: "Server Error" });
       if (req.method === "GET") {
+        await this.pullsGate;
         const q = new URL(req.url, this.url).searchParams;
         const state = q.get("state") ?? "open"; // GitHub's default
         return send(200, this.pulls.filter((p) => `owner:${p.head}` === q.get("head") && (state === "all" || (p.state ?? "open") === state)));

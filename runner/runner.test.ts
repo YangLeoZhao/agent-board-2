@@ -830,6 +830,20 @@ describe("the lease", () => {
     expect(getEventListeners(signal, "abort")).toEqual([]);
   }, T);
 
+  // The lookup is answered only once the runner is back for its next lease:
+  // a runner still waiting on it after the loss never comes back.
+  test("a lease lost while GitHub is asked for the branch's PR opens no PR and reports nothing", async () => {
+    const w = await world();
+    let release = () => {};
+    w.pullsGate = new Promise((r) => (release = r));
+    w.heartbeat = () => (w.githubAuth.length === 0 ? { live: true, github: null } : { live: false });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
+    await w.run({ until: waitFor(() => w.leases > 1).then(release) });
+    expect(w.githubAuth).toHaveLength(1); // the lookup, and no POST after it
+    expect(w.pulls).toEqual([]);
+    expect(w.reports).toEqual([]);
+  }, T);
+
   test("a lease lost while the PR is being opened ends in LeaseLost", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
