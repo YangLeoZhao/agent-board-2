@@ -11,7 +11,8 @@ import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { LeaseLost, runJob, type JobDeps } from "./job.ts";
-import { main } from "./main.ts";
+import { main, runOnce } from "./main.ts";
+import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
 
@@ -705,6 +706,40 @@ describe("the lease", () => {
     else await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
+  }, T);
+
+  // The local job unwinds well inside a heartbeat; this sandbox's destroy
+  // takes longer than two, as a machine's teardown can.
+  test("no heartbeat follows the lost lease, however long the job takes to unwind", async () => {
+    const w = await world();
+    const child = join(w.dir, "child.pid");
+    let beatsAtLoss = 0;
+    w.heartbeat = () => {
+      if (beatsAtLoss > 0 || !existsSync(child)) return { live: true, github: null };
+      beatsAtLoss = w.heartbeats;
+      return { live: false };
+    };
+    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
+    const parsed = parseConfig(JSON.parse(readFileSync(runner.factory_config, "utf8")));
+    if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+    const inner = local(w);
+    const sandboxes: Sandboxes = {
+      async create() {
+        const s = await inner.create();
+        const slow: Sandbox = Object.create(s);
+        slow.destroy = () => new Promise((r) => setTimeout(r, 2_500)).then(() => s.destroy());
+        return slow;
+      },
+    };
+    await runOnce({
+      server: new HttpServer(runner.server, "runner-credential", parsed.config), config: parsed.config, runner, sandboxes,
+      modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
+    }, new AbortController().signal);
+    expect(beatsAtLoss).toBeGreaterThan(0);
+    expect(w.heartbeats).toBe(beatsAtLoss);
+    expect(w.reports).toEqual([]);
+    await nothingLeft(w, child);
   }, T);
 
   test("a lease lost while the report is retried ends the retries", async () => {
