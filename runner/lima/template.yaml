@@ -1,0 +1,28 @@
+# The Lima instance of one job, rendered by runner/sandbox-lima.ts, which
+# replaces __IMAGE_URL__ with the file:// URL of the prepared image built by
+# runner/lima/build-image. One instance per job, created fresh and deleted at
+# destroy: nothing is reused, and no host directory is mounted, so the guest
+# sees no host path. Files move by copy over ssh (see sandbox-lima.ts).
+#
+# The fence is in the image, not here: the agent user has no sudo, and the
+# network rule is applied by a root systemd unit baked into the image
+# (runner/lima/factory-net.service) before sshd starts. Lima's own defaults
+# mount the host home and forward the host's proxy environment; both are off.
+arch: "x86_64"
+vmType: "qemu"
+images:
+  - location: "__IMAGE_URL__"
+    arch: "x86_64"
+cpus: 4
+memory: "8GiB"
+disk: "20GiB"
+mounts: []
+portForwards: []
+propagateProxyEnv: false
+ssh:
+  localPort: 0
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+containerd:
+  system: false
+  user: false

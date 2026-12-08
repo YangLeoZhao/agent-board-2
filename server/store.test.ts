@@ -1,11 +1,12 @@
 // The store around step: what it writes beside the rows, the order it writes
 // them in, repeated events, and each runtime invariant.
 import { describe, expect, test } from "vitest";
-import type { NewEffect, State } from "../core/step.ts";
+import { step, type NewEffect, type State, type StepEvent } from "../core/step.ts";
+import { events, prng } from "../core/test/events.ts";
 import { Run, initial, sha } from "../core/test/fixture.ts";
-import type { JobRow, TicketRow } from "../core/types.ts";
-import { INVARIANTS, apply, init, load, rebuild, type Incoming, type Transition } from "./store.ts";
-import { SCHEMA, backed, dump, envOf, memory, seeded } from "./test/harness.ts";
+import type { EffectKind, JobRow, TicketRow } from "../core/types.ts";
+import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
+import { SCHEMA, backed, dump, envOf, incoming, memory, seeded } from "./test/harness.ts";
 
 const StoreRun = backed(Run);
 
@@ -237,3 +238,85 @@ test("a job's result and usage are stored and read back", () => {
   expect(load(run.db, envOf(run.state)).jobs[j.id]).toMatchObject({ usage, result: { note: "nothing to do", usage } });
   run.rebuilt();
 });
+
+test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolved faults while keeping next accurate", () => {
+  const run = new StoreRun();
+  // Create a ticket, run a build job to completion (no-change -> parks or rebuilds), stop and archive it.
+  const t1 = run.create();
+  run.approve(t1);
+  run.lease(t1);
+  const j1 = run.jobOf(t1);
+  run.send("JobReported", {
+    job: j1.id, token: j1.token!, observation: null,
+    result: { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null },
+  });
+  run.send("Stopped", { ticket: t1 }, t1);
+  run.send("TicketArchived", { ticket: t1 }, t1);
+  // Raise and resolve a fault.
+  run.send("FaultRaised", { class: "no-runner", subject: "factory", detail: { reason: "none" } });
+  const faultId = Object.keys(run.state.faults).map(Number)[0]!;
+  run.send("FaultResolved", { fault: faultId });
+  // Create a second active ticket.
+  const t2 = run.create();
+  const unrelated: Incoming = {
+    ts: 999, actor: "owner:leo", ticket_id: t2, dedup: null,
+    kind: "TicketEdited", payload: { ticket: t2, version: 1, title: "new", body: "body" },
+  };
+  const working = loadForEvent(run.db, envOf(run.state), unrelated);
+  expect(Object.keys(working.tickets).map(Number)).toEqual([t2]);
+  expect(working.jobs[j1.id]).toBeUndefined();
+  expect(working.faults[faultId]).toBeUndefined();
+  expect(working.next.ticket).toBe(t2 + 1);
+  expect(working.next.job).toBeGreaterThan(j1.id);
+  expect(working.next.fault).toBe(faultId + 1);
+  run.rebuilt();
+});
+
+test("loadForEvent matches full load() for step and invariants on every random event", () => {
+  let partialCount = 0;
+  for (let seed = 1; seed <= 2; seed++) {
+    const g = prng(seed);
+    const start = initial(3);
+    const db = seeded(start);
+    const env = envOf(start);
+    const effectKinds = new Map<number, EffectKind>();
+    let n = 0;
+    const fresh = () => String(seed * 1_000_000 + ++n);
+    const run = new (class extends Run {
+      override step(state: State, e: StepEvent) {
+        const inc = incoming(e);
+        const full = load(db, env);
+        const bounded = loadForEvent(db, env, inc);
+        if (
+          Object.keys(bounded.tickets).length < Object.keys(full.tickets).length
+          || Object.keys(bounded.jobs).length < Object.keys(full.jobs).length
+          || Object.keys(bounded.faults).length < Object.keys(full.faults).length
+        ) {
+          partialCount++;
+        }
+        const rFull = step(full, e);
+        const rBounded = step(bounded, e);
+        expect(rBounded.actions).toEqual(rFull.actions);
+        expect(rBounded.rejected).toEqual(rFull.rejected);
+        expect(rBounded.effects).toEqual(rFull.effects);
+        expect(rBounded.rows).toEqual(rFull.rows);
+        const tFull: Transition = {
+          before: full, after: rFull.state, tickets: rFull.rows.tickets, jobs: rFull.rows.jobs, effects: rFull.effects,
+        };
+        const tBounded: Transition = {
+          before: bounded, after: rBounded.state, tickets: rBounded.rows.tickets, jobs: rBounded.rows.jobs, effects: rBounded.effects,
+        };
+        for (const [name, inv] of INVARIANTS) {
+          expect(inv(tBounded), `seed ${seed} seq ${e.seq} ${name}`).toEqual(inv(tFull));
+        }
+        apply(db, env, inc);
+        return super.step(state, e);
+      }
+    })(start);
+    for (let i = 0; i < 500; i++) {
+      for (const send of events(run, g, effectKinds, fresh)) send();
+      for (const ef of run.last!.effects) effectKinds.set(ef.id, ef.kind);
+    }
+  }
+  expect(partialCount).toBeGreaterThan(0);
+}, 30_000);

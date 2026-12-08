@@ -40,6 +40,38 @@ describe("changedLines", () => {
   test("names the new-side lines each file adds, and nothing for a deleted file", () => {
     expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["new.ts", new Set([1, 2])]]));
   });
+
+  test("handles names with spaces (trailing tab) and C-quoted names", () => {
+    const special = [
+      "diff --git a/a file.txt b/a file.txt",
+      "--- /dev/null",
+      "+++ b/a file.txt\t",
+      "@@ -0,0 +1 @@",
+      "+hi",
+      'diff --git "a/q\\"u\\\\o.ts" "b/q\\"u\\\\o.ts"',
+      "--- /dev/null",
+      '+++ "b/q\\"u\\\\o.ts"',
+      "@@ -0,0 +1 @@",
+      "+quoted",
+      'diff --git "a/caf\\303\\251.ts" "b/caf\\303\\251.ts"',
+      "--- /dev/null",
+      '+++ "b/caf\\303\\251.ts"',
+      "@@ -0,0 +1 @@",
+      "+utf8",
+      'diff --git "a/🚀\\"fire.ts" "b/🚀\\"fire.ts"',
+      "--- /dev/null",
+      '+++ "b/🚀\\"fire.ts"',
+      "@@ -0,0 +1 @@",
+      "+emoji",
+      "",
+    ].join("\n");
+    expect(changedLines(special)).toEqual(new Map([
+      ["a file.txt", new Set([1])],
+      ['q"u\\o.ts', new Set([1])],
+      ["café.ts", new Set([1])],
+      ['🚀"fire.ts', new Set([1])],
+    ]));
+  });
 });
 
 describe("parseReview", () => {
@@ -74,6 +106,15 @@ describe("what goes into the sandbox", () => {
     expect(keepBuild(".github/workflows/ci.yml")).toBe(true);
   });
 
+  test("what a build prunes at the source, it rejects at every depth", () => {
+    // A sandbox may leave pruned names out of copyOut entirely; that is
+    // only safe while the filter would have dropped them anyway.
+    expect(keepBuild.prune).toEqual([".git"]);
+    for (const name of keepBuild.prune ?? []) {
+      for (const p of [name, `${name}/x`, `a/${name}`, `a/${name}/b/c`]) expect(keepBuild(p), p).toBe(false);
+    }
+  });
+
   test("a build leaves out the settings and MCP files only", () => {
     for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".Claude/Settings.json", ".MCP.json"]) {
       expect(keepBuild(p), p).toBe(false);
@@ -82,10 +123,18 @@ describe("what goes into the sandbox", () => {
   });
 
   test("a review also leaves out every CLAUDE.md and every .claude directory", () => {
-    for (const p of ["CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md"]) {
+    for (const p of [
+      "CLAUDE.md", "a/b/claude.md", "CLAUDE.local.md", ".claude", "x/.Claude/agents/a.md",
+      "AGENTS.md", "sub/agents.md", "A\u200CGENTS.md", "AGENTS.local.md", "AGENTS.override.md",
+      ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", "sub/.Cursor/rules/x.md",
+      ".github/copilot-instructions.md", ".github/instructions/ts.instructions.md",
+    ]) {
       expect(keepReview(p), p).toBe(false);
     }
-    for (const p of ["README.md", "docs/CLAUDE.md.bak"]) expect(keepReview(p), p).toBe(true);
+    for (const p of ["AGENTS.md", "AGENTS.local.md", ".cursorrules", ".windsurfrules", ".cursor/rules/style.mdc", ".github/copilot-instructions.md"]) {
+      expect(keepBuild(p), p).toBe(true);
+    }
+    for (const p of ["README.md", "docs/CLAUDE.md.bak", ".github/workflows/ci.yml"]) expect(keepReview(p), p).toBe(true);
   });
 });
 
