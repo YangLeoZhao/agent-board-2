@@ -27,7 +27,8 @@ export interface ConformSpec<S> {
   readonly actions: readonly Action<S>[];
   readonly init?: readonly S[]; // the code's initial states, compared with TLC's
   readonly ignore?: readonly string[]; // model-only variables, dropped before decode
-  readonly stutter?: readonly string[]; // labels left out of the check, such as Done
+  readonly stutter?: readonly string[]; // labels such as Done: each edge must be a self-loop, and is not checked further
+  readonly only?: string; // check this action alone: the others' edges are dropped, their labels still known
   readonly maxFailures?: number;
 }
 
@@ -92,6 +93,9 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const ignore = new Set(spec.ignore ?? []);
   const stutter = new Set(spec.stutter ?? []);
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
+  if (spec.only !== undefined && !actionIx.has(spec.only)) throw new Error(`only: ${spec.only} names no action`);
+  const checked = spec.actions.filter((a) => spec.only === undefined || a.name === spec.only);
+  const checkedIx = new Map(checked.map((a, i) => [a.name, i]));
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
   const decode = (vars: TlaState): S => {
@@ -128,9 +132,11 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       if (item.initial) inits.push(hashes[i]!);
     } else {
       labels[item.action] = (labels[item.action] ?? 0) + 1;
+      if (stutter.has(item.action) && item.from !== item.to)
+        throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
       if (stutter.has(item.action)) continue;
-      const a = actionIx.get(item.action);
-      if (a === undefined) continue; // reported below, once per label
+      const a = checkedIx.get(item.action);
+      if (a === undefined) continue; // no such action (reported below, once per label), or one `only` leaves out
       src.push(num(item.from));
       dst.push(num(item.to));
       act.push(a);
@@ -170,17 +176,17 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     record("Init", "init", () => "", code, new Set(inits));
   }
 
-  // Pass 2: run every action on every state and compare.
+  // Pass 2: run every checked action on every state and compare.
   let states = 0;
-  const bounded: Record<string, number> = Object.fromEntries(spec.actions.filter((a) => a.bound).map((a) => [a.name, 0]));
+  const bounded: Record<string, number> = Object.fromEntries(checked.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
     if (item.kind !== "state") continue;
     states++;
     const i = ids.get(BigInt(item.id))!;
     const s = decode(item.vars);
-    const tlc = spec.actions.map(() => new Set<string>());
+    const tlc = checked.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
-    spec.actions.forEach((a, ai) => {
+    checked.forEach((a, ai) => {
       const code = new Map<string, string>();
       if (a.bound !== undefined && !a.bound(item.vars)) bounded[a.name]!++;
       else for (const args of combos(a.params)) {
