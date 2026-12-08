@@ -332,6 +332,19 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", findings: [], failed_step: null });
     expect(w.head(BRANCH)).toBe(head);
   }, T);
+
+  test("can ask for changes on a deletion-only diff with line: null", async () => {
+    const w = await world();
+    git(w.seed, "checkout", "-q", "-B", BRANCH, w.main_sha);
+    git(w.seed, "rm", "-q", "src/a.ts");
+    git(w.seed, "commit", "-q", "-m", "delete src/a.ts");
+    git(w.seed, "push", "-q", "origin", BRANCH);
+    const head = w.head(BRANCH)!;
+    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: null, text: "This file is still needed." }] };
+    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, ...review, failed_step: null });
+  }, T);
 });
 
 describe("what the agent sees", () => {

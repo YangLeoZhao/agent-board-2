@@ -326,9 +326,19 @@ async function readRegular(file: string, max: number): Promise<string> {
 
 // ---------------------------------------------------------------- the review file
 
-// The new-side lines each file's diff adds: the lines a finding may name.
+// Each file the diff touches (added, deleted, renamed, modified) mapped to the
+// new-side line numbers it adds. A finding with `line: null` may name any key;
+// a finding with a line number must name a line in that file's set.
 export function changedLines(diff: string): Map<string, Set<number>> {
   const lines = new Map<string, Set<number>>();
+  const touch = (path: string): Set<number> => {
+    let s = lines.get(path);
+    if (s === undefined) {
+      s = new Set();
+      lines.set(path, s);
+    }
+    return s;
+  };
   let file: Set<number> | null = null;
   let inHunk = false;
   let n = 0;
@@ -336,10 +346,16 @@ export function changedLines(diff: string): Map<string, Set<number>> {
     if (line.startsWith("diff --git ")) {
       file = null;
       inHunk = false;
+    } else if (!inHunk && line.startsWith("rename from ")) {
+      touch(line.slice(12));
+    } else if (!inHunk && line.startsWith("rename to ")) {
+      touch(line.slice(10));
+    } else if (!inHunk && line.startsWith("--- ")) {
+      const path = line.slice(4);
+      if (path.startsWith("a/")) touch(path.slice(2));
     } else if (!inHunk && line.startsWith("+++ ")) {
       const path = line.slice(4);
-      file = path.startsWith("b/") ? new Set() : null;
-      if (file !== null) lines.set(path.slice(2), file);
+      file = path.startsWith("b/") ? touch(path.slice(2)) : null;
     } else if (line.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       inHunk = m !== null;
@@ -369,8 +385,9 @@ export function parseReview(text: string, lines: Map<string, Set<number>>): { ve
   for (const f of findings) {
     if (!exactKeys(f, ["path", "line", "text"])) return null;
     const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
-    if (typeof path !== "string" || typeof line !== "number" || typeof text !== "string") return null;
-    if (text === "" || text.length > FINDING_TEXT_MAX || !lines.get(path)?.has(line)) return null;
+    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") return null;
+    if (text === "" || text.length > FINDING_TEXT_MAX) return null;
+    if (line === null ? !lines.has(path) : !lines.get(path)?.has(line)) return null;
   }
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }
