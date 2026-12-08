@@ -111,6 +111,7 @@ CREATE UNIQUE INDEX one_slot ON tickets (slot) WHERE slot = 1;
 CREATE INDEX queue ON tickets (queued_seq) WHERE phase = 'queued';
 CREATE INDEX due ON tickets (observe_due) WHERE pr = 'open';
 CREATE UNIQUE INDEX pr_of ON tickets (pr_number) WHERE pr = 'open';
+CREATE INDEX active_tickets ON tickets (id) WHERE archived = 0;
 
 CREATE TABLE jobs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
