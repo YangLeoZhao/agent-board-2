@@ -133,7 +133,8 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await sandbox.copyOut(sandbox.work, out, keepBuild);
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
-      const changed = changes(before, await manifest(git.dir, keepBuild));
+      const ignored = await ignoredPaths(git);
+      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
@@ -324,7 +325,57 @@ async function readRegular(file: string, max: number): Promise<string> {
   }
 }
 
+// Untracked files and wholly-ignored directories git's own ignore rules skip.
+async function ignoredPaths(git: Git): Promise<Set<string>> {
+  const out = await git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+  const ignored = new Set<string>();
+  for (const entry of out.split("\0")) {
+    if (entry === "") continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored;
+}
+
 // ---------------------------------------------------------------- the review file
+
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34 };
+
+function unquoteGitPath(raw: string): string | null {
+  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) return null;
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      const cp = raw.codePointAt(i)!;
+      const full = String.fromCodePoint(cp);
+      bytes.push(...Buffer.from(full, "utf8"));
+      i += full.length - 1;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) return null;
+    if (next >= "0" && next <= "7") {
+      const oct = raw.slice(i, i + 3);
+      if (!/^[0-7]{3}$/.test(oct)) return null;
+      bytes.push(parseInt(oct, 8));
+      i += 2;
+    } else if (C_ESCAPES[next] !== undefined) {
+      bytes.push(C_ESCAPES[next]!);
+    } else {
+      return null;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+// Reads a path from a git diff header (`--- `, `+++ `, `rename from `, `rename to `):
+// strips the trailing tab git appends for names with spaces and unquotes C-quoted names.
+function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
+  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
+  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
+  if (path === null || !path.startsWith(prefix)) return null;
+  return path.slice(prefix.length);
+}
 
 // Each file the diff touches (added, deleted, renamed, modified) mapped to the
 // new-side line numbers it adds. A finding with `line: null` may name any key;
@@ -348,19 +399,23 @@ export function changedLines(diff: string): Map<string, Set<number>> {
       inHunk = false;
       const rest = line.slice(11);
       const mid = (rest.length - 1) / 2;
-      if (Number.isInteger(mid) && rest[mid] === " " && rest.startsWith("a/") && rest.slice(mid + 1) === `b/${rest.slice(2, mid)}`) {
-        touch(rest.slice(2, mid));
+      if (Number.isInteger(mid) && rest[mid] === " ") {
+        const a = parseDiffPath(rest.slice(0, mid), "a/");
+        const b = parseDiffPath(rest.slice(mid + 1), "b/");
+        if (a !== null && a === b) touch(a);
       }
     } else if (!inHunk && line.startsWith("rename from ")) {
-      touch(line.slice(12));
+      const path = parseDiffPath(line.slice(12));
+      if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("rename to ")) {
-      touch(line.slice(10));
+      const path = parseDiffPath(line.slice(10));
+      if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("--- ")) {
-      const path = line.slice(4);
-      if (path.startsWith("a/")) touch(path.slice(2));
+      const path = parseDiffPath(line.slice(4), "a/");
+      if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = line.slice(4);
-      file = path.startsWith("b/") ? touch(path.slice(2)) : null;
+      const path = parseDiffPath(line.slice(4), "b/");
+      file = path === null ? null : touch(path);
     } else if (line.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       inHunk = m !== null;
