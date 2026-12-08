@@ -222,6 +222,5 @@ test("GitHub is not called, or not answered, once the lease is lost", async () =
   const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", lost.signal, 60_000);
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
-  await expect(pulls.jobLog(1)).rejects.toThrow(/abort/);
   expect(seen).toEqual(["GET"]);
 });

@@ -282,7 +282,7 @@ export class GitHubPulls implements PullRequests {
   private readonly repo: string;
   private readonly base: string;
   private readonly token: () => string;
-  private readonly signal: AbortSignal; // the job's: no call is made, or finished, once the lease is lost
+  private readonly signal: AbortSignal; // the job's: findOrOpen makes, or finishes, no call once the lease is lost
   private readonly timeoutMs: number;
 
   constructor(api: string, repo: string, base: string, token: () => string, signal: AbortSignal, timeoutMs: number) {
@@ -307,12 +307,12 @@ export class GitHubPulls implements PullRequests {
     const maxReadBytes = opts.maxReadBytes ?? CI_LOG_READ_MAX_BYTES;
     const tailBytes = opts.tailBytes ?? 64 * 1024;
     const timeoutSig = AbortSignal.timeout(timeoutMs);
-    const sig = AbortSignal.any([this.signal, ...(opts.signal ? [opts.signal] : []), timeoutSig]);
+    const sig = opts.signal ? AbortSignal.any([opts.signal, timeoutSig]) : timeoutSig;
     const currentToken = this.token();
     const secrets = opts.secrets ? [...opts.secrets, currentToken] : [currentToken];
     const classify = (e: unknown): never => {
       if (e instanceof JobLogError) throw e;
-      if (this.signal.aborted || opts.signal?.aborted) throw e;
+      if (opts.signal?.aborted) throw e;
       if (timeoutSig.aborted || (e instanceof DOMException && e.name === "TimeoutError")) {
         throw new JobLogError("timeout");
       }
