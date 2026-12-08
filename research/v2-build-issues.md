@@ -278,6 +278,8 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A failing `PostStatus` never delays a `MergePr` queued after it.
 - Each fault class is raised, alerted at 0, 15 and 60 minutes, stopped by an acknowledgement, and resolved when its condition ends.
 - A lease expires at 120 seconds of silence, and at its hard limit despite heartbeats.
+- `durableSql` (`server/sql.ts`) is run against workerd itself: each refused constraint is a `ConstraintError`, foreign keys are enforced, and `transactionSync` rolls back. Issue 06 tested it on a stand-in only.
+- For each column written outside `step` (`effects.state`, `attempts`, `error`, `result_seq`; `faults.notified_at`, `notify_count`, `issue_number`; `runners.last_seen_at`, `version`; `factory.tick_at`), it is decided whether it is logged or excluded from `rebuild`. A rebuild must not bring back as `pending` an effect that already ran.
 - Design §4.3 and §4.4 are deleted.
 
 **Not in this issue.** The real GitHub adapter (issues 11, 12), the HTTP interfaces (08), the alert channel itself (18).
@@ -313,6 +315,8 @@ Track A is one chain, because each step is proven on top of the last. Track B is
 - A review result naming a line outside the diff is treated as a failed session. So is one whose `sha` is empty: the runner sends that when the lease had no head.
 - `lease` answers `204` while halted, and gives a review before an older build.
 - A limited runner is given no job, and tickets waiting on it report `runner:model-limit`.
+- Where the runner's token hash lives is decided so that `rebuild` restores it, or `runners` is stated not to be rebuilt from the log. Today `RunnerRegistered` carries no hash and `rebuild` restores `""`.
+- The answer to a report whose event was rolled back as `invariant` is decided: `REPORT_REFUSALS` has no such reason.
 - A runner's credential cannot read a ticket, send an owner command, or report on another runner's job.
 - Design §7.1 and §7.2 are deleted.
 
@@ -644,8 +648,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - `server/github/alerts.ts`: `AlertPort` implemented with GitHub issues, as design §3.12 describes. Raise: open an issue titled `ALERT: <class> <subject>` in `alerts.repo`, mentioning `alerts.mention`. Repeat: a comment on that issue. Resolve: a comment, then close it.
 - Reading the acknowledgement: the server reads the state of every open fault's issue on its sweep, and when a webhook names an issue. A closed issue becomes a `FaultAcked` event.
 - A second, separate scheduled Worker that reads `factory.tick_at` every 5 minutes and, if it is more than 5 minutes old, opens `ALERT: factory down` itself.
-- A scheduled export of `events` to object storage.
-- `POST /factory/sql`: owner only, read-only queries.
+- `server/export.ts`: a scheduled export of `events` to object storage, and `POST /factory/sql`, owner only, for read-only queries.
 
 **How.**
 - The issue text is built from the fault's class, subject and codes. It carries no free text from a model, except a `model-account` fault's note, which is quoted as a note.
@@ -666,7 +669,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Dashboards. A second alert channel. Reading anything from an alert issue but whether it is closed.
 
-**Read first.** Design §3.12, §4.3, §8 "Getting the data out", §11.
+**Read first.** Design §3.12, §4.3, §8.1, §11.
 
 ---
 
