@@ -16,7 +16,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { STDOUT_KEEP, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -36,20 +36,44 @@ export interface CmdResult {
   code: number | null;
   stdout: Buffer;
 }
-export type RunCmd = (argv: readonly string[], opts?: { input?: Buffer; timeoutMs?: number }) => Promise<CmdResult>;
+export type RunCmd = (argv: readonly string[], opts?: { input?: Buffer; timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<CmdResult>;
 
 export interface LimaOptions {
   image?: string; // the prepared image; default ~/.factory/lima/factory-base.qcow2
   limactl?: string; // default "limactl"
-  home?: string; // the runner user's home; default os.homedir()
+  home?: string; // the runner user's home; default the account's home (below)
   run?: RunCmd; // tests substitute a fake
   name?: () => string; // tests substitute a counter
 }
 
-function defaultRun(argv: readonly string[], opts: { input?: Buffer; timeoutMs?: number } = {}): Promise<CmdResult> {
+// The account's home, from the passwd entry — never $HOME. os.homedir()
+// trusts the environment, and the runner's environment is not the
+// factory's to trust: the runner suite runs a job with HOME pointed at
+// a hostile directory (the runner must ignore its user's configuration),
+// and under that env the sandbox looked for its image and its Lima
+// instances in the hostile home and every job failed at clone
+// (lima-check, Dec 7, 2026). The factory's state lives in the account's
+// home, so that is the only home this file resolves.
+function accountHome(): string {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return homedir();
+  }
+}
+
+// The environment of every child this file spawns (limactl, ssh): the
+// runner's own, except HOME and LIMA_HOME are pinned to the account
+// home, so the children find the factory's instances whatever the
+// runner process was started with.
+function childEnv(home: string): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: home, LIMA_HOME: join(home, ".lima") };
+}
+
+function defaultRun(argv: readonly string[], opts: { input?: Buffer; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<CmdResult> {
   const [cmd, ...args] = argv;
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], env: opts.env });
     const timer = opts.timeoutMs === undefined ? null : setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
     const out: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
@@ -93,10 +117,14 @@ export class LimaSandboxes implements Sandboxes {
   private counter = 0;
 
   constructor(opts: LimaOptions = {}) {
-    this.home = opts.home ?? homedir();
+    this.home = opts.home ?? accountHome();
     this.image = opts.image ?? join(this.home, ".factory", "lima", "factory-base.qcow2");
     this.limactl = opts.limactl ?? "limactl";
-    this.run = opts.run ?? defaultRun;
+    // Every child (limactl, and ssh through the sandbox) runs with the
+    // account home pinned — see childEnv. The env is built per call, so
+    // a process env mutated after construction is still overridden.
+    const run = opts.run ?? defaultRun;
+    this.run = (argv, runOpts) => run(argv, { ...runOpts, env: childEnv(this.home) });
     this.nextName = opts.name ?? (() => `factory-${process.pid}-${++this.counter}-${randomBytes(3).toString("hex")}`);
   }
 
@@ -127,6 +155,7 @@ export class LimaSandboxes implements Sandboxes {
       limactl: this.limactl,
       run: this.run,
       sshConfig: join(this.home, ".lima", name, "ssh.config"),
+      hostHome: this.home,
       startupMs: Date.now() - started,
       cleanup: () => this.delete(name),
     });
@@ -184,6 +213,7 @@ interface LimaDeps {
   limactl: string;
   run: RunCmd;
   sshConfig: string;
+  hostHome: string; // the account home on the host, for exec's ssh env
   startupMs: number;
   cleanup: () => Promise<void>;
 }
@@ -273,7 +303,7 @@ export class LimaSandbox implements Sandbox {
     if (cmd === undefined) return Promise.reject(new Error("empty command"));
     const command = remoteCommand([cmd, ...rest], opts);
     return new Promise((resolve, reject) => {
-      const child = spawn("ssh", this.sshArgv(command).slice(1), { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      const child = spawn("ssh", this.sshArgv(command).slice(1), { detached: true, stdio: ["ignore", "pipe", "ignore"], env: childEnv(this.deps.hostHome) });
       const pid = child.pid;
       if (pid !== undefined) this.groups.add(pid);
       let out = Buffer.alloc(0);

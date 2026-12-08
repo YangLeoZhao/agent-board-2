@@ -255,6 +255,36 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(calls.map((c) => c.slice(0, 2)).filter((c) => c[1] === "list")).toHaveLength(2);
   });
 
+  test("children run with the account home pinned, whatever the process env says", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      envs.push(opts?.env);
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      if (sub === "list") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    const saved = process.env.HOME;
+    process.env.HOME = join(home, "hostile");
+    try {
+      const sandbox = await sandboxes.create();
+      await sandbox.destroy();
+    } finally {
+      if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
+    }
+    expect(envs.length).toBeGreaterThan(0);
+    for (const env of envs) {
+      expect(env?.HOME).toBe(home);
+      expect(env?.LIMA_HOME).toBe(join(home, ".lima"));
+    }
+  });
+
   test("a second destroy awaits the cleanup the first one started", async () => {
     const home = mkdtempSync(join(tmpdir(), "lima-home-"));
     const image = join(home, "image.qcow2");
