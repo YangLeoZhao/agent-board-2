@@ -363,6 +363,37 @@ describe("the CI timeout", () => {
     expect(w.events("CiTimedOut").map((e) => e.actions)).toEqual([["CIDone"]]);
   });
 
+  test("a rerun held back by a halt longer than ci_timeout_s is not timed out; after it is sent, the timeout counts from then", async () => {
+    const [w, t] = await pending();
+    await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github"); // CiRetry: a rerun
+    const rerun = w.effect("RerunCi").at(-1)!;
+    await w.send("Halted", { reason: "owner", note: null });
+    const timeout = ENV.config.timers.ci_timeout_s * S;
+    w.clock.advance(timeout + 60 * S);
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toEqual([]);
+    expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // nothing is due while it waits
+    await w.send("Resumed", {});
+    await w.alarm(); // the rerun is sent now
+    expect(w.effects().find((e) => e.id === rerun.id)!.state).toBe("done");
+    const sent = w.clock.now();
+    w.clock.t = sent + timeout - 1;
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toEqual([]);
+    w.clock.t = sent + timeout;
+    await w.alarm();
+    expect(w.events("CiTimedOut")).toHaveLength(1);
+  });
+
+  test("while a rerun waits to be sent, no alarm is set for its CI's old deadline", async () => {
+    const [w, t, at] = await pending();
+    await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github");
+    await w.send("Halted", { reason: "owner", note: null });
+    w.clock.t = at - 10 * S;
+    await w.alarm();
+    expect(w.alarms.at(-1)).toBe(w.clock.now() + ALARM_MS);
+  });
+
   test("the alarm is set for the timeout", async () => {
     const [w, , at] = await pending();
     w.github.failures.observePr = 1000;

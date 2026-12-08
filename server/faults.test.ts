@@ -1,12 +1,12 @@
 // Faults (design §3.12). Each class through the alarm: raised when its condition
 // starts, alerted at 0, 15 and 60 minutes, stopped by an acknowledgement, and
 // resolved when its condition ends. Then the rules of server/faults.ts one by one.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { FaultClass, FaultRow, TicketRow, Ts } from "../core/types.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS } from "./do.ts";
-import { ENV, World } from "./test/world.ts";
+import { ENV, World, gate } from "./test/world.ts";
 
 const MIN = 60_000;
 const timers = ENV.config.timers;
@@ -172,6 +172,76 @@ test("an alert channel that is down: the Notify failures raise one fault, not a 
   expect(w.effect("Notify").map((e) => e.state)).toEqual(["failed", "failed"]);
   expect(Object.values(w.state.faults).map((f) => [f.class, f.subject])).toEqual([["effect-failed", "effect:99"], ["effect-failed", "effect:Notify"]]);
   expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // the repeat alerts that fail are not retried at once
+});
+
+test("an archived ticket still waiting on the owner raises its wait fault", async () => {
+  const w = await new World().start();
+  const t = await w.create();
+  await w.approve(t);
+  await w.send("Stopped", { ticket: t });
+  await w.send("TicketArchived", { ticket: t });
+  expect(w.ticket(t)).toMatchObject({ phase: "hold", archived: true });
+  w.clock.advance(ENV.config.timers.wait_approve_s * 1000);
+  await w.alarm();
+  expect(Object.values(w.state.faults).map((f) => [f.class, f.subject])).toContainEqual(["wait-approve", `T${t}`]);
+});
+
+test("a fault resolved while its first alert is still opening the issue: the resolution waits, and closes it", async () => {
+  const w = await new World().start();
+  const open = gate();
+  w.alerts.gate = open.promise;
+  await w.send("FaultRaised", { class: "model-account", subject: "R1", detail: { runner: 1 } }, "timer");
+  await w.factory.alarm(); // the raise's alert starts, and waits before it opens the issue
+  await w.factory.alarm(); // runner 1 is not limited: resolved; its Notify must wait for the first
+  expect(w.effect("Notify").map((e) => e.state)).toEqual(["running", "pending"]);
+  expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+  w.alerts.gate = undefined;
+  open.open();
+  await w.factory.settled();
+  expect(w.effect("Notify").map((e) => e.state)).toEqual(["done", "done"]);
+  expect([...w.alerts.issues.values()]).toEqual([{ number: 100, open: false }]);
+});
+
+test("a fault raised and resolved before any alarm: both alerts go out, one after the other", async () => {
+  const w = await new World().start();
+  await w.send("FaultRaised", { class: "model-account", subject: "R1", detail: { runner: 1 } }, "timer");
+  await w.send("FaultResolved", { fault: 1 }, "timer");
+  await w.alarm();
+  expect(w.effect("Notify").map((e) => e.state)).toEqual(["done", "done"]); // each reads the fault as it is: resolved
+  expect(w.alerts.sent).toHaveLength(2);
+  expect([...w.alerts.issues.values()]).toEqual([{ number: 100, open: false }]);
+});
+
+test("a repeat that falls due while the raise's alert is still out is not sent beside it", async () => {
+  const w = await new World().start();
+  w.alerts.gate = new Promise(() => undefined);
+  await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+  const t0 = w.clock.now();
+  await w.factory.alarm();
+  await vi.waitFor(() => expect(w.alerts.calls).toBe(1));
+  w.clock.t = t0 + 15 * MIN;
+  await w.factory.alarm();
+  expect(w.alerts.calls).toBe(1);
+});
+
+test("a repeat alert and a Notify for the same fault never overlap", async () => {
+  const w = await new World().start();
+  await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+  const t0 = w.clock.now();
+  await w.alarm();
+  const hold = gate();
+  w.alerts.gate = hold.promise;
+  w.clock.t = t0 + 15 * MIN;
+  await w.factory.alarm(); // the repeat is out
+  const fault = Object.values(w.state.faults)[0]!;
+  await w.send("FaultAcked", { fault: fault.id });
+  await w.factory.alarm(); // resolved on acknowledgement: its Notify waits for the repeat
+  expect(w.effect("Notify").at(-1)!.state).toBe("pending");
+  expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now());
+  w.alerts.gate = undefined;
+  hold.open();
+  await w.factory.settled();
+  expect(w.effect("Notify").at(-1)!.state).toBe("done");
 });
 
 test("a fault's first alert goes out in the alarm that raises it", async () => {

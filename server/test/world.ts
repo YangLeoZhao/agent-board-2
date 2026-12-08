@@ -126,6 +126,7 @@ export class FakeAlerts implements AlertPort {
   readonly issues = new Map<string, { number: number; open: boolean }>(); // by title
   failures = 0;
   loseResponse = false; // the issue is written, and the response never arrives
+  gate: Promise<void> | undefined; // calls wait for this before they write
   private next = 100;
   private readonly clock: Clock;
 
@@ -133,7 +134,11 @@ export class FakeAlerts implements AlertPort {
     this.clock = clock;
   }
 
+  calls = 0;
+
   async notify(fault: FaultRow): Promise<{ issue_number: number }> {
+    this.calls += 1;
+    await this.gate;
     if (this.failures > 0) {
       this.failures -= 1;
       throw new Error("alert failed");

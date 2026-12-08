@@ -11,7 +11,7 @@ import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
-import { WAITING, carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
+import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
@@ -46,6 +46,7 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly rerunAt = new Map<TicketId, Ts>(); // when each ticket's last CI rerun was sent: lost on a restart, which falls back to ci_since
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
@@ -135,7 +136,28 @@ export class Factory {
 
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
-    for (const e of dueEffects(this.x.db, this.now())) this.spawn(() => carryOut(this.x, e));
+    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
+      if (e.kind === "RerunCi") this.rerunAt.set(e.payload.ticket, this.now());
+      this.spawn(() => carryOut(this.x, e));
+    }
+  }
+
+  // A Notify waits while a repeat alert for its fault is out.
+  private startable(e: EffectRow): boolean {
+    return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
+  }
+
+  // The faults, or the tickets, that an effect of this kind is waiting or running for.
+  private outFor(kind: "Notify" | "RerunCi"): Set<number> {
+    const key = kind === "Notify" ? "json_extract(payload, '$.fault')" : "ticket_id";
+    return new Set(this.x.db.exec(`SELECT ${key} AS id FROM effects WHERE kind = ? AND state IN ('pending', 'running')`, [kind]).map((r) => r.id as number));
+  }
+
+  // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and its last
+  // rerun being sent. Never while a rerun is still waiting to be sent (a halt holds it back).
+  private ciDeadline(t: TicketRow, waiting: Set<number>): Ts {
+    if (waiting.has(t.id)) return Infinity;
+    return Math.max(t.ci_since!, this.rerunAt.get(t.id) ?? -Infinity) + this.x.env.config.timers.ci_timeout_s * 1000;
   }
 
   // Resolves when no work is out, then throws what failed. The object waits for it after each alarm (`waitUntil`).
@@ -156,8 +178,7 @@ export class Factory {
   // CI pending on the same head for ci_timeout_s is an error, once a fresh reading shows
   // it still pending. If the PR cannot be read, the timeout waits for its next reading.
   private ciTimeouts(now: Ts): void {
-    const timeout = this.x.env.config.timers.ci_timeout_s * 1000;
-    const due = (t: TicketRow) => t.ci === "pending" && now - t.ci_since! >= timeout;
+    const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t, this.outFor("RerunCi"));
     for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "ci = 'pending'")).filter(due)) {
       if (!this.observer.mayRead(t0, now)) continue;
       this.spawn(async () => {
@@ -213,10 +234,11 @@ export class Factory {
   // Each open fault's next repeat alert, unless one is out, or failed and waits to be tried again.
   private alerts(): [FaultId, Ts][] {
     const repeat = this.x.env.config.alerts.repeat_s;
+    const notifying = this.outFor("Notify"); // its Notify effect goes first
     return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
       const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
       const retry = this.alerting.get(f.id) ?? -Infinity;
-      return at === null || retry === Infinity ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
+      return at === null || retry === Infinity || notifying.has(f.id) ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
     });
   }
 
@@ -227,7 +249,8 @@ export class Factory {
     const outside = "SELECT 'T' || id FROM tickets WHERE phase = 'parked' AND park_reason = 'merged-outside'";
     return {
       factory: factoryRow(db),
-      tickets: Object.values(byId<TicketRow>(db, "tickets", `(archived = 0 AND phase != 'merged') OR id IN (${openTicket})`)),
+      // Archived tickets too: archiving hides a ticket, it ends no wait. Parked reads the flag itself.
+      tickets: Object.values(byId<TicketRow>(db, "tickets", `phase NOT IN ('idle', 'merged') OR id IN (${openTicket})`)),
       jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
       runners: Object.values(byId<RunnerRow>(db, "runners")),
       faults: Object.values(byId<FaultRow>(db, "faults", `resolved_seq IS NULL OR (class = 'merged-outside' AND subject IN (${outside}))`)),
@@ -253,14 +276,15 @@ export class Factory {
   nextAlarm(): Ts {
     const { db, env } = this.x;
     const now = this.now();
+    const waiting = this.outFor("RerunCi");
     const times = [
       now + ALARM_MS,
-      ...db.exec(`SELECT MIN(due) AS due FROM effects WHERE ${WAITING}`).map((r) => (r.due as Ts | null) ?? Infinity),
+      ...dueEffects(db, Infinity).filter((e) => this.startable(e)).map((e) => e.due),
       ...Object.values(byId<JobRow>(db, "jobs", "state = 'leased'")).map((j) => deadline(j)),
       ...Object.values(byId<TicketRow>(db, "tickets", "observe_due IS NOT NULL")).map((t) => this.observer.dueAt(t) ?? Infinity),
       this.observer.mainDueAt() ?? Infinity,
       // A timeout already past waits for a reading of its PR, which has its own time.
-      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => t.ci_since! + env.config.timers.ci_timeout_s * 1000).filter((at) => at > now),
+      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t, waiting)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
     ];
     return Math.max(now, Math.min(...times));
