@@ -93,4 +93,5 @@ jobs:
       - run: scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg
       - run: scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg
       - run: scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg
+      - run: scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg
       - run: npx vitest run -c vitest.conformance.config.ts --reporter=verbose --silent=false
