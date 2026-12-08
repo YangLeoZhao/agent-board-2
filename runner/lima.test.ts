@@ -1,0 +1,461 @@
+// The Lima sandbox's parts that can be tested without a Mac: the template,
+// the quoting, the tar transport, and the limactl conversation, with a fake
+// standing in for every command. What a real VM does with them is
+// scripts/lima-check, on the Mac.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { allowedHosts, defaultRun, LimaSandboxes, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+
+const TEMPLATE = "images:\n  - location: \"__IMAGE_URL__\"\nmounts: []\n";
+
+describe("the allowlist and the template", () => {
+  test("allowedHosts strips comments and blanks", () => {
+    expect(allowedHosts("# a comment\napi.anthropic.com\n\n  registry.npmjs.org  \n")).toEqual([
+      "api.anthropic.com", "registry.npmjs.org",
+    ]);
+  });
+
+  test("the shipped allowlist names the model hosts and npm, never GitHub", () => {
+    const hosts = allowedHosts(readFileSync(new URL("./lima/allowed-hosts.txt", import.meta.url), "utf8"));
+    expect(hosts).toContain("api.anthropic.com");
+    expect(hosts).toContain("registry.npmjs.org");
+    expect(hosts.some((h) => h.includes("github"))).toBe(false);
+  });
+
+  test("renderTemplate puts the image URL in and refuses a mounted template", () => {
+    expect(renderTemplate(TEMPLATE, "file:///x.qcow2")).toContain("file:///x.qcow2");
+    expect(() => renderTemplate("mounts: []\n", "u")).toThrow(/__IMAGE_URL__/);
+    expect(() => renderTemplate("__IMAGE_URL__\nmounts:\n  - location: ~\n", "u")).toThrow(/mounts must stay empty/);
+  });
+
+  test("the shipped template mounts nothing and forwards nothing", () => {
+    const t = readFileSync(new URL("./lima/template.yaml", import.meta.url), "utf8");
+    expect(t).toContain("mounts: []");
+    expect(t).toContain("portForwards: []");
+    expect(t).toContain("propagateProxyEnv: false");
+    expect(t).toContain("forwardAgent: false");
+  });
+});
+
+describe("quoting and the remote command", () => {
+  test("quote survives spaces, quotes and dollar signs", () => {
+    expect(quote("plain")).toBe("'plain'");
+    expect(quote("a b")).toBe("'a b'");
+    expect(quote("it's")).toBe("'it'\\''s'");
+    expect(quote("$(rm -rf ~)")).toBe("'$(rm -rf ~)'");
+    expect(quote("")).toBe("''");
+  });
+
+  test("remoteCommand sets exactly the given environment and the guest timeout", () => {
+    const line = remoteCommand(["claude", "-p", "--", "a prompt"], {
+      cwd: "/home/agent/work",
+      env: { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "t o k" },
+      timeoutMs: 1500,
+    });
+    expect(line).toBe(
+      "cd '/home/agent/work' && timeout -k 5 2 env -i PATH='/usr/bin:/bin' CLAUDE_CODE_OAUTH_TOKEN='t o k' 'claude' '-p' '--' 'a prompt'",
+    );
+  });
+});
+
+describe("tar", () => {
+  test("a round trip keeps files, directories, links and modes", () => {
+    const entries: TarEntry[] = [
+      { path: "src", type: "dir", mode: 0o755 },
+      { path: "src/a.ts", type: "file", mode: 0o644, data: Buffer.from("hello\n") },
+      { path: "run.sh", type: "file", mode: 0o755, data: Buffer.from("#!/bin/sh\n") },
+      { path: "alias", type: "link", mode: 0o777, linkname: "src/a.ts" },
+    ];
+    expect(unpackTar(packTar(entries))).toEqual(entries);
+  });
+
+  test("a name over a hundred characters uses the ustar prefix", () => {
+    const path = `${"d".repeat(60)}/${"f".repeat(60)}.txt`;
+    const entries: TarEntry[] = [{ path, type: "file", mode: 0o644, data: Buffer.from("x") }];
+    expect(unpackTar(packTar(entries))).toEqual(entries);
+  });
+
+  // Field limits are bytes. A name or target that does not fit must not be
+  // truncated: copyIn's archive would hand the agent a renamed file, and
+  // build() would commit the rename as the agent's edit.
+  const LONG: TarEntry[] = [
+    { path: "é".repeat(55), type: "file", mode: 0o644, data: Buffer.from("110 bytes, 55 characters") },
+    { path: `${"д".repeat(40)}/${"ж".repeat(40)}`, type: "file", mode: 0o644, data: Buffer.from("prefix by bytes") },
+    { path: `dir/${"n".repeat(120)}`, type: "file", mode: 0o644, data: Buffer.from("no split fits") },
+    { path: "far", type: "link", mode: 0o777, linkname: `${"t/".repeat(70)}end` },
+  ];
+
+  test("names and link targets over their field's bytes round-trip whole", () => {
+    expect(unpackTar(packTar(LONG))).toEqual(LONG);
+  });
+
+  test("the system tar reads the same names and targets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tar-long-"));
+    const file = join(dir, "a.tar");
+    writeFileSync(file, packTar([{ path: "d", type: "dir", mode: 0o755 }, { path: "t", type: "dir", mode: 0o755 }, ...LONG]));
+    const out = join(dir, "out");
+    mkdirSync(out);
+    execFileSync("tar", ["-xf", file, "-C", out]);
+    const got = await listTree(out, () => true);
+    for (const e of LONG) {
+      const g = got.find((x) => x.path === e.path);
+      expect(g?.type).toBe(e.type);
+      if (e.type === "file") expect(g?.data).toEqual(e.data);
+      else expect(g?.linkname).toBe(e.linkname);
+    }
+  });
+
+  test("a hard link is read as the file it names", () => {
+    const data = Buffer.from("shared");
+    const buf = packTar([
+      { path: "a", type: "file", mode: 0o644, data },
+      { path: "b", type: "link", mode: 0o644, linkname: "a" },
+    ]);
+    // Rewrite b's header (the third block: a's header, a's data, then b) as
+    // a hard link, as GNU tar writes one, and repair its checksum.
+    const at = 1024;
+    buf[at + 156] = "1".charCodeAt(0);
+    buf.fill(0x20, at + 148, at + 156);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += buf[at + i]!;
+    buf.write(sum.toString(8).padStart(6, "0") + "\0 ", at + 148);
+    const out = unpackTar(buf);
+    expect(out[1]).toEqual({ path: "b", type: "file", mode: 0o644, data });
+  });
+
+  test("the root entry of a real tar of `.` is skipped, not refused", () => {
+    // GNU tar archiving `.` emits the root as its own entry and prefixes
+    // the rest with ./ — the shape copyOut streams out of the sandbox.
+    const buf = packTar([
+      { path: "./", type: "dir", mode: 0o755 },
+      { path: "./src", type: "dir", mode: 0o755 },
+      { path: "./src/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ]);
+    expect(unpackTar(buf)).toEqual([
+      { path: "src", type: "dir", mode: 0o755 },
+      { path: "src/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ]);
+  });
+
+  test("a corrupt or escaping archive is refused", () => {
+    const buf = packTar([{ path: "a", type: "file", mode: 0o644, data: Buffer.from("x") }]);
+    buf[10] = buf[10]! + 1; // break the checksum
+    expect(() => unpackTar(buf)).toThrow(/checksum/);
+    const evil = packTar([{ path: "a", type: "file", mode: 0o644, data: Buffer.from("x") }]);
+    evil.write("../evil", 0);
+    expect(() => unpackTar(evil)).toThrow(/checksum|unsafe/);
+  });
+});
+
+describe("listTree and writeTree", () => {
+  function tree(): string {
+    const root = mkdtempSync(join(tmpdir(), "lima-test-"));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "a\n");
+    writeFileSync(join(root, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    symlinkSync("src/a.ts", join(root, "alias"));
+    execFileSync("mkfifo", [join(root, "pipe")]);
+    return root;
+  }
+
+  test("listTree skips a FIFO, keeps the link a link, and asks keep", async () => {
+    const root = tree();
+    const entries = await listTree(root, (r) => r !== "src");
+    expect(entries.map((e) => `${e.type}:${e.path}`)).toEqual(["link:alias", "file:run.sh"]);
+  });
+
+  test("writeTree writes what listTree read, with copyTree's modes", async () => {
+    const root = tree();
+    const entries = await listTree(root, () => true);
+    const dest = mkdtempSync(join(tmpdir(), "lima-test-out-"));
+    await writeTree(entries, dest, () => true);
+    expect(readFileSync(join(dest, "src", "a.ts"), "utf8")).toBe("a\n");
+    expect(lstatSync(join(dest, "alias")).isSymbolicLink()).toBe(true);
+    // By the execute bit alone (the exact bits depend on the host's umask),
+    // and never a setuid or setgid bit.
+    expect(lstatSync(join(dest, "run.sh")).mode & 0o111).not.toBe(0);
+    expect(lstatSync(join(dest, "src", "a.ts")).mode & 0o111).toBe(0);
+    expect(lstatSync(join(dest, "run.sh")).mode & 0o7000).toBe(0);
+  });
+
+  test("writeTree creates a destination root that does not exist yet", async () => {
+    const dest = join(mkdtempSync(join(tmpdir(), "lima-test-out-")), "fresh", "out");
+    const entries: TarEntry[] = [
+      { path: "sub", type: "dir", mode: 0o755 },
+      { path: "sub/b.ts", type: "file", mode: 0o644, data: Buffer.from("new\n") },
+    ];
+    await writeTree(entries, dest, () => true);
+    expect(readFileSync(join(dest, "sub", "b.ts"), "utf8")).toBe("new\n");
+  });
+
+  test("writeTree will not write through a link planted by an earlier entry", async () => {
+    const dest = mkdtempSync(join(tmpdir(), "lima-test-out-"));
+    const entries: TarEntry[] = [
+      { path: "dir", type: "link", mode: 0o777, linkname: "/tmp" },
+      { path: "dir/evil", type: "file", mode: 0o644, data: Buffer.from("x") },
+    ];
+    await expect(writeTree(entries, dest, () => true)).rejects.toThrow(/non-directory/);
+  });
+});
+
+// A fake for limactl and ssh: records argv, answers by shape.
+function fakeRun(fence: string) {
+  const calls: string[][] = [];
+  const run: RunCmd = (argv) => {
+    calls.push([...argv]);
+    const [, sub] = argv as [string, string];
+    if (argv[0] === "ssh") {
+      const cmd = argv.at(-1)!;
+      if (cmd.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("file\n") } satisfies CmdResult);
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    }
+    if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from(`${fence}\n`) });
+    return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+  };
+  return { calls, run };
+}
+
+describe("defaultRun", () => {
+  test("a child that exits without reading its input rejects, not crashes", async () => {
+    // 8 MiB is far past any pipe buffer: the write meets EPIPE.
+    await expect(defaultRun(["sh", "-c", "exit 0"], { input: Buffer.alloc(8 << 20) })).rejects.toThrow(/EPIPE/);
+  });
+
+  test("output past maxStdout kills the child and rejects", async () => {
+    await expect(defaultRun(["sh", "-c", "head -c 3000000 /dev/zero"], { maxStdout: 1 << 20 })).rejects.toThrow(/exceeds 1048576 bytes/);
+    const r = await defaultRun(["sh", "-c", "printf abc"], { maxStdout: 3 });
+    expect(r.stdout.toString()).toBe("abc");
+  });
+});
+
+describe("LimaSandboxes against a fake limactl", () => {
+  function setup(fence = "-P OUTPUT DROP") {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const { calls, run } = fakeRun(fence);
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    return { home, calls, sandboxes };
+  }
+
+  test("create renders, creates, starts, checks the fence, and destroy deletes", async () => {
+    const { calls, sandboxes } = setup();
+    const sandbox = await sandboxes.create();
+    expect(sandbox.work).toBe("/home/agent/work");
+    expect(calls.map((c) => c.slice(0, 2))).toEqual([
+      ["limactl", "create"],
+      ["limactl", "start"],
+      ["limactl", "shell"],
+      ["ssh", "-F"],
+    ]);
+    expect(calls[0]).toContain("--name");
+    expect(calls[0]).toContain("factory-test-1");
+    // ssh must target the Host block Lima writes, "lima-<instance>".
+    expect(calls[3]).toContain("lima-factory-test-1");
+    // And never reuse Lima's ControlMaster (opened as the sudo user).
+    expect(calls[3]).toContain("ControlPath=none");
+    await sandbox.destroy();
+    await sandbox.destroy(); // safe to call twice: no further calls
+    expect(calls.map((c) => c.slice(0, 2))).toEqual([
+      ["limactl", "create"],
+      ["limactl", "start"],
+      ["limactl", "shell"],
+      ["ssh", "-F"],
+      ["limactl", "stop"],
+      ["limactl", "delete"],
+      // destroy verifies the instance is gone before it believes it.
+      ["limactl", "list"],
+    ]);
+  });
+
+  test("destroy retries when the first delete does not take", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const calls: string[][] = [];
+    let deletes = 0;
+    const run: RunCmd = (argv) => {
+      calls.push([...argv]);
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      if (sub === "delete") deletes++;
+      // The instance survives the first delete; the second one takes.
+      if (sub === "list") return Promise.resolve({ code: 0, stdout: Buffer.from(deletes >= 2 ? "" : "factory-test-1\n") });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    const sandbox = await sandboxes.create();
+    await sandbox.destroy();
+    expect(deletes).toBe(2);
+    expect(calls.map((c) => c.slice(0, 2)).filter((c) => c[1] === "list")).toHaveLength(2);
+  });
+
+  test("children run with the account home pinned, whatever the process env says", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      envs.push(opts?.env);
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      if (sub === "list") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    const saved = process.env.HOME;
+    process.env.HOME = join(home, "hostile");
+    try {
+      const sandbox = await sandboxes.create();
+      await sandbox.destroy();
+    } finally {
+      if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
+    }
+    expect(envs.length).toBeGreaterThan(0);
+    for (const env of envs) {
+      expect(env?.HOME).toBe(home);
+      expect(env?.LIMA_HOME).toBe(join(home, ".lima"));
+    }
+  });
+
+  test("a second destroy awaits the cleanup the first one started", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    let releaseStop: () => void = () => {};
+    const stopHeld = new Promise<void>((r) => { releaseStop = r; });
+    let stops = 0;
+    const run: RunCmd = async (argv) => {
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return { code: 0, stdout: Buffer.alloc(0) };
+      if (sub === "shell") return { code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") };
+      if (sub === "stop") { stops++; await stopHeld; }
+      if (sub === "list") return { code: 0, stdout: Buffer.alloc(0) };
+      return { code: 0, stdout: Buffer.alloc(0) };
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => `factory-test-${++n}` });
+    const sandbox = await sandboxes.create();
+    void sandbox.destroy(); // the abort listener's fire-and-forget call
+    let settled = false;
+    const second = sandbox.destroy().then(() => { settled = true; });
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false); // runJob's finally is still waiting on the cleanup
+    releaseStop();
+    await second;
+    expect(settled).toBe(true);
+    expect(stops).toBe(1); // and the cleanup itself ran exactly once
+  });
+
+  test("a delete that never takes leaves the instance and its directory to Lima", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const lines: string[] = [];
+    const run: RunCmd = (argv) => {
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh") return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      if (sub === "stop" || sub === "delete") return Promise.resolve({ code: 1, stdout: Buffer.alloc(0) });
+      if (sub === "list") return Promise.resolve({ code: 0, stdout: Buffer.from("factory-test-1\n") });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => "factory-test-1", log: (l) => lines.push(l) });
+    const sandbox = await sandboxes.create();
+    const dir = join(home, ".lima", "factory-test-1");
+    mkdirSync(dir, { recursive: true });
+    await sandbox.destroy();
+    // Removing it would hide a running machine from Lima: it stays, and is reported.
+    expect(existsSync(dir)).toBe(true);
+    expect(lines.join("\n")).toMatch(/factory-test-1 is still there after 5/);
+  }, 15_000);
+
+  test("reclaim deletes only the machines of runners that are gone", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const deleted: string[] = [];
+    const live = ["factory-image-build", "other-vm", `factory-${process.pid}-1-aaaaaa`, "factory-222-1-bbbbbb"];
+    const dead = ["factory-111-1-cccccc", "factory-111-2-dddddd"];
+    const run: RunCmd = (argv) => {
+      const [, sub, , name] = argv as [string, string, string, string];
+      if (sub === "list") return Promise.resolve({ code: 0, stdout: Buffer.from([...live, ...dead].filter((n) => !deleted.includes(n)).join("\n")) });
+      if (sub === "delete") deleted.push(name);
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    const sandboxes = new LimaSandboxes({ home, run, log: () => {}, alive: (pid) => pid === 222 });
+    expect(await sandboxes.reclaim()).toEqual(dead);
+    expect(deleted).toEqual(dead);
+  });
+
+  test("copyOut leaves out what the policy prunes, and only that", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const tars: string[] = [];
+    const run: RunCmd = (argv) => {
+      const [, sub] = argv as [string, string];
+      const cmd = argv.at(-1)!;
+      if (argv[0] === "ssh" && cmd.startsWith("tar -cf")) tars.push(cmd);
+      if (argv[0] === "ssh" && cmd.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("dir\n") });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      return Promise.resolve({ code: 0, stdout: packTar([]) });
+    };
+    const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1" }).create();
+    const pruning = Object.assign(() => true, { prune: [".git"] });
+    await sandbox.copyOut("/home/agent/work", join(home, "a"), pruning);
+    await sandbox.copyOut("/home/agent/work", join(home, "b"), () => true);
+    expect(tars).toEqual([tarOut("/home/agent/work", [".git"]), tarOut("/home/agent/work", [])]);
+    expect(tars[1]).not.toContain("--exclude");
+  });
+
+  test("tarOut drops a pruned name at any depth, and nothing that merely resembles it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tar-out-"));
+    for (const d of [".git/objects", "sub/.git", "foo.git"]) mkdirSync(join(dir, d), { recursive: true });
+    for (const f of [".git/objects/o", "sub/.git/y", "foo.git/z", ".gitignore", "a.ts", "sub/b.ts"]) writeFileSync(join(dir, f), f);
+    const archive = execFileSync("sh", ["-c", tarOut(dir, [".git"])], { maxBuffer: 1 << 24 });
+    expect(unpackTar(archive).map((e) => e.path).sort()).toEqual([".gitignore", "a.ts", "foo.git", "foo.git/z", "sub", "sub/b.ts"]);
+    expect(() => tarOut(dir, ["a/b"])).toThrow(/cannot prune/);
+    expect(() => tarOut(dir, [".."])).toThrow(/cannot prune/);
+  });
+
+  test("copyOut bounds the guest's archive", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const bounds: (number | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh" && argv.at(-1)!.startsWith("tar -cf")) bounds.push(opts?.maxStdout);
+      if (argv[0] === "ssh" && argv.at(-1)!.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("dir\n") });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      return Promise.resolve({ code: 0, stdout: packTar([]) });
+    };
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => "factory-test-1", maxArchive: 1234 });
+    const sandbox = await sandboxes.create();
+    await sandbox.copyOut("/home/agent/work", join(home, "out"), () => true);
+    expect(bounds).toEqual([1234]);
+  });
+
+  test("a machine whose fence is not up is destroyed, never handed out", async () => {
+    const { calls, sandboxes } = setup("-P OUTPUT ACCEPT");
+    await expect(sandboxes.create()).rejects.toThrow(/network fence is not up/);
+    expect(calls.map((c) => c.slice(0, 2))).toContainEqual(["limactl", "delete"]);
+  });
+
+  test("a missing image is refused before limactl is called", async () => {
+    const home = mkdtempSync(join(tmpdir(), "lima-home-"));
+    const { calls, run } = fakeRun("-P OUTPUT DROP");
+    const sandboxes = new LimaSandboxes({ home, image: join(home, "nope.qcow2"), run });
+    await expect(sandboxes.create()).rejects.toThrow(/build-image/);
+    expect(calls).toEqual([]);
+  });
+});

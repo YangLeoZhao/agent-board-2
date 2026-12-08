@@ -1,0 +1,59 @@
+#!/bin/bash
+# Builds the prepared image every job starts from:
+#   ~/.factory/lima/factory-base.qcow2   the disk (stock Ubuntu + the
+#                                        toolchain + pinned Claude Code,
+#                                        provisioned by provision-image.sh)
+#   ~/.factory/lima/factory-base.json    what is in it, and when it was built
+#
+# Run on the Mac, as the user the runner runs as (in production
+# fafactoryctory), from this repository's checkout. Needs network: this is
+# the one place installers are reached. A job's network cannot reach them.
+#
+# The pinned Claude Code version is PIN below. The host's installed version
+# is 2.1.337 (setup record, stage 2); the pin is what jobs get, whatever the
+# host later updates to.
+set -euo pipefail
+
+PIN=2.1.337
+NAME=factory-image-build
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LIMA_DIR="$HOME/.factory/lima"
+IMG="$LIMA_DIR/factory-base.qcow2"
+
+command -v limactl >/dev/null || { echo "build-image: limactl is not on PATH" >&2; exit 1; }
+QEMU_IMG="$(command -v qemu-img || true)"
+for p in /usr/local/bin/qemu-img /opt/homebrew/bin/qemu-img; do
+  [ -z "$QEMU_IMG" ] && [ -x "$p" ] && QEMU_IMG="$p"
+done
+[ -n "$QEMU_IMG" ] || { echo "build-image: qemu-img not found (it comes with Lima's qemu)" >&2; exit 1; }
+[ -f "$HOME/.lima/_config/user.pub" ] || { echo "build-image: $HOME/.lima/_config/user.pub is missing; run limactl once first" >&2; exit 1; }
+
+mkdir -p "$LIMA_DIR"
+cleanup() { limactl delete --force "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+cleanup # a leftover from an earlier, failed build
+
+limactl create --name "$NAME" "$HERE/build-template.yaml"
+limactl start "$NAME"
+
+for f in provision-image.sh allowed-hosts.txt factory-net.sh factory-net.service; do
+  limactl copy "$HERE/$f" "$NAME:/tmp/$f"
+done
+limactl copy "$HOME/.lima/_config/user.pub" "$NAME:/tmp/factory-agent.pub"
+if [ -f "$HERE/../fake-agent.ts" ]; then
+  limactl copy "$HERE/../fake-agent.ts" "$NAME:/tmp/fake-agent.ts"
+fi
+
+limactl shell "$NAME" -- sudo bash /tmp/provision-image.sh "$PIN"
+limactl stop "$NAME"
+
+# The instance's diff disk, converted to a standalone image: this file is
+# the base every job instance is created from.
+"$QEMU_IMG" convert -O qcow2 "$HOME/.lima/$NAME/disk" "$IMG.tmp"
+mv "$IMG.tmp" "$IMG"
+printf '{"claude_code": "%s", "image": "factory-base.qcow2", "built_at": "%s"}\n' \
+  "$PIN" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LIMA_DIR/factory-base.json"
+
+cleanup
+trap - EXIT
+echo "build-image: $IMG ($(du -h "$IMG" | awk '{ print $1 }')), Claude Code $PIN"
