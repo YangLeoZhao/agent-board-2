@@ -40,6 +40,32 @@ describe("changedLines", () => {
   test("names the new-side lines each file adds, and nothing for a deleted file", () => {
     expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["new.ts", new Set([1, 2])]]));
   });
+
+  test("handles names with spaces (trailing tab) and C-quoted names", () => {
+    const special = [
+      "diff --git a/a file.txt b/a file.txt",
+      "--- /dev/null",
+      "+++ b/a file.txt\t",
+      "@@ -0,0 +1 @@",
+      "+hi",
+      'diff --git "a/q\\"u\\\\o.ts" "b/q\\"u\\\\o.ts"',
+      "--- /dev/null",
+      '+++ "b/q\\"u\\\\o.ts"',
+      "@@ -0,0 +1 @@",
+      "+quoted",
+      'diff --git "a/caf\\303\\251.ts" "b/caf\\303\\251.ts"',
+      "--- /dev/null",
+      '+++ "b/caf\\303\\251.ts"',
+      "@@ -0,0 +1 @@",
+      "+utf8",
+      "",
+    ].join("\n");
+    expect(changedLines(special)).toEqual(new Map([
+      ["a file.txt", new Set([1])],
+      ['q"u\\o.ts', new Set([1])],
+      ["café.ts", new Set([1])],
+    ]));
+  });
 });
 
 describe("parseReview", () => {
