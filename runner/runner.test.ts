@@ -7,7 +7,14 @@ import { describe, expect, test } from "vitest";
 import { AUTHOR } from "./git.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 
-const T = 30_000;
+// A Lima job spends most of its time booting the machine (~24s on
+// Leo's Mac, measured by lima-check); the local sandbox starts at
+// once. Whole-job time bounds allow for the boot when the suite runs
+// against Lima. What the bounds assert is unchanged: the wall clock
+// kills the session, a lost lease kills the sandbox within one
+// heartbeat of the reply, the report is retried until answered.
+const BOOT = process.env.RUNNER_SANDBOX === "lima" ? 40_000 : 0;
+const T = 30_000 + BOOT;
 const BRANCH = "factory/T12-1";
 
 // Author, committer, parents and the whole message of a pushed commit.
@@ -191,7 +198,7 @@ describe("failed_step", () => {
     const t0 = Date.now();
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
-    expect(Date.now() - t0).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(8_000 + BOOT);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
