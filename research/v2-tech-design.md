@@ -1614,23 +1614,6 @@ what a leak exposes.
 An API key behind a proxy would keep every real credential out of the
 sandbox. That is the trade Leo made in D11, for now.
 
-### 9.3 Prompts and the review
-
-<!-- delete-when: prompts/build.md -->
-
-**Prompts.** `prompts/build.md` and `prompts/review.md`, at most 60 lines each
-under the text budget. A prompt gives the model its task and judgment guidance.
-It never contains a rule the system depends on. Its hash is in the job's
-`inputs`, so every job records exactly which prompt it ran.
-
-**What the review is, and is not.** The review can block: `changes` sends the
-ticket back to `build` on the work budget. Its approval is required
-(`ReviewedMerge`) and is never sufficient: CI on the exact tree, the up-to-date
-check, the owner's approval on owner paths and the owner's ticket approval are
-all required too. An over-strict reviewer costs reworks, which the budget
-bounds and the metrics show. An over-lenient one is caught by CI or not at all,
-which is why the merge gate is execution.
-
 ---
 
 ## 10. GitHub
