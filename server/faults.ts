@@ -21,7 +21,9 @@ export interface Tables {
 interface Candidate {
   readonly subject: string;
   readonly detail: { [key: string]: Json };
-  readonly since: Seq; // the event its condition began with
+  // For a fault resolved by acknowledgement: the event its condition began with.
+  // One raised after it was acknowledged already; it is not raised again.
+  readonly since?: Seq;
 }
 
 interface Condition {
@@ -34,14 +36,14 @@ interface Condition {
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
 const T = (id: TicketId) => `T${id}`;
 const ticketOf = (f: FaultRow, v: Tables) => v.tickets.find((t) => T(t.id) === f.subject);
-const factory = (detail: { [key: string]: Json }, since: Seq): Candidate[] => [{ subject: "factory", detail, since }];
+const factory = (detail: { [key: string]: Json }): Candidate[] => [{ subject: "factory", detail }];
 
 // A ticket waiting in `phase` for `s` seconds; the fault ends when it leaves, or leaves and comes back.
 const waiting = (phase: string, s: (t: Config["timers"]) => number): Condition => ({
   raise: (v, now, timers) =>
     v.tickets
       .filter((t) => t.phase === phase && now - v.ts(t.phase_seq) >= s(timers) * 1000)
-      .map((t) => ({ subject: T(t.id), detail: { ticket: t.id }, since: t.phase_seq })),
+      .map((t) => ({ subject: T(t.id), detail: { ticket: t.id } })),
   ended: (f, v) => {
     const t = ticketOf(f, v);
     return t?.phase !== phase || t.phase_seq > f.raised_seq;
@@ -53,19 +55,19 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     raise: (v) =>
       v.tickets
         .filter((t) => t.phase === "parked" && !t.archived)
-        .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, reason: t.park_reason }, since: t.phase_seq })),
+        .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, reason: t.park_reason } })),
     ended: (f, v) => {
       const t = ticketOf(f, v);
       return t?.phase !== "parked" || t.archived;
     },
   },
   halted: {
-    raise: (v) => (v.factory.halted && v.factory.halt_reason !== "owner" ? factory({ reason: v.factory.halt_reason }, v.factory.halt_seq!) : []),
+    raise: (v) => (v.factory.halted && v.factory.halt_reason !== "owner" ? factory({ reason: v.factory.halt_reason }) : []),
     ended: (_, v) => !v.factory.halted,
   },
   invariant: {
     raise: (v) =>
-      v.factory.halt_reason === "invariant" ? factory({ ...v.invariant! }, v.factory.halt_seq!) : [],
+      v.factory.halt_reason === "invariant" ? factory({ ...v.invariant! }) : [],
     ended: (_, v) => !v.factory.halted,
   },
   "wait-owner": waiting("owner", (t) => t.wait_owner_s),
@@ -75,12 +77,12 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const window = timers.no_runner_s * 1000;
       if (v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at > now - window)) return [];
       const job = v.jobs.find((j) => j.state === "queued" && now - v.ts(j.created_seq) >= window);
-      return job === undefined ? [] : factory({ job: job.id }, 0);
+      return job === undefined ? [] : factory({ job: job.id });
     },
     ended: (f, v) => v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq)),
   },
   "model-account": {
-    raise: (v) => v.runners.filter((r) => r.limited).map((r) => ({ subject: `R${r.id}`, detail: { runner: r.id }, since: 0 })),
+    raise: (v) => v.runners.filter((r) => r.limited).map((r) => ({ subject: `R${r.id}`, detail: { runner: r.id } })),
     ended: (f, v) => !v.runners.some((r) => `R${r.id}` === f.subject && r.limited),
   },
   // A failed Notify is about the alert channel itself: all of them share one subject,
@@ -109,7 +111,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         ? []
         : v.tickets
             .filter((t) => BUSY.has(t.phase) && now - v.lastEvent.get(t.id)!.ts >= timers.stuck_s * 1000)
-            .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase }, since: v.lastEvent.get(t.id)!.seq })),
+            .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;
       return v.lastEvent.get(t.id)!.seq > f.raised_seq;
@@ -135,7 +137,7 @@ export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): Fault
     for (const k of c.raise(v, now, timers)) {
       const same = v.faults.filter((f) => f.class === cls && f.subject === k.subject);
       if (same.some((f) => f.resolved_seq === null) || raised.has(`${cls} ${k.subject}`)) continue;
-      if (c.ended === "ack" && same.some((f) => f.raised_seq > k.since)) continue;
+      if (same.some((f) => k.since !== undefined && f.raised_seq > k.since)) continue;
       raised.add(`${cls} ${k.subject}`);
       out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });
     }
