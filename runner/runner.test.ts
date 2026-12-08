@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
@@ -612,6 +612,42 @@ describe("the lease", () => {
     const sandboxes = watched(local(w), () => lost.abort(), () => undefined, ran);
     await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     expect(ran).toEqual([]);
+  }, T);
+
+  test("a sandbox that cannot yet be destroyed when the lease is lost is destroyed after, and the runner lives on", async () => {
+    const w = await world();
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const lost = new AbortController();
+    const unhandled: unknown[] = [];
+    const record = (e: unknown) => void unhandled.push(e);
+    process.on("unhandledRejection", record);
+    onTestFinished(() => void process.off("unhandledRejection", record));
+    let destroys = 0;
+    const inner = local(w);
+    const sandboxes: Sandboxes = {
+      async create() {
+        const s = await inner.create();
+        const busy: Sandbox = Object.create(s);
+        busy.destroy = () => (++destroys === 1 ? Promise.reject(new Error("busy")) : s.destroy());
+        lost.abort();
+        return busy;
+      },
+    };
+    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+    await new Promise((r) => setImmediate(r));
+    expect(unhandled).toEqual([]);
+    expect(destroys).toBe(2);
+    await nothingLeft(w);
+  }, T);
+
+  test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
+    const w = await world();
+    w.failReports = 2;
+    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 0.2 });
+    await w.run();
+    expect(w.reportAttempts).toBe(3);
+    expect(w.result.failed_step).toBeNull();
+    expect(w.heartbeats).toBeGreaterThan(0);
   }, T);
 });
 

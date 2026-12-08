@@ -57,7 +57,6 @@ export class World {
   failReports = 0; // answer the first N report attempts with 500
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
-  onLiveFalse: number | null = null; // when the server first answered `live: false`
   pulls: Pr[] = [];
   githubToken = "ghs_first";
   githubAuth: string[] = []; // the token on each GitHub call
@@ -198,9 +197,7 @@ export class World {
       }
       if (req.url === "/runner/heartbeat") {
         this.heartbeats++;
-        const r = this.heartbeat();
-        if (!r.live) this.onLiveFalse ??= Date.now();
-        return send(200, r);
+        return send(200, this.heartbeat());
       }
       if (req.url === "/runner/report") {
         if (++this.reportAttempts <= this.failReports) return send(500);
