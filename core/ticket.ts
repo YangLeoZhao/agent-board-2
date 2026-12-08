@@ -234,7 +234,7 @@ export function CiEnv(s: TicketState): TicketState | null {
 }
 
 export function CiAgain(s: TicketState): TicketState | null {
-  if (!(s.phase === "ci" && s.pr === "open" && s.ci === "none" && !s.halted)) return null;
+  if (!(s.phase === "ci" && s.pr === "open" && s.ci === "none" && s.upToDate && !s.halted)) return null;
   return { ...s, ci: "pending" };
 }
 
@@ -267,7 +267,8 @@ export function SlotGrant(s: TicketState): TicketState | null {
 
 // The guard UpdateBranch and UpdateError share.
 const MayUpdate = (s: TicketState): boolean =>
-  s.phase === "merge" && s.pr === "open" && s.ci === "pass" && s.revOk && OwnerDone(s) && !s.upToDate && !s.halted;
+  ((s.phase === "merge" && s.ci === "pass" && s.revOk && OwnerDone(s)) || (s.phase === "ci" && s.ci === "none")) &&
+  s.pr === "open" && !s.upToDate && !s.halted;
 
 export function UpdateBranch(s: TicketState, outcome: UpdateOutcome): TicketState | null {
   if (!MayUpdate(s)) return null;
@@ -276,7 +277,7 @@ export function UpdateBranch(s: TicketState, outcome: UpdateOutcome): TicketStat
     ...s,
     upToDate: true, ...NewHead(), pinned: false,
     ownerOk: outcome === "clean-kept" && s.ownerOk,
-    ...Go("ci", true),
+    ...Go("ci", s.slot),
   };
 }
 

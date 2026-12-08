@@ -273,6 +273,28 @@ describe("6.6 CI fails: four different causes", () => {
     expect(kinds(resumed)).toEqual(["RerunCi"]);
   });
 
+  test("main is broken, then fixed on a new commit: resuming updates the branch instead of rerunning stale CI", () => {
+    const { run, t } = inCi();
+    run.ci(t, "fail", [1]);
+    run.ci(t, "fail", [2]);
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // Fix lands on main: PR is now behind main.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("PrObserved", run.read(t, { main_sha: sha("m1"), behind_by: 1 }));
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "none", up_to_date: false });
+    // Resuming emits UpdateBranch instead of RerunCi on the stale head.
+    const resumed = run.send("Resumed", {});
+    expect(resumed.actions).toEqual(["Resume"]);
+    expect(kinds(resumed)).toEqual(["UpdateBranch"]);
+    // Once GitHub updates the branch, CI runs on the new head containing the fix.
+    const updated = run.send("BranchAnswered", {
+      ticket: t, outcome: "updated", sha: sha("h2"),
+      observation: run.read(t, { head_sha: sha("h2"), main_sha: sha("m1"), behind_by: 0, ci: { sha: sha("h2"), state: "pending", runs: [] } }),
+    });
+    expect(updated.actions).toEqual(["UpdateBranch"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: sha("h2"), ci: "pending", up_to_date: true, slot: false });
+  });
+
   test("CI itself broke: one environment retry", () => {
     const { run, t } = inCi();
     const r = run.ci(t, "error", [1]);

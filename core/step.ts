@@ -586,10 +586,11 @@ function settle(c: Ctx, id: TicketId): void {
     const f = c.factory;
     switch (choice) {
       case "Update":
-        if (!readSinceGrant(t)) return;
+        if (t.phase === "merge" && !readSinceGrant(t)) return;
+        if (f.main_sha === null) return;
         c.tickets[id] = {
           ...t,
-          effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha! }),
+          effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha }),
         };
         return;
       case "RequestMerge":

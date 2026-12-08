@@ -317,9 +317,10 @@ CiEnv ==
     /\ UNCHANGED <<approved, specOk, pr, ciRetried, upToDate, ownerLane, ownerOk,
                    revOk, revAt, pinned, halted, work, cnt, mrec, breach>>
 
-\* A result was thrown away (Baseline): ask for CI again.
+\* A result was thrown away (Baseline) and main did not move: ask for CI again.
+\* If main moved, UpdateBranch brings the fix in first.
 CiAgain ==
-    /\ phase = "ci" /\ pr = "open" /\ ci = "none" /\ ~halted
+    /\ phase = "ci" /\ pr = "open" /\ ci = "none" /\ upToDate /\ ~halted
     /\ ci' = "pending"
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ciRetried,
                    upToDate, ownerLane, ownerOk, revOk, revAt, pinned, slot,
@@ -362,15 +363,20 @@ SlotGrant ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
 
+\* Either the slot holder is behind main, or a ticket resuming from Baseline
+\* needs the fix that landed on main before CI runs again.
+NeedsUpdate ==
+    /\ \/ (phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone)
+       \/ (phase = "ci" /\ ci = "none")
+    /\ pr = "open" /\ ~upToDate /\ ~halted
+
 \* Bring main into the PR: a new head with the same own diff, so the review
 \* stands, and CI runs again. GitHub may dismiss the owner's approval.
-\* Only the slot holder does this, so a waiting ticket spends no CI.
 UpdateBranch ==
-    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ OwnerDone
-    /\ ~upToDate /\ ~halted
+    /\ NeedsUpdate
     /\ \/ /\ upToDate' = TRUE /\ NewHead /\ pinned' = FALSE
           /\ ownerOk' \in {ownerOk, FALSE}
-          /\ Go("ci", TRUE)
+          /\ Go("ci", slot)
           /\ UNCHANGED work
        \/ /\ Rework  \* a conflict: a build resolves it
           /\ UNCHANGED <<upToDate, ci, ciRetried, pinned, ownerOk>>
@@ -380,8 +386,7 @@ UpdateBranch ==
 \* GitHub fails to update the branch for a reason the factory does not model.
 \* That is an environment failure: try again on that budget, then park.
 UpdateError ==
-    /\ phase = "merge" /\ pr = "open" /\ ci = "pass" /\ revOk /\ OwnerDone
-    /\ ~upToDate /\ ~halted
+    /\ NeedsUpdate
     /\ IF envs < MaxEnv
        THEN envs' = envs + 1 /\ UNCHANGED <<phase, job, jobFresh, slot>>
        ELSE Go("parked", FALSE) /\ UNCHANGED envs
