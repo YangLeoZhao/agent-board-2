@@ -145,7 +145,8 @@ export class FakeAlerts implements AlertPort {
     }
     const title = `ALERT: ${fault.class} ${fault.subject}`;
     const open = this.issues.get(title);
-    const issue = open !== undefined && open.open ? open : { number: this.next++, open: true };
+    // The fault's own issue, else the open one with its title, else a new one.
+    const issue = fault.issue_number !== null ? { number: fault.issue_number } : open !== undefined && open.open ? open : { number: this.next++ };
     this.issues.set(title, { number: issue.number, open: fault.resolved_seq === null });
     this.sent.push({ fault: structuredClone(fault), at: this.clock.now() });
     if (this.loseResponse) await new Promise(() => undefined);
