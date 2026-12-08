@@ -297,6 +297,33 @@ describe("a build", () => {
     await w.run();
     expect(w.result).toMatchObject({ pr_number: 58, failed_step: null });
   }, T);
+
+  test("ignored build output does not count toward diff limits and is never pushed", async () => {
+    const w = await world();
+    w.main_sha = w.commit("main", { ".gitignore": "node_modules/\n" });
+    w.grant("build", {
+      write: {
+        "src/b.ts": "ok\n",
+        "node_modules/a.js": "x".repeat(50),
+        "node_modules/b.js": "y".repeat(50),
+        "node_modules/c.js": "z".repeat(50),
+      },
+    }, { max_files: 1, max_bytes: 10 });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    const files = git(w.origin, "ls-tree", "-r", "--name-only", w.result.pushed!).split("\n");
+    expect(files).toContain("src/b.ts");
+    expect(files.some((f) => f.startsWith("node_modules/"))).toBe(false);
+  }, T);
+
+  test("adding a tracked file to .gitignore cannot hide its changes from diff limits", async () => {
+    const w = await world();
+    w.grant("build", {
+      write: { ".gitignore": "src/a.ts\n", "src/a.ts": "0123456789".repeat(5) },
+    }, { max_bytes: 20 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  }, T);
 });
 
 describe("failed_step", () => {
@@ -566,6 +593,21 @@ describe("a review", () => {
     await w.run();
     expect(w.result).toMatchObject({ sha: head, verdict: "approve", findings: [], failed_step: null });
     expect(w.head(BRANCH)).toBe(head);
+  }, T);
+
+  test("accepts findings on files with spaces or characters git quotes", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "a file.txt": "hello\n", 'q"u\\o.ts': "quoted\n" });
+    const review = {
+      verdict: "changes",
+      findings: [
+        { path: "a file.txt", line: 1, text: "space" },
+        { path: 'q"u\\o.ts', line: 1, text: "quoted" },
+      ],
+    };
+    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    expect(w.result).toMatchObject({ sha: head, ...review, failed_step: null });
   }, T);
 });
 

@@ -142,7 +142,8 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await sandbox.copyOut(sandbox.work, out, keepBuild);
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
-      const changed = changes(before, await manifest(git.dir, keepBuild));
+      const ignored = await ignoredPaths(git);
+      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
@@ -335,7 +336,57 @@ async function readRegular(file: string, max: number): Promise<string> {
   }
 }
 
+// Untracked files and wholly-ignored directories git's own ignore rules skip.
+async function ignoredPaths(git: Git): Promise<Set<string>> {
+  const out = await git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+  const ignored = new Set<string>();
+  for (const entry of out.split("\0")) {
+    if (entry === "") continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored;
+}
+
 // ---------------------------------------------------------------- the review file
+
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34 };
+
+function unquoteGitPath(raw: string): string | null {
+  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) return null;
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      const cp = raw.codePointAt(i)!;
+      const full = String.fromCodePoint(cp);
+      bytes.push(...Buffer.from(full, "utf8"));
+      i += full.length - 1;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) return null;
+    if (next >= "0" && next <= "7") {
+      const oct = raw.slice(i, i + 3);
+      if (!/^[0-7]{3}$/.test(oct)) return null;
+      bytes.push(parseInt(oct, 8));
+      i += 2;
+    } else if (C_ESCAPES[next] !== undefined) {
+      bytes.push(C_ESCAPES[next]!);
+    } else {
+      return null;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+// Reads the new-side path from a git diff `+++ ` line: strips the trailing tab
+// git appends for names with spaces, and unquotes C-quoted names (`"b/..."`).
+function parseDiffPath(raw: string): string | null {
+  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
+  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
+  if (path === null || !path.startsWith("b/")) return null;
+  return path.slice(2);
+}
 
 // The new-side lines each file's diff adds: the lines a finding may name.
 export function changedLines(diff: string): Map<string, Set<number>> {
@@ -348,9 +399,9 @@ export function changedLines(diff: string): Map<string, Set<number>> {
       file = null;
       inHunk = false;
     } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = line.slice(4);
-      file = path.startsWith("b/") ? new Set() : null;
-      if (file !== null) lines.set(path.slice(2), file);
+      const path = parseDiffPath(line.slice(4));
+      file = path === null ? null : new Set();
+      if (file !== null && path !== null) lines.set(path, file);
     } else if (line.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       inHunk = m !== null;
