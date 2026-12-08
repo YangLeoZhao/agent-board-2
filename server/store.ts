@@ -305,7 +305,7 @@ const answerOf = (row: SqlRow): Answer => ({
 // What `step` would do with an event now, writing nothing. The timers and the
 // observer apply an event only if this shows it would be taken, or change something.
 export function preview(db: Sql, env: Env, e: Incoming): StepResult {
-  return step(load(db, env), { ...e, seq: nextSeq(db) } as StepEvent);
+  return step(loadForEvent(db, env, e), { ...e, seq: nextSeq(db) } as StepEvent); // what `commit` will load
 }
 
 // Apply one event. A repeated `dedup` key writes nothing and gets the first answer.
