@@ -96,6 +96,8 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
     await mkdir(d.workDir, { recursive: true });
     return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
   } finally {
+    // The signal outlives the job: it joins the runner's stop.
+    d.signal.removeEventListener("abort", kill);
     await (sandbox as Sandbox | null)?.destroy();
     await rm(d.workDir, { recursive: true, force: true });
   }

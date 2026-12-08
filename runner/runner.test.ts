@@ -2,6 +2,7 @@
 // and the scripted agent. No model and no network.
 
 import { execFileSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -676,6 +677,14 @@ describe("the lease", () => {
     void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
     await expect(runJob(jobDeps(w, grant, local(w), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
     await nothingLeft(w, pidfile);
+  }, T);
+
+  test("a job leaves no listener on its signal, which lives on with the runner's stop", async () => {
+    const w = await world();
+    const grant = w.grant("build", {});
+    const signal = AbortSignal.any([new AbortController().signal, new AbortController().signal]);
+    expect(await runJob(jobDeps(w, grant, local(w), signal))).toMatchObject({ failed_step: null });
+    expect(getEventListeners(signal, "abort")).toEqual([]);
   }, T);
 
   test("a lease lost while the PR is being opened ends in LeaseLost", async () => {
