@@ -230,6 +230,11 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(capped.rows).toHaveLength(2);
     expect(capped.truncated).toBe(true);
 
+    // Byte cap counts UTF-8 bytes and refuses even an oversized first row.
+    const multiByte = runReadOnlySql(w.db, "SELECT '🚀🚀🚀🚀🚀' AS s", [], { maxBytes: 25 });
+    expect(multiByte.rows).toEqual([]);
+    expect(multiByte.truncated).toBe(true);
+
     expect(() => assertReadOnlySql("REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("INSERT OR REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("WITH cte AS (SELECT 1) REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);

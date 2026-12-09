@@ -379,6 +379,7 @@ export function runReadOnlySql(
     if (after !== before) {
       throw new ReadOnlySqlError("read-only SQL must not modify the database");
     }
+    const encoder = new TextEncoder();
     const rows: SqlRow[] = [];
     let bytes = 2; // "[]"
     let truncated = false;
@@ -387,8 +388,8 @@ export function runReadOnlySql(
         truncated = true;
         break;
       }
-      const size = JSON.stringify(r).length + 1;
-      if (bytes + size > maxBytes && rows.length > 0) {
+      const size = encoder.encode(JSON.stringify(r)).byteLength + (rows.length > 0 ? 1 : 0);
+      if (bytes + size > maxBytes) {
         truncated = true;
         break;
       }
