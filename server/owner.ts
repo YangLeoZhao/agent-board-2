@@ -1,0 +1,156 @@
+// The owner's door: commands and reads over HTTP. The browser is signed in by
+// Cloudflare Access; the command line (scripts/factory) sends a bearer token whose
+// SHA-256 the Worker holds. A command becomes one event, with its Idempotency-Key as
+// the event's `dedup`. Whether it is taken is `step`'s to say: a refusal is a rejected
+// event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
+// the words of the design (`ownerRefusal`). Every answer to a command is read back from
+// its event, so a repeated key gets the first answer, whatever its body.
+import { ownerRefusal, waitingOn } from "../core/step.ts";
+import type { Actor, Event, FactoryRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
+import type { Factory } from "./do.ts";
+import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
+import { byId, factoryRow, row, type Incoming } from "./store.ts";
+import type { Sql } from "./sql.ts";
+
+export interface OwnerAuth {
+  readonly access: AccessConfig;
+  readonly token_hash: Hash; // SHA-256 of the command line's bearer token
+}
+
+// A runner not seen for this long is offline (design §3.6).
+export const ONLINE_MS = 120_000;
+const EVENTS_PAGE = 500;
+
+// The owner, or null. An Access token, when one is sent, must be valid: a bad one is not
+// passed over for the bearer token.
+async function who(req: Request, auth: OwnerAuth, now: Ts): Promise<Actor | null> {
+  const jwt = req.headers.get("cf-access-jwt-assertion");
+  if (jwt !== null) return (await accessOwner(jwt, auth.access, now)) ? `owner:${auth.access.email}` : null;
+  const token = bearer(req);
+  return token !== null && sameText(await sha256Hex(token), auth.token_hash) ? "owner:cli" : null;
+}
+
+// ------------------------------------------------------------------ commands
+
+type Build = (id: number, body: Record<string, unknown>) => Event;
+interface Command {
+  readonly method: string;
+  readonly path: RegExp; // the id, if any, is its first group
+  readonly body: Check;
+  readonly ticket: boolean; // the id is a ticket's: the event is filed under it
+  readonly build: Build;
+}
+
+const none = shaped({});
+const COMMANDS: readonly Command[] = [
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text }),
+    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string } }) },
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text }),
+    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string } }) },
+  { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
+    build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
+  { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,
+    build: (id) => ({ kind: "Stopped", payload: { ticket: id } }) },
+  { method: "POST", path: /^\/tickets\/([^/]+)\/archive$/, ticket: true, body: none,
+    build: (id) => ({ kind: "TicketArchived", payload: { ticket: id } }) },
+  { method: "POST", path: /^\/factory\/halt$/, ticket: false, body: shaped({ note: maybe(text) }, ["note"]),
+    build: (_, b) => ({ kind: "Halted", payload: { reason: "owner", note: (b.note ?? null) as string | null } }) },
+  { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: none,
+    build: () => ({ kind: "Resumed", payload: {} }) },
+  { method: "POST", path: /^\/faults\/([^/]+)\/ack$/, ticket: false, body: none,
+    build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
+  // The credential is made by the owner's client: only its hash ever reaches the server.
+  { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text }),
+    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string } }) },
+  { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
+    build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
+];
+
+// The answer to the command logged at `seq`.
+function answer(db: Sql, seq: Seq): Response {
+  const e = db.exec("SELECT kind, ticket_id, payload, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
+  const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
+  if (e.rejected !== null) {
+    const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
+    return json(409, { seq, rejected: e.rejected, why: stood === null ? null : ownerRefusal(event, stood) });
+  }
+  if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
+  if (event.kind === "RunnerRegistered") {
+    return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
+  }
+  return json(200, { seq });
+}
+
+async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
+  const key = req.headers.get("idempotency-key");
+  if (key === null || !/^[\x21-\x7e]{1,200}$/.test(key)) return json(400, { error: "Idempotency-Key: 1 to 200 printable characters" });
+  const body = req.method === "DELETE" ? {} : await objectBody(req);
+  if (body instanceof Response) return body;
+  if (!c.body(body)) return json(400, { error: "body does not have this command's fields" });
+  const e = c.build(id, body);
+  const a = await f.submit({ ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup: `owner:${key}`, ...e } as Incoming);
+  return answer(f.x.db, a.seq);
+}
+
+// ------------------------------------------------------------------ reads
+
+function seenRunners(db: Sql, now: Ts): RunnerRow[] {
+  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1 AND last_seen_at > ?", [now - ONLINE_MS]));
+}
+
+function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly RunnerRow[]) {
+  const job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
+  return { ...t, waiting: waitingOn(t, f, job, seen) };
+}
+
+function events(db: Sql, where: string, params: readonly (number | string)[]) {
+  return db.exec(`SELECT seq, ts, kind, actor, ticket_id, job_id, payload, actions, rejected FROM events WHERE ${where} ORDER BY seq LIMIT ${EVENTS_PAGE}`, params)
+    .map((e) => ({ ...e, payload: JSON.parse(e.payload as string), actions: JSON.parse(e.actions as string) }));
+}
+
+function read(f: Factory, path: string, query: URLSearchParams): Response {
+  const { db } = f.x;
+  const now = f.x.clock.now();
+  const [, top, idText, more] = path.split("/");
+  const id = idOf(idText);
+  if (top === "tickets" && idText === undefined) {
+    const fr = factoryRow(db);
+    const seen = seenRunners(db, now);
+    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets")).map((t) => withWaiting(db, t, fr, seen)) });
+  }
+  if (top === "tickets" && id !== null && more === undefined) {
+    const t = row<TicketRow>(db, "tickets", id);
+    if (t === undefined) return json(404, { error: "no such ticket" });
+    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), events: events(db, "ticket_id = ?", [id]) });
+  }
+  if (top === "jobs" && id !== null && more === undefined) {
+    const j = row<JobRow>(db, "jobs", id);
+    return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
+  }
+  if (path === "/factory") return json(200, { factory: factoryRow(db) });
+  if (path === "/faults") return json(200, { faults: Object.values(byId(db, "faults")) });
+  if (path === "/events") {
+    const after = query.get("after") ?? "0";
+    if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });
+    return json(200, { events: events(db, "seq > ?", [Number(after)]) });
+  }
+  return json(404, { error: "no such read" });
+}
+
+// ------------------------------------------------------------------ the door
+
+export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
+  const actor = await who(req, auth, f.x.clock.now());
+  if (actor === null) return json(401, { error: "not signed in" });
+  if (req.method === "GET") return read(f, url.pathname, url.searchParams);
+  for (const c of COMMANDS) {
+    const m = c.path.exec(url.pathname);
+    if (m === null || c.method !== req.method) continue;
+    const id = m[1] === undefined ? 0 : idOf(m[1]);
+    return id === null ? json(404, { error: "no such id" }) : command(f, actor, c, id, req);
+  }
+  return json(404, { error: "no such command" });
+}

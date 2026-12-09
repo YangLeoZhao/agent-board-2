@@ -113,8 +113,8 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
 
     const before = run.state;
     const late = run.send("JobReported", {
-      job: j, token: t91, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { head_sha: sha("zzz") }),
+      job: j, token: t91, runner: 1, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { head_sha: sha("zzz") }), diff: null,
     });
     expect(late.rejected).toBe("stale-token");
     expect(run.state).toBe(before);
@@ -123,7 +123,7 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
     expect(run.ticket(t)).toMatchObject({ job_fresh: false, ci: "pending", head_sha: sha("zzz") });
 
     const failed = run.send("JobReported", {
-      job: j, token: t95, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null,
+      job: j, token: t95, runner: 2, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null, diff: null,
     });
     expect(failed.actions).toEqual(["Deliver", "BuildEnvFail"]);
     expect(run.job(j)).toMatchObject({ state: "queued", gen: 2 });
@@ -476,8 +476,8 @@ describe("6.8 crashes and lost answers", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const report = {
-      job: j.id, token: j.token!, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }),
+      job: j.id, token: j.token!, runner: 1, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }), diff: null,
     };
     expect(run.send("JobReported", report).actions).toEqual(["Deliver", "BuildPush"]);
     const before = run.state;
@@ -631,7 +631,7 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, observation: null,
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
       result: { sha: sha("other"), verdict: "approve", findings: [], failed_step: null, note: null, usage: null },
     });
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);

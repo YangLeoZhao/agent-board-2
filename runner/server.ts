@@ -1,4 +1,4 @@
-// The runner's side of the protocol in design §7.2. The server never calls a
+// The runner's side of the protocol of server/runner-api.ts. The server never calls a
 // runner. A thrown error is "no answer": the caller asks again.
 
 import type {

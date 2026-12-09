@@ -2,10 +2,11 @@
 // Durable Object's logic (server/do.ts) without workerd. Helpers drive a ticket
 // along the straight path as core/test/fixture.ts does for `step`, but through
 // `submit`, and keep the fake GitHub's PR in step with what was pushed.
+import { createHash } from "node:crypto";
 import type { AlertPort, Clock, GitHubPort } from "../../core/ports.ts";
 import { fp, initial, reading, sha } from "../../core/test/fixture.ts";
 import type {
-  EffectPayloads, EffectRow, EventKind, EventPayloads, FaultRow, GitHubGrant, Observation, Sha, TicketId, Ts,
+  ChangedFile, EffectPayloads, EffectRow, EventKind, EventPayloads, FaultRow, GitHubGrant, JobKind, Observation, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import { Factory } from "../do.ts";
 import type { Sql } from "../sql.ts";
@@ -33,7 +34,7 @@ export function gate<V = void>(): { promise: Promise<V>; open: (v: V) => void; f
   return { promise, open, fail };
 }
 
-type Method = Exclude<keyof GitHubPort, "mintToken">;
+type Method = keyof GitHubPort;
 
 export class FakeGitHub implements GitHubPort {
   readonly calls: { method: Method; arg: unknown }[] = [];
@@ -115,8 +116,22 @@ export class FakeGitHub implements GitHubPort {
     if (this.loseStatusResponse) await new Promise(() => undefined);
   }
 
-  mintToken(): Promise<GitHubGrant> {
-    throw new Error("not used by the server's timers or effects");
+  // The lines each head changes, as a review's findings are checked against them.
+  readonly diffs = new Map<Sha, ChangedFile[]>();
+
+  async changedLines(head: Sha): Promise<ChangedFile[]> {
+    await this.enter("changedLines", head);
+    const d = this.diffs.get(head);
+    if (d === undefined) throw new Error(`no diff for ${head}`);
+    return structuredClone(d);
+  }
+
+  // Each grant is a new token, which expires at `expires`.
+  expires: Ts = 4_000_000;
+
+  async mintToken(kind: JobKind): Promise<GitHubGrant> {
+    await this.enter("mintToken", kind);
+    return { token: `gh-${kind}-${this.count("mintToken")}`, expires: this.expires };
   }
 }
 
@@ -168,6 +183,10 @@ export interface Logged {
 
 export const ENV: Env = { config: initial().config, prompts: initial().prompts };
 
+// Runner i's credential as the owner's client would make it, and the hash the server keeps.
+export const credential = (i: number): string => `runner-${i}-test-credential`;
+export const credentialHash = (i: number): string => createHash("sha256").update(credential(i)).digest("hex");
+
 export class World {
   readonly clock = new VirtualClock();
   readonly github = new FakeGitHub();
@@ -191,7 +210,7 @@ export class World {
 
   async start(runners = 1): Promise<this> {
     await this.factory.start();
-    for (let i = 1; i <= runners; i++) await this.send("RunnerRegistered", { name: `r${i}` });
+    for (let i = 1; i <= runners; i++) await this.send("RunnerRegistered", { name: `r${i}`, token_hash: credentialHash(i) });
     return this;
   }
 
@@ -263,8 +282,8 @@ export class World {
     };
     this.github.prs.set(pr, o);
     await this.send("JobReported", {
-      job: j.id, token: j.token!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null }, observation: o,
-    }, "runner:1");
+      job: j.id, token: j.token!, runner: j.runner_id!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null }, observation: o, diff: null,
+    }, `runner:${j.runner_id}`);
   }
 
   async ciPass(id: TicketId): Promise<void> {
@@ -275,9 +294,9 @@ export class World {
   async review(id: TicketId, verdict: "approve" | "changes" = "approve"): Promise<void> {
     const j = this.state.jobs[this.ticket(id).job_id!]!;
     await this.send("JobReported", {
-      job: j.id, token: j.token!, observation: null,
+      job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: [{ path: "a.ts", lines: [1] }],
       result: { sha: j.head_at_lease!, verdict, findings: [{ path: "a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
-    }, "runner:1");
+    }, `runner:${j.runner_id}`);
   }
 
   // Approve, build, CI, review: the ticket waits in `merge` for the reading after its slot grant.

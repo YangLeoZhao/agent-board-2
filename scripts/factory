@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+// The owner's commands (server/owner.ts) from a terminal. Prints the server's answer;
+// exits 1 unless it was taken. The token is read from a file, never from the command
+// line, and is sent only as a header.
+//
+//   FACTORY_URL         the Worker, e.g. https://factory.example.workers.dev
+//   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
+//   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const USAGE = `usage: scripts/factory <command>
+  get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
+  create <title> <body-file|->        edit <id> <version> <title> <body-file|->
+  approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
+  halt [note]                         resume
+  runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
+                                      and registers only its SHA-256
+  runner-disable <id>`;
+
+const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
+
+function credential(file) {
+  try {
+    writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e; // made by an earlier run: send the same hash again
+  }
+  return createHash("sha256").update(readFileSync(file, "utf8").trim()).digest("hex");
+}
+
+const COMMANDS = {
+  get: (path) => ["GET", path],
+  create: (title, file) => ["POST", "tickets", { title, body: text(file) }],
+  edit: (id, version, title, file) => ["PUT", `tickets/${id}`, { version: Number(version), title, body: text(file) }],
+  approve: (id, spec_hash) => ["POST", `tickets/${id}/approve`, { spec_hash }],
+  stop: (id) => ["POST", `tickets/${id}/stop`, {}],
+  archive: (id) => ["POST", `tickets/${id}/archive`, {}],
+  ack: (id) => ["POST", `faults/${id}/ack`, {}],
+  halt: (...note) => ["POST", "factory/halt", note.length === 0 ? {} : { note: note.join(" ") }],
+  resume: () => ["POST", "factory/resume", {}],
+  "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file) }],
+  "runner-disable": (id) => ["DELETE", `runners/${id}`],
+};
+
+const [name, ...args] = process.argv.slice(2);
+const command = Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
+const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
+if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
+  console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
+  process.exit(2);
+}
+const [method, path, body] = command(...args);
+const headers = { authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}` };
+if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
+if (body !== undefined) headers["content-type"] = "application/json";
+const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
+let res;
+try {
+  res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+} catch (e) {
+  console.error(`no answer: ${e.message}.${again}`);
+  process.exit(1);
+}
+console.log(await res.text());
+if (res.status >= 500) console.error(`the server failed.${again}`);
+process.exit(res.ok ? 0 : 1);

@@ -1,0 +1,530 @@
+// The runner's door: lease, heartbeat and report against a factory
+// with fake ports. Every answer is read back through the runner's own parsers
+// (runner/replies.ts): the server must say exactly what the runner takes.
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { sha } from "../core/test/fixture.ts";
+import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
+import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
+import { LEASE_WAIT_MS, REFRESH_MS, RunnerApi } from "./runner-api.ts";
+import { OWNER_TOKEN } from "./test/access.ts";
+import { ENV, World, credential, gate } from "./test/world.ts";
+
+interface Reply {
+  status: number;
+  body: any;
+}
+
+let api: RunnerApi;
+
+async function post(path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${credential(1)}` }, url = `http://factory${path}`): Promise<Reply> {
+  const res = await api.handle(new Request(url, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
+  return { status: res.status, body: res.status === 204 ? null : await res.json() };
+}
+const as = (runner: number) => ({ authorization: `Bearer ${credential(runner)}` });
+
+// A lease request that finds work at once, parsed as the runner parses it.
+async function lease(runner = 1) {
+  const r = await post("/runner/lease", { limited: false }, as(runner));
+  expect(r.status).toBe(200);
+  return parseLeaseGrant(r.body, ENV.config);
+}
+const heartbeat = async (job: number, token: number, runner = 1) => parseHeartbeatReply((await post("/runner/heartbeat", { job, token }, as(runner))).body);
+const report = async (job: number, token: number, result: BuildResult | ReviewResult, runner = 1) => {
+  const r = await post("/runner/report", { job, token, result }, as(runner));
+  expect(r.status).toBe(200);
+  return parseReportReply(r.body);
+};
+
+// A lease request, and a promise that it is waiting: a wait sets the alarm.
+function waiting(w: World, runner = 1): { reply: Promise<Reply>; waits: () => Promise<void> } {
+  const alarms = w.alarms.length;
+  const reply = post("/runner/lease", { limited: false }, as(runner));
+  return { reply, waits: () => vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms)) };
+}
+
+// A lease request that waits: answered once the clock reaches its deadline and the alarm runs.
+async function leaseTimesOut(w: World, runner = 1): Promise<Reply> {
+  const until = w.clock.now() + LEASE_WAIT_MS;
+  const { reply, waits } = waiting(w, runner);
+  await waits();
+  w.clock.t = until;
+  await w.alarm();
+  return reply;
+}
+
+async function world(runners = 2): Promise<World> {
+  const w = await new World().start(runners);
+  await w.send("MainObserved", w.github.main, "github");
+  api = new RunnerApi(w.factory);
+  return w;
+}
+
+const pushed = (head: string, pr: number): BuildResult => ({ pushed: head, pr_number: pr, failed_step: null, note: "done", usage: null });
+const reviewed = (head: string, verdict: "approve" | "changes", findings: ReviewResult["findings"]): ReviewResult =>
+  ({ sha: head, verdict, findings, failed_step: null, note: null, usage: { input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 } });
+
+// The ticket's build, leased to the runner, pushed and reported through the door: its review is queued.
+async function toReview(w: World, t: TicketId, runner = 1): Promise<void> {
+  await w.approve(t);
+  const token = await w.lease(t, runner);
+  w.github.prs.set(50 + t, { ...w.sync(t), pr_number: 50 + t, head_sha: sha(`h${t}`), diff_fp: sha(`fp${t}`), behind_by: 0 });
+  expect(await report(w.ticket(t).job_id!, token, pushed(sha(`h${t}`), 50 + t), runner)).toEqual({ accepted: true });
+  await w.ciPass(t);
+  expect(w.ticket(t).phase).toBe("review");
+}
+
+describe("who may call", () => {
+  let w: World;
+  beforeEach(async () => {
+    w = await world();
+    await w.approve(await w.create());
+  });
+
+  test.each([
+    ["no credential", {}],
+    ["an unknown credential", { authorization: "Bearer runner-9-test-credential" }],
+    ["a credential without Bearer", { authorization: credential(1) }],
+    ["the owner's token", { authorization: `Bearer ${OWNER_TOKEN}` }],
+    ["a runner's stored hash, sent as its credential", "hash"],
+    ["an Access token", { "cf-access-jwt-assertion": "a.b.c" }],
+  ])("%s is refused on every call, and nothing is recorded", async (_, h) => {
+    const headers = h === "hash" ? { authorization: `Bearer ${w.state.runners[1]!.token_hash}` } : (h as Record<string, string>);
+    const events = w.events().length;
+    for (const [path, body] of [["/runner/lease", { limited: false }], ["/runner/heartbeat", { job: 1, token: 1 }], ["/runner/report", { job: 1, token: 1, result: pushed(sha("x"), 1) }]] as const) {
+      expect((await post(path, body, headers)).status).toBe(401);
+    }
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.runners[1]!.last_seen_at).toBe(null);
+  });
+
+  test("a credential in the URL is never read", async () => {
+    expect((await post("/runner/lease", { limited: false }, {}, `http://factory/runner/lease?token=${credential(1)}`)).status).toBe(401);
+  });
+
+  test("only POST, and only the three calls", async () => {
+    for (const [method, path] of [["GET", "/runner/lease"], ["PUT", "/runner/report"], ["POST", "/runner/other"], ["POST", "/runner/hasOwnProperty"]] as const) {
+      const res = await api.handle(new Request(`http://factory${path}`, { method, headers: as(1), body: method === "GET" ? null : "{}" }));
+      expect([path, res.status]).toEqual([path, 404]);
+    }
+  });
+
+  test("a disabled runner is given no work", async () => {
+    await w.send("RunnerDisabled", { runner: 1 });
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.events("LeaseGranted")).toEqual([]);
+  });
+
+  test.each([
+    ["not JSON", "/runner/lease", "{"],
+    ["limited not a boolean", "/runner/lease", { limited: "no" }],
+    ["an extra field", "/runner/lease", { limited: false, runner: 2 }],
+    ["a job that is not a number", "/runner/heartbeat", { job: "1", token: 1 }],
+    ["a token of 0", "/runner/heartbeat", { job: 1, token: 0 }],
+    ["no result", "/runner/report", { job: 1, token: 1 }],
+    ["a result of neither kind", "/runner/report", { job: 1, token: 1, result: { pushed: null } }],
+    ["a build result with a review's field", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), verdict: "approve" } }],
+    ["an unknown failed step", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), failed_step: "disk" } }],
+    ["a push step on a review", "/runner/report", { job: 1, token: 1, result: { ...reviewed(sha("x"), "approve", []), failed_step: "push" } }],
+    ["a finding with line 0", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 0, text: "t" }]) }],
+    ["a finding with an extra field", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 1, text: "t", severity: 1 } as never]) }],
+    ["usage with a negative count", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), usage: { input: -1, output: 0, cache_read: 0, cache_write: 0, turns: 0 } } }],
+  ])("a body with %s is refused before any event", async (_, path, body) => {
+    const events = w.events().length;
+    expect((await post(path, body)).status).toBe(400);
+    expect(w.events()).toHaveLength(events);
+  });
+});
+
+describe("lease", () => {
+  test("grants a build as the runner parses it, with a GitHub token made for its kind, and marks the runner seen", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    const j = w.state.jobs[g.job]!;
+    expect(g).toEqual({
+      job: j.id, token: j.token, kind: "build", inputs: j.inputs, head_at_lease: null, main_sha: w.state.factory.main_sha,
+      github: { token: "gh-build-1", expires: w.github.expires }, heartbeat_s: ENV.config.timers.heartbeat_s,
+    });
+    expect(j).toMatchObject({ state: "leased", runner_id: 1 });
+    expect(w.events().at(-1)).toMatchObject({ kind: "LeaseGranted", actor: "runner:1", rejected: null });
+    expect(w.state.runners[1]!.last_seen_at).toBe(w.clock.now());
+  });
+
+  test("gives a review before an older build, and the oldest of each kind first", async () => {
+    const w = await world(3);
+    const a = await w.create();
+    const b = await w.create();
+    const c = await w.create();
+    await w.approve(a); // the oldest build
+    await toReview(w, b, 2); // b's build is leased past a's, then its review is queued
+    await w.approve(c);
+    const first = await lease(1);
+    expect([first.kind, first.inputs.ticket.id]).toEqual(["review", b]);
+    const second = await lease(3);
+    expect([second.kind, second.inputs.ticket.id]).toEqual(["build", a]);
+    expect(w.github.calls.filter((x) => x.method === "mintToken").map((x) => x.arg)).toEqual(["review", "build"]);
+  });
+
+  test("a review's grant names the head it reviews", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const g = await lease(2);
+    expect([g.kind, g.head_at_lease, g.github.token]).toEqual(["review", sha(`h${t}`), "gh-review-1"]);
+  });
+
+  test("answers 204 while halted, after waiting, and makes no GitHub token", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    await w.send("Halted", { reason: "owner", note: null });
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(w.events("LeaseGranted")).toEqual([]);
+  });
+
+  test("waits up to 25 seconds: an alarm before then does not end the wait", async () => {
+    const w = await world();
+    const until = w.clock.now() + LEASE_WAIT_MS;
+    const { reply: p, waits } = waiting(w);
+    await waits();
+    let done = false;
+    void p.then(() => (done = true));
+    w.clock.t = until - 1;
+    await w.alarm();
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    w.clock.t = until;
+    await w.alarm();
+    expect((await p).status).toBe(204);
+  });
+
+  test("a job queued while a lease request waits is granted to it at once", async () => {
+    const w = await world();
+    const t = await w.create();
+    const { reply: p, waits } = waiting(w);
+    await waits();
+    await w.approve(t);
+    const r = await p;
+    expect(r.status).toBe(200);
+    expect(r.body.inputs.ticket.id).toBe(t);
+  });
+
+  test("grants nothing until main has been read: a grant names main's head", async () => {
+    const w = await new World().start(1);
+    api = new RunnerApi(w.factory);
+    await w.approve(await w.create());
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(w.state.factory.main_sha).not.toBe(null); // that alarm read main: a ticket is busy
+    expect((await lease()).kind).toBe("build");
+  });
+
+  test("a runner that holds a lease is given no second job", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    await w.approve(await w.create());
+    await lease();
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.github.count("mintToken")).toBe(1);
+  });
+
+  test("a failure to make the GitHub token spends no lease", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    w.github.failures.mintToken = 1;
+    await expect(post("/runner/lease", { limited: false })).rejects.toThrow("mintToken failed");
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ state: "queued", gen: 0 });
+    expect(w.events("LeaseGranted")).toEqual([]);
+    expect((await lease()).job).toBe(w.ticket(t).job_id);
+  });
+
+  test("a job taken by another runner while the token was made is not granted: the next one is", async () => {
+    const w = await world(3);
+    const a = await w.create();
+    const b = await w.create();
+    await w.approve(a);
+    await w.approve(b);
+    const minting = gate();
+    w.github.gates.mintToken = minting.promise;
+    const p = post("/runner/lease", { limited: false });
+    await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
+    await w.lease(a, 2); // runner 2 takes a's job meanwhile
+    minting.open();
+    const r = await p;
+    expect(r.body.inputs.ticket.id).toBe(b);
+    expect(w.state.jobs[r.body.job]).toMatchObject({ state: "leased", runner_id: 1, token: r.body.token });
+    expect(w.github.count("mintToken")).toBe(2);
+  });
+
+  test("the token and head are the ones current when the lease is recorded", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const minting = gate();
+    w.github.gates.mintToken = minting.promise;
+    const p = post("/runner/lease", { limited: false });
+    await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
+    await w.approve(await w.create());
+    await w.lease(2, 2); // another lease takes a token meanwhile
+    minting.open();
+    const r = await p;
+    expect(r.body.token).toBe(2);
+    expect(r.body.inputs.ticket.id).toBe(t);
+  });
+});
+
+describe("a limited runner", () => {
+  test("is recorded as limited once, given no job, and its waiting tickets say runner:model-limit", async () => {
+    const w = await world(1);
+    const t = await w.create();
+    await w.approve(t);
+    for (let i = 0; i < 3; i++) expect((await post("/runner/lease", { limited: true })).status).toBe(204);
+    expect(w.events("RunnerLimited")).toMatchObject([{ actor: "runner:1", rejected: null }]);
+    expect(w.events().filter((e) => e.rejected !== null)).toEqual([]);
+    expect(w.events("LeaseGranted")).toEqual([]);
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(w.state.runners[1]).toMatchObject({ limited: true, last_seen_at: w.clock.now() });
+    const { waitingOn } = await import("../core/step.ts");
+    expect(waitingOn(w.ticket(t), w.state.factory, w.state.jobs[w.ticket(t).job_id!]!, [w.state.runners[1]!]).on).toBe("runner:model-limit");
+  });
+
+  test("is recovered by its first request without the flag, which can then be granted work", async () => {
+    const w = await world(1);
+    await w.approve(await w.create());
+    await post("/runner/lease", { limited: true });
+    expect((await lease()).kind).toBe("build");
+    await w.alarm();
+    expect(w.events("RunnerRecovered")).toMatchObject([{ actor: "runner:1", rejected: null }]);
+    expect(w.state.runners[1]!.limited).toBe(false);
+    await leaseTimesOut(w);
+    expect(w.events("RunnerRecovered")).toHaveLength(1);
+    expect(w.events().filter((e) => e.rejected !== null)).toEqual([]);
+  });
+});
+
+describe("heartbeat", () => {
+  test("keeps the lease live, and hands over a fresh GitHub token only when the runner's is within 10 minutes of expiring", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    w.github.expires = w.clock.now() + REFRESH_MS + 30_000;
+    const g = await lease();
+    w.clock.advance(29_999);
+    expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: null });
+    expect(w.state.jobs[g.job]!.expires_at).toBe(w.clock.now() + 120_000);
+    w.clock.advance(1);
+    w.github.expires = w.clock.now() + 3_600_000;
+    expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: { token: "gh-build-2", expires: w.github.expires } });
+    expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: null });
+  });
+
+  test("after the server restarts, hands over a fresh token, since it no longer knows the old one's expiry", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    api = new RunnerApi(w.restart());
+    expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: { token: "gh-build-2", expires: w.github.expires } });
+  });
+
+  test("a failure to make a fresh token still keeps the lease live, and the next heartbeat tries again", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    w.github.expires = w.clock.now();
+    const g = await lease();
+    w.github.failures.mintToken = 1;
+    w.clock.advance(30_000);
+    expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: null });
+    expect(w.state.jobs[g.job]!.expires_at).toBe(w.clock.now() + 120_000);
+    expect((await heartbeat(g.job, g.token)).live).toBe(true);
+    expect(w.github.count("mintToken")).toBe(3);
+  });
+
+  test("is not live for a dead token, another runner's lease, or a job never leased, and moves nothing", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    const expires = w.state.jobs[g.job]!.expires_at;
+    w.clock.advance(1000);
+    expect(await heartbeat(g.job, g.token + 1)).toEqual({ live: false });
+    expect(await heartbeat(g.job, g.token, 2)).toEqual({ live: false });
+    expect(await heartbeat(99, g.token)).toEqual({ live: false });
+    expect(w.state.jobs[g.job]!.expires_at).toBe(expires);
+    expect(w.state.runners[2]!.last_seen_at).toBe(null);
+  });
+});
+
+describe("report", () => {
+  test("a push is taken with the server's reading of its PR attached", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    const pr = w.sync(t, { pr_number: 77, head_sha: sha("h"), diff_fp: sha("fp") });
+    w.github.prs.set(77, pr);
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: true });
+    expect(w.events().at(-1)).toMatchObject({
+      kind: "JobReported", actor: "runner:1", dedup: `report:1:${g.job}:${g.token}`, actions: ["Deliver", "BuildPush"],
+      payload: { runner: 1, observation: pr, diff: null },
+    });
+    expect(w.ticket(t)).toMatchObject({ phase: "ci", pr_number: 77, head_sha: sha("h") });
+  });
+
+  test("a push whose PR cannot be read is not recorded: the runner sends it again", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("h") }));
+    w.github.failures.observePr = 1;
+    await expect(post("/runner/report", { job: g.job, token: g.token, result: pushed(sha("h"), 77) })).rejects.toThrow("observePr failed");
+    expect(w.events("JobReported")).toEqual([]);
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: true });
+  });
+
+  test.each([
+    ["no push", { pushed: null, pr_number: 77, failed_step: "push" }, { accepted: true }],
+    ["a push with no PR", { pushed: sha("h"), pr_number: null, failed_step: null }, { accepted: false, reason: "invalid" }],
+  ] as const)("a build with %s reads nothing", async (_, r, answer) => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    expect(await report(g.job, g.token, { ...r, note: null, usage: null })).toEqual(answer);
+    expect(w.github.count("observePr")).toBe(0);
+  });
+
+  test("the same report twice is answered from the first, without reading GitHub again", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("h") }));
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: true });
+    const events = w.events().length;
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: true });
+    expect(await report(g.job, g.token, pushed(sha("other"), 78))).toEqual({ accepted: true });
+    expect(w.events()).toHaveLength(events);
+    expect(w.github.count("observePr")).toBe(1);
+  });
+
+  test("the same report twice at once, both in flight, is taken once and answered alike", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("h") }));
+    const reading = gate();
+    w.github.gates.observePr = reading.promise;
+    const both = Promise.all([report(g.job, g.token, pushed(sha("h"), 77)), report(g.job, g.token, pushed(sha("h"), 77))]);
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(2));
+    reading.open();
+    expect(await both).toEqual([{ accepted: true }, { accepted: true }]);
+    expect(w.events("JobReported")).toHaveLength(1);
+  });
+
+  test("a report under a dead token is answered stale-token", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    w.clock.advance(120_000);
+    await w.alarm(); // the lease expires
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null })).toEqual({ accepted: false, reason: "stale-token" });
+    expect(w.events().at(-1)).toMatchObject({ kind: "JobReported", rejected: "stale-token" });
+  });
+
+  test("a runner cannot report on another runner's job, and its try does not take the holder's key", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease(1);
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }, 2))
+      .toEqual({ accepted: false, reason: "stale-token" });
+    expect(w.events().at(-1)).toMatchObject({ actor: "runner:2", rejected: "stale-token" });
+    expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", runner_id: 1 });
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }, 1)).toEqual({ accepted: true });
+  });
+
+  test("a result of the other kind is invalid", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    expect(await report(g.job, g.token, reviewed(sha("h"), "approve", []))).toEqual({ accepted: false, reason: "invalid" });
+  });
+
+  describe("a review", () => {
+    async function reviewing() {
+      const w = await world();
+      const t = await w.create();
+      await toReview(w, t);
+      const g = await lease(2);
+      w.github.diffs.set(g.head_at_lease!, [{ path: "src/a.ts", lines: [3, 4] }, { path: "img.png", lines: [] }]);
+      return { w, t, g };
+    }
+
+    test("whose findings point at lines and files the diff changed asks for changes", async () => {
+      const { w, t, g } = await reviewing();
+      const findings = [{ path: "src/a.ts", line: 4, text: "x" }, { path: "img.png", line: null, text: "y" }];
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", findings), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)).toMatchObject({ actions: ["Deliver", "ReviewChanges"], payload: { diff: w.github.diffs.get(g.head_at_lease!) } });
+      expect(w.github.calls.filter((c) => c.method === "changedLines").map((c) => c.arg)).toEqual([g.head_at_lease]);
+      expect(w.ticket(t).phase).toBe("build");
+    });
+
+    test.each([
+      ["a line the diff did not change", { path: "src/a.ts", line: 5, text: "x" }],
+      ["a file the diff did not touch", { path: "src/b.ts", line: 3, text: "x" }],
+      ["a whole file the diff did not touch", { path: "src/b.ts", line: null, text: "x" }],
+    ])("naming %s is a failed session", async (_, finding) => {
+      const { w, t, g } = await reviewing();
+      const env = w.ticket(t).env_used;
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", [{ path: "src/a.ts", line: 3, text: "ok" }, finding]), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+      expect(w.ticket(t)).toMatchObject({ phase: "review", env_used: env + 1, rev_ok: false });
+    });
+
+    test("whose sha is empty, as the runner sends when the lease had no head, is a failed session", async () => {
+      const { w, g } = await reviewing();
+      expect(await report(g.job, g.token, reviewed("", "approve", []), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+    });
+
+    test("with no findings reads no diff", async () => {
+      const { w, t, g } = await reviewing();
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "approve", []), 2)).toEqual({ accepted: true });
+      expect(w.github.count("changedLines")).toBe(0);
+      expect(w.events().at(-1)!.actions.slice(0, 2)).toEqual(["Deliver", "ReviewApprove"]);
+      expect(w.ticket(t).rev_ok).toBe(true);
+    });
+
+    test("whose diff cannot be read is not recorded: the runner sends it again", async () => {
+      const { w, g } = await reviewing();
+      w.github.failures.changedLines = 1;
+      const findings = [{ path: "src/a.ts", line: 3, text: "x" }];
+      await expect(post("/runner/report", { job: g.job, token: g.token, result: reviewed(g.head_at_lease!, "changes", findings) }, as(2))).rejects.toThrow("changedLines failed");
+      expect(w.events().at(-1)!.kind).not.toBe("JobReported");
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", findings), 2)).toEqual({ accepted: true });
+    });
+
+    test("on a job that does not exist reads no diff and is invalid", async () => {
+      const { w } = await reviewing();
+      expect(await report(99, 1, reviewed(sha("h"), "changes", [{ path: "a", line: 1, text: "x" }]), 2)).toEqual({ accepted: false, reason: "invalid" });
+      expect(w.github.count("changedLines")).toBe(0);
+    });
+  });
+
+  test("a report whose transition breaks an invariant is rolled back, halts the factory, and is answered invalid, then and again", async () => {
+    const w = await world();
+    const a = await w.create();
+    const b = await w.create();
+    await w.approve(a);
+    await w.lease(a, 2);
+    await w.push(a); // a's PR is open, numbered 50 + a
+    await w.approve(b);
+    const g = await lease(1);
+    // b's runner reports a push to a's PR: two tickets would hold one open PR.
+    expect(await report(g.job, g.token, pushed(w.ticket(a).head_sha!, 50 + a))).toEqual({ accepted: false, reason: "invalid" });
+    expect(w.events("JobReported").at(-1)).toMatchObject({ rejected: "invariant" });
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "invariant" });
+    expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token });
+    expect(await report(g.job, g.token, pushed(w.ticket(a).head_sha!, 50 + a))).toEqual({ accepted: false, reason: "invalid" });
+  });
+});

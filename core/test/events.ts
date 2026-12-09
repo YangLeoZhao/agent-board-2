@@ -77,6 +77,7 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
 
 function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string): void {
   const token = g.chance(0.95) ? job.token! : job.token! - 1;
+  const runner = g.chance(0.95) ? job.runner_id! : 1 + (job.runner_id! % 3); // another runner's report on a live token
   if (job.kind === "build") {
     const kind = g.weighted([[6, "push"], [1, "none"], [1, "model"], [1.5, "env"], [0.3, "bad"]] as const);
     const pushed = kind === "push" ? sha(fresh()) : kind === "bad" ? "not-a-sha" : null;
@@ -89,18 +90,19 @@ function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string
             diff_fp: fp(pushed), owner_lane: g.chance(0.25), owner_review: null, ci: { sha: pushed, state: "pending", runs: [] },
           };
     run.send("JobReported", {
-      job: job.id, token, observation: o,
+      job: job.id, token, runner, observation: o, diff: null,
       result: { pushed, pr_number: pr, failed_step: kind === "model" ? "model" : kind === "env" ? g.pick(["clone", "account", "push"] as const) : null, note: null, usage: null },
     });
     return;
   }
-  const kind = g.weighted([[6, "approve"], [2, "changes"], [1, "failed"], [0.3, "wrong-sha"], [0.3, "empty"]] as const);
+  const kind = g.weighted([[6, "approve"], [2, "changes"], [1, "failed"], [0.3, "wrong-sha"], [0.3, "empty"], [0.3, "outside"]] as const);
   run.send("JobReported", {
-    job: job.id, token, observation: null,
+    job: job.id, token, runner, observation: null,
+    diff: [{ path: "a.ts", lines: kind === "outside" ? [2] : [1] }],
     result: {
       sha: kind === "wrong-sha" ? sha(fresh()) : job.head_at_lease!,
-      verdict: kind === "approve" ? "approve" : kind === "changes" || kind === "empty" ? "changes" : null,
-      findings: kind === "changes" ? [{ path: "a.ts", line: 1, text: "x" }] : [],
+      verdict: kind === "approve" ? "approve" : kind === "changes" || kind === "empty" || kind === "outside" ? "changes" : null,
+      findings: kind === "changes" || kind === "outside" ? [{ path: "a.ts", line: 1, text: "x" }] : [],
       failed_step: kind === "failed" ? g.pick(["clone", "model", "account"] as const) : null, note: null, usage: null,
     },
   });

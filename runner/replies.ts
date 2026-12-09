@@ -1,4 +1,4 @@
-// The server's three replies (design §7.2), checked before the runner reads
+// The server's three replies (server/runner-api.ts), checked before the runner reads
 // them. A parser checks every field the runner uses: its type and shape, and,
 // where the runner's own config has the answer, its value (the repository,
 // the model, the heartbeat against the lease's lifetime). It throws on

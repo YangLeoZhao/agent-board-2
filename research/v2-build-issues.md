@@ -432,7 +432,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Why.** These are the only calls that change a repository, and one of them changes main. Each must be pinned to the exact commit it was decided for and safe to repeat, because a response can be lost after GitHub has already acted. And the webhook must be treated as a hint and nothing more: V1's status drift came from trusting messages.
 
 **What.**
-- `server/github/calls.ts`: `mergePr`, `updateBranch`, `rerunCi`, `postStatus` and `mintToken`, completing `GitHubPort`.
+- `server/github/calls.ts`: `mergePr`, `updateBranch`, `rerunCi`, `postStatus`, `mintToken` and `changedLines`, completing `GitHubPort`. `changedLines(head)` is the files `head` changes against its merge base with main, each with the new-side lines it adds, as `runner/job.ts` `changedLines` reads a diff (issue 08 added it: a review's findings are checked against it).
 - `server/github/webhook.ts`: verifies the signature, finds the ticket by PR number or head SHA, and sets `observe_due` to now.
 
 **How.**
@@ -512,7 +512,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** The Lima sandbox (14). The prompts' wording (16). A second agent program.
 
-**Read first.** Design §3.5, §3.7, §7.2, §9.
+**Read first.** Design §3.5, §3.7, §9. The server's side of the protocol: `server/runner-api.ts` (design §7.2 was deleted by issue 08).
 
 ---
 
@@ -691,7 +691,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **What.** One page served by the Worker. For each ticket that is not archived: phase, what it is waiting on, budgets used, the PR link, and its last events with the actions each caused. Buttons for approve, stop, halt, resume and acknowledge.
 
 **How.**
-- The page holds no state. It reads the interfaces of design §7.1 and re-reads after every command.
+- The page holds no state. It reads the owner interface, `server/owner.ts`, and re-reads after every command. A refusal's answer names `rejected` and, for a ticket, `why`.
 - In production the page is behind Cloudflare Access, set up in the walkthrough's step 3.5. The page itself contains no sign-in.
 - Approve shows the ticket text and sends the `spec_hash` of exactly what was shown.
 - A command that is refused shows the refusal. Nothing is displayed as done before the server says so.
@@ -704,7 +704,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Editing tickets in the page beyond a plain text box. Charts. A client-side copy of state.
 
-**Read first.** Design §3.2 `waitingOn`, §7.1, §11.
+**Read first.** Design §3.2 `waitingOn`, §11. `server/owner.ts`, which replaced design §7.1.
 
 ---
 

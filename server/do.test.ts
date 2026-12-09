@@ -204,7 +204,7 @@ describe("leases", () => {
   test("a heartbeat moves the expiry to 120 seconds after it, and marks the runner seen", async () => {
     const [w, , token] = await leased();
     w.clock.advance(100 * S);
-    expect(w.factory.heartbeat(1, token)).toBe(true);
+    expect(w.factory.heartbeat(1, token, 1)).toBe(true);
     expect(w.state.jobs[1]!.expires_at).toBe(w.clock.now() + 120 * S);
     expect(w.state.runners[1]!.last_seen_at).toBe(w.clock.now());
     w.clock.advance(120 * S - 1);
@@ -222,7 +222,7 @@ describe("leases", () => {
     expect(HARD_LIMIT_GRACE_MS).toBe(5 * 60 * S);
     while (w.clock.now() + 30 * S < hard) {
       w.clock.advance(30 * S);
-      expect(w.factory.heartbeat(1, token)).toBe(true);
+      expect(w.factory.heartbeat(1, token, 1)).toBe(true);
       await w.alarm();
     }
     expect(w.state.jobs[1]!.state).toBe("leased");
@@ -231,30 +231,31 @@ describe("leases", () => {
     await w.alarm();
     expect(w.state.jobs[1]!.state).toBe("leased");
     w.clock.t = hard;
-    expect(w.factory.heartbeat(1, token)).toBe(false);
+    expect(w.factory.heartbeat(1, token, 1)).toBe(false);
     await w.alarm();
     expect(w.events("LeaseExpired")).toHaveLength(1);
   });
 
-  test("a heartbeat is refused for a dead token, a job not leased, an unknown job, and a lease past its end", async () => {
+  test("a heartbeat is refused for a dead token, another runner's lease, a job not leased, an unknown job, and a lease past its end", async () => {
     const [w, , token] = await leased();
     const expires = w.state.jobs[1]!.expires_at;
-    expect(w.factory.heartbeat(1, token + 1)).toBe(false);
-    expect(w.factory.heartbeat(9, token)).toBe(false);
+    expect(w.factory.heartbeat(1, token + 1, 1)).toBe(false);
+    expect(w.factory.heartbeat(1, token, 2)).toBe(false);
+    expect(w.factory.heartbeat(9, token, 1)).toBe(false);
     w.clock.t = expires!;
-    expect(w.factory.heartbeat(1, token)).toBe(false);
+    expect(w.factory.heartbeat(1, token, 1)).toBe(false);
     expect(w.state.jobs[1]!.expires_at).toBe(expires);
     expect(w.state.runners[1]!.last_seen_at).toBe(null);
     await w.alarm();
     expect(w.state.jobs[1]!.state).toBe("queued");
-    expect(w.factory.heartbeat(1, token)).toBe(false);
+    expect(w.factory.heartbeat(1, token, 1)).toBe(false);
   });
 
   test("a report that arrives after the lease ended, before the alarm, is stale: the lease is expired first", async () => {
     const [w, , token] = await leased();
     w.clock.t = w.state.jobs[1]!.expires_at! - 1000; // send() moves the clock one second: to the deadline
     const answer = await w.send("JobReported", {
-      job: 1, token, observation: null,
+      job: 1, token, runner: 1, observation: null, diff: null,
       result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
     }, "runner:1");
     expect(answer.rejected).toBe("stale-token");
@@ -265,7 +266,7 @@ describe("leases", () => {
     const [w, , token] = await leased();
     w.clock.t = w.state.jobs[1]!.expires_at! - 1001;
     const answer = await w.send("JobReported", {
-      job: 1, token, observation: null,
+      job: 1, token, runner: 1, observation: null, diff: null,
       result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
     }, "runner:1");
     expect(answer.rejected).toBe(null);
@@ -657,7 +658,7 @@ test("a rebuild after effects ran brings none of them back as pending", async ()
   await w.approve(u);
   const token = await w.lease(u);
   w.clock.advance(1000);
-  expect(w.factory.heartbeat(w.ticket(u).job_id!, token)).toBe(true);
+  expect(w.factory.heartbeat(w.ticket(u).job_id!, token, 1)).toBe(true);
   w.github.failures.postStatus = 1;
   await w.alarm();
   w.factory.seen(1);

@@ -46,6 +46,7 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
   private readonly rerunAt = new Map<string, Ts>(); // when a rerun was last sent for `<ticket> <sha>`: lost on a restart, which falls back to ci_since
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -77,15 +78,32 @@ export class Factory {
   async submit(e: Incoming): Promise<Answer> {
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     const answer = apply(this.x.db, this.x.env, e);
+    this.wake();
     await this.schedule();
     return answer;
   }
 
-  // A runner's heartbeat on its lease. False when the lease is not live: the runner kills its sandbox.
-  heartbeat(job: JobId, token: number): boolean {
+  // Resolves after the next event from outside or the next alarm, which comes at `until`
+  // at the latest: a lease request waits on it for work (server/runner-api.ts). The
+  // alarm is the only timer. An alarm wakes every wait, for the events its readings and
+  // effects applied.
+  async changed(until: Ts): Promise<void> {
+    const woken = new Promise<void>((resolve) => this.waiting.set(resolve, until));
+    await this.schedule();
+    await woken;
+  }
+
+  private wake(): void {
+    for (const resolve of this.waiting.keys()) resolve();
+    this.waiting.clear();
+  }
+
+  // A runner's heartbeat on its lease. False when the lease is not live, or is another
+  // runner's: the runner kills its sandbox.
+  heartbeat(job: JobId, token: number, runner: RunnerId): boolean {
     const now = this.now();
     const j = row<JobRow>(this.x.db, "jobs", job);
-    if (j === undefined || j.state !== "leased" || j.token !== token || now >= deadline(j)) return false;
+    if (j === undefined || j.state !== "leased" || j.token !== token || j.runner_id !== runner || now >= deadline(j)) return false;
     this.x.db.exec("UPDATE jobs SET expires_at = ? WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);
     this.seen(j.runner_id!);
     return true;
@@ -224,6 +242,7 @@ export class Factory {
       () => this.kick(), // the raised faults' first alerts
     ];
     for (const step of steps) this.guard(step);
+    this.wake();
     this.x.db.exec("UPDATE factory SET tick_at = ? WHERE id = 1", [this.now()]);
     await this.schedule();
     this.raise();
@@ -288,6 +307,7 @@ export class Factory {
       // A timeout already past waits for a reading of its PR, which has its own time.
       ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t, waiting)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
+      ...this.waiting.values(),
     ];
     return Math.max(now, Math.min(...times));
   }

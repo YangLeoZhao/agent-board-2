@@ -1,0 +1,45 @@
+// What both doors share: reading a JSON body, checking its shape, and answering.
+// A shape is the types the event needs, nothing more: whether a command is taken is
+// `step`'s to say.
+
+export const MAX_BODY = 1 << 20; // characters
+
+export const json = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+export const noContent = (): Response => new Response(null, { status: 204 });
+
+// The body as a JSON object, or the answer that refuses it.
+export async function objectBody(req: Request): Promise<Record<string, unknown> | Response> {
+  const raw = await req.text();
+  if (raw.length > MAX_BODY) return json(413, { error: "body too large" });
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return json(400, { error: "body is not JSON" });
+  }
+  return isObject(v) ? v : json(400, { error: "body is not an object" });
+}
+
+export type Check = (v: unknown) => boolean;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export const text: Check = (v) => typeof v === "string";
+export const flag: Check = (v) => typeof v === "boolean";
+export const count: Check = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
+export const positive: Check = (v) => Number.isSafeInteger(v) && (v as number) >= 1;
+export const maybe = (c: Check): Check => (v) => v === null || c(v);
+export const oneOf = (values: readonly string[]): Check => (v) => typeof v === "string" && values.includes(v);
+export const list = (c: Check): Check => (v) => Array.isArray(v) && v.every(c);
+
+// An object with exactly these keys, each of its kind. An optional key may be left out.
+export const shaped = (spec: Record<string, Check>, optional: readonly string[] = []): Check => (v) =>
+  isObject(v) &&
+  Object.keys(v).every((k) => Object.hasOwn(spec, k)) &&
+  Object.entries(spec).every(([k, c]) => (Object.hasOwn(v, k) ? c(v[k]) : optional.includes(k)));
+
+// A path's id segment: a positive integer, written plainly.
+export const idOf = (segment: string | undefined): number | null =>
+  segment !== undefined && /^[1-9][0-9]{0,14}$/.test(segment) ? Number(segment) : null;

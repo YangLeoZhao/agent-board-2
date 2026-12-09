@@ -8,12 +8,14 @@
 // one issue per open fault, finding it by its title before opening another (§3.12).
 
 import type {
+  ChangedFile,
   EffectPayloads,
   EventPayloads,
   FaultRow,
   GitHubGrant,
   JobKind,
   Observation,
+  Sha,
   Ts,
 } from "./types.ts";
 
@@ -28,7 +30,11 @@ export interface GitHubPort {
   updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Answer<"BranchAnswered">>;
   rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void>;
   postStatus(effect: EffectPayloads["PostStatus"]): Promise<void>;
-  // A build's token can write branches and pull requests; a review's can only read (§7.2).
+  // The files `head` changes against its merge base with main, each with the lines it adds:
+  // what a review's findings must point at (design §3.7).
+  changedLines(head: Sha): Promise<ChangedFile[]>;
+  // A build's token can write branches and pull requests and read Actions (failed CI
+  // logs), nothing wider; a review's can only read.
   mintToken(kind: JobKind): Promise<GitHubGrant>;
 }
 

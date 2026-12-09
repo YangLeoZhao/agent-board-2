@@ -12,7 +12,7 @@ import { LATER_RULES, PR_RULES, RULES, ownerApproved, type ReadingAction, type R
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import type {
-  Actor, BuildResult, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
+  Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
   FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
   ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
 } from "./types.ts";
@@ -81,6 +81,28 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 
 export function specHash(title: string, body: string): Hash {
   return createHash("sha256").update(`${title}\n${body}`).digest("hex");
+}
+
+// Why `step` refused an owner command about a ticket, in the words of the owner's answer,
+// from the command and the ticket as it stood. It names a refusal; it decides none.
+export type OwnerRefusal = "version" | "unchanged" | "hash" | "merging" | "phase";
+export function ownerRefusal(e: Event, t: TicketRow): OwnerRefusal | null {
+  switch (e.kind) {
+    case "TicketEdited": {
+      const { version, title, body } = e.payload;
+      if (version !== t.version) return "version";
+      if (specHash(title, body) === t.spec_hash) return "unchanged";
+      return t.phase === "merging" ? "merging" : "phase";
+    }
+    case "Approved":
+      return e.payload.spec_hash !== t.spec_hash ? "hash" : "phase";
+    case "Stopped":
+      return t.phase === "merging" ? "merging" : "phase";
+    case "TicketArchived":
+      return "phase";
+    default:
+      return null;
+  }
 }
 
 // The TicketState a row stands for. `job` is the ticket's job, if it has one.
@@ -677,9 +699,14 @@ function openTicket(c: Ctx, pr: number): TicketRow {
 }
 
 const SHA = /^[0-9a-f]{40}$/;
+const HASH = /^[0-9a-f]{64}$/;
+
+// A finding names a file the diff touches, and a line it adds unless it is about the whole file.
+const inDiff = (diff: readonly ChangedFile[] | null) => (f: Finding): boolean =>
+  diff !== null && diff.some((d) => d.path === f.path && (f.line === null || d.lines.includes(f.line)));
 
 // What a report means: the Lease outcome, the Ticket action and the job's outcome (design §3.4, §3.7).
-function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult) {
+function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, diff: readonly ChangedFile[] | null) {
   if (job.kind === "build") {
     const b = r as BuildResult;
     // A malformed SHA is output the runner should have rejected: the session failed.
@@ -691,9 +718,9 @@ function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult) {
     return { out: "fail", action: "BuildEnvFail", outcome: null } as const;
   }
   const v = r as ReviewResult;
-  // The verdict must be about the head the lease started on, and a request for changes must say what.
-  // (Findings on lines the diff did not change are the server's to reject: step has no diff.)
-  const valid = v.sha === job.head_at_lease && (v.verdict !== "changes" || v.findings.length > 0);
+  // The verdict must be about the head the lease started on, a request for changes must say what,
+  // and every finding must point into the diff the server read for that head.
+  const valid = v.sha === job.head_at_lease && (v.verdict !== "changes" || v.findings.length > 0) && v.findings.every(inDiff(diff));
   if (valid && v.failed_step === null && v.verdict === "approve") return { out: "ok", action: "ReviewApprove", outcome: "approve" } as const;
   if (valid && v.failed_step === null && v.verdict === "changes") return { out: "ok", action: "ReviewChanges", outcome: "changes" } as const;
   return { out: "fail", action: "ReviewEnvFail", outcome: null } as const; // a review that gave no verdict is the environment's
@@ -764,10 +791,11 @@ function apply(c: Ctx): void {
       return;
     }
     case "RunnerRegistered": {
-      need(!Object.values(c.runners).some((r) => r.name === e.payload.name), "invalid");
+      // The hash is in the log, so rebuild restores it. A credential names one runner.
+      const { name, token_hash } = e.payload;
+      need(HASH.test(token_hash) && !Object.values(c.runners).some((r) => r.name === name || r.token_hash === token_hash), "invalid");
       const id = c.next.runner++;
-      // The credential's hash is not in the event's payload (design §4.2); the server must add it.
-      c.runners[id] = { id, name: e.payload.name, token_hash: "", enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
+      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
       return;
     }
     case "RunnerDisabled":
@@ -775,6 +803,8 @@ function apply(c: Ctx): void {
     case "RunnerRecovered": {
       const r = c.runners[e.payload.runner];
       need(r !== undefined, "invalid");
+      // A runner asks for work every 25 seconds: only a change of its flag is an event.
+      if (e.kind !== "RunnerDisabled") need(r!.limited === (e.kind === "RunnerRecovered"));
       c.runners[r!.id] =
         e.kind === "RunnerDisabled"
           ? { ...r!, enabled: false }
@@ -798,16 +828,17 @@ function apply(c: Ctx): void {
     case "LeaseExpired": {
       const j = c.job(e.payload.job);
       const t = c.ticket(j.ticket_id);
-      need(j.state === "leased" && j.token === e.payload.token, "stale-token");
+      // A token is a number a runner could guess: a report counts only from the runner holding it.
+      need(j.state === "leased" && j.token === e.payload.token && (e.kind === "LeaseExpired" || j.runner_id === e.payload.runner), "stale-token");
       if (e.kind === "LeaseExpired") {
         need(c.leaseAction(j.id, "Expire"));
         need(c.ticketAction(t.id, j.kind === "build" ? "BuildEnvFail" : "ReviewEnvFail"));
         settled.push(t.id);
         break;
       }
-      const { result, observation: o } = e.payload;
+      const { result, observation: o, diff } = e.payload;
       need(("pushed" in result) === (j.kind === "build"), "invalid");
-      const m = outcomeOf(j, t, result);
+      const m = outcomeOf(j, t, result, diff);
       need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
       need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: e.payload.token, out: m.out }));
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };

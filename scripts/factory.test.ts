@@ -1,0 +1,165 @@
+// scripts/factory against a local HTTP server that records what it is sent.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+
+const CLI = new URL("factory", import.meta.url).pathname;
+const TOKEN = "owner-test-token";
+
+interface Seen {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+let seen: Seen[] = [];
+let status = 200;
+let server: Server;
+let url: string;
+let dir: string;
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ method: req.method!, url: req.url!, headers: req.headers, body });
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ seq: 1 }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
+  writeFileSync(join(dir, "token"), `${TOKEN}\n`);
+  writeFileSync(join(dir, "body.md"), "Make it so.");
+});
+afterAll(() => new Promise<void>((r) => server.close(() => r())));
+beforeEach(() => {
+  seen = [];
+  status = 200;
+});
+
+function run(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH!, FACTORY_URL: url, FACTORY_TOKEN_FILE: join(dir, "token"), ...env } },
+      (e, out, err) => resolve({ code: e === null ? 0 : (e.code as number), out, err }));
+    child.stdin!.end(stdin ?? "");
+  });
+}
+
+describe("each command sends its request", () => {
+  test.each([
+    [["create", "Add a thing", "BODY"], "POST", "/tickets", { title: "Add a thing", body: "Make it so." }],
+    [["create", "Add a thing", "-"], "POST", "/tickets", { title: "Add a thing", body: "from stdin" }],
+    [["edit", "3", "2", "New title", "BODY"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so." }],
+    [["approve", "3", "abc"], "POST", "/tickets/3/approve", { spec_hash: "abc" }],
+    [["stop", "3"], "POST", "/tickets/3/stop", {}],
+    [["archive", "3"], "POST", "/tickets/3/archive", {}],
+    [["ack", "4"], "POST", "/faults/4/ack", {}],
+    [["halt", "out", "for", "lunch"], "POST", "/factory/halt", { note: "out for lunch" }],
+    [["halt"], "POST", "/factory/halt", {}],
+    [["resume"], "POST", "/factory/resume", {}],
+    [["runner-disable", "2"], "DELETE", "/runners/2", undefined],
+  ])("%j", async (args, method, path, body) => {
+    const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
+    expect(r).toMatchObject({ code: 0, out: '{"seq":1}\n' });
+    expect(seen).toHaveLength(1);
+    const s = seen[0]!;
+    expect([s.method, s.url]).toEqual([method, path]);
+    expect(s.body === "" ? undefined : JSON.parse(s.body)).toEqual(body);
+    expect(s.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(s.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test("a read sends no Idempotency-Key and no body", async () => {
+    expect((await run(["get", "events?after=4"])).code).toBe(0);
+    expect(seen[0]).toMatchObject({ method: "GET", url: "/events?after=4", body: "" });
+    expect(seen[0]!.headers["idempotency-key"]).toBe(undefined);
+  });
+
+  test("each run makes a new key, and FACTORY_KEY sends one again", async () => {
+    await run(["resume"]);
+    await run(["resume"]);
+    await run(["resume"], { FACTORY_KEY: "again-1" });
+    const keys = seen.map((s) => s.headers["idempotency-key"]);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(keys[2]).toBe("again-1");
+  });
+
+  test("the token goes in the header only: never in the URL or out", async () => {
+    const r = await run(["get", "factory"]);
+    expect(seen[0]!.url).not.toContain(TOKEN);
+    expect(r.out + r.err).not.toContain(TOKEN);
+  });
+});
+
+describe("runner-add", () => {
+  test("makes a credential in the file, readable only by its owner, and sends only its SHA-256", async () => {
+    const file = join(dir, "r1.credential");
+    expect((await run(["runner-add", "mac-1", file])).code).toBe(0);
+    const credential = readFileSync(file, "utf8");
+    expect(credential).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(seen[0]!.body)).toEqual({ name: "mac-1", token_hash: createHash("sha256").update(credential).digest("hex") });
+    expect(seen[0]!.body).not.toContain(credential);
+  });
+
+  test("run again, sends the hash of the credential already in the file", async () => {
+    const file = join(dir, "r2.credential");
+    writeFileSync(file, "runner-2-test-credential\n", { mode: 0o600 });
+    await run(["runner-add", "mac-2", file], { FACTORY_KEY: "k" });
+    await run(["runner-add", "mac-2", file], { FACTORY_KEY: "k" });
+    const hash = createHash("sha256").update("runner-2-test-credential").digest("hex");
+    expect(seen.map((s) => JSON.parse(s.body).token_hash)).toEqual([hash, hash]);
+    expect(readFileSync(file, "utf8")).toBe("runner-2-test-credential\n");
+  });
+
+  test("a file it cannot write stops it before any request", async () => {
+    expect((await run(["runner-add", "mac-3", join(dir, "missing", "c")])).code).toBe(1);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("the answer", () => {
+  test("a refusal exits 1, and prints the server's answer", async () => {
+    status = 409;
+    expect(await run(["stop", "3"])).toMatchObject({ code: 1, out: '{"seq":1}\n', err: "" });
+  });
+
+  test("a server failure exits 1 and says how to send it again", async () => {
+    status = 503;
+    const r = await run(["resume"], { FACTORY_KEY: "k-503" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("FACTORY_KEY=k-503");
+  });
+
+  test("no answer exits 1 and says how to send it again", async () => {
+    const r = await run(["resume"], { FACTORY_URL: "http://127.0.0.1:1", FACTORY_KEY: "k-down" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("FACTORY_KEY=k-down");
+  });
+
+  test("a URL's trailing slash is not doubled", async () => {
+    await run(["get", "factory"], { FACTORY_URL: `${url}//` });
+    expect(seen[0]!.url).toBe("/factory");
+  });
+
+  test.each([
+    ["no command", [], {}],
+    ["an unknown command", ["merge", "3"], {}],
+    ["a command from Object's prototype", ["toString"], {}],
+    ["too few arguments", ["approve", "3"], {}],
+    ["no URL", ["resume"], { FACTORY_URL: undefined }],
+    ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
+  ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {
+    const r = await run(args, env);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("usage: scripts/factory");
+    expect(seen).toEqual([]);
+  });
+});
