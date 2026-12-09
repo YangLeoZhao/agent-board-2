@@ -372,6 +372,36 @@ describe("heartbeat", () => {
     expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: null });
   });
 
+  test.each([
+    ["reported", async (w: World, g: { job: number; token: number }) => void (await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }))],
+    ["expired", async (w: World) => { w.clock.advance(120_000); await w.alarm(); }],
+    ["cancelled by the owner", async (w: World) => void (await w.send("Stopped", { ticket: 1 }))],
+    ["lost to another runner after it expired", async (w: World) => { w.clock.advance(120_000); await w.alarm(); await lease(2); }],
+  ] as const)("a lease's token expiry is kept while it is live, and forgotten once it has %s", async (_, end) => {
+    const w = await world();
+    await w.approve(await w.create());
+    const g = await lease();
+    await heartbeat(g.job, g.token);
+    expect([...api.expires.keys()]).toEqual([g.token]);
+    await end(w, g);
+    await heartbeat(g.job, g.token); // the next call from any runner
+    expect([...api.expires.keys()]).toEqual(w.state.jobs[g.job]!.state === "leased" ? [w.state.jobs[g.job]!.token] : []);
+    expect(api.expires.has(g.token)).toBe(false);
+  });
+
+  test("several leases that ended together are all forgotten by the next call", async () => {
+    const w = await world(3);
+    await w.approve(await w.create());
+    await w.approve(await w.create());
+    const a = await lease(1);
+    const b = await lease(2);
+    expect([...api.expires.keys()].sort()).toEqual([a.token, b.token].sort());
+    w.clock.advance(120_000);
+    await w.alarm(); // both expire
+    await heartbeat(a.job, a.token, 3);
+    expect([...api.expires.keys()]).toEqual([]);
+  });
+
   test("after the server restarts, hands over a fresh token, since it no longer knows the old one's expiry", async () => {
     const w = await world();
     await w.approve(await w.create());

@@ -53,9 +53,9 @@ function leasedMain(db: Sql, job: JobId, token: number): Sha | null {
 
 export class RunnerApi {
   private readonly f: Factory;
-  // The expiry of the GitHub token each lease token was last given. Lost on a restart,
-  // after which the next heartbeat hands over a fresh one. One number per lease.
-  private readonly expires = new Map<number, Ts>();
+  // The expiry of the GitHub token each live lease token was last given (`forgetEnded`).
+  // Lost on a restart, after which the next heartbeat hands over a fresh one.
+  readonly expires = new Map<number, Ts>();
 
   constructor(f: Factory) {
     this.f = f;
@@ -80,12 +80,20 @@ export class RunnerApi {
     if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
     const r = await this.runner(req);
     if (r === null) return json(401, { error: "not a runner" });
+    this.forgetEnded();
     const body = await objectBody(req);
     if (body instanceof Response) return body;
     if (!BODIES[path as keyof typeof BODIES](body)) return json(400, { error: "body does not have this call's fields" });
     if (path === "/runner/lease") return this.lease(r, body.limited as boolean);
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
     return json(200, await this.report(r, body as unknown as ReportRequest));
+  }
+
+  // Drops the expiry of every lease that has ended, however it ended (reported, expired,
+  // cancelled): the map holds at most the live leases and those ended since the last call.
+  private forgetEnded(): void {
+    const live = new Set(this.f.x.db.exec("SELECT token FROM jobs WHERE state = 'leased'").map((r) => r.token as number));
+    for (const token of this.expires.keys()) if (!live.has(token)) this.expires.delete(token);
   }
 
   private event(runner: RunnerId, dedup: string | null, e: Omit<Incoming, "ts" | "actor" | "ticket_id" | "dedup">): Incoming {
