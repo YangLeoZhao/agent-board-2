@@ -9,14 +9,14 @@
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  EffectId, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
-import { apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
+import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 // The alarm runs at least this often.
 export const ALARM_MS = 15_000;
@@ -55,7 +55,6 @@ export class Factory {
   private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
   private exportAt: Ts = -Infinity;
   private exporting = false;
-  private readonly runningNotify = new Map<EffectId, FaultId>(); // Notify effects currently running in this DO instance
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -172,8 +171,7 @@ export class Factory {
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
     for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
-      if (e.kind === "Notify") this.runningNotify.set(e.id, e.payload.fault);
-      this.spawn(() => carryOut(this.x, e).finally(() => this.runningNotify.delete(e.id)));
+      this.spawn(() => carryOut(this.x, e));
     }
   }
 
@@ -182,11 +180,10 @@ export class Factory {
     return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
   }
 
-  // The faults whose Notify is waiting or running. Pending rows are reached through `effects_due`,
-  // and running ones live in `runningNotify` (start() resets running effects to pending on boot).
+  // The faults whose Notify is waiting or running, read through the `live_notify` partial index.
   private notifying(): Set<FaultId> {
-    const out = new Set<FaultId>(this.runningNotify.values());
-    for (const r of this.x.db.exec("SELECT json_extract(payload, '$.fault') AS id FROM effects WHERE state = 'pending' AND kind = 'Notify'")) {
+    const out = new Set<FaultId>();
+    for (const r of this.x.db.exec("SELECT json_extract(payload, '$.fault') AS id FROM effects WHERE kind = 'Notify' AND state IN ('pending', 'running')")) {
       out.add(r.id as FaultId);
     }
     return out;
@@ -210,7 +207,7 @@ export class Factory {
 
   private expireLeases(): void {
     const now = this.now();
-    for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')"))) {
+    for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "state = 'leased'"))) {
       if (now >= deadline(j)) this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
     }
   }
@@ -219,7 +216,7 @@ export class Factory {
   // it still pending. If the PR cannot be read, the timeout waits for its next reading.
   private ciTimeouts(now: Ts): void {
     const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t);
-    for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND ci = 'pending')")).filter(due)) {
+    for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).filter(due)) {
       if (!this.observer.mayRead(t0, now)) continue;
       this.spawn(async () => {
         if (!(await this.observer.readPr(t0, now))) return;
@@ -334,7 +331,7 @@ export class Factory {
   private alerts(): [FaultId, Ts][] {
     const repeat = this.x.env.config.alerts.repeat_s;
     const notifying = this.notifying(); // its Notify effect goes first
-    return Object.values(byId<FaultRow>(this.x.db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL)")).flatMap((f) => {
+    return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
       const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
       const retry = this.alerting.get(f.id) ?? -Infinity;
       return at === null || retry === Infinity || notifying.has(f.id) ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
@@ -347,10 +344,7 @@ export class Factory {
   private tables(): Tables {
     const { db } = this.x;
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
-    // The index `unsettled`, word for word. Archived tickets too: archiving hides a ticket, it ends no wait.
-    // Parked reads the flag itself, and merged-outside raises whatever it says.
-    const unsettled = "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
-    const outside = `SELECT 'T' || id FROM tickets WHERE ${unsettled} AND park_reason = 'merged-outside'`;
+    const outside = `SELECT 'T' || id FROM tickets WHERE ${UNSETTLED} AND park_reason = 'merged-outside'`;
     // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
     // if there is one (the subjects of faults.ts); the rest wait for theirs.
     const failed = db.exec(`SELECT *, (SELECT id FROM faults WHERE class = 'effect-failed'
@@ -360,8 +354,8 @@ export class Factory {
     for (const r of failed) if (r.raised !== null) db.exec("UPDATE effects SET fault_id = ? WHERE id = ?", [r.raised!, r.id!]);
     return {
       factory: factoryRow(db),
-      tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${unsettled}) OR id IN (${openTicket})`)),
-      jobs: Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'queued')")),
+      tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
+      jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
       runners: Object.values(byId<RunnerRow>(db, "runners")),
       faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))`)),
       effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
@@ -392,11 +386,11 @@ export class Factory {
     const times = [
       now + ALARM_MS,
       ...dueEffects(db, Infinity).filter((e) => this.startable(e)).map((e) => e.due),
-      ...Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')")).map((j) => deadline(j)),
-      ...Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND observe_due IS NOT NULL)")).map((t) => this.observer.dueAt(t) ?? Infinity),
+      ...Object.values(byId<JobRow>(db, "jobs", "state = 'leased'")).map((j) => deadline(j)),
+      ...Object.values(byId<TicketRow>(db, "tickets", "pr = 'open' AND observe_due IS NOT NULL")).map((t) => this.observer.dueAt(t) ?? Infinity),
       this.observer.mainDueAt() ?? Infinity,
       // A timeout already past waits for a reading of its PR, which has its own time.
-      ...Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND ci = 'pending')")).map((t) => this.ciDeadline(t)).filter((at) => at > now),
+      ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
     ];

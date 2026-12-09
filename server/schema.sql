@@ -216,6 +216,8 @@ CREATE TABLE effects (
   fault_id      INTEGER
 );
 CREATE INDEX effects_due ON effects (due) WHERE state = 'pending';
+-- live Notify effects (pending or running), for dueEffects IN_ORDER and notifying()
+CREATE INDEX live_notify ON effects (id) WHERE kind = 'Notify' AND state IN ('pending', 'running');
 -- a ticket's CI reruns, for its CI timeout
 CREATE INDEX reruns ON effects (ticket_id) WHERE kind = 'RerunCi';
 -- failed effects whose effect-failed fault is not raised yet
