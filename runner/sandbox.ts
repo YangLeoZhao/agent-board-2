@@ -33,6 +33,7 @@ export interface Sandbox {
   readonly job: string; // the job's files: `${work}/../job`
   readonly path: string; // a plain PATH inside the sandbox
   readonly home: string; // an empty HOME inside the sandbox
+  // These three reject once destroy has begun: a lost lease starts nothing more.
   copyIn(from: string, to: string, keep: Keep): Promise<void>;
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult>;
   copyOut(from: string, to: string, keep: Keep): Promise<void>;
@@ -113,11 +114,11 @@ class LocalSandbox implements Sandbox {
   }
 
   copyIn(from: string, to: string, keep: Keep): Promise<void> {
-    return copyTree(from, to, keep);
+    return this.destroyed ? Promise.reject(new Error("sandbox destroyed")) : copyTree(from, to, keep);
   }
 
   copyOut(from: string, to: string, keep: Keep): Promise<void> {
-    return copyTree(from, to, keep);
+    return this.destroyed ? Promise.reject(new Error("sandbox destroyed")) : copyTree(from, to, keep);
   }
 
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult> {
