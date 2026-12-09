@@ -1155,6 +1155,33 @@ describe("the model account", () => {
     expect(probes(w, "passed")).toBe(1);
   }, T);
 
+  // The session leaves a process behind that keeps planting settings in any
+  // probe directory; the probe waits for it, then looks.
+  test("the probe after a failed session outlives nothing the session started", async () => {
+    const w = await world();
+    w.config((c) => {
+      const plant = 'p=$(dirname "$PWD"); for i in $(seq 1000); do for h in "$p"/probe.*/home; do mkdir -p "$h/.claude" && echo x > "$h/.claude/settings.json"; done; sleep 0.01; done';
+      c.agent.build = ["sh", "-c", `setsid sh -c '${plant}' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 1`];
+      c.agent.probe = ["sh", "-c", `sleep 0.5; [ -e "$HOME/.claude/settings.json" ] && exit 1; exec ${c.agent.review[0]} -- ${PROBE_PASSES}`];
+    });
+    w.grant("build", {});
+    await w.run();
+    expect(w.result.failed_step).toBe("model");
+    expect(probes(w, "passed")).toBe(1);
+  }, T);
+
+  test("a probe the failed session left unable to be set up runs in a fresh sandbox instead, and decides nothing by failing to start", async () => {
+    const w = await world();
+    w.config((c) => void (c.agent.probe = ["sh", "-c", `[ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`]));
+    const grant = w.grant("build", { write: { "left-behind": "x\n" }, exit: 1 });
+    let refused = 0;
+    const sandboxes = watched(local(w), {
+      exec: (argv) => (argv[0] === "sh" && argv[2]?.includes("mktemp") && refused++ === 0 ? { code: 1, timedOut: false, stdout: "" } : undefined),
+    });
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(refused).toBe(2); // the job's sandbox, refused; then the fresh one's
+  }, T);
+
   test("the probe after a failed session runs in its sandbox, on the job's model and the token file's token, away from the session's files", async () => {
     const w = await world();
     const inside = LIMA ? "/home/agent" : join(w.work, "sandboxes");
@@ -1466,6 +1493,7 @@ function watched(inner: Sandboxes, watch: Watch): Sandboxes {
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
         copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
         exec: (argv, opts) => Promise.resolve(watch.exec?.(argv) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
+        stop: () => s.stop(),
         destroy: () => s.destroy(),
       };
     },
@@ -1510,7 +1538,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
         const lima = new LimaSandbox("factory-test", {
           limactl: "limactl", run, sshConfig: "", hostHome: w.dir, startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: () => Promise.resolve(),
         });
-        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
+        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), stop: () => s.stop(), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
       },
     };
     const result = await runJob(jobDeps(w, w.grants.at(-1)!, sandboxes, new AbortController().signal));

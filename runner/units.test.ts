@@ -221,7 +221,7 @@ describe("runAgent", () => {
   const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
   const ran = (run: ExecResult) => runAgent({
     work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
-    copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), stop: () => Promise.resolve(), destroy: () => Promise.resolve(),
   } satisfies Sandbox, ["agent"], fill, "t", 1000);
   const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
   const line = (over: object = {}) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "r", num_turns: 5, usage, ...over });

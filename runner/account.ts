@@ -113,18 +113,23 @@ export const LEAK_NOTE = "the runner found the model token in what the session p
 // The probe's own wall clock: one turn, no tools.
 export const PROBE_WALL_MS = 120_000;
 
-// One turn on the token in `sandbox`, in a HOME and a directory of its own:
-// a failed session may have left settings in its HOME that would decide the
-// probe. True when the account works. A probe that cannot be set up fails.
-export async function probe(sandbox: Sandbox, config: Config, model: string, token: string, log: (l: string) => void): Promise<boolean> {
+// One turn on the token in `sandbox`. A failed session must not decide it:
+// every process it left running is killed first, and the probe runs in a
+// HOME and a directory made for it, away from any settings the session
+// wrote. True when the account works; null when the probe could not be set
+// up, which says nothing about the account.
+export async function probe(sandbox: Sandbox, config: Config, model: string, token: string, log: (l: string) => void): Promise<boolean | null> {
   const fill: Fill = { "{prompt}": "Reply with the single word ok.", "{model}": model, "{effort}": config.models.effort, "{max_turns}": "1" };
   const parent = posix.dirname(sandbox.work);
-  const made = await sandbox.exec(["sh", "-c", 'd=$(mktemp -d "$1/probe.XXXXXX") && mkdir "$d/home" "$d/work" && printf %s "$d"', "sh", parent], {
+  const made = await sandbox.stop().then(() => sandbox.exec(["sh", "-c", 'd=$(mktemp -d "$1/probe.XXXXXX") && mkdir "$d/home" "$d/work" && printf %s "$d"', "sh", parent], {
     cwd: parent, env: { PATH: sandbox.path, LANG: "C.UTF-8" }, timeoutMs: 60_000,
-  }).catch(() => null);
+  })).catch(() => null);
   const dir = made?.code === 0 ? made.stdout.trim() : "";
-  const ok = dir.startsWith(`${parent}/probe.`)
-    && (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS, { cwd: `${dir}/work`, home: `${dir}/home` })).ok;
+  if (!dir.startsWith(`${parent}/probe.`)) {
+    log("runner: the probe could not be set up");
+    return null;
+  }
+  const ok = (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS, { cwd: `${dir}/work`, home: `${dir}/home` })).ok;
   log(`runner: the probe ${ok ? "passed" : "failed"}`);
   return ok;
 }
@@ -139,7 +144,7 @@ export async function probeFresh(sandboxes: Sandboxes, config: Config, model: st
   try {
     sandbox = await sandboxes.create();
     if (stop.aborted) return false;
-    return await probe(sandbox, config, model, token, log);
+    return (await probe(sandbox, config, model, token, log)) === true;
   } catch (e) {
     log(`runner: the probe could not run: ${e instanceof Error ? e.message : String(e)}`);
     return false;
