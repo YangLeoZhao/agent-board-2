@@ -138,6 +138,22 @@ export class AppAuth {
     return res.body;
   }
 
+  // Follows `Link: <...>; rel="next"` across all pages for a GET endpoint.
+  async paginate<T>(
+    path: string,
+    extract: (body: unknown) => readonly T[] = (body) => (Array.isArray(body) ? (body as T[]) : []),
+  ): Promise<T[]> {
+    const items: T[] = [];
+    let url: string | null = path;
+    while (url !== null) {
+      const res = await this.request<unknown>("GET", url);
+      if (res.status !== 200) throw new GitHubApiError("GET", url, res.status);
+      items.push(...extract(res.body));
+      url = nextLink(res.headers);
+    }
+    return items;
+  }
+
   private async raw<T = unknown>(
     method: string,
     path: string,
@@ -178,4 +194,14 @@ export class AppAuth {
     }
     return { status: res.status, headers: res.headers, body: parsed as T };
   }
+}
+
+export function nextLink(headers: Headers): string | null {
+  const link = headers.get("link");
+  if (!link) return null;
+  for (const part of link.split(",")) {
+    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+    if (m?.[1]) return m[1];
+  }
+  return null;
 }
