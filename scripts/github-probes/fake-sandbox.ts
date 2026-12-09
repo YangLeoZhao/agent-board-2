@@ -2,6 +2,7 @@
 // default it answers as the design assumes GitHub does. Each quirk makes it
 // answer otherwise in one way, and `answer` replaces any one answer outright.
 import { createHash } from "node:crypto";
+import { normalizeOwner, ownersForFile, parseCodeowners } from "../../server/github/codeowners.ts";
 import { type Reply, type Seen, fakeGitHub } from "./fake-github.ts";
 import { client } from "./github.ts";
 import { type Clock, type Ctx, rest } from "./sandbox.ts";
@@ -262,12 +263,16 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
   };
   refs.set("main", commit({ ...MAIN_FILES, CODEOWNERS: q.codeowners }, [], null, null).sha);
   const tip = (b: string) => commits.get(refs.get(b)!)!;
-  // The owners main's CODEOWNERS gives the changed files, or null for a line the fake cannot
-  // read. It knows only lines `/<dir>/ @<user>`, each matched as a prefix, case and all.
+  // Uses the real CODEOWNERS parser/matcher from server/github/codeowners.ts (#121).
   const ownersOf = (changed: string[]) => {
-    const rules = tip("main").files["CODEOWNERS"]!.split("\n").filter((l) => l !== "").map((l) => /^\/(\S+\/) @(\S+)$/.exec(l));
-    if (rules.some((m) => m === null)) return null;
-    return [...new Set(rules.filter((m) => changed.some((n) => n.startsWith(m![1]!))).map((m) => m![2]!))];
+    const rules = parseCodeowners(tip("main").files["CODEOWNERS"] ?? "");
+    const owners = new Set<string>();
+    for (const file of changed) {
+      for (const owner of ownersForFile(rules, file)) {
+        owners.add(normalizeOwner(owner));
+      }
+    }
+    return [...owners];
   };
   const prOf = (branch: string) => [...pulls.values()].find((p) => p.branch === branch && p.state === "open");
 
@@ -356,11 +361,25 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       }
       if (file.startsWith(".github/workflows/") && !q.workflowsWritable)
         return { status: 403, body: { message: "Resource not accessible by integration" } };
+      if (req.method === "DELETE") {
+        const head = tip(body.branch);
+        const old = head.files[file];
+        if (old === undefined) return { status: 404, body: { message: "Not Found" } };
+        if (body.sha !== blob(old)) return { status: 409, body: { message: "sha does not match" } };
+        const nextFiles = { ...head.files };
+        delete nextFiles[file];
+        const isMain = body.branch === "main";
+        const c = commit(nextFiles, [head.sha], isMain ? null : head.mainBase, isMain ? null : head.forkBase);
+        refs.set(body.branch, c.sha);
+        changed(body.branch, "push");
+        return { status: 200, body: { commit: { sha: c.sha } } };
+      }
       const head = tip(body.branch);
       const old = head.files[file];
       if (old !== undefined && body.sha !== blob(old)) return { status: 409, body: { message: "sha does not match" } };
       const text = Buffer.from(body.content, "base64").toString("utf8");
-      const c = commit({ ...head.files, [file]: text }, [head.sha], head.mainBase, head.forkBase);
+      const isMain = body.branch === "main";
+      const c = commit({ ...head.files, [file]: text }, [head.sha], isMain ? null : head.mainBase, isMain ? null : head.forkBase);
       refs.set(body.branch, c.sha);
       changed(body.branch, "push");
       return { status: 201, body: { commit: { sha: c.sha } } };
@@ -409,8 +428,10 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const number = ids++;
       const head = tip(body.head);
       const base = commits.get(head.mainBase)!.files;
-      const owners = ownersOf(Object.keys(head.files).filter((n) => head.files[n] !== base[n]));
-      if (owners === null) return { status: 500, body: { message: "the fake cannot read this CODEOWNERS" } };
+      const changedPaths = [...new Set([...Object.keys(base), ...Object.keys(head.files)])].filter(
+        (n) => head.files[n] !== base[n],
+      );
+      const owners = ownersOf(changedPaths);
       pulls.set(number, {
         number,
         branch: body.head,

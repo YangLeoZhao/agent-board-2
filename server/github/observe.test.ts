@@ -151,6 +151,62 @@ describe("server/github/observe", () => {
       expect(r.owner_review).toEqual({ state: "approved", sha: "head111", fp: r.diff_fp });
     }
 
+    // Renaming a file out of .github/ still counts as owner-lane and requires owner review (#121).
+    {
+      const { auth } = makeServer(
+        basePrRoutes({
+          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": {
+            body: "/.github/ @YangLeoZhao\n",
+          },
+          "GET /repos/o/r/compare/main000...head111": {
+            body: {
+              behind_by: 0,
+              files: [
+                {
+                  status: "renamed",
+                  filename: "moved/ci.yml",
+                  previous_filename: ".github/workflows/ci.yml",
+                  patch: "@@ -1 +1 @@\n-a\n+a",
+                },
+              ],
+            },
+          },
+        }),
+      );
+      const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+      const r = await obs.observePr(42);
+      expect(r.owner_lane).toBe(true);
+      expect(r.owner_review).toBeNull();
+      expect(r.files).toEqual([".github/workflows/ci.yml", "moved/ci.yml"]);
+    }
+
+    // Deleting a file under .github/ counts as owner-lane (#121).
+    {
+      const { auth } = makeServer(
+        basePrRoutes({
+          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": {
+            body: "/.github/ @YangLeoZhao\n",
+          },
+          "GET /repos/o/r/compare/main000...head111": {
+            body: {
+              behind_by: 0,
+              files: [
+                {
+                  status: "removed",
+                  filename: ".github/workflows/ci.yml",
+                  patch: "@@ -1 +0,0 @@\n-name: ci",
+                },
+              ],
+            },
+          },
+        }),
+      );
+      const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+      const r = await obs.observePr(42);
+      expect(r.owner_lane).toBe(true);
+      expect(r.owner_review).toBeNull();
+    }
+
     // Approved on an older commit -> does not count.
     {
       const { auth } = makeServer(

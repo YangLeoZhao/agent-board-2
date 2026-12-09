@@ -189,7 +189,14 @@ export class GitHubObserver {
     }
 
     const diff_fp = diffFingerprint(compare);
-    const files = (compare.files ?? []).map((f) => f.filename).sort();
+    // Include `previous_filename` on renames so moving a file out of an owner path still counts.
+    const files = [
+      ...new Set(
+        (compare.files ?? []).flatMap((f) =>
+          f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
+        ),
+      ),
+    ].sort();
     const owner_lane = isOwnerLane(codeowners, files);
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
     const owner_review = evaluateOwnerReview(owner_lane, codeowners, files, reviews, head_sha, diff_fp);
