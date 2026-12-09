@@ -10,8 +10,9 @@
 //
 // failed_step: `clone` is anything before the session (clone, sandbox, inputs),
 // `model` the session and what it produced, `push` the commit, the push and
-// the pull request. A failed session is always `model` here: telling a failing
-// account from a failing session is the probe's job (issue 15).
+// the pull request. A failed session is `model` if the probe then passes and
+// `account` if it fails (account.ts). The token in the tree, the note or the
+// findings fails the job as `model`, before anything is committed or sent.
 
 import { createHash } from "node:crypto";
 import { constants as C } from "node:fs";
@@ -21,6 +22,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
+import { holdsToken, LEAK_NOTE, probe } from "./account.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -38,6 +40,7 @@ export interface JobDeps {
   logTimeoutMs?: number; // total wall-clock bound for fetching all CI logs
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
+  log?: (line: string) => void;
 }
 
 export class LeaseLost extends Error {}
@@ -109,7 +112,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   };
   try {
     await mkdir(d.workDir, { recursive: true });
-    return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
+    return sealed(d, d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor));
   } finally {
     // The signal outlives the job: it joins the runner's stop.
     d.signal.removeEventListener("abort", kill);
@@ -168,7 +171,11 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
-      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
+      const after = await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel));
+      if (await treeHoldsToken(git.dir, before, after, d.modelToken) || holdsToken(outcome.note ?? "", d.modelToken)) {
+        throw new StepFailed("model", "the token is in the session's output", { ...outcome, note: LEAK_NOTE });
+      }
+      const changed = changes(before, after);
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
@@ -276,10 +283,38 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
   if (r.code !== 0) throw new Error("the sandbox's git init failed");
 }
 
+// A failed session is followed by the probe, in a fresh sandbox (account.ts).
+// The session's own is destroyed first: nothing more runs there, and one
+// machine at a time. A probe that could not run says nothing: `model`.
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
-  if (!outcome.ok) throw new StepFailed("model", "the session failed", outcome);
-  return outcome;
+  if (outcome.ok) return outcome;
+  // After a lost lease the probe makes nothing, and step() gives no result.
+  await sandbox.destroy().catch(() => {});
+  const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);
+  throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
+}
+
+// The last search before a result leaves: a note or a finding holding the
+// token is not sent, and the job fails as `model`.
+function sealed<R extends BuildResult | ReviewResult>(d: JobDeps, r: R): R {
+  const findings = "findings" in r ? r.findings.map((f) => `${f.path}\n${f.text}`) : [];
+  if (![r.note ?? "", ...findings].some((t) => holdsToken(t, d.modelToken))) return r;
+  d.log?.(`runner: J${d.grant.job}: the model token is in the session's output; it is not sent`);
+  return "findings" in r
+    ? { ...r, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE }
+    : { ...r, failed_step: "model", note: LEAK_NOTE };
+}
+
+// The paths, link targets and contents of every file the session added or changed.
+async function treeHoldsToken(root: string, before: Map<string, Entry>, after: Map<string, Entry>, token: string): Promise<boolean> {
+  for (const [rel, e] of after) {
+    if (before.get(rel)?.id === e.id) continue;
+    if (holdsToken(rel, token) || holdsToken(e.id, token)) return true;
+    if (e.id.startsWith("link:")) continue;
+    if (holdsToken(await readFile(join(root, rel)), token)) return true;
+  }
+  return false;
 }
 
 export const CI_LOG_MAX_BYTES = 64 * 1024;
