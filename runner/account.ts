@@ -7,8 +7,9 @@
 //   - the network: the sandbox reaches only the model API and the listed
 //     package registries (runner/lima/template.yaml);
 //   - a commit, the `note`, the findings: `holdsToken` searches them, raw,
-//     URL-encoded, base64-encoded and JSON-escaped, before the host commits
-//     and before anything is reported. A match fails the job as `model`;
+//     URL-encoded, base64-encoded (wrapped or not) and JSON-escaped, before
+//     the host commits and before anything is reported. A match fails the
+//     job as `model`. Other encodings (hex, say) are not caught;
 //   - the disk: the token goes to the agent process only, and the sandbox is
 //     destroyed after the job. Every job gets a new one.
 // Still open: a registry that accepts uploads, and misuse of the
@@ -23,6 +24,7 @@
 
 import { constants as C } from "node:fs";
 import { open } from "node:fs/promises";
+import { posix } from "node:path";
 import type { Config } from "../core/types.ts";
 import { runAgent, type Fill } from "./agent.ts";
 import type { Sandbox, Sandboxes } from "./sandbox.ts";
@@ -69,13 +71,11 @@ export async function readToken(file: string, uid: number = process.getuid!()): 
   }
 }
 
-// The token as it would appear raw, URL-encoded, base64-encoded (at each of
-// the three alignments in a longer stream, and in the URL-safe alphabet), and
-// JSON-escaped.
-export function tokenForms(token: string): string[] {
+// The token's base64 forms: at each of the three alignments in a longer
+// stream, in the standard and the URL-safe alphabet.
+export function base64Forms(token: string): string[] {
   const bytes = Buffer.from(token);
-  const url = encodeURIComponent(token);
-  const forms = [token, url, url.replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase()), JSON.stringify(token).slice(1, -1)];
+  const forms: string[] = [];
   for (let k = 0; k < 3; k++) {
     const b64 = Buffer.concat([Buffer.alloc(k), bytes]).toString("base64");
     const inner = b64.slice(Math.ceil((8 * k) / 6), Math.floor((8 * (k + bytes.length)) / 6));
@@ -84,9 +84,26 @@ export function tokenForms(token: string): string[] {
   return [...new Set(forms)].filter((f) => f.length > 0);
 }
 
+const hex = (h: string) => String.fromCharCode(parseInt(h, 16));
+const JSON_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+export const percentDecode = (s: string) => s.replace(/%([0-9a-fA-F]{2})/g, (_, h: string) => hex(h));
+export const jsonUnescape = (s: string) =>
+  s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => hex(h)).replace(/\\([\\/"bfnrt])/g, (_, c: string) => JSON_ESCAPES[c] ?? c);
+
+// A token is ASCII and the searched bytes may not be text, so each byte is one
+// character. The haystack is searched as it is and decoded: percent-escapes in
+// either case (twice, for a double encoding) and JSON escapes, alone and in
+// either order. In each, the raw token, and its base64 forms with ASCII
+// whitespace removed, since `base64`, openssl and Python wrap their output.
 export function holdsToken(data: string | Uint8Array, token: string): boolean {
-  const buf = typeof data === "string" ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  return tokenForms(token).some((f) => buf.includes(f));
+  const text = (typeof data === "string" ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength)).toString("latin1");
+  const b64 = base64Forms(token);
+  const views = [text, percentDecode(text), percentDecode(percentDecode(text)), jsonUnescape(text), percentDecode(jsonUnescape(text)), jsonUnescape(percentDecode(text))];
+  return views.some((v) => {
+    if (v.includes(token)) return true;
+    const squeezed = v.replace(/[\t\n\v\f\r ]/g, "");
+    return b64.some((f) => squeezed.includes(f));
+  });
 }
 
 // The note a job reports in place of one that held the token.
@@ -95,10 +112,18 @@ export const LEAK_NOTE = "the runner found the model token in what the session p
 // The probe's own wall clock: one turn, no tools.
 export const PROBE_WALL_MS = 120_000;
 
-// One turn on the token in `sandbox`. True when the account works.
+// One turn on the token in `sandbox`, in a HOME and a directory of its own:
+// a failed session may have left settings in its HOME that would decide the
+// probe. True when the account works. A probe that cannot be set up fails.
 export async function probe(sandbox: Sandbox, config: Config, model: string, token: string, log: (l: string) => void): Promise<boolean> {
   const fill: Fill = { "{prompt}": "Reply with the single word ok.", "{model}": model, "{effort}": config.models.effort, "{max_turns}": "1" };
-  const ok = (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS)).ok;
+  const parent = posix.dirname(sandbox.work);
+  const made = await sandbox.exec(["sh", "-c", 'd=$(mktemp -d "$1/probe.XXXXXX") && mkdir "$d/home" "$d/work" && printf %s "$d"', "sh", parent], {
+    cwd: parent, env: { PATH: sandbox.path, LANG: "C.UTF-8" }, timeoutMs: 60_000,
+  }).catch(() => null);
+  const dir = made?.code === 0 ? made.stdout.trim() : "";
+  const ok = dir.startsWith(`${parent}/probe.`)
+    && (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS, { cwd: `${dir}/work`, home: `${dir}/home` })).ok;
   log(`runner: the probe ${ok ? "passed" : "failed"}`);
   return ok;
 }

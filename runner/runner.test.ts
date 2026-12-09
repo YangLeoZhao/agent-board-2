@@ -3,7 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import { getEventListeners } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -18,7 +18,7 @@ import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, type RunCmd } from "./sandbox-lima.ts";
 import { packTar } from "./tar.ts";
-import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, type World } from "./test/world.ts";
+import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, world as makeWorld, type World } from "./test/world.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
 // Leo's Mac, measured by lima-check); the local sandbox starts at
@@ -1086,12 +1086,25 @@ describe("start-up", () => {
 });
 
 describe("the model account", () => {
-  // Obviously fake, with characters each encoding changes.
-  const FAKE = "fake-model-token/for+tests=\"x\"\\?&";
-  const leaky = (w: World) => {
+  // Obviously fake. FAKE has characters each encoding changes, and `?` and
+  // `~` at every alignment, so its base64 has `/` and `+` and differs from
+  // base64url. REAL is shaped like a real token: 108 of [A-Za-z0-9_-], whose
+  // percent- and JSON-encodings are the token itself unless every byte is escaped.
+  const FAKE = "fake-model-token/for+tests=\"x\"\\???~~~&";
+  const REAL = `fake-oat01-${"aB3-zY9_qW7xKm2-Lp0".repeat(6)}`.slice(0, 108);
+  const TOKENS = ["model-token-for-tests", "new-model-token", FAKE, REAL];
+  const leaky = (w: World, token = FAKE) => {
     const file = join(w.dir, "leaky-token");
-    writeFileSync(file, `${FAKE}\n`, { mode: 0o600 });
+    writeFileSync(file, `${token}\n`, { mode: 0o600 });
     return { token_file: file };
+  };
+  // Every test here also checks that no log line holds any token, in any form.
+  const world = async () => {
+    const w = await makeWorld();
+    onTestFinished(() => {
+      for (const t of TOKENS) expect(holdsToken(w.log.join("\n"), t), `the log holds ${t.slice(0, 10)}`).toBe(false);
+    });
+    return w;
   };
   const probes = (w: World, outcome: "passed" | "failed") => w.log.filter((l) => l === `runner: the probe ${outcome}`).length;
   const failsProbe = (c: Config) => void (c.agent.probe[c.agent.probe.length - 1] = "Reply with the single word ok.");
@@ -1129,6 +1142,79 @@ describe("the model account", () => {
     expect(w.log.filter((l) => l.includes("probe"))).toEqual([]);
   }, T);
 
+  // The probe passes only in a HOME the failed session never touched.
+  test("the probe after a failed session runs in a fresh HOME: settings the session left there cannot decide it", async () => {
+    const w = await world();
+    w.config((c) => {
+      c.agent.build = ["sh", "-c", 'mkdir -p "$HOME/.claude" && echo x > "$HOME/.claude/settings.json"; exit 1'];
+      c.agent.probe = ["sh", "-c", `[ -e "$HOME/.claude/settings.json" ] && exit 1; exec ${c.agent.review[0]} -- ${PROBE_PASSES}`];
+    });
+    w.grant("build", {});
+    await w.run();
+    expect(w.result.failed_step).toBe("model");
+    expect(probes(w, "passed")).toBe(1);
+  }, T);
+
+  test("the probe after a failed session runs in its sandbox, on the job's model and the token file's token, away from the session's files", async () => {
+    const w = await world();
+    const inside = LIMA ? "/home/agent" : join(w.work, "sandboxes");
+    w.config((c) => {
+      c.agent.review = ["sh", "-c", 'mkdir -p "$HOME/.claude" && touch "$HOME/.claude/x" left-behind; exit 1'];
+      c.agent.probe = ["sh", "-c", [
+        '[ "$CLAUDE_CODE_OAUTH_TOKEN" = model-token-for-tests ] && [ "$0" = review-model ]',
+        '[ ! -e "$HOME/.claude" ] && [ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ]',
+        `case "$PWD" in ${inside}/*) exec ${c.agent.build[0]} -- ${PROBE_PASSES} ;; esac; exit 1`,
+      ].join(" && "), "{model}"];
+      c.models.review = "review-model";
+      c.prices["review-model"] = c.prices[c.models.build]!;
+    });
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    w.grant("review", {}, { head_at_lease: head, pr_number: 57 }).inputs.model = "review-model";
+    await w.run();
+    expect(w.result.failed_step).toBe("model");
+    expect(probes(w, "passed")).toBe(1);
+  }, T);
+
+  test("the agent gets the token file's token, without its newline, through the runner", async () => {
+    const w = await world();
+    w.config((c) => void (c.agent.build = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = model-token-for-tests ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`]));
+    w.grant("build", {});
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: null });
+  }, T);
+
+  test.each([
+    ["is group-readable", (file: string) => (writeFileSync(file, "new-model-token\n"), chmodSync(file, 0o640))],
+    ["is a symlink to a good file", (file: string, dir: string) => {
+      writeFileSync(join(dir, "other-token"), "new-model-token\n", { mode: 0o600 });
+      rmSync(file);
+      symlinkSync(join(dir, "other-token"), file);
+    }],
+    ["is a directory", (file: string) => (rmSync(file), mkdirSync(file, { mode: 0o700 }))],
+  ])("while limited, a token file that %s is not used: the runner stays limited and lives, and recovers once the file is good", async (_, spoil) => {
+    const w = await world();
+    w.config((c) => {
+      c.agent.probe_s = 1;
+      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`];
+    });
+    w.grant("build", { exit: 1 });
+    const file = join(w.dir, "model-token");
+    const refusals = () => w.log.filter((l) => l.startsWith("runner: Error: token_file:")).length;
+    let passedWhileBad = -1;
+    const fixed = waitFor(() => probes(w, "failed") >= 2)
+      .then(() => spoil(file, w.dir))
+      .then(() => waitFor(() => refusals() >= 2))
+      .then(() => {
+        passedWhileBad = probes(w, "passed");
+        rmSync(file, { recursive: true, force: true });
+        writeFileSync(file, "new-model-token\n", { mode: 0o600 });
+      });
+    await w.run({ until: fixed.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
+    expect(w.result.failed_step).toBe("account");
+    expect(passedWhileBad).toBe(0);
+    expect(probes(w, "passed")).toBe(1);
+  }, 30_000 + 6 * BOOT);
+
   test("while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request", async () => {
     const w = await world();
     // The probe passes only on the token the file holds once it is replaced,
@@ -1152,35 +1238,53 @@ describe("the model account", () => {
     expect(flags.at(-1)).toBe(false);
   }, 30_000 + 6 * BOOT);
 
-  const forms: [string, string][] = [
-    ["raw", FAKE],
-    ["URL-encoded", encodeURIComponent(FAKE)],
-    ["URL-encoded, lower-case", encodeURIComponent(FAKE).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase())],
-    ["base64-encoded", Buffer.from(FAKE).toString("base64")],
-    ["base64-encoded after one byte", Buffer.from(`a${FAKE}`).toString("base64")],
-    ["base64-encoded after two bytes", Buffer.from(`ab${FAKE}`).toString("base64")],
-    ["base64url-encoded", Buffer.from(FAKE).toString("base64url")],
-    ["JSON-escaped", JSON.stringify({ t: FAKE })],
+  const wrap = (b64: string, n: number) => b64.replace(new RegExp(`(.{${n}})`, "g"), "$1\n");
+  const every = (t: string, f: (c: string) => string) => [...t].map(f).join("");
+  const pct = (c: string) => `%${c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()}`;
+  const forms: [string, string, string][] = [
+    ["raw", FAKE, FAKE],
+    ["URL-encoded", FAKE, encodeURIComponent(FAKE)],
+    ["URL-encoded, lower-case", FAKE, encodeURIComponent(FAKE).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase())],
+    ["base64-encoded", FAKE, Buffer.from(FAKE).toString("base64")],
+    ["base64-encoded after one byte", FAKE, Buffer.from(`a${FAKE}`).toString("base64")],
+    ["base64-encoded after two bytes", FAKE, Buffer.from(`ab${FAKE}`).toString("base64")],
+    ["base64url-encoded", FAKE, Buffer.from(FAKE).toString("base64url")],
+    ["JSON-escaped", FAKE, JSON.stringify({ t: FAKE })],
+    ["real-shaped, raw", REAL, REAL],
+    ["real-shaped, base64 wrapped at 76 as the base64 tool does", REAL, wrap(Buffer.from(`${REAL}\n`).toString("base64"), 76)],
+    ["real-shaped, base64 wrapped at 64 as openssl does, after one byte", REAL, wrap(Buffer.from(`x${REAL}`).toString("base64"), 64)],
+    ["real-shaped, base64 with CRLF line ends", REAL, wrap(Buffer.from(`xy${REAL}`).toString("base64"), 76).replace(/\n/g, "\r\n")],
+    ["real-shaped, every byte percent-encoded", REAL, every(REAL, pct)],
+    ["real-shaped, - as %2d", REAL, REAL.replace(/-/g, "%2d")],
+    ["real-shaped, double percent-encoded", REAL, every(REAL, pct).replace(/%/g, "%25")],
+    ["real-shaped, every byte JSON \\u-escaped", REAL, every(REAL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)],
+    ["real-shaped, - as \\u002D in a percent-encoded URL", REAL, encodeURIComponent(REAL.replace(/-/g, "\\u002D"))],
   ];
 
-  test.each(forms)("a tree that holds the token %s is not committed, and nothing reported holds it", async (_, form) => {
+  test.each(forms)("a tree that holds the token %s is not committed, and nothing reported holds it", async (_, token, form) => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": `export const x = 1;\n${form}\n` }, result: "I added b" });
-    await w.run({ runner: leaky(w) });
+    await w.run({ runner: leaky(w, token) });
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything() });
     expect(w.head(BRANCH)).toBeNull();
     expect(w.pulls).toEqual([]);
-    expect(holdsToken(JSON.stringify(w.reports), FAKE)).toBe(false);
-    expect(holdsToken(w.log.join("\n"), FAKE)).toBe(false);
+    expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
   }, T);
 
-  test.each(forms)("a note that holds the token %s is not sent, and nothing is committed", async (_, form) => {
+  test.each(forms)("a note that holds the token %s is not sent, and nothing is committed", async (_, token, form) => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": "new\n" }, result: `done: ${form}` });
-    await w.run({ runner: leaky(w) });
+    await w.run({ runner: leaky(w, token) });
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
     expect(w.head(BRANCH)).toBeNull();
-    expect(holdsToken(JSON.stringify(w.reports), FAKE)).toBe(false);
+    expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
+  }, T);
+
+  test("a tree that holds only text like the token is committed", async () => {
+    const w = await world();
+    w.grant("build", { write: { "src/b.ts": `${REAL.slice(0, -1)}\n${Buffer.from(REAL.slice(1)).toString("base64")}\n` } });
+    await w.run({ runner: leaky(w, REAL) });
+    expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
   }, T);
 
   test("a file named with the token, or a link to it, is not committed", async () => {
@@ -1241,6 +1345,14 @@ describe("the model account", () => {
       const dir = join(w.dir, "token-dir");
       mkdirSync(dir, { mode: 0o700 });
       await refused(w, { runner: { token_file: dir } }, /token_file: is not a regular file/);
+    });
+
+    test("refuses a token file that is not one token, and quotes none of it", async () => {
+      const w = await world();
+      const file = join(w.dir, "token-words");
+      writeFileSync(file, "model token\u00e9 for tests\n", { mode: 0o600 });
+      await refused(w, { runner: { token_file: file } }, /token_file: must hold printable ASCII/);
+      expect(w.log.join("\n")).not.toMatch(/model token|for tests/);
     });
 
     test("refuses an empty token file", async () => {

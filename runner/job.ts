@@ -299,7 +299,7 @@ function sealed<R extends BuildResult | ReviewResult>(d: JobDeps, r: R): R {
   d.log?.(`runner: J${d.grant.job}: the model token is in the session's output; it is not sent`);
   return "findings" in r
     ? { ...r, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE }
-    : { ...r, failed_step: r.pushed === null ? "model" : r.failed_step, note: LEAK_NOTE };
+    : { ...r, failed_step: "model", note: LEAK_NOTE };
 }
 
 // The paths, link targets and contents of every file the session added or changed.
