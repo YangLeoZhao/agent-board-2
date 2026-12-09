@@ -322,6 +322,22 @@ describe("LimaSandboxes against a fake limactl", () => {
     await expect(sandbox.stop()).rejects.toThrow(/sandbox destroyed/);
   });
 
+  test("stop makes both kills whatever either does, and resolves", async () => {
+    for (const fails of [0, 1]) {
+      const home = tempDir("lima-home-");
+      const image = join(home, "image.qcow2");
+      writeFileSync(image, "qcow2");
+      const { calls, run: inner } = fakeRun("-P OUTPUT DROP");
+      let kills = 0;
+      const run: RunCmd = (argv, opts) =>
+        argv.at(-1) === "kill -KILL -1" && kills++ === fails ? (calls.push([...argv]), Promise.reject(new Error("output exceeds the bound"))) : inner(argv, opts);
+      const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1" }).create();
+      await expect(sandbox.stop()).resolves.toBeUndefined();
+      expect(calls.filter((c) => c.at(-1) === "kill -KILL -1"), `kill ${fails + 1} rejects`).toHaveLength(2);
+      await sandbox.destroy();
+    }
+  });
+
   test("destroy retries when the first delete does not take", async () => {
     const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");
