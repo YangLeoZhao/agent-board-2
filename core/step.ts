@@ -542,7 +542,22 @@ class Ctx {
     const { ts } = this.e;
     const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
     this.tickets[id] = { ...t, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
-    if (o.main_sha !== this.factory.main_sha) this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
+    if (o.main_sha !== this.factory.main_sha) {
+      const moved = this.factory.main_sha !== null;
+      this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
+      if (moved) this.staleCiReadings(id);
+    }
+  }
+
+  // When main moves, open tickets in ci still carry an up_to_date flag from
+  // before the move. Clear observed_seq and schedule an immediate read so
+  // CiAgain waits for a fresh observation instead of rerunning stale CI.
+  staleCiReadings(skip?: TicketId): void {
+    const { ts } = this.e;
+    for (const t of Object.values(this.tickets)) {
+      if (t.id === skip || t.pr !== "open" || t.phase !== "ci") continue;
+      this.tickets[t.id] = { ...t, observed_seq: null, observe_due: ts };
+    }
   }
 }
 
@@ -586,15 +601,26 @@ function settle(c: Ctx, id: TicketId): void {
     const on = enabledFactoryActions(abstract(t, c.factory, c.jobOf(t)));
     if (on.length > 1) throw new Error(`settle: T${id} has ${on.join(" and ")} enabled at once`);
     const choice = on[0];
-    if (choice === undefined) return;
+    if (choice === undefined) {
+      if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
+        c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+        continue;
+      }
+      return;
+    }
     if (applied === SETTLE_LIMIT) throw new Error(`settle: T${id} took more than ${SETTLE_LIMIT} actions`);
     const f = c.factory;
     switch (choice) {
+      case "CiAgain":
+        if (t.observed_seq === null) return;
+        c.ticketAction(id, choice);
+        break;
       case "Update":
-        if (!readSinceGrant(t)) return;
+        if (t.phase === "merge" && !readSinceGrant(t)) return;
+        if (f.main_sha === null) throw new Error(`settle: T${id} needs UpdateBranch with no main_sha`);
         c.tickets[id] = {
           ...t,
-          effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha! }),
+          effect_id: c.emit("UpdateBranch", id, { ticket: id, branch: t.branch!, head_sha: t.head_sha!, main_sha: f.main_sha }),
         };
         return;
       case "RequestMerge":
@@ -840,7 +866,9 @@ function apply(c: Ctx): void {
       const f = c.factory;
       const { main_sha, ci } = e.payload;
       const baseline = ci === "pass" ? "green" : ci === "fail" ? "red" : "unknown";
+      const moved = f.main_sha !== null && main_sha !== f.main_sha;
       c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha };
+      if (moved) c.staleCiReadings();
       if (baseline === "red" && !c.factory.halted) c.factoryAction("Halt", "baseline");
       if (baseline !== f.baseline || main_sha !== f.baseline_sha) settleAll(c);
       break;
