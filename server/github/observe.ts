@@ -29,7 +29,7 @@ interface GitHubPr {
   readonly merged?: boolean;
   readonly merge_commit_sha?: string | null;
   readonly base: { readonly ref: string };
-  readonly head: { readonly sha: string };
+  readonly head: { readonly sha: string; readonly ref: string };
 }
 
 interface GitHubRef {
@@ -184,10 +184,11 @@ export class GitHubObserver {
       this.readMainSha(),
     ]);
 
-    if (typeof pr?.head?.sha !== "string" || typeof pr?.base?.ref !== "string") {
+    if (typeof pr?.head?.sha !== "string" || typeof pr?.head?.ref !== "string" || typeof pr?.base?.ref !== "string") {
       throw new GitHubApiError("GET", prPath, 200, "malformed pull request");
     }
     const head_sha = pr.head.sha;
+    const head_ref = pr.head.ref;
     const base_ref = pr.base.ref;
     const state = pr.state === "open" ? "open" : "closed";
     const merged = Boolean(pr.merged);
@@ -221,6 +222,7 @@ export class GitHubObserver {
       merged,
       merge_sha,
       base_ref,
+      head_ref,
       head_sha,
       main_sha,
       behind_by: compare.behind_by,

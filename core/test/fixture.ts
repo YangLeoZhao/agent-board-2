@@ -48,6 +48,7 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
     merged: false,
     merge_sha: null,
     base_ref: s.config.repo.main,
+    head_ref: t.branch ?? "none",
     head_sha: head,
     main_sha: s.factory.main_sha ?? sha("m0"),
     behind_by: t.up_to_date ? 0 : 1,
@@ -131,7 +132,7 @@ export class Run {
   lease(id: TicketId, runner = 1): number {
     const j = this.jobOf(id);
     const token = this.state.factory.next_token;
-    this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha });
+    this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha, main_sha: this.state.factory.main_sha });
     return token;
   }
 
@@ -146,22 +147,23 @@ export class Run {
       ci: { sha: head, state: "pending", runs: [] }, ...over,
     };
     return this.send("JobReported", {
-      job: j.id, token: j.token!,
+      job: j.id, token: j.token!, runner: j.runner_id!,
       result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null },
-      observation: o,
+      observation: o, diff: null,
     });
   }
 
   review(id: TicketId, verdict: "approve" | "changes", findings = 1): StepResult {
     const j = this.jobOf(id);
+    const lines = Array.from({ length: findings }, (_, i) => i + 1);
     return this.send("JobReported", {
-      job: j.id, token: j.token!,
+      job: j.id, token: j.token!, runner: j.runner_id!,
       result: {
         sha: j.head_at_lease!, verdict,
-        findings: Array.from({ length: findings }, (_, i) => ({ path: "src/a.ts", line: i + 1, text: `finding ${i + 1}` })),
+        findings: lines.map((line) => ({ path: "src/a.ts", line, text: `finding ${line}` })),
         failed_step: null, note: null, usage: null,
       },
-      observation: null,
+      observation: null, diff: [{ path: "src/a.ts", lines }],
     });
   }
 

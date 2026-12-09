@@ -1,0 +1,456 @@
+// The owner's door: each command and its refusals, idempotency, and
+// who may knock. Requests go to `owner` on a factory with fake ports.
+import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { specHash } from "../core/step.ts";
+import type { JsonWebKey } from "./auth.ts";
+import { owner, type OwnerAuth } from "./owner.ts";
+import { MAX_BODY } from "./http.ts";
+import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
+import { World, credential } from "./test/world.ts";
+
+let auth: OwnerAuth;
+let jwt: string;
+beforeAll(async () => {
+  const { privateKey, jwk } = await keyPair("k1");
+  const keys: JsonWebKey[] = [jwk];
+  auth = await ownerAuth(async () => keys);
+  jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, CLAIMS);
+});
+
+let keyNo = 0;
+interface Call {
+  body?: unknown;
+  raw?: string;
+  key?: string | null;
+  headers?: Record<string, string>;
+}
+const BEARER = { authorization: `Bearer ${OWNER_TOKEN}` };
+
+async function call(w: World, method: string, path: string, c: Call = {}): Promise<{ status: number; body: any }> {
+  const headers: Record<string, string> = { ...(c.headers ?? BEARER) };
+  const key = c.key === undefined ? `key-${++keyNo}` : c.key;
+  if (key !== null) headers["idempotency-key"] = key;
+  const hasBody = method !== "GET" && method !== "DELETE";
+  const body = hasBody ? (c.raw ?? JSON.stringify(c.body ?? {})) : null;
+  const res = await owner(w.factory, auth, new Request(`http://factory${path}`, { method, headers, body }));
+  return { status: res.status, body: await res.json() };
+}
+
+async function world(): Promise<World> {
+  const w = await new World().start(1);
+  w.clock.t = NOW;
+  return w;
+}
+
+const lastEvent = (w: World) => w.events().at(-1)!;
+
+describe("who may send a command or read", () => {
+  let w: World;
+  beforeEach(async () => {
+    w = await world();
+    await w.create();
+  });
+
+  const ROUTES: [string, string][] = [
+    ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"],
+    ["POST", "/tickets"], ["PUT", "/tickets/1"], ["POST", "/tickets/1/approve"], ["POST", "/tickets/1/stop"],
+    ["POST", "/tickets/1/archive"], ["POST", "/factory/halt"], ["POST", "/factory/resume"], ["POST", "/faults/1/ack"],
+    ["POST", "/runners"], ["DELETE", "/runners/1"], ["GET", "/nowhere"], ["POST", "/nowhere"],
+  ];
+  const strangers: [string, Record<string, string>][] = [
+    ["no credential", {}],
+    ["a wrong bearer token", { authorization: "Bearer not-the-owner-token" }],
+    ["the owner's token without Bearer", { authorization: OWNER_TOKEN }],
+    ["a runner's credential", { authorization: `Bearer ${credential(1)}` }],
+    ["the owner token's hash itself", { authorization: `Bearer ${"0".repeat(0)}${"x"}` }],
+    ["a bad Access token beside a good bearer token", { "cf-access-jwt-assertion": "a.b.c", ...BEARER }],
+  ];
+
+  test.each(strangers)("%s is refused everywhere, and nothing is recorded", async (_, headers) => {
+    const before = w.events().length;
+    for (const [method, path] of ROUTES) expect([method, path, (await call(w, method, path, { headers })).status]).toEqual([method, path, 401]);
+    expect(w.events()).toHaveLength(before);
+  });
+
+  test("the owner token's SHA-256, sent as the token, is refused", async () => {
+    expect((await call(w, "GET", "/factory", { headers: { authorization: `Bearer ${auth.token_hash}` } })).status).toBe(401);
+  });
+
+  test("a credential in the URL is never read", async () => {
+    for (const q of [`?token=${OWNER_TOKEN}`, `?authorization=Bearer%20${OWNER_TOKEN}`, `?access_token=${OWNER_TOKEN}`]) {
+      expect((await call(w, "GET", `/factory${q}`, { headers: {} })).status).toBe(401);
+    }
+  });
+
+  test("the owner's bearer token and the owner's Access token are both taken, and name the actor", async () => {
+    expect((await call(w, "POST", "/tickets/1/stop")).status).toBe(409);
+    expect(lastEvent(w).actor).toBe("owner:cli");
+    expect((await call(w, "POST", "/tickets/1/stop", { headers: { "cf-access-jwt-assertion": jwt } })).status).toBe(409);
+    expect(lastEvent(w).actor).toBe(`owner:${EMAIL}`);
+  });
+
+  test("an expired Access token is refused", async () => {
+    w.clock.t = CLAIMS.exp * 1000;
+    expect((await call(w, "GET", "/factory", { headers: { "cf-access-jwt-assertion": jwt } })).status).toBe(401);
+  });
+
+  test("a refusal says nothing about the credential it refused", async () => {
+    const r = await call(w, "GET", "/factory", { headers: { authorization: "Bearer guessed-secret-value" } });
+    expect(JSON.stringify(r.body)).not.toContain("guessed-secret-value");
+  });
+
+  test("nothing is logged, whatever is sent", async () => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m));
+    for (const [, headers] of strangers) for (const [method, path] of ROUTES) await call(w, method, path, { headers });
+    for (const [method, path] of ROUTES) await call(w, method, path);
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  test("the health check needs no credential, and says only when the alarm last ran", async () => {
+    const r = await call(w, "GET", "/healthz", { headers: {} });
+    expect(r).toEqual({ status: 200, body: { tick_at: w.state.factory.tick_at } });
+  });
+});
+
+describe("each refusal of the owner's commands is answered and recorded", () => {
+  // The refused command is the last event, rejected, filed under its ticket.
+  async function refused(w: World, method: string, path: string, body: object, rejected: string, why: string | null, ticket: number | null) {
+    const before = w.state;
+    const r = await call(w, method, path, { body });
+    expect(r).toEqual({ status: 409, body: { seq: lastEvent(w).seq, rejected, why } });
+    expect(lastEvent(w)).toMatchObject({ rejected, ticket_id: ticket, actions: [] });
+    expect({ ...w.state, runners: {} }).toEqual({ ...before, runners: {} });
+  }
+
+  test("PUT /tickets/:id: 409 version if the ticket changed since it was read, unchanged if its text is the same", async () => {
+    const w = await world();
+    const t = await w.create();
+    await refused(w, "PUT", `/tickets/${t}`, { version: 2, title: "x", body: "y" }, "not-enabled", "version", t);
+    await refused(w, "PUT", `/tickets/${t}`, { version: 0, title: "x", body: "y" }, "not-enabled", "version", t);
+    const { title, body } = w.ticket(t);
+    await refused(w, "PUT", `/tickets/${t}`, { version: 1, title, body }, "not-enabled", "unchanged", t);
+  });
+
+  test("PUT /tickets/:id and POST stop: 409 merging while a merge call is out", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.toMerging(t);
+    expect(w.ticket(t).phase).toBe("merging");
+    await refused(w, "PUT", `/tickets/${t}`, { version: w.ticket(t).version, title: "x", body: "y" }, "not-enabled", "merging", t);
+    await refused(w, "POST", `/tickets/${t}/stop`, {}, "not-enabled", "merging", t);
+  });
+
+  test("PUT /tickets/:id: 409 phase once merged", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.toMerging(t);
+    await w.alarm(); // the merge call
+    expect(w.ticket(t).phase).toBe("merged");
+    await refused(w, "PUT", `/tickets/${t}`, { version: w.ticket(t).version, title: "x", body: "y" }, "not-enabled", "phase", t);
+    await refused(w, "POST", `/tickets/${t}/stop`, {}, "not-enabled", "phase", t);
+  });
+
+  test("POST approve: 409 hash if the text changed since it was read, 409 phase unless idle, hold or parked", async () => {
+    const w = await world();
+    const t = await w.create();
+    const seen = w.ticket(t).spec_hash;
+    expect((await call(w, "PUT", `/tickets/${t}`, { body: { version: 1, title: "new", body: "text" } })).status).toBe(200);
+    await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: seen }, "not-enabled", "hash", t);
+    await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: ` ${specHash("new", "text")}` }, "not-enabled", "hash", t);
+    expect((await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: specHash("new", "text") } })).status).toBe(200);
+    expect(w.ticket(t).phase).toBe("build");
+    await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: w.ticket(t).spec_hash }, "not-enabled", "phase", t);
+  });
+
+  test("POST stop: 409 phase if not approved", async () => {
+    const w = await world();
+    const t = await w.create();
+    await refused(w, "POST", `/tickets/${t}/stop`, {}, "not-enabled", "phase", t);
+  });
+
+  test("POST archive: 409 phase unless at rest, and once archived", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    await refused(w, "POST", `/tickets/${t}/archive`, {}, "not-enabled", "phase", t);
+    expect((await call(w, "POST", `/tickets/${t}/stop`)).status).toBe(200);
+    expect((await call(w, "POST", `/tickets/${t}/archive`)).status).toBe(200);
+    await refused(w, "POST", `/tickets/${t}/archive`, {}, "not-enabled", "phase", t);
+  });
+
+  test("POST /factory/halt: 409 if already halted. POST /factory/resume: 409 if not halted", async () => {
+    const w = await world();
+    await refused(w, "POST", "/factory/resume", {}, "not-enabled", null, null);
+    expect((await call(w, "POST", "/factory/halt", { body: { note: "lunch" } })).status).toBe(200);
+    expect(lastEvent(w).payload).toEqual({ reason: "owner", note: "lunch" });
+    await refused(w, "POST", "/factory/halt", {}, "not-enabled", null, null);
+    expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(lastEvent(w).payload).toEqual({ reason: "owner", note: null });
+  });
+
+  test("a command on a ticket, fault or runner that does not exist is refused as invalid", async () => {
+    const w = await world();
+    await refused(w, "POST", "/tickets/9/approve", { spec_hash: "x" }, "invalid", null, 9);
+    await refused(w, "PUT", "/tickets/9", { version: 1, title: "x", body: "y" }, "invalid", null, 9);
+    await refused(w, "POST", "/faults/9/ack", {}, "invalid", null, null);
+    const r = await call(w, "DELETE", "/runners/9");
+    expect(r.body).toMatchObject({ rejected: "invalid" });
+  });
+
+  test("POST /faults/:id/ack: 409 once acknowledged", async () => {
+    const w = await world();
+    await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
+    expect((await call(w, "POST", "/faults/1/ack")).status).toBe(200);
+    await refused(w, "POST", "/faults/1/ack", {}, "not-enabled", null, null);
+  });
+});
+
+describe("commands that are taken", () => {
+  test("POST /tickets answers the new ticket; PUT changes its text", async () => {
+    const w = await world();
+    const r = await call(w, "POST", "/tickets", { body: { title: "Add a thing", body: "Make it so." } });
+    expect(r).toEqual({ status: 200, body: { seq: lastEvent(w).seq, ticket: 1 } });
+    expect(w.ticket(1)).toMatchObject({ title: "Add a thing", body: "Make it so.", spec_hash: specHash("Add a thing", "Make it so.") });
+    expect((await call(w, "PUT", "/tickets/1", { body: { version: 1, title: "Add it", body: "Now." } })).body).toEqual({ seq: lastEvent(w).seq });
+    expect(w.ticket(1)).toMatchObject({ title: "Add it", version: 2 });
+  });
+
+  test("approve records the owner and starts a build", async () => {
+    const w = await world();
+    const t = await w.create();
+    expect((await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash } })).status).toBe(200);
+    expect(w.ticket(t)).toMatchObject({ phase: "build", approved_by: "owner:cli" });
+  });
+
+  test("POST /runners registers a runner by its credential's hash, and DELETE disables it", async () => {
+    const w = await world();
+    const hash = "a".repeat(64);
+    const r = await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: hash } });
+    expect(r).toEqual({ status: 200, body: { seq: lastEvent(w).seq, runner: 2 } });
+    expect(w.state.runners[2]).toMatchObject({ name: "mac-2", token_hash: hash, enabled: true });
+    expect((await call(w, "DELETE", "/runners/2")).status).toBe(200);
+    expect(w.state.runners[2]!.enabled).toBe(false);
+  });
+
+  test("a runner is refused for a name or a credential already registered, or a hash that is not SHA-256 hex", async () => {
+    const w = await world();
+    for (const body of [
+      { name: "r1", token_hash: "b".repeat(64) },
+      { name: "mac-2", token_hash: w.state.runners[1]!.token_hash },
+      { name: "mac-2", token_hash: "B".repeat(64) },
+      { name: "mac-2", token_hash: "b".repeat(63) },
+      { name: "mac-2", token_hash: "plain-credential" },
+    ]) {
+      expect((await call(w, "POST", "/runners", { body })).body).toMatchObject({ rejected: "invalid", why: null });
+    }
+    expect(Object.keys(w.state.runners)).toEqual(["1"]);
+  });
+});
+
+describe("the Idempotency-Key", () => {
+  test("twice changes state once, and the second gets the first answer", async () => {
+    const w = await world();
+    const first = await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" });
+    const events = w.events().length;
+    const again = await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" });
+    expect(again).toEqual(first);
+    expect(w.events()).toHaveLength(events);
+    expect(Object.keys(w.state.tickets)).toEqual(["1"]);
+  });
+
+  test("with another body, or on another route, gets the first answer and changes nothing", async () => {
+    const w = await world();
+    const first = await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" });
+    const before = w.state;
+    expect(await call(w, "POST", "/tickets", { body: { title: "other", body: "text" }, key: "k" })).toEqual(first);
+    expect(await call(w, "POST", "/factory/halt", { key: "k" })).toEqual(first);
+    expect(w.state).toEqual(before);
+  });
+
+  test("sent twice at once, both in flight, changes state once and answers both alike", async () => {
+    const w = await world();
+    const [a, b] = await Promise.all([
+      call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" }),
+      call(w, "POST", "/tickets", { body: { title: "c", body: "d" }, key: "k" }),
+    ]);
+    expect(a).toEqual(b);
+    expect(w.events("TicketCreated")).toHaveLength(1);
+  });
+
+  test("of a refused command gets the same refusal, even once the command would be taken", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const first = await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash }, key: "k" });
+    expect(first.body).toMatchObject({ rejected: "not-enabled", why: "phase" });
+    await call(w, "POST", `/tickets/${t}/stop`);
+    expect(w.ticket(t).phase).toBe("hold");
+    const events = w.events().length;
+    expect(await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash }, key: "k" })).toEqual(first);
+    expect(w.events()).toHaveLength(events);
+    expect(w.ticket(t).phase).toBe("hold");
+  });
+
+  test("of a refusal names why as it was then, after the ticket has moved on", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.toMerging(t);
+    const first = await call(w, "POST", `/tickets/${t}/stop`, { key: "k" });
+    expect(first.body).toMatchObject({ rejected: "not-enabled", why: "merging" });
+    await w.alarm(); // the merge call
+    expect(w.ticket(t).phase).toBe("merged");
+    expect(await call(w, "POST", `/tickets/${t}/stop`, { key: "k" })).toEqual(first);
+  });
+
+  test("of a registration answers the runner registered first", async () => {
+    const w = await world();
+    const first = await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: "a".repeat(64) }, key: "k" });
+    await call(w, "POST", "/runners", { body: { name: "mac-4", token_hash: "d".repeat(64) }, key: "k4" });
+    expect(await call(w, "POST", "/runners", { body: { name: "mac-3", token_hash: "c".repeat(64) }, key: "k" })).toEqual(first);
+    expect(first.body.runner).toBe(2);
+  });
+
+  test("is the event's dedup, kept apart from the runners' keys", async () => {
+    const w = await world();
+    await call(w, "POST", "/factory/halt", { key: "report:1:1:1" });
+    expect(lastEvent(w).dedup).toBe("owner:report:1:1:1");
+  });
+
+  test.each([
+    ["missing", null],
+    ["empty", ""],
+    ["too long", "k".repeat(201)],
+    ["with a space", "a b"],
+    ["not ASCII", "clé"],
+  ])("%s is refused before any event", async (_, key) => {
+    const w = await world();
+    const before = w.events().length;
+    expect((await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key })).status).toBe(400);
+    expect(w.events()).toHaveLength(before);
+  });
+
+  test("of 200 printable characters is taken", async () => {
+    const w = await world();
+    expect((await call(w, "POST", "/factory/halt", { key: "~".repeat(200) })).status).toBe(200);
+  });
+});
+
+describe("a body that is not the command's is refused before any event", () => {
+  test.each([
+    ["not JSON", "POST", "/tickets", "{"],
+    ["an array", "POST", "/tickets", "[]"],
+    ["an array where no fields are due", "POST", "/factory/resume", "[]"],
+    ["null", "POST", "/tickets", "null"],
+    ["missing a field", "POST", "/tickets", JSON.stringify({ title: "a" })],
+    ["with an extra field", "POST", "/tickets", JSON.stringify({ title: "a", body: "b", phase: "merged" })],
+    ["with a field of another type", "POST", "/tickets", JSON.stringify({ title: "a", body: 1 })],
+    ["with a key from Object's prototype", "POST", "/tickets", JSON.stringify({ title: "a", body: "b", toString: "x" })],
+    ["with a __proto__ key", "POST", "/tickets", '{"title":"a","body":"b","__proto__":{"x":1}}'],
+    ["a version that is not a count", "PUT", "/tickets/1", JSON.stringify({ version: 1.5, title: "a", body: "b" })],
+    ["a negative version", "PUT", "/tickets/1", JSON.stringify({ version: -1, title: "a", body: "b" })],
+    ["a spec_hash that is not text", "POST", "/tickets/1/approve", JSON.stringify({ spec_hash: null })],
+    ["a stop with a body", "POST", "/tickets/1/stop", JSON.stringify({ force: true })],
+    ["a note that is not text", "POST", "/factory/halt", JSON.stringify({ note: 5 })],
+    ["a halt with another field", "POST", "/factory/halt", JSON.stringify({ reason: "invariant" })],
+    ["empty", "POST", "/factory/resume", ""],
+  ])("%s", async (_, method, path, raw) => {
+    const w = await world();
+    await w.create();
+    const before = w.events().length;
+    expect((await call(w, method, path, { raw })).status).toBe(400);
+    expect(w.events()).toHaveLength(before);
+  });
+
+  test("a body over the limit is refused", async () => {
+    const w = await world();
+    expect((await call(w, "POST", "/tickets", { raw: JSON.stringify({ title: "a", body: "b".repeat(MAX_BODY) }) })).status).toBe(413);
+    expect(w.events("TicketCreated")).toEqual([]);
+  });
+
+  test("a body at the limit is read", async () => {
+    const w = await world();
+    const raw = JSON.stringify({ title: "a", body: "" });
+    expect((await call(w, "POST", "/tickets", { raw: raw.replace('""', `"${"b".repeat(MAX_BODY - raw.length)}"`) })).status).toBe(200);
+  });
+
+  test.each(["0", "01", "-1", "1e3", "1.0", "x", "9".repeat(16)])("the id %s is no id", async (id) => {
+    const w = await world();
+    expect((await call(w, "POST", `/tickets/${id}/stop`)).status).toBe(404);
+    expect((await call(w, "GET", `/tickets/${id}`)).status).toBe(404);
+  });
+
+  test("a command on a path that is not one, or with another method, is refused", async () => {
+    const w = await world();
+    expect((await call(w, "POST", "/tickets/1")).status).toBe(404);
+    expect((await call(w, "PATCH", "/tickets/1")).status).toBe(404);
+    expect((await call(w, "POST", "/tickets/1/approve/now")).status).toBe(404);
+    expect((await call(w, "DELETE", "/tickets/1")).status).toBe(404);
+  });
+});
+
+describe("reads", () => {
+  test("a ticket with what it waits on and its events, refused ones too", async () => {
+    const w = await world();
+    const t = await w.create();
+    await call(w, "POST", `/tickets/${t}/stop`);
+    await w.approve(t);
+    await w.approve(await w.create()); // another ticket's events are not this one's
+    const r = await call(w, "GET", `/tickets/${t}`);
+    expect(r.status).toBe(200);
+    expect(r.body.ticket).toMatchObject({ id: t, phase: "build", waiting: { on: "runner:none-online", detail: null } });
+    expect(r.body.events.map((e: any) => [e.kind, e.rejected, e.actions])).toEqual([
+      ["TicketCreated", null, []], ["Stopped", "not-enabled", []], ["Approved", null, ["Approve"]],
+    ]);
+    expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => [x.id, x.waiting.on])).toEqual([[t, "runner:none-online"], [t + 1, "runner:none-online"]]);
+    expect((await call(w, "GET", `/jobs/${w.ticket(t).job_id}`)).body.job).toMatchObject({ ticket_id: t, kind: "build", state: "queued" });
+    expect((await call(w, "GET", "/jobs/9")).status).toBe(404);
+    await call(w, "POST", `/tickets/${t + 1}/stop`);
+    await call(w, "POST", `/tickets/${t + 1}/archive`);
+    expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => x.id)).toEqual([t]);
+    expect((await call(w, "GET", `/tickets/${t + 1}`)).body.ticket).toMatchObject({ archived: true });
+    expect((await call(w, "GET", "/tickets/9")).status).toBe(404);
+  });
+
+  test("a runner seen in the last two minutes is online", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    w.factory.seen(1);
+    const on = async () => (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting.on;
+    expect(await on()).toBe("runner:busy");
+    w.clock.advance(119_999);
+    expect(await on()).toBe("runner:busy");
+    w.clock.advance(1);
+    expect(await on()).toBe("runner:none-online");
+    w.factory.seen(1);
+    await w.send("RunnerDisabled", { runner: 1 });
+    expect(await on()).toBe("runner:none-online");
+  });
+
+  test("the factory, the faults, and the events after a seq, a page at a time", async () => {
+    const w = await world();
+    await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
+    expect((await call(w, "GET", "/factory")).body.factory).toMatchObject({ id: 1, halted: false });
+    expect((await call(w, "GET", "/faults")).body.faults).toMatchObject([{ id: 1, class: "stuck" }]);
+    for (let i = 0; i < 600; i++) await call(w, "POST", "/factory/resume");
+    const page = (await call(w, "GET", "/events?after=1")).body.events;
+    expect(page).toHaveLength(500);
+    expect(page[0].seq).toBe(2);
+    expect((await call(w, "GET", "/events")).body.events[0].seq).toBe(1);
+    const last = (await call(w, "GET", `/events?after=${page.at(-1).seq}`)).body.events;
+    expect(last.at(-1).seq).toBe(w.events().length);
+    for (const after of ["-1", "x", "1.5", "01"]) expect((await call(w, "GET", `/events?after=${after}`)).status).toBe(400);
+  });
+
+  test("a read changes nothing", async () => {
+    const w = await world();
+    await w.create();
+    const before = w.state;
+    const events = w.events().length;
+    for (const path of ["/tickets", "/tickets/1", "/jobs/1", "/factory", "/faults", "/events", "/healthz"]) await call(w, "GET", path);
+    expect(w.state).toEqual(before);
+    expect(w.events()).toHaveLength(events);
+  });
+});

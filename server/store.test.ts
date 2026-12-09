@@ -38,16 +38,15 @@ test("a ticket giving up the slot is written before the one taking it, whatever 
 
 test("runner and fault rows are written, and rebuild", () => {
   const run = new StoreRun(initial(0));
-  run.send("RunnerRegistered", { name: "r1" });
+  run.send("RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) });
   run.send("RunnerLimited", { runner: 1 });
   run.send("FaultRaised", { class: "stuck", subject: "factory", detail: { code: "x" } });
   run.send("FaultAcked", { fault: 1 });
   run.send("FaultResolved", { fault: 1 });
   const s = load(run.db, envOf(run.state));
   expect(s.runners[1]).toMatchObject({ name: "r1", enabled: true, limited: true });
-  // RunnerRegistered carries no credential hash, so step writes "" and rebuild
-  // restores "", not the real hash. Where the hash lives is issue 08's to decide.
-  expect(s.runners[1]!.token_hash).toBe("");
+  // The credential's hash is in RunnerRegistered's payload, so rebuild restores it (issue 08).
+  expect(s.runners[1]!.token_hash).toBe("a".repeat(64));
   expect(s.faults[1]).toMatchObject({ detail: { code: "x" }, raised_seq: 3, acked_seq: 4, resolved_seq: 5 });
   run.rebuilt();
 });
@@ -232,7 +231,7 @@ test("a job's result and usage are stored and read back", () => {
   const j = run.jobOf(t);
   const usage = { input: 10, output: 20, cache_read: 3, cache_write: 4, turns: 5 };
   run.send("JobReported", {
-    job: j.id, token: j.token!, observation: null,
+    job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
     result: { pushed: null, pr_number: null, failed_step: null, note: "nothing to do", usage },
   });
   expect(load(run.db, envOf(run.state)).jobs[j.id]).toMatchObject({ usage, result: { note: "nothing to do", usage } });
@@ -247,7 +246,7 @@ test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolv
   run.lease(t1);
   const j1 = run.jobOf(t1);
   run.send("JobReported", {
-    job: j1.id, token: j1.token!, observation: null,
+    job: j1.id, token: j1.token!, runner: 1, observation: null, diff: null,
     result: { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null },
   });
   run.send("Stopped", { ticket: t1 }, t1);

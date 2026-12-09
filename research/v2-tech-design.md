@@ -233,6 +233,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 |---|---|---|---|
 | `ci` | enum | `none`, `pending`, `pass`, `fail` or `error`, for `head_sha` | `ci` |
 | `ci_retried` | bool | A failed run on this head was already run again | `ciRetried` |
+| `ci_red` | bool | Current `ci` run was in flight during a red-main baseline; chooses `UpdateBranch` over `CiRetry` if behind | |
 | `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here, or at the last rerun sent for the head (an effect's `started_at`, §3.11), whichever is later | |
 | `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
@@ -476,7 +477,11 @@ and both specs park at the same event.
 
 A lease is a runner's claim on a job for a limited time. It is not a row: it is
 the `token`, `runner_id`, `leased_at`, `expires_at` and `head_at_lease` columns
-of a leased job, and it is gone when they are null.
+of a leased job, and it is gone when they are null. Main's head as the grant
+names it to the runner is in the `LeaseGranted` event (`main_sha`), which `step`
+takes only if it is the factory's current main. A review's findings are checked
+against the diff from that main, not today's, so a correct review stands when
+main moves during the session.
 
 - **Token.** Every lease gets a new number from `factory.next_token`. A report
   is accepted only if the job is leased and the report carries the live token
@@ -508,7 +513,7 @@ three jobs at once registers three runners.
 |---|---|---|---|
 | `id` | int | | a member of `Runners` |
 | `name` | text | For humans | |
-| `token_hash` | hash | Hash of the runner's credential. The credential is shown once, at registration | |
+| `token_hash` | hash | SHA-256 of the runner's credential. The owner's client makes the credential in the runner's credential file (`scripts/factory runner-add`); only the hash reaches the server, in `RunnerRegistered`'s payload, so `rebuild` restores it. No two runners share one | |
 | `enabled` | bool | A disabled runner is refused work | |
 | `last_seen_at` | ts? | Last lease request or heartbeat. Written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | |
 | `limited` | bool | The runner says its model account cannot run sessions now: out of usage, rate limited, or its token refused | |
@@ -577,8 +582,10 @@ with nothing to fix.
 The server validates a result before it accepts it. A build result must have a
 well-formed SHA or null. A review result must name `head_at_lease` as its
 `sha`, must have at least one finding if the verdict is `changes`, and every
-finding must point at a line the diff changed. A result that fails validation
-is treated as `failed_step: "model"`.
+finding must point at a line the diff changed: the server reads the diff's lines
+against main as the lease named it (`GitHubPort.changedLines`, §3.5) into the
+report's event, and `step` checks them. A
+result that fails validation is treated as `failed_step: "model"`.
 
 ### 3.8 Observation
 
@@ -591,6 +598,7 @@ through the GitHub API. It is the only way GitHub facts enter the factory.
   "state": "open" | "closed",
   "merged": false, "merge_sha": null,
   "base_ref": "main",
+  "head_ref": "factory/T12-1",
   "head_sha": "<sha>",
   "main_sha": "<sha>",
   "behind_by": 0,
@@ -603,6 +611,9 @@ through the GitHub API. It is the only way GitHub facts enter the factory.
 ```
 
 A head with no checks reported yet reads as `pending`, by the rule of §10.2.
+`head_ref` binds a first push to its ticket: a build's first report names the PR
+it opened, and `step` takes it only if that PR is on the job's branch and its head
+is the pushed commit. Later pushes are bound by the ticket's own `pr_number`.
 `owner_review` is null unless the latest review by a code owner is an approval.
 
 An observation is complete or it is not used: if any API call it needs fails,
@@ -683,8 +694,8 @@ trigger rejects updates and deletes. It is the history of every change.
 | `dedup` | text? | Unique when present. A second event with the same key is answered from the first |
 | `payload` | json | The event's content: a command, a report, an observation |
 | `actions` | json | The spec actions `step` applied for it, in order. Empty if no spec action was taken |
-| `rejected` | text? | Why it was not applied: `stale-token`, `not-enabled`, `invalid`, `duplicate`, or `invariant`: rolled back for breaking an invariant or a constraint |
-| `ticket_after` | json? | The whole ticket row after the event, if it changed |
+| `rejected` | text? | Why it was not applied: `stale-token`, `not-enabled`, `invalid`, `duplicate`, or `invariant`: rolled back for breaking an invariant or a constraint. A runner is told `stale-token` for the first and `invalid` for every other, `invariant` included: the factory has halted, resending the report gets the same answer, so the runner drops the work and its lease expires (`server/runner-api.ts`) |
+| `ticket_after` | json? | The whole ticket row after the event, if it changed, or as it stood if `step` refused the event: the owner's answer names why from it (`ownerRefusal` in `core/step.ts`) |
 | `config_hash` | hash | |
 
 Three properties follow.
@@ -886,7 +897,7 @@ own time and turn limits. A push to the PR by someone else can add a review on t
 
 | Identity | Held by | Can | Cannot |
 |---|---|---|---|
-| **Owner** | Leo | Every owner command (§7.1). Approve code-owner paths on GitHub | |
+| **Owner** | Leo | Every owner command (`server/owner.ts`). Approve code-owner paths on GitHub | |
 | **Builder App** | Private key on the server. A 1-hour token, limited to one repository, is handed to the runner with each build lease. Permissions: Contents and Pull requests, read and write; Actions, read | Push PR branches, open PRs, download failed CI job logs. Server-side, it also makes the branch-update merge commit | Approve a PR, merge to main, push to main |
 | **Reviewer App** | Private key on the server only. Permissions: Contents, Pull requests, Commit statuses, Actions and Issues, read and write, and Checks, read. Actions is what lets it rerun CI. Issues is what lets it open alerts | Approve a PR, call the merge, rerun CI, open and close alert issues | Leave the server. No runner ever holds it |
 | **Runner** | One credential per runner | Ask for work, heartbeat, report, for its own leases | Read tickets it does not hold, send owner commands |
@@ -1144,77 +1155,6 @@ it.
 ---
 
 ## 7. Interfaces
-
-### 7.1 Owner commands
-
-<!-- delete-when: server/owner.ts -->
-
-HTTP on the Worker. The status page sits behind Cloudflare Access with the
-owner's identity. A command-line client uses a bearer token. Every `POST` and
-`PUT` carries an `Idempotency-Key` header, which becomes the event's `dedup`.
-
-| Request | Body | Event | Refused with |
-|---|---|---|---|
-| `POST /tickets` | `{title, body}` | `TicketCreated` | |
-| `PUT /tickets/:id` | `{version, title, body}` | `TicketEdited` | `409 version` if the ticket changed since it was read. `409 merging` |
-| `POST /tickets/:id/approve` | `{spec_hash}` | `Approved` | `409 hash` if the text changed since it was read. `409 phase` unless `idle`, `hold` or `parked` |
-| `POST /tickets/:id/stop` | | `Stopped` | `409 merging`. `409 phase` if not approved |
-| `POST /tickets/:id/archive` | | `TicketArchived` | `409 phase` unless at rest |
-| `POST /factory/halt` | `{note?}` | `Halted` | `409` if already halted |
-| `POST /factory/resume` | | `Resumed` | `409` if not halted |
-| `POST /faults/:id/ack` | | `FaultAcked` | |
-| `POST /runners` | `{name}` | `RunnerRegistered` | answers with the credential, once |
-| `DELETE /runners/:id` | | `RunnerDisabled` | |
-
-A refusal is recorded as a rejected event, so a refused approval is as visible
-in the history as an accepted one.
-
-Reads, all side-effect free: `GET /tickets`, `GET /tickets/:id` (the row, its
-`waitingOn`, its events), `GET /jobs/:id`, `GET /factory`, `GET /faults`,
-`GET /events?after=<seq>`, `GET /healthz`. The status page is one page built on
-these. It holds no state of its own.
-
-### 7.2 Runner protocol
-
-<!-- delete-when: server/runner-api.ts -->
-
-Runners call the server. The server never calls a runner, so a runner needs no
-open port.
-
-**`POST /runner/lease`** `{limited}` waits up to 25 seconds for work. It answers
-`204`, or:
-
-```json
-{
-  "job": 40, "token": 91, "kind": "build",
-  "inputs": { "...": "as in §3.4" },
-  "head_at_lease": "<sha>" | null,
-  "main_sha": "<sha>",
-  "github": {"token": "<installation token>", "expires": 1796684400000},
-  "heartbeat_s": 30
-}
-```
-
-The job chosen is the oldest queued review job, or if there is none the oldest
-queued build job. Reviews go first because a review is short and its ticket is
-one step from the queue. The GitHub token is created before the transaction
-that issues the lease, so a failure to create one never spends a lease. For a
-build it can write to the repository's branches and pull requests, and read
-Actions (to download failed CI job logs) — nothing wider. For a review it can
-only read.
-
-A runner that sends `limited: true` is recorded as limited and always gets
-`204`. The first request without it clears the flag. The model login is not
-in the grant: it never leaves the runner's host.
-
-**`POST /runner/heartbeat`** `{job, token}` answers `{live: true, github}`,
-where `github` is null unless a fresh GitHub token is being handed over
-because the old one is within 10 minutes of expiring, or `{live: false}`. On `false` the runner kills the sandbox and discards the work.
-
-**`POST /runner/report`** `{job, token, result}` answers
-`{accepted: true}`, or `{accepted: false, reason}` where the reason is
-`stale-token`, `invalid` or `duplicate`. Any `5xx` or timeout means "send it
-again". The runner keeps heartbeating until the report is answered.
 
 ### 7.3 GitHub webhook
 
@@ -1537,7 +1477,7 @@ implements are deleted from this document.
 |---|---|---|---|
 | **M0** | The specs and this design. This pull request | TLC passes all ten configurations. Leo has ruled on §15 | |
 | **M1** | `core/`: the abstract reducers for Ticket, Lease and Queue, `waitingOn`, and the conformance test | conformance passes for all three specs in CI | §5.1, §5.2, §5.4 |
-| **M2** | `server/`: the schema, `step`'s wrapper, events, effects, timers, faults, the owner and runner interfaces, against a fake GitHub. The simulation harness | 10,000 seeds pass, with restarts. Replay rebuilds every run | §3 field tables, §4, §7.1, §7.2, §8 |
+| **M2** | `server/`: the schema, `step`'s wrapper, events, effects, timers, faults, the owner and runner interfaces, against a fake GitHub. The simulation harness | 10,000 seeds pass, with restarts. Replay rebuilds every run | §3 field tables, §4, §8 |
 | **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §7.3, §10 |
 | **M4** | `runner/`, the model-account handling, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
 | **M5** | Alerts, the health check, the status page, the export | the cutover test below | §11, §12 |
@@ -1555,7 +1495,7 @@ pull request adds a file and deletes the section it replaces.
 | `server/export.ts` | the export of `events`, and the read-only query | §8.1 |
 | `server/effects.ts` | the effect executor | the catalogue and rules of §4.3, which issue 07 deleted |
 | `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4, which issue 07 deleted |
-| `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 |
+| `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 (deleted) |
 | `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §4.3, §7.3, §10.2, §10.3 |
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |

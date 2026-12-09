@@ -60,7 +60,7 @@ function basePrRoutes(overrides: Record<string, FakeRoute> = {}): Record<string,
         merged: false,
         merge_commit_sha: null,
         base: { ref: "main" },
-        head: { sha: "head111" },
+        head: { sha: "head111", ref: "factory/T1-1" },
       },
     },
     "GET /repos/o/r/git/ref/heads/main": {
@@ -110,6 +110,7 @@ describe("server/github/observe", () => {
       merged: false,
       merge_sha: null,
       base_ref: "main",
+      head_ref: "factory/T1-1",
       head_sha: "head111",
       main_sha: "main000",
       behind_by: 2,
@@ -209,7 +210,7 @@ describe("server/github/observe", () => {
             merged: true,
             merge_commit_sha: "merge999",
             base: { ref: "main" },
-            head: { sha: "head111" },
+            head: { sha: "head111", ref: "factory/T1-1" },
           },
         },
         "GET /repos/o/r/compare/main000...head111": {
@@ -250,6 +251,15 @@ describe("server/github/observe", () => {
     const { auth } = makeServer(basePrRoutes({ [failingRoute]: { status: 500, body: { message: "boom" } } }));
     const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
     await expect(obs.observePr(42)).rejects.toThrow();
+  });
+
+  test("observePr rejects a pull request with no head branch: a first push is checked against it", async () => {
+    const pr = basePrRoutes()["GET /repos/o/r/pulls/42"]!;
+    const { auth } = makeServer(basePrRoutes({
+      "GET /repos/o/r/pulls/42": { ...pr, body: { ...(pr.body as object), head: { sha: "head111" } } },
+    }));
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+    await expect(obs.observePr(42)).rejects.toThrow("malformed pull request");
   });
 
   test("observeMain reports red only after rerunning a failed check once and seeing it fail again", async () => {

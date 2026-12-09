@@ -41,7 +41,7 @@ const sent = [];
 let now = ${NOW};
 const unused = () => Promise.reject(new Error("GitHub is not called here"));
 const wire = (env) => ({
-  github: { observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, mintToken: unused },
+  github: { observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, changedLines: unused, mintToken: unused },
   alerts: { notify: (fault) => fault.subject === "effect:hang" ? new Promise(() => {}) : (sent.push(fault), Promise.resolve({ issue_number: 7 })) },
   clock: { now: () => now },
   env: { config: env.CONFIG, prompts: env.PROMPTS },
@@ -96,7 +96,7 @@ beforeAll(async () => {
     if (outer === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = outer;
   }
-  await call({ op: "submit", event: { actor: "owner:leo", ticket_id: null, dedup: null, kind: "RunnerRegistered", payload: { name: "r1" } } });
+  await call({ op: "submit", event: { actor: "owner:leo", ticket_id: null, dedup: null, kind: "RunnerRegistered", payload: { name: "r1", token_hash: "a".repeat(64) } } });
 });
 
 // Ours is removed in every case: also if Miniflare failed to start (mf unset) or to dispose.

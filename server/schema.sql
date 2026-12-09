@@ -76,6 +76,7 @@ CREATE TABLE tickets (
   ci            TEXT NOT NULL DEFAULT 'none'
                 CHECK (ci IN ('none', 'pending', 'pass', 'fail', 'error')),
   ci_retried    INTEGER NOT NULL DEFAULT 0,
+  ci_red        INTEGER NOT NULL DEFAULT 0,
   ci_since      INTEGER,
   ci_seen       TEXT,
   rev_ok        INTEGER NOT NULL DEFAULT 0,

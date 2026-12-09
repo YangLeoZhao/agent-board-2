@@ -113,8 +113,8 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
 
     const before = run.state;
     const late = run.send("JobReported", {
-      job: j, token: t91, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { head_sha: sha("zzz") }),
+      job: j, token: t91, runner: 1, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { head_sha: sha("zzz") }), diff: null,
     });
     expect(late.rejected).toBe("stale-token");
     expect(run.state).toBe(before);
@@ -123,7 +123,7 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
     expect(run.ticket(t)).toMatchObject({ job_fresh: false, ci: "pending", head_sha: sha("zzz") });
 
     const failed = run.send("JobReported", {
-      job: j, token: t95, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null,
+      job: j, token: t95, runner: 2, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null, diff: null,
     });
     expect(failed.actions).toEqual(["Deliver", "BuildEnvFail"]);
     expect(run.job(j)).toMatchObject({ state: "queued", gen: 2 });
@@ -376,6 +376,141 @@ describe("6.6 CI fails: four different causes", () => {
     expect(kinds(obsA)).toEqual(["UpdateBranch"]);
   });
 
+  test("in-flight CI on another ticket at Baseline halt updates from fixed main if its stale run fails after resume (#87)", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    // A fails twice on red m0 while B's CI is still pending on m0.
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    const halt = run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(halt.actions).toEqual(["Halt", "Baseline"]);
+    expect(run.ticket(a)).toMatchObject({ phase: "ci", ci: "none", ci_red: false });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // Owner fixes main (m1 green) and resumes.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    // B's stale m0 CI failure arrives alongside behind_by=1: must emit UpdateBranch instead of CiRetry, with work_used=0.
+    const obsB = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: sha(`h${b}`), state: "fail", runs: [901] },
+    }));
+    expect(obsB.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obsB)).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, work_used: 0 });
+    // Once UpdateBranch finishes cleanly on m1, ci_red is cleared and B runs fresh CI.
+    const updated = run.send("BranchAnswered", {
+      ticket: b,
+      outcome: "updated",
+      sha: sha("hb-m1"),
+      observation: run.read(b, { main_sha: sha("m1"), head_sha: sha("hb-m1"), behind_by: 0, ci: { sha: sha("hb-m1"), state: "pending", runs: [] } }),
+    });
+    expect(updated.actions).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false, up_to_date: true, work_used: 0 });
+    // After ci_red is cleared, a later failure on a moving green main (m2) gets its normal free CiRetry.
+    run.send("MainObserved", { main_sha: sha("m2"), ci: "pass" });
+    const laterFail = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m2"),
+      head_sha: sha("hb-m1"),
+      behind_by: 1,
+      ci: { sha: sha("hb-m1"), state: "fail", runs: [903] },
+    }));
+    expect(laterFail.actions).toEqual(["MainAdvances", "CIDone", "CiRetry"]);
+    expect(kinds(laterFail)).toEqual(["RerunCi"]);
+  });
+
+  test("a build finishing during a red-main halt marks its new head ci_red so stale failure updates after resume (#87)", () => {
+    const run = new Run();
+    const b = run.create("B");
+    run.approve(b);
+    run.lease(b);
+    // Main is observed red while B's build is still running; no further MainObserved arrives for m0.
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // B's build finishes and pushes against red m0 during the halt: newHead must set ci_red immediately.
+    run.push(b, sha("hb"), { main_sha: sha("m0") });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // Owner fixes main to m1 and resumes; B's stale failure triggers UpdateBranch instead of CiRetry.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    const obsB = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: sha("hb"), state: "fail", runs: [904] },
+    }));
+    expect(obsB.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obsB)).toEqual(["UpdateBranch"]);
+  });
+
+  test("a PR push that first reveals fixed main (m1) does not mark ci_red (#87)", () => {
+    const { run, t } = inCi();
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // An external push on the PR is observed against fixed m1 before MainObserved(m1) arrives.
+    const pushed = run.send("PrObserved", run.read(t, {
+      main_sha: sha("m1"),
+      head_sha: sha("h-fixed"),
+      behind_by: 0,
+      ci: { sha: sha("h-fixed"), state: "pending", runs: [] },
+    }));
+    expect(pushed.actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false });
+  });
+
+  test("a behind PR push that first reveals fixed main (m1) keeps ci_red (#87)", () => {
+    const { run, t } = inCi();
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // Push is still based on red m0 (behind_by=1) even though the observation sees m1.
+    const pushed = run.send("PrObserved", run.read(t, {
+      main_sha: sha("m1"),
+      head_sha: sha("h-still-m0"),
+      behind_by: 1,
+      ci: { sha: sha("h-still-m0"), state: "pending", runs: [] },
+    }));
+    expect(pushed.actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true, up_to_date: false });
+  });
+
+  test("in-flight CI on another ticket at Baseline halt still advances normally if its run passes (#87)", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // B's in-flight run passes: ci_red clears and B proceeds to review without wasting CI.
+    const pass = run.ci(b, "pass", [902]);
+    expect(pass.actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "review", ci: "pass", ci_red: false });
+  });
+
+  test("periodic MainObserved(red) with no failing ticket still marks in-flight CI as ci_red (#87)", () => {
+    const { run, t } = inCi();
+    const halt = run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(halt.actions).toEqual(["Halt"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    const obs = run.send("PrObserved", run.read(t, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: run.ticket(t).head_sha!, state: "fail", runs: [905] },
+    }));
+    expect(obs.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obs)).toEqual(["UpdateBranch"]);
+  });
+
   test("on a moving green main, a behind ticket still gets one free CiRetry and is blamed on the second failure", () => {
     const { run, t } = inCi();
     run.send("MainObserved", { main_sha: sha("m0"), ci: "pass" });
@@ -459,7 +594,8 @@ describe("6.7 the owner intervenes", () => {
     run.push(a, sha("abc"));
     run.approve(b);
     expect(run.send("Halted", { reason: "owner", note: null }).actions).toEqual(["Halt"]);
-    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null }).rejected).toBe("not-enabled");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: sha("old") }).rejected).toBe("invalid");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBe("not-enabled");
     expect(waitingOn(run.ticket(b), run.state.factory, run.jobOf(b), [run.state.runners[1]!])).toEqual({ on: "owner:resume", detail: "owner" });
     expect(run.ci(a, "fail", [1]).actions).toEqual(["CIDone"]);
     expect(run.ticket(a)).toMatchObject({ ci: "fail", ci_retried: false });
@@ -476,8 +612,8 @@ describe("6.8 crashes and lost answers", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const report = {
-      job: j.id, token: j.token!, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }),
+      job: j.id, token: j.token!, runner: 1, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }), diff: null,
     };
     expect(run.send("JobReported", report).actions).toEqual(["Deliver", "BuildPush"]);
     const before = run.state;
@@ -631,11 +767,50 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, observation: null,
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
       result: { sha: sha("other"), verdict: "approve", findings: [], failed_step: null, note: null, usage: null },
     });
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
     expect(run.ticket(t)).toMatchObject({ phase: "review", env_used: 1 });
+  });
+
+  test("a later push is taken even when someone pushed on top before the reading: only a first push names its PR", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    run.review(t, "changes");
+    expect(run.ticket(t)).toMatchObject({ phase: "build", pr: "open" });
+    run.lease(t);
+    const r = run.push(t, sha("x"), { head_sha: sha("y"), head_ref: "someone/else" });
+    expect(r.rejected).toBe(null);
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "BuildPush"]);
+  });
+
+  test("a review whose findings come with no diff to check them against is no verdict", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+  });
+
+  test("a review's findings are checked against the diff, a line at a time or a whole file", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: [{ path: "src/a.ts", lines: [2] }, { path: "b.bin", lines: [] }],
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "x" }, { path: "b.bin", line: null, text: "y" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "ReviewChanges"]);
   });
 });
 
