@@ -321,9 +321,16 @@ export class GitHubAdapter implements GitHubPort {
   }
 
   // Merges main into the PR branch as the builder App, then observes the PR.
+  // Pre-reads the PR so we never merge main onto a head that moved since the effect was queued.
   // 201 -> updated (new merge commit); 204 -> updated ("nothing to merge", safe on retry);
   // 409 -> conflict; 404/422 -> error; 5xx/429/network -> reject for retry.
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<BranchAnswer> {
+    const prNum = await this.resolvePrNumber(effect.ticket, effect.branch, effect.head_sha);
+    const before = await this.observePr(prNum);
+    if (before.state !== "open" || before.merged || before.head_sha !== effect.head_sha) {
+      return { outcome: "error", sha: null, observation: before };
+    }
+
     const mergePath = this.repoPath("/merges");
     const res = await this.builderAuth.request<{ sha?: unknown }>("POST", mergePath, {
       base: effect.branch,
@@ -334,7 +341,6 @@ export class GitHubAdapter implements GitHubPort {
       throw new GitHubApiError("POST", mergePath, res.status);
     }
 
-    const prNum = await this.resolvePrNumber(effect.ticket, effect.branch, effect.head_sha);
     const observation = await this.observePr(prNum);
 
     if (res.status === 201) {

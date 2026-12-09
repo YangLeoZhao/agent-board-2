@@ -325,6 +325,16 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(ans.observation.head_sha).toBe(HEAD_SHA);
   });
 
+  test("refuses without calling /merges when PR head moved from pinned head_sha", async () => {
+    const { adapter, mock } = await setup();
+    mock.pr.head_sha = "f".repeat(40);
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("error");
+    expect(ans.sha).toBe(null);
+    expect(ans.observation.head_sha).toBe("f".repeat(40));
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
   test("409 returns conflict; 404 returns error; 500 rejects", async () => {
     const { adapter, mock } = await setup();
     mock.branchMergeStatus = 409;
