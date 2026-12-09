@@ -90,10 +90,6 @@ export class GitHubObserver {
     return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
   }
 
-  private paginateArray<T>(path: string, extract: (body: unknown) => readonly T[]): Promise<T[]> {
-    return this.auth.paginate(path, extract);
-  }
-
   private async readMainSha(): Promise<Sha> {
     const path = this.repoPath(`/git/ref/heads/${encodeURIComponent(this.defaultBranch)}`);
     const ref = await this.auth.call<GitHubRef>("GET", path);
@@ -131,7 +127,7 @@ export class GitHubObserver {
     const path = this.repoPath(
       `/commits/${encodeURIComponent(ref)}/check-runs?filter=${filter}&per_page=100`,
     );
-    return this.paginateArray<GitHubCheckRun>(path, (body) => {
+    return this.auth.paginate<GitHubCheckRun>(path, (body) => {
       const page = body as GitHubCheckRunsPage | null;
       if (!Array.isArray(page?.check_runs)) {
         throw new GitHubApiError("GET", path, 200, "missing check_runs");
@@ -151,7 +147,7 @@ export class GitHubObserver {
 
   private async readReviews(prNumber: number): Promise<GitHubReview[]> {
     const path = this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`);
-    return this.paginateArray<GitHubReview>(path, (body) => {
+    return this.auth.paginate<GitHubReview>(path, (body) => {
       if (!Array.isArray(body)) {
         throw new GitHubApiError("GET", path, 200, "missing reviews array");
       }

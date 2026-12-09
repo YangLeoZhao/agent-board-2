@@ -22,6 +22,7 @@ export const MAX_WEBHOOK_BYTES = 25 * 1024 * 1024; // GitHub's 25 MB webhook pay
 export interface WebhookConfig {
   readonly secret: string;
   readonly repoFullName: string; // e.g. "owner/repo"
+  readonly alertsRepoFullName?: string; // e.g. "owner/alerts-repo" for alert `issues` deliveries
   readonly db: Sql;
   readonly clock: Clock;
   readonly defaultBranch?: string;
@@ -173,10 +174,21 @@ export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<R
     return Response.json({ error: "expected json object" }, { status: 400 });
   }
 
-  // Filter out deliveries for other repositories on the same GitHub App installation.
+  // Filter out deliveries missing `repository.full_name` or belonging to other repositories.
+  // `issues` deliveries from `alertsRepoFullName` are accepted solely to trigger `onIssues`.
   const repoObj = asObj(payload.repository);
   const fullName = typeof repoObj?.full_name === "string" ? repoObj.full_name : null;
-  if (fullName !== null && fullName.toLowerCase() !== cfg.repoFullName.toLowerCase()) {
+  if (fullName === null) {
+    return Response.json({ ok: true, ignored: "repository" }, { status: 202 });
+  }
+  const lower = fullName.toLowerCase();
+  const isTargetRepo = lower === cfg.repoFullName.toLowerCase();
+  const isAlertsRepo = cfg.alertsRepoFullName !== undefined && lower === cfg.alertsRepoFullName.toLowerCase();
+  if (!isTargetRepo) {
+    if (isAlertsRepo && event === "issues") {
+      cfg.onIssues?.();
+      return Response.json({ ok: true, matched: 0 }, { status: 200 });
+    }
     return Response.json({ ok: true, ignored: "repository" }, { status: 202 });
   }
 
