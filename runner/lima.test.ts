@@ -487,14 +487,18 @@ describe("LimaSandboxes against a fake limactl", () => {
       const [, sub] = argv as [string, string];
       const cmd = argv.at(-1)!;
       if (argv[0] === "ssh") seen.push([cmd.split(" ")[0]!, opts?.timeoutMs, opts?.maxStdout]);
-      if (argv[0] === "ssh" && cmd.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("dir\n") });
+      if (argv[0] === "ssh" && cmd.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from(cmd.includes("/work") ? "dir\n" : "file\n") });
       if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
-      return Promise.resolve({ code: 0, stdout: packTar([]) });
+      return Promise.resolve({ code: 0, stdout: packTar([{ path: "r", type: "file", mode: 0o644, data: Buffer.from("x") }]) });
     };
     const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1", maxArchive: 1234 }).create();
     await sandbox.copyOut("/home/agent/work", join(home, "out"), () => true);
+    await sandbox.copyOut("/home/agent/job/r", join(home, "r"), () => true);
+    expect(SSH_OUTPUT_MAX).toBe(1 << 20);
     expect(seen).toEqual([
       ["mkdir", 300_000, SSH_OUTPUT_MAX],
+      ["test", 300_000, SSH_OUTPUT_MAX],
+      ["tar", 300_000, 1234],
       ["test", 300_000, SSH_OUTPUT_MAX],
       ["tar", 300_000, 1234],
     ]);
