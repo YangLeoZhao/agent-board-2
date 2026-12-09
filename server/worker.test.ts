@@ -5,60 +5,13 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { stripTypeScriptTypes } from "node:module";
-import { dirname, join, relative } from "node:path";
-import { Miniflare } from "miniflare";
+import { join } from "node:path";
+import type { Miniflare } from "miniflare";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
-import { SCHEMA } from "./test/harness.ts";
 import { CLAIMS, NOW, OWNER_TOKEN, ownerAuth, keyPair, sign } from "./test/access.ts";
 import { ENV } from "./test/world.ts";
-
-const ROOT = new URL("..", import.meta.url).pathname;
-const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
-const toml = (key: string, section = ""): unknown =>
-  JSON.parse(TOML.slice(TOML.indexOf(section)).match(new RegExp(`^${key} = (.*?)( #.*)?$`, "m"))![1]!);
-const MAIN = toml("main") as string;
-const CLASS = toml("class_name", "[[durable_objects.bindings]]") as string;
-
-function modules(path: string, out = new Map<string, string>()): Map<string, string> {
-  const js = stripTypeScriptTypes(readFileSync(join(ROOT, path), "utf8"));
-  out.set(path, js);
-  for (const [, spec] of js.matchAll(/from "(\.{1,2}\/[^"]+)"/g)) {
-    const dep = relative(ROOT, join(ROOT, dirname(path), spec!));
-    if (!out.has(dep)) modules(dep, out);
-  }
-  return out;
-}
-
-// The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
-const ENTRY = `
-import { worker } from "./${MAIN}";
-let now = ${NOW};
-const unused = () => Promise.reject(new Error("not called here"));
-const w = worker(
-  (env) => ({
-    github: {
-      observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, changedLines: unused,
-      mintToken: (kind) => Promise.resolve({ token: "gh-" + kind, expires: now + 3600000 }),
-    },
-    alerts: { notify: unused },
-    clock: { now: () => now },
-    env: { config: env.CONFIG, prompts: env.PROMPTS },
-    schema: env.SCHEMA,
-    config_hash: "c".repeat(64),
-  }),
-  (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
-);
-export default { fetch: w.fetch };
-export class ${CLASS} extends w.FactoryObject {
-  async fetch(req) {
-    if (new URL(req.url).pathname !== "/test/submit") return super.fetch(req);
-    now += 1000;
-    return Response.json(await this.factory.submit({ ts: now, ...(await req.json()) }));
-  }
-}
-`;
+import { CLASS, MAIN, ROOT, startWorker } from "./test/workerd.ts";
 
 const RUNNER_CREDENTIAL = "runner-1-test-credential";
 let mf: Miniflare;
@@ -79,27 +32,7 @@ beforeAll(async () => {
   const { privateKey, jwk } = await keyPair("k1");
   jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, CLAIMS);
   const auth = await ownerAuth(async () => [jwk]);
-  const outer = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
-  try {
-    mf = new Miniflare({
-      modules: [
-        { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
-        ...[...modules(MAIN)].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
-      ],
-      modulesRoot: ROOT,
-      compatibilityDate: toml("compatibility_date") as string,
-      compatibilityFlags: toml("compatibility_flags") as string[],
-      durableObjects: { [toml("name", "[[durable_objects.bindings]]") as string]: { className: CLASS, useSQLite: true } },
-      bindings: {
-        CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: [jwk], OWNER_HASH: auth.token_hash,
-        ISSUER: auth.access.issuer, AUDIENCE: auth.access.audience, EMAIL: auth.access.email,
-      },
-    });
-  } finally {
-    if (outer === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = outer;
-  }
+  mf = startWorker({ now: NOW, auth, keys: [jwk], tmp });
 });
 
 afterAll(async () => {

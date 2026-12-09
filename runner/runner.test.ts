@@ -12,13 +12,14 @@ import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { LeaseLost, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
+import { LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, type RunCmd } from "./sandbox-lima.ts";
 import { packTar } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, world as makeWorld, type World } from "./test/world.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
 // Leo's Mac, measured by lima-check); the local sandbox starts at
@@ -502,6 +503,138 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" } });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
+  }, T);
+});
+
+// A conflict build: the PR branch and main each change the same files from
+// `base`, and the scripted agent then works on the merged tree.
+async function conflictBuild(
+  ours: Record<string, string>, theirs: Record<string, string>, script: object | ((main: string) => object), base: Record<string, string> = {},
+) {
+  const w = await world();
+  w.main_sha = w.commit("main", { "base.txt": "base\n", ...base });
+  const head = w.commit(BRANCH, ours);
+  git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+  const main = w.commit("main", theirs);
+  w.main_sha = main;
+  w.grant("build", typeof script === "function" ? script(main) : script, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+  await w.run();
+  return { w, head, main };
+}
+
+const refused = (c: { w: World; head: string }) => {
+  expect(c.w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  expect(c.w.head(BRANCH)).toBe(c.head);
+};
+const pushed = (c: { w: World; head: string; main: string }) => {
+  expect(c.w.result.failed_step).toBeNull();
+  expect(commitOf(c.w, c.w.result.pushed!).parents).toEqual([c.head, c.main]);
+};
+
+describe("a conflict build refuses a tree that still holds conflict markers", () => {
+  const OURS = { "base.txt": "ours\n" };
+  const THEIRS = { "base.txt": "theirs\n" };
+
+  test("a file left unresolved, while the session changed another, reported with the runner's note and not the session's", async () => {
+    const c = await conflictBuild(OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
+    refused(c);
+    expect(c.w.result.note).toBe(MARKERS_NOTE);
+  }, T);
+
+  test("a file left unresolved, and nothing else changed", async () => {
+    refused(await conflictBuild(OURS, THEIRS, {}));
+  }, T);
+
+  test("a file resolved", async () => {
+    const c = await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours and theirs\n" } });
+    pushed(c);
+    expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours and theirs");
+  }, T);
+
+  test("a file resolved by deleting it", async () => {
+    const c = await conflictBuild(OURS, THEIRS, { remove: ["base.txt"] });
+    pushed(c);
+    expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toBe("");
+  }, T);
+
+  test("a file that holds marker-like text and was not conflicted, untouched or written by the session", async () => {
+    const doc = "How a conflict looks:\n<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> topic\n";
+    const quote = (main: string) => `${doc}Not at a line's start: >>>>>>> ${main}\n`;
+    const c = await conflictBuild(OURS, THEIRS, (main) => ({ write: { "base.txt": "resolved\n", "new.md": quote(main) } }), { "docs/git.md": doc });
+    pushed(c);
+    expect(show(c.w, c.w.result.pushed!, "new.md")).toBe(quote(c.main).trimEnd());
+  }, T);
+
+  test("a resolved file that keeps `=======` as a heading's underline", async () => {
+    const c = await conflictBuild({ "base.txt": "Ours\n" }, { "base.txt": "Theirs\n" }, { write: { "base.txt": "Title\n=======\n\nours and theirs, not <<<<<<< at a line's start\n<<<<<<<< eight, not seven\n" } });
+    pushed(c);
+  }, T);
+
+  test("a file whose closing marker the session removed and whose opening marker it kept, bare", async () => {
+    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "<<<<<<<\nours\n=======\ntheirs\n" } }));
+  }, T);
+
+  test("a file whose opening marker the session removed and whose closing marker it kept, bare and in CRLF", async () => {
+    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\r\n=======\r\ntheirs\r\n>>>>>>>\r\n" } }));
+  }, T);
+
+  test("a file whose closing marker the session shortened, keeping main's label", async () => {
+    refused(await conflictBuild(OURS, THEIRS, (main) => ({ write: { "base.txt": `ours\n>>> ${main}\n` } })));
+  }, T);
+
+  test("a file left with a bare marker as its last line, with no newline after it", async () => {
+    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
+  }, T);
+
+  test("a file over 64 KiB left unresolved, its conflict after the prefix", async () => {
+    const prefix = "a line of the file before the conflict\n".repeat(4096); // 160 KiB
+    refused(await conflictBuild({ "big.txt": `${prefix}ours\n` }, { "big.txt": `${prefix}theirs\n` }, { write: { "x.txt": "x\n" } }, { "big.txt": `${prefix}base\n` }));
+  }, T);
+
+  test("a file with CRLF line endings left unresolved", async () => {
+    const c = await conflictBuild({ "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
+    refused(c);
+  }, T);
+
+  test("a conflict the session moved to another file", async () => {
+    const block = (main: string) => `<<<<<<< HEAD:base.txt\nours\n=======\ntheirs\n>>>>>>> ${main}:moved.txt\n`;
+    refused(await conflictBuild(OURS, THEIRS, (main) => ({ write: { "moved.txt": block(main) }, remove: ["base.txt"] })));
+  }, T);
+
+  test("a size-32 file resolved to text with seven-character markers, and one left with its own markers", async () => {
+    const attrs = { ".gitattributes": "*.adoc conflict-marker-size=32\n", "a.adoc": "base\n" };
+    const doc = "<<<<<<< HEAD\nan example\n>>>>>>> topic\n";
+    pushed(await conflictBuild({ "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": doc } }, attrs));
+    const left = `${"<".repeat(32)} HEAD\nours\n${"=".repeat(32)}\ntheirs\n`;
+    refused(await conflictBuild({ "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": left } }, attrs));
+  }, T);
+
+  test("a binary file git did not mark, though it holds marker-like bytes", async () => {
+    const bin = (side: string) => `\0<<<<<<< HEAD\n${side}\n>>>>>>> x\n`;
+    const c = await conflictBuild({ "b.bin": bin("ours") }, { "b.bin": bin("theirs") }, { write: { "x.txt": "x\n" } }, { "b.bin": bin("base") });
+    pushed(c);
+  }, T);
+
+  test("a conflicted file the session replaced by a link, which is not followed to the text it names", async () => {
+    const doc = "<<<<<<< HEAD\nan example\n>>>>>>> topic\n";
+    const c = await conflictBuild(OURS, THEIRS, { remove: ["base.txt"], links: { "base.txt": "docs/git.md" } }, { "docs/git.md": doc });
+    pushed(c);
+    expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toMatch(/^120000 blob /);
+  }, T);
+
+  test("a conflicted file whose directory the session replaced by a link out of the tree, which is not followed", async () => {
+    const outside = tempDir("runner-outside-");
+    const ours = { "dir/c.txt": "ours\n" };
+    const theirs = { "dir/c.txt": "theirs\n" };
+    // The agent writes the host file itself, once main's SHA is known: under Lima it lands in the guest and the link dangles.
+    const script = (main: string) => ({ write: { [join(outside, "c.txt")]: `<<<<<<< HEAD\n>>>>>>> ${main}\n` }, remove: ["dir"], links: { dir: outside } });
+    const c = await conflictBuild(ours, theirs, script, { "dir/c.txt": "base\n" });
+    pushed(c);
+    expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "dir")).toMatch(/^120000 blob /);
+  }, T);
+
+  test("a withheld file, which the session cannot see, left unresolved", async () => {
+    refused(await conflictBuild({ ".mcp.json": "{\"ours\":1}\n" }, { ".mcp.json": "{\"theirs\":1}\n" }, { write: { "x.txt": "x\n" } }));
   }, T);
 });
 

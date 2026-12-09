@@ -215,7 +215,7 @@ export async function green(ctx: Ctx, p: Pr): Promise<void> {
   if (run.conclusion !== "success") throw new Error(`ci concluded ${run.conclusion} on ${p.head}, which the probe needs green`);
 }
 
-const READY = ["clean", "has_hooks", "unstable"];
+export const READY = ["clean", "has_hooks", "unstable"];
 
 export async function getPr(ctx: Ctx, n: number): Promise<Json> {
   return must(await ctx.reviewer.getPr(n), 200).body;

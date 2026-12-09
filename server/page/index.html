@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --muted: #888; --bad: #c33; --good: #383; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 48rem; padding: 0 12px 24px; font: 16px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; }
+header, section, li.ticket { border-bottom: 1px solid var(--line); padding: 10px 0; }
+h1 { font-size: 1.2rem; margin: 6px 0; }
+h2 { font-size: 1.05rem; margin: 0 0 4px; }
+ul { list-style: none; margin: 0; padding: 0; }
+pre { white-space: pre-wrap; margin: 4px 0; font: 14px/1.35 ui-monospace, monospace; max-height: 12rem; overflow-y: auto; }
+.muted, .events { color: var(--muted); font-size: 14px; }
+.events li { padding: 2px 0; }
+.waiting { font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+button { min-height: 44px; min-width: 88px; padding: 6px 14px; font: inherit; border-radius: 8px; border: 1px solid var(--muted); }
+#answer { min-height: 1.4em; margin: 6px 0; }
+#answer.refused, #answer.failed { color: var(--bad); }
+#answer.done { color: var(--good); }
+</style>
+<script src="/page.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Factory</h1>
+  <p id="answer" role="status" aria-live="polite"></p>
+  <div class="actions"><button type="button" id="refresh">Refresh</button></div>
+</header>
+<main id="main"><p class="muted">Reading…</p></main>
+</body>
+</html>

@@ -35,6 +35,9 @@ export interface Quirks {
   // What GitHub calls a PR that nothing blocks: clean, or has_hooks or unstable.
   readyState: string;
   commentsBlock: boolean; // 14
+  codeowners: string; // 11, 15: main's CODEOWNERS
+  ownerReviewNotRequired: boolean; // 15
+  workflowsWritable: boolean; // 15
 }
 
 // Time that passes only when the code under test sleeps. A loop that reads the clock again and again
@@ -86,6 +89,9 @@ export const DOCUMENTED: Quirks = {
   threadsDoNotBlock: false,
   readyState: "clean",
   commentsBlock: false,
+  codeowners: "/owned/ @leo\n/.github/ @leo\n",
+  ownerReviewNotRequired: false,
+  workflowsWritable: false,
 };
 
 type Files = Record<string, string>;
@@ -229,7 +235,6 @@ function patch(a: string[], b: string[]): string {
 const MAIN_FILES: Files = {
   "app/main.py": "def answer():\n    return 42\n",
   "README.md": "sandbox\n",
-  "CODEOWNERS": "/owned/ @leo\n",
   "tests/test_app.py": "def test_ok():\n    assert True\n",
 };
 
@@ -255,8 +260,15 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     commits.set(sha, c);
     return c;
   };
-  refs.set("main", commit(MAIN_FILES, [], null, null).sha);
+  refs.set("main", commit({ ...MAIN_FILES, CODEOWNERS: q.codeowners }, [], null, null).sha);
   const tip = (b: string) => commits.get(refs.get(b)!)!;
+  // The owners main's CODEOWNERS gives the changed files, or null for a line the fake cannot
+  // read. It knows only lines `/<dir>/ @<user>`, each matched as a prefix, case and all.
+  const ownersOf = (changed: string[]) => {
+    const rules = tip("main").files["CODEOWNERS"]!.split("\n").filter((l) => l !== "").map((l) => /^\/(\S+\/) @(\S+)$/.exec(l));
+    if (rules.some((m) => m === null)) return null;
+    return [...new Set(rules.filter((m) => changed.some((n) => n.startsWith(m![1]!))).map((m) => m![2]!))];
+  };
   const prOf = (branch: string) => [...pulls.values()].find((p) => p.branch === branch && p.state === "open");
 
   const startCi = (sha: string) => {
@@ -280,6 +292,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     const blockedBy = [
       !upToDate && !q.mergeIgnoresBehind && "behind",
       !approved && !q.mergeIgnoresApproval && "review",
+      // Nobody here can approve as an owner.
+      p.owners.length > 0 && !q.ownerReviewNotRequired && "owner",
       run?.conclusion !== "success" && "ci",
       p.threads.size > 0 && !q.threadsDoNotBlock && "thread",
       p.comments > 0 && q.commentsBlock && "comment",
@@ -340,6 +354,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         if (text === undefined) return { status: 404, body: { message: "Not Found" } };
         return { status: 200, body: { content: Buffer.from(text).toString("base64"), sha: blob(text) } };
       }
+      if (file.startsWith(".github/workflows/") && !q.workflowsWritable)
+        return { status: 403, body: { message: "Resource not accessible by integration" } };
       const head = tip(body.branch);
       const old = head.files[file];
       if (old !== undefined && body.sha !== blob(old)) return { status: 409, body: { message: "sha does not match" } };
@@ -393,7 +409,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const number = ids++;
       const head = tip(body.head);
       const base = commits.get(head.mainBase)!.files;
-      const owned = Object.keys(head.files).some((n) => n.startsWith("owned/") && head.files[n] !== base[n]);
+      const owners = ownersOf(Object.keys(head.files).filter((n) => head.files[n] !== base[n]));
+      if (owners === null) return { status: 500, body: { message: "the fake cannot read this CODEOWNERS" } };
       pulls.set(number, {
         number,
         branch: body.head,
@@ -402,7 +419,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         reviews: [],
         threads: new Set(),
         comments: 0,
-        owners: owned ? ["leo"] : [],
+        owners,
         ownersHiddenReads: q.ownersHiddenReads,
         unknownReads: 1,
         mergedHead: null,

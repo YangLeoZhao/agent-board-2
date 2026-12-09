@@ -1175,7 +1175,7 @@ second, independent lock on something the spec also guards.
 | Approvals are dismissed when new commits are pushed | nobody can add a commit after an approval and merge it | |
 | Review from code owners required | owner paths need the owner | `OwnerMerge` |
 | Squash merging only | with an up-to-date head, the tree that lands is exactly the tree CI tested | `MainGreen` |
-| A `CODEOWNERS` file on main | defines the owner's paths. In the factory's own repository it lists `spec/`, `core/`, `scripts/`, the config and the prompts | `ownerLane` |
+| A `CODEOWNERS` file on main | defines the owner's paths. In every repository the factory works on it lists `.github/`, so a build cannot change the workflow file without the owner (probe 15). What the workflow runs (scripts, `package.json`, test configs) is outside `.github/`: a change to it is the review's, like a loosened test (§13.6). In the factory's own repository it also lists `spec/`, `core/`, `scripts/`, the config and the prompts | `ownerLane` |
 | CI runs on pull requests and on pushes to main | every head and every main commit has a result to read | `Baseline` |
 
 One more setting is on in the sandbox and was not planned for: **every review
@@ -1243,6 +1243,7 @@ a bound. Nothing is retried without a budget, and nothing fails silently.
 | Merge refused for an unmodelled reason | the answer plus a fresh reading | `MergeError` | `max_env` |
 | Branch update fails | the answer | `UpdateError` | `max_env` |
 | Merge conflict with main | the answer | `UpdateBranch` conflict: rework | `max_work` |
+| The conflict build leaves a conflict marker | runner, after the session: a file git marked still holds one, or main's label is in a file the session changed (`runner/job.ts`) | as a failed session: `BuildFail` | `max_work` |
 | Merge answer lost, or server restarts mid-call | the effect is still `running` | carried out again. It reads the PR first | |
 | Webhook lost | sweep | read within 60 seconds | |
 | GitHub unreachable | observation fails whole | wait and retry. `stuck` fault after an hour | |
@@ -1368,6 +1369,16 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
   by a script.
 - **`scripts/doc-check.py`**: this document's action tables against the specs,
   on every push.
+
+### 13.6 What the review is, and is not
+
+The review can block, is required (`ReviewedMerge`) and is never sufficient:
+CI on the exact tree and the owner's approvals are required too. It is also
+the only defence against two things (Leo, Dec 8, 2026, issue #61). A build can
+loosen or delete a test until it passes: accepted until build issue 17 shows
+how often, when telling the reviewer which test files a diff removes or
+shrinks is revisited. A conflict build can drop main's side of a conflict: the
+runner refuses leftover markers (§12), and no mechanism can judge a resolution.
 
 ---
 
