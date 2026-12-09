@@ -444,7 +444,7 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
 
 // Git writes a conflict as `<<<<<<< HEAD`, `=======` and `>>>>>>> <main>`, each
 // at the start of a line, its run as long as the path's conflict-marker-size
-// attribute (7 by default), then a space or the line's end, LF or CRLF. A
+// attribute (7 by default), then a space or the line's end: LF, CRLF or EOF. A
 // conflicted file is one git left unmerged and wrote main's label into: never
 // a binary file, a link or a submodule, which git does not mark. It is
 // resolved when it holds no `<<<<<<<` or `>>>>>>>` line of its size, or is
@@ -457,13 +457,19 @@ interface Markers {
   files: Map<string, RegExp>;
 }
 
-const marker = (size: number) => new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})[ \\r\\n]`);
+const marker = (size: number) => new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})(?:[ \\r\\n]|$)`);
 const theirs = (main: string) => new RegExp(`(?:^|\\n)>+ ${main}`);
 
-// The file's bytes one to one as text, or null if it is not a regular file.
+// The file's bytes one to one as text, or null if it is not a regular file
+// inside the tree: no part of its path may be a link.
 async function regularText(root: string, rel: string): Promise<string | null> {
-  const st = await lstat(join(root, rel)).catch(() => null);
-  return st?.isFile() ? (await readFile(join(root, rel))).toString("latin1") : null;
+  const segs = rel.split("/");
+  for (let i = 1; i <= segs.length; i++) {
+    const st = await lstat(join(root, ...segs.slice(0, i))).catch(() => null);
+    if (st === null || st.isSymbolicLink()) return null;
+    if (i === segs.length && st.isFile()) return (await readFile(join(root, rel))).toString("latin1");
+  }
+  return null;
 }
 
 async function markersLeft(root: string, m: Markers, before: Map<string, Entry>, after: Map<string, Entry>): Promise<boolean> {

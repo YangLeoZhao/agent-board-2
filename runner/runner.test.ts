@@ -15,6 +15,7 @@ import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
 // Leo's Mac, measured by lima-check); the local sandbox starts at
@@ -575,6 +576,10 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     refused(await conflictBuild(OURS, THEIRS, (main) => ({ write: { "base.txt": `ours\n>>> ${main}\n` } })));
   }, T);
 
+  test("a file left with a bare marker as its last line, with no newline after it", async () => {
+    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
+  }, T);
+
   test("a file with CRLF line endings left unresolved", async () => {
     const c = await conflictBuild({ "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
     refused(c);
@@ -604,6 +609,17 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild(OURS, THEIRS, { remove: ["base.txt"], links: { "base.txt": "docs/git.md" } }, { "docs/git.md": doc });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toMatch(/^120000 blob /);
+  }, T);
+
+  test("a conflicted file whose directory the session replaced by a link out of the tree, which is not followed", async () => {
+    const outside = tempDir("runner-outside-");
+    const ours = { "dir/c.txt": "ours\n" };
+    const theirs = { "dir/c.txt": "theirs\n" };
+    // The agent writes the host file itself, once main's SHA is known: under Lima it lands in the guest and the link dangles.
+    const script = (main: string) => ({ write: { [join(outside, "c.txt")]: `<<<<<<< HEAD\n>>>>>>> ${main}\n` }, remove: ["dir"], links: { dir: outside } });
+    const c = await conflictBuild(ours, theirs, script, { "dir/c.txt": "base\n" });
+    pushed(c);
+    expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "dir")).toMatch(/^120000 blob /);
   }, T);
 
   test("a withheld file, which the session cannot see, left unresolved", async () => {

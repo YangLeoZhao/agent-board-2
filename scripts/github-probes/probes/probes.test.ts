@@ -272,6 +272,7 @@ describe("15 .github/ is an owner path", () => {
       mergeable_state: "blocked",
       merge: { status: 405, message: "Pull Request is not mergeable" },
       merged: false,
+      control: "clean",
       workflow_write: { status: 403, message: "Resource not accessible by integration" },
     });
   });
@@ -286,6 +287,12 @@ describe("15 .github/ is an owner path", () => {
     expect(o.observed).toMatchObject({ owners: ["leo"], merged: true });
   });
   test("a refusal that merges anyway fails", async () => expect((await run(15, { refusesButMerges: true })).status).toBe("fail"));
+  test("an App approval that does not count fails, by the control, even with the owner not required", async () => {
+    for (const quirks of [{ appApprovalIgnored: true }, { appApprovalIgnored: true, ownerReviewNotRequired: true }]) {
+      const o = await run(15, quirks);
+      expect(o).toMatchObject({ status: "fail", observed: { owners: ["leo"], merged: false, control: "blocked" } });
+    }
+  });
   test("a merge answered as done that did not happen fails", async () =>
     expect((await run(15, {}, off("PUT", MERGE, 200))).status).toBe("fail"));
   test("a merge refused with no owner asked fails", async () =>
