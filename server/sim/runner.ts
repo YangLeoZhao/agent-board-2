@@ -5,7 +5,7 @@ import type {
   BuildResult, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, Ts,
 } from "../../core/types.ts";
 import type { RunnerApi } from "../runner-api.ts";
-import type { SimGitHub } from "./github.ts";
+import { injected, type SimGitHub } from "./github.ts";
 import type { Rng } from "./rng.ts";
 
 export interface ZombieGrant {
@@ -48,43 +48,44 @@ export class SimRunner {
     });
   }
 
+  // A POST to the runner API. An injected failure is a 500 to the runner: null. Any other
+  // error, or an answer other than `ok`, is a server bug and fails the seed.
+  private async post(api: RunnerApi, path: string, body: unknown, ok: readonly number[] = [200]): Promise<Response | null> {
+    let res: Response;
+    try {
+      res = await api.handle(this.req(path, body));
+    } catch (err) {
+      injected(err);
+      return null;
+    }
+    if (!ok.includes(res.status)) throw new Error(`sim runner ${this.name}: ${path} answered ${res.status} ${await res.text()}`);
+    return res;
+  }
+
   // Ask for a lease (or report limited/recovered). Call only when `limited` is true
   // or a queued job exists so long-poll does not block the single-threaded loop.
   async pollLease(api: RunnerApi): Promise<LeaseGrant | null> {
     if (this.active !== null) return null;
-    try {
-      const res = await api.handle(this.req("/runner/lease", { limited: this.limited }));
-      if (res.status === 200) {
-        const grant = (await res.json()) as LeaseGrant;
-        this.active = grant;
-        return grant;
-      }
-    } catch {
-      // Transient GitHub mintToken failure or restart; runner retries later.
-    }
-    return null;
+    const res = await this.post(api, "/runner/lease", { limited: this.limited }, [200, 204]);
+    if (res === null || res.status === 204) return null;
+    const grant = (await res.json()) as LeaseGrant;
+    this.active = grant;
+    return grant;
   }
 
   async heartbeat(api: RunnerApi): Promise<boolean> {
     if (this.active === null) return false;
-    try {
-      const res = await api.handle(this.req("/runner/heartbeat", {
-        job: this.active.job,
-        token: this.active.token,
-      }));
-      if (res.status !== 200) return false;
-      const body = (await res.json()) as HeartbeatReply;
-      if (!body.live) {
-        if (this.chaos && this.rng.bool(0.35)) {
-          this.zombies.push({ grant: this.active, stalledAt: 0, pushed: false, reported: false });
-        }
-        this.active = null;
-        return false;
+    const res = await this.post(api, "/runner/heartbeat", { job: this.active.job, token: this.active.token });
+    if (res === null) return false;
+    const body = (await res.json()) as HeartbeatReply;
+    if (!body.live) {
+      if (this.chaos && this.rng.bool(0.35)) {
+        this.zombies.push({ grant: this.active, stalledAt: 0, pushed: false, reported: false });
       }
-      return true;
-    } catch {
+      this.active = null;
       return false;
     }
+    return true;
   }
 
   // Crash: drop the active lease without reporting so it expires on the server.
@@ -112,13 +113,8 @@ export class SimRunner {
     const body: ReportRequest = { job: grant.job, token: grant.token, result };
     this.lastReport = body;
     this.active = null;
-    try {
-      const res = await api.handle(this.req("/runner/report", body));
-      if (res.status === 200) return (await res.json()) as ReportReply;
-    } catch {
-      // Transient server/GitHub failure during report; runner may resend duplicate.
-    }
-    return null;
+    const res = await this.post(api, "/runner/report", body);
+    return res === null ? null : ((await res.json()) as ReportReply);
   }
 
   // Send a report for the active job with a stale/wrong token (tests server token verification).
@@ -128,28 +124,14 @@ export class SimRunner {
     const result: BuildResult | ReviewResult = grant.kind === "build"
       ? { pushed: null, pr_number: null, failed_step: null, note: "bad token", usage: null }
       : { sha: grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "bad token", usage: null };
-    try {
-      await api.handle(this.req("/runner/report", {
-        job: grant.job,
-        token: grant.token + 999,
-        result,
-      }));
-      return true;
-    } catch {
-      return false;
-    }
+    return (await this.post(api, "/runner/report", { job: grant.job, token: grant.token + 999, result })) !== null;
   }
 
   // Resend the last report to test duplicate / stale-token handling.
   async resendLastReport(api: RunnerApi): Promise<ReportReply | null> {
     if (this.lastReport === null) return null;
-    try {
-      const res = await api.handle(this.req("/runner/report", this.lastReport));
-      if (res.status === 200) return (await res.json()) as ReportReply;
-    } catch {
-      // ignore transient error
-    }
-    return null;
+    const res = await this.post(api, "/runner/report", this.lastReport);
+    return res === null ? null : ((await res.json()) as ReportReply);
   }
 
   // A stalled/zombie runner wakes up late: either pushes to GitHub or, once its
@@ -176,15 +158,7 @@ export class SimRunner {
       const result: BuildResult | ReviewResult = z.grant.kind === "build"
         ? { pushed: z.grant.head_at_lease, pr_number: z.grant.inputs.pr_number, failed_step: null, note: "zombie", usage: null }
         : { sha: z.grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "zombie", usage: null };
-      try {
-        await api.handle(this.req("/runner/report", {
-          job: z.grant.job,
-          token: z.grant.token,
-          result,
-        }));
-      } catch {
-        // ignore transient error
-      }
+      await this.post(api, "/runner/report", { job: z.grant.job, token: z.grant.token, result });
       return true;
     }
     this.zombies.splice(idx, 1);

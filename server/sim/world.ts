@@ -18,7 +18,7 @@ import {
   cachedSql, checkEnd, checkStep, countTicketActions, emptyActionCounts, InvariantTracker,
   missingTicketActions, REST_PHASES, type TicketAction,
 } from "./check.ts";
-import { SimGitHub } from "./github.ts";
+import { injected, SimFailure, SimGitHub } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
 
@@ -59,7 +59,7 @@ class SimAlerts implements AlertPort {
 
   async notify(_fault: FaultRow): Promise<{ issue_number: number }> {
     if (this.failRate > 0 && this.rng.bool(this.failRate)) {
-      throw new Error("sim alerts: failed");
+      throw new SimFailure("sim alerts: failed");
     }
     return { issue_number: ++this.issueSeq };
   }
@@ -70,7 +70,7 @@ class SimAlerts implements AlertPort {
 function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
   let alive = true;
   const check = () => {
-    if (!alive) throw new Error("sim: fenced restarted factory");
+    if (!alive) throw new SimFailure("sim: fenced restarted factory");
   };
   const sql: Sql = {
     exec(q: string, p?: readonly SqlValue[]): SqlRow[] {
@@ -178,6 +178,8 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   ): Promise<{ status: number; data: Record<string, unknown> }> => {
     const res = await owner(factory, OWNER_AUTH, ownerReq(method, path, body));
     const data = (await res.json()) as Record<string, unknown>;
+    // 409 is step refusing the command; anything else but 200 is a bug.
+    if (res.status !== 200 && res.status !== 409) throw new Error(`sim owner: ${method} ${path} answered ${res.status} ${JSON.stringify(data)}`);
     return { status: res.status, data };
   };
 
@@ -198,16 +200,17 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   await registerRunner("r1");
   await registerRunner("r2");
 
+  // The alarm, and the work it started. Only an injected failure may surface from either.
   const runAlarm = async (): Promise<void> => {
     try {
       await factory.alarm();
-    } catch {
-      // Expected when SimGitHub or SimAlerts injects transient failures.
+    } catch (err) {
+      injected(err);
     }
     try {
       await factory.settled();
-    } catch {
-      // Expected transient failures from background GitHub/alert calls.
+    } catch (err) {
+      injected(err);
     }
   };
 
@@ -278,7 +281,7 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
         // Mid-effect restart: hold GitHub effect calls in flight so effects stay in
         // state='running' when the DO crashes and the replacement boots.
         github.pauseInFlight();
-        const oldAlarm = factory.alarm().catch(() => {});
+        const oldAlarm = factory.alarm().catch(injected);
         const runningIds = rawDb.exec("SELECT id FROM effects WHERE state = 'running'").map((r) => r.id as number);
         restarts++;
         if (runningIds.length > 0) {

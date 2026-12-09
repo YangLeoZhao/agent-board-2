@@ -9,6 +9,16 @@ import type {
 } from "../../core/types.ts";
 import type { Rng } from "./rng.ts";
 
+// A failure the simulation injects: GitHub failing, an outage, a lost answer, a restart. Any
+// other error reaching the harness from the server is a bug, and fails the seed.
+export class SimFailure extends Error {}
+
+// Swallows an injected failure; rethrows anything else.
+export function injected(err: unknown): void {
+  if (err instanceof AggregateError) for (const e of err.errors) injected(e);
+  else if (!(err instanceof SimFailure)) throw err;
+}
+
 export const simSha = (tag: string): Sha => createHash("sha1").update(tag).digest("hex");
 export const simFp = (tag: string): Hash => createHash("sha256").update(tag).digest("hex");
 
@@ -95,7 +105,7 @@ export class SimGitHub implements GitHubPort {
     const r = this.rejectGate;
     this.pauseGate = null;
     this.rejectGate = null;
-    r?.(new Error("sim github: aborted by mid-effect restart"));
+    r?.(new SimFailure("sim github: aborted by mid-effect restart"));
   }
 
   private async waitGate(): Promise<void> {
@@ -114,7 +124,7 @@ export class SimGitHub implements GitHubPort {
 
   private maybeFail(method: string): void {
     if (this.chaos && (this.clock.now() < this.outageUntil || this.rng.bool(this.failRate))) {
-      throw new Error(`sim github: ${method} failed`);
+      throw new SimFailure(`sim github: ${method} failed`);
     }
   }
 
@@ -205,7 +215,7 @@ export class SimGitHub implements GitHubPort {
     });
 
     if (this.chaos && this.rng.bool(this.loseMergeResponseRate)) {
-      throw new Error("sim github: lost mergePr response");
+      throw new SimFailure("sim github: lost mergePr response");
     }
     return { outcome: "merged", merge_sha: mergeSha, observation: null };
   }
