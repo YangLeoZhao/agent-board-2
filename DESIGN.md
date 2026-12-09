@@ -43,8 +43,8 @@ approve -> build -> ci -> review -> queued -> merge -> merged
   green; if main is red the result is dropped and the factory halts. A run
   that never judged the code (timed out, cancelled) costs an environment retry.
 - **The merge slot** (`spec/Queue.tla`). One ticket at a time is at the front.
-  Only it brings main into its branch, tests the result and calls the merge,
-  so a waiting ticket spends no CI however often main moves.
+  Only it updates a reviewed branch from main and calls the merge, so a waiting
+  ticket spends no CI however often main moves (a ticket recovering from red main may update once).
 - **Humans** approve, edit the spec, stop a ticket, or halt and resume the
   factory. Edit and stop cancel the job in flight and hold the ticket. While
   a merge call is out they wait for its answer. A new approval needs a new review.
@@ -71,7 +71,8 @@ The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 | ApprovedMerge, WorkNeedsApproval | nothing runs or merges without a current approval |
 | OneJob, MergeRecorded | one job per ticket, matching its phase |
 | SlotShape (Ticket, Queue) | one ticket holds the slot, only while at the front |
-| NoHaltBreach | no merge call is issued while the factory is halted |
+| NoHaltBreach | no merge call or branch update starts while the factory is halted |
+| SlotFromGrant | only `SlotGrant` can give a ticket the merge slot |
 | Settles | every run ends at rest or halted: no livelock, no deadlock |
 | MergedStays | merged is final |
 | CiLinear (Queue) | one re-test per turn at the front, plus one per outside merge |
@@ -88,7 +89,7 @@ TLC to find the violation. If one stops failing, its safeguard has become vacuou
 |---|---|---|
 | Ticket.nostrict, Queue.nostrict | GitHub requires PR branches to be up to date | MainGreen |
 | Ticket.nopin | the merge call names the head SHA | ReviewedMerge |
-| Ticket.nohalt | the halt guard on the merge call | NoHaltBreach |
+| Ticket.nohalt | the halt guard on merge calls and branch updates | NoHaltBreach |
 | Ticket.reach | none: shows an owner-lane merge is reachable | NeverOwnerMerge |
 | Queue.noslot | the merge slot | CiLinear |
 | Lease.nofence | fencing tokens on job reports | NoStaleAccept |
