@@ -1,12 +1,12 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakeGitHub } from "./fake-github.ts";
 import { PROBES } from "./probes/index.ts";
 import { type Config, type Result, runProbes, select } from "./run.ts";
 import type { Probe } from "./sandbox.ts";
+import { tempDir } from "../../core/test/temp.ts";
 
 const key = () => generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const KEYS = { builder: key(), reviewer: key() };
@@ -33,7 +33,7 @@ async function harness(revokeFails: string | null = null) {
     return { status: 200, body: { echoed: req.authorization } };
   });
   close = gh.close;
-  const out = mkdtempSync(join(tmpdir(), "probes-"));
+  const out = tempDir("probes-");
   const lines: string[] = [];
   const masked: string[] = [];
   const cfg: Config = {
