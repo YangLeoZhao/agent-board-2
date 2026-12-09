@@ -1,0 +1,384 @@
+// A fake GitHub behind GitHubPort for the simulation harness (issue #17).
+// Models main, PRs, heads, CI runs, reviews and the branch rules of design §10.1,
+// and keeps its own ground-truth record of which main each merged tree was tested against.
+import { createHash } from "node:crypto";
+import type { Clock, GitHubPort } from "../../core/ports.ts";
+import type {
+  ChangedFile, EffectPayloads, EventPayloads, GitHubGrant, Hash, JobKind,
+  Observation, ObservedCiState, Sha, TicketId, Ts,
+} from "../../core/types.ts";
+import type { Rng } from "./rng.ts";
+
+export const simSha = (tag: string): Sha => createHash("sha1").update(tag).digest("hex");
+export const simFp = (tag: string): Hash => createHash("sha256").update(tag).digest("hex");
+
+export interface SimPr {
+  pr_number: number;
+  ticket_id: TicketId;
+  branch: string;
+  state: "open" | "closed";
+  merged: boolean;
+  merge_sha: Sha | null;
+  head_sha: Sha;
+  base_main_sha: Sha; // the main commit this head was built/updated on
+  diff_fp: Hash;
+  files: string[];
+  owner_lane: boolean;
+  owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
+  ci: { sha: Sha; state: ObservedCiState; runs: number[] };
+}
+
+export interface MergedTreeRecord {
+  pr_number: number;
+  ticket_id: TicketId;
+  head_sha: Sha;
+  merge_sha: Sha;
+  tested_on_main: Sha;
+  met_main: Sha;
+  ci_passed: boolean;
+  owner_lane: boolean;
+  owner_approved: boolean;
+  by: "factory" | "other";
+}
+
+export interface HaltedWriteCall {
+  method: "mergePr" | "updateBranch" | "rerunCi";
+  ts: Ts;
+  arg: unknown;
+}
+
+const DEFAULT_FILES: ChangedFile[] = [{ path: "src/a.ts", lines: [1, 2, 3] }];
+
+export class SimGitHub implements GitHubPort {
+  private readonly rng: Rng;
+  private readonly clock: Clock;
+  private readonly isHalted: () => boolean;
+  private mainSeq = 0;
+  private prSeq = 0;
+  private headSeq = 0;
+  private runSeq = 0;
+  private tokSeq = 0;
+
+  mainSha: Sha = simSha("main-0");
+  mainCi: "pass" | "fail" | "pending" = "pass";
+  readonly prs = new Map<number, SimPr>();
+  readonly prByTicket = new Map<TicketId, number>();
+  readonly diffs = new Map<string, ChangedFile[]>();
+  readonly mergedTrees: MergedTreeRecord[] = [];
+  readonly haltedWriteCalls: HaltedWriteCall[] = [];
+  readonly postedReviews = new Set<number>();
+
+  // Chaos injection knobs: active during the random phase, turned off during drain.
+  chaos = true;
+  outageUntil: Ts = 0;
+  failRate = 0.08;
+  loseMergeResponseRate = 0.12;
+  updateConflictRate = 0.15;
+  updateErrorRate = 0.10;
+  updateDismissOwnerRate = 0.5;
+  mergeRefuseRaceRate = 0.35;
+  mergeErrorRate = 0.25;
+
+  constructor(rng: Rng, clock: Clock, isHalted: () => boolean) {
+    this.rng = rng;
+    this.clock = clock;
+    this.isHalted = isHalted;
+  }
+
+  startOutage(durationMs: number): void {
+    this.outageUntil = Math.max(this.outageUntil, this.clock.now() + durationMs);
+  }
+
+  private maybeFail(method: string): void {
+    if (this.chaos && (this.clock.now() < this.outageUntil || this.rng.bool(this.failRate))) {
+      throw new Error(`sim github: ${method} failed`);
+    }
+  }
+
+  private checkNotHalted(method: HaltedWriteCall["method"], arg: unknown): void {
+    if (this.isHalted()) {
+      this.haltedWriteCalls.push({ method, ts: this.clock.now(), arg });
+    }
+  }
+
+  observationOf(pr: SimPr): Observation {
+    return {
+      pr_number: pr.pr_number,
+      state: pr.state,
+      merged: pr.merged,
+      merge_sha: pr.merge_sha,
+      base_ref: "main",
+      head_ref: pr.branch,
+      head_sha: pr.head_sha,
+      main_sha: this.mainSha,
+      behind_by: pr.base_main_sha === this.mainSha ? 0 : 1,
+      diff_fp: pr.diff_fp,
+      files: [...pr.files],
+      owner_lane: pr.owner_lane,
+      owner_review: pr.owner_review === null ? null : { ...pr.owner_review },
+      ci: { sha: pr.ci.sha, state: pr.ci.state, runs: [...pr.ci.runs] },
+    };
+  }
+
+  openPrs(): SimPr[] {
+    return [...this.prs.values()].filter((p) => p.state === "open");
+  }
+
+  // ------------------------------------------------------------------ GitHubPort
+
+  async observePr(pr_number: number): Promise<Observation> {
+    this.maybeFail("observePr");
+    const pr = this.prs.get(pr_number);
+    if (pr === undefined) throw new Error(`sim github: no PR ${pr_number}`);
+    return this.observationOf(pr);
+  }
+
+  async observeMain(): Promise<EventPayloads["MainObserved"]> {
+    this.maybeFail("observeMain");
+    return { main_sha: this.mainSha, ci: this.mainCi };
+  }
+
+  async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
+    this.checkNotHalted("mergePr", effect);
+    this.maybeFail("mergePr");
+    const pr = this.prs.get(effect.pr);
+    if (pr === undefined) throw new Error(`sim github: no PR ${effect.pr}`);
+
+    // Design §10.1 branch rules: open, matching head, up to date with main, required CI pass, owner review if owner_lane.
+    const upToDate = pr.base_main_sha === this.mainSha;
+    const ciPass = pr.ci.sha === pr.head_sha && pr.ci.state === "pass";
+    const ownerOk = !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.sha === pr.head_sha);
+    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !ciPass || !ownerOk) {
+      return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
+    }
+    if (this.chaos && this.rng.bool(this.mergeRefuseRaceRate)) {
+      // Concurrent push to main right as mergePr arrived: GitHub refuses because PR is behind main.
+      this.advanceMain("pass");
+      return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
+    }
+    if (this.chaos && this.rng.bool(this.mergeErrorRate)) {
+      return { outcome: "error", merge_sha: null, observation: this.observationOf(pr) };
+    }
+
+    const metMain = this.mainSha;
+    const mergeSha = simSha(`merge-${++this.mainSeq}-${pr.pr_number}-${pr.head_sha}`);
+    pr.state = "closed";
+    pr.merged = true;
+    pr.merge_sha = mergeSha;
+    this.mainSha = mergeSha;
+    this.mainCi = "pass";
+    this.mergedTrees.push({
+      pr_number: pr.pr_number,
+      ticket_id: pr.ticket_id,
+      head_sha: pr.head_sha,
+      merge_sha: mergeSha,
+      tested_on_main: pr.base_main_sha,
+      met_main: metMain,
+      ci_passed: ciPass,
+      owner_lane: pr.owner_lane,
+      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      by: "factory",
+    });
+
+    if (this.chaos && this.rng.bool(this.loseMergeResponseRate)) {
+      throw new Error("sim github: lost mergePr response");
+    }
+    return { outcome: "merged", merge_sha: mergeSha, observation: null };
+  }
+
+  private findPrFor(ticket: TicketId, headSha: Sha): SimPr | undefined {
+    for (const p of this.prs.values()) {
+      if (p.ticket_id === ticket && p.head_sha === headSha) return p;
+    }
+    const prNum = this.prByTicket.get(ticket);
+    return prNum === undefined ? undefined : this.prs.get(prNum);
+  }
+
+  async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
+    this.checkNotHalted("updateBranch", effect);
+    this.maybeFail("updateBranch");
+    const pr = this.findPrFor(effect.ticket, effect.head_sha);
+    if (pr === undefined) throw new Error(`sim github: no PR for ticket ${effect.ticket}`);
+    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
+      return { outcome: "error", sha: null, observation: this.observationOf(pr) };
+    }
+    if (this.chaos && this.rng.bool(this.updateConflictRate)) {
+      return { outcome: "conflict", sha: null, observation: this.observationOf(pr) };
+    }
+    if (this.chaos && this.rng.bool(this.updateErrorRate)) {
+      return { outcome: "error", sha: null, observation: this.observationOf(pr) };
+    }
+
+    const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
+    pr.head_sha = newHead;
+    pr.base_main_sha = this.mainSha;
+    pr.ci = { sha: newHead, state: "pending", runs: [++this.runSeq] };
+    // Clean merge of main into branch: may keep or dismiss owner approval (probe 6).
+    if (pr.owner_review !== null) {
+      if (this.chaos && this.rng.bool(this.updateDismissOwnerRate)) {
+        pr.owner_review = null;
+      } else {
+        pr.owner_review = { state: "approved", sha: newHead, fp: pr.diff_fp };
+      }
+    }
+    this.diffs.set(`${this.mainSha}..${newHead}`, DEFAULT_FILES);
+    return { outcome: "updated", sha: newHead, observation: this.observationOf(pr) };
+  }
+
+  async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
+    this.checkNotHalted("rerunCi", effect);
+    this.maybeFail("rerunCi");
+    const pr = this.findPrFor(effect.ticket, effect.sha);
+    if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha) {
+      pr.ci = { sha: pr.head_sha, state: "pending", runs: [++this.runSeq] };
+    }
+  }
+
+  async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
+    this.maybeFail("postStatus");
+    if (effect.review_job !== null) this.postedReviews.add(effect.review_job);
+  }
+
+  async changedLines(base: Sha, head: Sha): Promise<ChangedFile[]> {
+    this.maybeFail("changedLines");
+    return structuredClone(this.diffs.get(`${base}..${head}`) ?? DEFAULT_FILES);
+  }
+
+  async mintToken(kind: JobKind): Promise<GitHubGrant> {
+    this.maybeFail("mintToken");
+    return { token: `sim-gh-${kind}-${++this.tokSeq}`, expires: this.clock.now() + 3_600_000 };
+  }
+
+  // ------------------------------------------------------------------ world mutations
+
+  runnerPush(
+    ticketId: TicketId,
+    branch: string,
+    opts: { baseMainSha?: Sha; ownerLane?: boolean; existingPr?: number | null } = {},
+  ): { pr_number: number; head_sha: Sha } {
+    const baseMain = opts.baseMainSha ?? this.mainSha;
+    const headSha = simSha(`push-${++this.headSeq}-T${ticketId}`);
+    const diffFp = simFp(`fp-${this.headSeq}-T${ticketId}`);
+    const ownerLane = opts.ownerLane ?? false;
+    const files = ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
+    const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
+
+    let pr: SimPr;
+    if (existing !== undefined && existing.state === "open") {
+      pr = existing;
+      pr.head_sha = headSha;
+      pr.base_main_sha = baseMain;
+      pr.diff_fp = diffFp;
+      pr.files = files;
+      pr.owner_lane = ownerLane;
+      pr.owner_review = null; // §10.1: approvals dismissed on new commits
+      pr.ci = { sha: headSha, state: "pending", runs: [++this.runSeq] };
+    } else {
+      const prNum = ++this.prSeq;
+      pr = {
+        pr_number: prNum,
+        ticket_id: ticketId,
+        branch,
+        state: "open",
+        merged: false,
+        merge_sha: null,
+        head_sha: headSha,
+        base_main_sha: baseMain,
+        diff_fp: diffFp,
+        files,
+        owner_lane: ownerLane,
+        owner_review: null,
+        ci: { sha: headSha, state: "pending", runs: [++this.runSeq] },
+      };
+      this.prs.set(prNum, pr);
+      this.prByTicket.set(ticketId, prNum);
+    }
+    this.diffs.set(`${baseMain}..${headSha}`, DEFAULT_FILES);
+    this.diffs.set(`${this.mainSha}..${headSha}`, DEFAULT_FILES);
+    return { pr_number: pr.pr_number, head_sha: headSha };
+  }
+
+  ciComplete(pr: SimPr, outcome: "pass" | "fail" | "error"): boolean {
+    if (pr.state !== "open" || pr.ci.state !== "pending") return false;
+    pr.ci = { sha: pr.head_sha, state: outcome, runs: pr.ci.runs };
+    return true;
+  }
+
+  advanceMain(ci: "pass" | "fail" | "pending" = "pass"): Sha {
+    this.mainSha = simSha(`main-${++this.mainSeq}`);
+    this.mainCi = ci;
+    return this.mainSha;
+  }
+
+  setMainCi(ci: "pass" | "fail" | "pending"): void {
+    this.mainCi = ci;
+  }
+
+  ownerApprove(pr: SimPr): boolean {
+    if (pr.state !== "open" || !pr.owner_lane) return false;
+    pr.owner_review = { state: "approved", sha: pr.head_sha, fp: pr.diff_fp };
+    return true;
+  }
+
+  ownerRevoke(pr: SimPr): boolean {
+    if (pr.state !== "open" || pr.owner_review === null) return false;
+    pr.owner_review = null;
+    return true;
+  }
+
+  // Flip whether a PR touches owner-lane files (models CODEOWNERS changes on main).
+  toggleOwnerLane(pr: SimPr): boolean {
+    if (pr.state !== "open") return false;
+    pr.owner_lane = !pr.owner_lane;
+    pr.files = pr.owner_lane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
+    if (!pr.owner_lane) pr.owner_review = null;
+    return true;
+  }
+
+  otherPush(pr: SimPr, opts: { ownerLane?: boolean; upToDate?: boolean } = {}): boolean {
+    if (pr.state !== "open") return false;
+    const headSha = simSha(`other-${++this.headSeq}-P${pr.pr_number}`);
+    const baseMain = opts.upToDate === false ? simSha(`stale-${this.headSeq}`) : this.mainSha;
+    pr.head_sha = headSha;
+    pr.base_main_sha = baseMain;
+    pr.diff_fp = simFp(`other-fp-${this.headSeq}`);
+    if (opts.ownerLane !== undefined) {
+      pr.owner_lane = opts.ownerLane;
+      pr.files = opts.ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
+    }
+    pr.owner_review = null;
+    pr.ci = { sha: headSha, state: "pending", runs: [++this.runSeq] };
+    this.diffs.set(`${this.mainSha}..${headSha}`, DEFAULT_FILES);
+    return true;
+  }
+
+  otherClose(pr: SimPr): boolean {
+    if (pr.state !== "open") return false;
+    pr.state = "closed";
+    pr.merged = false;
+    return true;
+  }
+
+  otherMerge(pr: SimPr): boolean {
+    if (pr.state !== "open") return false;
+    const metMain = this.mainSha;
+    const mergeSha = simSha(`other-merge-${++this.mainSeq}-P${pr.pr_number}`);
+    pr.state = "closed";
+    pr.merged = true;
+    pr.merge_sha = mergeSha;
+    this.mainSha = mergeSha;
+    this.mergedTrees.push({
+      pr_number: pr.pr_number,
+      ticket_id: pr.ticket_id,
+      head_sha: pr.head_sha,
+      merge_sha: mergeSha,
+      tested_on_main: pr.base_main_sha,
+      met_main: metMain,
+      ci_passed: pr.ci.sha === pr.head_sha && pr.ci.state === "pass",
+      owner_lane: pr.owner_lane,
+      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      by: "other",
+    });
+    return true;
+  }
+}

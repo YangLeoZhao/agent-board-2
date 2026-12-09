@@ -1,0 +1,536 @@
+// Single-process, network-free, real-time-free deterministic simulation world (issue #17).
+// Drives the real Factory, owner(), and RunnerApi against SimGitHub and SimRunners
+// on an in-memory SQLite database with a virtual Clock and seeded scheduler.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import type { AlertPort, Clock } from "../../core/ports.ts";
+import { initial } from "../../core/test/fixture.ts";
+import type {
+  FactoryRow, FaultRow, JobRow, RunnerId, TicketRow, Ts,
+} from "../../core/types.ts";
+import { ALARM_MS, Factory } from "../do.ts";
+import { owner, type OwnerAuth } from "../owner.ts";
+import { RunnerApi } from "../runner-api.ts";
+import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
+import { byId, factoryRow, type Env } from "../store.ts";
+import {
+  cachedSql, checkEnd, checkStep, countTicketActions, emptyActionCounts, InvariantTracker,
+  missingTicketActions, REST_PHASES, type TicketAction,
+} from "./check.ts";
+import { SimGitHub } from "./github.ts";
+import { Rng } from "./rng.ts";
+import { SimRunner } from "./runner.ts";
+
+const SCHEMA = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
+const OWNER_TOKEN = "sim-owner-token";
+const OWNER_TOKEN_HASH = createHash("sha256").update(OWNER_TOKEN).digest("hex");
+const OWNER_AUTH: OwnerAuth = {
+  access: {
+    issuer: "https://sim.cloudflareaccess.com",
+    audience: "sim",
+    email: "owner@sim.test",
+    keys: async () => [],
+  },
+  token_hash: OWNER_TOKEN_HASH,
+};
+
+export class SimClock implements Clock {
+  t: Ts;
+  constructor(t: Ts = 1_000_000) {
+    this.t = t;
+  }
+  now(): Ts {
+    return this.t;
+  }
+  advance(ms: number): void {
+    this.t += ms;
+  }
+}
+
+class SimAlerts implements AlertPort {
+  private readonly rng: Rng;
+  failRate = 0.1;
+  private issueSeq = 0;
+
+  constructor(rng: Rng) {
+    this.rng = rng;
+  }
+
+  async notify(_fault: FaultRow): Promise<{ issue_number: number }> {
+    if (this.failRate > 0 && this.rng.bool(this.failRate)) {
+      throw new Error("sim alerts: failed");
+    }
+    return { issue_number: ++this.issueSeq };
+  }
+}
+
+// Wraps Sql with a generation fence so a crashed/restarted Factory's abandoned
+// background promises can never mutate SQLite after the restart.
+function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
+  let alive = true;
+  const check = () => {
+    if (!alive) throw new Error("sim: fenced restarted factory");
+  };
+  const sql: Sql = {
+    exec(q: string, p?: readonly SqlValue[]): SqlRow[] {
+      check();
+      return inner.exec(q, p);
+    },
+    transaction<V>(fn: () => V): V {
+      check();
+      return inner.transaction(fn);
+    },
+  };
+  return { sql, fence: () => { alive = false; } };
+}
+
+export interface SimOptions {
+  steps?: number | undefined;
+  drainSteps?: number | undefined;
+}
+
+export interface SeedResult {
+  seed: number;
+  steps: number;
+  events: number;
+  restarts: number;
+  midEffectRestarts: number;
+  mergedByFactory: number;
+  actions: Record<TicketAction, number>;
+}
+
+export interface RunSummary {
+  seeds: number;
+  startSeed: number;
+  totalEvents: number;
+  totalRestarts: number;
+  totalMidEffectRestarts: number;
+  totalMergedByFactory: number;
+  actions: Record<TicketAction, number>;
+  missingActions: TicketAction[];
+}
+
+export async function runSeed(seed: number, opts: SimOptions = {}): Promise<SeedResult> {
+  const chaosSteps = opts.steps ?? 110;
+  const maxDrainSteps = opts.drainSteps ?? 500;
+  const rng = new Rng(seed);
+  const clock = new SimClock(1_000_000);
+  const rawDb = cachedSql(new DatabaseSync(":memory:"));
+  const baseState = initial();
+  const env: Env = { config: baseState.config, prompts: baseState.prompts };
+  const alerts = new SimAlerts(rng);
+
+  let nextAlarm: Ts | null = null;
+  let fenceCurrent = () => {};
+  let factory!: Factory;
+  let runnerApi!: RunnerApi;
+
+  const isHalted = (): boolean => {
+    try {
+      return factoryRow(rawDb).halted;
+    } catch {
+      return false;
+    }
+  };
+  const github = new SimGitHub(rng, clock, isHalted);
+
+  const boot = async (): Promise<void> => {
+    fenceCurrent();
+    const { sql, fence } = fencedSql(rawDb);
+    fenceCurrent = fence;
+    factory = new Factory(
+      sql,
+      {
+        github,
+        alerts,
+        clock,
+        env,
+        schema: SCHEMA,
+        config_hash: baseState.factory.config_hash,
+      },
+      async (at: Ts) => { nextAlarm = at; },
+    );
+    await factory.start();
+    runnerApi = new RunnerApi(factory);
+  };
+
+  let restarts = 0;
+  let midEffectRestarts = 0;
+  let keySeq = 0;
+  const ownerReq = (method: string, path: string, body?: unknown): Request => {
+    const init: RequestInit = {
+      method,
+      headers: {
+        authorization: `Bearer ${OWNER_TOKEN}`,
+        "content-type": "application/json",
+        "idempotency-key": `k-${seed}-${++keySeq}`,
+      },
+    };
+    if (method !== "DELETE") init.body = JSON.stringify(body ?? {});
+    return new Request(`http://sim${path}`, init);
+  };
+
+  const ownerCmd = async (
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; data: Record<string, unknown> }> => {
+    const res = await owner(factory, OWNER_AUTH, ownerReq(method, path, body));
+    const data = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, data };
+  };
+
+  await boot();
+  const initialFactory: FactoryRow = structuredClone(factoryRow(rawDb));
+
+  // Register 2 runners via the real Owner API.
+  const runners: SimRunner[] = [];
+  const registerRunner = async (name: string): Promise<SimRunner> => {
+    const cred = `cred-${seed}-${name}`;
+    const hash = createHash("sha256").update(cred).digest("hex");
+    const r = await ownerCmd("POST", "/runners", { name, token_hash: hash });
+    const id = r.data.runner as RunnerId;
+    const sr = new SimRunner(id, name, cred, rng, github);
+    runners.push(sr);
+    return sr;
+  };
+  await registerRunner("r1");
+  await registerRunner("r2");
+
+  const runAlarm = async (): Promise<void> => {
+    try {
+      await factory.alarm();
+    } catch {
+      // Expected when SimGitHub or SimAlerts injects transient failures.
+    }
+    try {
+      await factory.settled();
+    } catch {
+      // Expected transient failures from background GitHub/alert calls.
+    }
+  };
+
+  const hasQueuedJob = (): boolean =>
+    rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1").length > 0;
+  const hasMainSha = (): boolean => factoryRow(rawDb).main_sha !== null;
+  const runnerEnabled = (id: RunnerId): boolean =>
+    rawDb.exec("SELECT enabled FROM runners WHERE id = ?", [id])[0]?.enabled === 1;
+  const runnerLimitedInDb = (id: RunnerId): boolean =>
+    rawDb.exec("SELECT limited FROM runners WHERE id = ?", [id])[0]?.limited === 1;
+  const runnerHasLeasedJob = (id: RunnerId): boolean =>
+    rawDb.exec("SELECT 1 FROM jobs WHERE state = 'leased' AND runner_id = ? LIMIT 1", [id]).length > 0;
+  const canPollWork = (id: RunnerId): boolean =>
+    !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id);
+
+  // Initial alarm with chaos off so main_sha is initialized cleanly.
+  github.chaos = false;
+  await runAlarm();
+  github.chaos = true;
+
+  // Create 2 initial tickets and approve them.
+  let ticketTitleSeq = 0;
+  const createTicket = async (approve: boolean): Promise<void> => {
+    const n = ++ticketTitleSeq;
+    const res = await ownerCmd("POST", "/tickets", { title: `T${n}`, body: `spec ${n}` });
+    if (approve && res.status === 200) {
+      const tid = res.data.ticket as number;
+      const t = byId<TicketRow>(rawDb, "tickets")[tid];
+      if (t !== undefined) {
+        await ownerCmd("POST", `/tickets/${tid}/approve`, { spec_hash: t.spec_hash });
+      }
+    }
+  };
+  await createTicket(true);
+  await createTicket(true);
+
+  const tracker = new InvariantTracker();
+  checkStep(seed, 0, rawDb, github, tracker);
+
+  // ------------------------------------------------------------------ chaos phase
+  for (let step = 1; step <= chaosSteps; step++) {
+    const roll = rng.next();
+    const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
+    const openPrs = github.openPrs();
+    const fRow = factoryRow(rawDb);
+
+    if (roll < 0.26) {
+      // Timer / alarm tick (and occasional mid-effect restart).
+      const jump = rng.next();
+      if (jump < 0.50 && nextAlarm !== null && nextAlarm > clock.now()) {
+        clock.advance(Math.min(nextAlarm - clock.now(), 60_000));
+      } else if (jump < 0.78) {
+        clock.advance(ALARM_MS);
+      } else if (jump < 0.90) {
+        // Long enough to expire a silent lease (lease_ttl_s = 120).
+        clock.advance((env.config.timers.lease_ttl_s + 10) * 1000);
+      } else {
+        // Long enough to trigger CI timeout (ci_timeout_s = 1800).
+        clock.advance((env.config.timers.ci_timeout_s + 30) * 1000);
+      }
+
+      const pendingEffects = rawDb.exec(
+        "SELECT 1 FROM effects WHERE state = 'pending' AND due <= ? LIMIT 1",
+        [clock.now()],
+      ).length > 0;
+
+      if (pendingEffects && rng.bool(0.22)) {
+        // Mid-effect restart: kick effects (marking them 'running'), then crash DO before settled().
+        try {
+          await factory.alarm();
+        } catch {
+          // ignore
+        }
+        midEffectRestarts++;
+        restarts++;
+        await boot();
+      } else {
+        await runAlarm();
+      }
+    } else if (roll < 0.66) {
+      // Runner step.
+      const sr = rng.pick(runners);
+      const sub = rng.next();
+      if (sub < 0.36 && sr.active === null && runnerEnabled(sr.id)) {
+        const flagDiffers = sr.limited !== runnerLimitedInDb(sr.id);
+        if (sr.limited && flagDiffers) {
+          await sr.pollLease(runnerApi);
+        } else if (!sr.limited && canPollWork(sr.id)) {
+          await sr.pollLease(runnerApi);
+        }
+      } else if (sub < 0.74 && sr.active !== null) {
+        await sr.finish(runnerApi);
+      } else if (sub < 0.81 && sr.active !== null) {
+        await sr.heartbeat(runnerApi);
+      } else if (sub < 0.85 && sr.active !== null) {
+        await sr.sendBadTokenReport(runnerApi);
+      } else if (sub < 0.90 && sr.active !== null) {
+        sr.crash();
+      } else if (sub < 0.95 && sr.active !== null) {
+        sr.stall();
+      } else if (sub < 0.97 && sr.zombies.length > 0) {
+        await sr.zombieAct(runnerApi);
+      } else if (sub < 0.985 && sr.lastReport !== null) {
+        await sr.resendLastReport(runnerApi);
+      } else if (runnerEnabled(sr.id)) {
+        sr.limited = !sr.limited;
+        if (sr.limited && sr.active === null) {
+          await sr.pollLease(runnerApi);
+        } else if (!sr.limited && sr.active === null && canPollWork(sr.id)) {
+          await sr.pollLease(runnerApi);
+        }
+      }
+    } else if (roll < 0.88) {
+      // GitHub / hostile-world event.
+      const sub = rng.next();
+      const pendingCiPrs = openPrs.filter((p) => p.ci.state === "pending");
+      const ownerLanePrs = openPrs.filter((p) => p.owner_lane);
+      const approvedOwnerPrs = ownerLanePrs.filter((p) => p.owner_review !== null);
+
+      if (sub < 0.42 && pendingCiPrs.length > 0) {
+        const pr = rng.pick(pendingCiPrs);
+        const cr = rng.next();
+        const outcome = cr < 0.58 ? "pass" : cr < 0.88 ? "fail" : "error";
+        github.ciComplete(pr, outcome);
+      } else if (sub < 0.54 && ownerLanePrs.length > 0) {
+        github.ownerApprove(rng.pick(ownerLanePrs));
+      } else if (sub < 0.60 && approvedOwnerPrs.length > 0) {
+        github.ownerRevoke(rng.pick(approvedOwnerPrs));
+      } else if (sub < 0.68 && openPrs.length > 0) {
+        // Flip CODEOWNERS owner_lane on an open PR without moving head_sha (fires ToOwner / FromOwner).
+        github.toggleOwnerLane(rng.pick(openPrs));
+      } else if (sub < 0.78) {
+        const red = rng.bool(0.32);
+        github.advanceMain(red ? "fail" : "pass");
+      } else if (sub < 0.83) {
+        // Brief GitHub outage window (lasts past BACKOFF_S = 380s so non-answered effects hit retry cap).
+        github.startOutage(600_000);
+      } else if (sub < 0.90 && openPrs.length > 0) {
+        const pr = rng.pick(openPrs);
+        const toggleOwner = rng.bool(0.45) ? !pr.owner_lane : pr.owner_lane;
+        github.otherPush(pr, { ownerLane: toggleOwner });
+      } else if (sub < 0.95 && openPrs.length > 0) {
+        github.otherClose(rng.pick(openPrs));
+      } else if (openPrs.length > 0) {
+        github.otherMerge(rng.pick(openPrs));
+      } else {
+        github.advanceMain("pass");
+      }
+    } else if (roll < 0.96) {
+      // Owner command.
+      const sub = rng.next();
+      if (sub < 0.14 && tickets.length < 4) {
+        await createTicket(rng.bool(0.8));
+      } else if (sub < 0.28 && tickets.length > 0) {
+        const t = rng.pick(tickets);
+        const n = ++ticketTitleSeq;
+        await ownerCmd("PUT", `/tickets/${t.id}`, {
+          version: t.version,
+          title: `T${t.id}-v${n}`,
+          body: `edited spec ${n}`,
+        });
+      } else if (sub < 0.50 && tickets.length > 0) {
+        const candidates = tickets.filter((t) =>
+          t.phase === "idle" || t.phase === "owner" || t.phase === "hold" || t.phase === "parked",
+        );
+        const t = candidates.length > 0 ? rng.pick(candidates) : rng.pick(tickets);
+        await ownerCmd("POST", `/tickets/${t.id}/approve`, { spec_hash: t.spec_hash });
+      } else if (sub < 0.60 && tickets.length > 0) {
+        const active = tickets.filter((t) => !REST_PHASES.has(t.phase));
+        const t = active.length > 0 ? rng.pick(active) : rng.pick(tickets);
+        await ownerCmd("POST", `/tickets/${t.id}/stop`, {});
+      } else if (sub < 0.78 && !fRow.halted) {
+        await ownerCmd("POST", "/factory/halt", { note: "sim owner halt" });
+      } else if (sub < 0.96 && fRow.halted) {
+        // Most of the time fix main in place (same sha turns green -> CiAgain); else advance main.
+        if (github.mainCi !== "pass") {
+          if (rng.bool(0.7)) github.setMainCi("pass");
+          else github.advanceMain("pass");
+        }
+        await ownerCmd("POST", "/factory/resume", {});
+      } else {
+        const arch = tickets.filter((t) => t.phase === "merged" || t.phase === "parked" || t.phase === "idle");
+        if (arch.length > 0) {
+          await ownerCmd("POST", `/tickets/${rng.pick(arch).id}/archive`, {});
+        } else {
+          const faults = Object.values(byId<FaultRow>(rawDb, "faults", "acked_seq IS NULL"));
+          if (faults.length > 0) {
+            await ownerCmd("POST", `/faults/${rng.pick(faults).id}/ack`, {});
+          }
+        }
+      }
+    } else {
+      // Restart between any two steps (including right after a commit and before effects).
+      restarts++;
+      await boot();
+    }
+
+    // Mid-step zombie / halt-during-write injection:
+    // If any runner has a zombie for the same job it currently holds, occasionally deliver its stale report.
+    if (rng.bool(0.35)) {
+      for (const sr of runners) {
+        if (sr.active !== null && sr.zombies.some((z) => z.grant.job === sr.active!.job)) {
+          await sr.zombieAct(runnerApi);
+          break;
+        }
+      }
+    }
+    // If a MergePr effect is pending/backed-off while not halted, occasionally halt before its retry runs.
+    if (!factoryRow(rawDb).halted && rng.bool(0.35)) {
+      const pendingMerge = rawDb.exec("SELECT 1 FROM effects WHERE kind = 'MergePr' AND state = 'pending' LIMIT 1").length > 0;
+      if (pendingMerge) {
+        await ownerCmd("POST", "/factory/halt", { note: "sim halt before merge" });
+      }
+    }
+
+    checkStep(seed, step, rawDb, github, tracker);
+  }
+
+  // ------------------------------------------------------------------ drain phase
+  // Stop chaos so every non-halted factory settles cleanly to rest (all tickets in REST_PHASES).
+  github.chaos = false;
+  alerts.failRate = 0;
+  for (const sr of runners) {
+    sr.chaos = false;
+    sr.limited = false;
+    sr.zombies.length = 0;
+  }
+
+  const allAtRest = (): boolean => {
+    if (factoryRow(rawDb).halted) return true;
+    const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
+    const pendingEffects = rawDb.exec("SELECT 1 FROM effects WHERE state IN ('pending', 'running') LIMIT 1").length > 0;
+    return tickets.every((t) => REST_PHASES.has(t.phase)) && !pendingEffects;
+  };
+
+  for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
+    if (github.mainCi !== "pass") github.setMainCi("pass");
+
+    for (const pr of github.openPrs()) {
+      if (pr.ci.state === "pending") github.ciComplete(pr, "pass");
+      if (pr.owner_lane && pr.owner_review === null) github.ownerApprove(pr);
+    }
+
+    for (const sr of runners) {
+      if (!runnerEnabled(sr.id)) continue;
+      if (sr.active !== null) {
+        await sr.finish(runnerApi, { forceSuccess: true });
+      }
+      if (sr.active === null && canPollWork(sr.id)) {
+        const g = await sr.pollLease(runnerApi);
+        if (g !== null) await sr.finish(runnerApi, { forceSuccess: true });
+      }
+    }
+
+    const leased = Object.values(byId<JobRow>(rawDb, "jobs", "state = 'leased'"));
+    const orphaned = leased.some((j) => !runners.some((r) => r.active?.job === j.id));
+    if (orphaned) {
+      clock.advance((env.config.timers.lease_ttl_s + 5) * 1000);
+    } else if (nextAlarm !== null && nextAlarm > clock.now()) {
+      clock.advance(nextAlarm - clock.now());
+    } else {
+      clock.advance(ALARM_MS);
+    }
+    await runAlarm();
+    checkStep(seed, chaosSteps + d, rawDb, github, tracker);
+  }
+
+  // Final end-of-run checks: at-rest-or-halted, GitHub merge ground truth, event-log rebuild.
+  checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory);
+
+  const actions = emptyActionCounts();
+  countTicketActions(rawDb, actions);
+  const events = rawDb.exec("SELECT COUNT(*) AS n FROM events")[0]!.n as number;
+  const mergedByFactory = github.mergedTrees.filter((m) => m.by === "factory").length;
+
+  return {
+    seed,
+    steps: chaosSteps,
+    events,
+    restarts,
+    midEffectRestarts,
+    mergedByFactory,
+    actions,
+  };
+}
+
+export async function runSeeds(
+  count: number,
+  opts: SimOptions & { startSeed?: number | undefined; onFail?: ((seed: number, err: unknown) => void) | undefined } = {},
+): Promise<RunSummary> {
+  const startSeed = opts.startSeed ?? 1;
+  const actions = emptyActionCounts();
+  let totalEvents = 0;
+  let totalRestarts = 0;
+  let totalMidEffectRestarts = 0;
+  let totalMergedByFactory = 0;
+
+  for (let i = 0; i < count; i++) {
+    const seed = startSeed + i;
+    try {
+      const r = await runSeed(seed, opts);
+      totalEvents += r.events;
+      totalRestarts += r.restarts;
+      totalMidEffectRestarts += r.midEffectRestarts;
+      totalMergedByFactory += r.mergedByFactory;
+      for (const [k, v] of Object.entries(r.actions)) {
+        actions[k as TicketAction] += v;
+      }
+    } catch (err) {
+      opts.onFail?.(seed, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`FAIL seed=${seed}: ${msg}`, { cause: err });
+    }
+  }
+
+  return {
+    seeds: count,
+    startSeed,
+    totalEvents,
+    totalRestarts,
+    totalMidEffectRestarts,
+    totalMergedByFactory,
+    actions,
+    missingActions: missingTicketActions(actions),
+  };
+}
