@@ -1,0 +1,55 @@
+import { describe, expect, test } from "vitest";
+import { isOwnerLane, normalizeOwner, ownersForFile, parseCodeowners } from "./codeowners.ts";
+
+describe("server/github/codeowners", () => {
+  test("matches probe 11 paths for /owned/ @YangLeoZhao", () => {
+    const rules = parseCodeowners("# Probe 11\n/owned/ @YangLeoZhao\n");
+    expect(ownersForFile(rules, "owned/probe-11.txt")).toEqual(["@YangLeoZhao"]);
+    expect(ownersForFile(rules, "owned/deep/probe-11.txt")).toEqual(["@YangLeoZhao"]);
+    expect(ownersForFile(rules, "Owned/probe-11.txt")).toEqual([]);
+    expect(ownersForFile(rules, "owned-not/probe-11.txt")).toEqual([]);
+    expect(ownersForFile(rules, "probes/owned/probe-11.txt")).toEqual([]);
+    expect(ownersForFile(rules, "probes/probe-11.txt")).toEqual([]);
+  });
+
+  test("last matching rule wins and ownerless rule clears ownership", () => {
+    const rules = parseCodeowners([
+      "* @default-owner",
+      "/docs/ @docs-team # inline comment",
+      "/docs/public/",
+      "*.ts @ts-owner",
+    ].join("\n"));
+
+    expect(ownersForFile(rules, "README.md")).toEqual(["@default-owner"]);
+    expect(ownersForFile(rules, "docs/guide.md")).toEqual(["@docs-team"]);
+    expect(ownersForFile(rules, "docs/public/faq.md")).toEqual([]);
+    expect(ownersForFile(rules, "docs/public/example.ts")).toEqual(["@ts-owner"]);
+  });
+
+  test("unanchored directory and glob patterns match at any depth, anchored patterns only at root", () => {
+    const rules = parseCodeowners([
+      "logs/ @ops",
+      "docs/* @docs",
+      "a/**/b @deep",
+      "file\\ with\\ space.txt @space",
+    ].join("\n"));
+
+    expect(ownersForFile(rules, "logs/app.log")).toEqual(["@ops"]);
+    expect(ownersForFile(rules, "sub/logs/app.log")).toEqual(["@ops"]);
+    expect(ownersForFile(rules, "docs/index.md")).toEqual(["@docs"]);
+    expect(ownersForFile(rules, "docs/nested/index.md")).toEqual([]);
+    expect(ownersForFile(rules, "sub/docs/index.md")).toEqual([]);
+    expect(ownersForFile(rules, "a/b")).toEqual(["@deep"]);
+    expect(ownersForFile(rules, "a/x/y/b")).toEqual(["@deep"]);
+    expect(ownersForFile(rules, "file with space.txt")).toEqual(["@space"]);
+  });
+
+  test("isOwnerLane and normalizeOwner", () => {
+    const rules = parseCodeowners("/.github/ @YangLeoZhao\n/owned/ @YangLeoZhao\n");
+    expect(isOwnerLane(rules, ["src/a.ts", "README.md"])).toBe(false);
+    expect(isOwnerLane(rules, ["src/a.ts", ".github/workflows/ci.yml"])).toBe(true);
+    expect(isOwnerLane(rules, ["owned/x.txt"])).toBe(true);
+    expect(normalizeOwner("@YangLeoZhao")).toBe("yangleozhao");
+    expect(normalizeOwner("yangleozhao")).toBe("yangleozhao");
+  });
+});
