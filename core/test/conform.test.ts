@@ -143,4 +143,21 @@ describe("conform with model-only variables", () => {
     const r = await run({ ...push, bound: () => false });
     expect(r.failures.map((f) => [f.action, f.state, f.missing.length])).toEqual([["Push", "10", 1], ["Push", "11", 1]]);
   });
+
+  test("mutants: identical mutant has 0 failures, wrong mutant fails, cap is per mutant", async () => {
+    const r = await check(counter(), {
+      maxFailures: 1,
+      mutants: [
+        { name: "same", action: inc },
+        { name: "broken-a", action: { ...inc, fn: () => null } },
+        { name: "broken-b", action: { ...inc, fn: (s) => ({ x: s.x + 2 }) } },
+      ],
+    });
+    expect(r.failures).toEqual([]);
+    expect(r.mutants.same).toEqual([]);
+    expect(r.mutants["broken-a"]).toHaveLength(1);
+    expect(r.mutants["broken-b"]).toHaveLength(1);
+    expect(r.mutants["broken-a"]![0]!.action).toBe("Inc");
+    expect(r.mutants["broken-b"]![0]!.action).toBe("Inc");
+  });
 });

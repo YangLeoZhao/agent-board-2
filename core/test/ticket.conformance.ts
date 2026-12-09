@@ -134,19 +134,30 @@ const reapprove = new Config("Ticket.reapprove");
 const budgets = new Config("Ticket.budgets");
 const ACTIONS = table(conf, T).map((a) => a.name);
 
-// `only`: check one action and leave the other labels out, which is enough to
-// see a mutant of that action, for a fraction of the full check's time.
-const check = (c: Config, impl: Impl, only?: string): Promise<Report> =>
-  conform({
-    graph: c.graph,
-    decode: c.decode,
-    actions: table(c, impl),
-    init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
-    ignore: COUNTERS,
-    // Wait is UNCHANGED vars, where the ticket is at rest or halted.
-    stutter: ["Wait"],
-    ...(only === undefined ? {} : { only }),
-  });
+// Run each config's graph once, checking both T and all mutants targeting that config in one pass.
+const cachedRuns = new Map<Config, Promise<Report>>();
+const runConfig = (c: Config): Promise<Report> => {
+  let p = cachedRuns.get(c);
+  if (p === undefined) {
+    const mutants = MUTANTS.filter((m) => m.config === c).map((m) => {
+      const action = table(c, m.impl).find((a) => a.name === m.action);
+      if (action === undefined) throw new Error(`mutant ${m.name}: unknown action ${m.action}`);
+      return { name: m.name, action };
+    });
+    p = conform({
+      graph: c.graph,
+      decode: c.decode,
+      actions: table(c, T),
+      init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
+      ignore: COUNTERS,
+      // Wait is UNCHANGED vars, where the ticket is at rest or halted.
+      stutter: ["Wait"],
+      mutants,
+    });
+    cachedRuns.set(c, p);
+  }
+  return p;
+};
 
 // Deliberate mistakes. The check must report each one.
 const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = [
@@ -207,7 +218,7 @@ describe("Ticket conformance", () => {
   });
 
   test("core/ticket.ts makes exactly the transitions of Ticket.conf", async () => {
-    const r = await check(conf, T);
+    const r = await runConfig(conf);
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(ACTIONS).toHaveLength(36);
@@ -216,7 +227,7 @@ describe("Ticket conformance", () => {
   });
 
   test("core/ticket.ts makes exactly the transitions of Ticket.reapprove", async () => {
-    const r = await check(reapprove, T);
+    const r = await runConfig(reapprove);
     report(reapprove, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.labels).not.toHaveProperty("Next");
@@ -226,7 +237,7 @@ describe("Ticket conformance", () => {
     expect(budgets.K("MaxWork")).toBeGreaterThanOrEqual(2);
     expect(budgets.K("MaxEnv")).toBeGreaterThanOrEqual(2);
     expect(budgets.K("MaxWork")).not.toBe(budgets.K("MaxEnv"));
-    const r = await check(budgets, T);
+    const r = await runConfig(budgets);
     report(budgets, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.labels).not.toHaveProperty("Next");
@@ -237,12 +248,13 @@ describe("Ticket conformance", () => {
 
   for (const m of MUTANTS)
     test(`the check reports a mutant: ${m.name}`, async () => {
-      const r = await check(m.config, m.impl, m.action);
-      expect(r.failures.length).toBeGreaterThan(0);
-      const f = r.failures[0]!;
+      const r = await runConfig(m.config);
+      const failures = r.mutants[m.name] ?? [];
+      expect(failures.length).toBeGreaterThan(0);
+      const f = failures[0]!;
       console.log(`${m.name}:\n${explain(f)}`);
       expect(f.action).toBe(m.action);
       expect(f.state).toMatch(/^-?\d+$/);
-      expect(r.failures.every((x) => x.action === m.action)).toBe(true);
+      expect(failures.every((x) => x.action === m.action)).toBe(true);
     });
 });
