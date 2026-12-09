@@ -462,6 +462,20 @@ describe("6.6 CI fails: four different causes", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false });
   });
 
+  test("a behind PR push that first reveals fixed main (m1) keeps ci_red (#87)", () => {
+    const { run, t } = inCi();
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // Push is still based on red m0 (behind_by=1) even though the observation sees m1.
+    const pushed = run.send("PrObserved", run.read(t, {
+      main_sha: sha("m1"),
+      head_sha: sha("h-still-m0"),
+      behind_by: 1,
+      ci: { sha: sha("h-still-m0"), state: "pending", runs: [] },
+    }));
+    expect(pushed.actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true, up_to_date: false });
+  });
+
   test("in-flight CI on another ticket at Baseline halt still advances normally if its run passes (#87)", () => {
     const run = new Run();
     const a = run.create("A");

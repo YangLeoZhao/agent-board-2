@@ -376,10 +376,10 @@ class Ctx {
 
   private concrete(action: TicketAction, t0: TicketRow, t: TicketRow, s1: T.TicketState, args: readonly TicketArg[], x: Extra): TicketRow {
     const { ts } = this.e;
-    const redMain = (mainSha: Sha | null = this.factory.main_sha) =>
-      this.factory.baseline === "red" && this.factory.baseline_sha === mainSha;
+    const redMain = (mainSha: Sha | null = this.factory.main_sha, upToDate = true) =>
+      this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha),
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
       rev_fp: null, rev_job_id: null, pinned_sha: null, owner_review_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
