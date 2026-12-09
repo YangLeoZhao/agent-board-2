@@ -19,6 +19,7 @@ export interface HealthCheckConfig {
   readonly now: () => number;
   readonly staleMs?: number;
   readonly botLogin?: string;
+  readonly accessHeaders?: { readonly clientId: string; readonly clientSecret: string };
   readonly fetchFn?: FetchFn;
 }
 
@@ -61,12 +62,19 @@ async function probeFactory(
   now: number,
   staleMs: number,
   fetchFn: FetchFn,
+  accessHeaders?: { readonly clientId: string; readonly clientSecret: string },
 ): Promise<{ ok: true; tickAt: number } | { ok: false; reason: string }> {
   const url = `${factoryUrl.replace(/\/+$/, "")}/healthz`;
   let res: Response;
   try {
+    const headers: Record<string, string> = {};
+    if (accessHeaders !== undefined) {
+      headers["CF-Access-Client-Id"] = accessHeaders.clientId;
+      headers["CF-Access-Client-Secret"] = accessHeaders.clientSecret;
+    }
     res = await fetchFn(url, {
       method: "GET",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
@@ -99,7 +107,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   const fetchFn = cfg.fetchFn ?? fetch;
   const now = cfg.now();
 
-  const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn);
+  const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn, cfg.accessHeaders);
   const openIssues = await cfg.auth.paginate<GitHubIssue>(
     repoPath("/issues?state=open&per_page=100"),
     (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
@@ -153,6 +161,8 @@ export interface HealthWorkerEnv {
   readonly REVIEWER_INSTALLATION_ID: string;
   readonly REVIEWER_PRIVATE_KEY_PEM: string;
   readonly REVIEWER_BOT_LOGIN?: string;
+  readonly CF_ACCESS_CLIENT_ID?: string;
+  readonly CF_ACCESS_CLIENT_SECRET?: string;
 }
 
 export interface ScheduledEvent {
@@ -177,6 +187,9 @@ export default {
       auth,
       now,
       ...(env.REVIEWER_BOT_LOGIN !== undefined ? { botLogin: env.REVIEWER_BOT_LOGIN } : {}),
+      ...(env.CF_ACCESS_CLIENT_ID !== undefined && env.CF_ACCESS_CLIENT_SECRET !== undefined
+        ? { accessHeaders: { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET } }
+        : {}),
     });
   },
 };

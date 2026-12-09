@@ -222,4 +222,26 @@ describe("health-worker (issue #24)", () => {
     expect(gh.issues.find((i) => i.number === 99)!.state).toBe("open");
     expect(gh.issues.find((i) => i.number === 1)!.state).toBe("closed");
   });
+
+  test("forwards Cloudflare Access service-token headers to /healthz when configured", async () => {
+    const { auth, getNow } = await setup();
+    let seenHeaders: Record<string, string> | undefined;
+    const r = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      accessHeaders: { clientId: "cid-123", clientSecret: "csec-456" },
+      auth,
+      now: getNow,
+      fetchFn: async (_url, init) => {
+        seenHeaders = init?.headers as Record<string, string>;
+        return Response.json({ tick_at: getNow() });
+      },
+    });
+    expect(r).toEqual({ status: "up", action: "ok", issue_number: null });
+    expect(seenHeaders).toEqual({
+      "CF-Access-Client-Id": "cid-123",
+      "CF-Access-Client-Secret": "csec-456",
+    });
+  });
 });
