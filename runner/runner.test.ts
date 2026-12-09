@@ -10,10 +10,12 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { LeaseLost, runJob, type JobDeps } from "./job.ts";
+import { LeaseLost, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, type RunCmd } from "./sandbox-lima.ts";
+import { packTar } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
@@ -1150,7 +1152,7 @@ function watched(inner: Sandboxes, watch: Watch): Sandboxes {
       return {
         work: s.work, job: s.job, path: s.path, home: s.home,
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
-        copyOut: (from, to, keep) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep).then(() => watch.copiedOut?.(to)),
+        copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
         exec: (argv, opts) => Promise.resolve(watch.exec?.(argv) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
         destroy: () => s.destroy(),
       };
@@ -1177,3 +1179,50 @@ async function dies(pid: number): Promise<boolean> {
   }
   return false;
 }
+
+// copyOut as the Lima sandbox does it, unpacking an archive the guest chose,
+// with the session itself run in the local sandbox: runJob end to end.
+describe("a copy-out archive from the Lima sandbox", () => {
+  async function limaJob(w: World, archive: Buffer) {
+    const bounds: (number | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      const cmd = argv.at(-1)!;
+      if (cmd.startsWith("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from(cmd.includes("review.json") ? "file\n" : "dir\n") });
+      bounds.push(opts?.maxStdout);
+      return Promise.resolve({ code: 0, stdout: archive });
+    };
+    const inner = local(w);
+    const sandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        const lima = new LimaSandbox("factory-test", {
+          limactl: "limactl", run, sshConfig: "", hostHome: w.dir, startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: () => Promise.resolve(),
+        });
+        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
+      },
+    };
+    const result = await runJob(jobDeps(w, w.grants.at(-1)!, sandboxes, new AbortController().signal));
+    return { result, bounds };
+  }
+  // GNU tar's shape: the root, then ./-prefixed entries; src/a.ts is 1,000 bytes cut to 600.
+  const whole = packTar([{ path: "./", type: "dir", mode: 0o755 }, { path: "./src/a.ts", type: "file", mode: 0o644, data: Buffer.alloc(1000, 0x61) }]);
+  const cut = whole.subarray(0, 1024 + 600);
+
+  test("cut short fails a build as the session's, with its note, and pushes nothing", async () => {
+    const w = await world();
+    w.grant("build", { write: { "src/a.ts": "a".repeat(1000) }, result: "edited a" });
+    const { result } = await limaJob(w, cut);
+    expect(result).toMatchObject({ pushed: null, failed_step: "model", note: "edited a" });
+    expect(w.head(BRANCH)).toBeNull();
+  }, T);
+
+  test("cut short fails a review as the session's", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
+    w.grant("review", { job: { "review.json": "{}" }, result: "reviewed" }, { head_at_lease: head, pr_number: 57 });
+    const { result, bounds } = await limaJob(w, cut);
+    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "reviewed" });
+    // review.json is fetched under a bound near its own limit, not the whole-archive one.
+    expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
+  }, T);
+});
