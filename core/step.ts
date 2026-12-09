@@ -551,11 +551,11 @@ class Ctx {
 
   // When main moves, open tickets in ci still carry an up_to_date flag from
   // before the move. Clear observed_seq and schedule an immediate read so
-  // CiAgain / CiRetry wait for a fresh observation instead of rerunning stale CI.
+  // CiAgain waits for a fresh observation instead of rerunning stale CI.
   staleCiReadings(skip?: TicketId): void {
     const { ts } = this.e;
     for (const t of Object.values(this.tickets)) {
-      if (t.id === skip || t.pr !== "open" || t.phase !== "ci" || t.effect_id !== null) continue;
+      if (t.id === skip || t.pr !== "open" || t.phase !== "ci") continue;
       this.tickets[t.id] = { ...t, observed_seq: null, observe_due: ts };
     }
   }
@@ -596,12 +596,17 @@ function settle(c: Ctx, id: TicketId): void {
     const on = enabledFactoryActions(abstract(t, c.factory, c.jobOf(t)));
     if (on.length > 1) throw new Error(`settle: T${id} has ${on.join(" and ")} enabled at once`);
     const choice = on[0];
-    if (choice === undefined) return;
+    if (choice === undefined) {
+      if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
+        c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+        continue;
+      }
+      return;
+    }
     if (applied === SETTLE_LIMIT) throw new Error(`settle: T${id} took more than ${SETTLE_LIMIT} actions`);
     const f = c.factory;
     switch (choice) {
       case "CiAgain":
-      case "CiRetry":
         if (t.observed_seq === null) return;
         c.ticketAction(id, choice);
         break;

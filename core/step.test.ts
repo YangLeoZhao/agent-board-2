@@ -315,7 +315,7 @@ describe("6.6 CI fails: four different causes", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: sha("h2"), ci: "pending", up_to_date: true, slot: false });
   });
 
-  test("resuming after main moves waits for a fresh PR reading before CiAgain or CiRetry", () => {
+  test("resuming after main moves waits for a fresh PR reading before CiAgain, including tickets whose first failure arrived on red main", () => {
     const run = new Run();
     const a = run.create("A");
     const b = run.create("B");
@@ -328,9 +328,10 @@ describe("6.6 CI fails: four different causes", () => {
     run.ci(a, "fail", [1]);
     run.ci(a, "fail", [2]);
     run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
-    // Ticket B's first failure arrives while the factory is halted.
-    run.ci(b, "fail", [3]);
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, up_to_date: true });
+    // Ticket B's first failure arrives while main is red -> Baseline drops it to ci="none".
+    const bFail = run.ci(b, "fail", [3]);
+    expect(bFail.actions).toEqual(["CIDone", "Baseline"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "none", ci_retried: false, up_to_date: true });
 
     // Fix lands on main and owner resumes immediately, before any PrObserved for A or B.
     run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
@@ -338,9 +339,9 @@ describe("6.6 CI fails: four different causes", () => {
     expect(resumed.actions).toEqual(["Resume"]);
     expect(kinds(resumed)).toEqual([]);
     expect(run.ticket(a)).toMatchObject({ phase: "ci", ci: "none", observed_seq: null });
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, observed_seq: null });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "none", observed_seq: null });
 
-    // Once observed as behind main, both A (CiAgain path) and B (CiRetry path) emit UpdateBranch, never RerunCi.
+    // Once observed as behind main, both A and B emit UpdateBranch, never RerunCi.
     const obsA = run.send("PrObserved", run.read(a, { main_sha: sha("m1"), behind_by: 1 }));
     expect(obsA.actions).toEqual(["MainAdvances"]);
     expect(kinds(obsA)).toEqual(["UpdateBranch"]);
@@ -348,6 +349,45 @@ describe("6.6 CI fails: four different causes", () => {
     const obsB = run.send("PrObserved", run.read(b, { main_sha: sha("m1"), behind_by: 1 }));
     expect(obsB.actions).toEqual(["MainAdvances"]);
     expect(kinds(obsB)).toEqual(["UpdateBranch"]);
+  });
+
+  test("main moving via another ticket's PrObserved also holds CiAgain until this PR is read", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // Main moves to m1 observed only through B's PrObserved (no MainObserved for m1).
+    run.send("PrObserved", run.read(b, { main_sha: sha("m1"), behind_by: 1 }));
+    expect(run.ticket(a)).toMatchObject({ phase: "ci", ci: "none", observed_seq: null });
+    // Immediate Resumed must not emit RerunCi for A before A is read.
+    const resumed = run.send("Resumed", {});
+    expect(resumed.actions).toEqual(["Resume"]);
+    expect(kinds(resumed)).toEqual([]);
+    // Once A is read as behind m1, A emits UpdateBranch.
+    const obsA = run.send("PrObserved", run.read(a, { main_sha: sha("m1"), behind_by: 1 }));
+    expect(obsA.actions).toEqual(["MainAdvances"]);
+    expect(kinds(obsA)).toEqual(["UpdateBranch"]);
+  });
+
+  test("on a moving green main, a behind ticket still gets one free CiRetry and is blamed on the second failure", () => {
+    const { run, t } = inCi();
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "pass" });
+    // Main moves to m1 (still green) and ticket is behind: first failure uses CiRetry, not UpdateBranch.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    const first = run.send("PrObserved", run.read(t, { main_sha: sha("m1"), behind_by: 1, ci: { sha: run.ticket(t).head_sha!, state: "fail", runs: [1] } }));
+    expect(first.actions).toEqual(["MainAdvances", "CIDone", "CiRetry"]);
+    expect(kinds(first)).toEqual(["RerunCi"]);
+    // Second failure blames the change even though main moved again.
+    const second = run.ci(t, "fail", [2]);
+    expect(second.actions).toEqual(["CIDone", "CiBlame"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 1 });
   });
 
   test("CI itself broke: one environment retry", () => {
