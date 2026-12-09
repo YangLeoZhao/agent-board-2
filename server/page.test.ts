@@ -343,6 +343,25 @@ test("approving after the text changed underneath shows the refusal and the new 
   expect(o.errors).toEqual(["Failed to load resource: the server responded with a status of 409 (Conflict)"]); // the browser's own log of the 409
 });
 
+test("a ticket with more than 500 events shows its newest events on the status page (#100)", async () => {
+  const id = await ticket("Many events", "body");
+  for (let i = 1; i <= 510; i++) {
+    await api("PUT", `/tickets/${id}`, { version: i, title: `Edit ${i}`, body: "body" });
+  }
+  const read = await api("GET", `/tickets/${id}`);
+  expect(read.has_older_events).toBe(true);
+  expect(read.events).toHaveLength(500);
+  const newestSeq = read.events.at(-1).seq;
+
+  const o = await open();
+  const c = card(o.page, id);
+  const lines = await c.locator(".events li").allTextContents();
+  expect(lines.length).toBeGreaterThan(0);
+  // Newest event is shown first on the status page, not events 491..500.
+  expect(lines[0]).toContain(`#${newestSeq} `);
+  expect(o.errors).toEqual([]);
+});
+
 test("text from the server is shown as text: markup in a ticket is never run or drawn", async () => {
   const title = `<img src=x onerror="window.owned=1"><b id="bold">bold</b>`;
   const body = `</pre><script>window.owned=2</script><a id="link" href="javascript:window.owned=3">x</a>`;

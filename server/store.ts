@@ -81,8 +81,13 @@ function upsert(db: Sql, table: Table, row: { id: number }): void {
   db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (id) DO UPDATE SET ${set}`, vals);
 }
 
+// The partial index `unsettled` (server/schema.sql), word for word.
+// Archived tickets too: archiving hides a ticket, it ends no wait.
+export const UNSETTLED =
+  "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
+
 export function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
-  const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`} ORDER BY id`, params).map((r) => decode<R>(table, r));
+  const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`}`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 

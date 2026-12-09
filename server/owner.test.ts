@@ -459,4 +459,28 @@ describe("reads", () => {
     expect(w.state).toEqual(before);
     expect(w.events()).toHaveLength(events);
   });
+
+  test("GET /tickets/:id returns the newest EVENTS_PAGE events in ascending order and marks has_older_events (#100)", async () => {
+    const w = await world();
+    const t = await w.create();
+    const initial = (await call(w, "GET", `/tickets/${t}`)).body;
+    expect(initial.has_older_events).toBe(false);
+
+    // Push the ticket past 500 events (525 total: 1 TicketCreated + 524 TicketEdited).
+    for (let i = 1; i <= 524; i++) {
+      await w.send("TicketEdited", { ticket: t, version: i, title: `T${i}`, body: "" });
+    }
+    const total = w.events().filter((e) => e.ticket_id === t);
+    expect(total).toHaveLength(525);
+
+    const res = (await call(w, "GET", `/tickets/${t}`)).body;
+    expect(res.has_older_events).toBe(true);
+    expect(res.events).toHaveLength(500);
+    // Newest 500 events, in ascending seq order.
+    expect(res.events[0].seq).toBe(total[25]!.seq);
+    expect(res.events.at(-1).seq).toBe(total.at(-1)!.seq);
+    for (let i = 1; i < res.events.length; i++) {
+      expect(res.events[i].seq).toBeGreaterThan(res.events[i - 1].seq);
+    }
+  });
 });
