@@ -244,6 +244,15 @@ test("a repeat alert and a Notify for the same fault never overlap", async () =>
   expect(w.effect("Notify").at(-1)!.state).toBe("done");
 });
 
+test("an invariant halt raises the invariant fault alone, not halted as well: one cause, one alert", async () => {
+  const w = await new World().start();
+  await w.send("InvariantViolated", { invariant: "OneJob", ticket: 1, event: 2 }, "server");
+  await w.alarm();
+  await w.alarm();
+  expect(w.events("FaultRaised").map((e) => e.payload.class)).toEqual(["invariant"]);
+  expect(w.alerts.sent.map((a) => a.fault.class)).toEqual(["invariant"]);
+});
+
 test("a fault's first alert goes out in the alarm that raises it", async () => {
   const w = await new World().start();
   await w.send("MainObserved", { main_sha: sha("m0"), ci: "fail" }, "github");
