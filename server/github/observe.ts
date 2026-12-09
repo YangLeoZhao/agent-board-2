@@ -57,7 +57,7 @@ interface GitHubCombinedStatus {
 }
 
 interface GitHubWorkflowRuns {
-  readonly workflow_runs: readonly { readonly id: number }[];
+  readonly workflow_runs: readonly { readonly id: number; readonly run_attempt?: number }[];
 }
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
@@ -251,8 +251,10 @@ export class GitHubObserver {
       }
     }
 
-    // Determine which failing check suites have not yet failed twice on this SHA.
-    const suitesToRerun: number[] = [];
+    // Determine which failing check suites have not yet been rerun on this SHA.
+    // A suite is confirmed failed if any required check in it has >= 2 failed runs,
+    // or if its workflow run's `run_attempt >= 2` (covers a different job failing on retry).
+    let pendingRerun = false;
     for (const suiteId of ciEval.failingSuites) {
       const checksInSuite = checkRuns.filter(
         (c) =>
@@ -262,33 +264,30 @@ export class GitHubObserver {
           c.conclusion === "failure",
       );
       const alreadyFailedTwice = checksInSuite.some((c) => (failedCounts.get(c.name) ?? 0) >= 2);
-      if (!alreadyFailedTwice) suitesToRerun.push(suiteId);
-    }
+      if (alreadyFailedTwice) continue;
 
-    if (suitesToRerun.length === 0) {
-      // Every failing suite has already failed at least twice (or failure came from a commit status).
-      return { main_sha, ci: "fail" };
-    }
+      const run = await this.readWorkflowRun(suiteId);
+      if ((run.run_attempt ?? 1) >= 2) continue;
 
-    for (const suiteId of suitesToRerun) {
+      pendingRerun = true;
       const key = `${main_sha}:${suiteId}`;
       if (this.mainRerunTriggered.has(key)) continue;
-      await this.rerunCheckSuite(suiteId);
+      const rerunPath = this.repoPath(`/actions/runs/${run.id}/rerun-failed-jobs`);
+      await this.rerunAuth.call("POST", rerunPath, undefined, [201]);
       this.mainRerunTriggered.add(key);
     }
 
-    return { main_sha, ci: "pending" };
+    return { main_sha, ci: pendingRerun ? "pending" : "fail" };
   }
 
-  private async rerunCheckSuite(suiteId: number): Promise<void> {
+  private async readWorkflowRun(suiteId: number): Promise<{ readonly id: number; readonly run_attempt?: number }> {
     const runsPath = this.repoPath(`/actions/runs?check_suite_id=${suiteId}`);
     const body = await this.rerunAuth.call<GitHubWorkflowRuns>("GET", runsPath);
     const run = body?.workflow_runs?.[0];
     if (!run || typeof run.id !== "number") {
       throw new GitHubApiError("GET", runsPath, 200, `no workflow run for check suite ${suiteId}`);
     }
-    const rerunPath = this.repoPath(`/actions/runs/${run.id}/rerun-failed-jobs`);
-    await this.rerunAuth.call("POST", rerunPath, undefined, [201]);
+    return run;
   }
 }
 

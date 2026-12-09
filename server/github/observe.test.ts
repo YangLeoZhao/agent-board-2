@@ -320,6 +320,45 @@ describe("server/github/observe", () => {
     expect(r.owner_review).toBeNull();
   });
 
+  test("observeMain reports fail when a rerun fails a different required job in the same suite", async () => {
+    let rerunCount = 0;
+    let attempt = 1;
+    let mainRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
+      { id: 11, name: "lint", status: "completed", conclusion: "success", check_suite: { id: 77 } },
+    ];
+
+    const { auth } = makeServer({
+      "GET /repos/o/r/git/ref/heads/main": { body: { object: { sha: "mainBBB" } } },
+      "GET /repos/o/r/commits/mainBBB/check-runs?filter=all&per_page=100": () => ({
+        body: { check_runs: mainRuns },
+      }),
+      "GET /repos/o/r/commits/mainBBB/status": { body: { statuses: [] } },
+      "GET /repos/o/r/actions/runs?check_suite_id=77": () => ({
+        body: { workflow_runs: [{ id: 9002, run_attempt: attempt }] },
+      }),
+      "POST /repos/o/r/actions/runs/9002/rerun-failed-jobs": () => {
+        rerunCount++;
+        return { status: 201, body: {} };
+      },
+    });
+
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci", "lint"] });
+    expect(await obs.observeMain()).toEqual({ main_sha: "mainBBB", ci: "pending" });
+    expect(rerunCount).toBe(1);
+
+    // Attempt 2: `ci` now passes, but `lint` fails. Because `run_attempt` is 2, report fail.
+    attempt = 2;
+    mainRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
+      { id: 11, name: "lint", status: "completed", conclusion: "success", check_suite: { id: 77 } },
+      { id: 20, name: "ci", status: "completed", conclusion: "success", check_suite: { id: 77 } },
+      { id: 21, name: "lint", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
+    ];
+    expect(await obs.observeMain()).toEqual({ main_sha: "mainBBB", ci: "fail" });
+    expect(rerunCount).toBe(1);
+  });
+
   test("observeMain rejects when an underlying call fails", async () => {
     const { auth } = makeServer({
       "GET /repos/o/r/git/ref/heads/main": { body: { object: { sha: "mainAAA" } } },
