@@ -641,8 +641,26 @@ describe("a review", () => {
   }, T);
 });
 
+// macOS's CoreFoundation adds this to every process's own environment at start-up; the runner does not pass it.
+const DARWIN_ADDS = "__CF_USER_TEXT_ENCODING";
+function asPassed<E extends Record<string, string> | string[]>(env: E, platform: string = process.platform): E {
+  if (platform !== "darwin") return env;
+  if (Array.isArray(env)) return env.filter((k) => k !== DARWIN_ADDS) as E;
+  return Object.fromEntries(Object.entries(env).filter(([k]) => k !== DARWIN_ADDS)) as E;
+}
+
 describe("what the agent sees", () => {
   const listing = (w: World) => JSON.parse(w.result.note!) as { tree: string[]; job: string[]; env: string[] };
+
+  test("only on macOS, and only the one variable macOS adds itself, is left out of the environment compared", () => {
+    const seen = { HOME: "/h", [DARWIN_ADDS]: "0x1F7:0x0:0x52" };
+    expect(asPassed(seen, "darwin")).toEqual({ HOME: "/h" });
+    expect(asPassed(["HOME", DARWIN_ADDS], "darwin")).toEqual(["HOME"]);
+    expect(asPassed({ HOME: "/h", OTHER: "x" }, "darwin")).toEqual({ HOME: "/h", OTHER: "x" });
+    expect(asPassed(seen, "linux")).toEqual(seen);
+    expect(() => expect(asPassed(seen, "linux")).toEqual({ HOME: "/h" })).toThrow();
+    expect(() => expect(asPassed(["HOME", DARWIN_ADDS], "linux")).toEqual(["HOME"])).toThrow();
+  });
 
   // The note that shows the agent its environment holds the token, so the
   // runner never sends it: the agent's own view is read from the session.
@@ -657,7 +675,7 @@ describe("what the agent sees", () => {
     const fill = { "{prompt}": JSON.stringify({ show: "env" }), "{model}": "m", "{effort}": "high", "{max_turns}": "1" };
     const outcome = await runAgent(sandbox, config.agent.build, fill, await readToken(join(w.dir, "model-token")), 30_000);
     const seen = JSON.parse(outcome.note!) as { env: Record<string, string>; cwd: string; home: string[] | null; stdin_null: boolean };
-    expect(seen.env).toEqual({
+    expect(asPassed(seen.env)).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", TERM: "dumb", LANG: "C.UTF-8",
       PATH: [dirname(process.execPath), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].join(":"), HOME: seen.env["HOME"],
     });
@@ -674,7 +692,7 @@ describe("what the agent sees", () => {
     const seen = listing(w);
     expect(seen.tree).toEqual([".claude/", ".claude/commands/", ".claude/commands/x.md", "CLAUDE.md", "README.md", "src/", "src/a.ts", "sub/", "sub/CLAUDE.md"]);
     expect(seen.job).toEqual(["context.json", "ticket.md"]);
-    expect(seen.env).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM"]);
+    expect(asPassed(seen.env)).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM"]);
   }, T);
 
   test("a review's sandbox has no CLAUDE.md and no .claude/ directory", async () => {
