@@ -220,9 +220,9 @@ describe("select", () => {
 });
 
 describe("the probes", () => {
-  test("are fourteen, in order, each stating its assumption in one sentence", () => {
+  test("are fifteen, in order, each stating its assumption in one sentence", () => {
     expect(PROBES.map((p) => p.name.slice(0, 3))).toEqual(
-      Array.from({ length: 14 }, (_, i) => `${String(i + 1).padStart(2, "0")}-`),
+      Array.from({ length: 15 }, (_, i) => `${String(i + 1).padStart(2, "0")}-`),
     );
     for (const p of PROBES) expect(p.assumption).toMatch(/^[^]+[^.]\.$/);
     for (const p of PROBES) expect(p.assumption).not.toMatch(/\. /);

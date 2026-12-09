@@ -8,10 +8,11 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { AUTHOR, Git, GIT_TIMEOUT_MS, GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { GitHttp } from "./test/git-http.ts";
 import { REPO, world } from "./test/world.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 const spawned = vi.hoisted(() => [] as { cmd: string; args: readonly string[]; opts: object; pid: number | undefined }[]);
 vi.mock("node:child_process", async (importOriginal) => {
@@ -237,4 +238,40 @@ test("GitHub is not called, or not answered, once the lease is lost", async () =
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
   expect(seen).toEqual(["GET"]);
+});
+
+// The test git server itself (issue #109): a backend that ignores its input,
+// never starts, or fails silently, each answered as a visible failure.
+describe("the test git server", () => {
+  const post = (url: string, bytes: number) =>
+    fetch(`${url}/r.git/git-upload-pack`, { method: "POST", headers: { "content-type": "application/x-git-upload-pack-request" }, body: Buffer.alloc(bytes) });
+  const serve = async (backend: string[]) => {
+    const server = await new GitHttp(tempDir("git-http-"), backend).listen();
+    onTestFinished(() => server.close());
+    return server;
+  };
+
+  test("a backend that exits without reading its 8 MiB input: no unhandled error, and the request fails", async () => {
+    const res = await post((await serve(["sh", "-c", "exit 3"])).url, 8 << 20);
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe("the backend exited 3 with no output");
+  });
+
+  test("a backend that fails to start: the request fails", async () => {
+    const res = await post((await serve(["/nonexistent/http-backend"])).url, 10);
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe("the backend did not start");
+  });
+
+  test("a backend that reads its input and exits non-zero with no output: the request fails", async () => {
+    const res = await post((await serve(["sh", "-c", "cat >/dev/null; exit 1"])).url, 10);
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe("the backend exited 1 with no output");
+  });
+
+  test("a backend that answers and exits non-zero is answered from what it wrote, as before", async () => {
+    const res = await post((await serve(["sh", "-c", "printf 'Status: 404 Not Found\\r\\n\\r\\ngone'; exit 1"])).url, 10);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe("gone");
+  });
 });

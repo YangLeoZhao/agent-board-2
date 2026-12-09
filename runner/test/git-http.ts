@@ -1,6 +1,8 @@
 // Git's smart HTTP protocol for the runner's tests: `git http-backend` behind
 // a local server that records each request's URL and Authorization header.
-// With `refuse`, every request is answered 401 and never reaches git.
+// With `refuse`, every request is answered 401 and never reaches git. A
+// backend that fails to start, or exits non-zero with no output, is answered
+// 500, so the client sees the failure.
 
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -12,9 +14,12 @@ export class GitHttp {
   url = "";
   private readonly root: string;
   private readonly server: Server;
+  private readonly backend: readonly string[];
 
-  constructor(root: string) {
+  // `backend` is the CGI program; only the helper's own tests replace it.
+  constructor(root: string, backend: readonly string[] = ["git", "http-backend"]) {
     this.root = root;
+    this.backend = backend;
     this.server = createServer((req, res) => void this.handle(req, res));
   }
 
@@ -39,7 +44,7 @@ export class GitHttp {
       return void res.end();
     }
     const url = new URL(req.url ?? "/", this.url);
-    const cgi = spawn("git", ["http-backend"], {
+    const cgi = spawn(this.backend[0]!, this.backend.slice(1), {
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
         GIT_PROJECT_ROOT: this.root,
@@ -60,10 +65,22 @@ export class GitHttp {
       },
       stdio: ["pipe", "pipe", "ignore"],
     });
+    // The exit code, or null if the backend never started.
+    const exited = new Promise<number | null>((done) => {
+      cgi.on("error", () => done(null));
+      cgi.on("close", (code) => done(code));
+    });
+    // Only the write: the backend may answer and exit before it reads the body.
+    cgi.stdin.on("error", () => {});
     cgi.stdin.end(Buffer.concat(chunks));
     const out: Buffer[] = [];
     for await (const c of cgi.stdout) out.push(c as Buffer);
     const all = Buffer.concat(out);
+    const code = await exited;
+    if (code !== 0 && all.length === 0) {
+      res.writeHead(500);
+      return void res.end(code === null ? "the backend did not start" : `the backend exited ${code} with no output`);
+    }
     const split = all.indexOf("\r\n\r\n");
     const head = all.subarray(0, split).toString("latin1").split("\r\n");
     let status = 200;
