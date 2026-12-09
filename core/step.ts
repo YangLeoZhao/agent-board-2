@@ -5,7 +5,7 @@
 // the row is abstracted, the reducer is called, its fields are written back,
 // and only then are the concrete fields set. Nothing here decides a phase.
 // The concrete rules are the design's tables for actions (§5.1, §5.2),
-// events (§4.2) and effects (§4.3); the rules for readings are core/observe.ts.
+// events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerApproved, type ReadingAction, type Rule } from "./observe.ts";
@@ -515,7 +515,7 @@ class Ctx {
   }
 
   sweep(t: TicketRow): number {
-    return SWEEP_ACTIVE.has(t.phase) ? this.cfg.timers.sweep_active_s : this.cfg.timers.sweep_job_s;
+    return sweepSeconds(this.cfg, t);
   }
 
   // ---------------------------------------------------------- readings
@@ -559,6 +559,11 @@ class Ctx {
       this.tickets[t.id] = { ...t, observed_seq: null, observe_due: ts };
     }
   }
+}
+
+// How often a ticket's PR is read when nothing calls for it sooner (design §3.8).
+export function sweepSeconds(config: Config, t: TicketRow): number {
+  return SWEEP_ACTIVE.has(t.phase) ? config.timers.sweep_active_s : config.timers.sweep_job_s;
 }
 
 // ---------------------------------------------------------------- settle and grant
@@ -902,6 +907,8 @@ function apply(c: Ctx): void {
       } else {
         need(o !== null, "invalid");
         // The PR's own changes first; then the answer; then the owner and CI, now that they are enabled again.
+        // In this order a dismissed owner approval costs one MergeError and sends the ticket to `owner`;
+        // read first, it would be dropped while `merging`, and the merge retried until the environment budget ran out.
         c.reading(t0.id, o!, PR_RULES);
         const s = abstract(c.ticket(t0.id), c.factory, null);
         need(c.ticketAction(t0.id, T.MergeRefused(s) !== null ? "MergeRefused" : "MergeError"));
