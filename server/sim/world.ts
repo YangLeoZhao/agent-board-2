@@ -65,6 +65,10 @@ class SimAlerts implements AlertPort {
     }
     return { issue_number: ++this.issueSeq };
   }
+
+  async isClosed(_issue_number: number): Promise<boolean> {
+    return false;
+  }
 }
 
 // Wraps Sql with a generation fence so a crashed/restarted Factory's abandoned

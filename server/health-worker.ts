@@ -25,7 +25,7 @@ export interface HealthCheckConfig {
 
 export interface HealthCheckResult {
   readonly status: "up" | "down";
-  readonly action: "ok" | "opened" | "already-open" | "closed";
+  readonly action: "ok" | "opened" | "already-open" | "acked" | "closed";
   readonly issue_number: number | null;
   readonly reason?: string;
 }
@@ -33,6 +33,8 @@ export interface HealthCheckResult {
 interface GitHubIssue {
   readonly number: number;
   readonly title: string;
+  readonly state?: string;
+  readonly closed_at?: string | null;
   readonly pull_request?: unknown;
   readonly user?: { readonly login?: string; readonly type?: string } | null;
 }
@@ -63,7 +65,7 @@ async function probeFactory(
   staleMs: number,
   fetchFn: FetchFn,
   accessHeaders?: { readonly clientId: string; readonly clientSecret: string },
-): Promise<{ ok: true; tickAt: number } | { ok: false; reason: string }> {
+): Promise<{ ok: true; tickAt: number } | { ok: false; reason: string; tickAt: number | null }> {
   const url = `${factoryUrl.replace(/\/+$/, "")}/healthz`;
   let res: Response;
   try {
@@ -78,24 +80,24 @@ async function probeFactory(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
-    return { ok: false, reason: `healthz unreachable: ${err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, reason: `healthz unreachable: ${err instanceof Error ? err.message : String(err)}`, tickAt: null };
   }
   if (!res.ok) {
-    return { ok: false, reason: `healthz returned HTTP ${res.status}` };
+    return { ok: false, reason: `healthz returned HTTP ${res.status}`, tickAt: null };
   }
   let body: unknown;
   try {
     body = await res.json();
   } catch {
-    return { ok: false, reason: "healthz returned invalid JSON" };
+    return { ok: false, reason: "healthz returned invalid JSON", tickAt: null };
   }
   const tickAt = (body as { tick_at?: unknown } | null)?.tick_at;
   if (typeof tickAt !== "number" || !Number.isFinite(tickAt)) {
-    return { ok: false, reason: "healthz missing numeric tick_at" };
+    return { ok: false, reason: "healthz missing numeric tick_at", tickAt: null };
   }
   const ageMs = now - tickAt;
   if (ageMs > staleMs) {
-    return { ok: false, reason: `tick_at is ${Math.floor(ageMs / 1000)}s old (limit ${Math.floor(staleMs / 1000)}s)` };
+    return { ok: false, reason: `tick_at is ${Math.floor(ageMs / 1000)}s old (limit ${Math.floor(staleMs / 1000)}s)`, tickAt };
   }
   return { ok: true, tickAt };
 }
@@ -106,10 +108,11 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   const staleMs = cfg.staleMs ?? DEFAULT_STALE_MS;
   const fetchFn = cfg.fetchFn ?? fetch;
   const now = cfg.now();
+  const creator = cfg.botLogin !== undefined ? `&creator=${encodeURIComponent(cfg.botLogin)}` : "";
 
   const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn, cfg.accessHeaders);
   const openIssues = await cfg.auth.paginate<GitHubIssue>(
-    repoPath("/issues?state=open&per_page=100"),
+    repoPath(`/issues?state=open&per_page=100${creator}`),
     (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
   );
   const existing = openIssues.find((i) => isOwnAlert(i, cfg.botLogin));
@@ -117,6 +120,21 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   if (!probe.ok) {
     if (existing !== undefined) {
       return { status: "down", action: "already-open", issue_number: existing.number, reason: probe.reason };
+    }
+    // If the owner already closed an alert for this same stale-tick_at outage, do not reopen every 5 min.
+    if (probe.tickAt !== null) {
+      const closedIssues = await cfg.auth.paginate<GitHubIssue>(
+        repoPath(`/issues?state=closed&per_page=100${creator}`),
+        (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
+      );
+      const acked = closedIssues.find((i) => {
+        if (!isOwnAlert(i, cfg.botLogin) || typeof i.closed_at !== "string") return false;
+        const closedMs = Date.parse(i.closed_at);
+        return Number.isFinite(closedMs) && closedMs >= probe.tickAt!;
+      });
+      if (acked !== undefined) {
+        return { status: "down", action: "acked", issue_number: acked.number, reason: probe.reason };
+      }
     }
     const ping = normalizeMention(cfg.mention);
     const body = [

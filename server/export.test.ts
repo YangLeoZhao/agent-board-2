@@ -184,12 +184,12 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     // Valid parameterized SELECT -> 200.
     const ok = await postSql({ sql: "SELECT id, phase FROM tickets WHERE id = ?", params: [t] });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ rows: [{ id: t, phase: "idle" }] });
+    expect(await ok.json()).toEqual({ rows: [{ id: t, phase: "idle" }], truncated: false });
 
     // Write attempt -> 400 and database unchanged.
     const bad = await postSql({ sql: "DELETE FROM tickets" });
     expect(bad.status).toBe(400);
-    expect(runReadOnlySql(w.db, "SELECT COUNT(*) AS n FROM tickets")[0]!.n).toBe(1);
+    expect(runReadOnlySql(w.db, "SELECT COUNT(*) AS n FROM tickets").rows[0]!.n).toBe(1);
 
     // Invalid params -> 400.
     expect((await postSql({ sql: "SELECT 1", params: [{ nested: true }] })).status).toBe(400);
@@ -216,19 +216,65 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(unlogged.tables.factory[0]!.tick_at).toBe(tickBefore);
   });
 
-  test("assertReadOnlySql allows SQLite replace() scalar function in SELECT while rejecting REPLACE INTO", async () => {
+  test("assertReadOnlySql allows SQLite replace() scalar function in SELECT while rejecting REPLACE INTO, and runReadOnlySql bounds rows (S1)", async () => {
     const w = await new World().start();
     await w.create();
-    const rows = runReadOnlySql(w.db, "SELECT replace(title, 't', 'T') AS r FROM tickets");
-    expect(rows).toHaveLength(1);
+    await w.create();
+    await w.create();
+    const res = runReadOnlySql(w.db, "SELECT replace(title, 't', 'T') AS r FROM tickets");
+    expect(res.rows).toHaveLength(3);
+    expect(res.truncated).toBe(false);
+
+    // Row cap truncates and flags truncated: true.
+    const capped = runReadOnlySql(w.db, "SELECT id FROM tickets ORDER BY id", [], { maxRows: 2 });
+    expect(capped.rows).toHaveLength(2);
+    expect(capped.truncated).toBe(true);
+
     expect(() => assertReadOnlySql("REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("INSERT OR REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("WITH cte AS (SELECT 1) REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
   });
 
-  test("Factory.alarm() runs scheduled incremental export on cadence when Wiring.export is set", async () => {
+  test("restoreFromExport refuses missing middle chunk and missing last chunk (M3), and exportIncremental splits large backlogs into bounded chunks (S5)", async () => {
+    const w = await new World().start();
+    await w.create();
+    await w.create();
+    await w.create();
+    await w.create();
+    await w.create();
+    const bucket = new MemoryBucket();
+    // Chunk size 2 splits 5 events into 3 chunks (1-2, 3-4, 5-5).
+    await exportIncremental(w.db, bucket, w.clock.now(), 2);
+    const chunks = (await bucket.list("events/")).slice().sort();
+    expect(chunks).toHaveLength(3);
+
+    // Missing middle chunk -> restore refuses.
+    const noMiddle = new MemoryBucket();
+    for (const [k, v] of bucket.objects) {
+      if (k !== chunks[1]) noMiddle.objects.set(k, v);
+    }
+    await expect(restoreFromExport(noMiddle, memory(), SCHEMA, w.factory.x.env)).rejects.toThrow(/missing event seq/);
+
+    // Missing last chunk -> restore refuses.
+    const noLast = new MemoryBucket();
+    for (const [k, v] of bucket.objects) {
+      if (k !== chunks[2]) noLast.objects.set(k, v);
+    }
+    await expect(restoreFromExport(noLast, memory(), SCHEMA, w.factory.x.env)).rejects.toThrow(/missing event seq/);
+  });
+
+  test("Factory.alarm() runs scheduled incremental export on cadence, retries on failure, and reports export status on /healthz (S3)", async () => {
     const { Factory } = await import("./do.ts");
     const bucket = new MemoryBucket();
+    let failNext = true;
+    const flakyBucket = {
+      get: (k: string) => bucket.get(k),
+      list: (p: string) => bucket.list(p),
+      async put(k: string, body: string): Promise<void> {
+        if (failNext) throw new Error("r2 unavailable");
+        await bucket.put(k, body);
+      },
+    };
     const w = await new World().start();
     const f = new Factory(
       w.db,
@@ -239,16 +285,36 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
         env: w.factory.x.env,
         schema: SCHEMA,
         config_hash: w.factory.config_hash,
-        export: { bucket, interval_ms: 60_000 },
+        export: { bucket: flakyBucket, interval_ms: 60_000 },
       },
       async () => {},
     );
+    const noAuth: OwnerAuth = {
+      access: { issuer: "https://access.test", audience: "aud", email: "leo@test", keys: async () => [] },
+      token_hash: "",
+    };
     await w.create();
+    // First attempt fails -> error recorded on /healthz, retried after 60s.
     await f.alarm();
     await f.settled();
-    expect(await bucket.get("state.json")).not.toBeNull();
-    const firstChunks = await bucket.list("events/");
-    expect(firstChunks).toHaveLength(1);
+    const healthFail = (await (await owner(f, noAuth, new Request("http://factory/healthz"))).json()) as {
+      tick_at: number;
+      export: { last_ok_at: number | null; last_error: string | null };
+    };
+    expect(healthFail.export).toEqual({ last_ok_at: null, last_error: "r2 unavailable" });
+
+    // 60s later: retry succeeds -> error clears and last_ok_at is populated.
+    failNext = false;
+    w.clock.advance(60_000);
+    await f.alarm();
+    await f.settled();
+    const healthOk = (await (await owner(f, noAuth, new Request("http://factory/healthz"))).json()) as {
+      tick_at: number;
+      export: { last_ok_at: number | null; last_error: string | null };
+    };
+    expect(healthOk.export.last_error).toBeNull();
+    expect(healthOk.export.last_ok_at).toBe(w.clock.now());
+    expect(await bucket.list("events/")).toHaveLength(1);
 
     // Before interval elapses, another alarm does not export again.
     await w.create();

@@ -14,6 +14,7 @@ interface MockIssue {
   title: string;
   body: string;
   state: "open" | "closed";
+  user?: { login: string; type: string };
   comments: string[];
   pull_request?: object;
 }
@@ -61,9 +62,16 @@ class MockIssuesServer {
     }
     if (req.method === "POST" && url === "/repos/owner/alerts/issues") {
       const b = body as { title: string; body: string };
-      const issue: MockIssue = { number: this.nextNumber++, title: b.title, body: b.body, state: "open", comments: [] };
+      const issue: MockIssue = {
+        number: this.nextNumber++,
+        title: b.title,
+        body: b.body,
+        state: "open",
+        user: { login: "agent-board-reviewer[bot]", type: "Bot" },
+        comments: [],
+      };
       this.issues.push(issue);
-      return send(201, { number: issue.number, title: issue.title, state: issue.state });
+      return send(201, { number: issue.number, title: issue.title, state: issue.state, user: issue.user });
     }
     const commentMatch = /^\/repos\/owner\/alerts\/issues\/(\d+)\/comments$/.exec(url);
     if (req.method === "POST" && commentMatch) {
@@ -93,7 +101,7 @@ afterEach(async () => {
   while (servers.length > 0) await servers.pop()!.stop();
 });
 
-async function makeAlerts() {
+async function makeAlerts(botLogin?: string) {
   const mock = new MockIssuesServer();
   await mock.start();
   servers.push(mock);
@@ -101,7 +109,12 @@ async function makeAlerts() {
     { appId: "2", installationId: "20", privateKeyPem: PEM },
     { api: mock.url, clock: { now: () => 1_700_000_000_000 } },
   );
-  const alerts = new GitHubAlerts({ auth, repo: "owner/alerts", mention: "YangLeoZhao" });
+  const alerts = new GitHubAlerts({
+    auth,
+    repo: "owner/alerts",
+    mention: "YangLeoZhao",
+    ...(botLogin !== undefined ? { botLogin } : {}),
+  });
   return { alerts, mock };
 }
 
@@ -142,30 +155,50 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(mock.issues[1]!.comments[0]).toContain("@YangLeoZhao");
   });
 
-  test("only model-account faults include quoted note text; other faults exclude untrusted free text", () => {
+  test("only model-account faults include fenced code-block note; mentions, links, HTML, and backticks stay inert (M1)", () => {
     const parkedBody = formatFaultBody(
       sampleFault({ detail: { ticket: 1, reason: "budget-work", note: "SECRET MODEL OUTPUT" } }),
       "@YangLeoZhao",
     );
     expect(parkedBody).not.toContain("SECRET MODEL OUTPUT");
 
+    const hostile = "@octocat see #1 and owner/repo#2 [x](https://evil.example) <img src=x> ```\nbreakout";
     const acctBody = formatFaultBody(
       sampleFault({
         class: "model-account",
         subject: "R1",
-        detail: { runner: 1, note: "Rate limit hit\nResets 19:00 UTC" },
+        detail: { runner: 1, note: hostile },
       }),
       "@YangLeoZhao",
     );
     expect(acctBody).toContain("Model account note (quoted):");
-    expect(acctBody).toContain("> Rate limit hit\n> Resets 19:00 UTC");
+    // Note with triple backticks must be enclosed in a 4-backtick fence so markup stays inert.
+    expect(acctBody).toContain(`\`\`\`\`text\n${hostile}\n\`\`\`\``);
   });
 
-  test("repeat comments, resolve comments + closes, and isClosed reads only open/closed state", async () => {
+  test("ignores matching-title issues opened by non-bot/stranger authors (M2)", async () => {
+    const { alerts, mock } = await makeAlerts("agent-board-reviewer[bot]");
+    mock.issues.push({
+      number: 50,
+      title: "ALERT: parked T1",
+      body: "spoof",
+      state: "open",
+      user: { login: "stranger", type: "User" },
+      comments: [],
+    });
+
+    const f = sampleFault();
+    const res = await alerts.notify(f);
+    expect(res.issue_number).toBe(10);
+    expect(mock.issues.find((i) => i.number === 50)!.comments).toHaveLength(0);
+  });
+
+  test("repeat comments, resolve comments + closes, resolved-without-issue and double-resolve are no-ops, and 404 isClosed returns true (S2, S9)", async () => {
     const { alerts, mock } = await makeAlerts();
     const f = sampleFault();
     const { issue_number } = await alerts.notify(f);
-    expect(await alerts.isClosed(issue_number)).toBe(false);
+    expect(issue_number).not.toBeNull();
+    expect(await alerts.isClosed(issue_number!)).toBe(false);
 
     // Repeat alert comments on existing issue.
     await alerts.notify({ ...f, issue_number, notify_count: 1 });
@@ -178,46 +211,80 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(issue.comments).toHaveLength(2);
     expect(issue.comments[1]).toContain("Resolved at event `#9`");
     expect(issue.state).toBe("closed");
-    expect(await alerts.isClosed(issue_number)).toBe(true);
+    expect(await alerts.isClosed(issue_number!)).toBe(true);
+
+    // Second resolve on an already-closed issue is a no-op (no duplicate comment).
+    await alerts.notify({ ...f, issue_number, resolved_seq: 9 });
+    expect(issue.comments).toHaveLength(2);
+
+    // Resolving a fault that never opened an issue is a no-op (opens nothing, pings no one).
+    const countBefore = mock.issues.length;
+    const noop = await alerts.notify(sampleFault({ id: 2, subject: "T2", resolved_seq: 11, issue_number: null }));
+    expect(noop).toEqual({ issue_number: null });
+    expect(mock.issues).toHaveLength(countBefore);
+
+    // Deleted/missing alert issue (404) is treated as closed so the sweep stops retrying.
+    expect(await alerts.isClosed(9999)).toBe(true);
   });
 
-  test("end-to-end: parking opens one alert, repeats at 15 min, stops on GitHub issue close within 60s, and resolution closes its own issue", async () => {
+  test("end-to-end: parking opens one alert, repeats at 15 min, stops on GitHub issue close within 60s, and unacked resolution closes its own issue (S7)", async () => {
     const MIN = 60_000;
     const w = await new World().start();
     const t = await w.create();
     await w.approve(t);
     await w.lease(t);
-    await w.push(t);
-
-    // Halt the factory (baseline) to raise a fault, then repeat, ack via GitHub issue close, and resume.
-    await w.send("Halted", { reason: "baseline", note: null });
+    // Exhaust env budget so the ticket genuinely parks and raises a `parked` fault.
+    const maxEnv = w.factory.x.env.config.budgets.max_env;
+    for (let i = 0; i < maxEnv; i++) {
+      const j = Object.values(w.state.jobs).find((x) => x.state === "leased")!;
+      await w.send(
+        "JobReported",
+        {
+          job: j.id,
+          token: j.token!,
+          runner: j.runner_id!,
+          result: { pushed: null, pr_number: null, failed_step: "model", note: "nope", usage: null },
+          observation: null,
+          diff: null,
+        },
+        `runner:${j.runner_id}`,
+      );
+      if (w.state.tickets[t]!.phase !== "parked") await w.lease(t);
+    }
+    expect(w.state.tickets[t]!.phase).toBe("parked");
     await w.alarm();
-    const f = Object.values(w.state.faults)[0]!;
-    expect(f.class).toBe("halted");
-    expect(f.issue_number).toBe(100);
-    expect(w.alerts.sent.filter((s) => s.fault.id === f.id)).toHaveLength(1);
+
+    const parkedFault = Object.values(w.state.faults).find((x) => x.class === "parked")!;
+    expect(parkedFault.issue_number).not.toBeNull();
+    expect(w.alerts.sent.filter((s) => s.fault.id === parkedFault.id)).toHaveLength(1);
 
     // 15 minutes later: repeat alert fires.
     w.clock.advance(15 * MIN);
     await w.alarm();
-    expect(w.alerts.sent.filter((s) => s.fault.id === f.id)).toHaveLength(2);
+    expect(w.alerts.sent.filter((s) => s.fault.id === parkedFault.id)).toHaveLength(2);
 
     // Owner closes the GitHub alert issue. Within 60s sweep, FaultAcked is recorded and repeats stop.
-    w.alerts.issues.get("ALERT: halted factory")!.open = false;
+    w.alerts.issues.get(`ALERT: parked T${t}`)!.open = false;
     w.clock.advance(60_000);
     await w.alarm();
-    expect(w.state.faults[f.id]!.acked_seq).not.toBeNull();
+    expect(w.state.faults[parkedFault.id]!.acked_seq).not.toBeNull();
 
     // 60 minutes later: no more repeat alerts because it was acknowledged.
     w.clock.advance(60 * MIN);
     await w.alarm();
-    expect(w.alerts.sent.filter((s) => s.fault.id === f.id)).toHaveLength(2);
+    expect(w.alerts.sent.filter((s) => s.fault.id === parkedFault.id)).toHaveLength(2);
 
-    // Now resume: condition ends and resolution closes the issue.
+    // Separate unacknowledged fault: when its condition ends, the DO sends the resolution Notify
+    // and closes the still-open alert issue itself.
+    await w.send("Halted", { reason: "baseline", note: null });
+    await w.alarm();
+    const haltedFault = Object.values(w.state.faults).find((x) => x.class === "halted")!;
+    expect(w.alerts.issues.get("ALERT: halted factory")!.open).toBe(true);
     await w.send("Resumed", {});
     await w.alarm();
-    expect(w.state.faults[f.id]!.resolved_seq).not.toBeNull();
+    expect(w.state.faults[haltedFault.id]!.resolved_seq).not.toBeNull();
     expect(w.alerts.issues.get("ALERT: halted factory")!.open).toBe(false);
+    expect(w.alerts.sent.some((s) => s.fault.id === haltedFault.id && s.fault.resolved_seq !== null)).toBe(true);
   });
 
   test("checkAlertsNow records FaultAcked immediately without waiting for the 60s sweep", async () => {

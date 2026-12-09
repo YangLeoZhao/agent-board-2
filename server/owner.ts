@@ -167,8 +167,8 @@ async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
     return json(400, { error: "params must be an array of string, number, or null" });
   }
   try {
-    const rows = runReadOnlySql(f.x.db, body.sql, rawParams as SqlValue[]);
-    return json(200, { rows });
+    const result = runReadOnlySql(f.x.db, body.sql, rawParams as SqlValue[]);
+    return json(200, result);
   } catch (err) {
     if (err instanceof ReadOnlySqlError) return json(400, { error: err.message });
     return json(400, { error: err instanceof Error ? err.message : "SQL error" });
@@ -177,7 +177,10 @@ async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
 
 export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<Response> {
   const url = new URL(req.url);
-  if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
+  if (req.method === "GET" && url.pathname === "/healthz") {
+    const exp = f.exportStatus();
+    return json(200, exp === null ? { tick_at: factoryRow(f.x.db).tick_at } : { tick_at: factoryRow(f.x.db).tick_at, export: exp });
+  }
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);

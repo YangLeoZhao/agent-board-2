@@ -13,6 +13,7 @@ interface MockIssue {
   title: string;
   body: string;
   state: "open" | "closed";
+  closed_at?: string | null;
   user: { login: string; type: string };
   comments: string[];
 }
@@ -48,7 +49,8 @@ class MockGitHub {
       return send(201, { token: "ghs_health_token", expires_at: new Date(Date.now() + 3600_000).toISOString() });
     }
     if (req.method === "GET" && url.startsWith("/repos/owner/alerts/issues?")) {
-      return send(200, this.issues.filter((i) => i.state === "open"));
+      const wantState = url.includes("state=closed") ? "closed" : "open";
+      return send(200, this.issues.filter((i) => i.state === wantState));
     }
     if (req.method === "POST" && url === "/repos/owner/alerts/issues") {
       const b = body as { title: string; body: string };
@@ -243,5 +245,49 @@ describe("health-worker (issue #24)", () => {
       "CF-Access-Client-Id": "cid-123",
       "CF-Access-Client-Secret": "csec-456",
     });
+  });
+
+  test("missing tick_at in /healthz is reported down (N5), and closing ALERT: factory down during a stale-tick outage does not reopen every 5 min (S4)", async () => {
+    const { gh, auth, getNow, advance } = await setup();
+    const missing = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      auth,
+      now: getNow,
+      fetchFn: async () => Response.json({}),
+    });
+    expect(missing.status).toBe("down");
+    expect(missing.action).toBe("opened");
+    expect(missing.reason).toContain("missing numeric tick_at");
+
+    // Reset issues for S4: stale tick_at opens one issue, owner closes it -> stays acked while tick_at is unchanged.
+    gh.issues = [];
+    const staleTick = getNow() - DEFAULT_STALE_MS - 60_000;
+    const first = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      auth,
+      now: getNow,
+      fetchFn: async () => Response.json({ tick_at: staleTick }),
+    });
+    expect(first.action).toBe("opened");
+    // Owner closes the issue to acknowledge the outage.
+    gh.issues[0]!.state = "closed";
+    gh.issues[0]!.closed_at = new Date(getNow()).toISOString();
+
+    advance(5 * 60_000);
+    const second = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      auth,
+      now: getNow,
+      fetchFn: async () => Response.json({ tick_at: staleTick }),
+    });
+    expect(second.status).toBe("down");
+    expect(second.action).toBe("acked");
+    expect(gh.issues).toHaveLength(1);
   });
 });

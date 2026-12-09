@@ -21,6 +21,7 @@ export interface GitHubAlertsConfig {
   readonly auth: AppAuth;
   readonly repo: string; // "owner/repo" (alerts.repo)
   readonly mention: string; // e.g. "@YangLeoZhao" or "YangLeoZhao"
+  readonly botLogin?: string; // reviewer App bot login; defaults to user.type === "Bot"
 }
 
 interface GitHubIssue {
@@ -28,6 +29,13 @@ interface GitHubIssue {
   readonly title: string;
   readonly state: string;
   readonly pull_request?: unknown;
+  readonly user?: { readonly login?: string; readonly type?: string } | null;
+}
+
+function isOwnIssue(i: GitHubIssue, title: string, botLogin?: string): boolean {
+  if (i.pull_request !== undefined || i.title !== title) return false;
+  if (botLogin !== undefined) return i.user?.login === botLogin;
+  return i.user?.type === "Bot";
 }
 
 // Structured code/ID keys allowed in alert issue bodies. No model free text is ever
@@ -80,12 +88,16 @@ function formatStructuredDetail(detail: Record<string, unknown>): string[] {
   return lines;
 }
 
+// Wrap untrusted model-account text in a fenced code block whose fence is longer than
+// any backtick run in the note, so @mentions, #refs, links, and HTML stay inert.
 function quoteNote(note: string): string {
-  return note
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
+  const normalized = note.replace(/\r\n?/g, "\n");
+  let maxTicks = 2;
+  for (const m of normalized.matchAll(/`+/g)) {
+    if (m[0].length > maxTicks) maxTicks = m[0].length;
+  }
+  const fence = "`".repeat(maxTicks + 1);
+  return `${fence}text\n${normalized}\n${fence}`;
 }
 
 export function formatFaultBody(fault: FaultRow, mention: string): string {
@@ -127,11 +139,13 @@ export class GitHubAlerts implements AlertPort {
   private readonly owner: string;
   private readonly repo: string;
   private readonly mention: string;
+  private readonly botLogin: string | undefined;
 
   constructor(config: GitHubAlertsConfig) {
     this.auth = config.auth;
     [this.owner, this.repo] = splitRepo(config.repo);
     this.mention = config.mention;
+    this.botLogin = config.botLogin;
   }
 
   private repoPath(suffix: string): string {
@@ -139,11 +153,12 @@ export class GitHubAlerts implements AlertPort {
   }
 
   private async findOpenIssueByTitle(title: string): Promise<number | null> {
+    const creator = this.botLogin !== undefined ? `&creator=${encodeURIComponent(this.botLogin)}` : "";
     const issues = await this.auth.paginate<GitHubIssue>(
-      this.repoPath("/issues?state=open&per_page=100"),
+      this.repoPath(`/issues?state=open&per_page=100${creator}`),
       (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
     );
-    const match = issues.find((i) => i.pull_request === undefined && i.title === title);
+    const match = issues.find((i) => isOwnIssue(i, title, this.botLogin));
     return match ? match.number : null;
   }
 
@@ -165,27 +180,22 @@ export class GitHubAlerts implements AlertPort {
     );
   }
 
-  async notify(fault: FaultRow): Promise<{ issue_number: number }> {
+  async notify(fault: FaultRow): Promise<{ issue_number: number | null }> {
     const title = alertTitle(fault);
 
     if (fault.resolved_seq !== null) {
       const issueNumber = fault.issue_number ?? (await this.findOpenIssueByTitle(title));
-      if (issueNumber !== null) {
-        await this.comment(issueNumber, formatResolveComment(fault));
-        await this.close(issueNumber);
+      if (issueNumber === null) {
+        // Fault resolved before any issue was opened: do not open/ping for a resolved fault.
+        return { issue_number: null };
+      }
+      if (await this.isClosed(issueNumber)) {
+        // Already closed (by owner ack or an earlier resolve): no-op.
         return { issue_number: issueNumber };
       }
-      // Fault resolved before any issue was opened: open and immediately close so the
-      // caller receives a valid issue number and the history records it.
-      const created = await this.auth.call<GitHubIssue>(
-        "POST",
-        this.repoPath("/issues"),
-        { title, body: formatFaultBody(fault, this.mention) },
-        [201],
-      );
-      await this.comment(created.number, formatResolveComment(fault));
-      await this.close(created.number);
-      return { issue_number: created.number };
+      await this.comment(issueNumber, formatResolveComment(fault));
+      await this.close(issueNumber);
+      return { issue_number: issueNumber };
     }
 
     if (fault.issue_number !== null) {
@@ -210,10 +220,13 @@ export class GitHubAlerts implements AlertPort {
 
   async isClosed(issue_number: number): Promise<boolean> {
     const path = this.repoPath(`/issues/${issue_number}`);
-    const issue = await this.auth.call<GitHubIssue>("GET", path);
-    if (typeof issue?.state !== "string") {
+    const res = await this.auth.request<GitHubIssue>("GET", path);
+    // Deleted or transferred alert issues return 404/410; treat as closed so the sweep stops retrying.
+    if (res.status === 404 || res.status === 410) return true;
+    if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+    if (typeof res.body?.state !== "string") {
       throw new GitHubApiError("GET", path, 200, "missing issue state");
     }
-    return issue.state === "closed";
+    return res.body.state === "closed";
   }
 }

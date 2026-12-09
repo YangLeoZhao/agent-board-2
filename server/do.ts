@@ -55,6 +55,8 @@ export class Factory {
   private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
   private exportAt: Ts = -Infinity;
   private exporting = false;
+  private lastExportOkAt: Ts | null = null;
+  private lastExportError: string | null = null;
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -226,6 +228,12 @@ export class Factory {
     }
   }
 
+  // Returns export status when scheduled export is configured, or null otherwise.
+  exportStatus(): { readonly last_ok_at: Ts | null; readonly last_error: string | null } | null {
+    if (this.exportCfg === null) return null;
+    return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError };
+  }
+
   // Trigger an immediate check of open alert issues (e.g. from an alerts.repo `issues` webhook).
   checkAlertsNow(): void {
     this.ackCheckAt = -Infinity;
@@ -234,10 +242,9 @@ export class Factory {
 
   // Sweep open, unacknowledged faults that have an alert issue; a closed issue becomes FaultAcked.
   private checkAlertAcks(now: Ts): void {
-    const isClosed = this.x.alerts.isClosed;
-    if (isClosed === undefined || this.ackCheckAt > now) return;
+    if (this.ackCheckAt > now) return;
     const open = Object.values(
-      byId<FaultRow>(this.x.db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) AND acked_seq IS NULL AND issue_number IS NOT NULL"),
+      byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL AND acked_seq IS NULL AND issue_number IS NOT NULL"),
     );
     if (open.length === 0) return;
     this.ackCheckAt = now + this.x.env.config.timers.sweep_active_s * 1000;
@@ -246,7 +253,7 @@ export class Factory {
       this.checkingAcks.add(f.id);
       this.spawn(async () => {
         try {
-          if (await isClosed.call(this.x.alerts, f.issue_number!)) {
+          if (await this.x.alerts.isClosed(f.issue_number!)) {
             apply(this.x.db, this.x.env, {
               ts: this.now(),
               actor: "github",
@@ -281,7 +288,7 @@ export class Factory {
     }
   }
 
-  // Scheduled append-only export of events + unlogged columns to object storage (§8.1).
+  // Scheduled append-only export of events + unlogged columns to object storage.
   private scheduledExport(now: Ts): void {
     if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
     const cfg = this.exportCfg;
@@ -290,7 +297,10 @@ export class Factory {
     this.spawn(async () => {
       try {
         await exportIncremental(this.x.db, cfg.bucket, this.now());
-      } catch {
+        this.lastExportOkAt = this.now();
+        this.lastExportError = null;
+      } catch (err) {
+        this.lastExportError = err instanceof Error ? err.message : String(err);
         this.exportAt = this.now() + ALERT_RETRY_MS;
       } finally {
         this.exporting = false;

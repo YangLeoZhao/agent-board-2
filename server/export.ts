@@ -64,6 +64,9 @@ const EVENTS_PREFIX = "events/";
 const STATE_KEY = "state.json";
 const UNLOGGED_KEY = "unlogged.json";
 const CHUNK_RE = /^events\/(\d+)-(\d+)\.ndjson$/;
+export const EXPORT_CHUNK_SIZE = 500;
+export const SQL_MAX_ROWS = 10_000;
+export const SQL_MAX_BYTES = 4 * 1024 * 1024;
 
 function padSeq(seq: Seq): string {
   return String(seq).padStart(12, "0");
@@ -111,7 +114,14 @@ async function lastExportedSeq(bucket: ObjectBucket): Promise<Seq> {
 // Append-only, restartable export of `events` past the last exported `seq`, plus
 // the current `UNLOGGED` columns so a restore reproduces every table without
 // re-executing effects that already ran.
-export async function exportIncremental(db: Sql, bucket: ObjectBucket, now: Ts): Promise<ExportResult> {
+// Note: `readUnlogged(db)` scans effects/faults/jobs/runners once per export (hourly
+// when `Wiring.export` is configured), outside the regular 60s alarm hot path.
+export async function exportIncremental(
+  db: Sql,
+  bucket: ObjectBucket,
+  now: Ts,
+  chunkSize = EXPORT_CHUNK_SIZE,
+): Promise<ExportResult> {
   const fromSeq = await lastExportedSeq(bucket);
   // Capture both new events and UNLOGGED columns in one synchronous transaction
   // before any await, so a state transition during upload cannot mix points in time.
@@ -125,11 +135,15 @@ export async function exportIncremental(db: Sql, bucket: ObjectBucket, now: Ts):
 
   let lastSeq = fromSeq;
   let chunkKey: string | null = null;
-  if (rows.length > 0) {
-    const first = rows[0]!.seq as Seq;
-    lastSeq = rows[rows.length - 1]!.seq as Seq;
-    chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(lastSeq)}.ndjson`;
-    const ndjson = rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  // Write bounded chunks of at most `chunkSize` events so large backlogs never
+  // allocate a single unbounded NDJSON string or R2 object.
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const slice = rows.slice(i, i + chunkSize);
+    const first = slice[0]!.seq as Seq;
+    const end = slice[slice.length - 1]!.seq as Seq;
+    lastSeq = end;
+    chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
+    const ndjson = slice.map((r) => JSON.stringify(r)).join("\n") + "\n";
     await bucket.put(chunkKey, ndjson);
   }
 
@@ -186,14 +200,29 @@ export async function restoreFromExport(
       if (!bySeq.has(row.seq)) bySeq.set(row.seq, row);
     }
   }
-  const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-  replayLoggedEvents(into, env, ordered);
-
   const rawUnlogged = await bucket.get(UNLOGGED_KEY);
   if (rawUnlogged === null) {
     throw new Error(`restoreFromExport: missing ${UNLOGGED_KEY}`);
   }
   const unlogged = JSON.parse(rawUnlogged) as UnloggedFile;
+  if (typeof unlogged.seq !== "number" || !Number.isInteger(unlogged.seq) || unlogged.seq < 0) {
+    throw new Error(`restoreFromExport: invalid ${UNLOGGED_KEY} seq`);
+  }
+
+  const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  // Refuse incomplete exports: events must be contiguous 1..unlogged.seq with no gaps or missing tail.
+  for (let i = 0; i < unlogged.seq; i++) {
+    const expected = i + 1;
+    const got = ordered[i]?.seq;
+    if (got !== expected) {
+      throw new Error(`restoreFromExport: missing event seq ${expected} (expected 1..${unlogged.seq}, got ${ordered.length} events)`);
+    }
+  }
+  if (ordered.length !== unlogged.seq) {
+    throw new Error(`restoreFromExport: event count ${ordered.length} exceeds ${UNLOGGED_KEY} seq ${unlogged.seq}`);
+  }
+
+  replayLoggedEvents(into, env, ordered);
   applyUnlogged(into, unlogged.tables);
 
   return { events: ordered.length };
@@ -322,7 +351,51 @@ export function assertReadOnlySql(sql: string): void {
   }
 }
 
-export function runReadOnlySql(db: Sql, sql: string, params: readonly SqlValue[] = []): SqlRow[] {
+export interface ReadOnlySqlOptions {
+  readonly maxRows?: number;
+  readonly maxBytes?: number;
+}
+
+export interface ReadOnlySqlResult {
+  readonly rows: SqlRow[];
+  readonly truncated: boolean;
+}
+
+// There is no write path around step; an owner who needs to force a state uses a spec command,
+// or it is a spec change. Runs inside a transaction that rolls back if total_changes() advances
+// (engine-level second defense behind the SQL tokenizer) and bounds both row count and byte size.
+export function runReadOnlySql(
+  db: Sql,
+  sql: string,
+  params: readonly SqlValue[] = [],
+  opts: ReadOnlySqlOptions = {},
+): ReadOnlySqlResult {
   assertReadOnlySql(sql);
-  return db.exec(sql, params);
+  const maxRows = opts.maxRows ?? SQL_MAX_ROWS;
+  const maxBytes = opts.maxBytes ?? SQL_MAX_BYTES;
+  return db.transaction(() => {
+    const before = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
+    const all = db.exec(sql, params);
+    const after = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
+    if (after !== before) {
+      throw new ReadOnlySqlError("read-only SQL must not modify the database");
+    }
+    const rows: SqlRow[] = [];
+    let bytes = 2; // "[]"
+    let truncated = false;
+    for (const r of all) {
+      if (rows.length >= maxRows) {
+        truncated = true;
+        break;
+      }
+      const size = JSON.stringify(r).length + 1;
+      if (bytes + size > maxBytes && rows.length > 0) {
+        truncated = true;
+        break;
+      }
+      rows.push(r);
+      bytes += size;
+    }
+    return { rows, truncated };
+  });
 }
