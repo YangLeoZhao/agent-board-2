@@ -1174,12 +1174,17 @@ describe("the model account", () => {
     const w = await world();
     w.config((c) => void (c.agent.probe = ["sh", "-c", `[ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`]));
     const grant = w.grant("build", { write: { "left-behind": "x\n" }, exit: 1 });
-    let refused = 0;
+    // Every setup in the job's sandbox fails, as when the session made its HOME's parent read-only.
+    const setups: number[] = [];
     const sandboxes = watched(local(w), {
-      exec: (argv) => (argv[0] === "sh" && argv[2]?.includes("mktemp") && refused++ === 0 ? { code: 1, timedOut: false, stdout: "" } : undefined),
+      exec: (argv, sandbox) => {
+        if (!(argv[0] === "sh" && argv[2]?.includes("mktemp") === true)) return undefined;
+        setups.push(sandbox);
+        return sandbox === 0 ? { code: 1, timedOut: false, stdout: "" } : undefined;
+      },
     });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(refused).toBe(2); // the job's sandbox, refused; then the fresh one's
+    expect(setups).toEqual([0, 1]); // refused in the job's sandbox; then made in a fresh one
   }, T);
 
   test.each(["the session", "the probe's setup"])("a lease lost during %s makes no sandbox for a probe, and runs none", async (when) => {
@@ -1499,7 +1504,7 @@ function jobDeps(w: World, grant: LeaseGrant, sandboxes: Sandboxes, signal: Abor
 
 interface Watch {
   created?: () => void; // after each sandbox is made
-  exec?: (argv: readonly string[]) => ExecResult | undefined; // sees each command first, and may answer in the sandbox's place
+  exec?: (argv: readonly string[], sandbox: number) => ExecResult | undefined; // sees each command first, with the index of the sandbox it runs in (0 for the first made), and may answer in its place
   ran?: string[][]; // the commands the sandbox itself ran
   copiedOut?: (to: string) => void; // after each copy out of the sandbox
   ignoreKeep?: boolean; // the sandbox copies everything out, whatever it is asked to keep
@@ -1507,15 +1512,17 @@ interface Watch {
 }
 
 function watched(inner: Sandboxes, watch: Watch): Sandboxes {
+  let made = 0;
   return {
     async create(): Promise<Sandbox> {
       const s = await inner.create();
+      const index = made++;
       watch.created?.();
       return {
         work: s.work, job: s.job, path: s.path, home: s.home,
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
         copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
-        exec: (argv, opts) => Promise.resolve(watch.exec?.(argv) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
+        exec: (argv, opts) => Promise.resolve(watch.exec?.(argv, index) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
         stop: () => (watch.stopped?.(), s.stop()),
         destroy: () => s.destroy(),
       };

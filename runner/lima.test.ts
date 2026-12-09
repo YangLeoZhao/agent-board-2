@@ -304,6 +304,24 @@ describe("LimaSandboxes against a fake limactl", () => {
     await destroyed;
   });
 
+  test("stop kills every process of the agent user, twice, each time over a connection of its own", async () => {
+    const { calls, sandboxes } = setup();
+    const sandbox = await sandboxes.create();
+    const before = calls.length;
+    await sandbox.stop();
+    const kills = calls.slice(before);
+    expect(kills).toHaveLength(2);
+    for (const c of kills) {
+      expect(c[0]).toBe("ssh");
+      expect(c.slice(c.indexOf("-l"), c.indexOf("-l") + 2)).toEqual(["-l", "agent"]);
+      expect(c).toContain("ControlMaster=no");
+      expect(c).toContain("ControlPath=none");
+      expect(c.at(-1)).toBe("kill -KILL -1");
+    }
+    await sandbox.destroy();
+    await expect(sandbox.stop()).rejects.toThrow(/sandbox destroyed/);
+  });
+
   test("destroy retries when the first delete does not take", async () => {
     const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");

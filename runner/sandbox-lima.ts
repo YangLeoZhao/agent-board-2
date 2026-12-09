@@ -428,12 +428,13 @@ export class LimaSandbox implements Sandbox {
   }
 
   // As the agent user, every process the agent user has, this command's own
-  // included, so its exit code says nothing. ssh never multiplexes, so the
-  // next command opens a connection of its own.
+  // included, so its exit code says nothing. Twice: a process forked while
+  // the first ran is caught by the second. ssh never multiplexes, so each
+  // command opens a connection of its own.
   async stop(): Promise<void> {
     if (this.destroyed) throw new Error("sandbox destroyed");
     for (const pid of this.groups) killGroup(pid);
-    await this.deps.run(this.sshArgv("kill -KILL -1"), { timeoutMs: SSH_MS, maxStdout: SSH_OUTPUT_MAX });
+    for (let i = 0; i < 2; i++) await this.deps.run(this.sshArgv("kill -KILL -1"), { timeoutMs: SSH_MS, maxStdout: SSH_OUTPUT_MAX });
   }
 
   async destroy(): Promise<void> {
