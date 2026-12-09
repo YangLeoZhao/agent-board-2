@@ -14,7 +14,7 @@ import { LeaseLost, runJob, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
-import { FakeOs, git, REPO, world, type World } from "./test/world.ts";
+import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
@@ -826,17 +826,17 @@ describe("what the agent sees", () => {
     w.jobLogs.set(102, 502);
     w.jobLogs.set(103, { status: 403, body: "STORAGE_ERROR_PAGE" });
     w.jobLogs.set(104, { redirect: "http://[bad?sig=SAS_SECRET" });
-    const dumped = join(w.dir, "seen-ci-logs.txt");
     w.grant(
       "build",
-      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { dump_job: { name: "ci-logs.txt", to: "seen-ci-logs.txt" } },
       { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [101, 102, 103, 104] } },
     );
     await w.run();
     expect(w.result.failed_step).toBeNull();
+    expect(w.result.pushed).not.toBeNull();
     // Redirected storage requests must never receive the GitHub authorization header.
     expect(w.logStorageAuth).toEqual([undefined, undefined]);
-    const text = readFileSync(dumped, "utf8");
+    const text = execFileSync("git", ["show", `${w.result.pushed!}:seen-ci-logs.txt`], { cwd: w.origin, encoding: "utf8" });
     expect(text).toContain("=== run 101 ===");
     expect(text).toContain("FAIL src/a.test.ts");
     expect(text).toContain("=== run 102 ===\nCould not fetch CI log (HTTP 502).");
@@ -853,15 +853,16 @@ describe("what the agent sees", () => {
   test("a ci-failed build with no recorded failing runs still writes a clear ci-logs.txt", async () => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "broken\n" });
-    const dumped = join(w.dir, "seen-empty-ci-logs.txt");
     w.grant(
       "build",
-      { dump_job: { name: "ci-logs.txt", to: dumped } },
+      { dump_job: { name: "ci-logs.txt", to: "seen-empty-ci-logs.txt" } },
       { head_at_lease: head, pr_number: 57, context: { cause: "ci-failed", sha: head, runs: [] } },
     );
     await w.run();
     expect(w.result.failed_step).toBeNull();
-    expect(readFileSync(dumped, "utf8")).toBe("CI logs could not be fetched: no failing runs recorded.\n");
+    expect(w.result.pushed).not.toBeNull();
+    const text = execFileSync("git", ["show", `${w.result.pushed!}:seen-empty-ci-logs.txt`], { cwd: w.origin, encoding: "utf8" });
+    expect(text).toBe("CI logs could not be fetched: no failing runs recorded.\n");
   }, T);
 });
 
@@ -904,10 +905,10 @@ describe("the lease", () => {
       return { live: false };
     };
     w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    const inner = local(w);
     const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
     const parsed = parseConfig(JSON.parse(readFileSync(runner.factory_config, "utf8")));
     if (!parsed.ok) throw new Error(parsed.errors.join("; "));
-    const inner = local(w);
     const sandboxes: Sandboxes = {
       async create() {
         const s = await inner.create();
@@ -1198,7 +1199,53 @@ describe("start-up", () => {
   }, T);
 });
 
+describe("local sandbox under RUNNER_SANDBOX=lima", () => {
+  function withLimaEnv(fn: () => Promise<void>): Promise<void> {
+    const prev = process.env["RUNNER_SANDBOX"];
+    process.env["RUNNER_SANDBOX"] = "lima";
+    return fn().finally(() => {
+      if (prev === undefined) delete process.env["RUNNER_SANDBOX"];
+      else process.env["RUNNER_SANDBOX"] = prev;
+    });
+  }
+
+  test("w.run(LOCAL) uses the host agent even when RUNNER_SANDBOX=lima is set", () => withLimaEnv(async () => {
+    const w = await world();
+    w.config((c) => { c.repo.main = "main"; });
+    const before = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+    expect(before.agent.build[0]).toBe(LIMA_FAKE_AGENT);
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    expect(await w.run(LOCAL)).toBe(0);
+    const after = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+    expect(after.agent.build[0]).toBe(FAKE_AGENT);
+    expect(after.agent.review[0]).toBe(FAKE_AGENT);
+    expect(after.agent.probe[0]).toBe(FAKE_AGENT);
+    expect(w.result.failed_step).toBeNull();
+  }), T);
+
+  test("local(w) uses the host agent even when RUNNER_SANDBOX=lima is set", () => withLimaEnv(async () => {
+    const w = await world();
+    const before = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+    expect(before.agent.build[0]).toBe(LIMA_FAKE_AGENT);
+    const grant = w.grant("build", {});
+    const sandboxes = local(w);
+    const after = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+    expect(after.agent.build[0]).toBe(FAKE_AGENT);
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ failed_step: null });
+  }), T);
+
+  test("no test in runner.test.ts bypasses local(w) or hands a host path to dump_job", () => {
+    const src = readFileSync(new URL(import.meta.url), "utf8");
+    const localCtor = [...src.matchAll(/new LocalSandboxes\(/g)];
+    expect(localCtor).toHaveLength(1);
+    for (const m of src.matchAll(/dump_job:\s*\{[^}]*to:\s*([^},\s]+)/g)) {
+      expect(m[1]).toMatch(/^"[^/]/);
+    }
+  });
+});
+
 function local(w: World): Sandboxes {
+  w.useLocalAgent();
   return new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" });
 }
 

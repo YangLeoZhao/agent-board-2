@@ -20,6 +20,7 @@ import { GitHttp } from "./git-http.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const FAKE_AGENT = join(ROOT, "runner", "fake-agent.ts");
+export const LIMA_FAKE_AGENT = "/usr/local/lib/factory/fake-agent.ts";
 export const REPO = "owner/name";
 
 export function git(cwd: string, ...args: string[]): string {
@@ -68,6 +69,7 @@ export class World {
   private url = "";
   private logStorageUrl = "";
   private onReport: (() => void) | null = null;
+  private configEdit: (c: Config) => void = () => {};
 
   constructor() {
     for (const d of [this.seed, this.factory, join(this.factory, "prompts"), this.work]) mkdirSync(d, { recursive: true });
@@ -115,10 +117,21 @@ export class World {
   // the Lima sandbox the script's host path means nothing inside the VM, so
   // the image's copy of it is named instead (build-image installs it there).
   config(edit: (c: Config) => void = () => {}): void {
+    this.configEdit = edit;
+    this.writeConfig(process.env["RUNNER_SANDBOX"] === "lima");
+  }
+
+  // Switches factory.config.json back to the host's scripted agent for a test
+  // that forces LocalSandboxes even when RUNNER_SANDBOX=lima is set.
+  useLocalAgent(): void {
+    this.writeConfig(false);
+  }
+
+  private writeConfig(lima: boolean): void {
     const c = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8")) as Config;
-    const agent0 = process.env["RUNNER_SANDBOX"] === "lima" ? "/usr/local/lib/factory/fake-agent.ts" : FAKE_AGENT;
+    const agent0 = lima ? LIMA_FAKE_AGENT : FAKE_AGENT;
     for (const k of ["build", "review", "probe"] as const) c.agent[k] = [agent0, ...c.agent[k].slice(1)];
-    edit(c);
+    this.configEdit(c);
     writeFileSync(join(this.factory, "factory.config.json"), JSON.stringify(c));
   }
 
@@ -169,6 +182,7 @@ export class World {
       RUNNER_UNSAFE_LOCAL: "1",
       ...(process.env["RUNNER_SANDBOX"] === "lima" ? { RUNNER_SANDBOX: "lima" } : {}),
     };
+    this.writeConfig(env["RUNNER_SANDBOX"] === "lima");
     return main([this.runnerConfig(opts.runner)], env, opts.os ?? new FakeOs(), stop.signal, (l) => this.log.push(l));
   }
 
