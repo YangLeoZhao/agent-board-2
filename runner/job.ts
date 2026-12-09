@@ -22,7 +22,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
-import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
+import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
 export interface JobDeps {
@@ -56,9 +56,10 @@ class StepFailed extends Error {
 // ---------------------------------------------------------------- what the sandbox sees
 
 // Names compare as a case-insensitive file system and git's HFS+ check see
-// them, so `.GIT` or `.g‌it` cannot pass for something else.
+// them, so `.GIT`, `.g‌it` or `.mcp.jſon` cannot pass for something else.
+// NFKC folds `ſ` to `s`, which toLowerCase does not.
 const IGNORABLE = /[‌-‏‪-‮⁪-⁯﻿]/g;
-const parts = (rel: string) => rel.split("/").map((p) => p.normalize("NFC").replace(IGNORABLE, "").toLowerCase());
+const parts = (rel: string) => rel.split("/").map((p) => p.replace(IGNORABLE, "").normalize("NFKC").toLowerCase());
 
 // The repository's own configuration, which would make the agent run hooks or
 // connect servers. Left out going in, ignored coming back.
@@ -96,7 +97,10 @@ const all: Keep = () => true;
 
 export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   let sandbox: Sandbox | null = null;
-  const kill = () => void sandbox?.destroy();
+  // A copy may still be writing into the sandbox: the destroy in `finally`,
+  // after it, is the one that must succeed. Unhandled, a failure here would
+  // end the runner.
+  const kill = () => void sandbox?.destroy().catch(() => {});
   d.signal.addEventListener("abort", kill);
   const sandboxFor = async () => {
     sandbox = await d.sandboxes.create();
@@ -107,16 +111,21 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
     await mkdir(d.workDir, { recursive: true });
     return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
   } finally {
+    // The signal outlives the job: it joins the runner's stop.
     d.signal.removeEventListener("abort", kill);
     await (sandbox as Sandbox | null)?.destroy();
     await rm(d.workDir, { recursive: true, force: true });
   }
 }
 
+// A step that ends after the lease is lost gives no result, however it ended.
+// It starts no work after the loss either: the step before it ended in
+// LeaseLost, and the first one begins with a git call, which refuses.
 async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
-  if (d.signal.aborted) throw new LeaseLost();
   try {
-    return await fn();
+    const v = await fn();
+    if (d.signal.aborted) throw new LeaseLost();
+    return v;
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
     throw e instanceof StepFailed ? e : new StepFailed(name, e);
@@ -207,8 +216,9 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     return await step(d, "model", async () => {
       const outcome = await session(d, sandbox, d.config.agent.review, fill);
       const file = join(d.workDir, "review.json");
-      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, all)
-        .then(() => readRegular(file, REVIEW_MAX), () => null);
+      // The file alone: a directory there comes out empty.
+      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false)
+        .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
       const verdict = text === null ? null : parseReview(text, lines);
       if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
       return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage };
@@ -223,7 +233,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
 // ---------------------------------------------------------------- steps
 
 function hostGit(d: JobDeps): Git {
-  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal });
+  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
 }
 
 function need(sha: string | null, what: string): string {
@@ -235,7 +245,7 @@ function need(sha: string | null, what: string): string {
 async function promptFill(d: JobDeps, effort: string): Promise<Fill> {
   const { file, hash } = d.grant.inputs.prompt;
   const rel = normalize(file);
-  if (rel.startsWith("..") || rel.startsWith("/")) throw new Error(`prompt ${file} is outside the factory`);
+  if (rel.startsWith("..")) throw new Error(`prompt ${file} is outside the factory`);
   const text = await readFile(join(d.promptRoot, rel), "utf8");
   if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error(`prompt ${file} does not match its hash`);
   const { model, limits } = d.grant.inputs;
@@ -395,7 +405,8 @@ async function readRegular(file: string, max: number): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
   try {
     const st = await f.stat();
-    if (!st.isFile() || st.size > max) throw new Error(`${file} is not a regular file under ${max} bytes`);
+    // A directory fails the read; a link the open. A FIFO the copy skipped.
+    if (st.size > max) throw new Error(`${file} is over ${max} bytes`);
     return await f.readFile("utf8");
   } finally {
     await f.close();
