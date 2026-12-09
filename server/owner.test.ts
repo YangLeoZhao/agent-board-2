@@ -406,6 +406,10 @@ describe("reads", () => {
     expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => [x.id, x.waiting.on])).toEqual([[t, "runner:none-online"], [t + 1, "runner:none-online"]]);
     expect((await call(w, "GET", `/jobs/${w.ticket(t).job_id}`)).body.job).toMatchObject({ ticket_id: t, kind: "build", state: "queued" });
     expect((await call(w, "GET", "/jobs/9")).status).toBe(404);
+    await call(w, "POST", `/tickets/${t + 1}/stop`);
+    await call(w, "POST", `/tickets/${t + 1}/archive`);
+    expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => x.id)).toEqual([t]);
+    expect((await call(w, "GET", `/tickets/${t + 1}`)).body.ticket).toMatchObject({ archived: true });
     expect((await call(w, "GET", "/tickets/9")).status).toBe(404);
   });
 

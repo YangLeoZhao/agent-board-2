@@ -444,8 +444,10 @@ describe("report", () => {
     const g = await lease();
     w.clock.advance(120_000);
     await w.alarm(); // the lease expires
-    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null })).toEqual({ accepted: false, reason: "stale-token" });
-    expect(w.events().at(-1)).toMatchObject({ kind: "JobReported", rejected: "stale-token" });
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: false, reason: "stale-token" });
+    expect(w.events().at(-1)).toMatchObject({ kind: "JobReported", rejected: "stale-token", payload: { observation: null } });
+    expect(await report(g.job, g.token, reviewed(sha("h"), "changes", [{ path: "a", line: 1, text: "x" }]), 2)).toEqual({ accepted: false, reason: "stale-token" });
+    expect([w.github.count("observePr"), w.github.count("changedLines")]).toEqual([0, 0]); // no GitHub read for a dead token
   });
 
   test("a runner cannot report on another runner's job, and its try does not take the holder's key", async () => {

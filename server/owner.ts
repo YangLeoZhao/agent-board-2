@@ -117,7 +117,8 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
     const seen = seenRunners(db, now);
-    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets")).map((t) => withWaiting(db, t, fr, seen)) });
+    // An archived ticket is left out of the list; it is still read by its id.
+    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", "archived = 0")).map((t) => withWaiting(db, t, fr, seen)) });
   }
   if (top === "tickets" && id !== null && more === undefined) {
     const t = row<TicketRow>(db, "tickets", id);

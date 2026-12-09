@@ -19,6 +19,8 @@ interface Seen {
 }
 let seen: Seen[] = [];
 let status = 200;
+let answer: string = JSON.stringify({ seq: 1 });
+let cutOff = false; // send the headers and half the body, then drop the connection
 let server: Server;
 let url: string;
 let dir: string;
@@ -29,7 +31,12 @@ beforeAll(async () => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       seen.push({ method: req.method!, url: req.url!, headers: req.headers, body });
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ seq: 1 }));
+      if (cutOff) {
+        res.writeHead(200, { "content-type": "application/json", "content-length": "100" }).write("{\"seq\"");
+        setImmediate(() => res.destroy());
+        return;
+      }
+      res.writeHead(status, { "content-type": "application/json" }).end(answer);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -45,11 +52,13 @@ afterAll(async () => {
 beforeEach(() => {
   seen = [];
   status = 200;
+  answer = JSON.stringify({ seq: 1 });
+  cutOff = false;
 });
 
 function run(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve) => {
-    const child = execFile(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH!, FACTORY_URL: url, FACTORY_TOKEN_FILE: join(dir, "token"), ...env } },
+    const child = execFile(process.execPath, [CLI, ...args], { maxBuffer: 1 << 26, env: { PATH: process.env.PATH!, FACTORY_URL: url, FACTORY_TOKEN_FILE: join(dir, "token"), ...env } },
       (e, out, err) => resolve({ code: e === null ? 0 : (e.code as number), out, err }));
     child.stdin!.end(stdin ?? "");
   });
@@ -146,6 +155,31 @@ describe("the answer", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("FACTORY_KEY=k-down");
   });
+
+  test("an answer cut off mid-body is no answer, and says how to send the command again", async () => {
+    cutOff = true;
+    const r = await run(["create", "a", "-"], { FACTORY_KEY: "k-cut" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("FACTORY_KEY=k-cut");
+  });
+
+  test("a large answer reaches a pipe whole", async () => {
+    answer = JSON.stringify({ events: "e".repeat(8 << 20) });
+    const r = await run(["get", "events"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(`${answer}\n`);
+  });
+
+  test.each([["a space", "owner test token"], ["a line break", "owner-test\ntoken"], ["a non-ASCII character", "owner-t\u00e9st"]])(
+    "a token file with %s is refused before any request, and the token is not printed", async (_, token) => {
+      const file = join(dir, "bad-token");
+      writeFileSync(file, token);
+      const r = await run(["resume"], { FACTORY_TOKEN_FILE: file });
+      expect(r.code).toBe(2);
+      expect(r.err).toContain("not a bearer token");
+      expect(r.err + r.out).not.toContain(token.slice(6));
+      expect(seen).toEqual([]);
+    });
 
   test("a URL's trailing slash is not doubled", async () => {
     await run(["get", "factory"], { FACTORY_URL: `${url}//` });

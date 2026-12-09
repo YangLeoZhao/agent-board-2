@@ -155,13 +155,15 @@ export class RunnerApi {
     const first = db.exec("SELECT rejected FROM events WHERE dedup = ?", [dedup])[0];
     if (first !== undefined) return reply(first.rejected as EventRejection | null);
     const res = req.result;
+    const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
+      kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
+    });
+    // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
+    if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
     const head = row<JobRow>(db, "jobs", req.job)?.head_at_lease ?? null;
     // A push comes with a reading of its PR; findings come with the lines of the diff they name.
     const observation: Observation | null = "pushed" in res && res.pushed !== null && res.pr_number !== null ? await github.observePr(res.pr_number) : null;
     const diff: ChangedFile[] | null = "verdict" in res && res.findings.length > 0 && head !== null ? await github.changedLines(head) : null;
-    const a = await this.f.submit(this.event(r.id, dedup, {
-      kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
-    }));
-    return reply(a.rejected);
+    return reply((await this.f.submit(event(observation, diff))).rejected);
   }
 }

@@ -48,17 +48,24 @@ if (command === undefined || args.length < command.length || url === undefined |
   process.exit(2);
 }
 const [method, path, body] = command(...args);
-const headers = { authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}` };
+// fetch puts a header it refuses into its error, so a token that is not one is stopped here, unprinted.
+const token = readFileSync(tokenFile, "utf8").trim();
+if (!/^[\x21-\x7e]+$/.test(token)) {
+  console.error("FACTORY_TOKEN_FILE: not a bearer token (printable ASCII, no spaces)");
+  process.exit(2);
+}
+const headers = { authorization: `Bearer ${token}` };
 if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
 if (body !== undefined) headers["content-type"] = "application/json";
 const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
-let res;
+let res, answer;
 try {
   res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
 } catch (e) {
   console.error(`no answer: ${e.message}.${again}`);
   process.exit(1);
 }
-console.log(await res.text());
+console.log(answer);
 if (res.status >= 500) console.error(`the server failed.${again}`);
-process.exit(res.ok ? 0 : 1);
+process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe
