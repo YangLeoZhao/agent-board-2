@@ -631,8 +631,8 @@ Readings that change nothing are not logged. Only `observed_at` moves.
 
 The merge slot is the right to do three things once a ticket is ready: bring
 main into its PR branch, run CI on the result, and call the merge. One ticket
-holds it at a time. (A ticket still in `ci` retrying after a `Baseline` halt or
-a first failure may also update its branch once if main moved.)
+holds it at a time. (A ticket in `ci` recovering from a `Baseline` halt may also
+update its branch once if main moved.)
 
 The queue is not a table. It is the tickets in phase `queued`, ordered by
 `queued_seq`. The slot is the `slot` column, and a unique index allows one row
@@ -1119,7 +1119,7 @@ often the owner is asked twice.
 |---|---|---|---|
 | A flaky test | `fail`, then `pass` on the rerun | `CIDone` fail, `CiRetry`, `CIDone` pass, `CiPass` | none |
 | The change is wrong | `fail` twice, and main is green | `CiRetry`, `CiBlame` | one rework |
-| Main is broken | `fail` twice, and main is red | `CiRetry`, `Baseline` | none. The factory halts and alerts. After the owner resumes, `UpdateBranch` brings main in if main moved (otherwise `CiAgain` asks for CI once more); a ticket that failed once while main was broken also updates via `UpdateBranch` if behind |
+| Main is broken | `fail` twice (or any `fail` once main is known red) | `CiRetry`, `Baseline` | none. The factory halts and alerts; `Baseline` drops the result (`ci = none`). After the owner resumes, `UpdateBranch` brings main in if main moved (otherwise `CiAgain` asks for CI once more) |
 | CI itself broke: timed out, cancelled, never started | `error` | `CiEnv` | one environment retry |
 
 Main is also read on its own schedule. If it turns red while no ticket is
@@ -1176,7 +1176,7 @@ it.
   not claim it.
 - **A person merges something else into main.** `MainAdvances` on each ticket
   as it is next read. Waiting tickets ignore it; only the slot holder (or a
-  ticket in `ci` retrying after a `Baseline` halt or first failure) acts on it.
+  ticket in `ci` recovering from a `Baseline` halt) acts on it.
 
 ---
 

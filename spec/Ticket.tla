@@ -12,7 +12,7 @@
 (*                                                                         *)
 (* Merging is serialized. A ticket waits in "queued" for the merge slot;  *)
 (* only the slot holder may update a queued/merge branch or call the      *)
-(* merge. A ticket retrying CI when behind main may also update once.     *)
+(* merge. A ticket recovering from a red main (Baseline) may update once. *)
 (* Queue.tla shows the slot is exclusive and that every waiter gets it.   *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -282,11 +282,9 @@ CiPass ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
 
-\* The first failure on a head is free: run CI once more on the same head
-\* when it is up to date; if main moved, UpdateBranch brings main in instead.
+\* The first failure on a head is free: run CI once more on the same head.
 CiRetry ==
-    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ~ciRetried /\ upToDate
-    /\ ~halted
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ~ciRetried /\ ~halted
     /\ ci' = "pending" /\ ciRetried' = TRUE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
                    ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work,
@@ -299,10 +297,10 @@ CiBlame ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, envs,
                    cnt, mrec, breach>>
 
-\* It failed twice and main itself is red: the ticket is not charged. The
+\* A failure arrived while main itself is red: the ticket is not charged. The
 \* result is thrown away and the factory halts until the owner resumes it.
 Baseline ==
-    /\ phase = "ci" /\ pr = "open" /\ ci = "fail" /\ ciRetried
+    /\ phase = "ci" /\ pr = "open" /\ ci = "fail"
     /\ nRed < MaxRed /\ nRed' = nRed + 1
     /\ halted' = TRUE /\ ci' = "none" /\ ciRetried' = FALSE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
@@ -367,12 +365,12 @@ SlotGrant ==
                    envs, cnt, mrec, breach>>
 
 \* Ready for a branch update: either the slot holder before merging, or a
-\* ticket in ci whose head is behind main when retrying CI (after Baseline or
-\* a first failure). Waiting tickets in queued/owner never update.
+\* ticket in ci recovering from Baseline whose head is behind main. Waiting
+\* tickets in queued/owner never update.
 NeedsUpdate ==
     /\ pr = "open" /\ ~upToDate
     /\ \/ phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone
-       \/ phase = "ci" /\ (ci = "none" \/ (ci = "fail" /\ ~ciRetried))
+       \/ phase = "ci" /\ ci = "none"
 
 \* Bring main into the PR: a new head with the same own diff, so the review
 \* stands, and CI runs again. GitHub may dismiss the owner's approval.
