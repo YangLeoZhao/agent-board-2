@@ -166,3 +166,90 @@ test("the CI timeout finds a ticket's reruns by key, not by scanning the effects
   expect(reruns.map(([, p]) => p[0])).toContain(t);
   expect(new Set(reruns.flatMap(([q, p]) => r.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((x) => x.detail)))).toEqual(new Set(["SEARCH effects USING INDEX reruns (ticket_id=?)"]));
 });
+
+test("alarm() and nextAlarm() touch only live rows even with many merged tickets, done effects, done jobs, and resolved faults (#113)", async () => {
+  const r = new Recorder();
+  const w = await new World(r).start();
+
+  // Seed one live CI-pending ticket and one live fault with a pending Notify effect.
+  const live = await w.create();
+  await w.approve(live);
+  await w.lease(live);
+  await w.push(live);
+  await w.send("FaultRaised", { class: "stuck", subject: `T${live}`, detail: {} }, "timer");
+
+  // Seed 200 dead rows of every kind: merged tickets (which keep pr = 'open'!), done Notify effects, done jobs, resolved faults.
+  const DEAD = 200;
+  r.db.transaction(() => {
+    for (let i = 1; i <= DEAD; i++) {
+      const pr = 10_000 + i;
+      r.db.exec(
+        "INSERT INTO tickets (title, body, spec_hash, version, created_seq, phase, phase_seq, pr, pr_number, head_sha, ci, merge_sha, merge_rec, archived) VALUES (?, '', 'h', 1, 1, 'merged', 1, 'open', ?, ?, 'pass', ?, ?, 1)",
+        [`merged-${i}`, pr, sha(`m${i}`), sha(`mm${i}`), JSON.stringify({ pr, head_sha: sha(`m${i}`), merge_sha: sha(`mm${i}`), main_sha: sha(`b${i}`), at: 1 })],
+      );
+      r.db.exec(
+        "INSERT INTO effects (kind, payload, created_seq, due, state, attempts) VALUES ('Notify', '{\"fault\":1}', 1, 0, 'done', 1)",
+      );
+      r.db.exec(
+        "INSERT INTO jobs (ticket_id, approval_no, kind, cause, inputs, state, max_gen, outcome, created_seq, settled_seq) VALUES (1, 1, 'build', 'approve', '{}', 'succeeded', 1, 'pushed', 1, 2)",
+      );
+      r.db.exec(
+        "INSERT INTO faults (class, subject, detail, raised_seq, resolved_seq) VALUES ('stuck', ?, '{}', 1, 2)",
+        [`T${10_000 + i}`],
+      );
+    }
+  });
+
+  // Hold the alert port so the Notify stays running while we inspect alarm/nextAlarm plans.
+  let release!: () => void;
+  w.alerts.gate = new Promise<void>((res) => { release = res; });
+
+  r.log = [];
+  await w.factory.alarm();
+  w.factory.nextAlarm();
+  const stmts = [...r.log];
+  release();
+  await w.factory.settled();
+
+  // Every SELECT plan in alarm()/nextAlarm() must visit only O(live) rows:
+  // 1. Never do a full table SCAN (except `runners` and `factory`).
+  // 2. Never do an unbounded INTEGER PRIMARY KEY range scan like `(rowid<?)` (which dueEffects' IN_ORDER did before `live_notify`).
+  // 3. Never SCAN an index whose entry count grew with the DEAD rows.
+  // 4. Never SEARCH `pr_of` by `pr=?` alone (merged tickets keep `pr = 'open'`, so `pr_of` holds every merged ticket).
+  const badPlans: string[] = [];
+  for (const [q, p] of stmts) {
+    if (!q.trimStart().toUpperCase().startsWith("SELECT")) continue;
+    for (const row of r.db.exec(`EXPLAIN QUERY PLAN ${q}`, p)) {
+      const d = row.detail as string;
+      if (/^SCAN (?!runners\b|factory\b)\w+$/.test(d)) {
+        badPlans.push(`${d}  <--  ${q}`);
+        continue;
+      }
+      if (/INTEGER PRIMARY KEY \(rowid[<>]/.test(d)) {
+        badPlans.push(`${d}  <--  ${q}`);
+        continue;
+      }
+      if (/USING (?:COVERING )?INDEX pr_of \(pr=\?\)/.test(d)) {
+        badPlans.push(`${d} [pr_of holds all ${entries(r, "pr_of")} merged tickets]  <--  ${q}`);
+        continue;
+      }
+      const scanIdx = /^SCAN \w+ USING (?:COVERING )?INDEX (\w+)/.exec(d)?.[1];
+      if (scanIdx !== undefined && entries(r, scanIdx) >= DEAD) {
+        badPlans.push(`${d} [index ${scanIdx} has ${entries(r, scanIdx)} entries]  <--  ${q}`);
+      }
+    }
+  }
+  expect(badPlans).toEqual([]);
+  // Specifically verify live_notify and unsettled are small (bounded by live rows, not DEAD).
+  expect(entries(r, "unsettled")).toBeLessThan(10);
+  expect(entries(r, "live_notify")).toBeLessThan(10);
+  // Verify notifying() reads from the table (via live_notify), not an in-memory map:
+  // a running Notify row inserted directly into `effects` suppresses repeat alerts for its fault.
+  const faultId = Object.values(w.state.faults).find((f) => f.resolved_seq === null)!.id;
+  r.db.exec(
+    "INSERT INTO effects (kind, payload, created_seq, due, state, attempts) VALUES ('Notify', ?, 1, 0, 'running', 1)",
+    [JSON.stringify({ fault: faultId })],
+  );
+  const notifying = (w.factory as unknown as { notifying(): Set<number> }).notifying();
+  expect(notifying.has(faultId)).toBe(true);
+});
