@@ -66,7 +66,7 @@ export const RULES: readonly Rule[] = [
 ];
 
 // Rules 1 to 3 change the PR; 4 to 6 are the owner and CI. A merge answer's
-// reading applies the second group after the answer's action (design §4.3).
+// reading applies the second group after the answer's action (core/step.ts, MergeAnswered).
 export const PR_RULES: readonly Rule[] = RULES.slice(0, 3);
 export const LATER_RULES: readonly Rule[] = RULES.slice(3);
 

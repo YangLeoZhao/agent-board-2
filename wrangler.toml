@@ -1,0 +1,16 @@
+# The Worker and its one Durable Object, the factory's single writer (server/do.ts).
+# The Worker's entry module, which routes requests to the object and exports
+# `factoryObject(wire)` as FactoryObject, comes with the HTTP interfaces (issue 08):
+# until then there is no `main`. server/workerd.test.ts runs the object in workerd
+# with this file's date, flags and class name.
+name = "agent-board-2"
+compatibility_date = "2026-07-01"
+compatibility_flags = ["nodejs_compat"] # core/step.ts hashes with node:crypto
+
+[[durable_objects.bindings]]
+name = "FACTORY"
+class_name = "FactoryObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FactoryObject"]
