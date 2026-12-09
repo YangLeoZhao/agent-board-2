@@ -74,6 +74,7 @@ export function dumpTables(db: Sql): string {
 export class InvariantTracker {
   readonly merged = new Map<TicketId, Sha>();
   readonly leasedTokens = new Map<number, { token: number; head_at_lease: Sha | null }>();
+  readonly interruptedEffects = new Map<number, number>();
   lastCheckedEventSeq = 0;
 }
 
@@ -225,12 +226,14 @@ export function checkStep(
     if (list.length > 1) fail(seed, step, "OneLiveHolder", `runner ${rid} holds ${list.length} leases`);
   }
 
-  // EffectRetryBound: non-answered effects must not exceed BACKOFF_S.length + 1 attempts.
+  // EffectRetryBound: non-answered effects must not exceed BACKOFF_S.length + 1 attempts
+  // (plus any attempts interrupted in-flight by a mid-effect restart).
   const maxAttempts = BACKOFF_S.length + 1;
   for (const e of effects) {
     const kind = e.kind as string;
-    if (kind !== "MergePr" && kind !== "UpdateBranch" && (e.attempts as number) > maxAttempts) {
-      fail(seed, step, "EffectRetryBound", `effect ${e.id} (${kind}) has ${e.attempts} attempts > ${maxAttempts}`);
+    const allowed = maxAttempts + (tracker.interruptedEffects.get(e.id as number) ?? 0);
+    if (kind !== "MergePr" && kind !== "UpdateBranch" && (e.attempts as number) > allowed) {
+      fail(seed, step, "EffectRetryBound", `effect ${e.id} (${kind}) has ${e.attempts} attempts > ${allowed}`);
     }
   }
 

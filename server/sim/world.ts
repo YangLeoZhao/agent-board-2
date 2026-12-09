@@ -270,20 +270,26 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       }
 
       const pendingEffects = rawDb.exec(
-        "SELECT 1 FROM effects WHERE state = 'pending' AND due <= ? LIMIT 1",
+        "SELECT 1 FROM effects WHERE state = 'pending' AND kind IN ('MergePr', 'UpdateBranch', 'RerunCi', 'PostStatus') AND due <= ? LIMIT 1",
         [clock.now()],
       ).length > 0;
 
       if (pendingEffects && rng.bool(0.22)) {
-        // Mid-effect restart: kick effects (marking them 'running'), then crash DO before settled().
-        try {
-          await factory.alarm();
-        } catch {
-          // ignore
-        }
-        midEffectRestarts++;
+        // Mid-effect restart: hold GitHub effect calls in flight so effects stay in
+        // state='running' when the DO crashes and the replacement boots.
+        github.pauseInFlight();
+        const oldAlarm = factory.alarm().catch(() => {});
+        const runningIds = rawDb.exec("SELECT id FROM effects WHERE state = 'running'").map((r) => r.id as number);
         restarts++;
+        if (runningIds.length > 0) {
+          midEffectRestarts++;
+          for (const id of runningIds) {
+            tracker.interruptedEffects.set(id, (tracker.interruptedEffects.get(id) ?? 0) + 1);
+          }
+        }
         await boot();
+        github.abortInFlight();
+        await oldAlarm;
       } else {
         await runAlarm();
       }

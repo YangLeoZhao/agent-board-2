@@ -79,6 +79,29 @@ export class SimGitHub implements GitHubPort {
   mergeRefuseRaceRate = 0.35;
   mergeErrorRate = 0.25;
 
+  // Optional gate for mid-effect restart injection: holds GitHub calls in flight
+  // until abortInFlight() is called, so a restarted DO sees effects in state='running'.
+  private pauseGate: Promise<void> | null = null;
+  private rejectGate: ((err: Error) => void) | null = null;
+
+  pauseInFlight(): void {
+    if (this.pauseGate === null) {
+      this.pauseGate = new Promise<void>((_resolve, reject) => { this.rejectGate = reject; });
+      this.pauseGate.catch(() => {});
+    }
+  }
+
+  abortInFlight(): void {
+    const r = this.rejectGate;
+    this.pauseGate = null;
+    this.rejectGate = null;
+    r?.(new Error("sim github: aborted by mid-effect restart"));
+  }
+
+  private async waitGate(): Promise<void> {
+    if (this.pauseGate !== null) await this.pauseGate;
+  }
+
   constructor(rng: Rng, clock: Clock, isHalted: () => boolean) {
     this.rng = rng;
     this.clock = clock;
@@ -139,6 +162,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
+    await this.waitGate();
     this.checkNotHalted("mergePr", effect);
     this.maybeFail("mergePr");
     const pr = this.prs.get(effect.pr);
@@ -195,6 +219,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
+    await this.waitGate();
     this.checkNotHalted("updateBranch", effect);
     this.maybeFail("updateBranch");
     const pr = this.findPrFor(effect.ticket, effect.head_sha);
@@ -226,6 +251,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
+    await this.waitGate();
     this.checkNotHalted("rerunCi", effect);
     this.maybeFail("rerunCi");
     const pr = this.findPrFor(effect.ticket, effect.sha);
@@ -235,6 +261,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
+    await this.waitGate();
     this.maybeFail("postStatus");
     if (effect.review_job !== null) this.postedReviews.add(effect.review_job);
   }
