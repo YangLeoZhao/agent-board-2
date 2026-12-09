@@ -202,4 +202,66 @@ describe("GitHub webhook intake", () => {
     expect((await handleWebhook(webhookReq("issues", { repository: { full_name: REPO }, action: "closed", issue: { number: 9 } }), cfg)).status).toBe(200);
     expect(issues).toBe(1);
   });
+
+  test("alerts.repo issues deliveries reach onIssues, non-issues from alerts.repo or missing repository are ignored (202), and content-length pre-check rejects before reading body (#115)", async () => {
+    const w = await new World().start();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    const prNum = w.ticket(t).pr_number!;
+
+    let issues = 0;
+    let mainPushes = 0;
+    let ticketDues = 0;
+    const ALERTS_REPO = "owner/agent-board-2";
+    const cfg = {
+      secret: SECRET,
+      repoFullName: REPO,
+      alertsRepoFullName: ALERTS_REPO,
+      db: w.db,
+      clock: w.clock,
+      onTicketDue: () => ticketDues++,
+      onMainPush: () => mainPushes++,
+      onIssues: () => issues++,
+    };
+
+    // Signed `issues` delivery for alerts.repo reaches onIssues without touching tickets.
+    const rAlerts = await handleWebhook(webhookReq("issues", { repository: { full_name: ALERTS_REPO }, action: "closed", issue: { number: 12 } }), cfg);
+    expect(rAlerts.status).toBe(200);
+    expect(issues).toBe(1);
+    expect(ticketDues).toBe(0);
+
+    // Non-`issues` delivery from alerts.repo is ignored (202) and does not touch tickets or main push.
+    const rAlertsPr = await handleWebhook(webhookReq("pull_request", { repository: { full_name: ALERTS_REPO }, pull_request: { number: prNum } }), cfg);
+    expect(rAlertsPr.status).toBe(202);
+    const rAlertsPush = await handleWebhook(webhookReq("push", { repository: { full_name: ALERTS_REPO }, ref: "refs/heads/main" }), cfg);
+    expect(rAlertsPush.status).toBe(202);
+    expect(mainPushes).toBe(0);
+    expect(ticketDues).toBe(0);
+
+    // Delivery from an unrelated repository is ignored (202).
+    expect((await handleWebhook(webhookReq("issues", { repository: { full_name: "other/repo" }, action: "closed" }), cfg)).status).toBe(202);
+    expect(issues).toBe(1);
+
+    // Delivery missing `repository` is ignored (202) and changes nothing.
+    expect((await handleWebhook(webhookReq("issues", { action: "closed" }), cfg)).status).toBe(202);
+    expect((await handleWebhook(webhookReq("pull_request", { pull_request: { number: prNum } }), cfg)).status).toBe(202);
+    expect(issues).toBe(1);
+    expect(ticketDues).toBe(0);
+
+    // Content-Length pre-check returns 413 even when the actual body (68 B) is under maxBodyBytes (128 B).
+    const smallBody = JSON.stringify({ repository: { full_name: ALERTS_REPO }, action: "closed" });
+    const req = new Request("http://factory/webhooks/github", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": "129",
+        "x-github-event": "issues",
+        "x-hub-signature-256": signWebhook(smallBody, SECRET),
+      },
+      body: smallBody,
+    });
+    expect((await handleWebhook(req, { ...cfg, maxBodyBytes: 128 })).status).toBe(413);
+  });
 });
