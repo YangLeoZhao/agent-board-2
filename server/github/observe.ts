@@ -66,16 +66,6 @@ interface GitHubWorkflowRuns {
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 
-function nextLink(headers: Headers): string | null {
-  const link = headers.get("link");
-  if (!link) return null;
-  for (const part of link.split(",")) {
-    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
-    if (m?.[1]) return m[1];
-  }
-  return null;
-}
-
 export class GitHubObserver {
   private readonly auth: AppAuth;
   private readonly rerunAuth: AppAuth;
@@ -100,16 +90,8 @@ export class GitHubObserver {
     return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
   }
 
-  private async paginateArray<T>(path: string, extract: (body: unknown) => readonly T[]): Promise<T[]> {
-    const items: T[] = [];
-    let url: string | null = path;
-    while (url !== null) {
-      const res = await this.auth.request<unknown>("GET", url);
-      if (res.status !== 200) throw new GitHubApiError("GET", url, res.status);
-      items.push(...extract(res.body));
-      url = nextLink(res.headers);
-    }
-    return items;
+  private paginateArray<T>(path: string, extract: (body: unknown) => readonly T[]): Promise<T[]> {
+    return this.auth.paginate(path, extract);
   }
 
   private async readMainSha(): Promise<Sha> {
