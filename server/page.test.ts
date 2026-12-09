@@ -3,66 +3,65 @@
 // Cloudflare Access stands: it adds the owner's Access token to every request the
 // browser makes. Each command button is pressed twice at once, and the server's answer is
 // held while the page is checked: one command is sent, and nothing shows as done.
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Miniflare } from "miniflare";
-import { type Browser, type BrowserContext, type Locator, type Page, type Request } from "playwright-core";
-import { afterAll, beforeAll, expect, onTestFinished, test as vitest, vi } from "vitest";
+import type { Miniflare } from "miniflare";
+import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
+import { afterAll, beforeEach, expect, onTestFinished, test as vitest, vi } from "vitest";
 import { specHash } from "../core/step.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
+import type { Config } from "../core/types.ts";
 import { CLAIMS, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
-import { SCHEMA } from "./test/harness.ts";
 import { launchBrowser } from "./test/browser.ts";
-import { ROOT, modules } from "./test/modules.ts";
+import { ROOT, startWorker } from "./test/workerd.ts";
 import { ENV, gate } from "./test/world.ts";
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
-const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
-const toml = (key: string, section = ""): unknown =>
-  JSON.parse(TOML.slice(TOML.indexOf(section)).match(new RegExp(`^${key} = (.*?)( #.*)?$`, "m"))![1]!);
-const MAIN = toml("main") as string;
-const CLASS = toml("class_name", "[[durable_objects.bindings]]") as string;
 const NOW = 4_102_444_800_000; // 2100: the object's alarm never fires during the test
 
-// The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
-const ENTRY = `
-import { worker } from "./${MAIN}";
-let now = ${NOW};
-const unused = () => Promise.reject(new Error("not called here"));
-const w = worker(
-  (env) => ({
-    github: { observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, changedLines: unused, mintToken: unused },
-    alerts: { notify: unused },
-    clock: { now: () => now },
-    env: { config: env.CONFIG, prompts: env.PROMPTS },
-    schema: env.SCHEMA,
-    config_hash: "c".repeat(64),
-  }),
-  (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
-);
-export default { fetch: w.fetch };
-export class ${CLASS} extends w.FactoryObject {
-  async fetch(req) {
-    if (new URL(req.url).pathname !== "/test/submit") return super.fetch(req);
-    now += 1000;
-    return Response.json(await this.factory.submit({ ts: now, ...(await req.json()) }));
+// Miniflare's directories and the browser's profile go in one of ours, which afterAll removes.
+const tmp = mkdtempSync(join(tmpdir(), "page-test-"));
+const inTmp = async <V>(fn: () => Promise<V>): Promise<V> => {
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    return await fn();
+  } finally {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
   }
-}
-`;
+};
 
+// Without a browser the page's tests are skipped, with the reason as the skip's name, except
+// in CI, where that fails (server/test/browser.ts).
+const launched = await inTmp(() => launchBrowser()).catch((e: unknown) => {
+  rmSync(tmp, { recursive: true, force: true }); // afterAll never runs: the file fails here
+  throw e;
+});
+const browser = typeof launched === "string" ? null : launched;
+const test = browser === null ? vitest.skip : vitest;
+if (typeof launched === "string") vitest.skip(launched, () => undefined);
+
+const { privateKey, jwk } = await keyPair("k1");
+const jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, { ...CLAIMS, iat: NOW / 1000, nbf: NOW / 1000 - 1, exp: NOW / 1000 + 3600 });
+const auth = await ownerAuth(async () => [jwk]);
+
+// Each test has a factory of its own: a new Worker, a new Durable Object.
 let mf: Miniflare;
 let origin: string;
-let jwt: string;
-// Without a browser the page's tests are skipped, except in CI, where that fails (server/test/browser.ts).
-const browser = await launchBrowser();
-const test = browser === null ? vitest.skip : vitest;
-let keyNo = 0;
-// Miniflare's own directory goes in one of ours, which afterAll removes (server/workerd.test.ts).
-const tmp = mkdtempSync(join(tmpdir(), "page-test-"));
+async function factory(config?: Config): Promise<void> {
+  const own = startWorker({ now: NOW, auth, keys: [jwk], tmp, listen: true, ...(config === undefined ? {} : { config }) });
+  mf = own;
+  onTestFinished(() => own.dispose());
+  origin = (await own.ready).origin;
+}
+beforeEach(() => factory());
 
+let keyNo = 0;
 // The owner's command line, beside the page: to set up a ticket, or change it underneath.
 async function api(method: string, path: string, body?: unknown): Promise<any> {
   const res = await mf.dispatchFetch(`http://factory${path}`, {
@@ -78,37 +77,9 @@ async function ticket(title = "Add a thing", body = "Make it so."): Promise<numb
   return (await api("POST", "/tickets", { title, body })).ticket;
 }
 
-beforeAll(async () => {
-  const { privateKey, jwk } = await keyPair("k1");
-  jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, { ...CLAIMS, iat: NOW / 1000, nbf: NOW / 1000 - 1, exp: NOW / 1000 + 3600 });
-  const auth = await ownerAuth(async () => [jwk]);
-  const outer = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
-  try {
-    mf = new Miniflare({
-      modules: [{ type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY }, ...modules(MAIN)],
-      modulesRoot: ROOT,
-      compatibilityDate: toml("compatibility_date") as string,
-      compatibilityFlags: toml("compatibility_flags") as string[],
-      durableObjects: { [toml("name", "[[durable_objects.bindings]]") as string]: { className: CLASS, useSQLite: true } },
-      bindings: {
-        CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: [jwk], OWNER_HASH: auth.token_hash,
-        ISSUER: auth.access.issuer, AUDIENCE: auth.access.audience, EMAIL: auth.access.email,
-      },
-      host: "127.0.0.1",
-      port: 0,
-    });
-  } finally {
-    if (outer === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = outer;
-  }
-  origin = (await mf.ready).origin;
-});
-
 afterAll(async () => {
   try {
     await browser?.close();
-    await mf?.dispose();
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -137,7 +108,7 @@ async function open(options: { signedIn?: boolean; width?: number } = {}): Promi
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
   await page.goto(origin);
-  if (options.signedIn !== false) await page.locator("#tickets").waitFor();
+  if (options.signedIn !== false) await page.locator("#tickets").waitFor({ state: "attached" });
   return { page, commands, errors };
 }
 
@@ -170,11 +141,14 @@ test("the page and its script are served with a strict policy, and hold no crede
   const html = await fetch(origin);
   expect(html.status).toBe(200);
   expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
-  const policy = html.headers.get("content-security-policy")!;
-  for (const d of ["default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "require-trusted-types-for 'script'"]) {
-    expect(policy).toContain(d);
+  const style = /<style>([^<]*)<\/style>/.exec(readFileSync(join(ROOT, "server/page/index.html"), "utf8"))![1]!;
+  expect(html.headers.get("content-security-policy")).toBe([
+    "default-src 'none'", "script-src 'self'", "connect-src 'self'", `style-src 'sha256-${createHash("sha256").update(style).digest("base64")}'`,
+    "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "require-trusted-types-for 'script'",
+  ].join("; "));
+  for (const [h, v] of [["cache-control", "no-store"], ["x-content-type-options", "nosniff"], ["referrer-policy", "no-referrer"]]) {
+    expect(html.headers.get(h!)).toBe(v);
   }
-  expect(policy).not.toContain("unsafe");
   const js = await fetch(`${origin}/page.js`);
   expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
   const source = (await html.text()) + (await js.text());
@@ -242,6 +216,25 @@ test("halt and resume each send one command, and the page shows the factory halt
   expect(o.errors).toEqual([]);
 });
 
+test("while a command is out, Refresh and every command button are disabled: no second command can go", async () => {
+  await ticket();
+  const o = await open();
+  const state = o.page.locator("#factory .state");
+  const sent = await pressTwice(o, o.page.locator('[data-command="halt"]'), "/factory/halt", async () => {
+    expect(await o.page.locator("#refresh").isDisabled()).toBe(true);
+    await o.page.locator("#refresh").click({ force: true }); // a press on it does nothing
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await o.page.locator("button.command").evaluateAll((bs) => bs.map((b) => (b as { disabled: boolean }).disabled))).toEqual([true, true]);
+    await o.page.locator("button.command").first().click({ force: true });
+    expect(await state.textContent()).toBe("Running");
+  });
+  expect(sent.map((r) => new URL(r.url()).pathname)).toEqual(["/factory/halt"]);
+  await expect.poll(() => state.textContent()).toBe("Halted: owner");
+  expect(await o.page.locator("#refresh").isDisabled()).toBe(false);
+  expect(await o.page.locator('[data-command="resume"]').isDisabled()).toBe(false);
+  expect(o.errors).toEqual([]);
+});
+
 test("acknowledge sends one command, and the page shows the fault acknowledged", async () => {
   await submit({ actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "effect-failed", subject: "effect:99", detail: {} } });
   const fault = (await api("GET", "/faults")).faults.find((f: { subject: string }) => f.subject === "effect:99");
@@ -256,11 +249,10 @@ test("acknowledge sends one command, and the page shows the fault acknowledged",
   expect(o.errors).toEqual([]);
 });
 
-test("a ticket shows its budgets and a link to its pull request", async () => {
-  const id = await ticket();
+// The ticket approved, its build leased and reported as a push to PR `pr`, as World.push (server/test/world.ts) does.
+async function withPr(id: number, pr: number): Promise<void> {
   await api("POST", `/tickets/${id}/approve`, { spec_hash: (await api("GET", `/tickets/${id}`)).ticket.spec_hash });
   const ev = (actor: string, kind: string, payload: object) => submit({ actor, ticket_id: null, dedup: null, kind, payload });
-  // A runner takes the build and reports a push to PR 77, as World.push (server/test/world.ts) does.
   await ev("owner:leo", "RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) });
   await ev("github", "MainObserved", { main_sha: sha("m0"), ci: "pass" });
   const t = (await api("GET", `/tickets/${id}`)).ticket;
@@ -268,18 +260,34 @@ test("a ticket shows its budgets and a link to its pull request", async () => {
   await ev("runner:1", "LeaseGranted", { job: t.job_id, runner: 1, token, head_at_lease: null, main_sha: sha("m0") });
   const head = sha(`head-${id}`);
   const observation = {
-    pr_number: 77, state: "open", merged: false, merge_sha: null, base_ref: ENV.config.repo.main, head_ref: t.branch, head_sha: head,
+    pr_number: pr, state: "open", merged: false, merge_sha: null, base_ref: ENV.config.repo.main, head_ref: t.branch, head_sha: head,
     main_sha: sha("m0"), behind_by: 0, diff_fp: fp(head), files: [], owner_lane: false, owner_review: null, ci: { sha: head, state: "pending", runs: [] },
   };
   await ev("runner:1", "JobReported", {
-    job: t.job_id, token, runner: 1, result: { pushed: head, pr_number: 77, failed_step: null, note: null, usage: null }, observation, diff: null,
+    job: t.job_id, token, runner: 1, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null }, observation, diff: null,
   });
+}
+
+test("a ticket shows its budgets and a link to its pull request", async () => {
+  const id = await ticket();
+  await withPr(id, 77);
   const o = await open();
   const c = card(o.page, id);
   expect(await c.locator(".phase").textContent()).toBe("ci");
   expect(await c.locator(".budgets").textContent()).toBe(`rework 0/${ENV.config.budgets.max_work}, retries 0/${ENV.config.budgets.max_env} · PR #77`);
   expect(await c.locator(".budgets a").getAttribute("href")).toBe(`https://github.com/${ENV.config.repo.name}/pull/77`);
   expect(o.errors).toEqual([]);
+});
+
+test("a repository that is not owner/name gets no link: the PR is plain text", async () => {
+  for (const name of ["javascript:window.owned=1//a/b", "evil.example/x/y", "a/b\" onmouseover=\"x"]) {
+    await factory({ ...ENV.config, repo: { ...ENV.config.repo, name } } as Config);
+    await withPr(await ticket(), 77);
+    const o = await open();
+    expect(await o.page.locator(".budgets").textContent()).toMatch(/· PR #77$/);
+    expect(await o.page.locator(".budgets a").count()).toBe(0);
+    expect(await o.page.evaluate("window.owned")).toBeUndefined();
+  }
 });
 
 test("approving after the text changed underneath shows the refusal and the new text", async () => {
@@ -357,7 +365,7 @@ vitest("which browser: the bundled one if present, else Chrome; none fails in CI
   await expect(launchBrowser(finder(true, false, false))).rejects.toThrow(
     "no browser for the status page's test: looked for playwright-core's Chromium at /b/chrome, then the installed Google Chrome; the installed Google Chrome (channel \"chrome\") failed: Executable doesn't exist");
   expect(said).toEqual([]);
-  expect(await launchBrowser(finder(false, false, false))).toBeNull();
-  expect(said).toHaveLength(1);
-  expect(said[0]).toMatch(/^SKIPPED server\/page\.test\.ts: no browser for the status page's test: looked for /);
+  const why = await launchBrowser(finder(false, false, false));
+  expect(why).toMatch(/^no browser for the status page's test: looked for /);
+  expect(said).toEqual([`SKIPPED server/page.test.ts: ${why}`]);
 });

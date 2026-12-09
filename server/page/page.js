@@ -35,20 +35,28 @@ const plainId = (v) => (Number.isSafeInteger(v) && v > 0 ? String(v) : null);
 
 // ------------------------------------------------------------------ commands
 
+// Whether a command is out. While one is, every command button and Refresh are
+// disabled, and a button drawn meanwhile is drawn disabled: one command at a time.
+const sending = () => document.body.dataset.sending === "yes";
+function setSending(on) {
+  document.body.dataset.sending = on ? "yes" : "no";
+  for (const b of document.querySelectorAll("button.command, #refresh")) b.disabled = on;
+}
+
 // A button that sends one command. Its Idempotency-Key is made when it is drawn, so
-// whatever happens the server takes at most one command from it. It is disabled on the
-// first press; with every other command button, until the answer is in.
+// whatever happens the server takes at most one command from it.
 function commandButton(label, what, method, path, body) {
   const key = crypto.randomUUID();
-  const b = el("button", { type: "button", class: "command", data: { command: what } }, label);
+  const b = el("button", { type: "button", class: "command", disabled: sending(), data: { command: what } }, label);
   b.addEventListener("click", () => {
-    if (b.disabled) return;
-    for (const other of document.querySelectorAll("button.command")) other.disabled = true;
-    void send(what, key, method, path, body);
+    if (b.disabled || sending()) return;
+    setSending(true);
+    void send(what, key, method, path, body).finally(() => setSending(false));
   });
   return b;
 }
 
+// The answer is drawn, then the page is read again, before the next command may go.
 async function send(what, key, method, path, body) {
   say("sending", `Sending: ${what}…`);
   let res;
@@ -145,5 +153,7 @@ async function load() {
   }
 }
 
-document.getElementById("refresh").addEventListener("click", () => void load());
+document.getElementById("refresh").addEventListener("click", () => {
+  if (!sending()) void load();
+});
 void load();

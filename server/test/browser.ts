@@ -1,7 +1,7 @@
 // The one place that decides which browser the page's test drives: the Chromium bundled
 // with playwright-core where it is installed, else the machine's Chrome (CI's runner image
 // has one). With CI set, no browser is a failure that names what was looked for; elsewhere
-// it is one printed line, and the page's tests are skipped.
+// it is one line on stderr, and the reason is the page's tests' skip.
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type LaunchOptions } from "playwright-core";
 
@@ -18,10 +18,11 @@ export const here: Finder = {
   bundled: chromium.executablePath(),
   has: existsSync,
   launch: (o) => chromium.launch(o),
-  say: (line) => console.log(line),
+  say: (line) => void process.stderr.write(`${line}\n`),
 };
 
-export async function launchBrowser(f: Finder = here): Promise<Browser | null> {
+// The browser, or why there is none.
+export async function launchBrowser(f: Finder = here): Promise<Browser | string> {
   const [what, options]: [string, LaunchOptions] = f.has(f.bundled) ? [`playwright-core's Chromium at ${f.bundled}`, {}] : ["the installed Google Chrome (channel \"chrome\")", { channel: "chrome" }];
   try {
     return await f.launch(options);
@@ -29,6 +30,6 @@ export async function launchBrowser(f: Finder = here): Promise<Browser | null> {
     const line = `no browser for the status page's test: looked for playwright-core's Chromium at ${f.bundled}, then the installed Google Chrome; ${what} failed: ${(e as Error).message.split("\n")[0]}`;
     if (f.ci) throw new Error(line);
     f.say(`SKIPPED server/page.test.ts: ${line}`);
-    return null;
+    return line;
   }
 }
