@@ -106,7 +106,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   const staleMs = cfg.staleMs ?? DEFAULT_STALE_MS;
   const fetchFn = cfg.fetchFn ?? fetch;
   const now = cfg.now();
-  if (cfg.botLogin.trim() === "") {
+  if (typeof cfg.botLogin !== "string" || cfg.botLogin.trim() === "") {
     throw new Error("HealthCheckConfig.botLogin must be non-empty");
   }
   const creator = `&creator=${encodeURIComponent(cfg.botLogin)}`;
