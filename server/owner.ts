@@ -21,7 +21,7 @@ export interface OwnerAuth {
 
 // A runner not seen for this long is offline (design §3.6).
 export const ONLINE_MS = 120_000;
-const EVENTS_PAGE = 500;
+export const EVENTS_PAGE = 500;
 
 // The owner, or null. An Access token, when one is sent, must be valid: a bad one is not
 // passed over for the bearer token.
@@ -110,6 +110,18 @@ function events(db: Sql, where: string, params: readonly (number | string)[]) {
     .map((e) => ({ ...e, payload: JSON.parse(e.payload as string), actions: JSON.parse(e.actions as string) }));
 }
 
+function latestTicketEvents(db: Sql, id: number) {
+  const rows = db
+    .exec(
+      `SELECT seq, ts, kind, actor, ticket_id, job_id, payload, actions, rejected FROM events WHERE ticket_id = ? ORDER BY seq DESC LIMIT ${EVENTS_PAGE + 1}`,
+      [id],
+    )
+    .map((e) => ({ ...e, payload: JSON.parse(e.payload as string), actions: JSON.parse(e.actions as string) }));
+  const has_older_events = rows.length > EVENTS_PAGE;
+  const latest = (has_older_events ? rows.slice(0, EVENTS_PAGE) : rows).reverse();
+  return { events: latest, has_older_events };
+}
+
 function read(f: Factory, path: string, query: URLSearchParams): Response {
   const { db } = f.x;
   const now = f.x.clock.now();
@@ -124,7 +136,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   if (top === "tickets" && id !== null && more === undefined) {
     const t = row<TicketRow>(db, "tickets", id);
     if (t === undefined) return json(404, { error: "no such ticket" });
-    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), events: events(db, "ticket_id = ?", [id]) });
+    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), ...latestTicketEvents(db, id) });
   }
   if (top === "jobs" && id !== null && more === undefined) {
     const j = row<JobRow>(db, "jobs", id);
