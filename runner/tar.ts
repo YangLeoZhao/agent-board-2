@@ -115,8 +115,8 @@ function text(h: Buffer, at: number, len: number): string {
 
 const zero = (b: Buffer): boolean => b.every((x) => x === 0);
 
-// Linux's PATH_MAX, NUL included: the longest name or link target an L or
-// K record may carry. GNU tar never writes a longer one.
+// Linux's PATH_MAX: the most bytes an L or K record may hold. GNU tar
+// writes a path and its NUL there, so never more.
 export const PATH_MAX = 4096;
 // The most file data one archive may unpack to, hard links counted at their
 // target's full size: the bound copyOut already puts on the archive itself.

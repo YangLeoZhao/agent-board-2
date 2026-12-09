@@ -318,7 +318,7 @@ describe("unpackTar bounds what an archive can make it hold", () => {
     const t0 = Date.now();
     expect(unpackTar(tar(...parts))).toHaveLength(n);
     expect(Date.now() - t0).toBeLessThan(10_000);
-  });
+  }, 30_000); // building the archive is most of the time, and slow under a loaded machine
 });
 
 describe("unpackTar reads what GNU tar writes", () => {
