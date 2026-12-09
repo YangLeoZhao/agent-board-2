@@ -136,14 +136,14 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
   const { inputs, head_at_lease, main_sha } = d.grant;
   const git = hostGit(d);
   try {
-    const { sandbox, fill, before } = await step(d, "clone", async () => {
+    const { sandbox, fill, before, markers } = await step(d, "clone", async () => {
       const fill = await promptFill(d, d.config.models.effort);
       await git.clone();
       // A new PR starts from main. An existing one from exactly the head the lease saw.
       const start = inputs.pr_number === null ? main_sha : need(head_at_lease, "head_at_lease");
       await git.need(start);
       await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
-      if (inputs.context.cause === "conflict") await mergeMain(git, inputs.context.main_sha);
+      const markers = inputs.context.cause === "conflict" ? await mergeMain(git, inputs.context.main_sha) : null;
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
@@ -155,7 +155,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
         files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
       }
       await jobFiles(d, sandbox, files);
-      return { sandbox, fill, before };
+      return { sandbox, fill, before, markers };
     });
 
     const { outcome, changed } = await step(d, "model", async () => {
@@ -165,10 +165,15 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
-      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
+      const after = await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel));
+      const changed = changes(before, after);
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
+      }
+      // After the size check, so every file read here is one the bounds allow or one git merged.
+      if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
+        throw new StepFailed("model", "the session left conflict markers", outcome);
       }
       return { outcome, changed };
     });
@@ -253,10 +258,21 @@ async function promptFill(d: JobDeps, effort: string): Promise<Fill> {
 }
 
 // Main merged in, with any conflict markers left in the tree for the agent.
-async function mergeMain(git: Git, main: string): Promise<void> {
+// Returns the files git wrote markers into, for `markersLeft`.
+async function mergeMain(git: Git, main: string): Promise<Markers> {
   await git.need(main);
   await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
   await git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+  const unmerged = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).split("\0").filter((p) => p !== "");
+  const label = theirs(main);
+  const files = new Map<string, RegExp>();
+  // Each path, then the attribute's name and its value: `unspecified`, or the size.
+  const attr = (await git.run(["check-attr", "-z", "--stdin", "conflict-marker-size"], unmerged.map((p) => `${p}\0`).join(""))).split("\0");
+  for (let i = 0; i + 2 < attr.length; i += 3) {
+    const size = Number.parseInt(attr[i + 2]!, 10);
+    if (label.test((await regularText(git.dir, attr[i]!)) ?? "")) files.set(attr[i]!, marker(size > 0 ? size : 7));
+  }
+  return { label, files };
 }
 
 // Writes the job's data files into the sandbox, and gives the sandbox's tree
@@ -422,6 +438,42 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
     ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
   }
   return ignored;
+}
+
+// ---------------------------------------------------------------- conflict markers
+
+// Git writes a conflict as `<<<<<<< HEAD`, `=======` and `>>>>>>> <main>`, each
+// at the start of a line, its run as long as the path's conflict-marker-size
+// attribute (7 by default), then a space or the line's end, LF or CRLF. A
+// conflicted file is one git left unmerged and wrote main's label into: never
+// a binary file, a link or a submodule, which git does not mark. It is
+// resolved when it holds no `<<<<<<<` or `>>>>>>>` line of its size, or is
+// gone. `=======` alone is not counted: it is also a heading's underline.
+// Main's label in any other file the session changed is a conflict it moved
+// there. A resolution that drops main's side holds no marker: that is the
+// review's to see.
+interface Markers {
+  label: RegExp;
+  files: Map<string, RegExp>;
+}
+
+const marker = (size: number) => new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})[ \\r\\n]`);
+const theirs = (main: string) => new RegExp(`(?:^|\\n)>+ ${main}`);
+
+// The file's bytes one to one as text, or null if it is not a regular file.
+async function regularText(root: string, rel: string): Promise<string | null> {
+  const st = await lstat(join(root, rel)).catch(() => null);
+  return st?.isFile() ? (await readFile(join(root, rel))).toString("latin1") : null;
+}
+
+async function markersLeft(root: string, m: Markers, before: Map<string, Entry>, after: Map<string, Entry>): Promise<boolean> {
+  const paths = new Set(m.files.keys());
+  for (const [rel, e] of after) if (before.get(rel)?.id !== e.id) paths.add(rel);
+  for (const rel of paths) {
+    const text = await regularText(root, rel);
+    if (text !== null && (m.label.test(text) || (m.files.get(rel)?.test(text) ?? false))) return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------- the review file

@@ -190,7 +190,7 @@ describe("11 CODEOWNERS paths", () => {
     const o = await run(11);
     expect(o.status).toBe("answered");
     expect(o.observed).toEqual({
-      codeowners: { path: "CODEOWNERS", text: "/owned/ @leo\n" },
+      codeowners: { path: "CODEOWNERS", text: "/owned/ @leo\n/.github/ @leo\n" },
       owners: {
         "owned/probe-11.txt": { users: ["leo"], teams: [] },
         "owned/deep/probe-11.txt": { users: ["leo"], teams: [] },
@@ -261,4 +261,49 @@ describe("14 conversation resolution", () => {
         await rejects(14, (req) => (req.method === "PUT" && MERGE.test(req.path) && ++merges === nth ? { status, body: {} } : undefined));
       }
   });
+});
+
+describe("15 .github/ is an owner path", () => {
+  test("the owner asked for and the merge refused without him passes, and a workflow write is recorded as refused", async () => {
+    const o = await run(15);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toEqual({
+      owners: ["leo"],
+      mergeable_state: "blocked",
+      merge: { status: 405, message: "Pull Request is not mergeable" },
+      merged: false,
+      workflow_write: { status: 403, message: "Resource not accessible by integration" },
+    });
+  });
+  test("a CODEOWNERS without .github/ fails: no owner is asked and the merge goes through", async () => {
+    const o = await run(15, { codeowners: "/owned/ @leo\n" });
+    expect(o.status).toBe("fail");
+    expect(o.observed).toMatchObject({ owners: [], merge: { status: 200 }, merged: true });
+  });
+  test("an owner asked for but not required fails", async () => {
+    const o = await run(15, { ownerReviewNotRequired: true });
+    expect(o.status).toBe("fail");
+    expect(o.observed).toMatchObject({ owners: ["leo"], merged: true });
+  });
+  test("a refusal that merges anyway fails", async () => expect((await run(15, { refusesButMerges: true })).status).toBe("fail"));
+  test("a merge answered as done that did not happen fails", async () =>
+    expect((await run(15, {}, off("PUT", MERGE, 200))).status).toBe("fail"));
+  test("a merge refused with no owner asked fails", async () =>
+    expect(await run(15, { ownersHiddenReads: 1000 })).toMatchObject({ status: "fail", observed: { owners: [], merge: { status: 405 } } }));
+  test("records the owner when GitHub is slow to ask", async () =>
+    expect(await run(15, { ownersHiddenReads: 10 })).toMatchObject({ status: "pass", observed: { owners: ["leo"] } }));
+  test("records a workflow write that GitHub accepts, without judging it, and cleans up its branch", async () =>
+    expect(await run(15, { workflowsWritable: true })).toMatchObject({ status: "pass", observed: { workflow_write: { status: 201 } } }));
+  test("any other answer to the merge is an error", async () => {
+    for (const status of [401, 409, 422]) await rejects(15, off("PUT", MERGE, status));
+  });
+});
+
+test("the fake sandbox refuses a CODEOWNERS line it cannot read, so no probe runs against an owner rule it ignores", async () => {
+  const s = await fakeSandbox({ codeowners: "* @leo\n" });
+  try {
+    await expect(probe(15).run(s.ctx)).rejects.toThrow(/answered 500.*the fake cannot read this CODEOWNERS/);
+  } finally {
+    await s.close();
+  }
 });
