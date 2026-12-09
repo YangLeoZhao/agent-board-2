@@ -487,8 +487,9 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
 // resolved when it holds no `<<<<<<<` or `>>>>>>>` line of its size, or is
 // gone. `=======` alone is not counted: it is also a heading's underline.
 // Main's label in any other file the session changed is a conflict it moved
-// there. A resolution that drops main's side holds no marker: that is the
-// review's to see.
+// there. A Markdown quote of main's SHA at a line's start (`> <main>`) looks
+// the same and is refused too: accepted, as no build needs to write one. A
+// resolution that drops main's side holds no marker: that is the review's.
 interface Markers {
   label: RegExp;
   files: Map<string, RegExp>;

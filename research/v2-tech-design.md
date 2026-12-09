@@ -1174,7 +1174,7 @@ second, independent lock on something the spec also guards.
 | Approvals are dismissed when new commits are pushed | nobody can add a commit after an approval and merge it | |
 | Review from code owners required | owner paths need the owner | `OwnerMerge` |
 | Squash merging only | with an up-to-date head, the tree that lands is exactly the tree CI tested | `MainGreen` |
-| A `CODEOWNERS` file on main | defines the owner's paths. In every repository the factory works on it lists `.github/`, so a build cannot change the CI that gates it (probe 15). In the factory's own repository it also lists `spec/`, `core/`, `scripts/`, the config and the prompts | `ownerLane` |
+| A `CODEOWNERS` file on main | defines the owner's paths. In every repository the factory works on it lists `.github/`, so a build cannot change the workflow file without the owner (probe 15). What the workflow runs (scripts, `package.json`, test configs) is outside `.github/`: a change to it is the review's, like a loosened test (§13.6). In the factory's own repository it also lists `spec/`, `core/`, `scripts/`, the config and the prompts | `ownerLane` |
 | CI runs on pull requests and on pushes to main | every head and every main commit has a result to read | `Baseline` |
 
 One more setting is on in the sandbox and was not planned for: **every review

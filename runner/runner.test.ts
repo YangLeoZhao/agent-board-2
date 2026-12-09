@@ -584,6 +584,11 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
   }, T);
 
+  test("a file over 64 KiB left unresolved, its conflict after the prefix", async () => {
+    const prefix = "a line of the file before the conflict\n".repeat(4096); // 160 KiB
+    refused(await conflictBuild({ "big.txt": `${prefix}ours\n` }, { "big.txt": `${prefix}theirs\n` }, { write: { "x.txt": "x\n" } }, { "big.txt": `${prefix}base\n` }));
+  }, T);
+
   test("a file with CRLF line endings left unresolved", async () => {
     const c = await conflictBuild({ "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
     refused(c);
