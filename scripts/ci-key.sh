@@ -30,6 +30,7 @@ case "$mode" in
       core
       scripts/tlc.sh
       scripts/tlc-graph.sh
+      scripts/tlc-graphs.sh
       scripts/fetch-tlc.sh
       scripts/tla2tools.lock
       scripts/ci-key.sh
@@ -45,6 +46,7 @@ case "$mode" in
     paths=(
       spec
       scripts/tlc-graph.sh
+      scripts/tlc-graphs.sh
       scripts/fetch-tlc.sh
       scripts/tla2tools.lock
       scripts/ci-key.sh
