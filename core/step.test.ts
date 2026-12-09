@@ -113,8 +113,8 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
 
     const before = run.state;
     const late = run.send("JobReported", {
-      job: j, token: t91, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { head_sha: sha("zzz") }),
+      job: j, token: t91, runner: 1, result: { pushed: sha("zzz"), pr_number: 50 + t, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { head_sha: sha("zzz") }), diff: null,
     });
     expect(late.rejected).toBe("stale-token");
     expect(run.state).toBe(before);
@@ -123,7 +123,7 @@ describe("6.3 a runner dies, and comes back as a zombie", () => {
     expect(run.ticket(t)).toMatchObject({ job_fresh: false, ci: "pending", head_sha: sha("zzz") });
 
     const failed = run.send("JobReported", {
-      job: j, token: t95, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null,
+      job: j, token: t95, runner: 2, result: { pushed: null, pr_number: 50 + t, failed_step: "push", note: null, usage: null }, observation: null, diff: null,
     });
     expect(failed.actions).toEqual(["Deliver", "BuildEnvFail"]);
     expect(run.job(j)).toMatchObject({ state: "queued", gen: 2 });
@@ -594,7 +594,8 @@ describe("6.7 the owner intervenes", () => {
     run.push(a, sha("abc"));
     run.approve(b);
     expect(run.send("Halted", { reason: "owner", note: null }).actions).toEqual(["Halt"]);
-    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null }).rejected).toBe("not-enabled");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: sha("old") }).rejected).toBe("invalid");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBe("not-enabled");
     expect(waitingOn(run.ticket(b), run.state.factory, run.jobOf(b), [run.state.runners[1]!])).toEqual({ on: "owner:resume", detail: "owner" });
     expect(run.ci(a, "fail", [1]).actions).toEqual(["CIDone"]);
     expect(run.ticket(a)).toMatchObject({ ci: "fail", ci_retried: false });
@@ -611,8 +612,8 @@ describe("6.8 crashes and lost answers", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const report = {
-      job: j.id, token: j.token!, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
-      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }),
+      job: j.id, token: j.token!, runner: 1, result: { pushed: sha("abc"), pr_number: 51, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { pr_number: 51, head_sha: sha("abc"), diff_fp: fp("abc"), ci: { sha: sha("abc"), state: "pending" as const, runs: [] } }), diff: null,
     };
     expect(run.send("JobReported", report).actions).toEqual(["Deliver", "BuildPush"]);
     const before = run.state;
@@ -766,11 +767,50 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, observation: null,
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
       result: { sha: sha("other"), verdict: "approve", findings: [], failed_step: null, note: null, usage: null },
     });
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
     expect(run.ticket(t)).toMatchObject({ phase: "review", env_used: 1 });
+  });
+
+  test("a later push is taken even when someone pushed on top before the reading: only a first push names its PR", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    run.review(t, "changes");
+    expect(run.ticket(t)).toMatchObject({ phase: "build", pr: "open" });
+    run.lease(t);
+    const r = run.push(t, sha("x"), { head_sha: sha("y"), head_ref: "someone/else" });
+    expect(r.rejected).toBe(null);
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "BuildPush"]);
+  });
+
+  test("a review whose findings come with no diff to check them against is no verdict", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+  });
+
+  test("a review's findings are checked against the diff, a line at a time or a whole file", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: [{ path: "src/a.ts", lines: [2] }, { path: "b.bin", lines: [] }],
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "x" }, { path: "b.bin", line: null, text: "y" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "ReviewChanges"]);
   });
 });
 

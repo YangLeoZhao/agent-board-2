@@ -1,5 +1,5 @@
 // The shared shapes of research/v2-tech-design.md: §3 (rows, results, the
-// observation, config), §4.2 (events), the effects, §7.2 (runner messages)
+// observation, config), §4.2 (events), the effects, the runner messages (server/runner-api.ts)
 // and server/schema.sql. Names are the design's, character for character.
 //
 // Rows are the decoded form of a SQLite row: an INTEGER 0/1 column is a
@@ -97,7 +97,7 @@ export type WaitingOn = (typeof WAITING_ON)[number];
 export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate", "invariant"] as const;
 export type EventRejection = (typeof EVENT_REJECTIONS)[number];
 
-// §7.2, the reasons a report is refused.
+// The reasons a report is refused (server/runner-api.ts).
 export const REPORT_REFUSALS = ["stale-token", "invalid", "duplicate"] as const;
 export type ReportRefusal = (typeof REPORT_REFUSALS)[number];
 
@@ -325,6 +325,7 @@ export interface Observation {
   merged: boolean;
   merge_sha: Sha | null;
   base_ref: string;
+  head_ref: string; // the PR's head branch: a first push must be on its job's
   head_sha: Sha;
   main_sha: Sha;
   behind_by: number;
@@ -335,10 +336,16 @@ export interface Observation {
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
 }
 
+// A file a diff touches, and the new-side lines it adds (runner/job.ts changedLines).
+export interface ChangedFile {
+  path: string;
+  lines: number[];
+}
+
 // ---------------------------------------------------------------- events (§4.2)
 
 export interface EventPayloads {
-  // from the owner (§7.1)
+  // from the owner (server/owner.ts)
   TicketCreated: { title: string; body: string };
   TicketEdited: { ticket: TicketId; version: number; title: string; body: string };
   Approved: { ticket: TicketId; spec_hash: Hash };
@@ -347,13 +354,19 @@ export interface EventPayloads {
   Resumed: Record<string, never>;
   TicketArchived: { ticket: TicketId };
   FaultAcked: { fault: FaultId };
-  RunnerRegistered: { name: string };
+  RunnerRegistered: { name: string; token_hash: Hash }; // the hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
-  // from runners (§7.2)
-  LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null };
+  // from runners (server/runner-api.ts)
+  // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
+  LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null; main_sha: Sha | null };
   RunnerLimited: { runner: RunnerId };
   RunnerRecovered: { runner: RunnerId };
-  JobReported: { job: JobId; token: number; result: BuildResult | ReviewResult; observation: Observation | null };
+  // `runner` is the reporting runner. `observation` is the server's reading of the PR a build
+  // pushed to, and `diff` the lines the review's head changes (GitHubPort.changedLines), when its findings need them.
+  JobReported: {
+    job: JobId; token: number; runner: RunnerId; result: BuildResult | ReviewResult;
+    observation: Observation | null; diff: ChangedFile[] | null;
+  };
   // from timers (server/do.ts)
   LeaseExpired: { job: JobId; token: number };
   CiTimedOut: { ticket: TicketId; head_sha: Sha };
@@ -426,7 +439,7 @@ interface EffectRowBase {
 
 export type EffectRow = EffectRowBase & Effect;
 
-// ---------------------------------------------------------------- runner protocol (§7.2)
+// ---------------------------------------------------------------- runner protocol (server/runner-api.ts)
 
 export interface GitHubGrant {
   token: string;
