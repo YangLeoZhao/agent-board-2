@@ -283,6 +283,11 @@ function scanSqlTokens(sql: string): string[] {
       tokens.push("IDENT");
       continue;
     }
+    if (ch === "(") {
+      tokens.push("(");
+      i++;
+      continue;
+    }
     if (/[A-Za-z_]/.test(ch)) {
       let j = i + 1;
       while (j < n && /[A-Za-z0-9_$]/.test(sql[j]!)) j++;
@@ -309,8 +314,9 @@ export function assertReadOnlySql(sql: string): void {
     throw new ReadOnlySqlError("only read-only SELECT, WITH, or EXPLAIN SELECT queries are allowed");
   }
 
-  for (const tok of tokens) {
-    if (FORBIDDEN_KEYWORDS.has(tok)) {
+  for (let k = 0; k < tokens.length; k++) {
+    const tok = tokens[k]!;
+    if (FORBIDDEN_KEYWORDS.has(tok) || (tok === "REPLACE" && tokens[k + 1] !== "(")) {
       throw new ReadOnlySqlError(`statement keyword ${tok} is not allowed in read-only SQL`);
     }
   }

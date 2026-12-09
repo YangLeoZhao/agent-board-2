@@ -223,6 +223,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(rows).toHaveLength(1);
     expect(() => assertReadOnlySql("REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("INSERT OR REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
+    expect(() => assertReadOnlySql("WITH cte AS (SELECT 1) REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
   });
 
   test("Factory.alarm() runs scheduled incremental export on cadence when Wiring.export is set", async () => {
