@@ -1,0 +1,328 @@
+// The Durable Object: the single writer. Events go in one at a time through
+// `apply`; the alarm notices what time has made due (design §3.5, §3.8, §3.11,
+// §3.12) and turns it into ordinary events. Timers decide when something is
+// noticed, never what happens: a timer offers an event to `apply`, and writes no
+// ticket, job or factory row itself.
+//
+// All time comes from the Clock. The columns written here outside `step` are
+// store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`, and
+// `runners.last_seen_at`.
+import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
+import type {
+  EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+} from "../core/types.ts";
+import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
+import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { Observer } from "./observer.ts";
+import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
+import { apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
+
+// The alarm runs at least this often.
+export const ALARM_MS = 15_000;
+// A lease ends at this long past its job's wall-clock limit, whatever the heartbeats say (§3.5).
+export const HARD_LIMIT_GRACE_MS = 300_000;
+// A repeat alert that failed is tried again this long after.
+export const ALERT_RETRY_MS = 60_000;
+
+export interface Wiring {
+  readonly github: GitHubPort;
+  readonly alerts: AlertPort;
+  readonly clock: Clock;
+  readonly env: Env;
+  readonly schema: string; // server/schema.sql
+  readonly config_hash: Hash;
+}
+
+// The lease's end: 120 seconds of silence, or the hard limit.
+export const deadline = (j: JobRow): Ts =>
+  Math.min(j.expires_at!, j.leased_at! + j.inputs.limits.wall_s * 1000 + HARD_LIMIT_GRACE_MS);
+
+export class Factory {
+  readonly x: Ctx;
+  private readonly schema: string;
+  private readonly config_hash: Hash;
+  private readonly setAlarm: (at: Ts) => Promise<void>;
+  private readonly observer: Observer;
+  private readonly out = new Set<Promise<void>>(); // work in the background
+  private readonly failures: unknown[] = [];
+  private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly rerunAt = new Map<string, Ts>(); // when a rerun was last sent for `<ticket> <sha>`: lost on a restart, which falls back to ci_since
+
+  constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
+    this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
+    this.schema = w.schema;
+    this.config_hash = w.config_hash;
+    this.setAlarm = setAlarm;
+    this.observer = new Observer(this.x);
+  }
+
+  private now(): Ts {
+    return this.x.clock.now();
+  }
+
+  // On every start: a new database gets the schema, and an effect that was running when the server stopped is carried out again.
+  async start(): Promise<void> {
+    const { db } = this.x;
+    if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
+      init(db, this.schema, {
+        id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
+        baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
+      });
+    }
+    db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
+    await this.schedule();
+  }
+
+  // One event from outside: an owner command, a runner's message, a webhook's reading.
+  async submit(e: Incoming): Promise<Answer> {
+    this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
+    const answer = apply(this.x.db, this.x.env, e);
+    await this.schedule();
+    return answer;
+  }
+
+  // A runner's heartbeat on its lease. False when the lease is not live: the runner kills its sandbox.
+  heartbeat(job: JobId, token: number): boolean {
+    const now = this.now();
+    const j = row<JobRow>(this.x.db, "jobs", job);
+    if (j === undefined || j.state !== "leased" || j.token !== token || now >= deadline(j)) return false;
+    this.x.db.exec("UPDATE jobs SET expires_at = ? WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);
+    this.seen(j.runner_id!);
+    return true;
+  }
+
+  // A runner asked for work or heartbeat.
+  seen(runner: RunnerId): void {
+    this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
+  }
+
+  // A timer's event. Each is offered only when step's guards for it hold.
+  private offer<K extends "LeaseExpired" | "CiTimedOut" | "FaultRaised" | "FaultResolved">(kind: K, payload: EventPayloads[K], ticket: TicketId | null): void {
+    apply(this.x.db, this.x.env, { ts: this.now(), actor: "timer", ticket_id: ticket, dedup: null, kind, payload } as Incoming);
+  }
+
+  // ------------------------------------------------------------ work in the background
+
+  // Starts work that calls GitHub or the alert channel. It runs on its own: a call that
+  // never settles holds up only its own effect, reading or alert, never the alarm. When
+  // it settles, any effect that became due is started, and the alarm is set again for
+  // what it left (a backoff, a new effect). A failure is kept, and thrown by the next
+  // alarm once its own work is done.
+  private spawn(work: () => Promise<unknown>): void {
+    const p: Promise<void> = work()
+      .then(() => undefined, (err: unknown) => void this.failures.push(err))
+      .then(() => this.after(p));
+    this.out.add(p);
+  }
+
+  private async after(p: Promise<void>): Promise<void> {
+    this.out.delete(p);
+    this.guard(() => this.kick());
+    await this.schedule().catch((err: unknown) => void this.failures.push(err));
+  }
+
+  private guard(f: () => void): void {
+    try {
+      f();
+    } catch (err) {
+      this.failures.push(err);
+    }
+  }
+
+  private raise(): void {
+    const failed = this.failures.splice(0);
+    if (failed.length > 0) throw new AggregateError(failed, "factory: work failed");
+  }
+
+  // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
+  private kick(): void {
+    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
+      // A rerun that is then dropped is for a head that moved, or a CI no longer pending: its time is never read.
+      if (e.kind === "RerunCi") this.rerunAt.set(`${e.payload.ticket} ${e.payload.sha}`, this.now());
+      this.spawn(() => carryOut(this.x, e));
+    }
+  }
+
+  // A Notify waits while a repeat alert for its fault is out.
+  private startable(e: EffectRow): boolean {
+    return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
+  }
+
+  // The faults whose Notify, or the ticket heads whose RerunCi (`<ticket> <sha>`), is waiting or running.
+  private outFor(kind: "Notify" | "RerunCi"): Set<number | string> {
+    const key = kind === "Notify" ? "json_extract(payload, '$.fault')" : "ticket_id || ' ' || json_extract(payload, '$.sha')";
+    return new Set(this.x.db.exec(`SELECT ${key} AS id FROM effects WHERE kind = ? AND state IN ('pending', 'running')`, [kind]).map((r) => r.id as number | string));
+  }
+
+  // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and the last
+  // rerun sent for its head. Never while a rerun for its head waits to be sent (a halt holds it back).
+  private ciDeadline(t: TicketRow, waiting: Set<number | string>): Ts {
+    const head = `${t.id} ${t.head_sha}`;
+    if (waiting.has(head)) return Infinity;
+    return Math.max(t.ci_since!, this.rerunAt.get(head) ?? -Infinity) + this.x.env.config.timers.ci_timeout_s * 1000;
+  }
+
+  // Resolves when no work is out, then throws what failed. The object waits for it after each alarm (`waitUntil`).
+  async settled(): Promise<void> {
+    while (this.out.size > 0) await Promise.all([...this.out]);
+    this.raise();
+  }
+
+  // ------------------------------------------------------------ the alarm
+
+  private expireLeases(): void {
+    const now = this.now();
+    for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "state = 'leased'"))) {
+      if (now >= deadline(j)) this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
+    }
+  }
+
+  // CI pending on the same head for ci_timeout_s is an error, once a fresh reading shows
+  // it still pending. If the PR cannot be read, the timeout waits for its next reading.
+  private ciTimeouts(now: Ts): void {
+    const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t, this.outFor("RerunCi"));
+    for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "ci = 'pending'")).filter(due)) {
+      if (!this.observer.mayRead(t0, now)) continue;
+      this.spawn(async () => {
+        if (!(await this.observer.readPr(t0, now))) return;
+        const t = row<TicketRow>(this.x.db, "tickets", t0.id)!;
+        if (due(t)) this.offer("CiTimedOut", { ticket: t.id, head_sha: t.head_sha! }, t.id); // a moved head restarted ci_since
+      });
+    }
+  }
+
+  // Repeat alerts that are due, each on its own. One that fails is tried again ALERT_RETRY_MS later.
+  private repeatAlerts(now: Ts): void {
+    for (const [id, at] of this.alerts()) {
+      if (at > now) continue;
+      this.alerting.set(id, Infinity);
+      this.spawn(async () => {
+        try {
+          await notify(this.x, id);
+          this.alerting.delete(id);
+        } catch {
+          this.alerting.set(id, this.now() + ALERT_RETRY_MS);
+        }
+      });
+    }
+  }
+
+  // The alarm's own work runs whatever calls are out, and in this order: leases, the CI
+  // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
+  // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
+  async alarm(): Promise<void> {
+    const now = this.now();
+    const steps = [
+      () => this.expireLeases(),
+      () => this.ciTimeouts(now),
+      () => this.observer.start(now, (w) => this.spawn(w)),
+      () => this.repeatAlerts(now),
+      () => this.kick(),
+      () => {
+        for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
+      },
+      () => this.kick(), // the raised faults' first alerts
+    ];
+    for (const step of steps) this.guard(step);
+    this.x.db.exec("UPDATE factory SET tick_at = ? WHERE id = 1", [this.now()]);
+    await this.schedule();
+    this.raise();
+  }
+
+  private eventTs(seq: number): Ts {
+    return this.x.db.exec("SELECT ts FROM events WHERE seq = ?", [seq])[0]!.ts as Ts;
+  }
+
+  // Each open fault's next repeat alert, unless one is out, or failed and waits to be tried again.
+  private alerts(): [FaultId, Ts][] {
+    const repeat = this.x.env.config.alerts.repeat_s;
+    const notifying = this.outFor("Notify"); // its Notify effect goes first
+    return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
+      const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
+      const retry = this.alerting.get(f.id) ?? -Infinity;
+      return at === null || retry === Infinity || notifying.has(f.id) ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
+    });
+  }
+
+  // What the fault conditions read: the rows that can raise or end a fault, not the history.
+  private tables(): Tables {
+    const { db } = this.x;
+    const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
+    const outside = "SELECT 'T' || id FROM tickets WHERE phase = 'parked' AND park_reason = 'merged-outside'";
+    return {
+      factory: factoryRow(db),
+      // Archived tickets too: archiving hides a ticket, it ends no wait. Parked reads the flag itself.
+      tickets: Object.values(byId<TicketRow>(db, "tickets", `phase NOT IN ('idle', 'merged') OR id IN (${openTicket})`)),
+      jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
+      runners: Object.values(byId<RunnerRow>(db, "runners")),
+      faults: Object.values(byId<FaultRow>(db, "faults", `resolved_seq IS NULL OR (class = 'merged-outside' AND subject IN (${outside}))`)),
+      // Failed effects that no effect-failed fault was raised for since (the subjects of faults.ts).
+      effects: db.exec(`SELECT * FROM effects WHERE state = 'failed' AND NOT EXISTS (SELECT 1 FROM faults
+          WHERE class = 'effect-failed' AND raised_seq > COALESCE(effects.result_seq, effects.created_seq)
+          AND subject = CASE effects.kind WHEN 'Notify' THEN 'effect:Notify' ELSE 'effect:' || effects.id END) ORDER BY id`)
+        .map((r) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
+      ts: (seq) => this.eventTs(seq),
+      lastEvent: (ticket) => {
+        const r = db.exec("SELECT seq, ts FROM events WHERE ticket_id = ? AND rejected IS NULL ORDER BY seq DESC LIMIT 1", [ticket])[0]!;
+        return { seq: r.seq as number, ts: r.ts as Ts };
+      },
+      invariant: () => {
+        const r = db.exec("SELECT payload FROM events WHERE kind = 'InvariantViolated' ORDER BY seq DESC LIMIT 1")[0]!;
+        return JSON.parse(r.payload as string);
+      },
+    };
+  }
+
+  // The next alarm: the earliest due effect, lease end, PR or main reading, CI timeout or
+  // repeat alert, and at the latest ALARM_MS from now.
+  nextAlarm(): Ts {
+    const { db, env } = this.x;
+    const now = this.now();
+    const waiting = this.outFor("RerunCi");
+    const times = [
+      now + ALARM_MS,
+      ...dueEffects(db, Infinity).filter((e) => this.startable(e)).map((e) => e.due),
+      ...Object.values(byId<JobRow>(db, "jobs", "state = 'leased'")).map((j) => deadline(j)),
+      ...Object.values(byId<TicketRow>(db, "tickets", "observe_due IS NOT NULL")).map((t) => this.observer.dueAt(t) ?? Infinity),
+      this.observer.mainDueAt() ?? Infinity,
+      // A timeout already past waits for a reading of its PR, which has its own time.
+      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t, waiting)).filter((at) => at > now),
+      ...this.alerts().map(([, at]) => at),
+    ];
+    return Math.max(now, Math.min(...times));
+  }
+
+  private async schedule(): Promise<void> {
+    await this.setAlarm(this.nextAlarm());
+  }
+}
+
+// The part of a Durable Object's `ctx` this uses.
+export interface DurableState {
+  readonly storage: DurableStorage & { setAlarm(at: number): Promise<void> };
+  blockConcurrencyWhile<R>(fn: () => Promise<R>): Promise<R>;
+  waitUntil(work: Promise<unknown>): void;
+}
+
+// The Durable Object class, given how to reach GitHub, the alert channel and the
+// clock from the Worker's bindings. The Worker that routes to it (issue 08) exports
+// `factoryObject(wire)` under the class name in wrangler.toml.
+export function factoryObject<E>(wire: (env: E) => Wiring) {
+  return class FactoryObject {
+    readonly factory: Factory;
+
+    constructor(ctx: DurableState, env: E) {
+      this.ctx = ctx;
+      this.factory = new Factory(durableSql(ctx.storage), wire(env), (at) => ctx.storage.setAlarm(at));
+      void ctx.blockConcurrencyWhile(() => this.factory.start());
+    }
+
+    readonly ctx: DurableState;
+
+    async alarm(): Promise<void> {
+      // The work the alarm started runs on after it: the object stays up for it.
+      this.ctx.waitUntil(this.factory.settled());
+      await this.factory.alarm();
+    }
+  };
+}
