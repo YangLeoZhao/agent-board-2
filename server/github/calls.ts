@@ -56,8 +56,12 @@ interface GitHubPullSummary {
 }
 
 interface GitHubCheckRunDetail {
+  readonly status?: string | null;
+  readonly conclusion?: string | null;
   readonly check_suite?: { readonly id?: number } | null;
 }
+
+const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
 interface GitHubWorkflowRunsPage {
   readonly workflow_runs?: readonly {
@@ -364,11 +368,19 @@ export class GitHubAdapter implements GitHubPort {
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const suiteIds = new Set<number>();
     for (const runId of effect.runs) {
-      const detail = await this.reviewerAuth.call<GitHubCheckRunDetail>(
-        "GET",
-        this.repoPath(`/check-runs/${runId}`),
-      );
-      if (typeof detail?.check_suite?.id === "number") {
+      const path = this.repoPath(`/check-runs/${runId}`);
+      const res = await this.reviewerAuth.request<GitHubCheckRunDetail>("GET", path);
+      // Commit statuses share `ci.runs` with check runs; GitHub returns 404 for status IDs.
+      if (res.status === 404) continue;
+      if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+      const detail = res.body;
+      if (
+        detail?.status === "completed" &&
+        detail.conclusion !== null &&
+        detail.conclusion !== undefined &&
+        !PASS_CONCLUSIONS.has(detail.conclusion) &&
+        typeof detail.check_suite?.id === "number"
+      ) {
         suiteIds.add(detail.check_suite.id);
       }
     }

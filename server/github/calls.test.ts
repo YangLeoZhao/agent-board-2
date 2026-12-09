@@ -179,11 +179,19 @@ class MockGitHubHttp {
 
     // Rerun CI
     if (req.method === "GET" && url.startsWith("/repos/o/r/check-runs/")) {
-      return send(200, { id: 10, check_suite: { id: this.checkSuiteId } });
+      const id = Number(url.split("/").pop());
+      if (id === 999) return send(404, { message: "Not Found (commit status id)" });
+      if (id === 12) return send(200, { id, status: "completed", conclusion: "success", check_suite: { id: 701 } });
+      return send(200, { id, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/actions/runs?")) {
       return send(200, {
-        workflow_runs: this.workflowRunId !== null ? [{ id: this.workflowRunId, check_suite_id: this.checkSuiteId }] : [],
+        workflow_runs: this.workflowRunId !== null
+          ? [
+              { id: this.workflowRunId, check_suite_id: this.checkSuiteId },
+              { id: 901, check_suite_id: 701 },
+            ]
+          : [],
       });
     }
     if (req.method === "POST" && (url.endsWith("/rerun-failed-jobs") || url.endsWith("/rerequest"))) {
@@ -338,11 +346,13 @@ describe("GitHubAdapter.updateBranch", () => {
 });
 
 describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", () => {
-  test("rerunCi uses reviewer App and deduplicates suites", async () => {
+  test("rerunCi uses reviewer App, skips commit statuses and passing checks, and deduplicates suites", async () => {
     const { adapter, mock } = await setup();
-    await adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10, 11] });
+    // 999 is a commit status (404 on /check-runs), 12 is a passing check run (suite 701), 10 & 11 failed (suite 700).
+    await adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [999, 12, 10, 11] });
     const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
     expect(reruns).toHaveLength(1);
+    expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
     expect(reruns[0]!.auth).toBe("Bearer ghs_reviewer_token");
 
     // Fallback to check-suites rerequest when no Actions workflow run matches.
