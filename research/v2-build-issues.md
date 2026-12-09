@@ -631,6 +631,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - Sessions run on Leo's own Claude account. A run can stop on its usage limit. That is the limited state working, and the scripts wait it out instead of failing.
 - Decide whether a runner whose config differs from the job's `config_hash` refuses the lease. The runner of issue 13 checks only the prompt's hash.
 - Bind the ports in `server/worker.ts`: its deploy wiring throws until then. Place the production `Clock`, the one reader of the wall clock: `server/clock.test.ts` forbids it in every `server/*.ts`, so it goes in an adapter directory beside `server/github/`, and the test names it.
+- Mount `POST /github/webhook` in `server/worker.ts` using `handleWebhook` from `server/github/webhook.ts`, bound to the webhook secret and repo full name, wiring `onTicketDue`, `onMainPush` (trigger a `main` read), and `onIssues` (trigger an alert-issues read).
 
 **Done when.**
 - All nine scripts pass on the sandbox repository, three times in a row.
@@ -679,7 +680,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 
 **Not in this issue.** Dashboards. A second alert channel. Reading anything from an alert issue but whether it is closed.
 
-**Read first.** Design §3.12, §4.3 (what each effect does on GitHub), §8.1, §11.
+**Read first.** Design §3.12, `server/github/calls.ts`, §8.1, §11.
 
 ---
 
