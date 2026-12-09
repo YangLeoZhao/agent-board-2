@@ -2,11 +2,12 @@
 // guest. These tests build archives byte by byte, independent of packTar,
 // so a weakened guard in the reader cannot hide behind the writer.
 
+import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+import { listTree, MAX_DATA, packTar, PATH_MAX, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 
 // Reversed, so the order listTree returns is its own sort's: some
 // filesystems list a directory sorted already.
@@ -118,7 +119,7 @@ describe("unpackTar refuses a malformed archive", () => {
     expect(() => unpackTar(tar(file("PaxHeaders/a", "17 path=../evil\n", { type }), file("a", "x")))).toThrow(/pax headers/);
   });
 
-  test.each([["3", "a character device"], ["4", "a block device"], ["6", "a FIFO"], ["7", "a contiguous file"], ["S", "a sparse file"], ["V", "a volume label"]])(
+  test.each([["7", "a contiguous file"], ["S", "a sparse file"], ["V", "a volume label"]])(
     "type %j (%s) is refused",
     (type) => {
       expect(() => unpackTar(tar(header({ name: "dev", type })))).toThrow(/unsupported entry type/);
@@ -131,10 +132,14 @@ describe("unpackTar refuses a malformed archive", () => {
     ["names itself", [hard("b", "b")]],
     ["names a directory", [dir("a"), hard("b", "a")]],
     ["names a symlink", [sym("a", "/etc/passwd"), hard("b", "a")]],
-    ["names a path outside the tree", [file("a", "x"), hard("b", "../a")]],
-    ["names an absolute path", [file("a", "x"), hard("b", "/a")]],
+    ["names a hard link (GNU tar names the first copy)", [file("a", "x"), hard("b", "a"), hard("c", "b")]],
   ])("a hard link that %s is refused", (_, parts) => {
     expect(() => unpackTar(tar(...parts))).toThrow(/not in the archive/);
+  });
+
+  // Targets are cleaned as names are, so these are refused as paths.
+  test.each(["../a", "/a", "./../a", "./"])("a hard link to %j is refused as an unsafe path", (target) => {
+    expect(() => unpackTar(tar(file("a", "x"), hard("b", target)))).toThrow(/unsafe path/);
   });
 });
 
@@ -162,9 +167,9 @@ describe("unpackTar reads the fields it should", () => {
     for (const [i, n] of sizes.entries()) expect(got[i]?.data).toEqual(Buffer.alloc(n, n % 251));
   });
 
-  test("octal fields with spaces, or empty, are read the way tar writes them", () => {
-    const got = unpackTar(tar(file("a", "x", { mode: "   755 \0" }), file("b", "y", { mode: "\0\0\0\0\0\0\0\0" })));
-    expect(got.map((e) => e.mode)).toEqual([0o755, 0]);
+  test("octal fields with spaces, or with no terminator, are read the way tar writes them", () => {
+    const got = unpackTar(tar(file("a", "x", { mode: "   755 \0" }), file("b", "y", { mode: "00000644" }), file("c", "z", { size: "000000000001" })));
+    expect(got.map((e) => [e.mode, e.data?.toString()])).toEqual([[0o755, "x"], [0o644, "y"], [0o644, "z"]]);
   });
 
   test("a long name or link applies to the next entry only", () => {
@@ -191,8 +196,158 @@ describe("unpackTar reads the fields it should", () => {
     expect(got.map((e) => `${e.path}=${e.data?.toString()}`)).toEqual(["a=old", "a=new", "b=new"]);
   });
 
-  test("reading stops at the first zero block", () => {
-    expect(unpackTar(Buffer.concat([file("a", "x"), Buffer.alloc(512), file("b", "y")])).map((e) => e.path)).toEqual(["a"]);
+  test("reading stops at the two end blocks, and nothing after them is read", () => {
+    const after = file("b", "y", { sum: "zzzzzz\0 " });
+    expect(unpackTar(Buffer.concat([file("a", "x"), Buffer.alloc(1024), after])).map((e) => e.path)).toEqual(["a"]);
+  });
+
+  test("a hard link to ./a, as GNU tar writes one for a tree archived as `.`, is the file a", () => {
+    expect(unpackTar(tar(dir("./"), file("./a", "shared"), hard("./b", "./a")))).toEqual([
+      { path: "a", type: "file", mode: 0o644, data: Buffer.from("shared") },
+      { path: "b", type: "file", mode: 0o644, data: Buffer.from("shared") },
+    ]);
+  });
+
+  test.each([["3", "a character device"], ["4", "a block device"], ["6", "a FIFO"]])("type %j (%s) is skipped, as copyTree skips it", (type) => {
+    const got = unpackTar(tar(long("L", "n".repeat(120)), header({ name: "placeholder", type }), long("K", "t".repeat(120)), header({ name: "dev", type }), file("a", "x")));
+    expect(got).toEqual([{ path: "a", type: "file", mode: 0o644, data: Buffer.from("x") }]);
+  });
+
+  test("a skipped FIFO still has its path checked", () => {
+    expect(() => unpackTar(tar(header({ name: "../fifo", type: "6" })))).toThrow(/unsafe path/);
+  });
+});
+
+describe("unpackTar refuses an archive that is not whole", () => {
+  test.each([
+    ["negative", "-1000\0"], ["negative after spaces", "   -1\0"], ["empty", "\0".repeat(12)], ["blank", " ".repeat(11) + "\0"],
+    ["not octal", "00000000008\0"], ["octal then junk", "0000000001x\0"], ["a sign", "+0000000001\0"], ["base-256", "\x80" + "\0".repeat(10) + "\x01"],
+    ["junk after the terminator", "1\0zzzzzzzzz\0"], ["a space inside", "00000 00001\0"],
+  ])("a size that is %s is refused", (_, size) => {
+    expect(() => unpackTar(tar(header({ name: "a", size }), Buffer.alloc(512)))).toThrow(/size field is not octal/);
+  });
+
+  test.each([["mode", { mode: "-0000644" }], ["empty mode", { mode: "\0".repeat(8) }], ["checksum", { sum: "-1\0     " }]])("a %s that is not octal is refused", (_, f) => {
+    expect(() => unpackTar(tar(header({ name: "a", ...f })))).toThrow(/field is not octal/);
+  });
+
+  test("a 1,000-byte file cut to 600 bytes is refused, never returned short", () => {
+    const whole = file("a", Buffer.alloc(1000, 0x61));
+    expect(() => unpackTar(whole.subarray(0, 512 + 600))).toThrow(/runs past the end/);
+  });
+
+  test("data that is whole but whose padding is cut is refused", () => {
+    expect(() => unpackTar(file("a", "x").subarray(0, 513))).toThrow(/runs past the end/);
+  });
+
+  test("a size larger than the archive is refused", () => {
+    expect(() => unpackTar(tar(header({ name: "a", size: "77777777777\0" })))).toThrow(/runs past the end/);
+  });
+
+  test("data that ends exactly at the archive's end is whole, but the archive has no end blocks", () => {
+    expect(() => unpackTar(file("a", Buffer.alloc(1024, 1)))).toThrow(/does not end in two zero blocks/);
+  });
+
+  test("data that runs one block into where the end blocks should be is refused", () => {
+    expect(() => unpackTar(Buffer.concat([header({ name: "a", size: 1025 }), Buffer.alloc(1024, 1), Buffer.alloc(1024)]))).toThrow(/runs past the end|does not end/);
+  });
+
+  test("data that eats both end blocks leaves an archive with no end", () => {
+    expect(() => unpackTar(tar(header({ name: "a", size: 1024 })))).toThrow(/does not end in two zero blocks/);
+  });
+
+  test.each([
+    ["no end blocks", (b: Buffer) => b.subarray(0, b.length - 1024)],
+    ["one end block", (b: Buffer) => b.subarray(0, b.length - 512)],
+    ["one byte short", (b: Buffer) => b.subarray(0, b.length - 1)],
+    ["an empty buffer", () => Buffer.alloc(0)],
+    ["a lone zero block before another header", (b: Buffer) => Buffer.concat([b.subarray(0, 1024), Buffer.alloc(512), file("b", "y"), Buffer.alloc(1024)])],
+    ["a lone zero block and then a short block", (b: Buffer) => Buffer.concat([b.subarray(0, 1536), Buffer.alloc(511)])],
+  ])("an archive with %s is refused", (_, cut) => {
+    expect(() => unpackTar(cut(tar(file("a", "x"))))).toThrow(/does not end in two zero blocks/);
+  });
+
+  test("an archive that is only its two end blocks is empty", () => {
+    expect(unpackTar(Buffer.alloc(1024))).toEqual([]);
+  });
+
+  test("a header repeated without end is refused in one pass", () => {
+    const h = header({ name: "a" });
+    const t0 = Date.now();
+    expect(() => unpackTar(Buffer.concat(Array.from({ length: 20_000 }, () => h)))).toThrow(/does not end/);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+});
+
+describe("unpackTar bounds what an archive can make it hold", () => {
+  test.each([["L", "name"], ["K", "link target"]] as const)("an %s record of PATH_MAX bytes is read, and one byte more is refused", (type, _) => {
+    expect(PATH_MAX).toBe(4096); // Linux's
+    const at = "a/".repeat(2047) + "b"; // 4095 bytes, and the NUL
+    const entry = type === "L" ? sym("x", "t") : sym("x", "");
+    const got = unpackTar(tar(long(type, at), entry))[0]!;
+    expect(type === "L" ? got.path : got.linkname).toBe(at);
+    expect(() => unpackTar(tar(long(type, `${at}c`), entry))).toThrow(/longer than PATH_MAX/);
+  });
+
+  test("hard links may unpack to MAX_DATA bytes in all, and not one link more", () => {
+    expect(MAX_DATA).toBe(1 << 28); // the archive's own bound, MAX_ARCHIVE
+    const n = 256;
+    const big = file("a", Buffer.alloc(1 << 20));
+    const links = (k: number) => Array.from({ length: k }, (_, i) => hard(`l${i}`, "a"));
+    expect(unpackTar(tar(big, ...links(n - 1)))).toHaveLength(n);
+    expect(() => unpackTar(tar(big, ...links(n)))).toThrow(/more than MAX_DATA/);
+  });
+
+  test("a hard link keeps the data of the file it names, not a copy", () => {
+    const [a, b] = unpackTar(tar(file("a", "x"), hard("b", "a")));
+    expect(b!.data).toBe(a!.data);
+  });
+
+  test("every field at its full width, with no terminator, is read whole", () => {
+    const name = "n".repeat(100);
+    const prefix = "p".repeat(155);
+    const target = "t".repeat(100);
+    const h = header({ name, prefix, mode: "00000777", type: "2", linkname: target });
+    h.write(`${cksum(h).toString(8).padStart(7, "0")} `, 148, "latin1");
+    expect(unpackTar(tar(h))).toEqual([{ path: `${prefix}/${name}`, type: "link", mode: 0o777, linkname: target }]);
+  });
+
+  test("a hundred thousand entries unpack in one pass", () => {
+    const n = 100_000;
+    const parts = Array.from({ length: n }, (_, i) => header({ name: `f${i}` }));
+    const t0 = Date.now();
+    expect(unpackTar(tar(...parts))).toHaveLength(n);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+  }, 30_000); // building the archive is most of the time, and slow under a loaded machine
+});
+
+describe("unpackTar reads what GNU tar writes", () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  // The guest's command shape: copyOut archives a tree as `.`.
+  function archive(build: (root: string) => void): Buffer {
+    const root = mkdtempSync(join(tmpdir(), "tar-test-"));
+    made.push(root);
+    build(root);
+    return execFileSync("tar", ["-cf", "-", "-C", root, "."], { maxBuffer: 1 << 24 });
+  }
+
+  test("a hard link in the tree is the file it links", () => {
+    const got = unpackTar(archive((root) => {
+      writeFileSync(join(root, "a"), "shared");
+      execFileSync("ln", [join(root, "a"), join(root, "b")]);
+    }));
+    expect(got.map((e) => [e.path, e.data?.toString()]).sort()).toEqual([["a", "shared"], ["b", "shared"]]);
+  });
+
+  test("a FIFO in the tree is skipped", () => {
+    const got = unpackTar(archive((root) => {
+      writeFileSync(join(root, "a"), "x");
+      execFileSync("mkfifo", [join(root, "fifo")]);
+    }));
+    expect(got.map((e) => e.path)).toEqual(["a"]);
   });
 });
 

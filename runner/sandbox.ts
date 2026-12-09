@@ -36,7 +36,9 @@ export interface Sandbox {
   // These three reject once destroy has begun: a lost lease starts nothing more.
   copyIn(from: string, to: string, keep: Keep): Promise<void>;
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult>;
-  copyOut(from: string, to: string, keep: Keep): Promise<void>;
+  // `max`: the most bytes `from`, one file, may hold. A sandbox may bound
+  // what it reads by it; the caller still checks what arrives.
+  copyOut(from: string, to: string, keep: Keep, max?: number): Promise<void>;
   // Kills every process and removes everything. Safe to call twice.
   destroy(): Promise<void>;
 }
