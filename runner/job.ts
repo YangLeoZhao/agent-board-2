@@ -288,7 +288,9 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
   if (outcome.ok) return outcome;
+  // A lost lease killed the session and the sandbox: probe nothing, make nothing.
   const log = d.log ?? (() => {});
+  if (d.signal.aborted) throw new LeaseLost();
   const account = (await probe(sandbox, d.config, d.grant.inputs.model, d.modelToken, log))
     ?? (await probeFresh(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, log, d.signal));
   throw new StepFailed(account ? "model" : "account", "the session failed", outcome);

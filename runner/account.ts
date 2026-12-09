@@ -142,6 +142,7 @@ export async function probeFresh(sandboxes: Sandboxes, config: Config, model: st
   const kill = () => void sandbox?.destroy().catch(() => {});
   stop.addEventListener("abort", kill);
   try {
+    if (stop.aborted) return false;
     sandbox = await sandboxes.create();
     if (stop.aborted) return false;
     return (await probe(sandbox, config, model, token, log)) === true;

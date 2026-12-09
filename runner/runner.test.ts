@@ -1182,6 +1182,28 @@ describe("the model account", () => {
     expect(refused).toBe(2); // the job's sandbox, refused; then the fresh one's
   }, T);
 
+  test.each(["the session", "the probe's setup"])("a lease lost during %s makes no sandbox for a probe, and runs none", async (when) => {
+    const w = await world();
+    const grant = w.grant("build", { exit: 1 });
+    const lost = new AbortController();
+    let made = 0;
+    let stopped = 0;
+    let probed = 0;
+    const sandboxes = watched(local(w), {
+      created: () => void made++,
+      stopped: () => void stopped++,
+      exec: (argv) => {
+        const setup = argv[0] === "sh" && argv[2]?.includes("mktemp") === true;
+        if (setup) probed++;
+        if (when === "the session" ? argv.at(-1) !== JSON.stringify({ exit: 1 }) : !setup) return undefined;
+        lost.abort(); // what it was running is killed as the lease is lost
+        return { code: null, timedOut: false, stdout: "" };
+      },
+    });
+    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+    expect({ made, stopped, probed }).toEqual(when === "the session" ? { made: 1, stopped: 0, probed: 0 } : { made: 1, stopped: 1, probed: 1 });
+  }, T);
+
   test("the probe after a failed session runs in its sandbox, on the job's model and the token file's token, away from the session's files", async () => {
     const w = await world();
     const inside = LIMA ? "/home/agent" : join(w.work, "sandboxes");
@@ -1481,6 +1503,7 @@ interface Watch {
   ran?: string[][]; // the commands the sandbox itself ran
   copiedOut?: (to: string) => void; // after each copy out of the sandbox
   ignoreKeep?: boolean; // the sandbox copies everything out, whatever it is asked to keep
+  stopped?: () => void; // on each stop()
 }
 
 function watched(inner: Sandboxes, watch: Watch): Sandboxes {
@@ -1493,7 +1516,7 @@ function watched(inner: Sandboxes, watch: Watch): Sandboxes {
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
         copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
         exec: (argv, opts) => Promise.resolve(watch.exec?.(argv) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
-        stop: () => s.stop(),
+        stop: () => (watch.stopped?.(), s.stop()),
         destroy: () => s.destroy(),
       };
     },
