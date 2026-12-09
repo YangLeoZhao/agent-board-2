@@ -45,9 +45,10 @@ export interface MergedTreeRecord {
   merge_sha: Sha;
   tested_on_main: Sha;
   met_main: Sha;
-  ci_passed: boolean;
+  diff_fp: Hash;
+  ci_passed: boolean; // CI passed on this exact head, whose base is tested_on_main
   owner_lane: boolean;
-  owner_approved: boolean;
+  owner_approved: boolean; // a code owner's review approves this diff
   by: "factory" | "other";
 }
 
@@ -75,6 +76,10 @@ export class SimGitHub implements GitHubPort {
   readonly prByTicket = new Map<TicketId, number>();
   readonly diffs = new Map<string, ChangedFile[]>();
   readonly mergedTrees: MergedTreeRecord[] = [];
+  readonly passedHeads = new Set<Sha>(); // heads CI passed on
+  // Approving reviews the factory accepted, by job, with the diff each reviewed (its lease's head).
+  readonly acceptedApprovals: { job: number; diff_fp: Hash }[] = [];
+  readonly fpOfHead = new Map<Sha, Hash>();
   readonly haltedWriteCalls: HaltedWriteCall[] = [];
   readonly postedReviews = new Set<number>();
 
@@ -178,11 +183,10 @@ export class SimGitHub implements GitHubPort {
     const pr = this.prs.get(effect.pr);
     if (pr === undefined) throw new Error(`sim github: no PR ${effect.pr}`);
 
-    // Design §10.1 branch rules: open, matching head, up to date with main, required CI pass, owner review if owner_lane.
+    // Only what spec/Ticket.tla's MergeAllowed models: an open PR, the pinned head, strictly up to date.
+    // Required checks, reviews and code owners are the factory's to get right; the record below judges them.
     const upToDate = pr.base_main_sha === this.mainSha;
-    const ciPass = pr.ci.sha === pr.head_sha && pr.ci.state === "pass";
-    const ownerOk = !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.sha === pr.head_sha);
-    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !ciPass || !ownerOk) {
+    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate) {
       return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
     }
     if (this.chaos && this.rng.bool(this.mergeRefuseRaceRate)) {
@@ -208,9 +212,10 @@ export class SimGitHub implements GitHubPort {
       merge_sha: mergeSha,
       tested_on_main: pr.base_main_sha,
       met_main: metMain,
-      ci_passed: ciPass,
+      diff_fp: pr.diff_fp,
+      ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
       by: "factory",
     });
 
@@ -246,6 +251,7 @@ export class SimGitHub implements GitHubPort {
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
     pr.head_sha = newHead;
+    this.fpOfHead.set(newHead, pr.diff_fp);
     pr.base_main_sha = this.mainSha;
     pr.ci = { sha: newHead, state: "pending", runs: [++this.runSeq] };
     // Clean merge of main into branch: may keep or dismiss owner approval (probe 6).
@@ -296,6 +302,7 @@ export class SimGitHub implements GitHubPort {
     const baseMain = opts.baseMainSha ?? this.mainSha;
     const headSha = simSha(`push-${++this.headSeq}-T${ticketId}`);
     const diffFp = simFp(`fp-${this.headSeq}-T${ticketId}`);
+    this.fpOfHead.set(headSha, diffFp);
     const ownerLane = opts.ownerLane ?? false;
     const files = ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
     const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
@@ -338,6 +345,7 @@ export class SimGitHub implements GitHubPort {
   ciComplete(pr: SimPr, outcome: "pass" | "fail" | "error"): boolean {
     if (pr.state !== "open" || pr.ci.state !== "pending") return false;
     pr.ci = { sha: pr.head_sha, state: outcome, runs: pr.ci.runs };
+    if (outcome === "pass") this.passedHeads.add(pr.head_sha);
     return true;
   }
 
@@ -363,13 +371,12 @@ export class SimGitHub implements GitHubPort {
     return true;
   }
 
-  // Flip whether a PR touches owner-lane files (models CODEOWNERS changes on main).
+  // Flip whether a PR touches owner-lane files, always with a new head: spec/Ticket.tla changes
+  // ownerLane only at BuildPush and OtherPush. A CODEOWNERS change on main under an unchanged head
+  // makes the factory merge without the owner (issue #112, seed 318); the unchanged-head toggle
+  // returns when the spec models it.
   toggleOwnerLane(pr: SimPr): boolean {
-    if (pr.state !== "open") return false;
-    pr.owner_lane = !pr.owner_lane;
-    pr.files = pr.owner_lane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
-    if (!pr.owner_lane) pr.owner_review = null;
-    return true;
+    return this.otherPush(pr, { ownerLane: !pr.owner_lane });
   }
 
   otherPush(pr: SimPr, opts: { ownerLane?: boolean; upToDate?: boolean } = {}): boolean {
@@ -379,6 +386,7 @@ export class SimGitHub implements GitHubPort {
     pr.head_sha = headSha;
     pr.base_main_sha = baseMain;
     pr.diff_fp = simFp(`other-fp-${this.headSeq}`);
+    this.fpOfHead.set(headSha, pr.diff_fp);
     if (opts.ownerLane !== undefined) {
       pr.owner_lane = opts.ownerLane;
       pr.files = opts.ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
@@ -411,9 +419,10 @@ export class SimGitHub implements GitHubPort {
       merge_sha: mergeSha,
       tested_on_main: pr.base_main_sha,
       met_main: metMain,
-      ci_passed: pr.ci.sha === pr.head_sha && pr.ci.state === "pass",
+      diff_fp: pr.diff_fp,
+      ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
       by: "other",
     });
     return true;

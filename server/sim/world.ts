@@ -346,7 +346,7 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       } else if (sub < 0.60 && approvedOwnerPrs.length > 0) {
         github.ownerRevoke(rng.pick(approvedOwnerPrs));
       } else if (sub < 0.68 && openPrs.length > 0) {
-        // Flip CODEOWNERS owner_lane on an open PR without moving head_sha (fires ToOwner / FromOwner).
+        // Flip an open PR's owner lane, with a new head (issue #112).
         github.toggleOwnerLane(rng.pick(openPrs));
       } else if (sub < 0.78) {
         const red = rng.bool(0.32);
@@ -460,7 +460,10 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
 
     for (const pr of github.openPrs()) {
       if (pr.ci.state === "pending") github.ciComplete(pr, "pass");
-      if (pr.owner_lane && pr.owner_review === null) github.ownerApprove(pr);
+      // The owner approves when asked: a ticket waiting in `owner`. Approving every owner-lane PR at
+      // once would let a factory that skips the owner merge without anyone noticing.
+      const waiting = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND phase = 'owner'", [pr.pr_number]).length > 0;
+      if (pr.owner_lane && pr.owner_review === null && waiting) github.ownerApprove(pr);
     }
 
     for (const sr of runners) {

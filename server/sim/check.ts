@@ -251,6 +251,12 @@ export function checkStep(
     if (m.owner_lane && !m.owner_approved) {
       fail(seed, step, "OwnerMerge", `owner-lane PR #${m.pr_number} merged without owner approval`);
     }
+    // ReviewedMerge, by the record: a review the factory accepted approved this diff, under the ticket's current approval.
+    const jobs = new Set(db.exec("SELECT j.id FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE t.id = ? AND j.approval_no = t.approval_no", [m.ticket_id])
+      .map((r) => r.id as number));
+    if (!github.acceptedApprovals.some((a) => jobs.has(a.job) && a.diff_fp === m.diff_fp)) {
+      fail(seed, step, "ReviewedMerge", `PR #${m.pr_number} (T${m.ticket_id}) merged a diff no accepted review approved under the current approval`);
+    }
     const t = tickets.find((x) => x.id === m.ticket_id);
     if (t === undefined || t.approved !== 1 || t.approved_hash === null) {
       fail(seed, step, "ApprovedMerge", `ticket ${m.ticket_id} merged without approval`);

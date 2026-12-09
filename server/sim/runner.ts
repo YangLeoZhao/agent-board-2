@@ -26,6 +26,7 @@ export class SimRunner {
   active: LeaseGrant | null = null;
   readonly zombies: ZombieGrant[] = [];
   lastReport: ReportRequest | null = null;
+  private readonly granted = new Map<string, LeaseGrant>(); // every lease this runner was given, by job:token
   // Set by world during drain so runners finish cleanly without crashing/stalling.
   chaos = true;
 
@@ -69,6 +70,7 @@ export class SimRunner {
     const res = await this.post(api, "/runner/lease", { limited: this.limited }, [200, 204]);
     if (res === null || res.status === 204) return null;
     const grant = (await res.json()) as LeaseGrant;
+    this.granted.set(`${grant.job}:${grant.token}`, grant);
     this.active = grant;
     return grant;
   }
@@ -113,8 +115,21 @@ export class SimRunner {
     const body: ReportRequest = { job: grant.job, token: grant.token, result };
     this.lastReport = body;
     this.active = null;
+    return this.report(api, body);
+  }
+
+  // A report, and if it was an honest approving review the factory accepted, the record of the diff it approved.
+  private async report(api: RunnerApi, body: ReportRequest, honest = true): Promise<ReportReply | null> {
     const res = await this.post(api, "/runner/report", body);
-    return res === null ? null : ((await res.json()) as ReportReply);
+    if (res === null) return null;
+    const reply = (await res.json()) as ReportReply;
+    const r = body.result;
+    const grant = this.granted.get(`${body.job}:${body.token}`);
+    if (honest && reply.accepted && "verdict" in r && r.verdict === "approve" && grant !== undefined && r.sha === grant.head_at_lease) {
+      const fp = this.github.fpOfHead.get(r.sha);
+      if (fp !== undefined) this.github.acceptedApprovals.push({ job: body.job, diff_fp: fp });
+    }
+    return reply;
   }
 
   // Send a report for the active job with a stale/wrong token (tests server token verification).
@@ -124,14 +139,13 @@ export class SimRunner {
     const result: BuildResult | ReviewResult = grant.kind === "build"
       ? { pushed: null, pr_number: null, failed_step: null, note: "bad token", usage: null }
       : { sha: grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "bad token", usage: null };
-    return (await this.post(api, "/runner/report", { job: grant.job, token: grant.token + 999, result })) !== null;
+    return (await this.report(api, { job: grant.job, token: grant.token + 999, result }, false)) !== null;
   }
 
   // Resend the last report to test duplicate / stale-token handling.
   async resendLastReport(api: RunnerApi): Promise<ReportReply | null> {
     if (this.lastReport === null) return null;
-    const res = await this.post(api, "/runner/report", this.lastReport);
-    return res === null ? null : ((await res.json()) as ReportReply);
+    return this.report(api, this.lastReport);
   }
 
   // A stalled/zombie runner wakes up late: either pushes to GitHub or, once its
@@ -158,7 +172,7 @@ export class SimRunner {
       const result: BuildResult | ReviewResult = z.grant.kind === "build"
         ? { pushed: z.grant.head_at_lease, pr_number: z.grant.inputs.pr_number, failed_step: null, note: "zombie", usage: null }
         : { sha: z.grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "zombie", usage: null };
-      await this.post(api, "/runner/report", { job: z.grant.job, token: z.grant.token, result });
+      await this.report(api, { job: z.grant.job, token: z.grant.token, result });
       return true;
     }
     this.zombies.splice(idx, 1);
