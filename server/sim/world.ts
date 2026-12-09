@@ -135,6 +135,10 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   };
   const github = new SimGitHub(rng, clock, isHalted,
     (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0);
+  // The record judges CI, owners and reviews (check.ts): GitHub enforces only the pin and strict up-to-date.
+  github.requireChecks = false;
+  github.drainFaults = true;
+  github.mergingPushRate = 0.3;
 
   const boot = async (): Promise<void> => {
     fenceCurrent();

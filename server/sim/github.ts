@@ -125,14 +125,17 @@ export class SimGitHub implements GitHubPort {
   }
 
   private readonly isMerging: (ticket: TicketId) => boolean;
-  mergingPushRate = 0.3; // someone pushes while the factory's merge call is out: once per PR, in the drain too
+  mergingPushRate = 0; // someone pushes while the factory's merge call is out: once per PR, in the drain too (world.ts)
   private readonly raced = new Set<number>();
   private readonly once = new Set<string>();
 
-  // During chaos, at `rate` each time; in the drain, at `rate` but once per PR, so the drain still settles.
+  requireChecks = true; // GitHub's required checks; the simulation turns them off (world.ts)
+  drainFaults = false; // unmodelled merge and update errors outside chaos too, once per PR (world.ts)
+
+  // During chaos, at `rate` each time; in the drain, if drainFaults, at `rate` but once per PR, so it still settles.
   private oncePerPr(what: string, pr: number, rate: number): boolean {
     const key = `${what}:${pr}`;
-    if (!this.chaos && this.once.has(key)) return false;
+    if (!this.chaos && (!this.drainFaults || this.once.has(key))) return false;
     if (!this.rng.bool(rate)) return false;
     this.once.add(key);
     return true;
@@ -212,10 +215,12 @@ export class SimGitHub implements GitHubPort {
       return { outcome: "merged", merge_sha: pr.merge_sha, observation: null };
     }
 
-    // Only what spec/Ticket.tla's MergeAllowed models: an open PR, the pinned head, strictly up to date.
-    // Required checks, reviews and code owners are the factory's to get right; the record below judges them.
+    // What spec/Ticket.tla's MergeAllowed models: an open PR, the pinned head, strictly up to date. Required
+    // checks too, as GitHub does (the GitHubPort contract), unless the world turns them off: then CI, like
+    // reviews and code owners, is the factory's to get right, and the record below judges it.
     const upToDate = pr.base_main_sha === this.mainSha;
-    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate) {
+    const checksOk = !this.requireChecks || (pr.ci.sha === pr.head_sha && pr.ci.state === "pass");
+    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !checksOk) {
       return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
     }
     if (this.chaos && this.rng.bool(this.mergeRefuseRaceRate)) {
