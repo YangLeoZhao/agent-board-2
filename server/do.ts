@@ -12,6 +12,7 @@ import type {
   EffectId, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
+import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
@@ -23,6 +24,8 @@ export const ALARM_MS = 15_000;
 export const HARD_LIMIT_GRACE_MS = 300_000;
 // A repeat alert that failed is tried again this long after.
 export const ALERT_RETRY_MS = 60_000;
+// Default cadence for scheduled append-only event exports (1 hour).
+export const EXPORT_INTERVAL_MS = 3_600_000;
 
 export interface Wiring {
   readonly github: GitHubPort;
@@ -31,6 +34,7 @@ export interface Wiring {
   readonly env: Env;
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
+  readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -48,6 +52,9 @@ export class Factory {
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
   private readonly checkingAcks = new Set<FaultId>(); // open fault issues currently being checked for closure
   private ackCheckAt: Ts = -Infinity; // next scheduled sweep of open alert issues
+  private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
+  private exportAt: Ts = -Infinity;
+  private exporting = false;
   private readonly runningNotify = new Map<EffectId, FaultId>(); // Notify effects currently running in this DO instance
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
@@ -57,6 +64,7 @@ export class Factory {
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
+    this.exportCfg = w.export === undefined ? null : { bucket: w.export.bucket, intervalMs: w.export.interval_ms ?? EXPORT_INTERVAL_MS };
   }
 
   private now(): Ts {
@@ -276,6 +284,23 @@ export class Factory {
     }
   }
 
+  // Scheduled append-only export of events + unlogged columns to object storage (§8.1).
+  private scheduledExport(now: Ts): void {
+    if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
+    const cfg = this.exportCfg;
+    this.exporting = true;
+    this.exportAt = now + cfg.intervalMs;
+    this.spawn(async () => {
+      try {
+        await exportIncremental(this.x.db, cfg.bucket, this.now());
+      } catch {
+        this.exportAt = this.now() + ALERT_RETRY_MS;
+      } finally {
+        this.exporting = false;
+      }
+    });
+  }
+
   // The alarm's own work runs whatever calls are out, and in this order: leases, the CI
   // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
@@ -292,6 +317,7 @@ export class Factory {
         for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
       },
       () => this.kick(), // the raised faults' first alerts
+      () => this.scheduledExport(now),
     ];
     for (const step of steps) this.guard(step);
     this.wake();

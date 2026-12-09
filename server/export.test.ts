@@ -224,4 +224,42 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(() => assertReadOnlySql("REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
     expect(() => assertReadOnlySql("INSERT OR REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
   });
+
+  test("Factory.alarm() runs scheduled incremental export on cadence when Wiring.export is set", async () => {
+    const { Factory } = await import("./do.ts");
+    const bucket = new MemoryBucket();
+    const w = await new World().start();
+    const f = new Factory(
+      w.db,
+      {
+        github: w.github,
+        alerts: w.alerts,
+        clock: w.clock,
+        env: w.factory.x.env,
+        schema: SCHEMA,
+        config_hash: w.factory.config_hash,
+        export: { bucket, interval_ms: 60_000 },
+      },
+      async () => {},
+    );
+    await w.create();
+    await f.alarm();
+    await f.settled();
+    expect(await bucket.get("state.json")).not.toBeNull();
+    const firstChunks = await bucket.list("events/");
+    expect(firstChunks).toHaveLength(1);
+
+    // Before interval elapses, another alarm does not export again.
+    await w.create();
+    w.clock.advance(30_000);
+    await f.alarm();
+    await f.settled();
+    expect(await bucket.list("events/")).toHaveLength(1);
+
+    // After interval elapses, alarm exports the new event chunk.
+    w.clock.advance(30_000);
+    await f.alarm();
+    await f.settled();
+    expect(await bucket.list("events/")).toHaveLength(2);
+  });
 });
