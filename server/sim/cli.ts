@@ -1,8 +1,9 @@
 // CLI entrypoint for `npm run sim -- --seeds N [--seed S] [--steps K]`.
+import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps: number | undefined } {
+export function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps: number | undefined } {
   let seeds = 1000;
   let seed: number | null = null;
   let steps: number | undefined;
@@ -21,6 +22,9 @@ function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps:
   }
   if (seed !== null && (!Number.isInteger(seed) || seed < 0)) {
     throw new Error(`--seed must be a non-negative integer, got ${seed}`);
+  }
+  if (steps !== undefined && (!Number.isInteger(steps) || steps <= 0)) {
+    throw new Error(`--steps must be a positive integer, got ${steps}`);
   }
   return { seeds, seed, steps };
 }
@@ -60,7 +64,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
-});
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

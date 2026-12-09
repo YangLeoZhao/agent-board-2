@@ -1,10 +1,20 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { TICKET_ACTIONS } from "./check.ts";
+import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
 describe("simulation harness", () => {
+  it("rejects invalid CLI arguments including --steps", () => {
+    expect(() => parseArgs(["--steps", "typo"])).toThrow(/--steps/);
+    expect(() => parseArgs(["--steps", "0"])).toThrow(/--steps/);
+    expect(() => parseArgs(["--steps", "-5"])).toThrow(/--steps/);
+    expect(() => parseArgs(["--seeds", "typo"])).toThrow(/--seeds/);
+    expect(() => parseArgs(["--seed", "-1"])).toThrow(/--seed/);
+    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, seed: null, steps: 50 });
+  });
+
   it("reproduces a seed identically across runs", async () => {
     const a = await runSeed(42);
     const b = await runSeed(42);
