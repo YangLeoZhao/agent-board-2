@@ -347,7 +347,8 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       if (sub < 0.42 && pendingCiPrs.length > 0) {
         const pr = rng.pick(pendingCiPrs);
         const cr = rng.next();
-        const outcome = cr < 0.58 ? "pass" : cr < 0.88 ? "fail" : "error";
+        // A PR's CI fails while main is red, as well as at random.
+        const outcome = github.mainCi === "fail" && cr < 0.7 ? "fail" : cr < 0.58 ? "pass" : cr < 0.88 ? "fail" : "error";
         github.ciComplete(pr, outcome);
       } else if (sub < 0.54 && ownerLanePrs.length > 0) {
         github.ownerApprove(rng.pick(ownerLanePrs));

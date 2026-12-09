@@ -127,6 +127,16 @@ export class SimGitHub implements GitHubPort {
   private readonly isMerging: (ticket: TicketId) => boolean;
   mergingPushRate = 0.3; // someone pushes while the factory's merge call is out: once per PR, in the drain too
   private readonly raced = new Set<number>();
+  private readonly once = new Set<string>();
+
+  // During chaos, at `rate` each time; in the drain, at `rate` but once per PR, so the drain still settles.
+  private oncePerPr(what: string, pr: number, rate: number): boolean {
+    const key = `${what}:${pr}`;
+    if (!this.chaos && this.once.has(key)) return false;
+    if (!this.rng.bool(rate)) return false;
+    this.once.add(key);
+    return true;
+  }
   sideFailUntil: Ts = 0; // a side permission is missing: status posts fail (design §12)
 
   revokeSidePermission(durationMs: number): void {
@@ -181,6 +191,8 @@ export class SimGitHub implements GitHubPort {
     if (pr.state === "open" && !this.raced.has(pr.pr_number) && this.isMerging(pr.ticket_id) && this.rng.bool(this.mergingPushRate)) {
       this.raced.add(pr.pr_number);
       this.otherPush(pr);
+      // Sometimes the pushed commit's CI has already passed when the factory reads it.
+      if (this.rng.bool(0.5)) this.ciComplete(pr, "pass");
     }
     return this.observationOf(pr);
   }
@@ -208,7 +220,7 @@ export class SimGitHub implements GitHubPort {
       this.advanceMain("pass");
       return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
     }
-    if (this.chaos && this.rng.bool(this.mergeErrorRate)) {
+    if (this.oncePerPr("merge-error", pr.pr_number, this.chaos ? this.mergeErrorRate : 0.2)) {
       return { outcome: "error", merge_sha: null, observation: this.observationOf(pr) };
     }
 
@@ -259,7 +271,7 @@ export class SimGitHub implements GitHubPort {
     if (this.chaos && this.rng.bool(this.updateConflictRate)) {
       return { outcome: "conflict", sha: null, observation: this.observationOf(pr) };
     }
-    if (this.chaos && this.rng.bool(this.updateErrorRate)) {
+    if (this.oncePerPr("update-error", pr.pr_number, this.chaos ? this.updateErrorRate : 0.2)) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
     }
 
