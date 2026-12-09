@@ -207,7 +207,6 @@ const FORBIDDEN_KEYWORDS = new Set([
   "INSERT",
   "UPDATE",
   "DELETE",
-  "REPLACE",
   "DROP",
   "CREATE",
   "ALTER",

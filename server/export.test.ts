@@ -215,4 +215,13 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     const unlogged = JSON.parse((await inner.get("unlogged.json"))!) as { tables: { factory: { tick_at: number }[] } };
     expect(unlogged.tables.factory[0]!.tick_at).toBe(tickBefore);
   });
+
+  test("assertReadOnlySql allows SQLite replace() scalar function in SELECT while rejecting REPLACE INTO", async () => {
+    const w = await new World().start();
+    await w.create();
+    const rows = runReadOnlySql(w.db, "SELECT replace(title, 't', 'T') AS r FROM tickets");
+    expect(rows).toHaveLength(1);
+    expect(() => assertReadOnlySql("REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
+    expect(() => assertReadOnlySql("INSERT OR REPLACE INTO tickets (id) VALUES (1)")).toThrow(ReadOnlySqlError);
+  });
 });
