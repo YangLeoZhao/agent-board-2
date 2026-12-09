@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { allowedHosts, defaultRun, fileArchiveBound, LimaSandboxes, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, fileArchiveBound, LimaSandboxes, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -476,6 +476,28 @@ describe("LimaSandboxes against a fake limactl", () => {
     kind = "dir";
     await sandbox.copyOut("/home/agent/job/r", join(home, "d"), () => true, 1000);
     expect(bounds).toEqual([fileArchiveBound(1000), fileArchiveBound(1000)]);
+  });
+
+  test("every ssh but exec's is bounded in time, and in output where its text is read", async () => {
+    const home = tempDir("lima-home-");
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const seen: [string, number | undefined, number | undefined][] = [];
+    const run: RunCmd = (argv, opts) => {
+      const [, sub] = argv as [string, string];
+      const cmd = argv.at(-1)!;
+      if (argv[0] === "ssh") seen.push([cmd.split(" ")[0]!, opts?.timeoutMs, opts?.maxStdout]);
+      if (argv[0] === "ssh" && cmd.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("dir\n") });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      return Promise.resolve({ code: 0, stdout: packTar([]) });
+    };
+    const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1", maxArchive: 1234 }).create();
+    await sandbox.copyOut("/home/agent/work", join(home, "out"), () => true);
+    expect(seen).toEqual([
+      ["mkdir", 300_000, SSH_OUTPUT_MAX],
+      ["test", 300_000, SSH_OUTPUT_MAX],
+      ["tar", 300_000, 1234],
+    ]);
   });
 
   test("GNU tar's archive of a file of the limit, under the longest name, fits its bound; one record more does not", async () => {

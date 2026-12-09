@@ -4,7 +4,9 @@
 // rules exactly: a link is copied as a link, a FIFO or device is skipped,
 // a write into an existing link fails, and a file's mode on the host is
 // 0o755 or 0o644 by its execute bit alone — never setuid or anything else
-// the archive claims.
+// the archive claims. The guest writes what the host unpacks, so an
+// archive that is not whole, or would make the host loop or hold more
+// than its bounds, is refused, never read in part.
 
 import { constants as C } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, readlink, symlink } from "node:fs/promises";
@@ -96,9 +98,14 @@ export function packTar(entries: readonly TarEntry[]): Buffer {
   return Buffer.concat(parts);
 }
 
-function octal(h: Buffer, at: number, len: number): number {
-  const s = h.toString("latin1", at, at + len).replace(/[\0 ]+$/, "").trim();
-  return s === "" ? 0 : parseInt(s, 8);
+// A numeric field as tar writes it: optional leading spaces, octal digits,
+// then only NULs or spaces. Anything else, a sign or GNU's base-256 among
+// them, is refused: parseInt would read "-1000" as a size that moves the
+// reader backwards.
+function octal(h: Buffer, at: number, len: number, what: string): number {
+  const m = /^ *([0-7]+)[ \0]*$/.exec(h.toString("latin1", at, at + len));
+  if (m === null) throw new Error(`tar: a header's ${what} field is not octal`);
+  return parseInt(m[1]!, 8);
 }
 
 function text(h: Buffer, at: number, len: number): string {
@@ -106,27 +113,53 @@ function text(h: Buffer, at: number, len: number): string {
   return h.toString("utf8", at, end < 0 || end > at + len ? at + len : end);
 }
 
+const zero = (b: Buffer): boolean => b.every((x) => x === 0);
+
+// Linux's PATH_MAX, NUL included: the longest name or link target an L or
+// K record may carry. GNU tar never writes a longer one.
+export const PATH_MAX = 4096;
+// The most file data one archive may unpack to, hard links counted at their
+// target's full size: the bound copyOut already puts on the archive itself.
+export const MAX_DATA = 1 << 30;
+
+// Every step reads at least one 512-byte block and moves past it, so the
+// work is linear in the archive's length; entries share the archive's
+// memory, and a hard link shares its target's.
 export function unpackTar(buf: Buffer): TarEntry[] {
   const out: TarEntry[] = [];
   const byPath = new Map<string, TarEntry>();
+  let total = 0;
   let longName: string | null = null;
   let longLink: string | null = null;
   for (let at = 0; at + BLOCK <= buf.length; ) {
     const h = buf.subarray(at, at + BLOCK);
-    if (h.every((b) => b === 0)) break;
+    if (zero(h)) {
+      // The end is two zero blocks. Whatever follows them is not read.
+      if (at + 2 * BLOCK <= buf.length && zero(buf.subarray(at + BLOCK, at + 2 * BLOCK))) return out;
+      break;
+    }
     let sum = 0;
     for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : h[i]!;
-    if (sum !== octal(h, 148, 8)) throw new Error("tar: a header's checksum does not match");
-    const size = octal(h, 124, 12);
+    if (sum !== octal(h, 148, 8, "checksum")) throw new Error("tar: a header's checksum does not match");
+    const size = octal(h, 124, 12, "size");
+    const next = at + BLOCK + Math.ceil(size / BLOCK) * BLOCK;
+    if (next > buf.length) throw new Error("tar: an entry's data runs past the end of the archive");
     const type = String.fromCharCode(h[156]!);
     const data = buf.subarray(at + BLOCK, at + BLOCK + size);
-    at += BLOCK + Math.ceil(size / BLOCK) * BLOCK;
-    if (type === "L") { longName = data.toString("utf8").replace(/\0+$/, ""); continue; }
-    if (type === "K") { longLink = data.toString("utf8").replace(/\0+$/, ""); continue; }
+    at = next;
+    if (type === "L" || type === "K") {
+      if (size > PATH_MAX) throw new Error("tar: a long name or link is longer than PATH_MAX");
+      const value = data.toString("utf8").replace(/\0+$/, "");
+      if (type === "L") longName = value;
+      else longLink = value;
+      continue;
+    }
     if (type === "x" || type === "g") throw new Error("tar: pax headers are not supported");
     const prefix = text(h, 345, 155);
     const raw = longName ?? (prefix === "" ? text(h, 0, 100) : `${prefix}/${text(h, 0, 100)}`);
+    const linkname = longLink ?? text(h, 157, 100);
     longName = null;
+    longLink = null;
     // An archive of `.` — copyOut's form, `tar -cf - -C <dir> .` — carries
     // a root entry named "." or "./": the tree itself, not an entry in
     // it (listTree never emits one). Skip it; clean() below rightly
@@ -134,24 +167,28 @@ export function unpackTar(buf: Buffer): TarEntry[] {
     // Found by lima-check (Dec 7, 2026): every Lima job that finished
     // its session died here, in what the runner reports as the model
     // step, the first time unpackTar met a real tar archive.
-    if (raw === "." || raw === "./") { longLink = null; continue; }
+    if (raw === "." || raw === "./") continue;
     const path = clean(raw);
-    const mode = octal(h, 100, 8);
-    const linkname = longLink ?? text(h, 157, 100);
-    longLink = null;
-    if (type === "5") out.push({ path, type: "dir", mode });
-    else if (type === "2") out.push({ path, type: "link", mode, linkname });
+    const mode = octal(h, 100, 8, "mode");
+    // A device or FIFO is skipped, as copyTree skips it.
+    if (type === "3" || type === "4" || type === "6") continue;
+    let e: TarEntry;
+    if (type === "5") e = { path, type: "dir", mode };
+    else if (type === "2") e = { path, type: "link", mode, linkname };
     else if (type === "1") {
-      const target = byPath.get(linkname);
+      // GNU tar names the first copy, as archived: `./a` in an archive of `.`.
+      const target = byPath.get(clean(linkname));
       if (target?.data === undefined) throw new Error(`tar: hard link ${path} names ${linkname}, which is not in the archive`);
-      out.push({ path, type: "file", mode, data: target.data });
+      e = { path, type: "file", mode, data: target.data };
     } else if (type === "0" || type === "\0") {
-      const e: TarEntry = { path, type: "file", mode, data: Buffer.from(data) };
-      out.push(e);
+      e = { path, type: "file", mode, data };
       byPath.set(path, e);
     } else throw new Error(`tar: unsupported entry type ${JSON.stringify(type)}`);
+    total += e.data?.length ?? 0;
+    if (total > MAX_DATA) throw new Error("tar: the archive unpacks to more than MAX_DATA bytes");
+    out.push(e);
   }
-  return out;
+  throw new Error("tar: the archive does not end in two zero blocks");
 }
 
 // An archive path must stay inside the tree it is unpacked into.

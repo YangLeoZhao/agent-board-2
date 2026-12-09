@@ -236,6 +236,10 @@ describe("unpackTar refuses an archive that is not whole", () => {
     expect(() => unpackTar(whole.subarray(0, 512 + 600))).toThrow(/runs past the end/);
   });
 
+  test("data that is whole but whose padding is cut is refused", () => {
+    expect(() => unpackTar(file("a", "x").subarray(0, 513))).toThrow(/runs past the end/);
+  });
+
   test("a size larger than the archive is refused", () => {
     expect(() => unpackTar(tar(header({ name: "a", size: "77777777777\0" })))).toThrow(/runs past the end/);
   });
@@ -277,7 +281,8 @@ describe("unpackTar refuses an archive that is not whole", () => {
 
 describe("unpackTar bounds what an archive can make it hold", () => {
   test.each([["L", "name"], ["K", "link target"]] as const)("an %s record of PATH_MAX bytes is read, and one byte more is refused", (type, _) => {
-    const at = "a/".repeat(PATH_MAX / 2 - 1) + "b"; // PATH_MAX - 1 bytes, and the NUL
+    expect(PATH_MAX).toBe(4096); // Linux's
+    const at = "a/".repeat(2047) + "b"; // 4095 bytes, and the NUL
     const entry = type === "L" ? sym("x", "t") : sym("x", "");
     const got = unpackTar(tar(long(type, at), entry))[0]!;
     expect(type === "L" ? got.path : got.linkname).toBe(at);
@@ -285,7 +290,8 @@ describe("unpackTar bounds what an archive can make it hold", () => {
   });
 
   test("hard links may unpack to MAX_DATA bytes in all, and not one link more", () => {
-    const n = MAX_DATA / (1 << 20);
+    expect(MAX_DATA).toBe(1 << 30); // the archive's own bound, MAX_ARCHIVE
+    const n = 1024;
     const big = file("a", Buffer.alloc(1 << 20));
     const links = (k: number) => Array.from({ length: k }, (_, i) => hard(`l${i}`, "a"));
     expect(unpackTar(tar(big, ...links(n - 1)))).toHaveLength(n);
