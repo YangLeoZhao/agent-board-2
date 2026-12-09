@@ -227,7 +227,7 @@ export interface Usage {
 
 export interface Finding {
   path: string;
-  line: number;
+  line: number | null;
   text: string;
 }
 

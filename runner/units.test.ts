@@ -40,8 +40,43 @@ new file mode 100644
 `;
 
 describe("changedLines", () => {
-  test("names the new-side lines each file adds, and nothing for a deleted file", () => {
-    expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["new.ts", new Set([1, 2])]]));
+  test("names every touched file and the new-side lines each file adds", () => {
+    expect(changedLines(DIFF)).toEqual(new Map([["src/a.ts", new Set([2, 3, 12])], ["gone.ts", new Set()], ["new.ts", new Set([1, 2])]]));
+  });
+
+  test("records both names of a pure rename with empty line sets", () => {
+    const rename = "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n";
+    expect(changedLines(rename)).toEqual(new Map([["old.ts", new Set()], ["new.ts", new Set()]]));
+  });
+
+  test("does not invent bogus paths from a rename header whose midpoint splits on a space", () => {
+    const rename = [
+      "diff --git a/y b/zz b/wwwwww",
+      "similarity index 100%",
+      "rename from y",
+      "rename to zz b/wwwwww",
+      "",
+    ].join("\n");
+    expect(changedLines(rename)).toEqual(new Map([["y", new Set()], ["zz b/wwwwww", new Set()]]));
+  });
+
+  test("records binary, permission-only, and empty file diffs with empty line sets", () => {
+    const hunkless = [
+      "diff --git a/img/logo.png b/img/logo.png",
+      "Binary files a/img/logo.png and b/img/logo.png differ",
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "diff --git a/empty file.txt b/empty file.txt",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "",
+    ].join("\n");
+    expect(changedLines(hunkless)).toEqual(new Map([
+      ["img/logo.png", new Set()],
+      ["scripts/run.sh", new Set()],
+      ["empty file.txt", new Set()],
+    ]));
   });
 
   test("handles names with spaces (trailing tab) and C-quoted names", () => {
@@ -82,8 +117,9 @@ describe("parseReview", () => {
   const ok = (v: object) => expect(parseReview(JSON.stringify(v), lines)).toEqual(v);
   const bad = (text: string) => expect(parseReview(text, lines)).toBeNull();
 
-  test("accepts findings on changed lines", () => {
+  test("accepts findings on changed lines and file-level (line: null) findings on touched files", () => {
     ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x" }, { path: "new.ts", line: 2, text: "y" }] });
+    ok({ verdict: "changes", findings: [{ path: "gone.ts", line: null, text: "do not delete" }, { path: "src/a.ts", line: null, text: "whole file" }] });
     ok({ verdict: "approve", findings: [] });
   });
 
@@ -93,6 +129,7 @@ describe("parseReview", () => {
     bad(JSON.stringify({ verdict: "approve" }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "context line" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "gone.ts", line: 1, text: "deleted" }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "untouched.ts", line: null, text: "not in diff" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: "3", text: "x" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2001) }] }));
