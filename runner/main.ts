@@ -42,7 +42,13 @@ interface Deps {
   sandboxes: Sandboxes;
   modelToken: string;
   log: (line: string) => void;
-  limited?: { probeAt: number } | null; // when the next probe is due
+  limited?: Limited | null;
+}
+
+// When the next probe is due, and the model it probes: the failed job's.
+interface Limited {
+  probeAt: number;
+  model: string;
 }
 
 // The server answers a limited lease request at once, and counts a runner
@@ -156,7 +162,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
     });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
     if (result.failed_step === "account") {
-      d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000 };
+      d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model: g.inputs.model };
       d.log("runner: the model account failed its probe: limited");
     }
     for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
@@ -173,12 +179,12 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
 }
 
 // A limited runner takes no work, even if offered: the lease expires.
-async function limitedOnce(d: Deps, limited: { probeAt: number }, stop: AbortSignal): Promise<void> {
+async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promise<void> {
   const grant = await d.server.lease({ limited: true }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
   if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
   if (Date.now() >= limited.probeAt) {
     const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
-    if (token !== null && (await probeFresh(d.sandboxes, d.config, token, d.log, stop))) {
+    if (token !== null && (await probeFresh(d.sandboxes, d.config, limited.model, token, d.log, stop))) {
       d.modelToken = token;
       d.limited = null;
       return d.log("runner: the model account passed its probe: no longer limited");

@@ -1129,14 +1129,18 @@ describe("the model account", () => {
     expect(w.log.filter((l) => l.includes("probe"))).toEqual([]);
   }, T);
 
-  test("while limited, the probe repeats on the timer with the token file read again, and the first pass clears the limit on the next lease request", async () => {
+  test("while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request", async () => {
     const w = await world();
-    // The probe passes only on the token the file holds once it is replaced.
+    // The probe passes only on the token the file holds once it is replaced,
+    // and only on the model of the job that failed, not the config's build model.
     w.config((c) => {
       c.agent.probe_s = 1;
-      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`];
+      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && [ "$0" = review-model ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`, "{model}"];
+      c.models.review = "review-model";
+      c.prices["review-model"] = c.prices[c.models.build]!;
     });
-    w.grant("build", { exit: 1 });
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    w.grant("review", { exit: 1 }, { head_at_lease: head, pr_number: 57 }).inputs.model = "review-model";
     const replaced = waitFor(() => probes(w, "failed") >= 3).then(() => writeFileSync(join(w.dir, "model-token"), "new-model-token\n"));
     await w.run({ until: replaced.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
     expect(w.result.failed_step).toBe("account");

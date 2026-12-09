@@ -103,16 +103,17 @@ export async function probe(sandbox: Sandbox, config: Config, model: string, tok
   return ok;
 }
 
-// The probe on the timer, in a fresh sandbox. A sandbox that cannot be made
-// is a failed probe: the runner stays limited and tries again.
-export async function probeFresh(sandboxes: Sandboxes, config: Config, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean> {
+// The probe on the timer, in a fresh sandbox, on the model of the job that
+// failed. A sandbox that cannot be made is a failed probe: the runner stays
+// limited and tries again.
+export async function probeFresh(sandboxes: Sandboxes, config: Config, model: string, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean> {
   let sandbox: Sandbox | null = null;
   const kill = () => void sandbox?.destroy().catch(() => {});
   stop.addEventListener("abort", kill);
   try {
     sandbox = await sandboxes.create();
     if (stop.aborted) return false;
-    return await probe(sandbox, config, config.models.build, token, log);
+    return await probe(sandbox, config, model, token, log);
   } catch (e) {
     log(`runner: the probe could not run: ${e instanceof Error ? e.message : String(e)}`);
     return false;
