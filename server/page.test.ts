@@ -1,0 +1,343 @@
+// The status page in a real browser (Chromium, through playwright-core) against the
+// Worker of wrangler.toml's `main` in workerd, through miniflare. The test stands where
+// Cloudflare Access stands: it adds the owner's Access token to every request the
+// browser makes. Each command button is pressed twice at once, and the server's answer is
+// held while the page is checked: one command is sent, and nothing shows as done.
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Miniflare } from "miniflare";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Request } from "playwright-core";
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
+import { specHash } from "../core/step.ts";
+import { fp, sha } from "../core/test/fixture.ts";
+import { tempDir } from "../core/test/temp.ts";
+import { CLAIMS, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
+import { SCHEMA } from "./test/harness.ts";
+import { ROOT, modules } from "./test/modules.ts";
+import { ENV, gate } from "./test/world.ts";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
+const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
+const toml = (key: string, section = ""): unknown =>
+  JSON.parse(TOML.slice(TOML.indexOf(section)).match(new RegExp(`^${key} = (.*?)( #.*)?$`, "m"))![1]!);
+const MAIN = toml("main") as string;
+const CLASS = toml("class_name", "[[durable_objects.bindings]]") as string;
+const NOW = 4_102_444_800_000; // 2100: the object's alarm never fires during the test
+
+// The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
+const ENTRY = `
+import { worker } from "./${MAIN}";
+let now = ${NOW};
+const unused = () => Promise.reject(new Error("not called here"));
+const w = worker(
+  (env) => ({
+    github: { observePr: unused, observeMain: unused, mergePr: unused, updateBranch: unused, rerunCi: unused, postStatus: unused, changedLines: unused, mintToken: unused },
+    alerts: { notify: unused },
+    clock: { now: () => now },
+    env: { config: env.CONFIG, prompts: env.PROMPTS },
+    schema: env.SCHEMA,
+    config_hash: "c".repeat(64),
+  }),
+  (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
+);
+export default { fetch: w.fetch };
+export class ${CLASS} extends w.FactoryObject {
+  async fetch(req) {
+    if (new URL(req.url).pathname !== "/test/submit") return super.fetch(req);
+    now += 1000;
+    return Response.json(await this.factory.submit({ ts: now, ...(await req.json()) }));
+  }
+}
+`;
+
+let mf: Miniflare;
+let origin: string;
+let jwt: string;
+let browser: Browser;
+let keyNo = 0;
+// Miniflare's own directory goes in one of ours, which afterAll removes (server/workerd.test.ts).
+const tmp = mkdtempSync(join(tmpdir(), "page-test-"));
+
+// The owner's command line, beside the page: to set up a ticket, or change it underneath.
+async function api(method: string, path: string, body?: unknown): Promise<any> {
+  const res = await mf.dispatchFetch(`http://factory${path}`, {
+    method, headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": `api-${++keyNo}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return res.json();
+}
+const submit = (event: object) => mf.dispatchFetch("http://factory/test/submit", { method: "POST", body: JSON.stringify(event) });
+const logged = async (kind: string): Promise<any[]> => (await api("GET", "/events")).events.filter((e: { kind: string }) => e.kind === kind);
+
+async function ticket(title = "Add a thing", body = "Make it so."): Promise<number> {
+  return (await api("POST", "/tickets", { title, body })).ticket;
+}
+
+beforeAll(async () => {
+  const { privateKey, jwk } = await keyPair("k1");
+  jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, { ...CLAIMS, iat: NOW / 1000, nbf: NOW / 1000 - 1, exp: NOW / 1000 + 3600 });
+  const auth = await ownerAuth(async () => [jwk]);
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    mf = new Miniflare({
+      modules: [{ type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY }, ...modules(MAIN)],
+      modulesRoot: ROOT,
+      compatibilityDate: toml("compatibility_date") as string,
+      compatibilityFlags: toml("compatibility_flags") as string[],
+      durableObjects: { [toml("name", "[[durable_objects.bindings]]") as string]: { className: CLASS, useSQLite: true } },
+      bindings: {
+        CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: [jwk], OWNER_HASH: auth.token_hash,
+        ISSUER: auth.access.issuer, AUDIENCE: auth.access.audience, EMAIL: auth.access.email,
+      },
+      host: "127.0.0.1",
+      port: 0,
+    });
+  } finally {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+  }
+  origin = (await mf.ready).origin;
+  // The browser bundled with playwright-core where it is installed; else the machine's Chrome (CI's runner image has one).
+  browser = await chromium.launch(existsSync(chromium.executablePath()) ? {} : { channel: "chrome" });
+});
+
+afterAll(async () => {
+  try {
+    await browser?.close();
+    await mf?.dispose();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+interface Opened {
+  page: Page;
+  commands: Request[]; // every request the page made that was not a read
+  errors: string[];
+}
+
+async function open(options: { signedIn?: boolean; width?: number } = {}): Promise<Opened> {
+  const context: BrowserContext = await browser.newContext({
+    viewport: { width: options.width ?? 1000, height: 800 },
+    extraHTTPHeaders: options.signedIn === false ? {} : { "cf-access-jwt-assertion": jwt },
+  });
+  context.setDefaultTimeout(5_000); // a page that never draws fails fast
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const commands: Request[] = [];
+  const errors: string[] = [];
+  page.on("request", (r) => {
+    if (r.headers().authorization !== undefined) errors.push(`a request carried a credential: ${r.url()}`);
+    if (r.method() !== "GET") commands.push(r);
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.goto(origin);
+  if (options.signedIn !== false) await page.locator("#tickets").waitFor();
+  return { page, commands, errors };
+}
+
+const card = (page: Page, id: number): Locator => page.locator(`li.ticket[data-ticket="${id}"]`);
+const answer = (page: Page) => page.locator("#answer").textContent();
+
+// Presses `button` twice at once, with the server's answer to `path` held until the page
+// has been checked by `meanwhile`. Returns the commands the page sent.
+async function pressTwice(o: Opened, button: Locator, path: string, meanwhile: () => Promise<void>): Promise<Request[]> {
+  const held = gate();
+  const answered: number[] = [];
+  await o.page.route(`${origin}${path}`, async (route) => {
+    const res = await route.fetch(); // the server has taken the command...
+    answered.push(res.status());
+    await held.promise; // ...and the page has not heard
+    await route.fulfill({ response: res });
+  });
+  const before = o.commands.length;
+  await button.click({ clickCount: 2 });
+  await expect.poll(() => answered.length).toBe(1);
+  await new Promise((r) => setTimeout(r, 100)); // time for a second command, were one coming
+  expect(await answer(o.page)).toMatch(/^Sending: /);
+  await meanwhile();
+  held.open();
+  await expect.poll(() => answer(o.page)).toMatch(/^Done: /);
+  return o.commands.slice(before);
+}
+
+test("the page and its script are served with a strict policy, and hold no credential", async () => {
+  const html = await fetch(origin);
+  expect(html.status).toBe(200);
+  expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  const policy = html.headers.get("content-security-policy")!;
+  for (const d of ["default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "require-trusted-types-for 'script'"]) {
+    expect(policy).toContain(d);
+  }
+  expect(policy).not.toContain("unsafe");
+  const js = await fetch(`${origin}/page.js`);
+  expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+  const source = (await html.text()) + (await js.text());
+  expect(source).not.toMatch(/authorization|bearer|cf-access|token|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\son[a-z]+=/i);
+  expect((await fetch(`${origin}/tickets`)).status).toBe(401); // the data stays behind the owner's door
+
+  const o = await open({ signedIn: false });
+  await expect.poll(() => o.page.locator("#main").textContent()).toBe("Could not read the factory: not signed in");
+});
+
+test("approve sends one command with the hash of the text shown, and shows nothing as done before the answer", async () => {
+  const id = await ticket("Approve me", "line one\nline two");
+  const o = await open();
+  const c = card(o.page, id);
+  expect(await c.locator(".phase").textContent()).toBe("idle");
+  expect(await c.locator(".waiting").textContent()).toBe("owner:approve");
+  const shown = { title: (await c.locator(".title").textContent())!, body: (await c.locator(".body").textContent())! };
+  const sent = await pressTwice(o, c.locator('[data-command^="approve"]'), `/tickets/${id}/approve`, async () => {
+    expect(await c.locator(".phase").textContent()).toBe("idle");
+  });
+  expect(sent.map((r) => [r.method(), new URL(r.url()).pathname])).toEqual([["POST", `/tickets/${id}/approve`]]);
+  expect(JSON.parse(sent[0]!.postData()!)).toEqual({ spec_hash: specHash(shown.title, shown.body) });
+  expect((await logged("Approved")).filter((e) => e.ticket_id === id)).toMatchObject([{ rejected: null }]);
+  await expect.poll(() => c.locator(".phase").textContent()).toBe("build");
+  expect(await c.locator(".waiting").textContent()).toBe("runner:none-online");
+  expect(await c.locator(".events").textContent()).toContain("Approved by owner:");
+  expect(o.errors).toEqual([]);
+});
+
+test("stop sends one command, and the page shows the ticket held", async () => {
+  const id = await ticket();
+  await api("POST", `/tickets/${id}/approve`, { spec_hash: (await api("GET", `/tickets/${id}`)).ticket.spec_hash });
+  const o = await open();
+  const c = card(o.page, id);
+  expect(await c.locator(".phase").textContent()).toBe("build");
+  const sent = await pressTwice(o, c.locator('[data-command^="stop"]'), `/tickets/${id}/stop`, async () => {
+    expect(await c.locator(".phase").textContent()).toBe("build");
+  });
+  expect(sent).toHaveLength(1);
+  expect((await logged("Stopped")).filter((e) => e.ticket_id === id)).toMatchObject([{ rejected: null }]);
+  await expect.poll(() => c.locator(".phase").textContent()).toBe("hold");
+  expect(await c.locator(".waiting").textContent()).toBe("owner:approve (stopped)");
+  expect(o.errors).toEqual([]);
+});
+
+test("halt and resume each send one command, and the page shows the factory halted, then running", async () => {
+  const id = await ticket();
+  await api("POST", `/tickets/${id}/approve`, { spec_hash: (await api("GET", `/tickets/${id}`)).ticket.spec_hash });
+  const o = await open();
+  const state = o.page.locator("#factory .state");
+  expect(await state.textContent()).toBe("Running");
+  const halted = await pressTwice(o, o.page.locator('[data-command="halt"]'), "/factory/halt", async () => {
+    expect(await state.textContent()).toBe("Running");
+  });
+  expect(halted).toHaveLength(1);
+  await expect.poll(() => state.textContent()).toBe("Halted: owner");
+  expect(await card(o.page, id).locator(".waiting").textContent()).toBe("owner:resume (owner)");
+
+  const resumed = await pressTwice(o, o.page.locator('[data-command="resume"]'), "/factory/resume", async () => {
+    expect(await state.textContent()).toBe("Halted: owner");
+  });
+  expect(resumed).toHaveLength(1);
+  await expect.poll(() => state.textContent()).toBe("Running");
+  expect([(await logged("Halted")).length, (await logged("Resumed")).length]).toEqual([1, 1]);
+  expect(o.errors).toEqual([]);
+});
+
+test("acknowledge sends one command, and the page shows the fault acknowledged", async () => {
+  await submit({ actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "effect-failed", subject: "effect:99", detail: {} } });
+  const fault = (await api("GET", "/faults")).faults.find((f: { subject: string }) => f.subject === "effect:99");
+  const o = await open();
+  const item = o.page.locator(`li.fault[data-fault="${fault.id}"]`);
+  const sent = await pressTwice(o, item.locator("button"), `/faults/${fault.id}/ack`, async () => {
+    expect(await item.textContent()).not.toContain("acknowledged");
+  });
+  expect(sent).toHaveLength(1);
+  await expect.poll(() => item.textContent()).toContain("(acknowledged)");
+  expect(await item.locator("button").count()).toBe(0);
+  expect(o.errors).toEqual([]);
+});
+
+test("a ticket shows its budgets and a link to its pull request", async () => {
+  const id = await ticket();
+  await api("POST", `/tickets/${id}/approve`, { spec_hash: (await api("GET", `/tickets/${id}`)).ticket.spec_hash });
+  const ev = (actor: string, kind: string, payload: object) => submit({ actor, ticket_id: null, dedup: null, kind, payload });
+  // A runner takes the build and reports a push to PR 77, as World.push (server/test/world.ts) does.
+  await ev("owner:leo", "RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) });
+  await ev("github", "MainObserved", { main_sha: sha("m0"), ci: "pass" });
+  const t = (await api("GET", `/tickets/${id}`)).ticket;
+  const token = (await api("GET", "/factory")).factory.next_token;
+  await ev("runner:1", "LeaseGranted", { job: t.job_id, runner: 1, token, head_at_lease: null, main_sha: sha("m0") });
+  const head = sha(`head-${id}`);
+  const observation = {
+    pr_number: 77, state: "open", merged: false, merge_sha: null, base_ref: ENV.config.repo.main, head_ref: t.branch, head_sha: head,
+    main_sha: sha("m0"), behind_by: 0, diff_fp: fp(head), files: [], owner_lane: false, owner_review: null, ci: { sha: head, state: "pending", runs: [] },
+  };
+  await ev("runner:1", "JobReported", {
+    job: t.job_id, token, runner: 1, result: { pushed: head, pr_number: 77, failed_step: null, note: null, usage: null }, observation, diff: null,
+  });
+  const o = await open();
+  const c = card(o.page, id);
+  expect(await c.locator(".phase").textContent()).toBe("ci");
+  expect(await c.locator(".budgets").textContent()).toBe(`rework 0/${ENV.config.budgets.max_work}, retries 0/${ENV.config.budgets.max_env} · PR #77`);
+  expect(await c.locator(".budgets a").getAttribute("href")).toBe(`https://github.com/${ENV.config.repo.name}/pull/77`);
+  expect(o.errors).toEqual([]);
+});
+
+test("approving after the text changed underneath shows the refusal and the new text", async () => {
+  const id = await ticket("The old text", "old body");
+  const o = await open();
+  const c = card(o.page, id);
+  expect(await c.locator(".title").textContent()).toBe("The old text");
+  const { version } = (await api("GET", `/tickets/${id}`)).ticket;
+  await api("PUT", `/tickets/${id}`, { version, title: "The new text", body: "new body" });
+  await c.locator('[data-command^="approve"]').click();
+  await expect.poll(() => answer(o.page)).toMatch(/^Refused: /);
+  const approved = (await logged("Approved")).filter((e) => e.ticket_id === id);
+  expect(approved).toHaveLength(1);
+  expect(approved[0].payload.spec_hash).toBe(specHash("The old text", "old body"));
+  expect(await answer(o.page)).toBe(`Refused: approve T${id}. rejected: ${approved[0].rejected}; why: hash.`);
+  await expect.poll(() => c.locator(".title").textContent()).toBe("The new text");
+  expect(await c.locator(".body").textContent()).toBe("new body");
+  expect(await c.locator(".phase").textContent()).toBe("idle");
+  // Approved again, it approves the new text: the hash sent is the one read with what is shown now.
+  await c.locator('[data-command^="approve"]').click();
+  await expect.poll(() => answer(o.page)).toMatch(/^Done: /);
+  expect(JSON.parse(o.commands.at(-1)!.postData()!)).toEqual({ spec_hash: specHash("The new text", "new body") });
+  await expect.poll(() => c.locator(".phase").textContent()).toBe("build");
+  expect(o.errors).toEqual(["Failed to load resource: the server responded with a status of 409 (Conflict)"]); // the browser's own log of the 409
+});
+
+test("text from the server is shown as text: markup in a ticket is never run or drawn", async () => {
+  const title = `<img src=x onerror="window.owned=1"><b id="bold">bold</b>`;
+  const body = `</pre><script>window.owned=2</script><a id="link" href="javascript:window.owned=3">x</a>`;
+  const id = await ticket(title, body);
+  const o = await open();
+  const c = card(o.page, id);
+  expect(await c.locator(".title").textContent()).toBe(title);
+  expect(await c.locator(".body").textContent()).toBe(body);
+  expect(await o.page.locator("img, script:not([src]), #bold, #link").count()).toBe(0);
+  expect(await o.page.evaluate("window.owned")).toBeUndefined();
+  expect(o.errors).toEqual([]);
+});
+
+test("at a phone's width nothing overflows sideways, and every button can be pressed", async () => {
+  const id = await ticket(`A long title ${"without-any-break-".repeat(12)}`, `${"x".repeat(400)}\n${"word ".repeat(80)}`);
+  await submit({ actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "effect-failed", subject: "effect:phone", detail: {} } });
+  const o = await open({ width: 390 });
+  await card(o.page, id).waitFor();
+  // No element reaches past the viewport's right edge, and none scrolls sideways inside itself.
+  const wide = `[...document.querySelectorAll("body *")]
+    .filter((e) => e.getBoundingClientRect().right > innerWidth || e.scrollWidth > e.clientWidth + 1).map((e) => e.tagName)`;
+  expect(await o.page.evaluate(`[document.documentElement.scrollWidth, innerWidth, ${wide}]`)).toEqual([390, 390, []]);
+  const buttons = await o.page.locator("button").all();
+  expect(buttons.length).toBeGreaterThan(3);
+  for (const b of buttons) {
+    await b.scrollIntoViewIfNeeded();
+    const box = (await b.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await b.click({ trial: true }); // visible, enabled, and the topmost element at its centre
+  }
+  const shot = process.env.PAGE_SCREENSHOT;
+  await o.page.screenshot({ path: shot ?? join(tempDir("page-"), "phone.png"), fullPage: true });
+  expect(o.errors).toEqual([]);
+});

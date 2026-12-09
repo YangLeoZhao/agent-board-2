@@ -5,31 +5,20 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { stripTypeScriptTypes } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { SCHEMA } from "./test/harness.ts";
 import { CLAIMS, NOW, OWNER_TOKEN, ownerAuth, keyPair, sign } from "./test/access.ts";
 import { ENV } from "./test/world.ts";
+import { ROOT, modules } from "./test/modules.ts";
 
-const ROOT = new URL("..", import.meta.url).pathname;
 const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
 const toml = (key: string, section = ""): unknown =>
   JSON.parse(TOML.slice(TOML.indexOf(section)).match(new RegExp(`^${key} = (.*?)( #.*)?$`, "m"))![1]!);
 const MAIN = toml("main") as string;
 const CLASS = toml("class_name", "[[durable_objects.bindings]]") as string;
-
-function modules(path: string, out = new Map<string, string>()): Map<string, string> {
-  const js = stripTypeScriptTypes(readFileSync(join(ROOT, path), "utf8"));
-  out.set(path, js);
-  for (const [, spec] of js.matchAll(/from "(\.{1,2}\/[^"]+)"/g)) {
-    const dep = relative(ROOT, join(ROOT, dirname(path), spec!));
-    if (!out.has(dep)) modules(dep, out);
-  }
-  return out;
-}
 
 // The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
 const ENTRY = `
@@ -85,7 +74,7 @@ beforeAll(async () => {
     mf = new Miniflare({
       modules: [
         { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
-        ...[...modules(MAIN)].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
+        ...modules(MAIN),
       ],
       modulesRoot: ROOT,
       compatibilityDate: toml("compatibility_date") as string,
