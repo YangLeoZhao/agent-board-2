@@ -1350,59 +1350,6 @@ Protecting a branch of a private repository needs a paid GitHub plan. That is
 `DESIGN.md`'s open decision 1, and it still decides whether this section
 applies as written.
 
-### 10.2 What the server reads and writes
-
-<!-- delete-when: server/github/observe.ts -->
-
-| Purpose | Call | As |
-|---|---|---|
-| PR state, head, base, merged | get a pull request | reviewer App |
-| Behind main, changed files, patches | compare `main...head` | reviewer App |
-| CI on a commit | list check runs and statuses for a ref | reviewer App |
-| Owner approval | list reviews for a pull request | reviewer App |
-| Owner paths | get `CODEOWNERS` from main, never from the PR | reviewer App |
-| Approve at a SHA | create a review | reviewer App |
-| Merge at a SHA | merge a pull request, naming `sha` | reviewer App |
-| Bring main into a branch | merge a branch | builder App |
-| Run CI again | rerun failed jobs of a workflow run | reviewer App |
-| Status and findings | create a commit status, create a PR comment | reviewer App |
-| Tokens for runners | create an installation token, limited to one repository and to the permissions the job kind needs | builder App |
-
-**CI state for a head.** For each name in `required_checks`, take the latest
-check run or status with that name on the head.
-
-| If | State |
-|---|---|
-| any is missing or not completed | `pending` |
-| otherwise, any concluded `failure` | `fail` |
-| otherwise, any concluded `timed_out`, `cancelled`, `startup_failure`, `stale` or `action_required` | `error` |
-| otherwise | `pass` |
-
-`fail` means a run judged the code and said no. `error` means no judgment was
-made. That distinction is mechanical, and it is what decides between the work
-budget and the environment budget.
-
-### 10.3 The diff fingerprint
-
-<!-- delete-when: server/github/observe.ts -->
-
-`diff_fp` identifies "the PR's own changes", independent of which main they sit
-on. It decides whether an approval given at one commit still covers another.
-
-It is the SHA-256 of, for each changed file in `compare main...head`, sorted by
-name: the status, the name, the previous name, and the patch with the line
-numbers removed from every hunk header. A binary file contributes its blob id.
-Merging main into the branch changes the head SHA and the line numbers, and
-leaves the fingerprint alone.
-
-If GitHub truncates the comparison, the fingerprint is null. A null
-fingerprint equals nothing, so it fails closed: the review is asked for again.
-The build's diff limits keep ordinary PRs far below GitHub's truncation limits.
-
-It is used in three places: an owner approval counts only if its commit has
-the current fingerprint, a branch update keeps the review only if the
-fingerprint is unchanged, and `rev_fp` records what a review approved.
-
 ---
 
 ## 11. Observability
