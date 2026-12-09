@@ -6,6 +6,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 
 const CORE_DIR = resolve(new URL("..", import.meta.url).pathname);
@@ -100,15 +101,31 @@ export function checkRuntimeReads(file: string, src: string): string[] {
     if (strMatch !== null) {
       const raw = strMatch[1]!;
       if (raw.startsWith("http://") || raw.startsWith("https://")) continue;
-      if (callee === "new URL" && arg1 !== "" && arg1 !== "import.meta.url") {
-        // Base is `root` (or another base URL) — resolve against repo root.
-        const target = raw.startsWith("/") ? raw : resolve(REPO_ROOT, raw);
+      if (callee === "new URL") {
+        // Resolve with WHATWG URL semantics so percent-encoded dot/slash segments (%2e%2e, %2f)
+        // and file:// URLs are normalized identically to Node's runtime `new URL(...)`.
+        const base =
+          arg1 !== "" && arg1 !== "import.meta.url"
+            ? pathToFileURL(`${REPO_ROOT}/`)
+            : pathToFileURL(file);
+        let target: string;
+        try {
+          const parsed = new URL(raw, base);
+          if (parsed.protocol !== "file:") {
+            violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+            continue;
+          }
+          target = resolve(fileURLToPath(parsed));
+        } catch {
+          violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+          continue;
+        }
+        if (target === REPO_ROOT) continue; // locating repo root
         if (!allowedTarget(target)) {
-          violations.push(`${relFile} -> ${callee}(${arg0}, ${arg1})`);
+          violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
         }
       } else {
         const target = raw.startsWith("/") ? raw : resolve(dirname(file), raw);
-        if (callee === "new URL" && target === REPO_ROOT) continue; // locating repo root
         if (!allowedTarget(target)) {
           violations.push(`${relFile} -> ${callee}(${arg0})`);
         }
@@ -122,7 +139,8 @@ export function checkRuntimeReads(file: string, src: string): string[] {
       const body = tmplMatch[1]!;
       const allowedPrefix =
         body.startsWith("core/") || body.startsWith("spec/") || body.startsWith(".tlc/graph/");
-      if (!allowedPrefix || body.includes("..")) {
+      // Reject traversal (`..`), percent-encoding (`%2e%2e`, `%2f`), and backslashes.
+      if (!allowedPrefix || body.includes("..") || body.includes("%") || body.includes("\\")) {
         violations.push(`${relFile} -> ${callee}(${arg0})`);
       }
       continue;
@@ -207,6 +225,12 @@ describe("core/ import and runtime-read isolation", () => {
 
     // Plant 4: computed path argument
     expect(checkRuntimeReads(fakeFile, "readFileSync(somePath, 'utf8');")).toHaveLength(1);
+
+    // Plant 5: WHATWG URL percent-encoded traversal (%2e%2e) in string and template literals
+    expect(checkRuntimeReads(fakeFile, 'new URL("core/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'new URL("spec/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, "new URL(`core/%2e%2e/${x}`, root);")).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'new URL("file:///etc/passwd", root);')).toHaveLength(1);
 
     // Allowed conformance patterns still pass
     expect(checkRuntimeReads(fakeFile, `
