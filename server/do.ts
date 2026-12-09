@@ -252,7 +252,7 @@ export class Factory {
     // if there is one (the subjects of faults.ts); the rest wait for theirs.
     const failed = db.exec(`SELECT *, (SELECT id FROM faults WHERE class = 'effect-failed'
         AND subject = CASE effects.kind WHEN 'Notify' THEN 'effect:Notify' ELSE 'effect:' || effects.id END
-        AND raised_seq > COALESCE(effects.result_seq, effects.created_seq) ORDER BY raised_seq LIMIT 1) AS raised
+        AND raised_seq > COALESCE(effects.result_seq, effects.created_seq) LIMIT 1) AS raised
       FROM effects WHERE state = 'failed' AND fault_id IS NULL ORDER BY id`);
     for (const r of failed) if (r.raised !== null) db.exec("UPDATE effects SET fault_id = ? WHERE id = ?", [r.raised!, r.id!]);
     return {

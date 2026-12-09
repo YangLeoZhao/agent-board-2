@@ -186,6 +186,18 @@ test("an archived ticket still waiting on the owner raises its wait fault", asyn
   expect(Object.values(w.state.faults).map((f) => [f.class, f.subject])).toContainEqual(["wait-approve", `T${t}`]);
 });
 
+test("a ticket merged outside and archived before the alarm saw it still raises merged-outside", async () => {
+  const w = await new World().start();
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  await w.send("PrObserved", w.sync(t, { state: "closed", merged: true, merge_sha: sha("outside") }), "github");
+  await w.send("TicketArchived", { ticket: t });
+  await w.alarm();
+  expect(w.events("FaultRaised").map((e) => [e.payload.class, e.payload.subject])).toEqual([["merged-outside", `T${t}`]]);
+});
+
 test("a fault resolved while its first alert is still opening the issue: the resolution waits, and closes it", async () => {
   const w = await new World().start();
   const open = gate();

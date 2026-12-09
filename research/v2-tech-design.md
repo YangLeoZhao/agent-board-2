@@ -711,13 +711,13 @@ there and is carried out on restart.
 | `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is §4.3 |
 | `ticket_id` | int? | |
 | `payload` | json | Everything needed to carry it out, including the SHAs it is pinned to |
-| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This and the four below are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
+| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This, `attempts`, `due`, `error`, `result_seq` and `started_at` are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
 | `attempts` | int | |
 | `due` | ts | Not before this time. Backoff sets it |
 | `error` | text? | A code, never free text: `call-failed` (the call rejected, or passed its deadline), `answer-failed` (`apply` threw on its answer) |
 | `created_seq` | seq | The event that produced it |
 | `result_seq` | seq? | The event that recorded its result |
-| `started_at` | ts? | When its last attempt started, written by the executor with `state` and, like it, not logged. A `RerunCi`'s is when the rerun was sent: the CI timeout of its head counts from it, so the time survives a restart |
+| `started_at` | ts? | When its last attempt started. A `RerunCi`'s is when the rerun was sent: the CI timeout of its head counts from it, so the time survives a restart |
 | `fault_id` | int? | Once `failed`: the `effect-failed` fault raised for it (§3.12). Set by the alarm's fault read (`server/do.ts`), not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`). The read visits only failed effects without one |
 
 **States.**

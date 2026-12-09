@@ -404,6 +404,20 @@ describe("the CI timeout", () => {
     expect(w.events("CiTimedOut")).toHaveLength(1);
   });
 
+  test("a rerun whose call is still out holds back the timeout of its head", async () => {
+    const [w, t] = await pending();
+    await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github"); // CiRetry: a rerun
+    const out = gate();
+    w.github.gates.rerunCi = out.promise;
+    await w.factory.alarm(); // the rerun's call goes out, and stays out
+    w.clock.advance(ENV.config.timers.ci_timeout_s * S + 60 * S);
+    await w.factory.alarm();
+    delete w.github.gates.rerunCi;
+    out.open();
+    await w.factory.settled();
+    expect(w.events("CiTimedOut")).toEqual([]);
+  });
+
   test("a rerun held back for an older head does not hold back the timeout of the head pushed since", async () => {
     const [w, t] = await pending();
     await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github"); // a rerun for A
