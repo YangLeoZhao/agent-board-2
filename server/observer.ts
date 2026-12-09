@@ -8,7 +8,7 @@
 import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { FactoryRow, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
-import { apply, byId, factoryRow, preview, type Incoming } from "./store.ts";
+import { UNSETTLED, apply, byId, factoryRow, preview, type Incoming } from "./store.ts";
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
@@ -48,14 +48,13 @@ export class Observer {
 
   // When main is next read on its own, if it is: while a ticket is busy.
   mainDueAt(): Ts | null {
-    const unsettled = "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
-    const busy = this.x.db.exec(`SELECT 1 FROM tickets WHERE ${unsettled} AND phase IN (${[...BUSY].map((p) => `'${p}'`).join(", ")}) LIMIT 1`);
+    const busy = this.x.db.exec(`SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase IN (${[...BUSY].map((p) => `'${p}'`).join(", ")}) LIMIT 1`);
     return busy.length > 0 ? this.mainAt : null;
   }
 
   // Starts the readings that are due. Each runs on its own (`spawn`).
   start(now: Ts, spawn: (work: () => Promise<unknown>) => void): void {
-    for (const t of Object.values(byId<TicketRow>(this.x.db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND observe_due IS NOT NULL)"))) {
+    for (const t of Object.values(byId<TicketRow>(this.x.db, "tickets", "pr = 'open' AND observe_due IS NOT NULL"))) {
       if ((this.dueAt(t) ?? Infinity) <= now) spawn(() => this.readPr(t, now));
     }
     if ((this.mainDueAt() ?? Infinity) <= now) spawn(() => this.readMain());
