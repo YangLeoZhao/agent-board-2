@@ -101,6 +101,11 @@ export function checkRuntimeReads(file: string, src: string): string[] {
     if (strMatch !== null) {
       const raw = strMatch[1]!;
       if (raw.startsWith("http://") || raw.startsWith("https://")) continue;
+      // Reject any backslash escape (`\\`, `\x2e`, `\u002e`) in path literals.
+      if (raw.includes("\\")) {
+        violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+        continue;
+      }
       if (callee === "new URL") {
         // Resolve with WHATWG URL semantics so percent-encoded dot/slash segments (%2e%2e, %2f)
         // and file:// URLs are normalized identically to Node's runtime `new URL(...)`.
@@ -226,11 +231,13 @@ describe("core/ import and runtime-read isolation", () => {
     // Plant 4: computed path argument
     expect(checkRuntimeReads(fakeFile, "readFileSync(somePath, 'utf8');")).toHaveLength(1);
 
-    // Plant 5: WHATWG URL percent-encoded traversal (%2e%2e) in string and template literals
+    // Plant 5: WHATWG URL percent-encoded traversal (%2e%2e) and backslash/JS escapes in literals
     expect(checkRuntimeReads(fakeFile, 'new URL("core/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'new URL("spec/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, "new URL(`core/%2e%2e/${x}`, root);")).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'new URL("file:///etc/passwd", root);')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'new URL("core\\\\..\\\\server\\\\schema.sql", root);')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'new URL("core/\\x2e\\x2e/server/schema.sql", root);')).toHaveLength(1);
 
     // Allowed conformance patterns still pass
     expect(checkRuntimeReads(fakeFile, `
