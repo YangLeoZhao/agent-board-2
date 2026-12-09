@@ -64,8 +64,8 @@ jobs:
       - run: npx tsc --noEmit
       - run: scripts/vitest-tmp.sh
       # The tests that force the local sandbox, run as scripts/lima-check runs
-      # them (issue #124). One that forces it without the [local] mark fails above.
-      - run: RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts -t '\[local\]$'
+      # them (issue #124), and the guards that fail on one without the [local] mark.
+      - run: RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
