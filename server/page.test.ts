@@ -367,25 +367,38 @@ test("at a phone's width nothing overflows sideways, and every button can be pre
   expect(o.errors).toEqual([]);
 });
 
-vitest("which browser: the bundled one if present, else Chrome; none fails in CI and skips elsewhere", async () => {
+vitest("which browser: the bundled one if it launches, else Chrome; none fails in CI and skips elsewhere", async () => {
   const fake = {} as Browser;
-  const said: string[] = [];
-  const tried: unknown[] = [];
-  const finder = (ci: boolean, has: boolean, works: boolean) => ({
-    ci, bundled: "/b/chrome", has: () => has, say: (l: string) => void said.push(l),
-    launch: async (o: object) => (tried.push(o), works ? fake : Promise.reject(new Error("Executable doesn't exist\nmore"))),
-  });
-  expect(await launchBrowser(finder(true, true, true))).toBe(fake);
-  expect(await launchBrowser(finder(true, false, true))).toBe(fake);
-  expect(tried).toEqual([{}, { channel: "chrome" }]);
-  await expect(launchBrowser(finder(true, false, false))).rejects.toThrow(
-    "no browser for the status page's test: looked for playwright-core's Chromium at /b/chrome, then the installed Google Chrome; the installed Google Chrome (channel \"chrome\") failed: Executable doesn't exist");
-  expect(said).toEqual([]);
-  const why = await launchBrowser(finder(false, false, false));
-  expect(why).toMatch(/^no browser for the status page's test: looked for /);
-  expect(said).toEqual([`SKIPPED server/page.test.ts: ${why}`]);
+  let said: string[] = [];
+  let tried: unknown[] = [];
+  // `bundled` and `chrome`: whether each launches; `has`: whether the bundled one is installed.
+  const finder = (ci: boolean, has: boolean, bundled: boolean, chrome: boolean) => {
+    said = [];
+    tried = [];
+    return {
+      ci, bundled: "/b/chrome", has: () => has, say: (l: string) => void said.push(l),
+      launch: async (o: { channel?: string }) => {
+        tried.push(o);
+        if (o.channel === "chrome" ? chrome : bundled) return fake;
+        throw new Error(`${o.channel ?? "bundled"} would not start\nmore`);
+      },
+    };
+  };
+  expect([await launchBrowser(finder(true, true, true, true)), tried]).toEqual([fake, [{}]]);
+  expect([await launchBrowser(finder(true, false, true, true)), tried]).toEqual([fake, [{ channel: "chrome" }]]);
+  // Installed but will not launch: Chrome is tried next.
+  expect([await launchBrowser(finder(true, true, false, true)), tried]).toEqual([fake, [{}, { channel: "chrome" }]]);
+  expect([await launchBrowser(finder(false, true, false, true)), said]).toEqual([fake, []]);
+  // Neither: each attempt is named. CI fails; elsewhere the reason is the skip.
+  const both = `no browser for the status page's test. playwright-core's Chromium at /b/chrome: bundled would not start; the installed Google Chrome (channel "chrome"): chrome would not start`;
+  await expect(launchBrowser(finder(true, true, false, false))).rejects.toThrow(both);
+  expect([tried, said]).toEqual([[{}, { channel: "chrome" }], []]);
+  await expect(launchBrowser(finder(true, false, false, false))).rejects.toThrow(
+    `no browser for the status page's test. playwright-core's Chromium at /b/chrome: not installed; the installed Google Chrome (channel "chrome"): chrome would not start`);
+  expect(await launchBrowser(finder(false, true, false, false))).toBe(both);
+  expect(said).toEqual([`SKIPPED server/page.test.ts: ${both}`]);
 });
 
-vitest("CI counts as set unless it is missing, empty or false", () => {
-  expect([undefined, "", "false", "true", "1", "yes"].map(ciSet)).toEqual([false, false, false, true, true, true]);
+vitest("CI counts as set unless it is missing, empty, 0 or false", () => {
+  expect([undefined, "", "0", "false", "FALSE", "true", "1", "yes"].map(ciSet)).toEqual([false, false, false, false, false, true, true, true]);
 });
