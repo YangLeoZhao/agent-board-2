@@ -69,7 +69,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 // §3.12
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
-  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck",
+  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
@@ -448,6 +448,7 @@ export interface GitHubGrant {
 
 export interface LeaseRequest {
   limited: boolean;
+  config_hash?: Hash;
 }
 
 // The 200 answer to a lease request. No work is a 204 with no body.

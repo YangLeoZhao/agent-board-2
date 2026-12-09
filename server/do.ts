@@ -40,7 +40,7 @@ export const deadline = (j: JobRow): Ts =>
 export class Factory {
   readonly x: Ctx;
   private readonly schema: string;
-  private readonly config_hash: Hash;
+  readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private readonly observer: Observer;
   private readonly out = new Set<Promise<void>>(); // work in the background
@@ -69,6 +69,8 @@ export class Factory {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
       });
+    } else {
+      db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
     await this.schedule();

@@ -224,7 +224,7 @@ CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   class         TEXT NOT NULL CHECK (class IN
                 ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck')),
+                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch')),
   subject       TEXT NOT NULL,
   detail        TEXT NOT NULL,
   raised_seq    INTEGER NOT NULL,

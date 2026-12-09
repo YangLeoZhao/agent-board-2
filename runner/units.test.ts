@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
@@ -5,12 +6,15 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { CONFIG } from "../core/test/fixture.ts";
+import { tempDir } from "../core/test/temp.ts";
 import { fillTemplate, runAgent } from "./agent.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
-import { sleep } from "./main.ts";
+import { main, sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
+import { HttpServer } from "./server.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -557,5 +561,85 @@ describe("CI log streaming, scrubbing, and caps", () => {
     } finally {
       hanging.close();
     }
+  });
+});
+
+describe("config_hash on /runner/lease (#68)", () => {
+  test("main hashes raw factory.config.json bytes (not re-serialized JSON) and logs both hashes on 409", async () => {
+    const dir = tempDir("runner-cfg-hash-");
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Non-canonical formatting so sha256(raw) !== sha256(JSON.stringify(JSON.parse(raw))).
+    const rawConfig = `${JSON.stringify(JSON.parse(readFileSync("factory.config.json", "utf8")), null, 4)}\n\n`;
+    const rawHash = createHash("sha256").update(rawConfig).digest("hex");
+    const canonicalHash = createHash("sha256").update(JSON.stringify(JSON.parse(rawConfig))).digest("hex");
+    expect(rawHash).not.toBe(canonicalHash);
+
+    const serverHash = "e".repeat(64);
+    const seenBodies: unknown[] = [];
+    const stop = new AbortController();
+    const srv = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { config_hash?: string };
+        seenBodies.push(body);
+        res.writeHead(409, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "config_hash mismatch", runner_config_hash: body.config_hash, server_config_hash: serverHash }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    onTestFinished(() => new Promise<void>((r) => srv.close(() => r())));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    const factoryPath = join(dir, "factory.config.json");
+    const tokenPath = join(dir, "model-token");
+    const credPath = join(dir, "cred");
+    const runnerPath = join(dir, "runner.json");
+    writeFileSync(factoryPath, rawConfig);
+    writeFileSync(tokenPath, "test-model-token\n", { mode: 0o600 });
+    writeFileSync(credPath, "runner-cred\n", { mode: 0o600 });
+    writeFileSync(runnerPath, JSON.stringify({
+      server: url, credential_file: credPath, token_file: tokenPath, factory_config: factoryPath,
+      work_dir: join(dir, "work"), github_api: url, git_url: url,
+    }));
+
+    const logs: string[] = [];
+    const code = await main(
+      [runnerPath],
+      { PATH: process.env.PATH, RUNNER_UNSAFE_LOCAL: "1" },
+      { launchdLoaded: async () => false, keepAwake: async () => ({ stop: () => {} }) },
+      stop.signal,
+      (line) => {
+        logs.push(line);
+        if (line.includes("409")) stop.abort();
+      },
+    );
+
+    expect(code, logs.join("\n")).toBe(0);
+    expect(seenBodies).toEqual([{ limited: false, config_hash: rawHash }]);
+    expect(logs.some((l) => l.includes("409") && l.includes(rawHash) && l.includes(serverHash))).toBe(true);
+  });
+
+  test("HttpServer.lease includes both hashes from a 409 JSON body and falls back cleanly on non-JSON 409", async () => {
+    let mode: "json" | "text" = "json";
+    const srv = createServer((_req, res) => {
+      if (mode === "json") {
+        res.writeHead(409, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "config_hash mismatch", runner_config_hash: "a".repeat(64), server_config_hash: "b".repeat(64) }));
+      } else {
+        res.writeHead(409, { "content-type": "text/plain" });
+        res.end("conflict");
+      }
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    onTestFinished(() => new Promise<void>((r) => srv.close(() => r())));
+    const client = new HttpServer(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, "cred", CONFIG);
+
+    await expect(client.lease({ limited: false, config_hash: "a".repeat(64) })).rejects.toThrow(
+      `server lease: 409 (config_hash mismatch: runner=${"a".repeat(64)} server=${"b".repeat(64)})`,
+    );
+    mode = "text";
+    await expect(client.lease({ limited: false, config_hash: "a".repeat(64) })).rejects.toThrow(/^server lease: 409$/);
   });
 });
