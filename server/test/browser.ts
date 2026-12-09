@@ -13,8 +13,11 @@ export interface Finder {
   readonly say: (line: string) => void;
 }
 
+// GitHub sets CI=true.
+export const ciSet = (v: string | undefined): boolean => v !== undefined && v !== "" && v !== "false";
+
 export const here: Finder = {
-  ci: process.env.CI !== undefined && process.env.CI !== "" && process.env.CI !== "false",
+  ci: ciSet(process.env.CI),
   bundled: chromium.executablePath(),
   has: existsSync,
   launch: (o) => chromium.launch(o),

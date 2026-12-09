@@ -15,7 +15,7 @@ import { fp, sha } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import type { Config } from "../core/types.ts";
 import { CLAIMS, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
-import { launchBrowser } from "./test/browser.ts";
+import { ciSet, launchBrowser } from "./test/browser.ts";
 import { ROOT, startWorker } from "./test/workerd.ts";
 import { ENV, gate } from "./test/world.ts";
 
@@ -235,6 +235,22 @@ test("while a command is out, Refresh and every command button are disabled: no 
   expect(o.errors).toEqual([]);
 });
 
+test("buttons drawn while a command is out are drawn disabled", async () => {
+  await ticket();
+  const o = await open();
+  const read = gate();
+  await o.page.route(`${origin}/tickets`, async (route) => (await read.promise, route.continue()));
+  await o.page.locator("#refresh").click(); // a read is out, and held
+  const sent = await pressTwice(o, o.page.locator('[data-command="halt"]'), "/factory/halt", async () => {
+    await o.page.locator("#factory").evaluate((e) => void ((e as { dataset: Record<string, string> }).dataset.old = "yes"));
+    read.open(); // the read answers while the command is out: the page is drawn again
+    await expect.poll(() => o.page.locator("#factory[data-old]").count()).toBe(0);
+    expect(await o.page.locator("button.command").evaluateAll((bs) => bs.map((b) => (b as { disabled: boolean }).disabled))).toEqual([true, true]);
+  });
+  expect(sent.map((r) => new URL(r.url()).pathname)).toEqual(["/factory/halt"]);
+  expect(o.errors).toEqual([]);
+});
+
 test("acknowledge sends one command, and the page shows the fault acknowledged", async () => {
   await submit({ actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "effect-failed", subject: "effect:99", detail: {} } });
   const fault = (await api("GET", "/faults")).faults.find((f: { subject: string }) => f.subject === "effect:99");
@@ -280,7 +296,7 @@ test("a ticket shows its budgets and a link to its pull request", async () => {
 });
 
 test("a repository that is not owner/name gets no link: the PR is plain text", async () => {
-  for (const name of ["javascript:window.owned=1//a/b", "evil.example/x/y", "a/b\" onmouseover=\"x"]) {
+  for (const name of ["javascript:a/b", "javascript:window.owned=1//a/b", "evil.example/x/y", "a/b\" onmouseover=\"x"]) {
     await factory({ ...ENV.config, repo: { ...ENV.config.repo, name } } as Config);
     await withPr(await ticket(), 77);
     const o = await open();
@@ -368,4 +384,8 @@ vitest("which browser: the bundled one if present, else Chrome; none fails in CI
   const why = await launchBrowser(finder(false, false, false));
   expect(why).toMatch(/^no browser for the status page's test: looked for /);
   expect(said).toEqual([`SKIPPED server/page.test.ts: ${why}`]);
+});
+
+vitest("CI counts as set unless it is missing, empty or false", () => {
+  expect([undefined, "", "false", "true", "1", "yes"].map(ciSet)).toEqual([false, false, false, true, true, true]);
 });
