@@ -1201,58 +1201,8 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 ## 9. Runner and sandbox
 
 `runner/` is the reference for the runner: its file headers carry the trust
-boundary, the steps and how a session's outcome is read. What it does not yet
-carry is below, each part deleted by the issue that builds it.
-
-### 9.2 The model account
-
-<!-- delete-when: runner/account.ts -->
-
-**When the model account says no.** A subscription runs out of usage, gets
-rate limited, and its token can expire. Claude Code reports those only as
-text. V1 matched phrases in that text and parsed the reset time out of it.
-V2 does not read the text. It asks the account:
-
-1. After any failed session, the runner runs the `probe` command: one turn,
-   "reply ok", on the same token, in the same sandbox before it is destroyed.
-   Claude Code never runs on the host: the runner's macOS user is reused from
-   V1 and its home may hold old Claude configuration.
-2. The probe succeeds: the account works, so the session failed on its own
-   merits. `failed_step: "model"`.
-3. The probe fails: the account is the problem. `failed_step: "account"`,
-   which is an environment failure, so the change is not charged. The runner
-   becomes **limited**.
-4. A limited runner takes no work. It tells the server so on every lease
-   request, and repeats the probe every `probe_s` seconds, each time in a
-   fresh sandbox. The first probe that succeeds ends the limit.
-
-A limit costs one environment retry for the job that ran into it, and nothing
-for the tickets that wait. A `model-account` fault alerts Leo once, with the
-session's last message attached for him to read: it usually says when the
-limit resets.
-
-**What protects the subscription token, and what does not.** The token is a
-year-long login to the whole subscription, and it sits in the environment of
-a process that runs model-written code. A session that is tricked, by a
-ticket, a file or a CI log, could read it. The design assumes that and
-limits where it can go:
-
-| Way out | Closed by |
-|---|---|
-| The network | the sandbox reaches only the model API and the listed package registries |
-| A commit | before committing, the host searches the changed files for the token, raw and in common encodings. A match fails the job as `model` and raises a fault |
-| The `note`, the findings, any text the runner reports | the same search, before anything is sent |
-| The disk | the token is passed to the agent process only. The virtual machine is destroyed after the job |
-| A later job | every job gets a new virtual machine |
-
-What stays open: a package registry that accepts uploads is a network path
-out, so keep that list short. And nothing stops a session from misusing the
-subscription itself while it runs. If the token is ever suspected, revoke it
-and make a new one. A token from an account used only by the factory limits
-what a leak exposes.
-
-An API key behind a proxy would keep every real credential out of the
-sandbox. That is the trade Leo made in D11, for now.
+boundary, the steps, how a session's outcome is read, and the model account
+(`runner/account.ts`).
 
 ---
 

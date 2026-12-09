@@ -13,9 +13,6 @@ export const PLACEHOLDERS = ["{prompt}", "{model}", "{effort}", "{max_turns}"] a
 type Placeholder = (typeof PLACEHOLDERS)[number];
 export type Fill = Record<Placeholder, string>;
 
-// Each would silently replace the subscription token (§9 of the design, as built).
-export const FORBIDDEN_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"] as const;
-
 export const NOTE_MAX = 2000;
 
 export function fillTemplate(template: readonly string[], fill: Fill): string[] {

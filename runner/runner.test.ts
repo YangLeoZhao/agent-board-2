@@ -3,18 +3,20 @@
 
 import { execFileSync } from "node:child_process";
 import { getEventListeners } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
+import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
+import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { LeaseLost, runJob, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
-import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
+import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, type World } from "./test/world.ts";
 
 // A Lima job spends most of its time booting the machine (~24s on
 // Leo's Mac, measured by lima-check); the local sandbox starts at
@@ -640,11 +642,19 @@ describe("a review", () => {
 describe("what the agent sees", () => {
   const listing = (w: World) => JSON.parse(w.result.note!) as { tree: string[]; job: string[]; env: string[] };
 
+  // The note that shows the agent its environment holds the token, so the
+  // runner never sends it: the agent's own view is read from the session.
   test("the agent's token is the token file's, without its newline", async () => {
     const w = await world();
     w.grant("build", { show: "env" });
     await w.run(LOCAL);
-    const seen = JSON.parse(w.result.note!) as { env: Record<string, string>; cwd: string; home: string[] | null; stdin_null: boolean };
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+    const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+    const sandbox = await local(w).create();
+    onTestFinished(() => sandbox.destroy());
+    const fill = { "{prompt}": JSON.stringify({ show: "env" }), "{model}": "m", "{effort}": "high", "{max_turns}": "1" };
+    const outcome = await runAgent(sandbox, config.agent.build, fill, await readToken(join(w.dir, "model-token")), 30_000);
+    const seen = JSON.parse(outcome.note!) as { env: Record<string, string>; cwd: string; home: string[] | null; stdin_null: boolean };
     expect(seen.env).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", TERM: "dumb", LANG: "C.UTF-8",
       PATH: [dirname(process.execPath), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].join(":"), HOME: seen.env["HOME"],
@@ -1071,6 +1081,191 @@ describe("start-up", () => {
     expect(releasedDuringJob).toBe(0);
     expect(os.released).toBe(1);
   }, T);
+});
+
+describe("the model account", () => {
+  // Obviously fake, with characters each encoding changes.
+  const FAKE = "fake-model-token/for+tests=\"x\"\\?&";
+  const leaky = (w: World) => {
+    const file = join(w.dir, "leaky-token");
+    writeFileSync(file, `${FAKE}\n`, { mode: 0o600 });
+    return { token_file: file };
+  };
+  const probes = (w: World, outcome: "passed" | "failed") => w.log.filter((l) => l === `runner: the probe ${outcome}`).length;
+  const failsProbe = (c: Config) => void (c.agent.probe[c.agent.probe.length - 1] = "Reply with the single word ok.");
+
+  test.each(["build", "review"] as const)("a failed %s session followed by a passing probe is reported as model", async (kind) => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    w.grant(kind, { exit: 1 }, kind === "review" ? { head_at_lease: head, pr_number: 57 } : {});
+    await w.run({ until: waitFor(() => w.reports.length > 0 && w.limitedFlags.length > 1) });
+    expect(w.result.failed_step).toBe("model");
+    expect(probes(w, "passed")).toBe(1);
+    expect(w.limitedFlags).toEqual([false, false]);
+  }, T);
+
+  test.each(["build", "review"] as const)("a failed %s session followed by a failing probe is account: the runner is then limited, pauses, and takes no job", async (kind) => {
+    const w = await world();
+    w.config((c) => { failsProbe(c); c.agent.probe_s = 3600; });
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    w.grant(kind, { exit: 1, result: "limit reached, resets at 5pm" }, kind === "review" ? { head_at_lease: head, pr_number: 57 } : {});
+    w.grant(kind === "build" ? "review" : "build", { write: { "x.txt": "x\n" } }, { head_at_lease: head, pr_number: 57 });
+    await w.run({ until: waitFor(() => w.limitedFlags.length > 1).then(() => new Promise((r) => setTimeout(r, 1_500))) });
+    expect(w.reports).toHaveLength(1);
+    expect(w.result).toMatchObject({ failed_step: "account", note: "limit reached, resets at 5pm" });
+    expect(probes(w, "failed")).toBe(1);
+    // One limited request, then the pause: no tight loop, and the offered job is not run.
+    expect(w.limitedFlags).toEqual([false, true]);
+    expect(w.log).toContain("runner: J40: offered while limited, not taken");
+  }, T);
+
+  test("a session that succeeds is never followed by a probe", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(w.log.filter((l) => l.includes("probe"))).toEqual([]);
+  }, T);
+
+  test("while limited, the probe repeats on the timer with the token file read again, and the first pass clears the limit on the next lease request", async () => {
+    const w = await world();
+    // The probe passes only on the token the file holds once it is replaced.
+    w.config((c) => {
+      c.agent.probe_s = 1;
+      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`];
+    });
+    w.grant("build", { exit: 1 });
+    const replaced = waitFor(() => probes(w, "failed") >= 3).then(() => writeFileSync(join(w.dir, "model-token"), "new-model-token\n"));
+    await w.run({ until: replaced.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
+    expect(w.result.failed_step).toBe("account");
+    expect(probes(w, "passed")).toBe(1);
+    const flags = w.limitedFlags;
+    expect(flags[0]).toBe(false);
+    expect(flags.length).toBeGreaterThanOrEqual(4); // the job's, then one per probe on the timer
+    expect(flags.slice(1, -1).every((f) => f)).toBe(true);
+    expect(flags.at(-1)).toBe(false);
+  }, 30_000 + 6 * BOOT);
+
+  const forms: [string, string][] = [
+    ["raw", FAKE],
+    ["URL-encoded", encodeURIComponent(FAKE)],
+    ["URL-encoded, lower-case", encodeURIComponent(FAKE).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase())],
+    ["base64-encoded", Buffer.from(FAKE).toString("base64")],
+    ["base64-encoded after one byte", Buffer.from(`a${FAKE}`).toString("base64")],
+    ["base64-encoded after two bytes", Buffer.from(`ab${FAKE}`).toString("base64")],
+    ["base64url-encoded", Buffer.from(FAKE).toString("base64url")],
+    ["JSON-escaped", JSON.stringify({ t: FAKE })],
+  ];
+
+  test.each(forms)("a tree that holds the token %s is not committed, and nothing reported holds it", async (_, form) => {
+    const w = await world();
+    w.grant("build", { write: { "src/b.ts": `export const x = 1;\n${form}\n` }, result: "I added b" });
+    await w.run({ runner: leaky(w) });
+    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything() });
+    expect(w.head(BRANCH)).toBeNull();
+    expect(w.pulls).toEqual([]);
+    expect(holdsToken(JSON.stringify(w.reports), FAKE)).toBe(false);
+    expect(holdsToken(w.log.join("\n"), FAKE)).toBe(false);
+  }, T);
+
+  test.each(forms)("a note that holds the token %s is not sent, and nothing is committed", async (_, form) => {
+    const w = await world();
+    w.grant("build", { write: { "src/b.ts": "new\n" }, result: `done: ${form}` });
+    await w.run({ runner: leaky(w) });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+    expect(w.head(BRANCH)).toBeNull();
+    expect(holdsToken(JSON.stringify(w.reports), FAKE)).toBe(false);
+  }, T);
+
+  test("a file named with the token, or a link to it, is not committed", async () => {
+    for (const script of [{ write: { [`d/${encodeURIComponent(FAKE)}`]: "x\n" } }, { links: { "l": `/x/${encodeURIComponent(FAKE)}` } }]) {
+      const w = await world();
+      w.grant("build", script);
+      await w.run({ runner: leaky(w) });
+      expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+      expect(w.head(BRANCH)).toBeNull();
+    }
+  }, 2 * T);
+
+  test("the note of a failed session that holds the token is not sent", async () => {
+    const w = await world();
+    w.grant("build", { exit: 1, result: FAKE });
+    await w.run({ runner: leaky(w) });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+  }, T);
+
+  test("a finding that holds the token is not sent: the review fails as model", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: `see ${Buffer.from(FAKE).toString("base64")}` }] };
+    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
+    await w.run({ runner: leaky(w) });
+    expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE });
+  }, T);
+
+  describe("start-up", () => {
+    async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {
+      const os = new FakeOs();
+      expect(await w.run({ ...opts, os, until: Promise.resolve() })).toBe(1);
+      expect(w.log.join("\n")).toMatch(reason);
+      expect(w.log.join("\n")).not.toContain("model-token-for-tests");
+      expect(os.awake).toEqual([]);
+    }
+    const tokenFile = (w: World, mode: number) => {
+      const file = join(w.dir, "token-mode");
+      writeFileSync(file, "model-token-for-tests\n", { mode });
+      chmodSync(file, mode);
+      return { token_file: file };
+    };
+
+    test.each(["640", "604", "620", "602", "610", "601"])("refuses a token file of mode %s", async (mode) => {
+      const w = await world();
+      await refused(w, { runner: tokenFile(w, parseInt(mode, 8)) }, new RegExp(`token_file: mode ${mode} gives group or others access`));
+    });
+
+    test("refuses a token file that is a symlink, even to a good one", async () => {
+      const w = await world();
+      const link = join(w.dir, "token-link");
+      symlinkSync(tokenFile(w, 0o600).token_file, link);
+      await refused(w, { runner: { token_file: link } }, /token_file: is a symlink/);
+    });
+
+    test("refuses a token file that is not a regular file", async () => {
+      const w = await world();
+      const dir = join(w.dir, "token-dir");
+      mkdirSync(dir, { mode: 0o700 });
+      await refused(w, { runner: { token_file: dir } }, /token_file: is not a regular file/);
+    });
+
+    test("refuses an empty token file", async () => {
+      const w = await world();
+      const file = join(w.dir, "token-empty");
+      writeFileSync(file, "\n", { mode: 0o600 });
+      await refused(w, { runner: { token_file: file } }, /token_file: must hold printable ASCII/);
+    });
+
+    test("refuses a token file owned by another user, and reads one of its own", async () => {
+      const w = await world();
+      const { token_file } = tokenFile(w, 0o600);
+      const uid = process.getuid!();
+      await expect(readToken(token_file, uid + 1)).rejects.toThrow(`token_file: is owned by uid ${uid}, not the runner's ${uid + 1}`);
+      expect(await readToken(token_file, uid)).toBe("model-token-for-tests");
+    });
+
+    test.each(["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_ANYTHING"])("refuses with %s in its environment", async (key) => {
+      await refused(await world(), { env: { RUNNER_UNSAFE_LOCAL: "1", [key]: "1" } }, new RegExp(`${key} set`));
+    });
+
+    test.each([
+      ["a --settings flag", (c: Config) => void c.agent.build.splice(1, 0, "--settings", "/x.json")],
+      ["--settings=", (c: Config) => void c.agent.review.splice(1, 0, "--settings=/x.json")],
+      ["an apiKeyHelper", (c: Config) => void c.agent.probe.splice(1, 0, "--apiKeyHelper")],
+    ])("refuses a template with %s, which could give the agent an apiKeyHelper", async (_, edit) => {
+      const w = await world();
+      w.config(edit);
+      await refused(w, {}, /could give the agent an apiKeyHelper/);
+    });
+  });
 });
 
 describe("local sandbox under RUNNER_SANDBOX=lima", () => {
