@@ -315,11 +315,23 @@ export class GitHubAdapter implements GitHubPort {
   // belonging to another commit, in-progress runs, and passing conclusions.
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const suiteIds = new Set<number>();
+    let statusIds: Set<number> | null = null;
     for (const runId of effect.runs) {
       const path = this.repoPath(`/check-runs/${runId}`);
       const res = await this.reviewerAuth.request<GitHubCheckRunDetail>("GET", path);
-      // Commit statuses share `ci.runs` with check runs; GitHub returns 404 for status IDs.
-      if (res.status === 404) continue;
+      if (res.status === 404) {
+        // Commit statuses share `ci.runs` with check runs; only skip a 404 when
+        // the ID is actually a commit status on `effect.sha`.
+        if (statusIds === null) {
+          const stPath = this.repoPath(`/commits/${encodeURIComponent(effect.sha)}/status`);
+          const stBody = await this.reviewerAuth.call<{ statuses?: readonly { id?: unknown }[] }>("GET", stPath);
+          statusIds = new Set(
+            (stBody?.statuses ?? []).map((s) => s.id).filter((id): id is number => typeof id === "number"),
+          );
+        }
+        if (statusIds.has(runId)) continue;
+        throw new GitHubApiError("GET", path, 404);
+      }
       if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
       const detail = res.body;
       if (
@@ -333,7 +345,10 @@ export class GitHubAdapter implements GitHubPort {
         suiteIds.add(detail.check_suite.id);
       }
     }
-    if (suiteIds.size === 0) return;
+    if (effect.runs.length === 0) return;
+    if (suiteIds.size === 0) {
+      throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
+    }
 
     const workflowRuns = await this.reviewerAuth.paginate<GitHubWorkflowRunRow>(
       this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(effect.sha)}&per_page=100`),
@@ -344,11 +359,16 @@ export class GitHubAdapter implements GitHubPort {
       if (typeof wf.check_suite_id === "number") wfBySuite.set(wf.check_suite_id, wf.id);
     }
 
+    let reran = 0;
     for (const suiteId of suiteIds) {
       const wfId = wfBySuite.get(suiteId);
       if (wfId !== undefined) {
         await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wfId}/rerun-failed-jobs`), undefined, [201, 202, 204]);
+        reran++;
       }
+    }
+    if (reran === 0) {
+      throw new Error(`rerunCi: no matching workflow run found for ${effect.sha}`);
     }
   }
 
