@@ -76,7 +76,7 @@ export class SimGitHub implements GitHubPort {
   updateConflictRate = 0.15;
   updateErrorRate = 0.10;
   updateDismissOwnerRate = 0.5;
-  mergeRefuseRaceRate = 0.35;
+  mergeRefuseRaceRate = 0.50;
   mergeErrorRate = 0.25;
 
   // Optional gate for mid-effect restart injection: holds GitHub calls in flight
