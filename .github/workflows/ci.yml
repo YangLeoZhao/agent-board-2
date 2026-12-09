@@ -62,7 +62,7 @@ jobs:
       - run: python3 scripts/doc-check.py
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -72,6 +72,7 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: scripts/vitest-tmp.sh
+      - run: nproc && time npm run sim -- --seeds 1000
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
