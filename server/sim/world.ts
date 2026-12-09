@@ -18,7 +18,7 @@ import {
   cachedSql, checkEnd, checkStep, countTicketActions, emptyActionCounts, InvariantTracker,
   missingTicketActions, REST_PHASES, type TicketAction,
 } from "./check.ts";
-import { injected, SimFailure, SimGitHub } from "./github.ts";
+import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
 
@@ -133,7 +133,8 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       return false;
     }
   };
-  const github = new SimGitHub(rng, clock, isHalted);
+  const github = new SimGitHub(rng, clock, isHalted,
+    (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0);
 
   const boot = async (): Promise<void> => {
     fenceCurrent();
@@ -199,6 +200,13 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   };
   await registerRunner("r1");
   await registerRunner("r2");
+
+  // GitHub's push webhook: a reading of the PR right away, unless the ticket waits on a branch update or merge call.
+  const webhook = async (pr: SimPr): Promise<void> => {
+    const t = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND pr = 'open' AND effect_id IS NULL", [pr.pr_number]);
+    if (t.length === 0 || !rng.bool(0.5)) return;
+    await factory.submit({ ts: clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "PrObserved", payload: github.observationOf(pr) });
+  };
 
   // The alarm, and the work it started. Only an injected failure may surface from either.
   const runAlarm = async (): Promise<void> => {
@@ -352,12 +360,14 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
         const red = rng.bool(0.32);
         github.advanceMain(red ? "fail" : "pass");
       } else if (sub < 0.83) {
-        // Brief GitHub outage window (lasts past BACKOFF_S = 380s so non-answered effects hit retry cap).
-        github.startOutage(600_000);
+        // Brief GitHub outage window (lasts past the 680 s of five attempts, so a non-answered effect reaches its retry cap).
+        if (rng.bool(0.5)) github.startOutage(900_000);
+        else github.revokeSidePermission(2 * 3_600_000);
       } else if (sub < 0.90 && openPrs.length > 0) {
         const pr = rng.pick(openPrs);
         const toggleOwner = rng.bool(0.45) ? !pr.owner_lane : pr.owner_lane;
         github.otherPush(pr, { ownerLane: toggleOwner });
+        await webhook(pr);
       } else if (sub < 0.95 && openPrs.length > 0) {
         github.otherClose(rng.pick(openPrs));
       } else if (openPrs.length > 0) {
@@ -422,6 +432,17 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
           await sr.zombieAct(runnerApi, clock.now(), env.config.timers.lease_ttl_s * 1000);
           break;
         }
+      }
+    }
+    // Someone pushes to a PR while the factory acts on its head: a merge call is pending, or a review is out.
+    if (rng.bool(0.25)) {
+      const moving = rawDb.exec(`SELECT pr_number FROM tickets WHERE pr = 'open' AND (
+        id IN (SELECT ticket_id FROM effects WHERE kind = 'MergePr' AND state = 'pending')
+        OR id IN (SELECT ticket_id FROM jobs WHERE kind = 'review' AND state = 'leased'))`);
+      const pr = moving.length === 0 ? undefined : github.prs.get(rng.pick(moving).pr_number as number);
+      if (pr !== undefined) {
+        github.otherPush(pr);
+        await webhook(pr);
       }
     }
     // If a MergePr effect is pending/backed-off while not halted, occasionally halt before its retry runs.

@@ -117,10 +117,20 @@ export class SimGitHub implements GitHubPort {
     if (this.pauseGate !== null) await this.pauseGate;
   }
 
-  constructor(rng: Rng, clock: Clock, isHalted: () => boolean) {
+  constructor(rng: Rng, clock: Clock, isHalted: () => boolean, isMerging: (ticket: TicketId) => boolean = () => false) {
     this.rng = rng;
     this.clock = clock;
     this.isHalted = isHalted;
+    this.isMerging = isMerging;
+  }
+
+  private readonly isMerging: (ticket: TicketId) => boolean;
+  mergingPushRate = 0.3; // someone pushes while the factory's merge call is out: once per PR, in the drain too
+  private readonly raced = new Set<number>();
+  sideFailUntil: Ts = 0; // a side permission is missing: status posts fail (design §12)
+
+  revokeSidePermission(durationMs: number): void {
+    this.sideFailUntil = Math.max(this.sideFailUntil, this.clock.now() + durationMs);
   }
 
   startOutage(durationMs: number): void {
@@ -168,6 +178,10 @@ export class SimGitHub implements GitHubPort {
     this.maybeFail("observePr");
     const pr = this.prs.get(pr_number);
     if (pr === undefined) throw new Error(`sim github: no PR ${pr_number}`);
+    if (pr.state === "open" && !this.raced.has(pr.pr_number) && this.isMerging(pr.ticket_id) && this.rng.bool(this.mergingPushRate)) {
+      this.raced.add(pr.pr_number);
+      this.otherPush(pr);
+    }
     return this.observationOf(pr);
   }
 
@@ -279,6 +293,7 @@ export class SimGitHub implements GitHubPort {
   async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
     await this.waitGate();
     this.maybeFail("postStatus");
+    if (this.chaos && this.clock.now() < this.sideFailUntil) throw new SimFailure("sim github: postStatus forbidden");
     if (effect.review_job !== null) this.postedReviews.add(effect.review_job);
   }
 
