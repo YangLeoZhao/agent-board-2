@@ -164,7 +164,10 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     const { outcome, changed } = await step(d, "model", async () => {
       const outcome = await session(d, sandbox, d.config.agent.build, fill);
       const out = join(d.workDir, "out");
-      await sandbox.copyOut(sandbox.work, out, keepBuild);
+      // The guest wrote what comes back: an archive it broke is the session's failure.
+      await sandbox.copyOut(sandbox.work, out, keepBuild).catch((e: unknown) => {
+        throw new StepFailed("model", e, outcome);
+      });
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
@@ -224,7 +227,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
       const outcome = await session(d, sandbox, d.config.agent.review, fill);
       const file = join(d.workDir, "review.json");
       // The file alone: a directory there comes out empty.
-      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false)
+      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false, REVIEW_MAX)
         .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
       const verdict = text === null ? null : parseReview(text, lines);
       if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
@@ -430,7 +433,7 @@ async function clearKept(root: string, keep: Keep, rel = ""): Promise<void> {
   }
 }
 
-const REVIEW_MAX = 1 << 20;
+export const REVIEW_MAX = 1 << 20;
 
 async function readRegular(file: string, max: number): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
