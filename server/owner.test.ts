@@ -157,6 +157,7 @@ describe("each refusal of the owner's commands is answered and recorded", () => 
     const seen = w.ticket(t).spec_hash;
     expect((await call(w, "PUT", `/tickets/${t}`, { body: { version: 1, title: "new", body: "text" } })).status).toBe(200);
     await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: seen }, "not-enabled", "hash", t);
+    await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: ` ${specHash("new", "text")}` }, "not-enabled", "hash", t);
     expect((await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: specHash("new", "text") } })).status).toBe(200);
     expect(w.ticket(t).phase).toBe("build");
     await refused(w, "POST", `/tickets/${t}/approve`, { spec_hash: w.ticket(t).spec_hash }, "not-enabled", "phase", t);
@@ -292,9 +293,21 @@ describe("the Idempotency-Key", () => {
     expect(w.ticket(t).phase).toBe("hold");
   });
 
+  test("of a refusal names why as it was then, after the ticket has moved on", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.toMerging(t);
+    const first = await call(w, "POST", `/tickets/${t}/stop`, { key: "k" });
+    expect(first.body).toMatchObject({ rejected: "not-enabled", why: "merging" });
+    await w.alarm(); // the merge call
+    expect(w.ticket(t).phase).toBe("merged");
+    expect(await call(w, "POST", `/tickets/${t}/stop`, { key: "k" })).toEqual(first);
+  });
+
   test("of a registration answers the runner registered first", async () => {
     const w = await world();
     const first = await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: "a".repeat(64) }, key: "k" });
+    await call(w, "POST", "/runners", { body: { name: "mac-4", token_hash: "d".repeat(64) }, key: "k4" });
     expect(await call(w, "POST", "/runners", { body: { name: "mac-3", token_hash: "c".repeat(64) }, key: "k" })).toEqual(first);
     expect(first.body.runner).toBe(2);
   });
@@ -328,6 +341,7 @@ describe("a body that is not the command's is refused before any event", () => {
   test.each([
     ["not JSON", "POST", "/tickets", "{"],
     ["an array", "POST", "/tickets", "[]"],
+    ["an array where no fields are due", "POST", "/factory/resume", "[]"],
     ["null", "POST", "/tickets", "null"],
     ["missing a field", "POST", "/tickets", JSON.stringify({ title: "a" })],
     ["with an extra field", "POST", "/tickets", JSON.stringify({ title: "a", body: "b", phase: "merged" })],
@@ -382,13 +396,14 @@ describe("reads", () => {
     const t = await w.create();
     await call(w, "POST", `/tickets/${t}/stop`);
     await w.approve(t);
+    await w.approve(await w.create()); // another ticket's events are not this one's
     const r = await call(w, "GET", `/tickets/${t}`);
     expect(r.status).toBe(200);
     expect(r.body.ticket).toMatchObject({ id: t, phase: "build", waiting: { on: "runner:none-online", detail: null } });
     expect(r.body.events.map((e: any) => [e.kind, e.rejected, e.actions])).toEqual([
       ["TicketCreated", null, []], ["Stopped", "not-enabled", []], ["Approved", null, ["Approve"]],
     ]);
-    expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => [x.id, x.waiting.on])).toEqual([[t, "runner:none-online"]]);
+    expect((await call(w, "GET", "/tickets")).body.tickets.map((x: any) => [x.id, x.waiting.on])).toEqual([[t, "runner:none-online"], [t + 1, "runner:none-online"]]);
     expect((await call(w, "GET", `/jobs/${w.ticket(t).job_id}`)).body.job).toMatchObject({ ticket_id: t, kind: "build", state: "queued" });
     expect((await call(w, "GET", "/jobs/9")).status).toBe(404);
     expect((await call(w, "GET", "/tickets/9")).status).toBe(404);

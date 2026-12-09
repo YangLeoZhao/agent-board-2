@@ -637,6 +637,32 @@ describe("rejections", () => {
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
     expect(run.ticket(t)).toMatchObject({ phase: "review", env_used: 1 });
   });
+
+  test("a review whose findings come with no diff to check them against is no verdict", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+  });
+
+  test("a review's findings are checked against the diff, a line at a time or a whole file", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    const j = run.jobOf(t);
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1, observation: null, diff: [{ path: "src/a.ts", lines: [2] }, { path: "b.bin", lines: [] }],
+      result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "x" }, { path: "b.bin", line: null, text: "y" }], failed_step: null, note: null, usage: null },
+    });
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "ReviewChanges"]);
+  });
 });
 
 describe("waitingOn: every row of the design's table", () => {

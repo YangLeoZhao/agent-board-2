@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
-import { LEASE_WAIT_MS, REFRESH_MS, RunnerApi } from "./runner-api.ts";
+import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
 import { ENV, World, credential, gate } from "./test/world.ts";
 
@@ -185,7 +185,7 @@ describe("lease", () => {
 
   test("waits up to 25 seconds: an alarm before then does not end the wait", async () => {
     const w = await world();
-    const until = w.clock.now() + LEASE_WAIT_MS;
+    const until = w.clock.now() + 25_000;
     const { reply: p, waits } = waiting(w);
     await waits();
     let done = false;
@@ -197,6 +197,22 @@ describe("lease", () => {
     w.clock.t = until;
     await w.alarm();
     expect((await p).status).toBe(204);
+  });
+
+  test("a wait woken by an event near its end sets the alarm for that end, and leaves no wait behind it", async () => {
+    const w = await world();
+    const until = w.clock.now() + 25_000;
+    const { reply, waits } = waiting(w);
+    await waits();
+    w.clock.t = until - 6000;
+    const alarms = w.alarms.length;
+    await w.send("Resumed", {}); // refused, but an event: the wait looks for work again, and waits on
+    await vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms + 1));
+    expect(w.alarms.at(-1)).toBe(until);
+    w.clock.t = until;
+    await w.alarm();
+    expect((await reply).status).toBe(204);
+    expect(w.factory.nextAlarm()).toBe(until + 15_000);
   });
 
   test("a job queued while a lease request waits is granted to it at once", async () => {
@@ -308,7 +324,7 @@ describe("heartbeat", () => {
   test("keeps the lease live, and hands over a fresh GitHub token only when the runner's is within 10 minutes of expiring", async () => {
     const w = await world();
     await w.approve(await w.create());
-    w.github.expires = w.clock.now() + REFRESH_MS + 30_000;
+    w.github.expires = w.clock.now() + 600_000 + 30_000; // ten minutes, and one heartbeat
     const g = await lease();
     w.clock.advance(29_999);
     expect(await heartbeat(g.job, g.token)).toEqual({ live: true, github: null });

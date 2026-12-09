@@ -35,6 +35,7 @@ describe("an Access token", () => {
     ["not yet valid", { nbf: NOW / 1000 + 1 }],
     ["with a text nbf", { nbf: "0" }],
     ["for another audience", { aud: ["other"] }],
+    ["for an audience that only contains this one", { aud: `x${AUDIENCE}x` }],
     ["for no audience", { aud: undefined }],
     ["from another issuer", { iss: "https://evil.cloudflareaccess.com" }],
     ["for someone else", { email: "intruder@example.com" }],
@@ -111,14 +112,16 @@ describe("an Access token", () => {
     ["empty", ""],
     ["two parts", "a.b"],
     ["four parts", "a.b.c.d"],
+    ["a good token with a fourth part", "GOOD.AAAA"],
     ["not base64url", "a+b.c.d"],
-    ["not JSON", `${b64url(new TextEncoder().encode("{"))}.${b64json(CLAIMS)}.x`],
-    ["a JSON array header", `${b64json([HEADER])}.${b64json(CLAIMS)}.x`],
-    ["a JSON null claim set", `${b64json(HEADER)}.${b64json(null)}.x`],
-    ["not UTF-8", `${b64url(new Uint8Array([0xff, 0xfe]))}.${b64json(CLAIMS)}.x`],
+    ["not JSON", `${b64url(new TextEncoder().encode("{"))}.${b64json(CLAIMS)}.AAAA`],
+    ["a JSON array header", `${b64json([HEADER])}.${b64json(CLAIMS)}.AAAA`],
+    ["a JSON null claim set", `${b64json(HEADER)}.${b64json(null)}.AAAA`],
+    ["a JSON null header", `${b64json(null)}.${b64json(CLAIMS)}.AAAA`],
+    ["not UTF-8", `${b64url(new Uint8Array([0xff, 0xfe]))}.${b64json(CLAIMS)}.AAAA`],
     ["not base64", `${b64json(HEADER)}.${b64json(CLAIMS)}.a`],
   ])("that is %s is refused", async (_, jwt) => {
-    expect(await ok(jwt)).toBe(false);
+    expect(await ok(jwt.replace("GOOD", await sign(key, HEADER, CLAIMS)))).toBe(false);
   });
 
   test("is checked against Access's keys only once its claims are good, and a failure to read them throws", async () => {

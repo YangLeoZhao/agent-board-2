@@ -7,7 +7,7 @@
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const USAGE = `usage: scripts/factory <command>
   get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
@@ -20,12 +20,9 @@ const USAGE = `usage: scripts/factory <command>
 
 const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
 
+// A credential made by an earlier run is kept, so sending again registers the same hash.
 function credential(file) {
-  try {
-    writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
-  } catch (e) {
-    if (e.code !== "EEXIST") throw e; // made by an earlier run: send the same hash again
-  }
+  if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
   return createHash("sha256").update(readFileSync(file, "utf8").trim()).digest("hex");
 }
 

@@ -121,7 +121,7 @@ export class RunnerApi {
     if (job === undefined) return null;
     const grant = await github.mintToken(job.kind);
     // The token and the head as they are now: the job may have gone while the token was made.
-    if ((await this.f.submit(this.leaseEvent(row<JobRow>(db, "jobs", job.id)!, runner))).rejected !== null) return this.grant(runner);
+    if ((await this.f.submit(this.leaseEvent(job, runner))).rejected !== null) return this.grant(runner);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
     return {

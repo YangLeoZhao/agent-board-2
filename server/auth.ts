@@ -50,8 +50,7 @@ function claims(part: string): Record<string, unknown> | null {
   const bytes = base64url(part);
   if (bytes === null) return null;
   try {
-    const v: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null; // JSON null is no claims
   } catch {
     return null;
   }
