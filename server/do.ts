@@ -9,7 +9,7 @@
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  EffectId, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
@@ -46,6 +46,7 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly runningNotify = new Map<EffectId, FaultId>(); // Notify effects currently running in this DO instance
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -158,7 +159,10 @@ export class Factory {
 
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
-    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) this.spawn(() => carryOut(this.x, e));
+    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
+      if (e.kind === "Notify") this.runningNotify.set(e.id, e.payload.fault);
+      this.spawn(() => carryOut(this.x, e).finally(() => this.runningNotify.delete(e.id)));
+    }
   }
 
   // A Notify waits while a repeat alert for its fault is out.
@@ -166,9 +170,14 @@ export class Factory {
     return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
   }
 
-  // The faults whose Notify is waiting or running.
+  // The faults whose Notify is waiting or running. Pending rows are reached through `effects_due`,
+  // and running ones live in `runningNotify` (start() resets running effects to pending on boot).
   private notifying(): Set<FaultId> {
-    return new Set(this.x.db.exec("SELECT json_extract(payload, '$.fault') AS id FROM effects WHERE kind = 'Notify' AND state IN ('pending', 'running')").map((r) => r.id as FaultId));
+    const out = new Set<FaultId>(this.runningNotify.values());
+    for (const r of this.x.db.exec("SELECT json_extract(payload, '$.fault') AS id FROM effects WHERE state = 'pending' AND kind = 'Notify'")) {
+      out.add(r.id as FaultId);
+    }
+    return out;
   }
 
   // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and the last
@@ -189,7 +198,7 @@ export class Factory {
 
   private expireLeases(): void {
     const now = this.now();
-    for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "state = 'leased'"))) {
+    for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')"))) {
       if (now >= deadline(j)) this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
     }
   }
@@ -198,7 +207,7 @@ export class Factory {
   // it still pending. If the PR cannot be read, the timeout waits for its next reading.
   private ciTimeouts(now: Ts): void {
     const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t);
-    for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "ci = 'pending'")).filter(due)) {
+    for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND ci = 'pending')")).filter(due)) {
       if (!this.observer.mayRead(t0, now)) continue;
       this.spawn(async () => {
         if (!(await this.observer.readPr(t0, now))) return;
@@ -255,7 +264,7 @@ export class Factory {
   private alerts(): [FaultId, Ts][] {
     const repeat = this.x.env.config.alerts.repeat_s;
     const notifying = this.notifying(); // its Notify effect goes first
-    return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
+    return Object.values(byId<FaultRow>(this.x.db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL)")).flatMap((f) => {
       const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
       const retry = this.alerting.get(f.id) ?? -Infinity;
       return at === null || retry === Infinity || notifying.has(f.id) ? [] : [[f.id, Math.max(at, retry)] as [FaultId, Ts]];
@@ -306,11 +315,11 @@ export class Factory {
     const times = [
       now + ALARM_MS,
       ...dueEffects(db, Infinity).filter((e) => this.startable(e)).map((e) => e.due),
-      ...Object.values(byId<JobRow>(db, "jobs", "state = 'leased'")).map((j) => deadline(j)),
-      ...Object.values(byId<TicketRow>(db, "tickets", "observe_due IS NOT NULL")).map((t) => this.observer.dueAt(t) ?? Infinity),
+      ...Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')")).map((j) => deadline(j)),
+      ...Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND observe_due IS NOT NULL)")).map((t) => this.observer.dueAt(t) ?? Infinity),
       this.observer.mainDueAt() ?? Infinity,
       // A timeout already past waits for a reading of its PR, which has its own time.
-      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t)).filter((at) => at > now),
+      ...Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT id FROM tickets WHERE pr = 'open' AND ci = 'pending')")).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
     ];
