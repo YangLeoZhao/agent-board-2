@@ -21,7 +21,7 @@ export interface GitHubAlertsConfig {
   readonly auth: AppAuth;
   readonly repo: string; // "owner/repo" (alerts.repo)
   readonly mention: string; // e.g. "@YangLeoZhao" or "YangLeoZhao"
-  readonly botLogin?: string; // reviewer App bot login; defaults to user.type === "Bot"
+  readonly botLogin: string; // reviewer App bot login (e.g. "agent-board-reviewer[bot]")
 }
 
 interface GitHubIssue {
@@ -32,10 +32,8 @@ interface GitHubIssue {
   readonly user?: { readonly login?: string; readonly type?: string } | null;
 }
 
-function isOwnIssue(i: GitHubIssue, title: string, botLogin?: string): boolean {
-  if (i.pull_request !== undefined || i.title !== title) return false;
-  if (botLogin !== undefined) return i.user?.login === botLogin;
-  return i.user?.type === "Bot";
+function isOwnIssue(i: GitHubIssue, title: string, botLogin: string): boolean {
+  return i.pull_request === undefined && i.title === title && i.user?.login === botLogin;
 }
 
 // Structured code/ID keys allowed in alert issue bodies. No model free text is ever
@@ -139,12 +137,15 @@ export class GitHubAlerts implements AlertPort {
   private readonly owner: string;
   private readonly repo: string;
   private readonly mention: string;
-  private readonly botLogin: string | undefined;
+  private readonly botLogin: string;
 
   constructor(config: GitHubAlertsConfig) {
     this.auth = config.auth;
     [this.owner, this.repo] = splitRepo(config.repo);
     this.mention = config.mention;
+    if (config.botLogin.trim() === "") {
+      throw new Error("GitHubAlertsConfig.botLogin must be non-empty");
+    }
     this.botLogin = config.botLogin;
   }
 
@@ -153,7 +154,7 @@ export class GitHubAlerts implements AlertPort {
   }
 
   private async findOpenIssueByTitle(title: string): Promise<number | null> {
-    const creator = this.botLogin !== undefined ? `&creator=${encodeURIComponent(this.botLogin)}` : "";
+    const creator = `&creator=${encodeURIComponent(this.botLogin)}`;
     const issues = await this.auth.paginate<GitHubIssue>(
       this.repoPath(`/issues?state=open&per_page=100${creator}`),
       (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),

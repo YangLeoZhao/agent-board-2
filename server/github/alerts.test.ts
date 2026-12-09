@@ -101,7 +101,7 @@ afterEach(async () => {
   while (servers.length > 0) await servers.pop()!.stop();
 });
 
-async function makeAlerts(botLogin?: string) {
+async function makeAlerts(botLogin = "agent-board-reviewer[bot]") {
   const mock = new MockIssuesServer();
   await mock.start();
   servers.push(mock);
@@ -113,7 +113,7 @@ async function makeAlerts(botLogin?: string) {
     auth,
     repo: "owner/alerts",
     mention: "YangLeoZhao",
-    ...(botLogin !== undefined ? { botLogin } : {}),
+    botLogin,
   });
   return { alerts, mock };
 }
@@ -176,21 +176,32 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(acctBody).toContain(`\`\`\`\`text\n${hostile}\n\`\`\`\``);
   });
 
-  test("ignores matching-title issues opened by non-bot/stranger authors (M2)", async () => {
+  test("ignores matching-title issues opened by non-bot/stranger or other Bot accounts (M2)", async () => {
     const { alerts, mock } = await makeAlerts("agent-board-reviewer[bot]");
-    mock.issues.push({
-      number: 50,
-      title: "ALERT: parked T1",
-      body: "spoof",
-      state: "open",
-      user: { login: "stranger", type: "User" },
-      comments: [],
-    });
+    mock.issues.push(
+      {
+        number: 50,
+        title: "ALERT: parked T1",
+        body: "spoof",
+        state: "open",
+        user: { login: "stranger", type: "User" },
+        comments: [],
+      },
+      {
+        number: 51,
+        title: "ALERT: parked T1",
+        body: "other bot",
+        state: "open",
+        user: { login: "dependabot[bot]", type: "Bot" },
+        comments: [],
+      },
+    );
 
     const f = sampleFault();
     const res = await alerts.notify(f);
     expect(res.issue_number).toBe(10);
     expect(mock.issues.find((i) => i.number === 50)!.comments).toHaveLength(0);
+    expect(mock.issues.find((i) => i.number === 51)!.comments).toHaveLength(0);
   });
 
   test("repeat comments, resolve comments + closes, resolved-without-issue and double-resolve are no-ops, and 404 isClosed returns true (S2, S9)", async () => {

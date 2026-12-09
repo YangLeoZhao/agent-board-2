@@ -279,7 +279,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(restored.events).toBe(exportedSeq);
   });
 
-  test("Factory.alarm() runs scheduled incremental export on cadence, retries on failure, and reports export status on /healthz (S3)", async () => {
+  test("Factory.alarm() runs scheduled incremental export on cadence, retries on failure, and reports export status on authenticated GET /factory (not /healthz) (S3)", async () => {
     const { Factory } = await import("./do.ts");
     const bucket = new MemoryBucket();
     let failNext = true;
@@ -305,31 +305,36 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
       },
       async () => {},
     );
-    const noAuth: OwnerAuth = {
+    const token = "owner-export-token";
+    const ownerAuth: OwnerAuth = {
       access: { issuer: "https://access.test", audience: "aud", email: "leo@test", keys: async () => [] },
-      token_hash: "",
+      token_hash: await sha256Hex(token),
     };
+    const getFactory = async () =>
+      (await (
+        await owner(
+          f,
+          ownerAuth,
+          new Request("http://factory/factory", { headers: { authorization: `Bearer ${token}` } }),
+        )
+      ).json()) as { export: { last_ok_at: number | null; last_error: string | null } };
+
     await w.create();
-    // First attempt fails -> error recorded on /healthz, retried after 60s.
+    // First attempt fails -> error recorded on authenticated GET /factory, NOT leaked on unauthenticated /healthz.
     await f.alarm();
     await f.settled();
-    const healthFail = (await (await owner(f, noAuth, new Request("http://factory/healthz"))).json()) as {
-      tick_at: number;
-      export: { last_ok_at: number | null; last_error: string | null };
-    };
-    expect(healthFail.export).toEqual({ last_ok_at: null, last_error: "r2 unavailable" });
+    const healthRaw = (await (await owner(f, ownerAuth, new Request("http://factory/healthz"))).json()) as Record<string, unknown>;
+    expect(healthRaw).not.toHaveProperty("export");
+    expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "r2 unavailable" });
 
     // 60s later: retry succeeds -> error clears and last_ok_at is populated.
     failNext = false;
     w.clock.advance(60_000);
     await f.alarm();
     await f.settled();
-    const healthOk = (await (await owner(f, noAuth, new Request("http://factory/healthz"))).json()) as {
-      tick_at: number;
-      export: { last_ok_at: number | null; last_error: string | null };
-    };
-    expect(healthOk.export.last_error).toBeNull();
-    expect(healthOk.export.last_ok_at).toBe(w.clock.now());
+    const factoryOk = await getFactory();
+    expect(factoryOk.export.last_error).toBeNull();
+    expect(factoryOk.export.last_ok_at).toBe(w.clock.now());
     expect(await bucket.list("events/")).toHaveLength(1);
 
     // Before interval elapses, another alarm does not export again.

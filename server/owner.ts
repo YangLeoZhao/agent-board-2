@@ -143,7 +143,14 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
   // The repository, for links to its pull requests.
-  if (path === "/factory") return json(200, { factory: factoryRow(db), repo: f.x.env.config.repo.name });
+  if (path === "/factory") {
+    const exp = f.exportStatus();
+    return json(200, {
+      factory: factoryRow(db),
+      repo: f.x.env.config.repo.name,
+      ...(exp === null ? {} : { export: exp }),
+    });
+  }
   if (path === "/faults") return json(200, { faults: Object.values(byId(db, "faults")) });
   if (path === "/events") {
     const after = query.get("after") ?? "0";
@@ -177,10 +184,7 @@ async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
 
 export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<Response> {
   const url = new URL(req.url);
-  if (req.method === "GET" && url.pathname === "/healthz") {
-    const exp = f.exportStatus();
-    return json(200, exp === null ? { tick_at: factoryRow(f.x.db).tick_at } : { tick_at: factoryRow(f.x.db).tick_at, export: exp });
-  }
+  if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);

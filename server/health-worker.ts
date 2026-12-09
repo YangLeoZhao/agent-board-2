@@ -15,10 +15,10 @@ export interface HealthCheckConfig {
   readonly factoryUrl: string; // e.g. "https://factory.example.com"
   readonly alertsRepo: string; // "owner/repo"
   readonly mention: string;
+  readonly botLogin: string; // reviewer App bot login (e.g. "agent-board-reviewer[bot]")
   readonly auth: AppAuth;
   readonly now: () => number;
   readonly staleMs?: number;
-  readonly botLogin?: string;
   readonly accessHeaders?: { readonly clientId: string; readonly clientSecret: string };
   readonly fetchFn?: FetchFn;
 }
@@ -39,10 +39,8 @@ interface GitHubIssue {
   readonly user?: { readonly login?: string; readonly type?: string } | null;
 }
 
-function isOwnAlert(i: GitHubIssue, botLogin?: string): boolean {
-  if (i.pull_request !== undefined || i.title !== HEALTH_ALERT_TITLE) return false;
-  if (botLogin !== undefined) return i.user?.login === botLogin;
-  return i.user?.type === "Bot";
+function isOwnAlert(i: GitHubIssue, botLogin: string): boolean {
+  return i.pull_request === undefined && i.title === HEALTH_ALERT_TITLE && i.user?.login === botLogin;
 }
 
 function splitRepo(repo: string): [string, string] {
@@ -108,7 +106,10 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   const staleMs = cfg.staleMs ?? DEFAULT_STALE_MS;
   const fetchFn = cfg.fetchFn ?? fetch;
   const now = cfg.now();
-  const creator = cfg.botLogin !== undefined ? `&creator=${encodeURIComponent(cfg.botLogin)}` : "";
+  if (cfg.botLogin.trim() === "") {
+    throw new Error("HealthCheckConfig.botLogin must be non-empty");
+  }
+  const creator = `&creator=${encodeURIComponent(cfg.botLogin)}`;
 
   const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn, cfg.accessHeaders);
   const openIssues = await cfg.auth.paginate<GitHubIssue>(
@@ -180,7 +181,7 @@ export interface HealthWorkerEnv {
   readonly REVIEWER_APP_ID: string;
   readonly REVIEWER_INSTALLATION_ID: string;
   readonly REVIEWER_PRIVATE_KEY_PEM: string;
-  readonly REVIEWER_BOT_LOGIN?: string;
+  readonly REVIEWER_BOT_LOGIN: string;
   readonly CF_ACCESS_CLIENT_ID?: string;
   readonly CF_ACCESS_CLIENT_SECRET?: string;
 }
@@ -204,9 +205,9 @@ export default {
       factoryUrl: env.FACTORY_URL,
       alertsRepo: env.ALERTS_REPO,
       mention: env.ALERTS_MENTION,
+      botLogin: env.REVIEWER_BOT_LOGIN,
       auth,
       now,
-      ...(env.REVIEWER_BOT_LOGIN !== undefined ? { botLogin: env.REVIEWER_BOT_LOGIN } : {}),
       ...(env.CF_ACCESS_CLIENT_ID !== undefined && env.CF_ACCESS_CLIENT_SECRET !== undefined
         ? { accessHeaders: { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET } }
         : {}),
