@@ -143,7 +143,7 @@ function answer(x: Ctx, e: EffectRow, ev: Event): Seq {
 // `apply` throws on, is a failed attempt: backed off, and at the last attempt failed.
 export async function carryOut(x: Ctx, e: EffectRow): Promise<void> {
   const attempts = e.attempts + 1;
-  x.db.exec("UPDATE effects SET state = 'running', attempts = ? WHERE id = ?", [attempts, e.id]);
+  x.db.exec("UPDATE effects SET state = 'running', attempts = ?, started_at = ? WHERE id = ?", [attempts, x.clock.now(), e.id]);
   // Its answer was recorded before a restart: only the bookkeeping was lost.
   const before = x.db.exec("SELECT seq FROM events WHERE dedup = ?", [dedupOf(e.id)])[0];
   if (before !== undefined) return finish(x, e.id, "done", before.seq as Seq, null);
