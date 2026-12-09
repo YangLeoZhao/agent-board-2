@@ -1,0 +1,181 @@
+// GitHub App authentication: RS256 JWTs and cached installation access tokens
+// over `fetch`, with a 60-second per-request deadline (core/ports.ts).
+
+import { createPrivateKey, sign } from "node:crypto";
+import type { Clock } from "../../core/ports.ts";
+import type { GitHubGrant } from "../../core/types.ts";
+
+export const DEFAULT_API = "https://api.github.com";
+export const GITHUB_TIMEOUT_MS = 60_000;
+const REFRESH_MARGIN_MS = 5 * 60_000;
+const USER_AGENT = "agent-board-2";
+const API_VERSION = "2022-11-28";
+
+export interface AppCredentials {
+  readonly appId: string;
+  readonly installationId: string;
+  readonly privateKeyPem: string;
+}
+
+export interface TokenScope {
+  readonly repositories?: readonly string[];
+  readonly permissions?: Readonly<Record<string, string>>;
+}
+
+export interface AuthOptions {
+  readonly api?: string;
+  readonly clock?: Clock;
+  readonly timeoutMs?: number;
+  readonly fetch?: typeof fetch;
+}
+
+export class GitHubApiError extends Error {
+  readonly method: string;
+  readonly path: string;
+  readonly status: number;
+
+  constructor(method: string, path: string, status: number, detail?: string) {
+    super(`GitHub ${method} ${path}: ${status}${detail ? ` (${detail})` : ""}`);
+    this.name = "GitHubApiError";
+    this.method = method;
+    this.path = path;
+    this.status = status;
+  }
+}
+
+const b64url = (data: string | Buffer): string => Buffer.from(data).toString("base64url");
+
+// RS256 App JWT: backdated 60s against clock skew, valid for 9 minutes (under GitHub's 10-minute cap).
+export function signAppJwt(appId: string, privateKeyPem: string, nowS: number): string {
+  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const payload = b64url(JSON.stringify({ iat: nowS - 60, exp: nowS + 540, iss: appId }));
+  const unsigned = `${header}.${payload}`;
+  const sig = sign("sha256", Buffer.from(unsigned), createPrivateKey(privateKeyPem));
+  return `${unsigned}.${b64url(sig)}`;
+}
+
+export interface GitHubResponse<T = unknown> {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly body: T;
+}
+
+export class AppAuth {
+  private readonly creds: AppCredentials;
+  private readonly api: string;
+  private readonly clock: Clock;
+  private readonly timeoutMs: number;
+  private readonly fetchFn: typeof fetch;
+  private cached: { token: string; expiresAt: number } | null = null;
+  private inflight: Promise<string> | null = null;
+
+  constructor(creds: AppCredentials, opts: AuthOptions = {}) {
+    this.creds = creds;
+    this.api = (opts.api ?? DEFAULT_API).replace(/\/+$/, "");
+    this.clock = opts.clock ?? { now: () => Date.now() };
+    this.timeoutMs = opts.timeoutMs ?? GITHUB_TIMEOUT_MS;
+    this.fetchFn = opts.fetch ?? fetch;
+  }
+
+  // Returns a cached installation token, refreshing when within 5 minutes of expiry.
+  async token(): Promise<string> {
+    const now = this.clock.now();
+    if (this.cached !== null && now < this.cached.expiresAt - REFRESH_MARGIN_MS) {
+      return this.cached.token;
+    }
+    if (this.inflight === null) {
+      this.inflight = this.mint()
+        .then((grant) => {
+          this.cached = { token: grant.token, expiresAt: grant.expires };
+          return grant.token;
+        })
+        .finally(() => {
+          this.inflight = null;
+        });
+    }
+    return this.inflight;
+  }
+
+  // Mints a fresh installation token (optionally scoped to repositories/permissions).
+  async mint(scope?: TokenScope): Promise<GitHubGrant> {
+    const nowS = Math.floor(this.clock.now() / 1000);
+    const jwt = signAppJwt(this.creds.appId, this.creds.privateKeyPem, nowS);
+    const path = `/app/installations/${encodeURIComponent(this.creds.installationId)}/access_tokens`;
+    const res = await this.raw("POST", path, jwt, scope);
+    if (res.status !== 201) throw new GitHubApiError("POST", path, res.status);
+    const body = res.body as { token?: unknown; expires_at?: unknown } | null;
+    if (typeof body?.token !== "string" || typeof body?.expires_at !== "string") {
+      throw new GitHubApiError("POST", path, res.status, "malformed token response");
+    }
+    const expiresAt = Date.parse(body.expires_at);
+    if (!Number.isFinite(expiresAt)) {
+      throw new GitHubApiError("POST", path, res.status, "invalid expires_at");
+    }
+    return { token: body.token, expires: expiresAt };
+  }
+
+  // Authenticated GitHub REST call using the cached installation token.
+  async request<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts?: { accept?: string },
+  ): Promise<GitHubResponse<T>> {
+    const tok = await this.token();
+    return this.raw<T>(method, path, tok, body, opts);
+  }
+
+  // Authenticated call that throws GitHubApiError unless status is in `expected` (default [200]).
+  async call<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    expected: readonly number[] = [200],
+    opts?: { accept?: string },
+  ): Promise<T> {
+    const res = await this.request<T>(method, path, body, opts);
+    if (!expected.includes(res.status)) throw new GitHubApiError(method, path, res.status);
+    return res.body;
+  }
+
+  private async raw<T = unknown>(
+    method: string,
+    path: string,
+    bearer: string,
+    body?: unknown,
+    opts?: { accept?: string },
+  ): Promise<GitHubResponse<T>> {
+    const url = path.startsWith("http://") || path.startsWith("https://")
+      ? path
+      : `${this.api}${path.startsWith("/") ? path : `/${path}`}`;
+    const headers: Record<string, string> = {
+      accept: opts?.accept ?? "application/vnd.github+json",
+      authorization: `Bearer ${bearer}`,
+      "user-agent": USER_AGENT,
+      "x-github-api-version": API_VERSION,
+    };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const init: RequestInit = {
+      method,
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    const res = await this.fetchFn(url, init);
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text !== "") {
+      const ct = res.headers.get("content-type") ?? "";
+      if (ct.includes("json") || opts?.accept === undefined) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      } else {
+        parsed = text;
+      }
+    }
+    return { status: res.status, headers: res.headers, body: parsed as T };
+  }
+}

@@ -1,0 +1,338 @@
+// GitHub read adapter: complete PR and main observations (issue #18).
+// Every call uses AppAuth (fetch + 60s AbortSignal.timeout). Any failed call
+// rejects the entire reading so the observer discards it and retries next tick.
+
+import type { EventPayloads, Observation, Sha } from "../../core/types.ts";
+import { AppAuth, GitHubApiError } from "./auth.ts";
+import { evaluateCi, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import {
+  CODEOWNERS_PATHS,
+  isOwnerLane,
+  normalizeOwner,
+  ownersForFile,
+  parseCodeowners,
+  type CodeownersRule,
+} from "./codeowners.ts";
+import { diffFingerprint, type CompareFile, type CompareResponse } from "./fingerprint.ts";
+
+export interface GitHubObserverConfig {
+  readonly owner: string;
+  readonly repo: string;
+  readonly defaultBranch?: string;
+  readonly requiredChecks: readonly string[];
+  // Auth used when observeMain reruns a failed main check suite once. Defaults to `auth`.
+  readonly rerunAuth?: AppAuth;
+}
+
+interface GitHubPr {
+  readonly state: string;
+  readonly merged?: boolean;
+  readonly merge_commit_sha?: string | null;
+  readonly base: { readonly ref: string };
+  readonly head: { readonly sha: string };
+}
+
+interface GitHubRef {
+  readonly object: { readonly sha: string };
+}
+
+interface GitHubCompare extends CompareResponse {
+  readonly behind_by: number;
+  readonly files?: readonly CompareFile[];
+}
+
+interface GitHubReview {
+  readonly id: number;
+  readonly user: { readonly login: string } | null;
+  readonly state: string;
+  readonly commit_id: string | null;
+}
+
+interface GitHubCheckRunsPage {
+  readonly check_runs: readonly GitHubCheckRun[];
+}
+
+interface GitHubCombinedStatus {
+  readonly statuses: readonly GitHubCommitStatus[];
+}
+
+interface GitHubWorkflowRuns {
+  readonly workflow_runs: readonly {
+    readonly id: number;
+    readonly status?: string;
+    readonly run_attempt?: number;
+  }[];
+}
+
+const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+
+function nextLink(headers: Headers): string | null {
+  const link = headers.get("link");
+  if (!link) return null;
+  for (const part of link.split(",")) {
+    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+export class GitHubObserver {
+  private readonly auth: AppAuth;
+  private readonly rerunAuth: AppAuth;
+  private readonly owner: string;
+  private readonly repo: string;
+  private readonly defaultBranch: string;
+  private readonly requiredChecks: readonly string[];
+  private readonly codeownersCache = new Map<Sha, readonly CodeownersRule[]>();
+  // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
+  private readonly mainRerunTriggered = new Set<string>();
+
+  constructor(auth: AppAuth, config: GitHubObserverConfig) {
+    this.auth = auth;
+    this.rerunAuth = config.rerunAuth ?? auth;
+    this.owner = config.owner;
+    this.repo = config.repo;
+    this.defaultBranch = config.defaultBranch ?? "main";
+    this.requiredChecks = [...config.requiredChecks];
+  }
+
+  private repoPath(suffix: string): string {
+    return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
+  }
+
+  private async paginateArray<T>(path: string, extract: (body: unknown) => readonly T[]): Promise<T[]> {
+    const items: T[] = [];
+    let url: string | null = path;
+    while (url !== null) {
+      const res = await this.auth.request<unknown>("GET", url);
+      if (res.status !== 200) throw new GitHubApiError("GET", url, res.status);
+      items.push(...extract(res.body));
+      url = nextLink(res.headers);
+    }
+    return items;
+  }
+
+  private async readMainSha(): Promise<Sha> {
+    const path = this.repoPath(`/git/ref/heads/${encodeURIComponent(this.defaultBranch)}`);
+    const ref = await this.auth.call<GitHubRef>("GET", path);
+    if (typeof ref?.object?.sha !== "string" || ref.object.sha === "") {
+      throw new GitHubApiError("GET", path, 200, "missing ref sha");
+    }
+    return ref.object.sha;
+  }
+
+  private async readCodeowners(mainSha: Sha): Promise<readonly CodeownersRule[]> {
+    const cached = this.codeownersCache.get(mainSha);
+    if (cached !== undefined) return cached;
+
+    for (const file of CODEOWNERS_PATHS) {
+      const path = this.repoPath(`/contents/${file}?ref=${encodeURIComponent(mainSha)}`);
+      const res = await this.auth.request<string>("GET", path, undefined, {
+        accept: "application/vnd.github.raw+json",
+      });
+      if (res.status === 200) {
+        const text = typeof res.body === "string" ? res.body : "";
+        const rules = parseCodeowners(text);
+        this.codeownersCache.set(mainSha, rules);
+        return rules;
+      }
+      if (res.status === 404) continue;
+      throw new GitHubApiError("GET", path, res.status);
+    }
+
+    const empty: readonly CodeownersRule[] = [];
+    this.codeownersCache.set(mainSha, empty);
+    return empty;
+  }
+
+  private async readCheckRuns(ref: Sha, filter: "latest" | "all"): Promise<GitHubCheckRun[]> {
+    const path = this.repoPath(
+      `/commits/${encodeURIComponent(ref)}/check-runs?filter=${filter}&per_page=100`,
+    );
+    return this.paginateArray<GitHubCheckRun>(path, (body) => {
+      const page = body as GitHubCheckRunsPage | null;
+      if (!Array.isArray(page?.check_runs)) {
+        throw new GitHubApiError("GET", path, 200, "missing check_runs");
+      }
+      return page.check_runs;
+    });
+  }
+
+  private async readStatuses(ref: Sha): Promise<GitHubCommitStatus[]> {
+    const path = this.repoPath(`/commits/${encodeURIComponent(ref)}/status`);
+    const body = await this.auth.call<GitHubCombinedStatus>("GET", path);
+    if (!Array.isArray(body?.statuses)) {
+      throw new GitHubApiError("GET", path, 200, "missing statuses");
+    }
+    return [...body.statuses];
+  }
+
+  private async readReviews(prNumber: number): Promise<GitHubReview[]> {
+    const path = this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`);
+    return this.paginateArray<GitHubReview>(path, (body) => {
+      if (!Array.isArray(body)) {
+        throw new GitHubApiError("GET", path, 200, "missing reviews array");
+      }
+      return body as GitHubReview[];
+    });
+  }
+
+  async observePr(pr_number: number): Promise<Observation> {
+    const prPath = this.repoPath(`/pulls/${pr_number}`);
+    const [pr, main_sha] = await Promise.all([
+      this.auth.call<GitHubPr>("GET", prPath),
+      this.readMainSha(),
+    ]);
+
+    if (typeof pr?.head?.sha !== "string" || typeof pr?.base?.ref !== "string") {
+      throw new GitHubApiError("GET", prPath, 200, "malformed pull request");
+    }
+    const head_sha = pr.head.sha;
+    const base_ref = pr.base.ref;
+    const state = pr.state === "open" ? "open" : "closed";
+    const merged = Boolean(pr.merged);
+    const merge_sha = merged && typeof pr.merge_commit_sha === "string" ? pr.merge_commit_sha : null;
+
+    const comparePath = this.repoPath(
+      `/compare/${encodeURIComponent(main_sha)}...${encodeURIComponent(head_sha)}`,
+    );
+
+    const [compare, checkRuns, statuses, reviews, codeowners] = await Promise.all([
+      this.auth.call<GitHubCompare>("GET", comparePath),
+      this.readCheckRuns(head_sha, "latest"),
+      this.readStatuses(head_sha),
+      this.readReviews(pr_number),
+      this.readCodeowners(main_sha),
+    ]);
+
+    if (typeof compare?.behind_by !== "number") {
+      throw new GitHubApiError("GET", comparePath, 200, "missing behind_by");
+    }
+
+    const diff_fp = diffFingerprint(compare);
+    const files = (compare.files ?? []).map((f) => f.filename).sort();
+    const owner_lane = isOwnerLane(codeowners, files);
+    const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
+    const owner_review = evaluateOwnerReview(owner_lane, codeowners, files, reviews, head_sha, diff_fp);
+
+    return {
+      pr_number,
+      state,
+      merged,
+      merge_sha,
+      base_ref,
+      head_sha,
+      main_sha,
+      behind_by: compare.behind_by,
+      diff_fp,
+      files,
+      owner_lane,
+      owner_review,
+      ci: { sha: ciEval.sha, state: ciEval.state, runs: ciEval.runs },
+    };
+  }
+
+  // Main's required checks. Reports "fail" only after a failed check run on `main_sha`
+  // has been rerun once and failed again. On the first failure for a check suite,
+  // triggers `rerun-failed-jobs` and reports "pending".
+  async observeMain(): Promise<EventPayloads["MainObserved"]> {
+    const main_sha = await this.readMainSha();
+    const [checkRuns, statuses] = await Promise.all([
+      this.readCheckRuns(main_sha, "all"),
+      this.readStatuses(main_sha),
+    ]);
+
+    const ciEval = evaluateCi(main_sha, this.requiredChecks, checkRuns, statuses);
+    if (ciEval.state !== "fail") {
+      return { main_sha, ci: ciEval.state };
+    }
+
+    // Count how many completed failed runs each failing required check has on this SHA.
+    const failedCounts = new Map<string, number>();
+    for (const c of checkRuns) {
+      if (c.status === "completed" && c.conclusion === "failure") {
+        failedCounts.set(c.name, (failedCounts.get(c.name) ?? 0) + 1);
+      }
+    }
+
+    // Determine which failing check suites have not yet been rerun on this SHA.
+    // A suite is confirmed failed if any required check in it has >= 2 failed runs,
+    // or if its workflow run's `run_attempt >= 2` (covers a different job failing on retry).
+    let pendingRerun = false;
+    for (const suiteId of ciEval.failingSuites) {
+      const checksInSuite = checkRuns.filter(
+        (c) =>
+          c.check_suite?.id === suiteId &&
+          this.requiredChecks.includes(c.name) &&
+          c.status === "completed" &&
+          c.conclusion === "failure",
+      );
+      const alreadyFailedTwice = checksInSuite.some((c) => (failedCounts.get(c.name) ?? 0) >= 2);
+      if (alreadyFailedTwice) continue;
+
+      const run = await this.readWorkflowRun(suiteId);
+      if ((run.run_attempt ?? 1) >= 2) {
+        if (run.status === "completed") continue;
+        pendingRerun = true;
+        continue;
+      }
+
+      pendingRerun = true;
+      const key = `${main_sha}:${suiteId}`;
+      if (this.mainRerunTriggered.has(key)) continue;
+      const rerunPath = this.repoPath(`/actions/runs/${run.id}/rerun-failed-jobs`);
+      await this.rerunAuth.call("POST", rerunPath, undefined, [201]);
+      this.mainRerunTriggered.add(key);
+    }
+
+    return { main_sha, ci: pendingRerun ? "pending" : "fail" };
+  }
+
+  private async readWorkflowRun(
+    suiteId: number,
+  ): Promise<{ readonly id: number; readonly status?: string; readonly run_attempt?: number }> {
+    const runsPath = this.repoPath(`/actions/runs?check_suite_id=${suiteId}`);
+    const body = await this.rerunAuth.call<GitHubWorkflowRuns>("GET", runsPath);
+    const run = body?.workflow_runs?.[0];
+    if (!run || typeof run.id !== "number") {
+      throw new GitHubApiError("GET", runsPath, 200, `no workflow run for check suite ${suiteId}`);
+    }
+    return run;
+  }
+}
+
+function evaluateOwnerReview(
+  ownerLane: boolean,
+  codeowners: readonly CodeownersRule[],
+  files: readonly string[],
+  reviews: readonly GitHubReview[],
+  headSha: Sha,
+  diffFp: string | null,
+): Observation["owner_review"] {
+  if (!ownerLane || diffFp === null) return null;
+
+  // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
+  const latestByUser = new Map<string, GitHubReview>();
+  for (const r of reviews) {
+    if (!r.user?.login || !REVIEW_STATE_EVENTS.has(r.state)) continue;
+    const login = normalizeOwner(r.user.login);
+    const prev = latestByUser.get(login);
+    if (prev === undefined || r.id > prev.id) latestByUser.set(login, r);
+  }
+
+  const approvedOwners = new Set<string>();
+  for (const [login, r] of latestByUser) {
+    if (r.state === "APPROVED" && r.commit_id === headSha) {
+      approvedOwners.add(login);
+    }
+  }
+
+  for (const file of files) {
+    const owners = ownersForFile(codeowners, file);
+    if (owners.length === 0) continue;
+    const covered = owners.some((o) => approvedOwners.has(normalizeOwner(o)));
+    if (!covered) return null;
+  }
+
+  return { state: "approved", sha: headSha, fp: diffFp };
+}
