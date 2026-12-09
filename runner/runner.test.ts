@@ -378,19 +378,23 @@ describe("failed_step", () => {
     expect(w.result).toEqual({ sha: "", verdict: null, findings: [], failed_step: "clone", note: null, usage: null });
   }, T);
 
+  // The session's output is parsed on the host: one form comes out of a machine.
+  const sessionFails = async (run: (w: World) => Promise<number>, script: object, note: string | null) => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, ...script });
+    await run(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note });
+    expect(w.head(BRANCH)).toBeNull();
+  };
   test.each([
     ["a non-zero exit", { exit: 1, result: "it broke" }, "it broke"],
+  ])("model: %s", (_, script, note) => sessionFails((w) => w.run(), script, note), T);
+  test.each([
     ["an error subtype", { subtype: "error_max_turns", result: "out of turns" }, "out of turns"],
     ["no result line", { no_result: true }, null],
     ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, null],
     ["a last line whose type is not result", { type: "assistant" }, null],
-  ])("model: %s", async (_, script, note) => {
-    const w = await world();
-    w.grant("build", { write: { "x.txt": "x\n" }, ...script });
-    await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note });
-    expect(w.head(BRANCH)).toBeNull();
-  }, T);
+  ])("model: %s [local]", (_, script, note) => sessionFails((w) => runLocal(w), script, note), T);
 
   // The session's wall clock is 1 s and its agent would sleep 60 s, past this
   // bound and the test's. The bound allows a boot for each machine the job
@@ -521,8 +525,10 @@ describe("failed_step", () => {
 
 // A conflict build: the PR branch and main each change the same files from
 // `base`, and the scripted agent then works on the merged tree.
+// The refusal is host git on the copied-out tree: two tests run the session in
+// a machine, the rest on the host.
 async function conflictBuild(
-  ours: Record<string, string>, theirs: Record<string, string>, script: object | ((main: string) => object), base: Record<string, string> = {},
+  run: (w: World) => Promise<number>, ours: Record<string, string>, theirs: Record<string, string>, script: object | ((main: string) => object), base: Record<string, string> = {},
 ) {
   const w = await world();
   w.main_sha = w.commit("main", { "base.txt": "base\n", ...base });
@@ -531,7 +537,7 @@ async function conflictBuild(
   const main = w.commit("main", theirs);
   w.main_sha = main;
   w.grant("build", typeof script === "function" ? script(main) : script, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
-  await w.run();
+  await run(w);
   return { w, head, main };
 }
 
@@ -549,105 +555,105 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
   const THEIRS = { "base.txt": "theirs\n" };
 
   test("a file left unresolved, while the session changed another, reported with the runner's note and not the session's", async () => {
-    const c = await conflictBuild(OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
+    const c = await conflictBuild((w) => w.run(), OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
     refused(c);
     expect(c.w.result.note).toBe(MARKERS_NOTE);
   }, T);
 
-  test("a file left unresolved, and nothing else changed", async () => {
-    refused(await conflictBuild(OURS, THEIRS, {}));
+  test("a file left unresolved, and nothing else changed [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, {}));
   }, T);
 
   test("a file resolved", async () => {
-    const c = await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours and theirs\n" } });
+    const c = await conflictBuild((w) => w.run(), OURS, THEIRS, { write: { "base.txt": "ours and theirs\n" } });
     pushed(c);
     expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours and theirs");
   }, T);
 
-  test("a file resolved by deleting it", async () => {
-    const c = await conflictBuild(OURS, THEIRS, { remove: ["base.txt"] });
+  test("a file resolved by deleting it [local]", async () => {
+    const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, { remove: ["base.txt"] });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toBe("");
   }, T);
 
-  test("a file that holds marker-like text and was not conflicted, untouched or written by the session", async () => {
+  test("a file that holds marker-like text and was not conflicted, untouched or written by the session [local]", async () => {
     const doc = "How a conflict looks:\n<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> topic\n";
     const quote = (main: string) => `${doc}Not at a line's start: >>>>>>> ${main}\n`;
-    const c = await conflictBuild(OURS, THEIRS, (main) => ({ write: { "base.txt": "resolved\n", "new.md": quote(main) } }), { "docs/git.md": doc });
+    const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "base.txt": "resolved\n", "new.md": quote(main) } }), { "docs/git.md": doc });
     pushed(c);
     expect(show(c.w, c.w.result.pushed!, "new.md")).toBe(quote(c.main).trimEnd());
   }, T);
 
-  test("a resolved file that keeps `=======` as a heading's underline", async () => {
-    const c = await conflictBuild({ "base.txt": "Ours\n" }, { "base.txt": "Theirs\n" }, { write: { "base.txt": "Title\n=======\n\nours and theirs, not <<<<<<< at a line's start\n<<<<<<<< eight, not seven\n" } });
+  test("a resolved file that keeps `=======` as a heading's underline [local]", async () => {
+    const c = await conflictBuild((w) => runLocal(w), { "base.txt": "Ours\n" }, { "base.txt": "Theirs\n" }, { write: { "base.txt": "Title\n=======\n\nours and theirs, not <<<<<<< at a line's start\n<<<<<<<< eight, not seven\n" } });
     pushed(c);
   }, T);
 
-  test("a file whose closing marker the session removed and whose opening marker it kept, bare", async () => {
-    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "<<<<<<<\nours\n=======\ntheirs\n" } }));
+  test("a file whose closing marker the session removed and whose opening marker it kept, bare [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "<<<<<<<\nours\n=======\ntheirs\n" } }));
   }, T);
 
-  test("a file whose opening marker the session removed and whose closing marker it kept, bare and in CRLF", async () => {
-    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\r\n=======\r\ntheirs\r\n>>>>>>>\r\n" } }));
+  test("a file whose opening marker the session removed and whose closing marker it kept, bare and in CRLF [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "ours\r\n=======\r\ntheirs\r\n>>>>>>>\r\n" } }));
   }, T);
 
-  test("a file whose closing marker the session shortened, keeping main's label", async () => {
-    refused(await conflictBuild(OURS, THEIRS, (main) => ({ write: { "base.txt": `ours\n>>> ${main}\n` } })));
+  test("a file whose closing marker the session shortened, keeping main's label [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "base.txt": `ours\n>>> ${main}\n` } })));
   }, T);
 
-  test("a file left with a bare marker as its last line, with no newline after it", async () => {
-    refused(await conflictBuild(OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
+  test("a file left with a bare marker as its last line, with no newline after it [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, { write: { "base.txt": "ours\ntheirs\n>>>>>>>" } }));
   }, T);
 
-  test("a file over 64 KiB left unresolved, its conflict after the prefix", async () => {
+  test("a file over 64 KiB left unresolved, its conflict after the prefix [local]", async () => {
     const prefix = "a line of the file before the conflict\n".repeat(4096); // 160 KiB
-    refused(await conflictBuild({ "big.txt": `${prefix}ours\n` }, { "big.txt": `${prefix}theirs\n` }, { write: { "x.txt": "x\n" } }, { "big.txt": `${prefix}base\n` }));
+    refused(await conflictBuild((w) => runLocal(w), { "big.txt": `${prefix}ours\n` }, { "big.txt": `${prefix}theirs\n` }, { write: { "x.txt": "x\n" } }, { "big.txt": `${prefix}base\n` }));
   }, T);
 
-  test("a file with CRLF line endings left unresolved", async () => {
-    const c = await conflictBuild({ "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
+  test("a file with CRLF line endings left unresolved [local]", async () => {
+    const c = await conflictBuild((w) => runLocal(w), { "base.txt": "ours\r\n" }, { "base.txt": "theirs\r\n" }, { write: { "x.txt": "x\n" } }, { "base.txt": "base\r\n" });
     refused(c);
   }, T);
 
-  test("a conflict the session moved to another file", async () => {
+  test("a conflict the session moved to another file [local]", async () => {
     const block = (main: string) => `<<<<<<< HEAD:base.txt\nours\n=======\ntheirs\n>>>>>>> ${main}:moved.txt\n`;
-    refused(await conflictBuild(OURS, THEIRS, (main) => ({ write: { "moved.txt": block(main) }, remove: ["base.txt"] })));
+    refused(await conflictBuild((w) => runLocal(w), OURS, THEIRS, (main) => ({ write: { "moved.txt": block(main) }, remove: ["base.txt"] })));
   }, T);
 
-  test("a size-32 file resolved to text with seven-character markers, and one left with its own markers", async () => {
+  test("a size-32 file resolved to text with seven-character markers, and one left with its own markers [local]", async () => {
     const attrs = { ".gitattributes": "*.adoc conflict-marker-size=32\n", "a.adoc": "base\n" };
     const doc = "<<<<<<< HEAD\nan example\n>>>>>>> topic\n";
-    pushed(await conflictBuild({ "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": doc } }, attrs));
+    pushed(await conflictBuild((w) => runLocal(w), { "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": doc } }, attrs));
     const left = `${"<".repeat(32)} HEAD\nours\n${"=".repeat(32)}\ntheirs\n`;
-    refused(await conflictBuild({ "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": left } }, attrs));
+    refused(await conflictBuild((w) => runLocal(w), { "a.adoc": "ours\n" }, { "a.adoc": "theirs\n" }, { write: { "a.adoc": left } }, attrs));
   }, T);
 
-  test("a binary file git did not mark, though it holds marker-like bytes", async () => {
+  test("a binary file git did not mark, though it holds marker-like bytes [local]", async () => {
     const bin = (side: string) => `\0<<<<<<< HEAD\n${side}\n>>>>>>> x\n`;
-    const c = await conflictBuild({ "b.bin": bin("ours") }, { "b.bin": bin("theirs") }, { write: { "x.txt": "x\n" } }, { "b.bin": bin("base") });
+    const c = await conflictBuild((w) => runLocal(w), { "b.bin": bin("ours") }, { "b.bin": bin("theirs") }, { write: { "x.txt": "x\n" } }, { "b.bin": bin("base") });
     pushed(c);
   }, T);
 
-  test("a conflicted file the session replaced by a link, which is not followed to the text it names", async () => {
+  test("a conflicted file the session replaced by a link, which is not followed to the text it names [local]", async () => {
     const doc = "<<<<<<< HEAD\nan example\n>>>>>>> topic\n";
-    const c = await conflictBuild(OURS, THEIRS, { remove: ["base.txt"], links: { "base.txt": "docs/git.md" } }, { "docs/git.md": doc });
+    const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, { remove: ["base.txt"], links: { "base.txt": "docs/git.md" } }, { "docs/git.md": doc });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toMatch(/^120000 blob /);
   }, T);
 
-  test("a conflicted file whose directory the session replaced by a link out of the tree, which is not followed", async () => {
+  test("a conflicted file whose directory the session replaced by a link out of the tree, which is not followed [local]", async () => {
     const outside = tempDir("runner-outside-");
     const ours = { "dir/c.txt": "ours\n" };
     const theirs = { "dir/c.txt": "theirs\n" };
     // The agent writes the host file itself, once main's SHA is known: under Lima it lands in the guest and the link dangles.
     const script = (main: string) => ({ write: { [join(outside, "c.txt")]: `<<<<<<< HEAD\n>>>>>>> ${main}\n` }, remove: ["dir"], links: { dir: outside } });
-    const c = await conflictBuild(ours, theirs, script, { "dir/c.txt": "base\n" });
+    const c = await conflictBuild((w) => runLocal(w), ours, theirs, script, { "dir/c.txt": "base\n" });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "dir")).toMatch(/^120000 blob /);
   }, T);
 
-  test("a withheld file, which the session cannot see, left unresolved", async () => {
-    refused(await conflictBuild({ ".mcp.json": "{\"ours\":1}\n" }, { ".mcp.json": "{\"theirs\":1}\n" }, { write: { "x.txt": "x\n" } }));
+  test("a withheld file, which the session cannot see, left unresolved [local]", async () => {
+    refused(await conflictBuild((w) => runLocal(w), { ".mcp.json": "{\"ours\":1}\n" }, { ".mcp.json": "{\"theirs\":1}\n" }, { write: { "x.txt": "x\n" } }));
   }, T);
 });
 
@@ -1445,7 +1451,7 @@ describe("the model account", () => {
     expect(w.log).not.toContain("runner: the model account passed its probe: no longer limited");
   }, T);
 
-  test.each([
+  const spoilt: [string, (file: string, dir: string) => void][] = [
     ["is group-readable", (file: string) => (writeFileSync(file, "new-model-token\n"), chmodSync(file, 0o640))],
     ["is a symlink to a good file", (file: string, dir: string) => {
       writeFileSync(join(dir, "other-token"), "new-model-token\n", { mode: 0o600 });
@@ -1453,7 +1459,8 @@ describe("the model account", () => {
       symlinkSync(join(dir, "other-token"), file);
     }],
     ["is a directory", (file: string) => (rmSync(file), mkdirSync(file, { mode: 0o700 }))],
-  ])("while limited, a token file that %s is not used: the runner stays limited and lives, and recovers once the file is good", async (_, spoil) => {
+  ];
+  test.each(spoilt)("while limited, a token file that %s is not used: the runner stays limited and lives, and recovers once the file is good [local]", async (_, spoil) => {
     const w = await world();
     w.config((c) => {
       c.agent.probe_s = 1;
@@ -1471,7 +1478,7 @@ describe("the model account", () => {
         rmSync(file, { recursive: true, force: true });
         writeFileSync(file, "new-model-token\n", { mode: 0o600 });
       });
-    await w.run({ until: fixed.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
+    await runLocal(w, { until: fixed.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
     expect(w.result.failed_step).toBe("account");
     expect(passedWhileBad).toBe(0);
     expect(probes(w, "passed")).toBe(1);
@@ -1524,37 +1531,45 @@ describe("the model account", () => {
     ["real-shaped, - as \\u002D in a percent-encoded URL", REAL, encodeURIComponent(REAL.replace(/-/g, "\\u002D"))],
   ];
 
-  test.each(forms)("a tree that holds the token %s is not committed, and nothing reported holds it", async (_, token, form) => {
+  // Encoding and searching are the host's, after the copy-out: one form per
+  // path (a tree, a note) comes out of a machine, the rest run on the host.
+  type Run = (w: World, opts: { runner: Record<string, string> }) => Promise<number>;
+  const [inMachine, ...onHost] = forms;
+  const treeHolds = async (run: Run, token: string, form: string) => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": `export const x = 1;\n${form}\n` }, result: "I added b" });
-    await w.run({ runner: leaky(w, token) });
+    await run(w, { runner: leaky(w, token) });
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything() });
     expect(w.head(BRANCH)).toBeNull();
     expect(w.pulls).toEqual([]);
     expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
-  }, T);
-
-  test.each(forms)("a note that holds the token %s is not sent, and nothing is committed", async (_, token, form) => {
+  };
+  const noteHolds = async (run: Run, token: string, form: string) => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": "new\n" }, result: `done: ${form}` });
-    await w.run({ runner: leaky(w, token) });
+    await run(w, { runner: leaky(w, token) });
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
     expect(w.head(BRANCH)).toBeNull();
     expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
-  }, T);
+  };
 
-  test("a tree that holds only text like the token is committed", async () => {
+  test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form), T);
+  test.each(onHost)("a tree that holds the token %s is not committed, and nothing reported holds it [local]", (_, token, form) => treeHolds((w, o) => runLocal(w, o), token, form), T);
+  test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form), T);
+  test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form), T);
+
+  test("a tree that holds only text like the token is committed [local]", async () => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": `${REAL.slice(0, -1)}\n${Buffer.from(REAL.slice(1)).toString("base64")}\n` } });
-    await w.run({ runner: leaky(w, REAL) });
+    await runLocal(w, { runner: leaky(w, REAL) });
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
   }, T);
 
-  test("a file named with the token, or a link to it, is not committed", async () => {
+  test("a file named with the token, or a link to it, is not committed [local]", async () => {
     for (const script of [{ write: { [`d/${encodeURIComponent(FAKE)}`]: "x\n" } }, { links: { "l": `/x/${encodeURIComponent(FAKE)}` } }]) {
       const w = await world();
       w.grant("build", script);
-      await w.run({ runner: leaky(w) });
+      await runLocal(w, { runner: leaky(w) });
       expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
       expect(w.head(BRANCH)).toBeNull();
     }
