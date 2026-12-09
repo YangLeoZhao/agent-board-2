@@ -1,0 +1,190 @@
+// The runner's door: lease, heartbeat and report, each a POST with the runner's
+// credential as `Authorization: Bearer <credential>`. The server keeps only the
+// credential's SHA-256, on the runner's row and in its RunnerRegistered event. The
+// answers are the ones runner/replies.ts parses, and nothing else.
+//
+// A lease or a report is an event, and `step` takes or refuses it. This file finds the
+// facts an event needs (main's head, a GitHub token, a reading of the PR, the diff's
+// lines) and asks `step` before it spends a GitHub token on a lease.
+import type {
+  ChangedFile, EventPayloads, EventRejection, HeartbeatReply, JobId, JobRow, LeaseGrant, Observation, ReportReply, ReportRefusal,
+  ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
+} from "../core/types.ts";
+import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, VERDICTS } from "../core/types.ts";
+import { bearer, sameText, sha256Hex } from "./auth.ts";
+import type { Factory } from "./do.ts";
+import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
+import type { Sql } from "./sql.ts";
+import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
+
+// A lease request waits this long for work before it is answered 204.
+export const LEASE_WAIT_MS = 25_000;
+// A heartbeat hands over a fresh GitHub token when the runner's is this close to expiring.
+export const REFRESH_MS = 600_000;
+
+// The answer to a refused report. `step` refuses a report it cannot take as `invalid`
+// too, and so is one whose transition broke an invariant and was rolled back: the
+// factory has halted, the dedup key holds that answer, and resending cannot change it.
+// The runner drops the work, and its lease expires.
+const REFUSAL: Record<EventRejection, ReportRefusal> = {
+  "stale-token": "stale-token", invalid: "invalid", "not-enabled": "invalid", duplicate: "duplicate", invariant: "invalid",
+};
+const reply = (rejected: EventRejection | null): ReportReply =>
+  rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
+
+const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
+const result = (v: unknown) =>
+  shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage })(v) ||
+  shaped({
+    sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
+    failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage,
+  })(v);
+const BODIES = {
+  "/runner/lease": shaped({ limited: flag }),
+  "/runner/heartbeat": shaped({ job: positive, token: positive }),
+  "/runner/report": shaped({ job: positive, token: positive, result }),
+} as const;
+
+// Main as the live lease (job, token) named it to its runner. Only a taken event has a job_id.
+function leasedMain(db: Sql, job: JobId, token: number): Sha | null {
+  const e = db.exec("SELECT payload FROM events WHERE kind = 'LeaseGranted' AND job_id = ? AND json_extract(payload, '$.token') = ?", [job, token])[0]!;
+  return (JSON.parse(e.payload as string) as EventPayloads["LeaseGranted"]).main_sha;
+}
+
+export class RunnerApi {
+  private readonly f: Factory;
+  // The expiry of the GitHub token each live lease token was last given (`forgetEnded`).
+  // Lost on a restart, after which the next heartbeat hands over a fresh one.
+  readonly expires = new Map<number, Ts>();
+
+  constructor(f: Factory) {
+    this.f = f;
+  }
+
+  private now(): Ts {
+    return this.f.x.clock.now();
+  }
+
+  // The runner whose credential this is, comparing against every runner's hash in full.
+  private async runner(req: Request): Promise<RunnerRow | null> {
+    const credential = bearer(req);
+    if (credential === null) return null;
+    const hash = await sha256Hex(credential);
+    let found: RunnerRow | null = null;
+    for (const r of Object.values(byId<RunnerRow>(this.f.x.db, "runners"))) if (sameText(r.token_hash, hash)) found = r;
+    return found;
+  }
+
+  async handle(req: Request): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
+    const r = await this.runner(req);
+    if (r === null) return json(401, { error: "not a runner" });
+    this.forgetEnded();
+    const body = await objectBody(req);
+    if (body instanceof Response) return body;
+    if (!BODIES[path as keyof typeof BODIES](body)) return json(400, { error: "body does not have this call's fields" });
+    if (path === "/runner/lease") return this.lease(r, body.limited as boolean);
+    if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
+    return json(200, await this.report(r, body as unknown as ReportRequest));
+  }
+
+  // Drops the expiry of every lease that has ended, however it ended (reported, expired,
+  // cancelled): the map holds at most the live leases and those ended since the last call.
+  private forgetEnded(): void {
+    const live = new Set(this.f.x.db.exec("SELECT token FROM jobs WHERE state = 'leased'").map((r) => r.token as number));
+    for (const token of this.expires.keys()) if (!live.has(token)) this.expires.delete(token);
+  }
+
+  private event(runner: RunnerId, dedup: string | null, e: Omit<Incoming, "ts" | "actor" | "ticket_id" | "dedup">): Incoming {
+    return { ts: this.now(), actor: `runner:${runner}`, ticket_id: null, dedup, ...e } as Incoming;
+  }
+
+  // ------------------------------------------------------------ lease
+
+  private async lease(r: RunnerRow, limited: boolean): Promise<Response> {
+    this.f.seen(r.id);
+    // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
+    const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
+    if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
+    if (limited) return noContent();
+    const until = this.now() + LEASE_WAIT_MS;
+    for (;;) {
+      const grant = await this.grant(r.id);
+      if (grant !== null) return json(200, grant);
+      if (this.now() >= until) return noContent();
+      await this.f.changed(until);
+    }
+  }
+
+  private leaseEvent(job: JobRow, runner: RunnerId): Incoming {
+    const { db } = this.f.x;
+    const head = row<TicketRow>(db, "tickets", job.ticket_id)!.head_sha;
+    const { next_token: token, main_sha } = factoryRow(db);
+    return this.event(runner, null, { kind: "LeaseGranted", payload: { job: job.id, runner, token, head_at_lease: head, main_sha } });
+  }
+
+  // The oldest queued review, else the oldest queued build, that `step` would lease
+  // to this runner now. Reviews first: a review is short, and its ticket is one step
+  // from the queue. The GitHub token is made before the lease is, so a failure to
+  // make one spends no lease.
+  private async grant(runner: RunnerId): Promise<LeaseGrant | null> {
+    const { db, env, github } = this.f.x;
+    if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
+    const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"));
+    queued.sort((a, b) => (a.kind === b.kind ? a.created_seq - b.created_seq : a.kind === "review" ? -1 : 1));
+    const job = queued.find((j) => preview(db, env, this.leaseEvent(j, runner)).rejected === null);
+    if (job === undefined) return null;
+    const grant = await github.mintToken(job.kind);
+    // The token, the head and main as they are now: the job may have gone while the token was made.
+    const e = this.leaseEvent(job, runner);
+    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner);
+    const j = row<JobRow>(db, "jobs", job.id)!;
+    this.expires.set(j.token!, grant.expires);
+    return {
+      job: j.id, token: j.token!, kind: j.kind, inputs: j.inputs, head_at_lease: j.head_at_lease,
+      main_sha: (e.payload as EventPayloads["LeaseGranted"]).main_sha!, github: grant, heartbeat_s: env.config.timers.heartbeat_s,
+    };
+  }
+
+  // ------------------------------------------------------------ heartbeat
+
+  private async heartbeat(r: RunnerRow, job: JobId, token: number): Promise<HeartbeatReply> {
+    if (!this.f.heartbeat(job, token, r.id)) return { live: false };
+    const expires = this.expires.get(token);
+    if (expires !== undefined && expires - this.now() > REFRESH_MS) return { live: true, github: null };
+    try {
+      const github = await this.f.x.github.mintToken(row<JobRow>(this.f.x.db, "jobs", job)!.kind);
+      this.expires.set(token, github.expires);
+      return { live: true, github };
+    } catch {
+      return { live: true, github: null }; // the runner's token still works for now: the next heartbeat tries again
+    }
+  }
+
+  // ------------------------------------------------------------ report
+
+  // A report is keyed by its runner, job and token, so a repeat is answered from the
+  // first, and no other runner's report can take its key.
+  private async report(r: RunnerRow, req: ReportRequest): Promise<ReportReply> {
+    const { db, github } = this.f.x;
+    const dedup = `report:${r.id}:${req.job}:${req.token}`;
+    const first = db.exec("SELECT rejected FROM events WHERE dedup = ?", [dedup])[0];
+    if (first !== undefined) return reply(first.rejected as EventRejection | null);
+    const res = req.result;
+    const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
+      kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
+    });
+    // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
+    if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
+    // What GitHub is read for follows the job's kind, not the result's: a result of the other kind is refused unread.
+    const job = row<JobRow>(db, "jobs", req.job);
+    // A build's push comes with a reading of its PR.
+    const observation: Observation | null =
+      job?.kind === "build" && "pushed" in res && res.pushed !== null && res.pr_number !== null ? await github.observePr(res.pr_number) : null;
+    // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
+    const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, req.job, req.token) : null;
+    const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;
+    return reply((await this.f.submit(event(observation, diff))).rejected);
+  }
+}

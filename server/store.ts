@@ -34,7 +34,7 @@ export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "eff
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
   factory: ["halted"],
-  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "rev_ok", "pinned"],
+  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned"],
   jobs: [],
   runners: ["enabled", "limited"],
   events: [],
@@ -266,13 +266,16 @@ function subject(e: Incoming, r: StepResult): TicketId | null {
   return r.rows.tickets[0]?.id ?? null;
 }
 
+// `ticket_after` is the ticket as the event left it: changed, or as it stood when `step`
+// refused the event, so that why it was refused can be named again later (ownerRefusal).
 function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null): Answer {
   const lease = r?.trace.find((a) => a.spec === "Lease");
   const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invariant" : r.rejected };
+  const stood = r !== null && r.rejected !== null && ticket !== null ? row<TicketRow>(db, "tickets", ticket) : undefined;
   insert(db, "events", {
     seq, ts: e.ts, kind: e.kind, actor: e.actor, ticket_id: ticket, job_id: lease?.spec === "Lease" ? lease.job : null,
     dedup: e.dedup, payload: e.payload, actions: answer.actions, rejected: answer.rejected,
-    ticket_after: r?.rows.tickets.find((t) => t.id === ticket) ?? null,
+    ticket_after: stood ?? r?.rows.tickets.find((t) => t.id === ticket) ?? null,
     config_hash: (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
   });
   return answer;
