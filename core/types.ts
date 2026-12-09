@@ -419,6 +419,8 @@ interface EffectRowBase {
   error: string | null; // a code, never free text
   created_seq: Seq;
   result_seq: Seq | null;
+  started_at: Ts | null; // when its last attempt started
+  fault_id: FaultId | null; // once failed: the effect-failed fault raised for it
 }
 
 export type EffectRow = EffectRowBase & Effect;

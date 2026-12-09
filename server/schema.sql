@@ -112,6 +112,10 @@ CREATE INDEX queue ON tickets (queued_seq) WHERE phase = 'queued';
 CREATE INDEX due ON tickets (observe_due) WHERE pr = 'open';
 CREATE UNIQUE INDEX pr_of ON tickets (pr_number) WHERE pr = 'open';
 CREATE INDEX active_tickets ON tickets (id) WHERE archived = 0;
+-- what the alarm's fault read visits (server/do.ts): an archived parked ticket is
+-- done with, unless it was merged outside, whose fault ends only on acknowledgement
+CREATE INDEX unsettled ON tickets (id) WHERE phase NOT IN ('idle', 'merged')
+  AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside');
 
 CREATE TABLE jobs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,6 +191,7 @@ CREATE TABLE events (
   config_hash   TEXT NOT NULL
 );
 CREATE INDEX ticket_events ON events (ticket_id, seq);
+CREATE INDEX violations ON events (seq) WHERE kind = 'InvariantViolated';
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
@@ -204,9 +209,15 @@ CREATE TABLE effects (
   due           INTEGER NOT NULL,
   error         TEXT,
   created_seq   INTEGER NOT NULL,
-  result_seq    INTEGER
+  result_seq    INTEGER,
+  started_at    INTEGER,
+  fault_id      INTEGER
 );
 CREATE INDEX effects_due ON effects (due) WHERE state = 'pending';
+-- a ticket's CI reruns, for its CI timeout
+CREATE INDEX reruns ON effects (ticket_id) WHERE kind = 'RerunCi';
+-- failed effects whose effect-failed fault is not raised yet
+CREATE INDEX unraised ON effects (id) WHERE state = 'failed' AND fault_id IS NULL;
 
 CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -223,3 +234,4 @@ CREATE TABLE faults (
   issue_number  INTEGER
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
+CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);

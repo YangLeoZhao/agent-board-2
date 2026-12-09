@@ -364,7 +364,7 @@ export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
   factory: ["tick_at"],
   jobs: ["expires_at"],
   runners: ["last_seen_at", "version"],
-  effects: ["state", "attempts", "due", "error", "result_seq"],
+  effects: ["state", "attempts", "due", "error", "result_seq", "started_at", "fault_id"],
   faults: ["notified_at", "notify_count", "issue_number"],
 };
 
