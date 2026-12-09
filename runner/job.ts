@@ -445,18 +445,28 @@ function unquoteGitPath(raw: string): string | null {
   return Buffer.from(bytes).toString("utf8");
 }
 
-// Reads the new-side path from a git diff `+++ ` line: strips the trailing tab
-// git appends for names with spaces, and unquotes C-quoted names (`"b/..."`).
-function parseDiffPath(raw: string): string | null {
+// Reads a path from a git diff header (`diff --git`, `+++ `, `rename from `, `rename to `):
+// strips the trailing tab git appends for names with spaces and unquotes C-quoted names.
+function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
   const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
   const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
-  if (path === null || !path.startsWith("b/")) return null;
-  return path.slice(2);
+  if (path === null || !path.startsWith(prefix)) return null;
+  return path.slice(prefix.length);
 }
 
-// The new-side lines each file's diff adds: the lines a finding may name.
+// Each file the diff touches (added, deleted, renamed, modified) mapped to the
+// new-side line numbers it adds. A finding with `line: null` may name any key;
+// a finding with a line number must name a line in that file's set.
 export function changedLines(diff: string): Map<string, Set<number>> {
   const lines = new Map<string, Set<number>>();
+  const touch = (path: string): Set<number> => {
+    let s = lines.get(path);
+    if (s === undefined) {
+      s = new Set();
+      lines.set(path, s);
+    }
+    return s;
+  };
   let file: Set<number> | null = null;
   let inHunk = false;
   let n = 0;
@@ -464,10 +474,22 @@ export function changedLines(diff: string): Map<string, Set<number>> {
     if (line.startsWith("diff --git ")) {
       file = null;
       inHunk = false;
+      const rest = line.slice(11);
+      const mid = (rest.length - 1) / 2;
+      if (Number.isInteger(mid) && rest[mid] === " ") {
+        const a = parseDiffPath(rest.slice(0, mid), "a/");
+        const b = parseDiffPath(rest.slice(mid + 1), "b/");
+        if (a !== null && a === b) touch(a);
+      }
+    } else if (!inHunk && line.startsWith("rename from ")) {
+      const path = parseDiffPath(line.slice(12));
+      if (path !== null) touch(path);
+    } else if (!inHunk && line.startsWith("rename to ")) {
+      const path = parseDiffPath(line.slice(10));
+      if (path !== null) touch(path);
     } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = parseDiffPath(line.slice(4));
-      file = path === null ? null : new Set();
-      if (file !== null && path !== null) lines.set(path, file);
+      const path = parseDiffPath(line.slice(4), "b/");
+      file = path === null ? null : touch(path);
     } else if (line.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       inHunk = m !== null;
@@ -497,8 +519,9 @@ export function parseReview(text: string, lines: Map<string, Set<number>>): { ve
   for (const f of findings) {
     if (!exactKeys(f, ["path", "line", "text"])) return null;
     const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
-    if (typeof path !== "string" || typeof line !== "number" || typeof text !== "string") return null;
-    if (text === "" || text.length > FINDING_TEXT_MAX || !lines.get(path)?.has(line)) return null;
+    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") return null;
+    if (text === "" || text.length > FINDING_TEXT_MAX) return null;
+    if (line === null ? !lines.has(path) : !lines.get(path)?.has(line)) return null;
   }
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }
