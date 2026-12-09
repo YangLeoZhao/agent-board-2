@@ -290,8 +290,8 @@ describe("unpackTar bounds what an archive can make it hold", () => {
   });
 
   test("hard links may unpack to MAX_DATA bytes in all, and not one link more", () => {
-    expect(MAX_DATA).toBe(1 << 30); // the archive's own bound, MAX_ARCHIVE
-    const n = 1024;
+    expect(MAX_DATA).toBe(1 << 28); // the archive's own bound, MAX_ARCHIVE
+    const n = 256;
     const big = file("a", Buffer.alloc(1 << 20));
     const links = (k: number) => Array.from({ length: k }, (_, i) => hard(`l${i}`, "a"));
     expect(unpackTar(tar(big, ...links(n - 1)))).toHaveLength(n);

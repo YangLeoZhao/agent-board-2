@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { allowedHosts, defaultRun, fileArchiveBound, LimaSandboxes, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, fileArchiveBound, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -231,7 +231,24 @@ describe("defaultRun", () => {
     await expect(defaultRun(["sh", "-c", "head -c 3000000 /dev/zero"], { maxStdout: 1 << 20 })).rejects.toThrow(/exceeds 1048576 bytes/);
     const r = await defaultRun(["sh", "-c", "printf abc"], { maxStdout: 3 });
     expect(r.stdout.toString()).toBe("abc");
+    expect((await defaultRun(["sh", "-c", "printf abc"])).stdout.toString()).toBe("abc");
+    expect((await defaultRun(["sh", "-c", "printf abc"], { maxStdout: 10 })).stdout.toString()).toBe("abc");
+    expect((await defaultRun(["true"], { maxStdout: 3 })).stdout.length).toBe(0);
   });
+
+  test("output over many chunks lands whole and in order", async () => {
+    const want = execFileSync("seq", ["1", "300000"], { maxBuffer: 1 << 24 });
+    const r = await defaultRun(["seq", "1", "300000"], { maxStdout: want.length });
+    expect(r.stdout.equals(want)).toBe(true);
+  });
+
+  test("MAX_ARCHIVE (256 MiB) of output is held in one buffer of that size; one byte more is refused", async () => {
+    expect(MAX_ARCHIVE).toBe(1 << 28);
+    const r = await defaultRun(["head", "-c", String(MAX_ARCHIVE), "/dev/zero"], { maxStdout: MAX_ARCHIVE });
+    expect(r.stdout.length).toBe(MAX_ARCHIVE);
+    expect(r.stdout.buffer.byteLength).toBe(MAX_ARCHIVE); // the peak is the bound, not twice it
+    await expect(defaultRun(["head", "-c", String(MAX_ARCHIVE + 1), "/dev/zero"], { maxStdout: MAX_ARCHIVE })).rejects.toThrow(/exceeds 268435456 bytes/);
+  }, 60_000);
 });
 
 describe("LimaSandboxes against a fake limactl", () => {
@@ -438,6 +455,23 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(unpackTar(archive).map((e) => e.path).sort()).toEqual([".gitignore", "a.ts", "foo.git", "foo.git/z", "sub", "sub/b.ts"]);
     expect(() => tarOut(dir, ["a/b"])).toThrow(/cannot prune/);
     expect(() => tarOut(dir, [".."])).toThrow(/cannot prune/);
+  });
+
+  test("copyOut bounds the guest's archive by MAX_ARCHIVE unless told otherwise", async () => {
+    const home = tempDir("lima-home-");
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const bounds: (number | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      const [, sub] = argv as [string, string];
+      if (argv[0] === "ssh" && argv.at(-1)!.startsWith("tar -cf")) bounds.push(opts?.maxStdout);
+      if (argv[0] === "ssh" && argv.at(-1)!.includes("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from("dir\n") });
+      if (sub === "shell") return Promise.resolve({ code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") });
+      return Promise.resolve({ code: 0, stdout: packTar([]) });
+    };
+    const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1" }).create();
+    await sandbox.copyOut("/home/agent/work", join(home, "out"), () => true);
+    expect(bounds).toEqual([MAX_ARCHIVE]);
   });
 
   test("copyOut bounds the guest's archive", async () => {

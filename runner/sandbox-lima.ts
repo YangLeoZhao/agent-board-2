@@ -47,8 +47,10 @@ export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdRes
 // The most a copyOut archive may hold in the host's memory. The guest
 // writes it, so its size is the guest's choice: without a bound a job
 // could exhaust the runner before build() ever sees the change limits.
-// A job's tree is the checkout plus the change; 1 GiB is far above both.
-export const MAX_ARCHIVE = 1 << 30;
+// A job's tree is the checkout plus the change; 256 MiB is far above both.
+// defaultRun holds the archive in one buffer of this size, and unpacking
+// it adds at most 0.9 times its size again (measured in PR #91).
+export const MAX_ARCHIVE = 1 << 28;
 
 // Every ssh command but exec's is bounded in time, and one that returns
 // text in what it may print: the guest's shell startup files are the
@@ -109,16 +111,22 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
       child.kill("SIGKILL");
       reject(e);
     };
+    // Under a bound the output goes into one buffer of that size, taken at
+    // the first byte, so the peak is the bound and not chunks plus their
+    // concatenation, twice it. Pages never written are never touched.
     const out: Buffer[] = [];
+    let into: Buffer | null = null;
     let size = 0;
     child.stdout.on("data", (b: Buffer) => {
-      size += b.length;
-      if (opts.maxStdout !== undefined && size > opts.maxStdout) {
+      const max = opts.maxStdout;
+      if (max === undefined) return void out.push(b);
+      if (size + b.length > max) {
         child.stdout.destroy();
-        fail(new Error(`${cmd}: output exceeds ${opts.maxStdout} bytes`));
+        fail(new Error(`${cmd}: output exceeds ${max} bytes`));
         return;
       }
-      out.push(b);
+      into ??= Buffer.allocUnsafeSlow(max);
+      size += b.copy(into, size);
     });
     child.on("error", fail);
     // A child that exits before reading all its input (ssh dropped mid
@@ -127,7 +135,7 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
     child.stdin.on("error", fail);
     child.on("close", (code) => {
       if (timer !== null) clearTimeout(timer);
-      resolve({ code, stdout: Buffer.concat(out) });
+      resolve({ code, stdout: into === null ? Buffer.concat(out) : into.subarray(0, size) });
     });
     child.stdin.end(opts.input);
   });

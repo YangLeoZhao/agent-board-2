@@ -120,7 +120,7 @@ const zero = (b: Buffer): boolean => b.every((x) => x === 0);
 export const PATH_MAX = 4096;
 // The most file data one archive may unpack to, hard links counted at their
 // target's full size: the bound copyOut already puts on the archive itself.
-export const MAX_DATA = 1 << 30;
+export const MAX_DATA = 1 << 28;
 
 // Every step reads at least one 512-byte block and moves past it, so the
 // work is linear in the archive's length; entries share the archive's
