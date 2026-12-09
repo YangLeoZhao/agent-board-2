@@ -33,7 +33,6 @@ export interface ConformSpec<S> {
   readonly init?: readonly S[]; // the code's initial states, compared with TLC's
   readonly ignore?: readonly string[]; // model-only variables, dropped before decode
   readonly stutter?: readonly string[]; // labels such as Done: each edge must be a self-loop, and is not checked further
-  readonly only?: string; // check this action alone: the others' edges are dropped, their labels still known
   readonly mutants?: readonly MutantSpec<S>[]; // single-action mutants checked in the same graph pass
   readonly maxFailures?: number;
 }
@@ -100,9 +99,8 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const ignore = new Set(spec.ignore ?? []);
   const stutter = new Set(spec.stutter ?? []);
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
-  if (spec.only !== undefined && !actionIx.has(spec.only)) throw new Error(`only: ${spec.only} names no action`);
-  const checked = spec.actions.filter((a) => spec.only === undefined || a.name === spec.only);
-  const checkedIx = new Map(checked.map((a, i) => [a.name, i]));
+  const checked = spec.actions;
+  const checkedIx = actionIx;
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
   const decode = (vars: TlaState): S => {
@@ -143,7 +141,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
         throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
       if (stutter.has(item.action)) continue;
       const a = checkedIx.get(item.action);
-      if (a === undefined) continue; // no such action (reported below, once per label), or one `only` leaves out
+      if (a === undefined) continue; // no such action (reported below, once per label)
       src.push(num(item.from));
       dst.push(num(item.to));
       act.push(a);

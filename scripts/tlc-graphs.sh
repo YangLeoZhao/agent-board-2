@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Single source of truth for the conformance TLC graphs (issue #122).
+# Called by both `npm run conformance` (package.json) and `.github/workflows/ci.yml`.
+set -euo pipefail
+
+scripts/tlc-graph.sh Lease spec/Lease.cfg
+scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
+scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg
+scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg
+scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg
+scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg
+scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg
