@@ -57,7 +57,11 @@ interface GitHubCombinedStatus {
 }
 
 interface GitHubWorkflowRuns {
-  readonly workflow_runs: readonly { readonly id: number; readonly run_attempt?: number }[];
+  readonly workflow_runs: readonly {
+    readonly id: number;
+    readonly status?: string;
+    readonly run_attempt?: number;
+  }[];
 }
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
@@ -267,7 +271,11 @@ export class GitHubObserver {
       if (alreadyFailedTwice) continue;
 
       const run = await this.readWorkflowRun(suiteId);
-      if ((run.run_attempt ?? 1) >= 2) continue;
+      if ((run.run_attempt ?? 1) >= 2) {
+        if (run.status === "completed") continue;
+        pendingRerun = true;
+        continue;
+      }
 
       pendingRerun = true;
       const key = `${main_sha}:${suiteId}`;
@@ -280,7 +288,9 @@ export class GitHubObserver {
     return { main_sha, ci: pendingRerun ? "pending" : "fail" };
   }
 
-  private async readWorkflowRun(suiteId: number): Promise<{ readonly id: number; readonly run_attempt?: number }> {
+  private async readWorkflowRun(
+    suiteId: number,
+  ): Promise<{ readonly id: number; readonly status?: string; readonly run_attempt?: number }> {
     const runsPath = this.repoPath(`/actions/runs?check_suite_id=${suiteId}`);
     const body = await this.rerunAuth.call<GitHubWorkflowRuns>("GET", runsPath);
     const run = body?.workflow_runs?.[0];

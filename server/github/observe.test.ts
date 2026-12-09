@@ -323,6 +323,7 @@ describe("server/github/observe", () => {
   test("observeMain reports fail when a rerun fails a different required job in the same suite", async () => {
     let rerunCount = 0;
     let attempt = 1;
+    let runStatus = "completed";
     let mainRuns = [
       { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
       { id: 11, name: "lint", status: "completed", conclusion: "success", check_suite: { id: 77 } },
@@ -335,7 +336,7 @@ describe("server/github/observe", () => {
       }),
       "GET /repos/o/r/commits/mainBBB/status": { body: { statuses: [] } },
       "GET /repos/o/r/actions/runs?check_suite_id=77": () => ({
-        body: { workflow_runs: [{ id: 9002, run_attempt: attempt }] },
+        body: { workflow_runs: [{ id: 9002, status: runStatus, run_attempt: attempt }] },
       }),
       "POST /repos/o/r/actions/runs/9002/rerun-failed-jobs": () => {
         rerunCount++;
@@ -347,8 +348,14 @@ describe("server/github/observe", () => {
     expect(await obs.observeMain()).toEqual({ main_sha: "mainBBB", ci: "pending" });
     expect(rerunCount).toBe(1);
 
-    // Attempt 2: `ci` now passes, but `lint` fails. Because `run_attempt` is 2, report fail.
+    // Attempt 2 is in progress while check-runs still only show attempt 1's failure -> stays pending.
     attempt = 2;
+    runStatus = "in_progress";
+    expect(await obs.observeMain()).toEqual({ main_sha: "mainBBB", ci: "pending" });
+    expect(rerunCount).toBe(1);
+
+    // Attempt 2 finishes: `ci` passes, `lint` fails -> reports fail.
+    runStatus = "completed";
     mainRuns = [
       { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
       { id: 11, name: "lint", status: "completed", conclusion: "success", check_suite: { id: 77 } },
