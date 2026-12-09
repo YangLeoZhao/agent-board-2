@@ -21,6 +21,11 @@ export interface Action<S> {
   readonly bound?: (vars: TlaState) => boolean;
 }
 
+export interface MutantSpec<S> {
+  readonly name: string;
+  readonly action: Action<S>;
+}
+
 export interface ConformSpec<S> {
   readonly graph: string;
   readonly decode: (vars: TlaState) => S;
@@ -29,6 +34,7 @@ export interface ConformSpec<S> {
   readonly ignore?: readonly string[]; // model-only variables, dropped before decode
   readonly stutter?: readonly string[]; // labels such as Done: each edge must be a self-loop, and is not checked further
   readonly only?: string; // check this action alone: the others' edges are dropped, their labels still known
+  readonly mutants?: readonly MutantSpec<S>[]; // single-action mutants checked in the same graph pass
   readonly maxFailures?: number;
 }
 
@@ -47,6 +53,7 @@ export interface Report {
   readonly labels: Readonly<Record<string, number>>;
   readonly bounded: Readonly<Record<string, number>>; // per action: states where its bound was false
   readonly failures: readonly Failure[];
+  readonly mutants: Readonly<Record<string, readonly Failure[]>>;
   readonly ms: number;
 }
 
@@ -160,23 +167,45 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     outAct[k] = act.a[e]!;
   }
 
+  const mutants = (spec.mutants ?? []).map((m) => {
+    const ai = checkedIx.get(m.action.name);
+    if (ai === undefined) throw new Error(`mutant ${m.name}: ${m.action.name} is not a checked action`);
+    return {
+      name: m.name,
+      action: m.action,
+      ai,
+      failures: [] as Failure[],
+      pending: [] as { f: Failure; extra: string[]; missing: string[] }[],
+    };
+  });
+
   // The initial states.
   const need = new Map<string, string>(); // hash -> canonical JSON, filled by pass 3
   const pending: { f: Failure; extra: string[]; missing: string[] }[] = [];
-  const record = (action: string, state: string, at: () => string, code: Map<string, string>, tlc: Set<string>): void => {
+  const recordInto = (
+    destFailures: Failure[],
+    destPending: { f: Failure; extra: string[]; missing: string[] }[],
+    action: string,
+    state: string,
+    at: () => string,
+    code: Map<string, string>,
+    tlc: Set<string>,
+  ): void => {
     const extra = [...code].filter(([h]) => !tlc.has(h)).map(([, json]) => json);
     const missing = [...tlc].filter((h) => !code.has(h));
     if (extra.length === 0 && missing.length === 0) return;
-    if (failures.length + pending.length >= maxFailures) return;
+    if (destFailures.length + destPending.length >= maxFailures) return;
     for (const h of missing) need.set(h, "");
-    pending.push({ f: { action, state, at: at(), extra, missing: [] }, extra, missing });
+    destPending.push({ f: { action, state, at: at(), extra, missing: [] }, extra, missing });
   };
+  const record = (action: string, state: string, at: () => string, code: Map<string, string>, tlc: Set<string>): void =>
+    recordInto(failures, pending, action, state, at, code, tlc);
   if (spec.init !== undefined) {
     const code = new Map(spec.init.map((s) => [hash(canon(s)), canon(s)] as const));
     record("Init", "init", () => "", code, new Set(inits));
   }
 
-  // Pass 2: run every checked action on every state and compare.
+  // Pass 2: run every checked action (and any co-located mutants) on every state and compare.
   let states = 0;
   const bounded: Record<string, number> = Object.fromEntries(checked.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
@@ -198,6 +227,21 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       }
       record(a.name, item.id, () => canon(s), code, tlc[ai]!);
     });
+    for (const m of mutants) {
+      if (m.failures.length + m.pending.length >= maxFailures) continue;
+      const a = m.action;
+      const code = new Map<string, string>();
+      if (a.bound === undefined || a.bound(item.vars)) {
+        for (const args of combos(a.params)) {
+          const next = a.fn(s, ...(args as never[]));
+          if (next !== null) {
+            const json = canon(next);
+            code.set(hash(json), json);
+          }
+        }
+      }
+      recordInto(m.failures, m.pending, a.name, item.id, () => canon(s), code, tlc[m.ai]!);
+    }
   }
 
   // Pass 3, only on failure: find the states TLC has and the code lacks.
@@ -208,9 +252,14 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       if (need.get(h) === "") need.set(h, `${canon(decode(item.vars))} (TLC state ${item.id})`);
     }
   for (const p of pending) failures.push({ ...p.f, missing: p.missing.map((h) => need.get(h) ?? h) });
+  const mutantReports: Record<string, readonly Failure[]> = {};
+  for (const m of mutants) {
+    for (const p of m.pending) m.failures.push({ ...p.f, missing: p.missing.map((h) => need.get(h) ?? h) });
+    mutantReports[m.name] = m.failures;
+  }
 
   const distinct = new Set(hashes).size;
-  return { states, distinct, edges: src.n, labels, bounded, failures, ms: Date.now() - t0 };
+  return { states, distinct, edges: src.n, labels, bounded, failures, mutants: mutantReports, ms: Date.now() - t0 };
 }
 
 export function explain(f: Failure): string {
