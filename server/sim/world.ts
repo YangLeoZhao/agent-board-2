@@ -445,8 +445,9 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
     sr.zombies.length = 0;
   }
 
+  // The drain resumes a halted factory, so the run ends unhalted and every ticket is checked at rest.
   const allAtRest = (): boolean => {
-    if (factoryRow(rawDb).halted) return true;
+    if (factoryRow(rawDb).halted) return false;
     const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
     const pendingEffects = rawDb.exec("SELECT 1 FROM effects WHERE state IN ('pending', 'running') LIMIT 1").length > 0;
     return tickets.every((t) => REST_PHASES.has(t.phase)) && !pendingEffects;
@@ -454,6 +455,8 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
 
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     if (github.mainCi !== "pass") github.setMainCi("pass");
+    // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
+    if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
 
     for (const pr of github.openPrs()) {
       if (pr.ci.state === "pending") github.ciComplete(pr, "pass");

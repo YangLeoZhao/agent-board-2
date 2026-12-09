@@ -339,8 +339,9 @@ export function checkEnd(
   const f = factoryRow(db);
   const tickets = Object.values(byId<TicketRow>(db, "tickets"));
 
-  // 1) Rest or halted.
-  if (!f.halted) {
+  // 1) At rest. The drain resumes a halted factory (world.ts), so a run that ends halted did not settle.
+  if (f.halted) fail(seed, -1, "AtRest", `factory still halted at end of run (reason=${f.halt_reason})`);
+  {
     const active = tickets.filter((t) => !REST_PHASES.has(t.phase));
     if (active.length > 0) {
       fail(
