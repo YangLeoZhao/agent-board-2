@@ -1203,6 +1203,34 @@ describe("the model account", () => {
     expect(made).toBe(2);
   }, T);
 
+  // A probe is a real model call: none starts after the loss, and one under
+  // way is killed with its machine at once, not at its own wall clock.
+  test.each(["as the probe's sandbox is made", "while the probe runs"])("a lease lost %s ends the probe and its sandbox at once", async (when) => {
+    const w = await world();
+    w.config((c) => void (c.agent.probe = ["sh", "-c", `sleep 30; exec ${c.agent.build[0]} -- ${PROBE_PASSES}`]));
+    const grant = w.grant("build", { exit: 1 });
+    const lost = new AbortController();
+    let made = 0;
+    let probes = 0;
+    const destroyed: number[] = [];
+    const sandboxes = watched(local(w), {
+      created: () => void (made++ === 1 && when === "as the probe's sandbox is made" && lost.abort()),
+      destroyed: (n) => void destroyed.push(n),
+      exec: (argv) => {
+        if (argv[0] === "sh" && argv[2]?.startsWith("sleep 30") === true) {
+          probes++;
+          if (when === "while the probe runs") setTimeout(() => lost.abort(), 200);
+        }
+        return undefined;
+      },
+    });
+    const start = Date.now();
+    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    expect({ made, probes }).toEqual({ made: 2, probes: when === "while the probe runs" ? 1 : 0 });
+    expect(destroyed).toContain(1);
+  }, T);
+
   test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result", async (when) => {
     const w = await world();
     const grant = w.grant("build", { exit: 1 });
@@ -1229,6 +1257,32 @@ describe("the model account", () => {
     w.grant("build", {});
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: null });
+  }, T);
+
+  // A probe that could not run (no machine) says nothing about the account.
+  test("while limited, a probe that could not run does not clear the limit", async () => {
+    const w = await world();
+    w.config((c) => { failsProbe(c); c.agent.probe_s = 1; });
+    w.grant("build", { exit: 1 });
+    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
+    const parsed = parseConfig(JSON.parse(readFileSync(runner.factory_config, "utf8")));
+    if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+    const inner = local(w);
+    let made = 0;
+    // The job's machine and its probe's; after that, none can be made.
+    const sandboxes: Sandboxes = { create: () => (made++ < 2 ? inner.create() : Promise.reject(new Error("limactl start failed"))) };
+    const d: Parameters<typeof runOnce>[0] = {
+      server: new HttpServer(runner.server, "runner-credential", parsed.config), config: parsed.config, runner, sandboxes,
+      modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
+    };
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    while (w.log.filter((l) => l.startsWith("runner: the probe could not run")).length < 2) await runOnce(d, stop.signal);
+    await runOnce(d, stop.signal);
+    expect(w.result.failed_step).toBe("account");
+    expect(d.limited).not.toBeNull();
+    expect(w.limitedFlags.slice(1).every((f) => f)).toBe(true);
+    expect(w.log).not.toContain("runner: the model account passed its probe: no longer limited");
   }, T);
 
   test.each([
