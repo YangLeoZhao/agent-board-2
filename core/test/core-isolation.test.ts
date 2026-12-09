@@ -83,6 +83,9 @@ describe("core/ import and runtime-read isolation", () => {
     const violations: string[] = [];
     for (const file of visited) {
       const src = readFileSync(file, "utf8");
+      if (/\bcreateRequire\s*\(/.test(src)) {
+        violations.push(`${relative(CORE_DIR, file)} -> createRequire`);
+      }
       for (const m of src.matchAll(RUNTIME_READ_RE)) {
         const raw = m[1]!;
         if (raw.startsWith("http://") || raw.startsWith("https://")) continue;
