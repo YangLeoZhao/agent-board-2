@@ -950,4 +950,70 @@ describe("a call that never settles, or work that throws, stops nothing else", (
     await w.alarm();
     expect(Object.values(w.state.faults).find((f) => f.class === "stuck")!.resolved_seq).not.toBe(null);
   });
+
+  test("alarm and nextAlarm never full-scan tickets, faults, effects, or jobs", async () => {
+    const [w, t] = await world();
+    await w.toMerging(t);
+    await w.alarm(); // merged ticket + done effects + succeeded jobs
+    await w.send("FaultRaised", { class: "effect-failed", subject: "effect:99", detail: {} }, "timer");
+    await w.alarm(); // notifies and leaves an open fault
+
+    const queries: string[] = [];
+    const spy: Sql = {
+      exec: (q, p) => {
+        if (/^\s*SELECT\b/i.test(q)) queries.push(q);
+        return w.db.exec(q, p);
+      },
+      transaction: (fn) => w.db.transaction(fn),
+    };
+    w.restart(spy);
+    await w.alarm();
+    w.factory.nextAlarm();
+
+    expect(queries.length).toBeGreaterThan(0);
+    const fullScans: string[] = [];
+    for (const q of new Set(queries)) {
+      const plan = w.db.exec(`EXPLAIN QUERY PLAN ${q}`).map((r) => String(r.detail));
+      for (const line of plan) {
+        if (/^SCAN (tickets|faults|effects|jobs)$/.test(line)) {
+          fullScans.push(`${line} :: ${q}`);
+        }
+      }
+    }
+    expect(fullScans).toEqual([]);
+  });
+
+  test("a running Notify effect suppresses repeat alerts without scanning effects", async () => {
+    const w = await new World().start();
+    const hang = gate();
+    const origNotify = w.alerts.notify.bind(w.alerts);
+    let calls = 0;
+    w.alerts.notify = async (f) => {
+      calls++;
+      if (calls === 1) await hang.promise;
+      return origNotify(f);
+    };
+    await w.send("FaultRaised", { class: "effect-failed", subject: "effect:77", detail: {} }, "timer");
+    await w.factory.alarm(); // starts the first Notify effect, which hangs in state='running'
+    await vi.waitFor(() => expect(calls).toBe(1));
+    w.clock.advance(20 * MIN);
+    await w.factory.alarm(); // repeat interval passed, but runningNotify suppresses repeat alert
+    await new Promise((r) => setImmediate(r));
+    expect(calls).toBe(1);
+    hang.open();
+    await w.factory.settled();
+  });
+
+  test("ciTimeouts skips parked tickets whose PR was closed while ci was pending", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.send("PrObserved", w.sync(t, { state: "closed", merged: false }), "github");
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", pr: "closed", ci: "pending" });
+    const before = w.github.count("observePr");
+    w.clock.advance((ENV.config.timers.ci_timeout_s + 60) * S);
+    await w.alarm();
+    expect(w.github.count("observePr")).toBe(before);
+  });
 });

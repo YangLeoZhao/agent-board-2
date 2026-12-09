@@ -10,8 +10,9 @@
 //
 // failed_step: `clone` is anything before the session (clone, sandbox, inputs),
 // `model` the session and what it produced, `push` the commit, the push and
-// the pull request. A failed session is always `model` here: telling a failing
-// account from a failing session is the probe's job (issue 15).
+// the pull request. A failed session is `model` if the probe then passes and
+// `account` if it fails (account.ts). The token in the tree, the note or the
+// findings fails the job as `model`, before anything is committed or sent.
 
 import { createHash } from "node:crypto";
 import { constants as C } from "node:fs";
@@ -21,6 +22,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
+import { holdsToken, LEAK_NOTE, probe } from "./account.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -38,6 +40,7 @@ export interface JobDeps {
   logTimeoutMs?: number; // total wall-clock bound for fetching all CI logs
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
+  log?: (line: string) => void;
 }
 
 export class LeaseLost extends Error {}
@@ -109,7 +112,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   };
   try {
     await mkdir(d.workDir, { recursive: true });
-    return d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor);
+    return sealed(d, d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor));
   } finally {
     // The signal outlives the job: it joins the runner's stop.
     d.signal.removeEventListener("abort", kill);
@@ -168,7 +171,11 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
-      const changed = changes(before, await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel)));
+      const after = await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel));
+      if (await treeHoldsToken(git.dir, before, after, d.modelToken) || holdsToken(outcome.note ?? "", d.modelToken)) {
+        throw new StepFailed("model", "the token is in the session's output", { ...outcome, note: LEAK_NOTE });
+      }
+      const changed = changes(before, after);
       const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
@@ -276,10 +283,38 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
   if (r.code !== 0) throw new Error("the sandbox's git init failed");
 }
 
+// A failed session is followed by the probe, in a fresh sandbox (account.ts).
+// The session's own is destroyed first: nothing more runs there, and one
+// machine at a time. A probe that could not run says nothing: `model`.
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
-  if (!outcome.ok) throw new StepFailed("model", "the session failed", outcome);
-  return outcome;
+  if (outcome.ok) return outcome;
+  // After a lost lease the probe makes nothing, and step() gives no result.
+  await sandbox.destroy().catch(() => {});
+  const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);
+  throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
+}
+
+// The last search before a result leaves: a note or a finding holding the
+// token is not sent, and the job fails as `model`.
+function sealed<R extends BuildResult | ReviewResult>(d: JobDeps, r: R): R {
+  const findings = "findings" in r ? r.findings.map((f) => `${f.path}\n${f.text}`) : [];
+  if (![r.note ?? "", ...findings].some((t) => holdsToken(t, d.modelToken))) return r;
+  d.log?.(`runner: J${d.grant.job}: the model token is in the session's output; it is not sent`);
+  return "findings" in r
+    ? { ...r, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE }
+    : { ...r, failed_step: "model", note: LEAK_NOTE };
+}
+
+// The paths, link targets and contents of every file the session added or changed.
+async function treeHoldsToken(root: string, before: Map<string, Entry>, after: Map<string, Entry>, token: string): Promise<boolean> {
+  for (const [rel, e] of after) {
+    if (before.get(rel)?.id === e.id) continue;
+    if (holdsToken(rel, token) || holdsToken(e.id, token)) return true;
+    if (e.id.startsWith("link:")) continue;
+    if (holdsToken(await readFile(join(root, rel)), token)) return true;
+  }
+  return false;
 }
 
 export const CI_LOG_MAX_BYTES = 64 * 1024;
@@ -429,93 +464,8 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
 
 // ---------------------------------------------------------------- the review file
 
-const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34 };
-
-function unquoteGitPath(raw: string): string | null {
-  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) return null;
-  const bytes: number[] = [];
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i]!;
-    if (ch !== "\\") {
-      const cp = raw.codePointAt(i)!;
-      const full = String.fromCodePoint(cp);
-      bytes.push(...Buffer.from(full, "utf8"));
-      i += full.length - 1;
-      continue;
-    }
-    const next = raw[++i];
-    if (next === undefined) return null;
-    if (next >= "0" && next <= "7") {
-      const oct = raw.slice(i, i + 3);
-      if (!/^[0-7]{3}$/.test(oct)) return null;
-      bytes.push(parseInt(oct, 8));
-      i += 2;
-    } else if (C_ESCAPES[next] !== undefined) {
-      bytes.push(C_ESCAPES[next]!);
-    } else {
-      return null;
-    }
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-
-// Reads a path from a git diff header (`diff --git`, `+++ `, `rename from `, `rename to `):
-// strips the trailing tab git appends for names with spaces and unquotes C-quoted names.
-function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
-  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
-  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
-  if (path === null || !path.startsWith(prefix)) return null;
-  return path.slice(prefix.length);
-}
-
-// Each file the diff touches (added, deleted, renamed, modified) mapped to the
-// new-side line numbers it adds. A finding with `line: null` may name any key;
-// a finding with a line number must name a line in that file's set.
-export function changedLines(diff: string): Map<string, Set<number>> {
-  const lines = new Map<string, Set<number>>();
-  const touch = (path: string): Set<number> => {
-    let s = lines.get(path);
-    if (s === undefined) {
-      s = new Set();
-      lines.set(path, s);
-    }
-    return s;
-  };
-  let file: Set<number> | null = null;
-  let inHunk = false;
-  let n = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = null;
-      inHunk = false;
-      const rest = line.slice(11);
-      const mid = (rest.length - 1) / 2;
-      if (Number.isInteger(mid) && rest[mid] === " ") {
-        const a = parseDiffPath(rest.slice(0, mid), "a/");
-        const b = parseDiffPath(rest.slice(mid + 1), "b/");
-        if (a !== null && a === b) touch(a);
-      }
-    } else if (!inHunk && line.startsWith("rename from ")) {
-      const path = parseDiffPath(line.slice(12));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("rename to ")) {
-      const path = parseDiffPath(line.slice(10));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = parseDiffPath(line.slice(4), "b/");
-      file = path === null ? null : touch(path);
-    } else if (line.startsWith("@@ ")) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      inHunk = m !== null;
-      n = m === null ? 0 : Number(m[1]);
-    } else if (inHunk && line.startsWith("+")) {
-      file?.add(n++);
-    } else if (inHunk && line.startsWith(" ")) {
-      n++;
-    }
-  }
-  return lines;
-}
+import { changedLines } from "../core/diff.ts";
+export { changedLines };
 
 const FINDING_TEXT_MAX = 2000;
 

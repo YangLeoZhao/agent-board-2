@@ -9,6 +9,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../core/config.ts";
+import { readToken } from "./account.ts";
 import { runAgent, type Fill } from "./agent.ts";
 import { allowedHosts, LimaSandboxes, type LimaSandbox } from "./sandbox-lima.ts";
 
@@ -49,7 +50,7 @@ async function cycles(n: number): Promise<void> {
 }
 
 async function full(tokenFile: string): Promise<void> {
-  const token = (await readFile(tokenFile, "utf8")).trim();
+  const token = await readToken(tokenFile);
   const parsed = parseConfig(JSON.parse(await readFile(new URL("../factory.config.json", import.meta.url), "utf8")));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const config = parsed.config;

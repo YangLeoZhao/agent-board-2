@@ -1,0 +1,72 @@
+// CLI entrypoint for `npm run sim -- --seeds N [--seed S] [--steps K]`.
+import { pathToFileURL } from "node:url";
+import { TICKET_ACTIONS } from "./check.ts";
+import { runSeed, runSeeds } from "./world.ts";
+
+export function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps: number | undefined } {
+  let seeds = 1000;
+  let seed: number | null = null;
+  let steps: number | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--seeds" && i + 1 < argv.length) {
+      seeds = Number(argv[++i]);
+    } else if (a === "--seed" && i + 1 < argv.length) {
+      seed = Number(argv[++i]);
+    } else if (a === "--steps" && i + 1 < argv.length) {
+      steps = Number(argv[++i]);
+    }
+  }
+  if (!Number.isInteger(seeds) || seeds <= 0) {
+    throw new Error(`--seeds must be a positive integer, got ${seeds}`);
+  }
+  if (seed !== null && (!Number.isInteger(seed) || seed < 0)) {
+    throw new Error(`--seed must be a non-negative integer, got ${seed}`);
+  }
+  if (steps !== undefined && (!Number.isInteger(steps) || steps <= 0)) {
+    throw new Error(`--steps must be a positive integer, got ${steps}`);
+  }
+  return { seeds, seed, steps };
+}
+
+async function main(): Promise<void> {
+  const { seeds, seed, steps } = parseArgs(process.argv.slice(2));
+  const t0 = performance.now();
+
+  if (seed !== null) {
+    const r = await runSeed(seed, { steps });
+    const ms = Math.round(performance.now() - t0);
+    console.log(
+      `sim: PASS seed=${r.seed} events=${r.events} restarts=${r.restarts} (mid-effect=${r.midEffectRestarts}) merged=${r.mergedByFactory} (${ms}ms)`,
+    );
+    return;
+  }
+
+  const s = await runSeeds(seeds, {
+    steps,
+    onFail(badSeed, err) {
+      console.error(`sim: FAIL seed=${badSeed}`);
+      console.error(err instanceof Error ? err.message : String(err));
+      console.error(`reproduce with: npm run sim -- --seed ${badSeed}`);
+    },
+  });
+  const ms = Math.round(performance.now() - t0);
+  console.log(
+    `sim: PASS ${s.seeds} seeds (${ms}ms) events=${s.totalEvents} restarts=${s.totalRestarts} (mid-effect=${s.totalMidEffectRestarts}) merged=${s.totalMergedByFactory}`,
+  );
+  console.log("Ticket action counts (all 36):");
+  for (const a of TICKET_ACTIONS) {
+    console.log(`  ${a.padEnd(16)} ${s.actions[a]}`);
+  }
+  if (s.missingActions.length > 0) {
+    console.error(`sim: FAIL missing Ticket actions (${s.missingActions.length}): ${s.missingActions.join(", ")}`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

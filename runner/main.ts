@@ -6,6 +6,10 @@
 // is the test stand-in, which isolates nothing and so must be asked for.
 // runner.json: {server, credential_file, token_file, work_dir, github_api,
 // git_url ("https://github.com/{repo}.git"), factory_config}.
+// After a job fails as `account` the runner is limited: it takes no work,
+// says so on a lease request every LIMITED_PAUSE_MS, and probes the account
+// every `probe_s` seconds until a probe passes (account.ts). Each probe reads
+// the token file again, so a token replaced meanwhile is the one tried.
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -13,7 +17,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import type { Config, Hash, LeaseGrant } from "../core/types.ts";
-import { FORBIDDEN_ENV } from "./agent.ts";
+import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
@@ -40,7 +44,18 @@ interface Deps {
   sandboxes: Sandboxes;
   modelToken: string;
   log: (line: string) => void;
+  limited?: Limited | null;
 }
+
+// When the next probe is due, and the model it probes: the failed job's.
+interface Limited {
+  probeAt: number;
+  model: string;
+}
+
+// The server answers a limited lease request at once, and counts a runner
+// not seen for 2 minutes as offline.
+export const LIMITED_PAUSE_MS = 25_000;
 
 // Returns the exit code. Every reason not to start is printed, and is 1.
 export async function main(
@@ -67,8 +82,8 @@ export async function main(
 }
 
 async function start(args: readonly string[], env: Readonly<Record<string, string | undefined>>, os: Os, log: (l: string) => void): Promise<Deps> {
-  const set = FORBIDDEN_ENV.filter((k) => env[k] !== undefined);
-  if (set.length > 0) throw new Error(`${set.join(", ")} set: each would replace the subscription token`);
+  const refused = envRefusals(env);
+  if (refused.length > 0) throw new Error(refused.join("; "));
   if (await os.launchdLoaded(V1_SERVICE)) throw new Error(`launchd has ${V1_SERVICE} loaded: V1's runner kills this one after each job`);
   if (args.length !== 1) throw new Error("usage: main.ts <runner.json>");
   const runner = runnerConfig(JSON.parse(await readFile(args[0]!, "utf8")));
@@ -76,6 +91,9 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const parsed = parseConfig(JSON.parse(rawConfig));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const configHash = createHash("sha256").update(rawConfig).digest("hex");
+  const helpers = templateRefusals(parsed.config.agent);
+  if (helpers.length > 0) throw new Error(helpers.join("; "));
+  const modelToken = await readToken(runner.token_file);
   let sandboxes: Sandboxes;
   if (env["RUNNER_SANDBOX"] === "lima") {
     const lima = new LimaSandboxes({ log });
@@ -88,7 +106,6 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
-  const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, modelToken, log };
 }
 
@@ -104,6 +121,7 @@ function runnerConfig(v: unknown): RunnerConfig {
 
 // One lease request, and the job it brings.
 export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
+  if (d.limited) return limitedOnce(d, d.limited, stop);
   let grant: LeaseGrant | null;
   try {
     grant = await d.server.lease({ limited: false, config_hash: d.configHash });
@@ -144,8 +162,13 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       githubTokens: () => [...seenGithubTokens],
       pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, signal, GITHUB_TIMEOUT_MS),
       signal,
+      log: d.log,
     });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
+    if (result.failed_step === "account") {
+      d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model: g.inputs.model };
+      d.log("runner: the model account failed its probe: limited");
+    }
     for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
       const reply = await d.server.report({ job: g.job, token: g.token, result }).catch(() => null);
       if (reply !== null) return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
@@ -157,6 +180,22 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
     beating.abort();
     await beats;
   }
+}
+
+// A limited runner takes no work, even if offered: the lease expires.
+async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promise<void> {
+  const grant = await d.server.lease({ limited: true, config_hash: d.configHash }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
+  if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
+  if (Date.now() >= limited.probeAt) {
+    const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
+    if (token !== null && (await probe(d.sandboxes, d.config, limited.model, token, d.log, stop)) === true) {
+      d.modelToken = token;
+      d.limited = null;
+      return d.log("runner: the model account passed its probe: no longer limited");
+    }
+    limited.probeAt = Date.now() + d.config.agent.probe_s * 1000;
+  }
+  await sleep(Math.min(LIMITED_PAUSE_MS, Math.max(0, limited.probeAt - Date.now())), stop);
 }
 
 async function every(ms: number, signal: AbortSignal, fn: () => Promise<void>): Promise<void> {

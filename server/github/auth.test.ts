@@ -129,4 +129,27 @@ describe("server/github/auth", () => {
     );
     await expect(auth.token()).rejects.toThrow();
   });
+
+  test("mint error does not leak the App JWT", async () => {
+    let seenJwt = "";
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const h = init?.headers as Record<string, string>;
+      seenJwt = (h.authorization ?? "").replace(/^Bearer /, "");
+      return new Response(JSON.stringify({ message: "bad jwt" }), { status: 401 });
+    };
+    const auth = new AppAuth(
+      { appId: "100", installationId: "42", privateKeyPem: privateKey },
+      { api: "https://api.example", fetch: fakeFetch },
+    );
+    let err: Error | null = null;
+    try {
+      await auth.mint({ repositories: ["r"], permissions: { contents: "read" } });
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err).not.toBe(null);
+    expect(seenJwt.split(".")).toHaveLength(3);
+    expect(err!.message).not.toContain(seenJwt);
+    expect(err!.message).not.toContain(seenJwt.split(".")[2]!);
+  });
 });

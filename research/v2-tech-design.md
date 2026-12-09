@@ -719,7 +719,7 @@ there and is carried out on restart.
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | int | |
-| `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is §4.3 |
+| `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is in `server/github/calls.ts` |
 | `ticket_id` | int? | |
 | `payload` | json | Everything needed to carry it out, including the SHAs it is pinned to |
 | `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This, `attempts`, `due`, `error`, `result_seq` and `started_at` are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
@@ -742,7 +742,7 @@ there and is carried out on restart.
 | `dropped` | The ticket moved on before it ran, so it would do nothing useful | never |
 
 Every effect is safe to carry out twice, because every write it makes is
-pinned (§4.3 says how for each kind). Effects are independent: a failed status
+pinned (`server/github/calls.ts` says how for each kind). Effects are independent: a failed status
 post never delays a merge.
 
 ### 3.12 Fault
@@ -917,45 +917,8 @@ one (§10.1).
 ## 4. The transition function
 
 `core/step.ts` is the transition function. `server/effects.ts` carries out its
-effects, and `server/do.ts` runs the timers. What is left here is what the
-GitHub adapter does for each effect.
-
-### 4.3 What each effect does on GitHub
-
-<!-- delete-when: server/github/calls.ts -->
-
-**`MergePr`** is the only effect that changes main.
-
-1. Read the PR. If it is already merged at `sha`, answer `merged`. This makes
-   a retry after a lost response safe. (`server/effects.ts` does this step
-   itself before every attempt, so the adapter's copy is a second guard.)
-2. As the reviewer App, approve the PR at `sha` if no approval of ours at that
-   commit exists.
-3. Call the merge with `sha` and `method`. GitHub refuses if the head is not
-   `sha`, if the head is behind main, if a required check is not green, or if a
-   required review is missing.
-4. On success answer `merged` with the merge commit. On a refusal answer
-   `refused`. A timeout or server error rejects the promise: the executor
-   retries.
-5. Every answer except `merged` carries a fresh observation, so `step` can tell
-   "the PR changed under us" (`MergeRefused`) from "GitHub failed for a reason
-   we do not model" (`MergeError`).
-
-**`UpdateBranch`** merges main into the PR branch as the builder App, with
-GitHub's merge-a-branch call. The call is synchronous: it returns the new merge
-commit, or "nothing to merge", or a conflict. The adapter then takes an
-observation and answers `updated` or `conflict`. Retrying is safe: a second
-call finds nothing to merge, and the observation reports the head that the
-first call made.
-
-**`RerunCi`** asks GitHub to run the failed required checks again on `sha`.
-**`ProbeMain`** reads the required checks on the tip of main. If they failed,
-it reruns them once before reporting red, so one flaky run on main does not
-halt the factory. **`Notify`** opens, comments on or closes a fault's alert
-issue (§3.12). **`PostStatus`** sets a commit status named `factory` on the
-head and, when `review_job` is not null, posts that review job's findings as
-one ordinary PR comment. It never opens a review thread: the branch rules
-require every thread to be resolved, so a thread would block the merge.
+effects, `server/do.ts` runs the timers, and `server/github/calls.ts` carries
+out the GitHub calls.
 
 ## 6. How the primitives work together
 
@@ -1157,17 +1120,6 @@ it.
 
 ## 7. Interfaces
 
-### 7.3 GitHub webhook
-
-<!-- delete-when: server/github/webhook.ts -->
-
-`POST /github/webhook`, verified by signature. The payload is used for exactly
-one thing: finding which PR to read. A `pull_request`, `pull_request_review`,
-`check_run`, `check_suite` or `status` delivery sets `observe_due` to now on
-the ticket with that PR number or that head SHA. A `push` to main triggers a
-read of main. An `issues` delivery triggers a read of the open alert issues.
-No field of any payload reaches `step`.
-
 ### 7.4 Model access
 
 There is no model route on the server in version 0. A session talks to the
@@ -1202,58 +1154,8 @@ command the spec has, and if the spec lacks the command, that is a spec change.
 ## 9. Runner and sandbox
 
 `runner/` is the reference for the runner: its file headers carry the trust
-boundary, the steps and how a session's outcome is read. What it does not yet
-carry is below, each part deleted by the issue that builds it.
-
-### 9.2 The model account
-
-<!-- delete-when: runner/account.ts -->
-
-**When the model account says no.** A subscription runs out of usage, gets
-rate limited, and its token can expire. Claude Code reports those only as
-text. V1 matched phrases in that text and parsed the reset time out of it.
-V2 does not read the text. It asks the account:
-
-1. After any failed session, the runner runs the `probe` command: one turn,
-   "reply ok", on the same token, in the same sandbox before it is destroyed.
-   Claude Code never runs on the host: the runner's macOS user is reused from
-   V1 and its home may hold old Claude configuration.
-2. The probe succeeds: the account works, so the session failed on its own
-   merits. `failed_step: "model"`.
-3. The probe fails: the account is the problem. `failed_step: "account"`,
-   which is an environment failure, so the change is not charged. The runner
-   becomes **limited**.
-4. A limited runner takes no work. It tells the server so on every lease
-   request, and repeats the probe every `probe_s` seconds, each time in a
-   fresh sandbox. The first probe that succeeds ends the limit.
-
-A limit costs one environment retry for the job that ran into it, and nothing
-for the tickets that wait. A `model-account` fault alerts Leo once, with the
-session's last message attached for him to read: it usually says when the
-limit resets.
-
-**What protects the subscription token, and what does not.** The token is a
-year-long login to the whole subscription, and it sits in the environment of
-a process that runs model-written code. A session that is tricked, by a
-ticket, a file or a CI log, could read it. The design assumes that and
-limits where it can go:
-
-| Way out | Closed by |
-|---|---|
-| The network | the sandbox reaches only the model API and the listed package registries |
-| A commit | before committing, the host searches the changed files for the token, raw and in common encodings. A match fails the job as `model` and raises a fault |
-| The `note`, the findings, any text the runner reports | the same search, before anything is sent |
-| The disk | the token is passed to the agent process only. The virtual machine is destroyed after the job |
-| A later job | every job gets a new virtual machine |
-
-What stays open: a package registry that accepts uploads is a network path
-out, so keep that list short. And nothing stops a session from misusing the
-subscription itself while it runs. If the token is ever suspected, revoke it
-and make a new one. A token from an account used only by the factory limits
-what a leak exposes.
-
-An API key behind a proxy would keep every real credential out of the
-sandbox. That is the trade Leo made in D11, for now.
+boundary, the steps, how a session's outcome is read, and the model account
+(`runner/account.ts`).
 
 ---
 
@@ -1279,7 +1181,7 @@ second, independent lock on something the spec also guards.
 One more setting is on in the sandbox and was not planned for: **every review
 conversation must be resolved before merging.** It is harmless as long as the
 factory never opens a review thread, which is why findings are posted as one
-ordinary comment (§4.3). Probe 14 checks both halves.
+ordinary comment (`server/github/calls.ts`). Probe 14 checks both halves.
 
 Where the repository belongs to an organization, one more rule exists: only
 the reviewer App may merge into main. The sandbox is on Leo's personal
@@ -1479,7 +1381,7 @@ implements are deleted from this document.
 | **M0** | The specs and this design. This pull request | TLC passes all ten configurations. Leo has ruled on §15 | |
 | **M1** | `core/`: the abstract reducers for Ticket, Lease and Queue, `waitingOn`, and the conformance test | conformance passes for all three specs in CI | §5.1, §5.2, §5.4 |
 | **M2** | `server/`: the schema, `step`'s wrapper, events, effects, timers, faults, the owner and runner interfaces, against a fake GitHub. The simulation harness | 10,000 seeds pass, with restarts. Replay rebuilds every run | §3 field tables, §4, §8 |
-| **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §7.3, §10 |
+| **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §10 |
 | **M4** | `runner/`, the model-account handling, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
 | **M5** | Alerts, the health check, the status page, the export | the cutover test below | §11, §12 |
 

@@ -1,0 +1,409 @@
+// GitHub write adapter + token minting + diff parser implementing GitHubPort
+// (issue #19 / build 12).
+//
+// Two GitHub Apps (design §3.14):
+//   - builderApp: updateBranch (merge main into PR branch) and mintToken (for runner jobs).
+//   - reviewerApp: observePr, observeMain, mergePr (approve + merge), rerunCi, postStatus, changedLines.
+//
+// Every HTTP request goes through AppAuth with AbortSignal.timeout(60_000).
+
+import { parseDiffChangedLines } from "../../core/diff.ts";
+import type { GitHubPort } from "../../core/ports.ts";
+import type {
+  ChangedFile,
+  EffectPayloads,
+  EventPayloads,
+  Finding,
+  GitHubGrant,
+  JobId,
+  JobKind,
+  Observation,
+  Phase,
+  Sha,
+  TicketId,
+} from "../../core/types.ts";
+import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
+import { GitHubObserver } from "./observe.ts";
+
+export { parseDiffChangedLines };
+
+export interface GitHubAdapterConfig {
+  readonly owner: string;
+  readonly repo: string;
+  readonly defaultBranch?: string;
+  readonly requiredChecks: readonly string[];
+  readonly builderAuth: AppAuth;
+  readonly reviewerAuth: AppAuth;
+  // Login of the reviewer App bot (e.g. "agent-board-reviewer[bot]"), required for
+  // idempotent approval detection and author-verified findings comment deduplication.
+  readonly reviewerLogin: string;
+  // Resolves the ticket's PR number from the server's store (required for updateBranch and postStatus).
+  readonly prNumberForTicket: (ticket: TicketId) => number | null;
+  // Resolves stored review findings for a review job (required for postStatus findings comments).
+  readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
+}
+
+type MergeAnswer = Omit<EventPayloads["MergeAnswered"], "ticket">;
+type BranchAnswer = Omit<EventPayloads["BranchAnswered"], "ticket">;
+
+interface GitHubReviewRow {
+  readonly user?: { readonly login?: string | null } | null;
+  readonly state: string;
+  readonly commit_id: string | null;
+}
+
+interface GitHubIssueComment {
+  readonly id: number;
+  readonly user?: { readonly login?: string | null } | null;
+  readonly body?: string | null;
+}
+
+interface GitHubCommitDetail {
+  readonly parents?: readonly { readonly sha?: string }[];
+  readonly committer?: { readonly login?: string | null } | null;
+  readonly commit?: { readonly verification?: { readonly verified?: boolean } | null } | null;
+}
+
+interface GitHubCheckRunDetail {
+  readonly head_sha?: string | null;
+  readonly status?: string | null;
+  readonly conclusion?: string | null;
+  readonly check_suite?: { readonly id?: number } | null;
+}
+
+interface GitHubWorkflowRunRow {
+  readonly id: number;
+  readonly check_suite_id?: number;
+}
+
+const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
+
+function isRateLimit403(res: GitHubResponse<unknown>): boolean {
+  return (
+    res.status === 403 &&
+    (res.headers.has("retry-after") || res.headers.get("x-ratelimit-remaining") === "0")
+  );
+}
+
+export function reviewJobMarker(job: JobId): string {
+  return `<!-- factory:review-job:${job} -->`;
+}
+
+function formatFindingsComment(job: JobId, findings: readonly Finding[] | null): string {
+  const header = `${reviewJobMarker(job)}\n**Factory review (job #${job})**`;
+  if (!findings || findings.length === 0) {
+    return `${header}\n\nChanges requested.`;
+  }
+  const bullets = findings.map((f) => {
+    const loc = f.line === null ? `\`${f.path}\`` : `\`${f.path}:${f.line}\``;
+    return `- ${loc}: ${f.text}`;
+  });
+  return `${header}\n\n${bullets.join("\n")}`;
+}
+
+function commitStatusState(phase: Phase): "pending" | "success" | "failure" | "error" {
+  switch (phase) {
+    case "merged":
+      return "success";
+    case "hold":
+    case "parked":
+      return "failure";
+    default:
+      return "pending";
+  }
+}
+
+// Least-privilege installation token scopes for runner jobs, scoped to one repository.
+export function tokenScopeForJob(repo: string, kind: JobKind): TokenScope {
+  if (kind === "build") {
+    return {
+      repositories: [repo],
+      permissions: { contents: "write", pull_requests: "write", actions: "read" },
+    };
+  }
+  return {
+    repositories: [repo],
+    permissions: { contents: "read", pull_requests: "read" },
+  };
+}
+
+export class GitHubAdapter implements GitHubPort {
+  private readonly observer: GitHubObserver;
+  private readonly builderAuth: AppAuth;
+  private readonly reviewerAuth: AppAuth;
+  private readonly owner: string;
+  private readonly repo: string;
+  private readonly reviewerLogin: string;
+  private readonly prNumberForTicket: (ticket: TicketId) => number | null;
+  private readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
+
+  constructor(config: GitHubAdapterConfig) {
+    this.builderAuth = config.builderAuth;
+    this.reviewerAuth = config.reviewerAuth;
+    this.owner = config.owner;
+    this.repo = config.repo;
+    this.reviewerLogin = config.reviewerLogin.toLowerCase();
+    this.prNumberForTicket = config.prNumberForTicket;
+    this.reviewFindings = config.reviewFindings;
+    this.observer = new GitHubObserver(config.reviewerAuth, {
+      owner: config.owner,
+      repo: config.repo,
+      ...(config.defaultBranch !== undefined ? { defaultBranch: config.defaultBranch } : {}),
+      requiredChecks: config.requiredChecks,
+      rerunAuth: config.reviewerAuth,
+    });
+  }
+
+  private repoPath(suffix: string): string {
+    return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
+  }
+
+  private requirePrNumber(ticket: TicketId, context: string): number {
+    const pr = this.prNumberForTicket(ticket);
+    if (pr === null) throw new Error(`${context}: no PR number recorded for T${ticket}`);
+    return pr;
+  }
+
+  observePr(prNumber: number): Promise<Observation> {
+    return this.observer.observePr(prNumber);
+  }
+
+  observeMain(): Promise<EventPayloads["MainObserved"]> {
+    return this.observer.observeMain();
+  }
+
+  // Five-step merge flow:
+  //   1. Read PR first; if already merged at `sha`, answer `merged` (no second merge call on retry).
+  //   2. Approve at exact `sha` as reviewer App (skipping if reviewer App already approved `sha`).
+  //   3. PUT /pulls/{pr}/merge naming exact `sha` and `method`.
+  //   4. Classify: 200 -> merged; 405/409/422 -> refused; rate-limit 403/429/5xx -> reject for retry;
+  //      other 403/404 -> error.
+  //   5. Attach a fresh Observation to every non-merged answer.
+  async mergePr(effect: EffectPayloads["MergePr"]): Promise<MergeAnswer> {
+    const before = await this.observePr(effect.pr);
+    if (before.merged && before.head_sha === effect.sha && before.merge_sha !== null) {
+      return { outcome: "merged", merge_sha: before.merge_sha, observation: null };
+    }
+    if (before.state !== "open" || before.merged || before.head_sha !== effect.sha) {
+      return { outcome: "refused", merge_sha: null, observation: before };
+    }
+
+    const approved = await this.ensureApproval(effect.pr, effect.sha);
+    if (approved === "refused") {
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "refused", merge_sha: null, observation };
+    }
+
+    const mergePath = this.repoPath(`/pulls/${effect.pr}/merge`);
+    const res = await this.reviewerAuth.request<{ sha?: unknown; merged?: unknown }>("PUT", mergePath, {
+      sha: effect.sha,
+      merge_method: effect.method,
+    });
+
+    if (res.status === 200) {
+      const mergeSha = typeof res.body?.sha === "string" && res.body.sha !== "" ? res.body.sha : null;
+      if (mergeSha === null) {
+        const after = await this.observePr(effect.pr);
+        if (after.merged && after.merge_sha !== null) {
+          return { outcome: "merged", merge_sha: after.merge_sha, observation: null };
+        }
+        throw new GitHubApiError("PUT", mergePath, 200, "missing merge sha");
+      }
+      return { outcome: "merged", merge_sha: mergeSha, observation: null };
+    }
+
+    if (isRateLimit403(res)) {
+      throw new GitHubApiError("PUT", mergePath, res.status, "rate limited");
+    }
+    if (res.status === 405 || res.status === 409 || res.status === 422) {
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "refused", merge_sha: null, observation };
+    }
+    if (res.status === 403 || res.status === 404) {
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "error", merge_sha: null, observation };
+    }
+    // 429, 5xx, or unexpected status: reject so executor retries.
+    throw new GitHubApiError("PUT", mergePath, res.status);
+  }
+
+  private async ensureApproval(prNumber: number, sha: Sha): Promise<"ok" | "refused"> {
+    const reviews = await this.reviewerAuth.paginate<GitHubReviewRow>(
+      this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`),
+    );
+    const alreadyApproved = reviews.some(
+      (r) =>
+        r.state === "APPROVED" &&
+        r.commit_id === sha &&
+        r.user?.login?.toLowerCase() === this.reviewerLogin,
+    );
+    if (alreadyApproved) return "ok";
+    const reviewPath = this.repoPath(`/pulls/${prNumber}/reviews`);
+    const res = await this.reviewerAuth.request("POST", reviewPath, {
+      commit_id: sha,
+      event: "APPROVE",
+    });
+    if (res.status === 200 || res.status === 201) return "ok";
+    if (res.status === 422) return "refused";
+    throw new GitHubApiError("POST", reviewPath, res.status);
+  }
+
+  // Merges main into the PR branch as the builder App, then observes the PR.
+  // Pre-reads the PR so we never merge main onto a head that moved since the effect was queued,
+  // while still answering `updated` on a lost-response retry whose merge commit is already at HEAD.
+  // 201 -> updated (new merge commit); 204 -> updated ("nothing to merge", safe on retry);
+  // 409 -> conflict; 404/422 -> error; rate-limit 403/429/5xx/network -> reject for retry.
+  async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<BranchAnswer> {
+    const prNum = this.requirePrNumber(effect.ticket, "updateBranch");
+    const before = await this.observePr(prNum);
+    if (before.state !== "open" || before.merged) {
+      return { outcome: "error", sha: null, observation: before };
+    }
+    if (before.head_sha !== effect.head_sha) {
+      // Distinguish a lost-response retry (HEAD is already the GitHub web-flow merge of
+      // effect.head_sha and effect.main_sha with a non-null diff_fp) from an outside push.
+      const commit = await this.reviewerAuth.call<GitHubCommitDetail>(
+        "GET",
+        this.repoPath(`/commits/${encodeURIComponent(before.head_sha)}`),
+      );
+      const parents = (commit.parents ?? []).map((p) => p.sha).filter((s): s is string => typeof s === "string");
+      const githubCreated =
+        commit.commit?.verification?.verified === true &&
+        commit.committer?.login === "web-flow";
+      if (
+        before.diff_fp !== null &&
+        githubCreated &&
+        parents.length === 2 &&
+        parents.includes(effect.head_sha) &&
+        parents.includes(effect.main_sha)
+      ) {
+        return { outcome: "updated", sha: before.head_sha, observation: before };
+      }
+      return { outcome: "error", sha: null, observation: before };
+    }
+
+    const mergePath = this.repoPath("/merges");
+    const res = await this.builderAuth.request<{ sha?: unknown }>("POST", mergePath, {
+      base: effect.branch,
+      head: effect.main_sha,
+    });
+
+    if (isRateLimit403(res)) {
+      throw new GitHubApiError("POST", mergePath, res.status, "rate limited");
+    }
+    if (res.status !== 201 && res.status !== 204 && res.status !== 409 && res.status !== 404 && res.status !== 422) {
+      throw new GitHubApiError("POST", mergePath, res.status);
+    }
+
+    const observation = await this.observePr(prNum);
+
+    if (res.status === 201) {
+      const sha = typeof res.body?.sha === "string" && res.body.sha !== "" ? res.body.sha : observation.head_sha;
+      return { outcome: "updated", sha, observation };
+    }
+    if (res.status === 204) {
+      return { outcome: "updated", sha: observation.head_sha, observation };
+    }
+    if (res.status === 409) {
+      return { outcome: "conflict", sha: null, observation };
+    }
+    return { outcome: "error", sha: null, observation };
+  }
+
+  // Reruns failed required GitHub Actions workflow jobs on `sha` using the reviewer App
+  // (Actions write permission). Skips commit status IDs (404 on /check-runs), check runs
+  // belonging to another commit, in-progress runs, and passing conclusions.
+  async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
+    const suiteIds = new Set<number>();
+    for (const runId of effect.runs) {
+      const path = this.repoPath(`/check-runs/${runId}`);
+      const res = await this.reviewerAuth.request<GitHubCheckRunDetail>("GET", path);
+      // Commit statuses share `ci.runs` with check runs; GitHub returns 404 for status IDs.
+      if (res.status === 404) continue;
+      if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+      const detail = res.body;
+      if (
+        detail?.head_sha === effect.sha &&
+        detail.status === "completed" &&
+        detail.conclusion !== null &&
+        detail.conclusion !== undefined &&
+        !PASS_CONCLUSIONS.has(detail.conclusion) &&
+        typeof detail.check_suite?.id === "number"
+      ) {
+        suiteIds.add(detail.check_suite.id);
+      }
+    }
+    if (suiteIds.size === 0) return;
+
+    const workflowRuns = await this.reviewerAuth.paginate<GitHubWorkflowRunRow>(
+      this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(effect.sha)}&per_page=100`),
+      (b) => ((b as { workflow_runs?: readonly GitHubWorkflowRunRow[] })?.workflow_runs ?? []),
+    );
+    const wfBySuite = new Map<number, number>();
+    for (const wf of workflowRuns) {
+      if (typeof wf.check_suite_id === "number") wfBySuite.set(wf.check_suite_id, wf.id);
+    }
+
+    for (const suiteId of suiteIds) {
+      const wfId = wfBySuite.get(suiteId);
+      if (wfId !== undefined) {
+        await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wfId}/rerun-failed-jobs`), undefined, [201, 202, 204]);
+      }
+    }
+  }
+
+  // Sets the `factory` commit status on `sha`, and if `review_job` is present, posts
+  // one ordinary issue comment (never a review thread) idempotently keyed by `review_job`
+  // and authored by the reviewer App.
+  async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
+    await this.reviewerAuth.call(
+      "POST",
+      this.repoPath(`/statuses/${encodeURIComponent(effect.sha)}`),
+      {
+        state: commitStatusState(effect.phase),
+        context: "factory",
+        description: `T${effect.ticket}: ${effect.phase}`,
+      },
+      [201],
+    );
+
+    if (effect.review_job === null) return;
+
+    const prNum = this.requirePrNumber(effect.ticket, "postStatus");
+    const marker = reviewJobMarker(effect.review_job);
+    const comments = await this.reviewerAuth.paginate<GitHubIssueComment>(
+      this.repoPath(`/issues/${prNum}/comments?per_page=100`),
+    );
+    if (
+      comments.some(
+        (c) =>
+          c.user?.login?.toLowerCase() === this.reviewerLogin &&
+          typeof c.body === "string" &&
+          c.body.includes(marker),
+      )
+    ) {
+      return;
+    }
+
+    const findings = this.reviewFindings(effect.review_job);
+    await this.reviewerAuth.call(
+      "POST",
+      this.repoPath(`/issues/${prNum}/comments`),
+      { body: formatFindingsComment(effect.review_job, findings) },
+      [201],
+    );
+  }
+
+  async changedLines(base: Sha, head: Sha): Promise<ChangedFile[]> {
+    const path = this.repoPath(`/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`);
+    const res = await this.reviewerAuth.request<string>("GET", path, undefined, {
+      accept: "application/vnd.github.v3.diff",
+    });
+    if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+    return parseDiffChangedLines(typeof res.body === "string" ? res.body : "");
+  }
+
+  mintToken(kind: JobKind): Promise<GitHubGrant> {
+    return this.builderAuth.mint(tokenScopeForJob(this.repo, kind));
+  }
+}
