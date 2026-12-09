@@ -719,7 +719,7 @@ there and is carried out on restart.
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | int | |
-| `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is §4.3 |
+| `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is in `server/github/calls.ts` |
 | `ticket_id` | int? | |
 | `payload` | json | Everything needed to carry it out, including the SHAs it is pinned to |
 | `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This, `attempts`, `due`, `error`, `result_seq` and `started_at` are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
@@ -742,7 +742,7 @@ there and is carried out on restart.
 | `dropped` | The ticket moved on before it ran, so it would do nothing useful | never |
 
 Every effect is safe to carry out twice, because every write it makes is
-pinned (§4.3 says how for each kind). Effects are independent: a failed status
+pinned (`server/github/calls.ts` says how for each kind). Effects are independent: a failed status
 post never delays a merge.
 
 ### 3.12 Fault
@@ -1230,7 +1230,7 @@ second, independent lock on something the spec also guards.
 One more setting is on in the sandbox and was not planned for: **every review
 conversation must be resolved before merging.** It is harmless as long as the
 factory never opens a review thread, which is why findings are posted as one
-ordinary comment (§4.3). Probe 14 checks both halves.
+ordinary comment (`server/github/calls.ts`). Probe 14 checks both halves.
 
 Where the repository belongs to an organization, one more rule exists: only
 the reviewer App may merge into main. The sandbox is on Leo's personal
@@ -1430,7 +1430,7 @@ implements are deleted from this document.
 | **M0** | The specs and this design. This pull request | TLC passes all ten configurations. Leo has ruled on §15 | |
 | **M1** | `core/`: the abstract reducers for Ticket, Lease and Queue, `waitingOn`, and the conformance test | conformance passes for all three specs in CI | §5.1, §5.2, §5.4 |
 | **M2** | `server/`: the schema, `step`'s wrapper, events, effects, timers, faults, the owner and runner interfaces, against a fake GitHub. The simulation harness | 10,000 seeds pass, with restarts. Replay rebuilds every run | §3 field tables, §4, §8 |
-| **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §7.3, §10 |
+| **M3** | The GitHub adapter: observation, the fingerprint, the CODEOWNERS matcher, the five write calls, the webhook. The probes | all probes pass on a sandbox repository | §5.3, §10 |
 | **M4** | `runner/`, the model-account handling, the two prompts | on the sandbox repository, each scenario of §6 is driven end to end by a script and ends in the stated state | §7.4, §9 |
 | **M5** | Alerts, the health check, the status page, the export | the cutover test below | §11, §12 |
 

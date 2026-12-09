@@ -1,8 +1,13 @@
-// GitHub write adapter and complete GitHubPort implementation (issue #19).
-// Every HTTP request goes through AppAuth (fetch + 60s AbortSignal.timeout).
-// A rejected promise is a transient failure the executor retries (server/effects.ts);
-// a GitHub refusal or conflict is a resolved Answer carrying a fresh observation.
+// GitHub write adapter + token minting + diff parser implementing GitHubPort
+// (issue #19 / build 12).
+//
+// Two GitHub Apps (design §3.14):
+//   - builderApp: updateBranch (merge main into PR branch) and mintToken (for runner jobs).
+//   - reviewerApp: observePr, observeMain, mergePr (approve + merge), rerunCi, postStatus, changedLines.
+//
+// Every HTTP request goes through AppAuth with AbortSignal.timeout(60_000).
 
+import { parseDiffChangedLines } from "../../core/diff.ts";
 import type { GitHubPort } from "../../core/ports.ts";
 import type {
   ChangedFile,
@@ -17,8 +22,10 @@ import type {
   Sha,
   TicketId,
 } from "../../core/types.ts";
-import { AppAuth, GitHubApiError, type TokenScope } from "./auth.ts";
+import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
 import { GitHubObserver } from "./observe.ts";
+
+export { parseDiffChangedLines };
 
 export interface GitHubAdapterConfig {
   readonly owner: string;
@@ -27,32 +34,28 @@ export interface GitHubAdapterConfig {
   readonly requiredChecks: readonly string[];
   readonly builderAuth: AppAuth;
   readonly reviewerAuth: AppAuth;
-  // Bot login of the reviewer App (e.g. "agent-board-reviewer[bot]").
-  // When set, mergePr skips posting a duplicate approval if one already exists at `sha`.
-  readonly reviewerLogin?: string;
-  // Optional callbacks for resolving a ticket's PR number and review findings from local state.
-  // When omitted, updateBranch and postStatus fall back to querying GitHub for the open PR.
-  readonly prNumberForTicket?: (ticket: TicketId) => number | null;
-  readonly reviewFindings?: (job: JobId) => readonly Finding[] | null;
+  // Login of the reviewer App bot (e.g. "agent-board-reviewer[bot]"), required for
+  // idempotent approval detection and author-verified findings comment deduplication.
+  readonly reviewerLogin: string;
+  // Resolves the ticket's PR number from the server's store (required for updateBranch and postStatus).
+  readonly prNumberForTicket: (ticket: TicketId) => number | null;
+  // Resolves stored review findings for a review job (required for postStatus findings comments).
+  readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
 }
 
 type MergeAnswer = Omit<EventPayloads["MergeAnswered"], "ticket">;
 type BranchAnswer = Omit<EventPayloads["BranchAnswered"], "ticket">;
 
-interface GitHubReviewSummary {
-  readonly user: { readonly login: string } | null;
+interface GitHubReviewRow {
+  readonly user?: { readonly login?: string | null } | null;
   readonly state: string;
   readonly commit_id: string | null;
 }
 
 interface GitHubIssueComment {
   readonly id: number;
+  readonly user?: { readonly login?: string | null } | null;
   readonly body?: string | null;
-}
-
-interface GitHubPullSummary {
-  readonly number: number;
-  readonly head: { readonly sha: string; readonly ref: string };
 }
 
 interface GitHubCommitDetail {
@@ -62,115 +65,24 @@ interface GitHubCommitDetail {
 }
 
 interface GitHubCheckRunDetail {
+  readonly head_sha?: string | null;
   readonly status?: string | null;
   readonly conclusion?: string | null;
   readonly check_suite?: { readonly id?: number } | null;
 }
 
+interface GitHubWorkflowRunRow {
+  readonly id: number;
+  readonly check_suite_id?: number;
+}
+
 const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
-interface GitHubWorkflowRunsPage {
-  readonly workflow_runs?: readonly {
-    readonly id: number;
-    readonly check_suite_id?: number;
-  }[];
-}
-
-const C_ESCAPES: Readonly<Record<string, number>> = {
-  a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, "\"": 34, "\\": 92,
-};
-
-function unquoteGitPath(raw: string): string | null {
-  if (raw.length < 2 || !raw.startsWith("\"") || !raw.endsWith("\"")) return null;
-  const bytes: number[] = [];
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i]!;
-    if (ch !== "\\") {
-      bytes.push(...Buffer.from(ch, "utf8"));
-      continue;
-    }
-    const next = raw[++i];
-    if (next === undefined) return null;
-    if (next >= "0" && next <= "7") {
-      const oct = raw.slice(i, i + 3);
-      if (!/^[0-7]{3}$/.test(oct)) return null;
-      bytes.push(parseInt(oct, 8));
-      i += 2;
-    } else if (C_ESCAPES[next] !== undefined) {
-      bytes.push(C_ESCAPES[next]!);
-    } else {
-      return null;
-    }
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-
-function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
-  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
-  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
-  if (path === null || !path.startsWith(prefix)) return null;
-  return path.slice(prefix.length);
-}
-
-// Parses a unified diff (from GitHub's compare endpoint with Accept: v3.diff)
-// into ChangedFile[] matching runner/job.ts changedLines semantics.
-export function parseDiffChangedLines(diff: string): ChangedFile[] {
-  const lines = new Map<string, Set<number>>();
-  const touch = (path: string): Set<number> => {
-    let s = lines.get(path);
-    if (s === undefined) {
-      s = new Set();
-      lines.set(path, s);
-    }
-    return s;
-  };
-  let file: Set<number> | null = null;
-  let inHunk = false;
-  let n = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = null;
-      inHunk = false;
-      const rest = line.slice(11);
-      const mid = (rest.length - 1) / 2;
-      if (Number.isInteger(mid) && rest[mid] === " ") {
-        const a = parseDiffPath(rest.slice(0, mid), "a/");
-        const b = parseDiffPath(rest.slice(mid + 1), "b/");
-        if (a !== null && a === b) touch(a);
-      }
-    } else if (!inHunk && line.startsWith("rename from ")) {
-      const path = parseDiffPath(line.slice(12));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("rename to ")) {
-      const path = parseDiffPath(line.slice(10));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = parseDiffPath(line.slice(4), "b/");
-      file = path === null ? null : touch(path);
-    } else if (line.startsWith("@@ ")) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      inHunk = m !== null;
-      n = m === null ? 0 : Number(m[1]);
-    } else if (inHunk && line.startsWith("+")) {
-      file?.add(n++);
-    } else if (inHunk && line.startsWith(" ")) {
-      n++;
-    }
-  }
-  return [...lines.entries()].map(([path, set]) => ({
-    path,
-    lines: [...set].sort((a, b) => a - b),
-  }));
-}
-
-function nextLink(headers: Headers): string | null {
-  const link = headers.get("link");
-  if (!link) return null;
-  for (const part of link.split(",")) {
-    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
-    if (m?.[1]) return m[1];
-  }
-  return null;
+function isRateLimit403(res: GitHubResponse<unknown>): boolean {
+  return (
+    res.status === 403 &&
+    (res.headers.has("retry-after") || res.headers.get("x-ratelimit-remaining") === "0")
+  );
 }
 
 export function reviewJobMarker(job: JobId): string {
@@ -193,6 +105,7 @@ function commitStatusState(phase: Phase): "pending" | "success" | "failure" | "e
   switch (phase) {
     case "merged":
       return "success";
+    case "hold":
     case "parked":
       return "failure";
     default:
@@ -200,6 +113,7 @@ function commitStatusState(phase: Phase): "pending" | "success" | "failure" | "e
   }
 }
 
+// Least-privilege installation token scopes for runner jobs, scoped to one repository.
 export function tokenScopeForJob(repo: string, kind: JobKind): TokenScope {
   if (kind === "build") {
     return {
@@ -219,16 +133,16 @@ export class GitHubAdapter implements GitHubPort {
   private readonly reviewerAuth: AppAuth;
   private readonly owner: string;
   private readonly repo: string;
-  private readonly reviewerLogin: string | undefined;
-  private readonly prNumberForTicket: ((ticket: TicketId) => number | null) | undefined;
-  private readonly reviewFindings: ((job: JobId) => readonly Finding[] | null) | undefined;
+  private readonly reviewerLogin: string;
+  private readonly prNumberForTicket: (ticket: TicketId) => number | null;
+  private readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
 
   constructor(config: GitHubAdapterConfig) {
     this.builderAuth = config.builderAuth;
     this.reviewerAuth = config.reviewerAuth;
     this.owner = config.owner;
     this.repo = config.repo;
-    this.reviewerLogin = config.reviewerLogin?.toLowerCase();
+    this.reviewerLogin = config.reviewerLogin.toLowerCase();
     this.prNumberForTicket = config.prNumberForTicket;
     this.reviewFindings = config.reviewFindings;
     this.observer = new GitHubObserver(config.reviewerAuth, {
@@ -244,42 +158,41 @@ export class GitHubAdapter implements GitHubPort {
     return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
   }
 
-  private async paginate<T>(auth: AppAuth, path: string): Promise<T[]> {
-    const items: T[] = [];
-    let url: string | null = path;
-    while (url !== null) {
-      const res = await auth.request<unknown>("GET", url);
-      if (res.status !== 200) throw new GitHubApiError("GET", url, res.status);
-      if (Array.isArray(res.body)) items.push(...(res.body as T[]));
-      url = nextLink(res.headers);
-    }
-    return items;
+  private requirePrNumber(ticket: TicketId, context: string): number {
+    const pr = this.prNumberForTicket(ticket);
+    if (pr === null) throw new Error(`${context}: no PR number recorded for T${ticket}`);
+    return pr;
   }
 
-  observePr(pr_number: number): Promise<Observation> {
-    return this.observer.observePr(pr_number);
+  observePr(prNumber: number): Promise<Observation> {
+    return this.observer.observePr(prNumber);
   }
 
   observeMain(): Promise<EventPayloads["MainObserved"]> {
     return this.observer.observeMain();
   }
 
-  // Five steps:
-  // 1. Read PR; if already merged at `sha`, answer `merged` immediately (no second merge call).
-  // 2. As reviewer App, approve at `sha` if our approval at that commit does not already exist.
-  // 3. Call merge naming `sha` and `method` as reviewer App.
-  // 4. Classify: 200 -> merged; 405/409/422 -> refused; 403/404 -> error; 5xx/429/network -> reject.
-  // 5. Attach a fresh observation to every non-merged answer.
+  // Five-step merge flow:
+  //   1. Read PR first; if already merged at `sha`, answer `merged` (no second merge call on retry).
+  //   2. Approve at exact `sha` as reviewer App (skipping if reviewer App already approved `sha`).
+  //   3. PUT /pulls/{pr}/merge naming exact `sha` and `method`.
+  //   4. Classify: 200 -> merged; 405/409/422 -> refused; rate-limit 403/429/5xx -> reject for retry;
+  //      other 403/404 -> error.
+  //   5. Attach a fresh Observation to every non-merged answer.
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<MergeAnswer> {
-    const pre = await this.observePr(effect.pr);
-    if (pre.merged && pre.head_sha === effect.sha && pre.merge_sha !== null) {
-      return { outcome: "merged", merge_sha: pre.merge_sha, observation: null };
+    const before = await this.observePr(effect.pr);
+    if (before.merged && before.head_sha === effect.sha && before.merge_sha !== null) {
+      return { outcome: "merged", merge_sha: before.merge_sha, observation: null };
     }
-    if (pre.state !== "open" || pre.head_sha !== effect.sha) {
-      return { outcome: "refused", merge_sha: null, observation: pre };
+    if (before.state !== "open" || before.merged || before.head_sha !== effect.sha) {
+      return { outcome: "refused", merge_sha: null, observation: before };
     }
 
-    await this.ensureApproval(effect.pr, effect.sha);
+    const approved = await this.ensureApproval(effect.pr, effect.sha);
+    if (approved === "refused") {
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "refused", merge_sha: null, observation };
+    }
 
     const mergePath = this.repoPath(`/pulls/${effect.pr}/merge`);
     const res = await this.reviewerAuth.request<{ sha?: unknown; merged?: unknown }>("PUT", mergePath, {
@@ -289,40 +202,49 @@ export class GitHubAdapter implements GitHubPort {
 
     if (res.status === 200) {
       const mergeSha = typeof res.body?.sha === "string" && res.body.sha !== "" ? res.body.sha : null;
-      if (mergeSha === null) throw new GitHubApiError("PUT", mergePath, 200, "missing merge sha");
+      if (mergeSha === null) {
+        const after = await this.observePr(effect.pr);
+        if (after.merged && after.merge_sha !== null) {
+          return { outcome: "merged", merge_sha: after.merge_sha, observation: null };
+        }
+        throw new GitHubApiError("PUT", mergePath, 200, "missing merge sha");
+      }
       return { outcome: "merged", merge_sha: mergeSha, observation: null };
     }
+
+    if (isRateLimit403(res)) {
+      throw new GitHubApiError("PUT", mergePath, res.status, "rate limited");
+    }
     if (res.status === 405 || res.status === 409 || res.status === 422) {
-      const fresh = await this.observePr(effect.pr);
-      return { outcome: "refused", merge_sha: null, observation: fresh };
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "refused", merge_sha: null, observation };
     }
     if (res.status === 403 || res.status === 404) {
-      const fresh = await this.observePr(effect.pr);
-      return { outcome: "error", merge_sha: null, observation: fresh };
+      const observation = await this.observePr(effect.pr);
+      return { outcome: "error", merge_sha: null, observation };
     }
+    // 429, 5xx, or unexpected status: reject so executor retries.
     throw new GitHubApiError("PUT", mergePath, res.status);
   }
 
-  private async ensureApproval(pr: number, sha: Sha): Promise<void> {
-    if (this.reviewerLogin !== undefined) {
-      const reviews = await this.paginate<GitHubReviewSummary>(
-        this.reviewerAuth,
-        this.repoPath(`/pulls/${pr}/reviews?per_page=100`),
-      );
-      let approved = false;
-      for (const r of reviews) {
-        if (r.user?.login?.toLowerCase() !== this.reviewerLogin) continue;
-        if (r.state === "APPROVED" && r.commit_id === sha) approved = true;
-        else if (r.state === "DISMISSED" || r.state === "CHANGES_REQUESTED") approved = false;
-      }
-      if (approved) return;
-    }
-    const reviewPath = this.repoPath(`/pulls/${pr}/reviews`);
+  private async ensureApproval(prNumber: number, sha: Sha): Promise<"ok" | "refused"> {
+    const reviews = await this.reviewerAuth.paginate<GitHubReviewRow>(
+      this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`),
+    );
+    const alreadyApproved = reviews.some(
+      (r) =>
+        r.state === "APPROVED" &&
+        r.commit_id === sha &&
+        r.user?.login?.toLowerCase() === this.reviewerLogin,
+    );
+    if (alreadyApproved) return "ok";
+    const reviewPath = this.repoPath(`/pulls/${prNumber}/reviews`);
     const res = await this.reviewerAuth.request("POST", reviewPath, {
       commit_id: sha,
       event: "APPROVE",
     });
-    if (res.status === 200 || res.status === 201 || res.status === 422) return;
+    if (res.status === 200 || res.status === 201) return "ok";
+    if (res.status === 422) return "refused";
     throw new GitHubApiError("POST", reviewPath, res.status);
   }
 
@@ -330,16 +252,16 @@ export class GitHubAdapter implements GitHubPort {
   // Pre-reads the PR so we never merge main onto a head that moved since the effect was queued,
   // while still answering `updated` on a lost-response retry whose merge commit is already at HEAD.
   // 201 -> updated (new merge commit); 204 -> updated ("nothing to merge", safe on retry);
-  // 409 -> conflict; 404/422 -> error; 5xx/429/network -> reject for retry.
+  // 409 -> conflict; 404/422 -> error; rate-limit 403/429/5xx/network -> reject for retry.
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<BranchAnswer> {
-    const prNum = await this.resolvePrNumber(effect.ticket, effect.branch, effect.head_sha);
+    const prNum = this.requirePrNumber(effect.ticket, "updateBranch");
     const before = await this.observePr(prNum);
     if (before.state !== "open" || before.merged) {
       return { outcome: "error", sha: null, observation: before };
     }
     if (before.head_sha !== effect.head_sha) {
-      // Distinguish a lost-response retry (HEAD is already the merge of effect.head_sha and effect.main_sha)
-      // from an outside push that replaced the pinned head.
+      // Distinguish a lost-response retry (HEAD is already the GitHub web-flow merge of
+      // effect.head_sha and effect.main_sha with a non-null diff_fp) from an outside push.
       const commit = await this.reviewerAuth.call<GitHubCommitDetail>(
         "GET",
         this.repoPath(`/commits/${encodeURIComponent(before.head_sha)}`),
@@ -366,6 +288,9 @@ export class GitHubAdapter implements GitHubPort {
       head: effect.main_sha,
     });
 
+    if (isRateLimit403(res)) {
+      throw new GitHubApiError("POST", mergePath, res.status, "rate limited");
+    }
     if (res.status !== 201 && res.status !== 204 && res.status !== 409 && res.status !== 404 && res.status !== 422) {
       throw new GitHubApiError("POST", mergePath, res.status);
     }
@@ -385,21 +310,9 @@ export class GitHubAdapter implements GitHubPort {
     return { outcome: "error", sha: null, observation };
   }
 
-  private async resolvePrNumber(ticket: TicketId, branch: string | null, sha: Sha): Promise<number> {
-    const fromCb = this.prNumberForTicket?.(ticket);
-    if (fromCb !== null && fromCb !== undefined) return fromCb;
-    const query = branch !== null
-      ? `state=all&head=${encodeURIComponent(`${this.owner}:${branch}`)}&per_page=10`
-      : `state=open&per_page=100`;
-    const pulls = await this.reviewerAuth.call<GitHubPullSummary[]>("GET", this.repoPath(`/pulls?${query}`));
-    const match = branch !== null ? pulls[0] : pulls.find((p) => p.head.sha === sha);
-    if (match === undefined) {
-      throw new GitHubApiError("GET", this.repoPath(`/pulls?${query}`), 404, `no PR found for T${ticket}`);
-    }
-    return match.number;
-  }
-
-  // Reruns failed required checks on `sha` using the reviewer App (Actions write permission).
+  // Reruns failed required GitHub Actions workflow jobs on `sha` using the reviewer App
+  // (Actions write permission). Skips commit status IDs (404 on /check-runs), check runs
+  // belonging to another commit, in-progress runs, and passing conclusions.
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const suiteIds = new Set<number>();
     for (const runId of effect.runs) {
@@ -410,7 +323,8 @@ export class GitHubAdapter implements GitHubPort {
       if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
       const detail = res.body;
       if (
-        detail?.status === "completed" &&
+        detail?.head_sha === effect.sha &&
+        detail.status === "completed" &&
         detail.conclusion !== null &&
         detail.conclusion !== undefined &&
         !PASS_CONCLUSIONS.has(detail.conclusion) &&
@@ -421,12 +335,12 @@ export class GitHubAdapter implements GitHubPort {
     }
     if (suiteIds.size === 0) return;
 
-    const wfPage = await this.reviewerAuth.call<GitHubWorkflowRunsPage>(
-      "GET",
+    const workflowRuns = await this.reviewerAuth.paginate<GitHubWorkflowRunRow>(
       this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(effect.sha)}&per_page=100`),
+      (b) => ((b as { workflow_runs?: readonly GitHubWorkflowRunRow[] })?.workflow_runs ?? []),
     );
     const wfBySuite = new Map<number, number>();
-    for (const wf of wfPage.workflow_runs ?? []) {
+    for (const wf of workflowRuns) {
       if (typeof wf.check_suite_id === "number") wfBySuite.set(wf.check_suite_id, wf.id);
     }
 
@@ -434,14 +348,13 @@ export class GitHubAdapter implements GitHubPort {
       const wfId = wfBySuite.get(suiteId);
       if (wfId !== undefined) {
         await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wfId}/rerun-failed-jobs`), undefined, [201, 202, 204]);
-      } else {
-        await this.reviewerAuth.call("POST", this.repoPath(`/check-suites/${suiteId}/rerequest`), undefined, [201, 202, 204]);
       }
     }
   }
 
-  // Sets the `factory` commit status on `sha` and, when `review_job !== null`, posts
-  // one ordinary issue comment (never a review thread) idempotently keyed by review_job.
+  // Sets the `factory` commit status on `sha`, and if `review_job` is present, posts
+  // one ordinary issue comment (never a review thread) idempotently keyed by `review_job`
+  // and authored by the reviewer App.
   async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
     await this.reviewerAuth.call(
       "POST",
@@ -449,24 +362,30 @@ export class GitHubAdapter implements GitHubPort {
       {
         state: commitStatusState(effect.phase),
         context: "factory",
-        description: `Factory: ${effect.phase}`,
+        description: `T${effect.ticket}: ${effect.phase}`,
       },
       [201],
     );
 
     if (effect.review_job === null) return;
 
-    const prNum = await this.resolvePrNumber(effect.ticket, null, effect.sha);
+    const prNum = this.requirePrNumber(effect.ticket, "postStatus");
     const marker = reviewJobMarker(effect.review_job);
-    const existing = await this.paginate<GitHubIssueComment>(
-      this.reviewerAuth,
+    const comments = await this.reviewerAuth.paginate<GitHubIssueComment>(
       this.repoPath(`/issues/${prNum}/comments?per_page=100`),
     );
-    if (existing.some((c) => typeof c.body === "string" && c.body.includes(marker))) {
+    if (
+      comments.some(
+        (c) =>
+          c.user?.login?.toLowerCase() === this.reviewerLogin &&
+          typeof c.body === "string" &&
+          c.body.includes(marker),
+      )
+    ) {
       return;
     }
 
-    const findings = this.reviewFindings?.(effect.review_job) ?? null;
+    const findings = this.reviewFindings(effect.review_job);
     await this.reviewerAuth.call(
       "POST",
       this.repoPath(`/issues/${prNum}/comments`),
@@ -475,17 +394,15 @@ export class GitHubAdapter implements GitHubPort {
     );
   }
 
-  // Files `head` changes against its merge base with `base` (three-dot compare),
-  // with the new-side lines each file adds.
   async changedLines(base: Sha, head: Sha): Promise<ChangedFile[]> {
     const path = this.repoPath(`/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`);
-    const diff = await this.reviewerAuth.call<string>("GET", path, undefined, [200], {
+    const res = await this.reviewerAuth.request<string>("GET", path, undefined, {
       accept: "application/vnd.github.v3.diff",
     });
-    return parseDiffChangedLines(typeof diff === "string" ? diff : "");
+    if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+    return parseDiffChangedLines(typeof res.body === "string" ? res.body : "");
   }
 
-  // Least-privilege installation token scoped to this single repository.
   mintToken(kind: JobKind): Promise<GitHubGrant> {
     return this.builderAuth.mint(tokenScopeForJob(this.repo, kind));
   }

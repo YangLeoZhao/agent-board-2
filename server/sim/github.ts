@@ -236,6 +236,9 @@ export class SimGitHub implements GitHubPort {
     if (this.chaos && this.rng.bool(this.updateErrorRate)) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
     }
+    if (pr.base_main_sha === this.mainSha) {
+      return { outcome: "updated", sha: pr.head_sha, observation: this.observationOf(pr) };
+    }
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
     pr.head_sha = newHead;
