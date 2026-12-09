@@ -205,6 +205,7 @@ export interface TicketRow {
 
   ci: CiState;
   ci_retried: boolean;
+  ci_red: boolean;
   ci_since: Ts | null;
   ci_seen: number[] | null; // check-run ids
   rev_ok: boolean;

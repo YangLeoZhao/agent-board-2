@@ -267,7 +267,8 @@ export function SlotGrant(s: TicketState): TicketState | null {
 
 // The guard UpdateBranch and UpdateError share.
 const MayUpdate = (s: TicketState): boolean =>
-  ((s.phase === "merge" && s.ci === "pass" && s.revOk && OwnerDone(s)) || (s.phase === "ci" && s.ci === "none")) &&
+  ((s.phase === "merge" && s.ci === "pass" && s.revOk && OwnerDone(s)) ||
+    (s.phase === "ci" && (s.ci === "none" || (s.ci === "fail" && !s.ciRetried)))) &&
   s.pr === "open" && !s.upToDate && !s.halted;
 
 export function UpdateBranch(s: TicketState, outcome: UpdateOutcome): TicketState | null {

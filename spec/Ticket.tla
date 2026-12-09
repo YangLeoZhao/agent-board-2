@@ -371,6 +371,7 @@ NeedsUpdate ==
     /\ pr = "open" /\ ~upToDate
     /\ \/ phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone
        \/ phase = "ci" /\ ci = "none"
+       \/ phase = "ci" /\ ci = "fail" /\ ~ciRetried
 
 \* Bring main into the PR: a new head with the same own diff, so the review
 \* stands, and CI runs again. GitHub may dismiss the owner's approval.
