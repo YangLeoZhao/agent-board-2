@@ -55,6 +55,10 @@ interface GitHubPullSummary {
   readonly head: { readonly sha: string; readonly ref: string };
 }
 
+interface GitHubCommitDetail {
+  readonly parents?: readonly { readonly sha?: string }[];
+}
+
 interface GitHubCheckRunDetail {
   readonly status?: string | null;
   readonly conclusion?: string | null;
@@ -321,13 +325,27 @@ export class GitHubAdapter implements GitHubPort {
   }
 
   // Merges main into the PR branch as the builder App, then observes the PR.
-  // Pre-reads the PR so we never merge main onto a head that moved since the effect was queued.
+  // Pre-reads the PR so we never merge main onto a head that moved since the effect was queued,
+  // while still answering `updated` on a lost-response retry whose merge commit is already at HEAD.
   // 201 -> updated (new merge commit); 204 -> updated ("nothing to merge", safe on retry);
   // 409 -> conflict; 404/422 -> error; 5xx/429/network -> reject for retry.
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<BranchAnswer> {
     const prNum = await this.resolvePrNumber(effect.ticket, effect.branch, effect.head_sha);
     const before = await this.observePr(prNum);
-    if (before.state !== "open" || before.merged || before.head_sha !== effect.head_sha) {
+    if (before.state !== "open" || before.merged) {
+      return { outcome: "error", sha: null, observation: before };
+    }
+    if (before.head_sha !== effect.head_sha) {
+      // Distinguish a lost-response retry (HEAD is already the merge of effect.head_sha and effect.main_sha)
+      // from an outside push that replaced the pinned head.
+      const commit = await this.reviewerAuth.call<GitHubCommitDetail>(
+        "GET",
+        this.repoPath(`/commits/${encodeURIComponent(before.head_sha)}`),
+      );
+      const parents = (commit.parents ?? []).map((p) => p.sha).filter((s): s is string => typeof s === "string");
+      if (parents.length === 2 && parents.includes(effect.head_sha) && parents.includes(effect.main_sha)) {
+        return { outcome: "updated", sha: before.head_sha, observation: before };
+      }
       return { outcome: "error", sha: null, observation: before };
     }
 

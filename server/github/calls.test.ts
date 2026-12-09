@@ -144,6 +144,11 @@ class MockGitHubHttp {
     if (req.method === "GET" && url.includes("/commits/") && url.endsWith("/status")) {
       return send(200, { statuses: [] });
     }
+    if (req.method === "GET" && url.startsWith("/repos/o/r/commits/") && !url.includes("/check-runs") && !url.endsWith("/status")) {
+      const sha = url.split("/").pop()!;
+      const parents = sha === UPDATED_SHA ? [{ sha: HEAD_SHA }, { sha: MAIN_SHA }] : [{ sha: HEAD_SHA }];
+      return send(200, { sha, parents });
+    }
 
     // Merge PR
     if (req.method === "PUT" && url === `/repos/o/r/pulls/${this.pr.number}/merge`) {
@@ -323,6 +328,19 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(ans.outcome).toBe("updated");
     expect(ans.sha).toBe(HEAD_SHA);
     expect(ans.observation.head_sha).toBe(HEAD_SHA);
+  });
+
+  test("retry after lost response answers updated when HEAD is already the merge of head_sha and main_sha", async () => {
+    const { adapter, mock } = await setup();
+    // Simulate a previous POST /merges that succeeded (HEAD moved to UPDATED_SHA with parents [HEAD_SHA, MAIN_SHA])
+    // but whose HTTP reply was lost before the server saw it.
+    mock.pr.head_sha = UPDATED_SHA;
+    mock.pr.behind_by = 0;
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("updated");
+    expect(ans.sha).toBe(UPDATED_SHA);
+    expect(ans.observation.head_sha).toBe(UPDATED_SHA);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
   });
 
   test("refuses without calling /merges when PR head moved from pinned head_sha", async () => {
