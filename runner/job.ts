@@ -182,7 +182,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       }
       // After the size check, so every file read here is one the bounds allow or one git merged.
       if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
-        throw new StepFailed("model", "the session left conflict markers", outcome);
+        throw new StepFailed("model", "the session left conflict markers", { ...outcome, note: MARKERS_NOTE });
       }
       return { outcome, changed };
     });
@@ -490,6 +490,10 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
 // there. A Markdown quote of main's SHA at a line's start (`> <main>`) looks
 // the same and is refused too: accepted, as no build needs to write one. A
 // resolution that drops main's side holds no marker: that is the review's.
+// The note of a build refused for its markers, in place of the session's own,
+// which may claim the conflict was resolved.
+export const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
+
 interface Markers {
   label: RegExp;
   files: Map<string, RegExp>;

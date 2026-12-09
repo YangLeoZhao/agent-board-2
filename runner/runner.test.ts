@@ -12,7 +12,7 @@ import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { LeaseLost, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
+import { LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -535,8 +535,10 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
   const OURS = { "base.txt": "ours\n" };
   const THEIRS = { "base.txt": "theirs\n" };
 
-  test("a file left unresolved, while the session changed another", async () => {
-    refused(await conflictBuild(OURS, THEIRS, { write: { "x.txt": "x\n" } }));
+  test("a file left unresolved, while the session changed another, reported with the runner's note and not the session's", async () => {
+    const c = await conflictBuild(OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
+    refused(c);
+    expect(c.w.result.note).toBe(MARKERS_NOTE);
   }, T);
 
   test("a file left unresolved, and nothing else changed", async () => {
