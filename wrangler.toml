@@ -8,6 +8,11 @@ main = "server/worker.ts"
 compatibility_date = "2026-07-01"
 compatibility_flags = ["nodejs_compat"] # core/step.ts hashes with node:crypto
 
+[[rules]] # the status page's script is served as text (server/page.ts), as .html files are by default
+type = "Text"
+globs = ["**/page/page.js"]
+fallthrough = true
+
 [[durable_objects.bindings]]
 name = "FACTORY"
 class_name = "FactoryObject"

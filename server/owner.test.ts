@@ -6,7 +6,7 @@ import type { JsonWebKey } from "./auth.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
 import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
-import { World, credential } from "./test/world.ts";
+import { ENV, World, credential } from "./test/world.ts";
 
 let auth: OwnerAuth;
 let jwt: string;
@@ -442,6 +442,12 @@ describe("reads", () => {
     const last = (await call(w, "GET", `/events?after=${page.at(-1).seq}`)).body.events;
     expect(last.at(-1).seq).toBe(w.events().length);
     for (const after of ["-1", "x", "1.5", "01"]) expect((await call(w, "GET", `/events?after=${after}`)).status).toBe(400);
+  });
+
+  test("the factory's read names the repository, for the status page's links to pull requests", async () => {
+    const w = await world();
+    expect((await call(w, "GET", "/factory")).body.repo).toBe(ENV.config.repo.name);
+    expect(ENV.config.repo.name).toMatch(/^[\w.-]+\/[\w.-]+$/);
   });
 
   test("a read changes nothing", async () => {
