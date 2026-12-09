@@ -129,7 +129,8 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  if (path === "/factory") return json(200, { factory: factoryRow(db) });
+  // The repository, for links to its pull requests.
+  if (path === "/factory") return json(200, { factory: factoryRow(db), repo: f.x.env.config.repo.name });
   if (path === "/faults") return json(200, { faults: Object.values(byId(db, "faults")) });
   if (path === "/events") {
     const after = query.get("after") ?? "0";

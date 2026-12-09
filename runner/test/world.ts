@@ -22,6 +22,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const FAKE_AGENT = join(ROOT, "runner", "fake-agent.ts");
 export const LIMA_FAKE_AGENT = "/usr/local/lib/factory/fake-agent.ts";
 export const REPO = "owner/name";
+export const PROBE_PASSES = "0";
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -52,6 +53,7 @@ export class World {
   // The fake server's state and its knobs.
   grants: LeaseGrant[] = [];
   leases = 0; // lease requests
+  limitedFlags: boolean[] = []; // the `limited` flag of each lease request
   reports: (BuildResult | ReviewResult)[] = [];
   reportAttempts = 0;
   failLeases = 0; // answer the first N lease requests with 503
@@ -130,7 +132,10 @@ export class World {
   private writeConfig(lima: boolean): void {
     const c = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8")) as Config;
     const agent0 = lima ? LIMA_FAKE_AGENT : FAKE_AGENT;
-    for (const k of ["build", "review", "probe"] as const) c.agent[k] = [agent0, ...c.agent[k].slice(1)];
+    for (const k of ["build", "review"] as const) c.agent[k] = [agent0, ...c.agent[k].slice(1)];
+    // The stand-in's prompt is a JSON script: `0` does nothing, so the probe
+    // passes. The real prompt, which the stand-in cannot parse, fails it.
+    c.agent.probe = [agent0, ...c.agent.probe.slice(1, -1), PROBE_PASSES];
     this.configEdit(c);
     writeFileSync(join(this.factory, "factory.config.json"), JSON.stringify(c));
   }
@@ -162,7 +167,7 @@ export class World {
 
   runnerConfig(over: Record<string, string | undefined> = {}): string {
     writeFileSync(join(this.dir, "credential"), "runner-credential\n");
-    writeFileSync(join(this.dir, "model-token"), "model-token-for-tests\n");
+    writeFileSync(join(this.dir, "model-token"), "model-token-for-tests\n", { mode: 0o600 });
     const path = join(this.dir, "runner.json");
     writeFileSync(path, JSON.stringify({
       server: this.url, credential_file: join(this.dir, "credential"), token_file: join(this.dir, "model-token"),
@@ -239,6 +244,7 @@ export class World {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
         if (++this.leases <= this.failLeases) return send(503);
+        this.limitedFlags.push((JSON.parse(body) as { limited: boolean }).limited);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);
         return send(200, g);

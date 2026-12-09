@@ -1,10 +1,12 @@
-// The Worker. Every request goes to the factory's one Durable Object, which answers
+// The Worker. It serves the status page (server/page.ts); every other request goes to
+// the factory's one Durable Object, which answers
 // the runner's calls (server/runner-api.ts) and the owner's (server/owner.ts). An
 // error thrown while answering is a 500: the runner asks again, and so may the owner,
 // with the same Idempotency-Key.
 import { accessKeys } from "./auth.ts";
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
+import { page } from "./page.ts";
 import { RunnerApi } from "./runner-api.ts";
 
 interface Namespace {
@@ -28,7 +30,7 @@ export function worker<E extends { FACTORY: Namespace }>(wire: (env: E) => Wirin
     }
   }
   return {
-    fetch: (req: Request, env: E): Promise<Response> => env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(req),
+    fetch: async (req: Request, env: E): Promise<Response> => (await page(req)) ?? env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(req),
     FactoryObject,
   };
 }
