@@ -1,10 +1,10 @@
 // The harness on hand-written toy graphs, in the format TLC writes.
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { conform, type Action, type ConformSpec } from "./conform.ts";
 import { num, type TlaState } from "./tla.ts";
+import { tempDir } from "./temp.ts";
 
 type Node = { id: string; vars: Record<string, number>; initial?: boolean };
 type Edge = [from: string, action: string, to: string];
@@ -16,7 +16,7 @@ function dot(nodes: Node[], edges: Edge[], extra: string[] = []): string {
   for (const [f, a, t] of edges) lines.push(`${f} -> ${t} [label="${a}",color="black",fontcolor="black"];`);
   for (const n of nodes) lines.push(`${n.id} -> ${n.id} [style="dashed"];`);
   lines.push(...extra, "}", "}");
-  const file = join(mkdtempSync(join(tmpdir(), "conform-")), "g.dot");
+  const file = join(tempDir("conform-"), "g.dot");
   writeFileSync(file, lines.join("\n") + "\n");
   return file;
 }
@@ -98,7 +98,7 @@ describe("conform", () => {
 // Toy 2: x flips; the model-only counter n bounds Push. Flip: x' = 1 - x.
 // Push: n < 1 -> x' = 1 - x, n' = n + 1.
 describe("conform with model-only variables", () => {
-  const graph = dot(
+  const graph = () => dot(
     [
       { id: "10", vars: { x: 0, n: 0 }, initial: true },
       { id: "11", vars: { x: 1, n: 0 } },
@@ -109,7 +109,7 @@ describe("conform with model-only variables", () => {
   );
   const flip: Action<X> = { name: "Flip", params: [], fn: (s: X) => ({ x: 1 - s.x }) };
   const push: Action<X> = { name: "Push", params: [], fn: (s: X) => ({ x: 1 - s.x }) };
-  const run = (p: Action<X>) => conform<X>({ graph, decode: decodeX, actions: [flip, p], init: [{ x: 0 }], ignore: ["n"] });
+  const run = (p: Action<X>) => conform<X>({ graph: graph(), decode: decodeX, actions: [flip, p], init: [{ x: 0 }], ignore: ["n"] });
 
   test("ignore collapses states and the check still passes", async () => {
     const r = await run({ ...push, bound: (v) => num(v.get("n")) < 1 });
@@ -118,7 +118,7 @@ describe("conform with model-only variables", () => {
   });
 
   test("without ignore, the decoder rejects n", async () => {
-    await expect(conform<X>({ graph, decode: decodeX, actions: [flip, push] })).rejects.toThrow(/decodeX: variables/);
+    await expect(conform<X>({ graph: graph(), decode: decodeX, actions: [flip, push] })).rejects.toThrow(/decodeX: variables/);
   });
 
   test("without a bound, the code's Push is extra where TLC's counter is spent", async () => {
@@ -134,7 +134,7 @@ describe("conform with model-only variables", () => {
 
   test("only: bounded counts only the checked action", async () => {
     const bounded = { ...push, bound: (v: TlaState) => num(v.get("n")) < 1 };
-    const runOnly = (only: string) => conform<X>({ graph, decode: decodeX, actions: [flip, bounded], init: [{ x: 0 }], ignore: ["n"], only });
+    const runOnly = (only: string) => conform<X>({ graph: graph(), decode: decodeX, actions: [flip, bounded], init: [{ x: 0 }], ignore: ["n"], only });
     expect((await runOnly("Push")).bounded).toEqual({ Push: 2 });
     expect((await runOnly("Flip")).bounded).toEqual({});
   });

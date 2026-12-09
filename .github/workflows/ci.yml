@@ -71,7 +71,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
-      - run: npx vitest run
+      - run: scripts/vitest-tmp.sh
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 15

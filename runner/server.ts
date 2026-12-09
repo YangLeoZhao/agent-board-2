@@ -12,28 +12,36 @@ export interface Server {
   report(req: ReportRequest): Promise<ReportReply>;
 }
 
+// A server that never answers would otherwise hold the runner. The server
+// holds a lease request up to 25 s.
+type Timeouts = Readonly<Record<"lease" | "heartbeat" | "report", number>>;
+export const SERVER_TIMEOUTS_MS: Timeouts = { lease: 40_000, heartbeat: 20_000, report: 30_000 };
+
 export class HttpServer implements Server {
   private readonly url: string;
   private readonly credential: string;
   private readonly config: Config; // a grant is checked against it
 
-  constructor(url: string, credential: string, config: Config) {
+  private readonly timeoutsMs: Timeouts;
+
+  constructor(url: string, credential: string, config: Config, timeoutsMs = SERVER_TIMEOUTS_MS) {
     this.url = url;
     this.credential = credential;
     this.config = config;
+    this.timeoutsMs = timeoutsMs;
   }
 
   async lease(req: LeaseRequest): Promise<LeaseGrant | null> {
-    const res = await this.post("lease", req, 40_000); // the server waits up to 25 s
+    const res = await this.post("lease", req, this.timeoutsMs.lease);
     return res.status === 204 ? null : parseLeaseGrant(await res.json(), this.config);
   }
 
   async heartbeat(req: HeartbeatRequest): Promise<HeartbeatReply> {
-    return parseHeartbeatReply(await (await this.post("heartbeat", req, 20_000)).json());
+    return parseHeartbeatReply(await (await this.post("heartbeat", req, this.timeoutsMs.heartbeat)).json());
   }
 
   async report(req: ReportRequest): Promise<ReportReply> {
-    return parseReportReply(await (await this.post("report", req, 30_000)).json());
+    return parseReportReply(await (await this.post("report", req, this.timeoutsMs.report)).json());
   }
 
   private async post(path: string, body: object, timeoutMs: number): Promise<Response> {

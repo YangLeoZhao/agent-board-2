@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { FORBIDDEN_ENV } from "./agent.ts";
-import { GitHubPulls } from "./git.ts";
+import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { LimaSandboxes } from "./sandbox-lima.ts";
@@ -82,6 +82,8 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
     sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
   }
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
+  // Anything else fails in the header, and the error would quote it.
+  if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };
 }
@@ -136,7 +138,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
       githubToken: () => github.token,
       githubTokens: () => [...seenGithubTokens],
-      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token),
+      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, signal, GITHUB_TIMEOUT_MS),
       signal,
     });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
@@ -161,7 +163,7 @@ async function every(ms: number, signal: AbortSignal, fn: () => Promise<void>): 
   }
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
     const done = () => {
