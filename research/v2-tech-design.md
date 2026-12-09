@@ -19,8 +19,7 @@ script fails CI if the file exists while the section does. The pull request
 that adds the file deletes the section.
 
 **Reading order.** §1 is the whole system on one page. §2 lists the primitives.
-§3 describes each one. §4 is the effects and timers around the transition
-function, which is `core/step.ts`. §6 walks through
+§3 describes each one. §4 is what each effect does on GitHub. §6 walks through
 the scenarios end to end. §7 to §11 are the interfaces, storage, the runner,
 GitHub and observability. §12 to §15 are failure handling, verification, the
 build plan and the decisions needed.
@@ -135,7 +134,7 @@ The single row of state that belongs to the factory as a whole.
 | `baseline` | enum | `unknown`, `probing`, `green` or `red`: CI on `baseline_sha` | chooses `CiBlame` or `Baseline` |
 | `next_token` | int | The next lease token. Never reused | `next` in Lease |
 | `config_hash` | hash | The config the server is running | |
-| `tick_at` | ts | When the timer last ran. Read by the health check | |
+| `tick_at` | ts | When the timer last ran. Read by the health check. Written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | |
 
 **States.** Two: running and halted.
 
@@ -387,7 +386,7 @@ it requeues the same job (see the table below).
 | `token` | int? | The live lease's fencing token | `tok` |
 | `runner_id` | int? | The runner holding the live lease | `holder` |
 | `leased_at` | ts? | | |
-| `expires_at` | ts? | The lease dies at this time unless a heartbeat moves it | the moment of `Expire` |
+| `expires_at` | ts? | The lease dies at this time unless a heartbeat moves it. A heartbeat's move is written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | the moment of `Expire` |
 | `head_at_lease` | sha? | The PR head when the lease was issued. The push must replace exactly this | |
 | `result` | json? | The accepted report (§3.7) | |
 | `outcome` | enum? | `pushed`, `no-change`, `model-failed`, `approve`, `changes` | which Ticket action it became |
@@ -511,10 +510,10 @@ three jobs at once registers three runners.
 | `name` | text | For humans | |
 | `token_hash` | hash | Hash of the runner's credential. The credential is shown once, at registration | |
 | `enabled` | bool | A disabled runner is refused work | |
-| `last_seen_at` | ts? | Last lease request or heartbeat. Not logged as an event | |
+| `last_seen_at` | ts? | Last lease request or heartbeat. Written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | |
 | `limited` | bool | The runner says its model account cannot run sessions now: out of usage, rate limited, or its token refused | |
 | `limited_since` | ts? | | |
-| `version` | text? | The runner build, as it reports it | |
+| `version` | text? | The runner build, as it reports it. Written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | |
 
 **States.** Computed, not stored: `idle` (no leased job), `working` (holds a
 lease), `limited` (online, but its model account cannot run sessions),
@@ -709,13 +708,13 @@ there and is carried out on restart.
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | int | |
-| `kind` | enum | See the catalogue in §4.3 |
+| `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is §4.3 |
 | `ticket_id` | int? | |
 | `payload` | json | Everything needed to carry it out, including the SHAs it is pinned to |
-| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped` |
+| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This and the four below are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
 | `attempts` | int | |
 | `due` | ts | Not before this time. Backoff sets it |
-| `error` | text? | A code, never free text |
+| `error` | text? | A code, never free text: `call-failed` (the call rejected, or passed its deadline), `answer-failed` (`apply` threw on its answer) |
 | `created_seq` | seq | The event that produced it |
 | `result_seq` | seq? | The event that recorded its result |
 
@@ -748,7 +747,7 @@ choice, because the server already writes to GitHub.
 | `raised_seq` | seq | |
 | `acked_seq` | seq? | The owner saw it |
 | `resolved_seq` | seq? | The condition ended |
-| `notified_at` | ts? | Last alert sent |
+| `notified_at` | ts? | Last alert sent. This and the two below are written when an alert is sent, and not logged: `rebuild` copies them from the source database |
 | `notify_count` | int | |
 | `issue_number` | int? | The alert issue opened for this fault |
 
@@ -771,6 +770,13 @@ stack alerts.
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or
 resolved. Acknowledging stops the alerts. It does not resolve the fault.
+`alerts.repeat_s` holds the offsets from the raise, then the period: `[900, 3600]`
+alerts at 0, 15, 60, 120 minutes and so on. The first alert is the raise's
+`Notify` effect; the repeats are sent by the alarm (`server/faults.ts`,
+`server/do.ts`), from the raise's time whether or not the first went out, and a
+repeat that fails is tried again a minute later. A failed `Notify` raises
+`effect-failed` with the subject `effect:Notify`, so a channel that is down raises
+one fault, not a chain.
 
 **The alert is a GitHub issue.**
 
@@ -891,48 +897,37 @@ one (§10.1).
 
 ## 4. The transition function
 
-### 4.3 Effect catalogue
+`core/step.ts` is the transition function. `server/effects.ts` carries out its
+effects, and `server/do.ts` runs the timers. What is left here is what the
+GitHub adapter does for each effect.
 
-<!-- delete-when: server/effects.ts -->
+### 4.3 What each effect does on GitHub
 
-| Kind | Requested by | Payload | Answer |
-|---|---|---|---|
-| `MergePr` | `RequestMerge` | `{ticket, pr, sha, method}` | `MergeAnswered` |
-| `UpdateBranch` | settle, when `UpdateBranch` is enabled | `{ticket, branch, head_sha, main_sha}` | `BranchAnswered` |
-| `RerunCi` | `CiRetry`, `CiEnv`, `CiAgain` | `{ticket, sha, runs}` | none: the next observation shows CI pending, then done |
-| `ProbeMain` | settle, when `baseline` is unknown | `{main_sha}` | `MainObserved` |
-| `Notify` | a fault raised or due again | `{fault}` | none |
-| `PostStatus` | any phase change | `{ticket, sha, phase, review_job}` | none |
+<!-- delete-when: server/github/calls.ts -->
 
 **`MergePr`** is the only effect that changes main.
 
 1. Read the PR. If it is already merged at `sha`, answer `merged`. This makes
-   a retry after a lost response safe.
+   a retry after a lost response safe. (`server/effects.ts` does this step
+   itself before every attempt, so the adapter's copy is a second guard.)
 2. As the reviewer App, approve the PR at `sha` if no approval of ours at that
    commit exists.
 3. Call the merge with `sha` and `method`. GitHub refuses if the head is not
    `sha`, if the head is behind main, if a required check is not green, or if a
    required review is missing.
 4. On success answer `merged` with the merge commit. On a refusal answer
-   `refused`. On a timeout or server error, retry up to 3 times over 60 seconds
-   from step 1, then answer `error`.
+   `refused`. A timeout or server error rejects the promise: the executor
+   retries.
 5. Every answer except `merged` carries a fresh observation, so `step` can tell
    "the PR changed under us" (`MergeRefused`) from "GitHub failed for a reason
    we do not model" (`MergeError`).
 
-The owner part of that observation, rules 4 and 5 of `core/observe.ts`, is applied after
-the answer's action, when the ticket is out of `merging` and owner changes
-are enabled again. A dismissed owner approval then costs one `MergeError` and
-sends the ticket to `owner`. Without this ordering it would be dropped, and
-the merge retried until the environment budget was gone.
-
 **`UpdateBranch`** merges main into the PR branch as the builder App, with
 GitHub's merge-a-branch call. The call is synchronous: it returns the new merge
-commit, or "nothing to merge", or a conflict. The server then takes an
-observation and answers `updated`, `conflict`, or after 3 failed tries over 60
-seconds `error`. If the diff fingerprint is unchanged the review stands.
-Retrying is safe: a second call finds nothing to merge, and the observation
-reports the head that the first call made.
+commit, or "nothing to merge", or a conflict. The adapter then takes an
+observation and answers `updated` or `conflict`. Retrying is safe: a second
+call finds nothing to merge, and the observation reports the head that the
+first call made.
 
 **`RerunCi`** asks GitHub to run the failed required checks again on `sha`.
 **`ProbeMain`** reads the required checks on the tip of main. If they failed,
@@ -940,47 +935,8 @@ it reruns them once before reporting red, so one flaky run on main does not
 halt the factory. **`Notify`** opens, comments on or closes a fault's alert
 issue (§3.12). **`PostStatus`** sets a commit status named `factory` on the
 head and, when `review_job` is not null, posts that review job's findings as
-one ordinary PR comment. `review_job` is null when there are none to post. It
-never opens a review thread: the branch rules require every thread to be
-resolved, so a thread would block the merge. Neither is ever waited on.
-
-**Rules for every effect.**
-
-- `MergePr` and `UpdateBranch` always produce an answer, `error` at worst, so
-  the ticket is never left waiting on them. The other kinds are attempted 5
-  times with backoff of 5, 15, 60 and 300 seconds, then become `failed` with
-  an `EffectFailed` event and a fault.
-- While a ticket has a `MergePr` or `UpdateBranch` out (`effect_id` is set),
-  observations of that ticket are not applied. The answer is applied first.
-  This is what makes a branch update atomic from the ticket's point of view,
-  as the spec models it.
-- An answer whose action is no longer enabled, because the ticket has left
-  the phase it was requested in or the factory was halted meanwhile, is
-  applied as a plain observation. The owner may stop a ticket while its
-  branch update is out. The update still happened, and it is then just a head
-  that moved.
-
-### 4.4 Timers
-
-<!-- delete-when: server/do.ts -->
-
-The Durable Object has one alarm. Each run does the following, each as ordinary
-events through `step`, then sets the next alarm for the earliest due time or 15
-seconds, whichever is sooner.
-
-| Task | Produces |
-|---|---|
-| Leases whose `expires_at` or hard limit has passed | `LeaseExpired` |
-| Tickets whose `ci` has been `pending` longer than `ci_timeout_s` | `CiTimedOut` |
-| Tickets whose `observe_due` has passed | an observation, and `PrObserved` if it changes anything |
-| Main not read for 60 seconds while any ticket is busy | `MainObserved` if it moved |
-| Effects that are `pending` and due | their answers |
-| Fault conditions (§3.12) that started or ended, and alerts that are due | `FaultRaised`, `FaultResolved`, `Notify` |
-| Always | `factory.tick_at := now` |
-
-Timers decide when something is noticed. They never decide what happens.
-
----
+one ordinary PR comment. It never opens a review thread: the branch rules
+require every thread to be resolved, so a thread would block the merge.
 
 ## 6. How the primitives work together
 
@@ -1643,10 +1599,10 @@ pull request adds a file and deletes the section it replaces.
 | `server/schema.sql` | the tables and constraints | §8 |
 | `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
 | `server/export.ts` | the export of `events`, and the read-only query | §8.1 |
-| `server/effects.ts` | the effect executor | §4.3 |
-| `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4 |
+| `server/effects.ts` | the effect executor | the catalogue and rules of §4.3, which issue 07 deleted |
+| `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4, which issue 07 deleted |
 | `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 |
-| `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §7.3, §10.2, §10.3 |
+| `server/github/` | the adapter: `observe.ts`, `calls.ts`, `webhook.ts` | §4.3, §7.3, §10.2, §10.3 |
 | `server/sim/` | the simulation harness, fake GitHub and fake runners | §13.3 |
 | `runner/` | the runner daemon, `job.ts`, and the Lima sandbox | §9 |
 | `prompts/` | `build.md` and `review.md` | |
