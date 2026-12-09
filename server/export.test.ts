@@ -194,4 +194,25 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     // Invalid params -> 400.
     expect((await postSql({ sql: "SELECT 1", params: [{ nested: true }] })).status).toBe(400);
   });
+
+  test("exportIncremental snapshots events and unlogged columns atomically before upload", async () => {
+    const w = await new World().start();
+    await w.send("Halted", { reason: "baseline", note: null });
+    const inner = new MemoryBucket();
+    const mutatingBucket = {
+      get: (k: string) => inner.get(k),
+      list: (p: string) => inner.list(p),
+      async put(k: string, body: string): Promise<void> {
+        // Simulate a concurrent state mutation while the event chunk is uploading.
+        if (k.startsWith("events/")) {
+          w.db.exec("UPDATE factory SET tick_at = 999999 WHERE id = 1");
+        }
+        await inner.put(k, body);
+      },
+    };
+    const tickBefore = w.db.exec("SELECT tick_at FROM factory WHERE id = 1")[0]!.tick_at;
+    await exportIncremental(w.db, mutatingBucket, w.clock.now());
+    const unlogged = JSON.parse((await inner.get("unlogged.json"))!) as { tables: { factory: { tick_at: number }[] } };
+    expect(unlogged.tables.factory[0]!.tick_at).toBe(tickBefore);
+  });
 });

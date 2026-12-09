@@ -113,10 +113,15 @@ async function lastExportedSeq(bucket: ObjectBucket): Promise<Seq> {
 // re-executing effects that already ran.
 export async function exportIncremental(db: Sql, bucket: ObjectBucket, now: Ts): Promise<ExportResult> {
   const fromSeq = await lastExportedSeq(bucket);
-  const rows = db.exec(
-    "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq",
-    [fromSeq],
-  );
+  // Capture both new events and UNLOGGED columns in one synchronous transaction
+  // before any await, so a state transition during upload cannot mix points in time.
+  const { rows, unloggedTables } = db.transaction(() => ({
+    rows: db.exec(
+      "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq",
+      [fromSeq],
+    ),
+    unloggedTables: readUnlogged(db),
+  }));
 
   let lastSeq = fromSeq;
   let chunkKey: string | null = null;
@@ -131,7 +136,7 @@ export async function exportIncremental(db: Sql, bucket: ObjectBucket, now: Ts):
   const unlogged: UnloggedFile = {
     seq: lastSeq,
     exported_at: now,
-    tables: readUnlogged(db),
+    tables: unloggedTables,
   };
   await bucket.put(UNLOGGED_KEY, JSON.stringify(unlogged));
 
