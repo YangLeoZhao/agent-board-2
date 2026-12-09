@@ -233,7 +233,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 |---|---|---|---|
 | `ci` | enum | `none`, `pending`, `pass`, `fail` or `error`, for `head_sha` | `ci` |
 | `ci_retried` | bool | A failed run on this head was already run again | `ciRetried` |
-| `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here | |
+| `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here, or at the last rerun sent for the head (an effect's `started_at`, §3.11), whichever is later | |
 | `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
 | `rev_at` | int | The `approval_no` under which that review ran | `revAt` |
@@ -711,12 +711,14 @@ there and is carried out on restart.
 | `kind` | enum | `EFFECT_KINDS` in `core/types.ts`. What each does on GitHub is §4.3 |
 | `ticket_id` | int? | |
 | `payload` | json | Everything needed to carry it out, including the SHAs it is pinned to |
-| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This and the four below are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
+| `state` | enum | `pending`, `running`, `done`, `failed` or `dropped`. This, `attempts`, `due`, `error`, `result_seq` and `started_at` are written by the executor, `server/effects.ts`, and not logged: `rebuild` copies them from the source database, so it never brings back as `pending` an effect that ran |
 | `attempts` | int | |
 | `due` | ts | Not before this time. Backoff sets it |
 | `error` | text? | A code, never free text: `call-failed` (the call rejected, or passed its deadline), `answer-failed` (`apply` threw on its answer) |
 | `created_seq` | seq | The event that produced it |
 | `result_seq` | seq? | The event that recorded its result |
+| `started_at` | ts? | When its last attempt started. A `RerunCi`'s is when the rerun was sent: the CI timeout of its head counts from it, so the time survives a restart |
+| `fault_id` | int? | Once `failed`: the `effect-failed` fault raised for it (§3.12). Set by the alarm's fault read (`server/do.ts`), not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`). The read visits only failed effects without one |
 
 **States.**
 
@@ -757,7 +759,7 @@ stack alerts.
 | Class | Raised when | Resolved when |
 |---|---|---|
 | `parked` | a ticket parks | it is approved again or archived |
-| `halted` | the factory halts for any reason but `owner` | the owner resumes |
+| `halted` | the factory halts for any reason but `owner` or `invariant` (an invariant halt raises `invariant` alone: one cause, one alert) | the owner resumes |
 | `invariant` | a spec invariant was false after `step` | the owner resumes |
 | `wait-owner` | a ticket has been in `owner` for 4 hours | it leaves `owner` |
 | `wait-approve` | a ticket has been in `hold` for 24 hours | it leaves `hold` |
@@ -794,6 +796,11 @@ note.
 The trade is stated: the channel rides on GitHub. If GitHub is down there is
 no alert, and nothing can merge either. The fault machinery does not change if
 the channel is swapped later: it sits behind `AlertPort`.
+
+The alarm reads these conditions from live rows only, each table through a partial index of
+them (`server/schema.sql`): unsettled tickets, queued jobs, open faults, failed effects not
+yet alerted, and the last `InvariantViolated`. Of the history, only tickets merged outside
+the factory stay in the read once archived, with their `merged-outside` faults.
 
 `stuck` is the backstop. `Settles` proves the machine never stalls, so a stuck
 ticket means the code or the world is not behaving as the spec assumes.
@@ -1342,59 +1349,6 @@ as `merged-outside`. It cannot prevent it.
 Protecting a branch of a private repository needs a paid GitHub plan. That is
 `DESIGN.md`'s open decision 1, and it still decides whether this section
 applies as written.
-
-### 10.2 What the server reads and writes
-
-<!-- delete-when: server/github/observe.ts -->
-
-| Purpose | Call | As |
-|---|---|---|
-| PR state, head, base, merged | get a pull request | reviewer App |
-| Behind main, changed files, patches | compare `main...head` | reviewer App |
-| CI on a commit | list check runs and statuses for a ref | reviewer App |
-| Owner approval | list reviews for a pull request | reviewer App |
-| Owner paths | get `CODEOWNERS` from main, never from the PR | reviewer App |
-| Approve at a SHA | create a review | reviewer App |
-| Merge at a SHA | merge a pull request, naming `sha` | reviewer App |
-| Bring main into a branch | merge a branch | builder App |
-| Run CI again | rerun failed jobs of a workflow run | reviewer App |
-| Status and findings | create a commit status, create a PR comment | reviewer App |
-| Tokens for runners | create an installation token, limited to one repository and to the permissions the job kind needs | builder App |
-
-**CI state for a head.** For each name in `required_checks`, take the latest
-check run or status with that name on the head.
-
-| If | State |
-|---|---|
-| any is missing or not completed | `pending` |
-| otherwise, any concluded `failure` | `fail` |
-| otherwise, any concluded `timed_out`, `cancelled`, `startup_failure`, `stale` or `action_required` | `error` |
-| otherwise | `pass` |
-
-`fail` means a run judged the code and said no. `error` means no judgment was
-made. That distinction is mechanical, and it is what decides between the work
-budget and the environment budget.
-
-### 10.3 The diff fingerprint
-
-<!-- delete-when: server/github/observe.ts -->
-
-`diff_fp` identifies "the PR's own changes", independent of which main they sit
-on. It decides whether an approval given at one commit still covers another.
-
-It is the SHA-256 of, for each changed file in `compare main...head`, sorted by
-name: the status, the name, the previous name, and the patch with the line
-numbers removed from every hunk header. A binary file contributes its blob id.
-Merging main into the branch changes the head SHA and the line numbers, and
-leaves the fingerprint alone.
-
-If GitHub truncates the comparison, the fingerprint is null. A null
-fingerprint equals nothing, so it fails closed: the review is asked for again.
-The build's diff limits keep ordinary PRs far below GitHub's truncation limits.
-
-It is used in three places: an owner approval counts only if its commit has
-the current fingerprint, a branch update keeps the review only if the
-fingerprint is unchanged, and `rev_fp` records what a review approved.
 
 ---
 
