@@ -6,6 +6,7 @@ import { tempDir } from "../../core/test/temp.ts";
 import { TICKET_ACTIONS } from "./check.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
+import { SimGitHub } from "./github.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
 describe("simulation harness", () => {
@@ -50,8 +51,10 @@ describe("simulation harness", () => {
 
 // Planted bugs (issue 09, and #111): each is applied to a copy of core/ and server/, never to the tree
 // under test, and must be caught by its own invariant. Seeds run from 1 until the first failure, up to a
-// budget of about 7 / (the share of 1,000 seeds that catch it), so a bug that is still caught is missed
-// with odds near 1 in 1,000. Then that seed alone must fail at the same step, the same way.
+// budget of about 7 / (the share of 1,000 seeds that catch it). The seeds are fixed, so an unchanged tree
+// never flakes; a change that reshuffles the random sequence misses one of these with odds near 1 in 1,000
+// per plant. Then that seed alone must fail at the same step, the same way. `caught` is matched against
+// "<invariant>: <detail>": the record's MainGreen and ReviewedMerge name a PR, merge_rec's a ticket.
 const ROOT = new URL("../../", import.meta.url).pathname;
 type Plant = readonly [name: string, file: string, edits: readonly (readonly [from: string, to: string])[], caught: RegExp, budget: number];
 const PLANTS: readonly Plant[] = [
@@ -69,6 +72,25 @@ const PLANTS: readonly Plant[] = [
     [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30],
   ["the owner gate removed", "core/ticket.ts",
     [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120],
+  // One for each check #111 added, that only it catches.
+  ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
+    [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20],
+  ["a review kept across another person's push (only GitHub's record sees the diff unreviewed)", "core/ticket.ts",
+    [["ownerOk: false, revOk: false, pinned: false, jobFresh: false", "ownerOk: false, pinned: false, jobFresh: false"]], /^ReviewedMerge: PR #/, 20],
+  ["a reading applied to another ticket's PR", "core/step.ts",
+    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^AtRest/, 20],
+  ["status posts never started (the drain's bound)", "server/do.ts",
+    [['return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;',
+      'return e.kind !== "PostStatus" && (e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity);']], /^AtRest: not settled/, 5],
+  ["an exception applying a branch update's answer (the server's own catch)", "server/effects.ts",
+    [['  const actor = ev.kind === "EffectFailed" ? "server" : "github";',
+      '  if (ev.kind === "BranchAnswered" && ev.payload.outcome === "conflict") throw new TypeError("planted");\n  const actor = ev.kind === "EffectFailed" ? "server" : "github";']],
+    /^EffectErrors/, 1000],
+  ["lease tokens that repeat (a dead lease's report accepted, seen by the runner)", "core/lease.ts",
+    [["next: s.next + 1", "next: s.next"]], /^NoStaleAccept/, 60],
+  ["the report handler throwing a TypeError (a server error is not an injected failure)", "server/runner-api.ts",
+    [['const main = job?.kind === "review"', 'if (job?.kind === "review" && req.token % 3 === 0) throw new TypeError("planted"); const main = job?.kind === "review"']],
+    /^ServerError: TypeError/, 20],
 ];
 
 function sim(dir: string, ...args: string[]): string {
@@ -90,10 +112,33 @@ describe("planted bugs", () => {
       }
       writeFileSync(join(dir, file), text);
       const found = sim(dir, "--seeds", String(budget));
-      const m = /sim seed=(\d+) step=(-?\d+) violated (\w+)/.exec(found);
+      const m = /sim seed=(\d+) step=(-?\d+) violated (\w+): ([^\n]*)/.exec(found);
       expect(m, found).not.toBeNull();
-      expect(m![3]).toMatch(caught);
+      expect(`${m![3]}: ${m![4]}`).toMatch(caught);
       expect(sim(dir, "--seed", m![1]!)).toContain(m![0]);
-    }, 120_000);
+    }, 300_000);
   }
+});
+
+// The fake's two sets of rules differ only in what design §10.1 adds to the spec's MergeAllowed:
+// required checks and code-owner review. Both refuse a merge that is not pinned to the head.
+describe("SimGitHub rules", () => {
+  const merge = async (rules: "github" | "spec", ci: "pass" | "fail", ownerLane: boolean, pinned = true) => {
+    const gh = new SimGitHub(new Rng(1), { now: () => 1_000_000 }, () => false, { rules });
+    gh.chaos = false;
+    const p = gh.runnerPush(1, "factory/T1-1", { ownerLane });
+    gh.ciComplete(gh.prs.get(p.pr_number)!, ci);
+    const sha = pinned ? p.head_sha : "0".repeat(40);
+    return (await gh.mergePr({ ticket: 1, pr: p.pr_number, sha, method: "squash" })).outcome;
+  };
+
+  it("refuses a red head and an unapproved owner-lane diff under github's rules, not under the spec's", async () => {
+    expect(await merge("github", "fail", false)).toBe("refused");
+    expect(await merge("github", "pass", true)).toBe("refused");
+    expect(await merge("github", "pass", false)).toBe("merged");
+    // The spec's rules let both through; in the drain they may also answer an injected `error`.
+    expect(await merge("spec", "fail", false)).not.toBe("refused");
+    expect(await merge("spec", "pass", true)).not.toBe("refused");
+    for (const rules of ["github", "spec"] as const) expect(await merge(rules, "pass", false, false)).toBe("refused");
+  });
 });

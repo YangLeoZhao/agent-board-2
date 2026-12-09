@@ -27,6 +27,8 @@ export class SimRunner {
   readonly zombies: ZombieGrant[] = [];
   lastReport: ReportRequest | null = null;
   private readonly granted = new Map<string, LeaseGrant>(); // every lease this runner was given, by job:token
+  private readonly dead = new Set<string>(); // job:token of leases this runner knows have ended
+  readonly violations: string[] = []; // NoStaleAccept breaches seen from here; world.ts fails the step
   // Set by world during drain so runners finish cleanly without crashing/stalling.
   chaos = true;
 
@@ -81,6 +83,7 @@ export class SimRunner {
     if (res === null) return false;
     const body = (await res.json()) as HeartbeatReply;
     if (!body.live) {
+      this.dead.add(`${this.active.job}:${this.active.token}`);
       if (this.chaos && this.rng.bool(0.35)) {
         this.zombies.push({ grant: this.active, stalledAt: 0, pushed: false, reported: false });
       }
@@ -93,6 +96,7 @@ export class SimRunner {
   // Crash: drop the active lease without reporting so it expires on the server.
   crash(): boolean {
     if (this.active === null) return false;
+    this.dead.add(`${this.active.job}:${this.active.token}`);
     this.active = null;
     return true;
   }
@@ -100,6 +104,8 @@ export class SimRunner {
   // Stall: stop heartbeating and remember the grant as a zombie to return later.
   stall(now: Ts): boolean {
     if (this.active === null) return false;
+    // Its zombie reports only once the lease's 120 seconds of silence are over (zombieAct): it is dead by then.
+    this.dead.add(`${this.active.job}:${this.active.token}`);
     this.zombies.push({ grant: this.active, stalledAt: now, pushed: false, reported: false });
     this.active = null;
     return true;
@@ -123,6 +129,10 @@ export class SimRunner {
     const res = await this.post(api, "/runner/report", body);
     if (res === null) return null;
     const reply = (await res.json()) as ReportReply;
+    // NoStaleAccept, by the runner's own knowledge: a lease it was told is gone, or left silent past its end.
+    if (reply.accepted && this.dead.has(`${body.job}:${body.token}`)) {
+      this.violations.push(`runner ${this.name}: a report on J${body.job} under the dead lease token ${body.token} was accepted`);
+    }
     const r = body.result;
     const grant = this.granted.get(`${body.job}:${body.token}`);
     if (honest && reply.accepted && "verdict" in r && r.verdict === "approve" && grant !== undefined && r.sha === grant.head_at_lease) {

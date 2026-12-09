@@ -2,7 +2,7 @@
 // coverage accounting for the simulation harness (issue #17).
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type {
-  FactoryRow, Phase, RunnerRow, Sha, TicketId, TicketRow,
+  FactoryRow, Phase, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
 import { BACKOFF_S } from "../effects.ts";
 import type { Sql, SqlRow, SqlValue } from "../sql.ts";
@@ -75,10 +75,11 @@ export class InvariantTracker {
   readonly merged = new Map<TicketId, Sha>();
   readonly leasedTokens = new Map<number, { token: number; head_at_lease: Sha | null }>();
   readonly interruptedEffects = new Map<number, number>();
+  readonly attemptsSeen = new Map<number, { attempts: number; cut: number }>(); // effect -> as last checked
   lastCheckedEventSeq = 0;
 }
 
-function fail(seed: number, step: number, invariant: string, detail: string): never {
+export function fail(seed: number, step: number, invariant: string, detail: string): never {
   throw new Error(`sim seed=${seed} step=${step} violated ${invariant}: ${detail}`);
 }
 
@@ -98,7 +99,38 @@ export function checkStep(
        FROM tickets`,
   );
   const jobs = db.exec("SELECT id, ticket_id, kind, state, runner_id, token, leased_at, expires_at FROM jobs");
-  const effects = db.exec("SELECT id, kind, attempts FROM effects");
+  const effects = db.exec("SELECT id, kind, attempts, state, error, payload, ticket_id FROM effects");
+
+  if (github.unexpected.length > 0) fail(seed, step, "UnexpectedCall", github.unexpected[0]!);
+
+  // EffectErrors: the server catches every error of an effect's attempt (effects.ts carryOut), so a bug
+  // there would only look like GitHub failing. An attempt may fail only on a call the fake failed on
+  // purpose, by its key (github.ts), and applying an answer never fails: after a restart's fence the
+  // server cannot even record that it did. An attempt a restart cut short is not judged.
+  for (const e of effects) {
+    const id = e.id as number;
+    const seen = tracker.attemptsSeen.get(id) ?? { attempts: 0, cut: 0 };
+    const cut = tracker.interruptedEffects.get(id) ?? 0;
+    tracker.attemptsSeen.set(id, { attempts: e.attempts as number, cut });
+    if ((e.attempts as number) <= seen.attempts || e.error === null || cut !== seen.cut) continue;
+    if (e.state !== "pending" && e.state !== "failed") continue;
+    if (e.error === "answer-failed") fail(seed, step, "EffectErrors", `effect ${id} (${e.kind}): applying its answer threw`);
+    const p = JSON.parse(e.payload as string) as Record<string, unknown>;
+    const json = JSON.stringify(p);
+    const pr = db.exec("SELECT pr_number FROM tickets WHERE id = ?", [e.ticket_id ?? -1])[0]?.pr_number;
+    const keys: Record<string, string[]> = {
+      MergePr: [`observePr:${p.pr}`, `mergePr:${json}`],
+      UpdateBranch: [`updateBranch:${json}`, `observePr:${pr}`],
+      RerunCi: [`rerunCi:${json}`],
+      PostStatus: [`postStatus:${json}`],
+      ProbeMain: ["observeMain"],
+      Notify: [`notify:${p.fault}`],
+    };
+    if (!(keys[e.kind as string] ?? []).some((k) => github.injectedKeys.has(k))) {
+      fail(seed, step, "EffectErrors", `effect ${id} (${e.kind}) attempt ${e.attempts} failed (${e.error}) on no failure the fake injected`);
+    }
+  }
+  github.injectedKeys.clear();
 
   // NoHaltBreach: GitHub write calls must never fire while the factory is halted.
   if (github.haltedWriteCalls.length > 0) {
@@ -331,7 +363,7 @@ export function checkStep(
 }
 
 // End-of-run assertions (issue #17):
-// 1) Every ticket is at rest, or the factory is halted.
+// 1) The factory is not halted and every ticket is at rest (the drain resumes a halted factory).
 // 2) Every factory-merged tree was tested against the main it met (fake GitHub's own record).
 // 3) Rebuilding from the event log produces identical tables.
 export function checkEnd(
@@ -414,6 +446,3 @@ export function missingTicketActions(counts: Record<string, number>): TicketActi
   return TICKET_ACTIONS.filter((a) => (counts[a] ?? 0) === 0);
 }
 
-export function enabledRunners(db: Sql): RunnerRow[] {
-  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
-}
