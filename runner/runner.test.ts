@@ -1720,8 +1720,36 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     expect(forcing.length).toBeGreaterThan(20);
     expect(forcing.filter((t) => !head(t).includes(`${LOCAL_MARK}"`)).map(head)).toEqual([]);
     expect(parts.filter((t) => forces.test(t) && reads.test(t)).map(head)).toEqual([]);
+    // Each keeper is one test, unmarked and not forcing the local sandbox, with its row where it names one.
+    const lost = IN_A_MACHINE.filter(([title, ...rows]) => {
+      const found = parts.filter((t) => head(t).includes(`"${title}"`));
+      return found.length !== 1 || forces.test(found[0]!) || !rows.every((r) => found[0]!.includes(`"${r}"`));
+    });
+    expect(lost.map(([title]) => title)).toEqual([]);
   });
 });
+
+// The tests that must run in the sandbox the suite is given, never [local]:
+// each is the only one that takes its behaviour through a real machine.
+const IN_A_MACHINE: [string, ...string[]][] = [
+  // the token through the fence into the session, and a tree holding it out by copy-out
+  ["a tree that holds the token %s is not committed, and nothing reported holds it"],
+  // the token in, and a note holding it out on the session's stdout
+  ["a note that holds the token %s is not sent, and nothing is committed"],
+  // the probe's fresh machine, again and again on the timer
+  ["while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request"],
+  // the session's exit status and result line out of the machine
+  ["model: %s", "a non-zero exit"],
+  // a tree with markers in and out, refused
+  ["a file left unresolved, while the session changed another, reported with the runner's note and not the session's"],
+  // a tree with markers in, resolved out, and pushed
+  ["a file resolved"],
+  // the wall clock kills a session in the machine
+  ["model: the wall clock runs out"],
+  // the probe's machine is fresh: nothing of the session's HOME or work
+  ["the probe after a failed session runs in a fresh sandbox: settings the session left in its HOME cannot decide it"],
+  ["the probe after a failed session runs in a fresh sandbox, on the job's model and the token file's token, with nothing of the session's"],
+];
 
 // The local sandboxes and the config they run, together: the config is read
 // only once it names the host's agent. Under RUNNER_SANDBOX=lima, a test that
