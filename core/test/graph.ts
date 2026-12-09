@@ -36,8 +36,10 @@ export async function* readGraph(path: string, opts: ReadOptions = {}): AsyncGen
   const parse = opts.parse ?? true;
   const lines = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
   let n = 0;
+  let closed = false;
   for await (const line of lines) {
     n++;
+    if (line === "}") closed = true;
     let m: RegExpExecArray | null;
     if ((m = STATE.exec(line))) {
       const vars = parse ? parseState(undot(m[2]!)) : new Map();
@@ -49,5 +51,8 @@ export async function* readGraph(path: string, opts: ReadOptions = {}): AsyncGen
     } else if (!FRAME.test(line)) {
       throw new Error(`${path}:${n}: not a line of TLC's state graph: ${line.slice(0, 200)}`);
     }
+  }
+  if (n > 0 && !closed) {
+    throw new Error(`${path}: truncated graph (missing closing '}')`);
   }
 }

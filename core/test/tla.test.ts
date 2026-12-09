@@ -95,6 +95,7 @@ describe("readGraph", () => {
   test("anything else is an error", async () => {
     await expect(read(write(['1 -> 2 [style="dashed"];']))).rejects.toThrow(/not a self-loop/);
     await expect(read(write(["1 -> 2;"]))).rejects.toThrow(/not a line of TLC/);
+    await expect(read(write(["strict digraph DiskGraph {", '1 [label="/\\\\ x = 0"];']))).rejects.toThrow(/truncated graph/);
   });
 });
 
