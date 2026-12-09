@@ -916,45 +916,8 @@ one (§10.1).
 ## 4. The transition function
 
 `core/step.ts` is the transition function. `server/effects.ts` carries out its
-effects, and `server/do.ts` runs the timers. What is left here is what the
-GitHub adapter does for each effect.
-
-### 4.3 What each effect does on GitHub
-
-<!-- delete-when: server/github/calls.ts -->
-
-**`MergePr`** is the only effect that changes main.
-
-1. Read the PR. If it is already merged at `sha`, answer `merged`. This makes
-   a retry after a lost response safe. (`server/effects.ts` does this step
-   itself before every attempt, so the adapter's copy is a second guard.)
-2. As the reviewer App, approve the PR at `sha` if no approval of ours at that
-   commit exists.
-3. Call the merge with `sha` and `method`. GitHub refuses if the head is not
-   `sha`, if the head is behind main, if a required check is not green, or if a
-   required review is missing.
-4. On success answer `merged` with the merge commit. On a refusal answer
-   `refused`. A timeout or server error rejects the promise: the executor
-   retries.
-5. Every answer except `merged` carries a fresh observation, so `step` can tell
-   "the PR changed under us" (`MergeRefused`) from "GitHub failed for a reason
-   we do not model" (`MergeError`).
-
-**`UpdateBranch`** merges main into the PR branch as the builder App, with
-GitHub's merge-a-branch call. The call is synchronous: it returns the new merge
-commit, or "nothing to merge", or a conflict. The adapter then takes an
-observation and answers `updated` or `conflict`. Retrying is safe: a second
-call finds nothing to merge, and the observation reports the head that the
-first call made.
-
-**`RerunCi`** asks GitHub to run the failed required checks again on `sha`.
-**`ProbeMain`** reads the required checks on the tip of main. If they failed,
-it reruns them once before reporting red, so one flaky run on main does not
-halt the factory. **`Notify`** opens, comments on or closes a fault's alert
-issue (§3.12). **`PostStatus`** sets a commit status named `factory` on the
-head and, when `review_job` is not null, posts that review job's findings as
-one ordinary PR comment. It never opens a review thread: the branch rules
-require every thread to be resolved, so a thread would block the merge.
+effects, `server/do.ts` runs the timers, and `server/github/calls.ts` carries
+out the GitHub calls.
 
 ## 6. How the primitives work together
 
@@ -1155,17 +1118,6 @@ it.
 ---
 
 ## 7. Interfaces
-
-### 7.3 GitHub webhook
-
-<!-- delete-when: server/github/webhook.ts -->
-
-`POST /github/webhook`, verified by signature. The payload is used for exactly
-one thing: finding which PR to read. A `pull_request`, `pull_request_review`,
-`check_run`, `check_suite` or `status` delivery sets `observe_due` to now on
-the ticket with that PR number or that head SHA. A `push` to main triggers a
-read of main. An `issues` delivery triggers a read of the open alert issues.
-No field of any payload reaches `step`.
 
 ### 7.4 Model access
 

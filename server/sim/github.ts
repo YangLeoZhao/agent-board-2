@@ -167,6 +167,9 @@ export class SimGitHub implements GitHubPort {
     this.maybeFail("mergePr");
     const pr = this.prs.get(effect.pr);
     if (pr === undefined) throw new Error(`sim github: no PR ${effect.pr}`);
+    if (pr.merged && pr.head_sha === effect.sha && pr.merge_sha !== null) {
+      return { outcome: "merged", merge_sha: pr.merge_sha, observation: null };
+    }
 
     // Design §10.1 branch rules: open, matching head, up to date with main, required CI pass, owner review if owner_lane.
     const upToDate = pr.base_main_sha === this.mainSha;
