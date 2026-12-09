@@ -15,10 +15,10 @@ import { RunnerApi } from "../runner-api.ts";
 import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
 import { byId, factoryRow, type Env } from "../store.ts";
 import {
-  cachedSql, checkEnd, checkStep, countTicketActions, emptyActionCounts, InvariantTracker,
+  cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
   missingTicketActions, REST_PHASES, type TicketAction,
 } from "./check.ts";
-import { SimGitHub } from "./github.ts";
+import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
 
@@ -51,15 +51,17 @@ export class SimClock implements Clock {
 class SimAlerts implements AlertPort {
   private readonly rng: Rng;
   failRate = 0.1;
+  injectedKeys: Set<string> = new Set(); // the fake GitHub's, so check.ts sees one record
   private issueSeq = 0;
 
   constructor(rng: Rng) {
     this.rng = rng;
   }
 
-  async notify(_fault: FaultRow): Promise<{ issue_number: number }> {
+  async notify(fault: FaultRow): Promise<{ issue_number: number }> {
     if (this.failRate > 0 && this.rng.bool(this.failRate)) {
-      throw new Error("sim alerts: failed");
+      this.injectedKeys.add(`notify:${fault.id}`);
+      throw new SimFailure("sim alerts: failed");
     }
     return { issue_number: ++this.issueSeq };
   }
@@ -70,7 +72,7 @@ class SimAlerts implements AlertPort {
 function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
   let alive = true;
   const check = () => {
-    if (!alive) throw new Error("sim: fenced restarted factory");
+    if (!alive) throw new SimFailure("sim: fenced restarted factory");
   };
   const sql: Sql = {
     exec(q: string, p?: readonly SqlValue[]): SqlRow[] {
@@ -111,7 +113,19 @@ export interface RunSummary {
   missingActions: TicketAction[];
 }
 
+// An error the server threw that no check caught fails the seed as ServerError, at the step it reached.
 export async function runSeed(seed: number, opts: SimOptions = {}): Promise<SeedResult> {
+  const at = { step: 0 };
+  try {
+    return await run(seed, opts, at);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("sim seed=")) throw err;
+    fail(seed, at.step, "ServerError", `${err instanceof Error ? err.name : "thrown"}: ${msg}`);
+  }
+}
+
+async function run(seed: number, opts: SimOptions, at: { step: number }): Promise<SeedResult> {
   const chaosSteps = opts.steps ?? 110;
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
@@ -133,7 +147,12 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       return false;
     }
   };
-  const github = new SimGitHub(rng, clock, isHalted);
+  // The spec's GitHub: only the pin and strict up-to-date are enforced, and the record judges CI, owners and reviews (check.ts).
+  const github = new SimGitHub(rng, clock, isHalted, {
+    rules: "spec",
+    isMerging: (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0,
+  });
+  alerts.injectedKeys = github.injectedKeys;
 
   const boot = async (): Promise<void> => {
     fenceCurrent();
@@ -178,6 +197,8 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   ): Promise<{ status: number; data: Record<string, unknown> }> => {
     const res = await owner(factory, OWNER_AUTH, ownerReq(method, path, body));
     const data = (await res.json()) as Record<string, unknown>;
+    // 409 is step refusing the command; anything else but 200 is a bug.
+    if (res.status !== 200 && res.status !== 409) throw new Error(`sim owner: ${method} ${path} answered ${res.status} ${JSON.stringify(data)}`);
     return { status: res.status, data };
   };
 
@@ -198,16 +219,24 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   await registerRunner("r1");
   await registerRunner("r2");
 
+  // GitHub's push webhook: a reading of the PR right away, unless the ticket waits on a branch update or merge call.
+  const webhook = async (pr: SimPr): Promise<void> => {
+    const t = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND pr = 'open' AND effect_id IS NULL", [pr.pr_number]);
+    if (t.length === 0 || !rng.bool(0.5)) return;
+    await factory.submit({ ts: clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "PrObserved", payload: github.observationOf(pr) });
+  };
+
+  // The alarm, and the work it started. Only an injected failure may surface from either.
   const runAlarm = async (): Promise<void> => {
     try {
       await factory.alarm();
-    } catch {
-      // Expected when SimGitHub or SimAlerts injects transient failures.
+    } catch (err) {
+      injected(err);
     }
     try {
       await factory.settled();
-    } catch {
-      // Expected transient failures from background GitHub/alert calls.
+    } catch (err) {
+      injected(err);
     }
   };
 
@@ -249,6 +278,7 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
 
   // ------------------------------------------------------------------ chaos phase
   for (let step = 1; step <= chaosSteps; step++) {
+    at.step = step;
     const roll = rng.next();
     const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
     const openPrs = github.openPrs();
@@ -278,7 +308,7 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
         // Mid-effect restart: hold GitHub effect calls in flight so effects stay in
         // state='running' when the DO crashes and the replacement boots.
         github.pauseInFlight();
-        const oldAlarm = factory.alarm().catch(() => {});
+        const oldAlarm = factory.alarm().catch(injected);
         const runningIds = rawDb.exec("SELECT id FROM effects WHERE state = 'running'").map((r) => r.id as number);
         restarts++;
         if (runningIds.length > 0) {
@@ -336,25 +366,28 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       if (sub < 0.42 && pendingCiPrs.length > 0) {
         const pr = rng.pick(pendingCiPrs);
         const cr = rng.next();
-        const outcome = cr < 0.58 ? "pass" : cr < 0.88 ? "fail" : "error";
+        // A PR's CI fails while main is red, as well as at random.
+        const outcome = github.mainCi === "fail" && cr < 0.7 ? "fail" : cr < 0.58 ? "pass" : cr < 0.88 ? "fail" : "error";
         github.ciComplete(pr, outcome);
       } else if (sub < 0.54 && ownerLanePrs.length > 0) {
         github.ownerApprove(rng.pick(ownerLanePrs));
       } else if (sub < 0.60 && approvedOwnerPrs.length > 0) {
         github.ownerRevoke(rng.pick(approvedOwnerPrs));
       } else if (sub < 0.68 && openPrs.length > 0) {
-        // Flip CODEOWNERS owner_lane on an open PR without moving head_sha (fires ToOwner / FromOwner).
+        // Flip an open PR's owner lane, with a new head (issue #112).
         github.toggleOwnerLane(rng.pick(openPrs));
       } else if (sub < 0.78) {
         const red = rng.bool(0.32);
         github.advanceMain(red ? "fail" : "pass");
       } else if (sub < 0.83) {
-        // Brief GitHub outage window (lasts past BACKOFF_S = 380s so non-answered effects hit retry cap).
-        github.startOutage(600_000);
+        // Brief GitHub outage window (lasts past the 680 s of five attempts, so a non-answered effect reaches its retry cap).
+        if (rng.bool(0.5)) github.startOutage(900_000);
+        else github.revokeSidePermission(2 * 3_600_000);
       } else if (sub < 0.90 && openPrs.length > 0) {
         const pr = rng.pick(openPrs);
         const toggleOwner = rng.bool(0.45) ? !pr.owner_lane : pr.owner_lane;
         github.otherPush(pr, { ownerLane: toggleOwner });
+        await webhook(pr);
       } else if (sub < 0.95 && openPrs.length > 0) {
         github.otherClose(rng.pick(openPrs));
       } else if (openPrs.length > 0) {
@@ -421,6 +454,17 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
         }
       }
     }
+    // Someone pushes to a PR while the factory acts on its head: a merge call is pending, or a review is out.
+    if (rng.bool(0.25)) {
+      const moving = rawDb.exec(`SELECT pr_number FROM tickets WHERE pr = 'open' AND (
+        id IN (SELECT ticket_id FROM effects WHERE kind = 'MergePr' AND state = 'pending')
+        OR id IN (SELECT ticket_id FROM jobs WHERE kind = 'review' AND state = 'leased'))`);
+      const pr = moving.length === 0 ? undefined : github.prs.get(rng.pick(moving).pr_number as number);
+      if (pr !== undefined) {
+        github.otherPush(pr);
+        await webhook(pr);
+      }
+    }
     // If a MergePr effect is pending/backed-off while not halted, occasionally halt before its retry runs.
     if (!factoryRow(rawDb).halted && rng.bool(0.35)) {
       const pendingMerge = rawDb.exec("SELECT 1 FROM effects WHERE kind = 'MergePr' AND state = 'pending' LIMIT 1").length > 0;
@@ -429,11 +473,12 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       }
     }
 
+    for (const r of runners) if (r.violations.length > 0) fail(seed, step, "NoStaleAccept", r.violations[0]!);
     checkStep(seed, step, rawDb, github, tracker);
   }
 
   // ------------------------------------------------------------------ drain phase
-  // Stop chaos so every non-halted factory settles cleanly to rest (all tickets in REST_PHASES).
+  // Stop chaos, and resume a halted factory, so every run must settle: tickets at rest, no effect left.
   github.chaos = false;
   alerts.failRate = 0;
   for (const sr of runners) {
@@ -442,19 +487,26 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
     sr.zombies.length = 0;
   }
 
+  // The drain resumes a halted factory, so the run ends unhalted and every ticket is checked at rest.
   const allAtRest = (): boolean => {
-    if (factoryRow(rawDb).halted) return true;
+    if (factoryRow(rawDb).halted) return false;
     const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
     const pendingEffects = rawDb.exec("SELECT 1 FROM effects WHERE state IN ('pending', 'running') LIMIT 1").length > 0;
     return tickets.every((t) => REST_PHASES.has(t.phase)) && !pendingEffects;
   };
 
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
+    at.step = chaosSteps + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
+    // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
+    if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
 
     for (const pr of github.openPrs()) {
       if (pr.ci.state === "pending") github.ciComplete(pr, "pass");
-      if (pr.owner_lane && pr.owner_review === null) github.ownerApprove(pr);
+      // The owner approves when asked: a ticket waiting in `owner`. Approving every owner-lane PR at
+      // once would let a factory that skips the owner merge without anyone noticing.
+      const waiting = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND phase = 'owner'", [pr.pr_number]).length > 0;
+      if (pr.owner_lane && pr.owner_review === null && waiting) github.ownerApprove(pr);
     }
 
     for (const sr of runners) {
@@ -478,10 +530,19 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       clock.advance(ALARM_MS);
     }
     await runAlarm();
+    for (const r of runners) if (r.violations.length > 0) fail(seed, chaosSteps + d, "NoStaleAccept", r.violations[0]!);
     checkStep(seed, chaosSteps + d, rawDb, github, tracker);
   }
 
-  // Final end-of-run checks: at-rest-or-halted, GitHub merge ground truth, event-log rebuild.
+  // Reaching the drain's bound is not settling.
+  if (!allAtRest()) {
+    const left = rawDb.exec("SELECT id, kind, state, attempts, error FROM effects WHERE state IN ('pending', 'running') ORDER BY id")
+      .map((e) => `${e.kind}#${e.id}(${e.state},attempts=${e.attempts},error=${e.error})`);
+    const busy = Object.values(byId<TicketRow>(rawDb, "tickets")).filter((t) => !REST_PHASES.has(t.phase)).map((t) => `T${t.id}:${t.phase}`);
+    fail(seed, -1, "AtRest", `not settled after ${maxDrainSteps} drain steps: halted=${factoryRow(rawDb).halted} tickets=[${busy.join(", ")}] effects=[${left.join(", ")}]`);
+  }
+
+  // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
   checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory);
 
   const actions = emptyActionCounts();

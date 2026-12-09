@@ -1,6 +1,8 @@
-// A fake GitHub behind GitHubPort for the simulation harness (issue #17).
-// Models main, PRs, heads, CI runs, reviews and the branch rules of design §10.1,
-// and keeps its own ground-truth record of which main each merged tree was tested against.
+// A fake GitHub behind GitHubPort for the simulation harness (issue #17). It models main, PRs,
+// heads, CI runs and owner reviews, and keeps its own record of every merge. Two sets of rules:
+// "github", design §10.1's (pin, strict up to date, required checks, code-owner review: the
+// GitHubPort contract's mode), and "spec", what spec/Ticket.tla's MergeAllowed models (pin and
+// strict only), so that the record judges CI, owners and reviews (server/sim/world.ts).
 import { createHash } from "node:crypto";
 import type { Clock, GitHubPort } from "../../core/ports.ts";
 import type {
@@ -8,6 +10,16 @@ import type {
   Observation, ObservedCiState, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import type { Rng } from "./rng.ts";
+
+// A failure the simulation injects: GitHub failing, an outage, a lost answer, a restart. Any
+// other error reaching the harness from the server is a bug, and fails the seed.
+export class SimFailure extends Error {}
+
+// Swallows an injected failure; rethrows anything else.
+export function injected(err: unknown): void {
+  if (err instanceof AggregateError) for (const e of err.errors) injected(e);
+  else if (!(err instanceof SimFailure)) throw err;
+}
 
 export const simSha = (tag: string): Sha => createHash("sha1").update(tag).digest("hex");
 export const simFp = (tag: string): Hash => createHash("sha256").update(tag).digest("hex");
@@ -35,9 +47,12 @@ export interface MergedTreeRecord {
   merge_sha: Sha;
   tested_on_main: Sha;
   met_main: Sha;
+  diff_fp: Hash;
+  // CI passed on this exact head at some time, whose base is tested_on_main. Not "its latest run":
+  // the factory reruns CI only after a failure, so a pass is never followed by a rerun on the same head.
   ci_passed: boolean;
   owner_lane: boolean;
-  owner_approved: boolean;
+  owner_approved: boolean; // a code owner's review approves this diff
   by: "factory" | "other";
 }
 
@@ -65,6 +80,10 @@ export class SimGitHub implements GitHubPort {
   readonly prByTicket = new Map<TicketId, number>();
   readonly diffs = new Map<string, ChangedFile[]>();
   readonly mergedTrees: MergedTreeRecord[] = [];
+  readonly passedHeads = new Set<Sha>(); // heads CI passed on
+  // Approving reviews the factory accepted, by job, with the diff each reviewed (its lease's head).
+  readonly acceptedApprovals: { job: number; diff_fp: Hash }[] = [];
+  readonly fpOfHead = new Map<Sha, Hash>();
   readonly haltedWriteCalls: HaltedWriteCall[] = [];
   readonly postedReviews = new Set<number>();
 
@@ -95,26 +114,72 @@ export class SimGitHub implements GitHubPort {
     const r = this.rejectGate;
     this.pauseGate = null;
     this.rejectGate = null;
-    r?.(new Error("sim github: aborted by mid-effect restart"));
+    r?.(new SimFailure("sim github: aborted by mid-effect restart"));
   }
 
-  private async waitGate(): Promise<void> {
-    if (this.pauseGate !== null) await this.pauseGate;
+  private async waitGate(key: string): Promise<void> {
+    if (this.pauseGate === null) return;
+    try {
+      await this.pauseGate;
+    } catch (err) {
+      this.injectedKeys.add(key);
+      throw err;
+    }
   }
 
-  constructor(rng: Rng, clock: Clock, isHalted: () => boolean) {
+  constructor(rng: Rng, clock: Clock, isHalted: () => boolean,
+    opts: { rules?: "github" | "spec"; isMerging?: (ticket: TicketId) => boolean } = {}) {
     this.rng = rng;
     this.clock = clock;
     this.isHalted = isHalted;
+    this.isMerging = opts.isMerging ?? (() => false);
+    this.rules = opts.rules ?? "github";
+    // Under "spec" the world is harsher: unmodelled merge and update errors come in the drain too,
+    // once per PR, and someone pushes while a merge call is out.
+    this.drainFaults = this.rules === "spec";
+    this.mergingPushRate = this.rules === "spec" ? 0.3 : 0;
+  }
+
+  readonly rules: "github" | "spec";
+  private readonly isMerging: (ticket: TicketId) => boolean;
+  private readonly mergingPushRate: number; // once per PR, in the drain too
+  private readonly raced = new Set<number>();
+  private readonly once = new Set<string>();
+
+  private readonly drainFaults: boolean;
+
+  // During chaos, at `rate` each time; in the drain, if drainFaults, at `rate` but once per PR, so it still settles.
+  private oncePerPr(what: string, pr: number, rate: number): boolean {
+    const key = `${what}:${pr}`;
+    if (!this.chaos && (!this.drainFaults || this.once.has(key))) return false;
+    if (!this.rng.bool(rate)) return false;
+    this.once.add(key);
+    return true;
+  }
+  sideFailUntil: Ts = 0; // a side permission is missing: status posts fail (design §12)
+
+  revokeSidePermission(durationMs: number): void {
+    this.sideFailUntil = Math.max(this.sideFailUntil, this.clock.now() + durationMs);
   }
 
   startOutage(durationMs: number): void {
     this.outageUntil = Math.max(this.outageUntil, this.clock.now() + durationMs);
   }
 
-  private maybeFail(method: string): void {
+  // The calls the fake failed on purpose since the last check, by `method:argument` (key()):
+  // check.ts holds every failed effect attempt to one of them. And anything it did not expect.
+  readonly injectedKeys = new Set<string>();
+  readonly unexpected: string[] = [];
+
+  private unexpectedCall(msg: string): never {
+    this.unexpected.push(msg);
+    throw new Error(msg);
+  }
+
+  private maybeFail(key: string): void {
     if (this.chaos && (this.clock.now() < this.outageUntil || this.rng.bool(this.failRate))) {
-      throw new Error(`sim github: ${method} failed`);
+      this.injectedKeys.add(key);
+      throw new SimFailure(`sim github: ${key} failed`);
     }
   }
 
@@ -150,9 +215,15 @@ export class SimGitHub implements GitHubPort {
   // ------------------------------------------------------------------ GitHubPort
 
   async observePr(pr_number: number): Promise<Observation> {
-    this.maybeFail("observePr");
+    this.maybeFail(`observePr:${pr_number}`);
     const pr = this.prs.get(pr_number);
-    if (pr === undefined) throw new Error(`sim github: no PR ${pr_number}`);
+    if (pr === undefined) this.unexpectedCall(`sim github: no PR ${pr_number}`);
+    if (pr.state === "open" && !this.raced.has(pr.pr_number) && this.isMerging(pr.ticket_id) && this.rng.bool(this.mergingPushRate)) {
+      this.raced.add(pr.pr_number);
+      this.otherPush(pr);
+      // Sometimes the pushed commit's CI has already passed when the factory reads it.
+      if (this.rng.bool(0.5)) this.ciComplete(pr, "pass");
+    }
     return this.observationOf(pr);
   }
 
@@ -162,20 +233,23 @@ export class SimGitHub implements GitHubPort {
   }
 
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
-    await this.waitGate();
+    const key = `mergePr:${JSON.stringify(effect)}`;
+    await this.waitGate(key);
     this.checkNotHalted("mergePr", effect);
-    this.maybeFail("mergePr");
+    this.maybeFail(key);
     const pr = this.prs.get(effect.pr);
-    if (pr === undefined) throw new Error(`sim github: no PR ${effect.pr}`);
+    if (pr === undefined) this.unexpectedCall(`sim github: no PR ${effect.pr}`);
     if (pr.merged && pr.head_sha === effect.sha && pr.merge_sha !== null) {
       return { outcome: "merged", merge_sha: pr.merge_sha, observation: null };
     }
 
-    // Design §10.1 branch rules: open, matching head, up to date with main, required CI pass, owner review if owner_lane.
+    // Both rules: an open PR, the pinned head, strictly up to date. "github" also: the required checks
+    // passed on the head, and a code owner approved this diff if it is on the owner's paths.
     const upToDate = pr.base_main_sha === this.mainSha;
-    const ciPass = pr.ci.sha === pr.head_sha && pr.ci.state === "pass";
-    const ownerOk = !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.sha === pr.head_sha);
-    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !ciPass || !ownerOk) {
+    const github = this.rules === "github";
+    const checksOk = !github || (pr.ci.sha === pr.head_sha && pr.ci.state === "pass");
+    const ownerOk = !github || !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp);
+    if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !checksOk || !ownerOk) {
       return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
     }
     if (this.chaos && this.rng.bool(this.mergeRefuseRaceRate)) {
@@ -183,7 +257,7 @@ export class SimGitHub implements GitHubPort {
       this.advanceMain("pass");
       return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
     }
-    if (this.chaos && this.rng.bool(this.mergeErrorRate)) {
+    if (this.oncePerPr("merge-error", pr.pr_number, this.chaos ? this.mergeErrorRate : 0.2)) {
       return { outcome: "error", merge_sha: null, observation: this.observationOf(pr) };
     }
 
@@ -201,14 +275,16 @@ export class SimGitHub implements GitHubPort {
       merge_sha: mergeSha,
       tested_on_main: pr.base_main_sha,
       met_main: metMain,
-      ci_passed: ciPass,
+      diff_fp: pr.diff_fp,
+      ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
       by: "factory",
     });
 
     if (this.chaos && this.rng.bool(this.loseMergeResponseRate)) {
-      throw new Error("sim github: lost mergePr response");
+      this.injectedKeys.add(key);
+      throw new SimFailure("sim github: lost mergePr response");
     }
     return { outcome: "merged", merge_sha: mergeSha, observation: null };
   }
@@ -222,18 +298,19 @@ export class SimGitHub implements GitHubPort {
   }
 
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
-    await this.waitGate();
+    const key = `updateBranch:${JSON.stringify(effect)}`;
+    await this.waitGate(key);
     this.checkNotHalted("updateBranch", effect);
-    this.maybeFail("updateBranch");
+    this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.head_sha);
-    if (pr === undefined) throw new Error(`sim github: no PR for ticket ${effect.ticket}`);
+    if (pr === undefined) this.unexpectedCall(`sim github: no PR for ticket ${effect.ticket}`);
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
     }
     if (this.chaos && this.rng.bool(this.updateConflictRate)) {
       return { outcome: "conflict", sha: null, observation: this.observationOf(pr) };
     }
-    if (this.chaos && this.rng.bool(this.updateErrorRate)) {
+    if (this.oncePerPr("update-error", pr.pr_number, this.chaos ? this.updateErrorRate : 0.2)) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
     }
     if (pr.base_main_sha === this.mainSha) {
@@ -242,6 +319,7 @@ export class SimGitHub implements GitHubPort {
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
     pr.head_sha = newHead;
+    this.fpOfHead.set(newHead, pr.diff_fp);
     pr.base_main_sha = this.mainSha;
     pr.ci = { sha: newHead, state: "pending", runs: [++this.runSeq] };
     // Clean merge of main into branch: may keep or dismiss owner approval (probe 6).
@@ -257,9 +335,10 @@ export class SimGitHub implements GitHubPort {
   }
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
-    await this.waitGate();
+    const key = `rerunCi:${JSON.stringify(effect)}`;
+    await this.waitGate(key);
     this.checkNotHalted("rerunCi", effect);
-    this.maybeFail("rerunCi");
+    this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.sha);
     if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha) {
       pr.ci = { sha: pr.head_sha, state: "pending", runs: [++this.runSeq] };
@@ -267,8 +346,13 @@ export class SimGitHub implements GitHubPort {
   }
 
   async postStatus(effect: EffectPayloads["PostStatus"]): Promise<void> {
-    await this.waitGate();
-    this.maybeFail("postStatus");
+    const key = `postStatus:${JSON.stringify(effect)}`;
+    await this.waitGate(key);
+    this.maybeFail(key);
+    if (this.chaos && this.clock.now() < this.sideFailUntil) {
+      this.injectedKeys.add(key);
+      throw new SimFailure("sim github: postStatus forbidden");
+    }
     if (effect.review_job !== null) this.postedReviews.add(effect.review_job);
   }
 
@@ -292,6 +376,7 @@ export class SimGitHub implements GitHubPort {
     const baseMain = opts.baseMainSha ?? this.mainSha;
     const headSha = simSha(`push-${++this.headSeq}-T${ticketId}`);
     const diffFp = simFp(`fp-${this.headSeq}-T${ticketId}`);
+    this.fpOfHead.set(headSha, diffFp);
     const ownerLane = opts.ownerLane ?? false;
     const files = ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
     const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
@@ -334,6 +419,7 @@ export class SimGitHub implements GitHubPort {
   ciComplete(pr: SimPr, outcome: "pass" | "fail" | "error"): boolean {
     if (pr.state !== "open" || pr.ci.state !== "pending") return false;
     pr.ci = { sha: pr.head_sha, state: outcome, runs: pr.ci.runs };
+    if (outcome === "pass") this.passedHeads.add(pr.head_sha);
     return true;
   }
 
@@ -359,13 +445,12 @@ export class SimGitHub implements GitHubPort {
     return true;
   }
 
-  // Flip whether a PR touches owner-lane files (models CODEOWNERS changes on main).
+  // Flip whether a PR touches owner-lane files, always with a new head: spec/Ticket.tla changes
+  // ownerLane only at BuildPush and OtherPush. A CODEOWNERS change on main under an unchanged head
+  // makes the factory merge without the owner (issue #112, seed 318); the unchanged-head toggle
+  // returns when the spec models it.
   toggleOwnerLane(pr: SimPr): boolean {
-    if (pr.state !== "open") return false;
-    pr.owner_lane = !pr.owner_lane;
-    pr.files = pr.owner_lane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
-    if (!pr.owner_lane) pr.owner_review = null;
-    return true;
+    return this.otherPush(pr, { ownerLane: !pr.owner_lane });
   }
 
   otherPush(pr: SimPr, opts: { ownerLane?: boolean; upToDate?: boolean } = {}): boolean {
@@ -375,6 +460,7 @@ export class SimGitHub implements GitHubPort {
     pr.head_sha = headSha;
     pr.base_main_sha = baseMain;
     pr.diff_fp = simFp(`other-fp-${this.headSeq}`);
+    this.fpOfHead.set(headSha, pr.diff_fp);
     if (opts.ownerLane !== undefined) {
       pr.owner_lane = opts.ownerLane;
       pr.files = opts.ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
@@ -407,9 +493,10 @@ export class SimGitHub implements GitHubPort {
       merge_sha: mergeSha,
       tested_on_main: pr.base_main_sha,
       met_main: metMain,
-      ci_passed: pr.ci.sha === pr.head_sha && pr.ci.state === "pass",
+      diff_fp: pr.diff_fp,
+      ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.sha === pr.head_sha,
+      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
       by: "other",
     });
     return true;
