@@ -5,8 +5,8 @@
 // ticket, job or factory row itself.
 //
 // All time comes from the Clock. The columns written here outside `step` are
-// store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`, and
-// `runners.last_seen_at`.
+// store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`,
+// `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
@@ -46,7 +46,6 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
-  private readonly rerunAt = new Map<string, Ts>(); // when a rerun was last sent for `<ticket> <sha>`: lost on a restart, which falls back to ci_since
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
@@ -136,11 +135,7 @@ export class Factory {
 
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
-    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
-      // A rerun that is then dropped is for a head that moved, or a CI no longer pending: its time is never read.
-      if (e.kind === "RerunCi") this.rerunAt.set(`${e.payload.ticket} ${e.payload.sha}`, this.now());
-      this.spawn(() => carryOut(this.x, e));
-    }
+    for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) this.spawn(() => carryOut(this.x, e));
   }
 
   // A Notify waits while a repeat alert for its fault is out.
@@ -148,18 +143,17 @@ export class Factory {
     return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;
   }
 
-  // The faults whose Notify, or the ticket heads whose RerunCi (`<ticket> <sha>`), is waiting or running.
-  private outFor(kind: "Notify" | "RerunCi"): Set<number | string> {
-    const key = kind === "Notify" ? "json_extract(payload, '$.fault')" : "ticket_id || ' ' || json_extract(payload, '$.sha')";
-    return new Set(this.x.db.exec(`SELECT ${key} AS id FROM effects WHERE kind = ? AND state IN ('pending', 'running')`, [kind]).map((r) => r.id as number | string));
+  // The faults whose Notify is waiting or running.
+  private notifying(): Set<FaultId> {
+    return new Set(this.x.db.exec("SELECT json_extract(payload, '$.fault') AS id FROM effects WHERE kind = 'Notify' AND state IN ('pending', 'running')").map((r) => r.id as FaultId));
   }
 
   // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and the last
-  // rerun sent for its head. Never while a rerun for its head waits to be sent (a halt holds it back).
-  private ciDeadline(t: TicketRow, waiting: Set<number | string>): Ts {
-    const head = `${t.id} ${t.head_sha}`;
-    if (waiting.has(head)) return Infinity;
-    return Math.max(t.ci_since!, this.rerunAt.get(head) ?? -Infinity) + this.x.env.config.timers.ci_timeout_s * 1000;
+  // rerun sent for its head (its `started_at`). Never while a rerun for its head waits to be sent (a halt holds it back).
+  private ciDeadline(t: TicketRow): Ts {
+    const reruns = this.x.db.exec("SELECT state, started_at FROM effects WHERE kind = 'RerunCi' AND ticket_id = ? AND json_extract(payload, '$.sha') = ?", [t.id, t.head_sha]);
+    if (reruns.some((r) => r.state === "pending" || r.state === "running")) return Infinity;
+    return Math.max(t.ci_since!, ...reruns.map((r) => r.started_at as Ts)) + this.x.env.config.timers.ci_timeout_s * 1000;
   }
 
   // Resolves when no work is out, then throws what failed. The object waits for it after each alarm (`waitUntil`).
@@ -180,7 +174,7 @@ export class Factory {
   // CI pending on the same head for ci_timeout_s is an error, once a fresh reading shows
   // it still pending. If the PR cannot be read, the timeout waits for its next reading.
   private ciTimeouts(now: Ts): void {
-    const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t, this.outFor("RerunCi"));
+    const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t);
     for (const t0 of Object.values(byId<TicketRow>(this.x.db, "tickets", "ci = 'pending'")).filter(due)) {
       if (!this.observer.mayRead(t0, now)) continue;
       this.spawn(async () => {
@@ -236,7 +230,7 @@ export class Factory {
   // Each open fault's next repeat alert, unless one is out, or failed and waits to be tried again.
   private alerts(): [FaultId, Ts][] {
     const repeat = this.x.env.config.alerts.repeat_s;
-    const notifying = this.outFor("Notify"); // its Notify effect goes first
+    const notifying = this.notifying(); // its Notify effect goes first
     return Object.values(byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL")).flatMap((f) => {
       const at = alertDue(f, this.eventTs(f.raised_seq), repeat);
       const retry = this.alerting.get(f.id) ?? -Infinity;
@@ -245,22 +239,29 @@ export class Factory {
   }
 
   // What the fault conditions read: the rows that can raise or end a fault, not the history.
+  // Each table is reached through a partial index of those rows (schema.sql), or by key:
+  // `x IN (SELECT id ...)` is what leads SQLite to the index.
   private tables(): Tables {
     const { db } = this.x;
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
-    const outside = "SELECT 'T' || id FROM tickets WHERE phase = 'parked' AND park_reason = 'merged-outside'";
+    // The index `unsettled`, word for word. Archived tickets too: archiving hides a ticket, it ends no wait.
+    // Parked reads the flag itself, and merged-outside raises whatever it says.
+    const unsettled = "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
+    const outside = `SELECT 'T' || id FROM tickets WHERE ${unsettled} AND park_reason = 'merged-outside'`;
+    // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
+    // if there is one (the subjects of faults.ts); the rest wait for theirs.
+    const failed = db.exec(`SELECT *, (SELECT id FROM faults WHERE class = 'effect-failed'
+        AND subject = CASE effects.kind WHEN 'Notify' THEN 'effect:Notify' ELSE 'effect:' || effects.id END
+        AND raised_seq > COALESCE(effects.result_seq, effects.created_seq) LIMIT 1) AS raised
+      FROM effects WHERE state = 'failed' AND fault_id IS NULL ORDER BY id`);
+    for (const r of failed) if (r.raised !== null) db.exec("UPDATE effects SET fault_id = ? WHERE id = ?", [r.raised!, r.id!]);
     return {
       factory: factoryRow(db),
-      // Archived tickets too: archiving hides a ticket, it ends no wait. Parked reads the flag itself.
-      tickets: Object.values(byId<TicketRow>(db, "tickets", `phase NOT IN ('idle', 'merged') OR id IN (${openTicket})`)),
-      jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
+      tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${unsettled}) OR id IN (${openTicket})`)),
+      jobs: Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'queued')")),
       runners: Object.values(byId<RunnerRow>(db, "runners")),
-      faults: Object.values(byId<FaultRow>(db, "faults", `resolved_seq IS NULL OR (class = 'merged-outside' AND subject IN (${outside}))`)),
-      // Failed effects that no effect-failed fault was raised for since (the subjects of faults.ts).
-      effects: db.exec(`SELECT * FROM effects WHERE state = 'failed' AND NOT EXISTS (SELECT 1 FROM faults
-          WHERE class = 'effect-failed' AND raised_seq > COALESCE(effects.result_seq, effects.created_seq)
-          AND subject = CASE effects.kind WHEN 'Notify' THEN 'effect:Notify' ELSE 'effect:' || effects.id END) ORDER BY id`)
-        .map((r) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
+      faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))`)),
+      effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
       ts: (seq) => this.eventTs(seq),
       lastEvent: (ticket) => {
         const r = db.exec("SELECT seq, ts FROM events WHERE ticket_id = ? AND rejected IS NULL ORDER BY seq DESC LIMIT 1", [ticket])[0]!;
@@ -278,7 +279,6 @@ export class Factory {
   nextAlarm(): Ts {
     const { db, env } = this.x;
     const now = this.now();
-    const waiting = this.outFor("RerunCi");
     const times = [
       now + ALARM_MS,
       ...dueEffects(db, Infinity).filter((e) => this.startable(e)).map((e) => e.due),
@@ -286,7 +286,7 @@ export class Factory {
       ...Object.values(byId<TicketRow>(db, "tickets", "observe_due IS NOT NULL")).map((t) => this.observer.dueAt(t) ?? Infinity),
       this.observer.mainDueAt() ?? Infinity,
       // A timeout already past waits for a reading of its PR, which has its own time.
-      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t, waiting)).filter((at) => at > now),
+      ...Object.values(byId<TicketRow>(db, "tickets", "ci = 'pending'")).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
     ];
     return Math.max(now, Math.min(...times));
