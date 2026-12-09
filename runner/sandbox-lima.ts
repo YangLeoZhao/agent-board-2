@@ -47,8 +47,24 @@ export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdRes
 // The most a copyOut archive may hold in the host's memory. The guest
 // writes it, so its size is the guest's choice: without a bound a job
 // could exhaust the runner before build() ever sees the change limits.
-// A job's tree is the checkout plus the change; 1 GiB is far above both.
-export const MAX_ARCHIVE = 1 << 30;
+// A job's tree is the checkout plus the change; 256 MiB is far above both.
+// defaultRun holds the archive in one buffer of this size, and unpacking
+// it adds at most 0.9 times its size again (measured in PR #91).
+export const MAX_ARCHIVE = 1 << 28;
+
+// Every ssh command but exec's is bounded in time, and one that returns
+// text in what it may print: the guest's shell startup files are the
+// agent's to write, so even `test -d` can print without end.
+const SSH_MS = 300_000;
+export const SSH_OUTPUT_MAX = 1 << 20;
+
+// The most GNU tar writes for one file of at most `max` bytes: a header,
+// an L record for a name past 100 bytes (two blocks for NAME_MAX, 255), the
+// data in whole blocks, two end blocks, all padded to its 10240-byte record.
+export function fileArchiveBound(max: number): number {
+  const blocks = 3 * 512 + Math.ceil(max / 512) * 512 + 2 * 512;
+  return Math.ceil(blocks / 10240) * 10240;
+}
 
 export interface LimaOptions {
   image?: string; // the prepared image; default ~/.factory/lima/factory-base.qcow2
@@ -95,16 +111,22 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
       child.kill("SIGKILL");
       reject(e);
     };
+    // Under a bound the output goes into one buffer of that size, taken at
+    // the first byte, so the peak is the bound and not chunks plus their
+    // concatenation, twice it. Pages never written are never touched.
     const out: Buffer[] = [];
+    let into: Buffer | null = null;
     let size = 0;
     child.stdout.on("data", (b: Buffer) => {
-      size += b.length;
-      if (opts.maxStdout !== undefined && size > opts.maxStdout) {
+      const max = opts.maxStdout;
+      if (max === undefined) return void out.push(b);
+      if (size + b.length > max) {
         child.stdout.destroy();
-        fail(new Error(`${cmd}: output exceeds ${opts.maxStdout} bytes`));
+        fail(new Error(`${cmd}: output exceeds ${max} bytes`));
         return;
       }
-      out.push(b);
+      into ??= Buffer.allocUnsafeSlow(max);
+      size += b.copy(into, size);
     });
     child.on("error", fail);
     // A child that exits before reading all its input (ssh dropped mid
@@ -113,7 +135,7 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
     child.stdin.on("error", fail);
     child.on("close", (code) => {
       if (timer !== null) clearTimeout(timer);
-      resolve({ code, stdout: Buffer.concat(out) });
+      resolve({ code, stdout: into === null ? Buffer.concat(out) : into.subarray(0, size) });
     });
     child.stdin.end(opts.input);
   });
@@ -307,8 +329,8 @@ export class LimaSandbox implements Sandbox {
 
   // ssh as the agent user, returning stdout. The command is one shell line;
   // callers build it from quoted parts.
-  async ssh(command: string, input?: Buffer, timeoutMs = 300_000): Promise<string> {
-    const r = await this.deps.run(this.sshArgv(command), { ...(input === undefined ? {} : { input }), timeoutMs });
+  async ssh(command: string, input?: Buffer, timeoutMs = SSH_MS): Promise<string> {
+    const r = await this.deps.run(this.sshArgv(command), { ...(input === undefined ? {} : { input }), timeoutMs, maxStdout: SSH_OUTPUT_MAX });
     if (r.code !== 0) throw new Error(`ssh to the sandbox failed (exit ${r.code}): ${command}`);
     return r.stdout.toString("utf8");
   }
@@ -350,17 +372,21 @@ export class LimaSandbox implements Sandbox {
     }
   }
 
-  async copyOut(from: string, to: string, keep: Keep): Promise<void> {
+  async copyOut(from: string, to: string, keep: Keep, max?: number): Promise<void> {
     if (this.destroyed) throw new Error("sandbox destroyed");
+    // A bound on what is read, not a check of it: `from` can change after
+    // the test below, so a directory in a file's place is cut off by the
+    // same bound, and the caller still checks what arrives.
+    const maxStdout = max === undefined ? this.deps.maxArchive : fileArchiveBound(max);
     const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
-      const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [])), { maxStdout: this.deps.maxArchive });
+      const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [])), { maxStdout, timeoutMs: SSH_MS });
       if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
       const entries = unpackTar(r.stdout).filter((e) => e.path !== ".");
       await writeTree(entries, to, keep);
       return;
     }
-    const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(dirname(from))} ${quote(basename(from))}`), { maxStdout: this.deps.maxArchive });
+    const r = await this.deps.run(this.sshArgv(`tar -cf - -C ${quote(dirname(from))} ${quote(basename(from))}`), { maxStdout, timeoutMs: SSH_MS });
     if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
     const [entry] = unpackTar(r.stdout);
     if (entry === undefined) throw new Error(`copyOut: ${from} is not in the sandbox`);

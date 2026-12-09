@@ -4,7 +4,7 @@
 // request a deadline (AbortSignal.timeout), and a call past it rejects. The server
 // waits for no call before its timers run, but an effect waits for its own call.
 // Every write is safe to repeat after a restart: mergePr and updateBranch are pinned
-// (§4.3), postStatus posts a review's findings once per review job, and notify opens
+// (`server/github/calls.ts`), postStatus posts a review's findings once per review job, and notify opens
 // one issue per open fault, finding it by its title before opening another (§3.12).
 
 import type {

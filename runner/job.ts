@@ -161,7 +161,10 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     const { outcome, changed } = await step(d, "model", async () => {
       const outcome = await session(d, sandbox, d.config.agent.build, fill);
       const out = join(d.workDir, "out");
-      await sandbox.copyOut(sandbox.work, out, keepBuild);
+      // The guest wrote what comes back: an archive it broke is the session's failure.
+      await sandbox.copyOut(sandbox.work, out, keepBuild).catch((e: unknown) => {
+        throw new StepFailed("model", e, outcome);
+      });
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
@@ -222,7 +225,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
       const outcome = await session(d, sandbox, d.config.agent.review, fill);
       const file = join(d.workDir, "review.json");
       // The file alone: a directory there comes out empty.
-      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false)
+      const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false, REVIEW_MAX)
         .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
       const verdict = text === null ? null : parseReview(text, lines);
       if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
@@ -415,7 +418,7 @@ async function clearKept(root: string, keep: Keep, rel = ""): Promise<void> {
   }
 }
 
-const REVIEW_MAX = 1 << 20;
+export const REVIEW_MAX = 1 << 20;
 
 async function readRegular(file: string, max: number): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
@@ -484,93 +487,8 @@ async function markersLeft(root: string, m: Markers, before: Map<string, Entry>,
 
 // ---------------------------------------------------------------- the review file
 
-const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "\"": 34 };
-
-function unquoteGitPath(raw: string): string | null {
-  if (!raw.startsWith("\"") || !raw.endsWith("\"") || raw.length < 2) return null;
-  const bytes: number[] = [];
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i]!;
-    if (ch !== "\\") {
-      const cp = raw.codePointAt(i)!;
-      const full = String.fromCodePoint(cp);
-      bytes.push(...Buffer.from(full, "utf8"));
-      i += full.length - 1;
-      continue;
-    }
-    const next = raw[++i];
-    if (next === undefined) return null;
-    if (next >= "0" && next <= "7") {
-      const oct = raw.slice(i, i + 3);
-      if (!/^[0-7]{3}$/.test(oct)) return null;
-      bytes.push(parseInt(oct, 8));
-      i += 2;
-    } else if (C_ESCAPES[next] !== undefined) {
-      bytes.push(C_ESCAPES[next]!);
-    } else {
-      return null;
-    }
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-
-// Reads a path from a git diff header (`diff --git`, `+++ `, `rename from `, `rename to `):
-// strips the trailing tab git appends for names with spaces and unquotes C-quoted names.
-function parseDiffPath(raw: string, prefix: "a/" | "b/" | "" = ""): string | null {
-  const trimmed = raw.endsWith("\t") ? raw.slice(0, -1) : raw;
-  const path = trimmed.startsWith("\"") ? unquoteGitPath(trimmed) : trimmed;
-  if (path === null || !path.startsWith(prefix)) return null;
-  return path.slice(prefix.length);
-}
-
-// Each file the diff touches (added, deleted, renamed, modified) mapped to the
-// new-side line numbers it adds. A finding with `line: null` may name any key;
-// a finding with a line number must name a line in that file's set.
-export function changedLines(diff: string): Map<string, Set<number>> {
-  const lines = new Map<string, Set<number>>();
-  const touch = (path: string): Set<number> => {
-    let s = lines.get(path);
-    if (s === undefined) {
-      s = new Set();
-      lines.set(path, s);
-    }
-    return s;
-  };
-  let file: Set<number> | null = null;
-  let inHunk = false;
-  let n = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = null;
-      inHunk = false;
-      const rest = line.slice(11);
-      const mid = (rest.length - 1) / 2;
-      if (Number.isInteger(mid) && rest[mid] === " ") {
-        const a = parseDiffPath(rest.slice(0, mid), "a/");
-        const b = parseDiffPath(rest.slice(mid + 1), "b/");
-        if (a !== null && a === b) touch(a);
-      }
-    } else if (!inHunk && line.startsWith("rename from ")) {
-      const path = parseDiffPath(line.slice(12));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("rename to ")) {
-      const path = parseDiffPath(line.slice(10));
-      if (path !== null) touch(path);
-    } else if (!inHunk && line.startsWith("+++ ")) {
-      const path = parseDiffPath(line.slice(4), "b/");
-      file = path === null ? null : touch(path);
-    } else if (line.startsWith("@@ ")) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      inHunk = m !== null;
-      n = m === null ? 0 : Number(m[1]);
-    } else if (inHunk && line.startsWith("+")) {
-      file?.add(n++);
-    } else if (inHunk && line.startsWith(" ")) {
-      n++;
-    }
-  }
-  return lines;
-}
+import { changedLines } from "../core/diff.ts";
+export { changedLines };
 
 const FINDING_TEXT_MAX = 2000;
 
