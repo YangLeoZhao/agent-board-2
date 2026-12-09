@@ -17,10 +17,9 @@ Write the review to `../job/review.json`: one JSON object, no code fence, with e
 `verdict` and `findings`, where `findings` is a list, `[]` when there are none. Each finding has
 exactly the keys `path`, `line` and `text`. The runner rejects the whole review for any other
 key, or for a finding it cannot place:
-- `path` is the file as the diff names it after `+++ b/`.
-- `line` is a number: a line the diff adds (a `+` line), numbered as in the new file. A problem
-  with something missing or removed goes on the nearest added line in that file, or on any added
-  line if that file has none, and its `text` says which file and lines it is about.
+- `path` is a file the diff changes, named as in the diff without its `a/` or `b/`.
+- `line` is a line the diff adds (a `+` line), numbered as in the new file, or `null` for a
+  finding about a whole file or removed code.
 - `text` is not empty and has at most 2000 characters.
 
 For example:
@@ -30,9 +29,6 @@ For example:
   {"path": "src/parse.ts", "line": 42, "text": "An empty input returns undefined here, but the ticket asks for a ParseError."}
 ]}
 ```
-
-If the diff adds no line at all, no finding can be placed. Then, unless you approve, write no
-review.json, and say why in your last message so the owner can decide.
 
 Your last message is shown to the owner. In a few sentences, say what you checked and why you
 decided as you did.
