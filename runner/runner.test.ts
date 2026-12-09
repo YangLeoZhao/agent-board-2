@@ -1250,6 +1250,7 @@ describe("the model account", () => {
     ["base64-encoded after two bytes", FAKE, Buffer.from(`ab${FAKE}`).toString("base64")],
     ["base64url-encoded", FAKE, Buffer.from(FAKE).toString("base64url")],
     ["JSON-escaped", FAKE, JSON.stringify({ t: FAKE })],
+    ["holding \\u text, JSON-escaped", "fake-\\u0041-token", JSON.stringify({ t: "fake-\\u0041-token" })],
     ["real-shaped, raw", REAL, REAL],
     ["real-shaped, base64 wrapped at 76 as the base64 tool does", REAL, wrap(Buffer.from(`${REAL}\n`).toString("base64"), 76)],
     ["real-shaped, base64 wrapped at 64 as openssl does, after one byte", REAL, wrap(Buffer.from(`x${REAL}`).toString("base64"), 64)],

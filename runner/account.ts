@@ -87,8 +87,9 @@ export function base64Forms(token: string): string[] {
 const hex = (h: string) => String.fromCharCode(parseInt(h, 16));
 const JSON_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 export const percentDecode = (s: string) => s.replace(/%([0-9a-fA-F]{2})/g, (_, h: string) => hex(h));
+// One pass, left to right, as a JSON parser reads: `\\u0041` is a backslash and `u0041`.
 export const jsonUnescape = (s: string) =>
-  s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => hex(h)).replace(/\\([\\/"bfnrt])/g, (_, c: string) => JSON_ESCAPES[c] ?? c);
+  s.replace(/\\(?:u([0-9a-fA-F]{4})|([\\/"bfnrt]))/g, (_, h: string | undefined, c: string) => (h !== undefined ? hex(h) : JSON_ESCAPES[c] ?? c));
 
 // A token is ASCII and the searched bytes may not be text, so each byte is one
 // character. The haystack is searched as it is and decoded: percent-escapes in
