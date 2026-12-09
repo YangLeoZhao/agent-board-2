@@ -1,0 +1,576 @@
+import { generateKeyPairSync } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, test } from "vitest";
+import type { Phase, Sha } from "../../core/types.ts";
+import { changedLines as runnerChangedLines } from "../../runner/job.ts";
+import { AppAuth } from "./auth.ts";
+import { GitHubAdapter, parseDiffChangedLines, reviewJobMarker, tokenScopeForJob } from "./calls.ts";
+
+const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+const MAIN_SHA = "a".repeat(40) as Sha;
+const HEAD_SHA = "b".repeat(40) as Sha;
+const MERGE_SHA = "c".repeat(40) as Sha;
+const UPDATED_SHA = "d".repeat(40) as Sha;
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  auth: string | undefined;
+  accept: string | undefined;
+  body: unknown;
+}
+
+class MockGitHubHttp {
+  readonly requests: RecordedRequest[] = [];
+  private server: Server | null = null;
+  url = "";
+
+  pr = {
+    number: 42,
+    state: "open",
+    merged: false,
+    merge_commit_sha: null as string | null,
+    head_sha: HEAD_SHA as string,
+    head_ref: "factory/T1-1",
+    base_ref: "main",
+    behind_by: 0,
+  };
+  reviews: { id: number; user: { login: string }; state: string; commit_id: string }[] = [];
+  issueComments: { id: number; user: { login: string }; body: string }[] = [];
+  statuses: { sha: string; body: { state: string; context: string; description: string } }[] = [];
+  approveStatus = 200;
+  mergeStatus = 200;
+  mergeHeaders: Record<string, string> = {};
+  mergeLoseResponseOnce = false;
+  branchMergeStatus = 201;
+  branchMergeHeaders: Record<string, string> = {};
+  compareFiles: { filename: string; status: string; patch?: string }[] = [
+    { filename: "src/a.ts", status: "modified", patch: "@@ -1 +1 @@\n-x\n+y" },
+  ];
+  compareDiff = "";
+  checkSuiteId = 700;
+  workflowRuns: { id: number; check_suite_id: number }[] = [
+    { id: 900, check_suite_id: 700 },
+    { id: 901, check_suite_id: 701 },
+  ];
+  paginateWorkflowRuns = false;
+  paginateComments = false;
+  hangNext = false;
+
+  async start(): Promise<void> {
+    this.server = createServer((req, res) => void this.handle(req, res));
+    await new Promise<void>((r) => this.server!.listen(0, "127.0.0.1", r));
+    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+
+  async stop(): Promise<void> {
+    if (this.server !== null) {
+      await new Promise<void>((r) => this.server!.close(() => r()));
+      this.server = null;
+    }
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (this.hangNext) {
+      this.hangNext = false;
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    let body: unknown = null;
+    if (raw) {
+      try { body = JSON.parse(raw); } catch { body = raw; }
+    }
+    const url = req.url ?? "/";
+    this.requests.push({
+      method: req.method ?? "GET",
+      url,
+      auth: req.headers.authorization,
+      accept: req.headers.accept,
+      body,
+    });
+
+    const send = (status: number, data?: unknown, extraHeaders: Record<string, string> = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
+      if (data === undefined) res.end();
+      else res.end(typeof data === "string" ? data : JSON.stringify(data));
+    };
+
+    if (req.method === "POST" && url === "/app/installations/101/access_tokens") {
+      return send(201, { token: "ghs_builder_token", expires_at: "2030-01-01T01:00:00Z" });
+    }
+    if (req.method === "POST" && url === "/app/installations/202/access_tokens") {
+      return send(201, { token: "ghs_reviewer_token", expires_at: "2030-01-01T01:00:00Z" });
+    }
+
+    if (req.method === "GET" && url === `/repos/o/r/pulls/${this.pr.number}`) {
+      return send(200, {
+        number: this.pr.number,
+        state: this.pr.state,
+        merged: this.pr.merged,
+        merge_commit_sha: this.pr.merge_commit_sha,
+        base: { ref: this.pr.base_ref },
+        head: { sha: this.pr.head_sha, ref: this.pr.head_ref },
+      });
+    }
+    if (req.method === "GET" && url === "/repos/o/r/git/ref/heads/main") {
+      return send(200, { object: { sha: MAIN_SHA } });
+    }
+    if (req.method === "GET" && url.startsWith("/repos/o/r/compare/")) {
+      if (req.headers.accept === "application/vnd.github.v3.diff") {
+        return send(200, this.compareDiff, { "content-type": "text/plain" });
+      }
+      return send(200, { behind_by: this.pr.behind_by, files: this.compareFiles });
+    }
+    if (req.method === "GET" && url.includes("/contents/")) return send(404, { message: "Not Found" });
+    if (req.method === "GET" && url.startsWith(`/repos/o/r/pulls/${this.pr.number}/reviews`)) {
+      return send(200, this.reviews);
+    }
+    if (req.method === "POST" && url === `/repos/o/r/pulls/${this.pr.number}/reviews`) {
+      if (this.approveStatus !== 200 && this.approveStatus !== 201) {
+        return send(this.approveStatus, { message: "cannot approve" });
+      }
+      const b = body as { commit_id: string; event: string };
+      this.reviews.push({
+        id: this.reviews.length + 1,
+        user: { login: "agent-board-reviewer[bot]" },
+        state: b.event === "APPROVE" ? "APPROVED" : b.event,
+        commit_id: b.commit_id,
+      });
+      return send(200, { id: this.reviews.length });
+    }
+    if (req.method === "GET" && url.includes("/check-runs") && url.includes("/commits/")) {
+      return send(200, { check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }] });
+    }
+    if (req.method === "GET" && url.includes("/commits/") && url.endsWith("/status")) {
+      return send(200, { statuses: [] });
+    }
+    if (req.method === "GET" && url.startsWith("/repos/o/r/commits/") && !url.includes("/check-runs") && !url.endsWith("/status")) {
+      const sha = url.split("/").pop()!;
+      if (sha === UPDATED_SHA) {
+        return send(200, {
+          sha,
+          parents: [{ sha: HEAD_SHA }, { sha: MAIN_SHA }],
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+        });
+      }
+      if (sha === "e".repeat(40)) {
+        return send(200, {
+          sha,
+          parents: [{ sha: HEAD_SHA }, { sha: MAIN_SHA }],
+          committer: { login: "outside-writer" },
+          commit: { verification: { verified: false } },
+        });
+      }
+      if (sha === "1".repeat(40)) {
+        // GitHub web-flow merge commit, but wrong second parent (not MAIN_SHA).
+        return send(200, {
+          sha,
+          parents: [{ sha: HEAD_SHA }, { sha: "2".repeat(40) }],
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+        });
+      }
+      return send(200, { sha, parents: [{ sha: HEAD_SHA }] });
+    }
+
+    if (req.method === "PUT" && url === `/repos/o/r/pulls/${this.pr.number}/merge`) {
+      if (this.mergeLoseResponseOnce) {
+        this.mergeLoseResponseOnce = false;
+        this.pr.state = "closed";
+        this.pr.merged = true;
+        this.pr.merge_commit_sha = MERGE_SHA;
+        return send(502, { message: "Bad Gateway after merge" });
+      }
+      if (this.mergeStatus === 200) {
+        this.pr.state = "closed";
+        this.pr.merged = true;
+        this.pr.merge_commit_sha = MERGE_SHA;
+        return send(200, { sha: MERGE_SHA, merged: true });
+      }
+      return send(this.mergeStatus, { message: "refused" }, this.mergeHeaders);
+    }
+
+    if (req.method === "POST" && url === "/repos/o/r/merges") {
+      const b = body as { base?: string; head?: string };
+      if (b?.base !== this.pr.head_ref || b?.head !== MAIN_SHA) {
+        return send(400, { message: `unexpected /merges body: ${JSON.stringify(b)}` });
+      }
+      if (this.branchMergeStatus === 201) {
+        this.pr.head_sha = UPDATED_SHA;
+        this.pr.behind_by = 0;
+        return send(201, { sha: UPDATED_SHA });
+      }
+      if (this.branchMergeStatus === 204) {
+        this.pr.behind_by = 0;
+        return send(204);
+      }
+      return send(this.branchMergeStatus, { message: "conflict or error" }, this.branchMergeHeaders);
+    }
+
+    if (req.method === "GET" && url.startsWith("/repos/o/r/check-runs/")) {
+      const id = Number(url.split("/").pop());
+      if (id === 999) return send(404, { message: "Not Found (commit status id)" });
+      if (id === 12) return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
+      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: null, check_suite: { id: 702 } });
+      if (id === 14) return send(200, { id, head_sha: "f".repeat(40), status: "completed", conclusion: "failure", check_suite: { id: 703 } });
+      return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
+    }
+    if (req.method === "GET" && url.startsWith("/repos/o/r/actions/runs?")) {
+      if (this.paginateWorkflowRuns) {
+        if (!url.includes("page=2")) {
+          return send(200, { workflow_runs: [{ id: 901, check_suite_id: 701 }] }, {
+            link: `<${this.url}/repos/o/r/actions/runs?head_sha=${HEAD_SHA}&page=2>; rel="next"`,
+          });
+        }
+        return send(200, { workflow_runs: [{ id: 900, check_suite_id: this.checkSuiteId }] });
+      }
+      return send(200, { workflow_runs: this.workflowRuns });
+    }
+    if (req.method === "POST" && url.endsWith("/rerun-failed-jobs")) {
+      return send(201, {});
+    }
+
+    if (req.method === "POST" && url.startsWith("/repos/o/r/statuses/")) {
+      this.statuses.push({
+        sha: url.split("/").pop()!,
+        body: body as { state: string; context: string; description: string },
+      });
+      return send(201, { state: (body as { state: string }).state });
+    }
+    if (req.method === "GET" && url.startsWith(`/repos/o/r/issues/${this.pr.number}/comments`)) {
+      if (this.paginateComments && this.issueComments.length >= 2) {
+        if (!url.includes("page=2")) {
+          return send(200, [this.issueComments[0]!], {
+            link: `<${this.url}/repos/o/r/issues/${this.pr.number}/comments?page=2>; rel="next"`,
+          });
+        }
+        return send(200, this.issueComments.slice(1));
+      }
+      return send(200, this.issueComments);
+    }
+    if (req.method === "POST" && url === `/repos/o/r/issues/${this.pr.number}/comments`) {
+      const id = this.issueComments.length + 1;
+      this.issueComments.push({
+        id,
+        user: { login: "agent-board-reviewer[bot]" },
+        body: (body as { body: string }).body,
+      });
+      return send(201, { id });
+    }
+
+    return send(404, { message: `unhandled ${req.method} ${url}` });
+  }
+}
+
+let mock: MockGitHubHttp;
+afterEach(async () => {
+  await mock?.stop();
+});
+
+async function setup(opts?: { timeoutMs?: number }) {
+  mock = new MockGitHubHttp();
+  await mock.start();
+  const clock = { now: () => Date.parse("2030-01-01T00:00:00Z") };
+  const authOpts = { api: mock.url, clock, ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) };
+  const builderAuth = new AppAuth({ appId: "1", installationId: "101", privateKeyPem: PEM }, authOpts);
+  const reviewerAuth = new AppAuth({ appId: "2", installationId: "202", privateKeyPem: PEM }, authOpts);
+  const adapter = new GitHubAdapter({
+    owner: "o",
+    repo: "r",
+    requiredChecks: ["ci"],
+    builderAuth,
+    reviewerAuth,
+    reviewerLogin: "agent-board-reviewer[bot]",
+    prNumberForTicket: () => mock.pr.number,
+    reviewFindings: (job) => [{ path: "src/a.ts", line: 10, text: `Finding for job ${job}` }],
+  });
+  return { mock, adapter };
+}
+
+describe("GitHubAdapter.mergePr", () => {
+  test("approves as reviewer App and merges naming exact sha and method", async () => {
+    const { adapter, mock } = await setup();
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans).toEqual({ outcome: "merged", merge_sha: MERGE_SHA, observation: null });
+
+    const approveReq = mock.requests.find((r) => r.method === "POST" && r.url === "/repos/o/r/pulls/42/reviews");
+    expect(approveReq?.auth).toBe("Bearer ghs_reviewer_token");
+    expect(approveReq?.body).toEqual({ commit_id: HEAD_SHA, event: "APPROVE" });
+
+    const mergeReq = mock.requests.find((r) => r.method === "PUT" && r.url === "/repos/o/r/pulls/42/merge");
+    expect(mergeReq?.auth).toBe("Bearer ghs_reviewer_token");
+    expect(mergeReq?.body).toEqual({ sha: HEAD_SHA, merge_method: "squash" });
+  });
+
+  test("skips duplicate approval when reviewer App already approved at sha", async () => {
+    const { adapter, mock } = await setup();
+    mock.reviews.push({ id: 1, user: { login: "agent-board-reviewer[bot]" }, state: "APPROVED", commit_id: HEAD_SHA });
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans.outcome).toBe("merged");
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/reviews"))).toHaveLength(0);
+  });
+
+  test("early refuses without approving or merging when PR is closed or head moved", async () => {
+    const { adapter, mock } = await setup();
+    mock.pr.head_sha = "f".repeat(40);
+    const stale = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(stale.outcome).toBe("refused");
+    expect(stale.observation?.head_sha).toBe("f".repeat(40));
+
+    mock.pr.head_sha = HEAD_SHA;
+    mock.pr.state = "closed";
+    const closed = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(closed.outcome).toBe("refused");
+    expect(closed.observation?.state).toBe("closed");
+
+    expect(mock.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/merge"))).toHaveLength(0);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/reviews"))).toHaveLength(0);
+  });
+
+  test("approve 422 returns refused with fresh observation without calling merge", async () => {
+    const { adapter, mock } = await setup();
+    mock.approveStatus = 422;
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans.outcome).toBe("refused");
+    expect(ans.observation?.pr_number).toBe(42);
+    expect(mock.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/merge"))).toHaveLength(0);
+  });
+
+  test("retry after lost response answers merged without a second merge call", async () => {
+    const { adapter, mock } = await setup();
+    mock.mergeLoseResponseOnce = true;
+    await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" })).rejects.toThrow(/502/);
+    expect(mock.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/merge"))).toHaveLength(1);
+
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans).toEqual({ outcome: "merged", merge_sha: MERGE_SHA, observation: null });
+    expect(mock.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/merge"))).toHaveLength(1);
+  });
+
+  test.each([405, 409, 422])("HTTP %i returns refused with a fresh observation", async (status) => {
+    const { adapter, mock } = await setup();
+    mock.mergeStatus = status;
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans.outcome).toBe("refused");
+    expect(ans.merge_sha).toBe(null);
+    expect(ans.observation).not.toBe(null);
+    expect(ans.observation!.pr_number).toBe(42);
+  });
+
+  test.each([403, 404])("non-rate-limit HTTP %i returns error with fresh observation", async (status) => {
+    const { adapter, mock } = await setup();
+    mock.mergeStatus = status;
+    const ans = await adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" });
+    expect(ans.outcome).toBe("error");
+    expect(ans.observation).not.toBe(null);
+  });
+
+  test("secondary rate-limit 403 (retry-after or x-ratelimit-remaining: 0) and 500 reject for retry", async () => {
+    const { adapter, mock } = await setup();
+    mock.mergeStatus = 403;
+    mock.mergeHeaders = { "retry-after": "60" };
+    await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" })).rejects.toThrow(/403/);
+
+    mock.mergeHeaders = { "x-ratelimit-remaining": "0" };
+    await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" })).rejects.toThrow(/403/);
+
+    mock.mergeStatus = 500;
+    mock.mergeHeaders = {};
+    await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" })).rejects.toThrow(/500/);
+  });
+});
+
+describe("GitHubAdapter.updateBranch", () => {
+  test("201 returns updated with new merge commit sha and fresh observation using builder App", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 201;
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("updated");
+    expect(ans.sha).toBe(UPDATED_SHA);
+    expect(ans.observation.head_sha).toBe(UPDATED_SHA);
+    const req = mock.requests.find((r) => r.method === "POST" && r.url === "/repos/o/r/merges");
+    expect(req?.auth).toBe("Bearer ghs_builder_token");
+    expect(req?.body).toEqual({ base: "factory/T1-1", head: MAIN_SHA });
+  });
+
+  test("204 nothing-to-merge returns updated with observation head_sha", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 204;
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("updated");
+    expect(ans.sha).toBe(HEAD_SHA);
+    expect(ans.observation.head_sha).toBe(HEAD_SHA);
+  });
+
+  test("retry after lost response answers updated only when HEAD is web-flow merge of (head_sha, main_sha) with non-null diff_fp", async () => {
+    const { adapter, mock } = await setup();
+    mock.pr.head_sha = UPDATED_SHA;
+    mock.pr.behind_by = 0;
+    const ok = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ok.outcome).toBe("updated");
+    expect(ok.sha).toBe(UPDATED_SHA);
+
+    // Non-web-flow commit with matching parents -> rejected as error
+    mock.pr.head_sha = "e".repeat(40);
+    const outside = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(outside.outcome).toBe("error");
+
+    // Web-flow commit with wrong second parent (not MAIN_SHA) -> rejected as error
+    mock.pr.head_sha = "1".repeat(40);
+    const wrongParent = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(wrongParent.outcome).toBe("error");
+
+    // Web-flow commit with null diff_fp (binary/truncated file with no patch) -> rejected as error
+    mock.pr.head_sha = UPDATED_SHA;
+    mock.compareFiles = [{ filename: "bin.dat", status: "modified" }];
+    const nullFp = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(nullFp.outcome).toBe("error");
+    expect(nullFp.observation.diff_fp).toBe(null);
+
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
+  test("closed PR or moved head returns error without calling /merges", async () => {
+    const { adapter, mock } = await setup();
+    mock.pr.state = "closed";
+    const closed = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(closed.outcome).toBe("error");
+    expect(closed.observation.state).toBe("closed");
+
+    mock.pr.state = "open";
+    mock.pr.head_sha = "f".repeat(40);
+    const moved = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(moved.outcome).toBe("error");
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
+  test("409 conflict, 404/422 error, rate-limit 403 and 500 reject", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 409;
+    expect((await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA })).outcome).toBe("conflict");
+
+    mock.branchMergeStatus = 404;
+    expect((await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA })).outcome).toBe("error");
+
+    mock.branchMergeStatus = 422;
+    expect((await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA })).outcome).toBe("error");
+
+    mock.branchMergeStatus = 403;
+    mock.branchMergeHeaders = { "retry-after": "30" };
+    await expect(adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA })).rejects.toThrow(/403/);
+
+    mock.branchMergeStatus = 500;
+    mock.branchMergeHeaders = {};
+    await expect(adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA })).rejects.toThrow(/500/);
+  });
+});
+
+describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", () => {
+  test("rerunCi skips 404 statuses, passing/in-progress/other-sha runs, paginates workflow runs, and deduplicates suites", async () => {
+    const { adapter, mock } = await setup();
+    mock.paginateWorkflowRuns = true;
+    // 999=404 status, 12=passing, 13=in_progress, 14=other head_sha, 10 & 11=failed on HEAD_SHA (suite 700, page 2 of workflow runs)
+    await adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [999, 12, 13, 14, 10, 11] });
+    const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
+    expect(reruns).toHaveLength(1);
+    expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
+    expect(reruns[0]!.auth).toBe("Bearer ghs_reviewer_token");
+  });
+
+  test("postStatus sets phase-specific commit status, ignores forged marker from another user, paginates comments, and is idempotent", async () => {
+    const { adapter, mock } = await setup();
+    const expectedStates: [Phase, string][] = [
+      ["build", "pending"],
+      ["hold", "failure"],
+      ["parked", "failure"],
+      ["merged", "success"],
+    ];
+    for (const [phase, state] of expectedStates) {
+      await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase, review_job: null });
+      expect(mock.statuses.at(-1)!.body.state).toBe(state);
+    }
+
+    // Forged marker comment by another user must NOT suppress the factory's findings comment.
+    mock.issueComments.push({ id: 1, user: { login: "random-user" }, body: `${reviewJobMarker(7)} forged` });
+    mock.paginateComments = true;
+
+    await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
+    expect(mock.issueComments).toHaveLength(2);
+    expect(mock.issueComments[1]!.user.login).toBe("agent-board-reviewer[bot]");
+    expect(mock.issueComments[1]!.body).toContain("src/a.ts:10");
+
+    // Second post for job 7 sees the reviewer's comment on page 2 and posts nothing.
+    await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
+    expect(mock.issueComments).toHaveLength(2);
+    expect(mock.requests.filter((r) => r.url.includes("/pulls/42/comments") || (r.method === "POST" && r.url.endsWith("/reviews")))).toHaveLength(0);
+  });
+
+  test("mintToken requests least-privilege permissions scoped to one repository", async () => {
+    const { adapter, mock } = await setup();
+    expect(tokenScopeForJob("r", "build")).toEqual({
+      repositories: ["r"],
+      permissions: { contents: "write", pull_requests: "write", actions: "read" },
+    });
+    expect(tokenScopeForJob("r", "review")).toEqual({
+      repositories: ["r"],
+      permissions: { contents: "read", pull_requests: "read" },
+    });
+
+    await adapter.mintToken("build");
+    await adapter.mintToken("review");
+    const mintCalls = mock.requests.filter((r) => r.url === "/app/installations/101/access_tokens");
+    expect(mintCalls.map((r) => r.body)).toEqual([
+      { repositories: ["r"], permissions: { contents: "write", pull_requests: "write", actions: "read" } },
+      { repositories: ["r"], permissions: { contents: "read", pull_requests: "read" } },
+    ]);
+  });
+
+  test("changedLines shares runner/job.ts parser including astral UTF-8 C-quoted paths", async () => {
+    const { adapter, mock } = await setup();
+    mock.compareDiff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,2 +1,3 @@",
+      " keep",
+      "-old",
+      "+new1",
+      "+new2",
+      "diff --git a/old.ts b/new.ts",
+      "rename from old.ts",
+      "rename to new.ts",
+      "diff --git \"a/😀\\t.ts\" \"b/😀\\t.ts\"",
+      "--- \"a/😀\\t.ts\"",
+      "+++ \"b/😀\\t.ts\"",
+      "@@ -0,0 +1,1 @@",
+      "+hello",
+    ].join("\n");
+
+    const files = await adapter.changedLines(MAIN_SHA, HEAD_SHA);
+    expect(files).toEqual([
+      { path: "src/a.ts", lines: [2, 3] },
+      { path: "old.ts", lines: [] },
+      { path: "new.ts", lines: [] },
+      { path: "😀\t.ts", lines: [1] },
+    ]);
+    // Exact agreement with runner/job.ts changedLines
+    const fromRunner = [...runnerChangedLines(mock.compareDiff).entries()].map(([path, s]) => ({
+      path,
+      lines: [...s].sort((a, b) => a - b),
+    }));
+    expect(files).toEqual(fromRunner);
+    expect(parseDiffChangedLines("")).toEqual([]);
+  });
+
+  test("calls reject when exceeding the request deadline", async () => {
+    const { adapter, mock } = await setup({ timeoutMs: 80 });
+    mock.hangNext = true;
+    await expect(adapter.mintToken("review")).rejects.toThrow();
+  });
+});

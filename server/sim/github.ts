@@ -208,6 +208,9 @@ export class SimGitHub implements GitHubPort {
     this.maybeFail("mergePr");
     const pr = this.prs.get(effect.pr);
     if (pr === undefined) throw new Error(`sim github: no PR ${effect.pr}`);
+    if (pr.merged && pr.head_sha === effect.sha && pr.merge_sha !== null) {
+      return { outcome: "merged", merge_sha: pr.merge_sha, observation: null };
+    }
 
     // Only what spec/Ticket.tla's MergeAllowed models: an open PR, the pinned head, strictly up to date.
     // Required checks, reviews and code owners are the factory's to get right; the record below judges them.
@@ -273,6 +276,9 @@ export class SimGitHub implements GitHubPort {
     }
     if (this.oncePerPr("update-error", pr.pr_number, this.chaos ? this.updateErrorRate : 0.2)) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
+    }
+    if (pr.base_main_sha === this.mainSha) {
+      return { outcome: "updated", sha: pr.head_sha, observation: this.observationOf(pr) };
     }
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
