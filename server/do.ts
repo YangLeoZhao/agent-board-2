@@ -306,6 +306,13 @@ export class Factory {
         const r = db.exec("SELECT payload FROM events WHERE kind = 'InvariantViolated' ORDER BY seq DESC LIMIT 1")[0]!;
         return JSON.parse(r.payload as string);
       },
+      accountNote: (runner) => {
+        const r = db.exec(
+          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' ORDER BY seq DESC LIMIT 1",
+          [runner],
+        )[0];
+        return typeof r?.note === "string" ? r.note : null;
+      },
     };
   }
 

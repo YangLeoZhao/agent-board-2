@@ -4,8 +4,10 @@
 import { describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { FaultClass, FaultRow, TicketRow, Ts } from "../core/types.ts";
-import { alertDue, faultEvents, type Tables } from "./faults.ts";
-import { ALERT_RETRY_MS } from "./do.ts";
+import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultEvents, type Tables } from "./faults.ts";
+import { ALERT_RETRY_MS, Factory } from "./do.ts";
+import { rebuild } from "./store.ts";
+import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, gate } from "./test/world.ts";
 
 const MIN = 60_000;
@@ -497,6 +499,70 @@ describe("faultEvents", () => {
     expect(subjects([e(1, "PostStatus", "failed"), e(2, "Notify", "failed"), e(3, "Notify", "failed"), e(4, "RerunCi", "done")]))
       .toEqual(["effect:1", "effect:Notify"]);
     expect(subjects([e(2, "Notify", "failed")], [fault({ class: "effect-failed", subject: "effect:Notify", raised_seq: 10, acked_seq: 11, resolved_seq: 12 })])).toEqual([]);
+  });
+
+  test("model-account carries the runner's latest account note, bounds length, avoids duplicates, and rebuilds identically (#117)", async () => {
+    const w = await new World().start(2);
+    await w.send("MainObserved", w.github.main, "github");
+    const t1 = await w.create();
+    await w.approve(t1);
+    const tok1 = await w.lease(t1, 1);
+    const note1 = "Usage limit reached. Your limit will reset at 7pm (UTC).";
+    await w.send("JobReported", {
+      job: w.ticket(t1).job_id!, token: tok1, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: note1, usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+
+    const open1 = Object.values(w.state.faults).filter((f) => f.class === "model-account" && f.resolved_seq === null);
+    expect(open1).toHaveLength(1);
+    expect(open1[0]).toMatchObject({ class: "model-account", subject: "R1", detail: { runner: 1, note: note1 } });
+
+    // A second account result while the fault is open does not raise a second fault.
+    const t2 = await w.create();
+    await w.approve(t2);
+    const tok2 = await w.lease(t2, 2);
+    await w.send("JobReported", {
+      job: w.ticket(t2).job_id!, token: tok2, runner: 2,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "second runner note", usage: null },
+      observation: null, diff: null,
+    }, "runner:2");
+    await w.alarm();
+    expect(Object.values(w.state.faults).filter((f) => f.class === "model-account" && f.subject === "R1")).toHaveLength(1);
+
+    // After R1 recovers and hits a new account limit with a note over the bound, the new fault carries the truncated note.
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    expect(w.state.faults[open1[0]!.id]!.resolved_seq).not.toBe(null);
+
+    const t3 = await w.create();
+    await w.approve(t3);
+    const tok3 = await w.lease(t3, 1);
+    const longNote = "x".repeat(MODEL_ACCOUNT_NOTE_MAX + 123);
+    await w.send("JobReported", {
+      job: w.ticket(t3).job_id!, token: tok3, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: longNote, usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+
+    const open2 = Object.values(w.state.faults).filter((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null);
+    expect(open2).toHaveLength(1);
+    expect(open2[0]!.detail).toEqual({ runner: 1, note: "x".repeat(MODEL_ACCOUNT_NOTE_MAX) });
+
+    // Surrogate pair at the boundary is not split in half.
+    const withPair = "a".repeat(MODEL_ACCOUNT_NOTE_MAX - 1) + "\u{1F600}tail";
+    expect(boundAccountNote(withPair)).toBe("a".repeat(MODEL_ACCOUNT_NOTE_MAX - 1));
+
+    // Rebuild from the event log produces the exact same fault rows.
+    const fresh = memory();
+    const fInit = new Factory(fresh, { schema: SCHEMA, env: ENV, github: w.github, alerts: w.alerts, clock: w.clock, config_hash: w.state.factory.config_hash }, () => Promise.resolve());
+    await fInit.start();
+    rebuild(w.db, fresh, ENV);
+    expect(dump(fresh)).toBe(dump(w.db));
   });
 
 });

@@ -265,6 +265,19 @@ test("acknowledge sends one command, and the page shows the fault acknowledged",
   expect(o.errors).toEqual([]);
 });
 
+test("a model-account fault note containing markup is shown as plain text (#117)", async () => {
+  const raw = `<img src=x onerror="window.__xss=1"><b>Resets at 19:00 UTC</b>`;
+  await submit({ actor: "timer", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "model-account", subject: "R1", detail: { runner: 1, note: raw } } });
+  const fault = (await api("GET", "/faults")).faults.find((f: { class: string; subject: string }) => f.class === "model-account" && f.subject === "R1");
+  const o = await open();
+  const item = o.page.locator(`li.fault[data-fault="${fault.id}"]`);
+  const note = item.locator(".note");
+  expect((await note.textContent())?.trim()).toBe(raw);
+  expect(await item.locator("img, b, script").count()).toBe(0);
+  expect(await o.page.evaluate(() => (globalThis as unknown as { __xss?: unknown }).__xss)).toBeUndefined();
+  expect(o.errors).toEqual([]);
+});
+
 // The ticket approved, its build leased and reported as a push to PR `pr`, as World.push (server/test/world.ts) does.
 async function withPr(id: number, pr: number): Promise<void> {
   await api("POST", `/tickets/${id}/approve`, { spec_hash: (await api("GET", `/tickets/${id}`)).ticket.spec_hash });

@@ -193,6 +193,7 @@ CREATE TABLE events (
 );
 CREATE INDEX ticket_events ON events (ticket_id, seq);
 CREATE INDEX violations ON events (seq) WHERE kind = 'InvariantViolated';
+CREATE INDEX account_reports ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.result.failed_step') = 'account';
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
