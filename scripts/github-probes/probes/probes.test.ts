@@ -306,11 +306,49 @@ describe("15 .github/ is an owner path", () => {
   });
 });
 
-test("the fake sandbox refuses a CODEOWNERS line it cannot read, so no probe runs against an owner rule it ignores", async () => {
+test("the fake sandbox uses the real CODEOWNERS matcher and counts deletions under owner paths (#121)", async () => {
+  // General CODEOWNERS glob syntax (`* @leo`) is handled by server/github/codeowners.ts.
   const s = await fakeSandbox({ codeowners: "* @leo\n" });
   try {
-    await expect(probe(15).run(s.ctx)).rejects.toThrow(/answered 500.*the fake cannot read this CODEOWNERS/);
+    const o = await probe(15).run(s.ctx);
+    expect(o.observed).toMatchObject({ owners: ["leo"] });
   } finally {
     await s.close();
+  }
+
+  // Deleting an owned file (.github/workflows/ci.yml) triggers owner review in the fake sandbox.
+  const s2 = await fakeSandbox({ codeowners: "/.github/ @leo\n", workflowsWritable: true, ownersHiddenReads: 0 });
+  try {
+    const b = s2.ctx.builder;
+    await b.putFile("main", ".github/workflows/ci.yml", "name: ci\n", null);
+    const mainSha = (await b.getRef("main")).body.object.sha as string;
+    const branch = "delete-wf";
+    await b.createBranch(branch, mainSha);
+    const wfSha = (await b.getFile(".github/workflows/ci.yml", branch)).body.sha as string;
+    // S2: wrong blob sha on DELETE returns 409 and leaves the file intact.
+    const badDel = await b.deleteFile(branch, ".github/workflows/ci.yml", "0000000000000000000000000000000000000000");
+    expect(badDel.status).toBe(409);
+    await b.deleteFile(branch, ".github/workflows/ci.yml", wfSha);
+    const pr = await b.openPr(branch, "delete workflow");
+    const detail = await b.getPr(pr.body.number);
+    expect(detail.body.requested_reviewers.map((u: { login: string }) => u.login)).toEqual(["leo"]);
+  } finally {
+    await s2.close();
+  }
+
+  // S1: PR touching two owner paths with different owners requests the union of both owners.
+  const s3 = await fakeSandbox({ codeowners: "/a/ @alice\n/b/ @bob\n", ownersHiddenReads: 0 });
+  try {
+    const b = s3.ctx.builder;
+    const mainSha = (await b.getRef("main")).body.object.sha as string;
+    const branch = "two-owners";
+    await b.createBranch(branch, mainSha);
+    await b.putFile(branch, "a/one.txt", "1\n", null);
+    await b.putFile(branch, "b/two.txt", "2\n", null);
+    const pr = await b.openPr(branch, "touch two owned paths");
+    const detail = await b.getPr(pr.body.number);
+    expect(detail.body.requested_reviewers.map((u: { login: string }) => u.login).sort()).toEqual(["alice", "bob"]);
+  } finally {
+    await s3.close();
   }
 });
