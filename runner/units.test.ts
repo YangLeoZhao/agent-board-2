@@ -1,14 +1,16 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
-import { fillTemplate } from "./agent.ts";
-import { GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { fillTemplate, runAgent } from "./agent.ts";
+import { GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
-import { copyTree } from "./sandbox.ts";
+import { sleep } from "./main.ts";
+import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -79,6 +81,11 @@ describe("changedLines", () => {
     ]));
   });
 
+  test("an added line that reads like a file header is still a line", () => {
+    const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,3 @@\n x\n+++ b/other\n+y\n";
+    expect(changedLines(diff)).toEqual(new Map([["x", new Set([2, 3])]]));
+  });
+
   test("handles names with spaces (trailing tab) and C-quoted names", () => {
     const special = [
       "diff --git a/a file.txt b/a file.txt",
@@ -121,6 +128,7 @@ describe("parseReview", () => {
     ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x" }, { path: "new.ts", line: 2, text: "y" }] });
     ok({ verdict: "changes", findings: [{ path: "gone.ts", line: null, text: "do not delete" }, { path: "src/a.ts", line: null, text: "whole file" }] });
     ok({ verdict: "approve", findings: [] });
+    ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2000) }] });
   });
 
   test("refuses anything else", () => {
@@ -134,6 +142,9 @@ describe("parseReview", () => {
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "" }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2001) }] }));
     bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x", severity: 1 }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: 7 }] }));
+    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: ["x"] }] }));
+    bad(JSON.stringify({ verdict: "approve", findings: "" }));
   });
 });
 
@@ -144,6 +155,22 @@ describe("what goes into the sandbox", () => {
       expect(keepReview(p), p).toBe(false);
     }
     expect(keepBuild(".github/workflows/ci.yml")).toBe(true);
+  });
+
+  test("never a .git spelled with any character git's HFS+ check ignores", () => {
+    const ignored = [[0x200c, 0x200f], [0x202a, 0x202e], [0x206a, 0x206f], [0xfeff, 0xfeff]];
+    for (const [from, to] of ignored) {
+      for (let c = from!; c <= to!; c++) {
+        const p = `.g${String.fromCodePoint(c)}it/config`;
+        expect(keepBuild(p), c.toString(16)).toBe(false);
+      }
+    }
+  });
+
+  test("withheld names spelled with letters a case-insensitive file system folds onto them", () => {
+    for (const p of [".mcp.j\u017fon", ".claude/\u017fettings.json", ".claude/settings.local.j\u017fon", ".claude/\u017fettings.local.json"]) {
+      expect(keepBuild(p), p).toBe(false);
+    }
   });
 
   test("what a build prunes at the source, it rejects at every depth", () => {
@@ -190,6 +217,38 @@ describe("fillTemplate", () => {
   });
 });
 
+describe("runAgent", () => {
+  const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
+  const ran = (run: ExecResult) => runAgent({
+    work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+    copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+  } satisfies Sandbox, ["agent"], fill, "t", 1000);
+  const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
+  const line = (over: object = {}) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "r", num_turns: 5, usage, ...over });
+
+  test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
+    expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
+    expect((await ran({ code: 0, timedOut: true, stdout: line() })).ok).toBe(false);
+  });
+
+  test("usage is read only when every count, turns included, is a whole number of at least 0", async () => {
+    expect((await ran({ code: 0, timedOut: false, stdout: line() })).usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
+    for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
+  });
+});
+
+describe("sleep", () => {
+  test("leaves no listener on the signal, however it ends", async () => {
+    const stop = new AbortController();
+    for (let i = 0; i < 3; i++) await sleep(1, stop.signal);
+    expect(getEventListeners(stop.signal, "abort")).toEqual([]);
+    const s = sleep(60_000, stop.signal);
+    stop.abort();
+    await s;
+    expect(getEventListeners(stop.signal, "abort")).toEqual([]);
+  });
+});
+
 describe("loadedFromExit", () => {
   test("reads launchctl's exit code", () => {
     expect(loadedFromExit(0)).toBe(true);
@@ -201,6 +260,7 @@ describe("loadedFromExit", () => {
 describe("copyTree", () => {
   test("copies contents, the execute bit and links, never setuid or other mode bits", async () => {
     const dir = mkdtempSync(join(tmpdir(), "copy-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const src = join(dir, "src");
     mkdirSync(src);
     writeFileSync(join(src, "run"), "#!/bin/sh\n");
@@ -441,12 +501,12 @@ describe("CI log streaming, scrubbing, and caps", () => {
     const closedUrl = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`;
     await new Promise<void>((r) => closed.close(() => r()));
     try {
-      const pulls = new GitHubPulls(hangUrl, "owner/repo", "main", () => "ghs_tok");
+      const pulls = new GitHubPulls(hangUrl, "owner/repo", "main", () => "ghs_tok", new AbortController().signal, GITHUB_TIMEOUT_MS);
       // Per-call timeout rejects with JobLogError("timeout").
       await expect(pulls.jobLog(1, { timeoutMs: 100 })).rejects.toMatchObject({ reason: "timeout" });
 
       // Raw fetch network error is mapped to plain JobLogError("unavailable") with no raw message leaked.
-      const deadPulls = new GitHubPulls(closedUrl, "owner/repo", "main", () => "ghs_tok");
+      const deadPulls = new GitHubPulls(closedUrl, "owner/repo", "main", () => "ghs_tok", new AbortController().signal, GITHUB_TIMEOUT_MS);
       await expect(deadPulls.jobLog(1, { timeoutMs: 2_000 })).rejects.toMatchObject({
         reason: "unavailable",
         message: "unavailable",

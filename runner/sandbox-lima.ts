@@ -337,6 +337,7 @@ export class LimaSandbox implements Sandbox {
   }
 
   async copyIn(from: string, to: string, keep: Keep): Promise<void> {
+    if (this.destroyed) throw new Error("sandbox destroyed");
     const st = await lstat(from);
     if (st.isDirectory()) {
       const buf = packTar(await listTree(from, keep));
@@ -350,6 +351,7 @@ export class LimaSandbox implements Sandbox {
   }
 
   async copyOut(from: string, to: string, keep: Keep): Promise<void> {
+    if (this.destroyed) throw new Error("sandbox destroyed");
     const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
       const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [])), { maxStdout: this.deps.maxArchive });

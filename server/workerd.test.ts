@@ -3,8 +3,9 @@
 // SQLite is a stand-in elsewhere in these tests; here `durableSql` meets the real
 // `ctx.storage`: each refused constraint must be a ConstraintError, foreign keys
 // must be enforced, and `transactionSync` must roll back.
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -72,22 +73,36 @@ let mf: Miniflare;
 const call = async (q: object) => { const t = await (await mf.dispatchFetch("http://factory/", { method: "POST", body: JSON.stringify(q) })).text(); try { return JSON.parse(t); } catch { throw new Error(t); } };
 const exec = (query: string, params: unknown[] = []) => call({ op: "exec", query, params });
 
+// Miniflare makes its own directory under the temporary directory and, on dispose, removes it without
+// waiting, so the worker can exit first. It is made in one of ours, which afterAll removes.
+const tmp = mkdtempSync(join(tmpdir(), "workerd-test-"));
+
 beforeAll(async () => {
-  mf = new Miniflare({
-    modules: [
-      { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
-      ...[...modules("server/do.ts")].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
-    ],
-    modulesRoot: ROOT,
-    compatibilityDate: toml("compatibility_date") as string,
-    compatibilityFlags: toml("compatibility_flags") as string[],
-    durableObjects: { [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true } },
-    bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA },
-  });
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    mf = new Miniflare({
+      modules: [
+        { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
+        ...[...modules("server/do.ts")].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
+      ],
+      modulesRoot: ROOT,
+      compatibilityDate: toml("compatibility_date") as string,
+      compatibilityFlags: toml("compatibility_flags") as string[],
+      durableObjects: { [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true } },
+      bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA },
+    });
+  } finally {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+  }
   await call({ op: "submit", event: { actor: "owner:leo", ticket_id: null, dedup: null, kind: "RunnerRegistered", payload: { name: "r1", token_hash: "a".repeat(64) } } });
 });
 
-afterAll(() => mf.dispose());
+afterAll(async () => {
+  await mf.dispose();
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+});
 
 test("wrangler.toml binds the class it migrates to SQLite", () => {
   expect(toml("new_sqlite_classes", "[[migrations]]")).toEqual([CLASS]);

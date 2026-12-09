@@ -1,11 +1,11 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { cli } from "./cli.ts";
 import { fakeGitHub } from "./fake-github.ts";
 import type { Probe } from "./sandbox.ts";
+import { tempDir } from "../../core/test/temp.ts";
 
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const ENV = { PROBE_BUILDER_APP_KEY: KEY, PROBE_REVIEWER_APP_KEY: KEY };
@@ -32,7 +32,7 @@ async function io() {
     req.path.endsWith("/access_tokens") ? { status: 201, body: { token: `v1.${n++}` } } : { status: 204 },
   );
   close = gh.close;
-  const out = mkdtempSync(join(tmpdir(), "probes-cli-"));
+  const out = tempDir("probes-cli-");
   return { gh, out, io: { api: gh.url, out, log: () => {}, mask: () => {} } };
 }
 

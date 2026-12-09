@@ -3,7 +3,8 @@
 // Here the Access token is checked by workerd's own Web Crypto, and a runner takes a
 // lease, heartbeats and reports over HTTP.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { Miniflare } from "miniflare";
@@ -71,27 +72,40 @@ const owner = (method: string, path: string, body?: unknown, key = `k-${method}-
   send(method, path, { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": key }, body);
 const runner = (path: string, body: unknown) => send("POST", `/runner/${path}`, { authorization: `Bearer ${RUNNER_CREDENTIAL}` }, body);
 
+// Miniflare's own directory goes in one of ours, which afterAll removes (server/workerd.test.ts).
+const tmp = mkdtempSync(join(tmpdir(), "worker-test-"));
+
 beforeAll(async () => {
   const { privateKey, jwk } = await keyPair("k1");
   jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, CLAIMS);
   const auth = await ownerAuth(async () => [jwk]);
-  mf = new Miniflare({
-    modules: [
-      { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
-      ...[...modules(MAIN)].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
-    ],
-    modulesRoot: ROOT,
-    compatibilityDate: toml("compatibility_date") as string,
-    compatibilityFlags: toml("compatibility_flags") as string[],
-    durableObjects: { [toml("name", "[[durable_objects.bindings]]") as string]: { className: CLASS, useSQLite: true } },
-    bindings: {
-      CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: [jwk], OWNER_HASH: auth.token_hash,
-      ISSUER: auth.access.issuer, AUDIENCE: auth.access.audience, EMAIL: auth.access.email,
-    },
-  });
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    mf = new Miniflare({
+      modules: [
+        { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
+        ...[...modules(MAIN)].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
+      ],
+      modulesRoot: ROOT,
+      compatibilityDate: toml("compatibility_date") as string,
+      compatibilityFlags: toml("compatibility_flags") as string[],
+      durableObjects: { [toml("name", "[[durable_objects.bindings]]") as string]: { className: CLASS, useSQLite: true } },
+      bindings: {
+        CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: [jwk], OWNER_HASH: auth.token_hash,
+        ISSUER: auth.access.issuer, AUDIENCE: auth.access.audience, EMAIL: auth.access.email,
+      },
+    });
+  } finally {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+  }
 });
 
-afterAll(() => mf.dispose());
+afterAll(async () => {
+  await mf.dispose();
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+});
 
 test("the deployed module exports the class wrangler.toml binds", () => {
   expect(readFileSync(join(ROOT, MAIN), "utf8")).toMatch(new RegExp(`^export const ${CLASS} = `, "m"));

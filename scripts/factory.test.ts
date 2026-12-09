@@ -1,7 +1,7 @@
 // scripts/factory against a local HTTP server that records what it is sent.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -38,7 +38,10 @@ beforeAll(async () => {
   writeFileSync(join(dir, "token"), `${TOKEN}\n`);
   writeFileSync(join(dir, "body.md"), "Make it so.");
 });
-afterAll(() => new Promise<void>((r) => server.close(() => r())));
+afterAll(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+  rmSync(dir, { recursive: true, force: true });
+});
 beforeEach(() => {
   seen = [];
   status = 200;
