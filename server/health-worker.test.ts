@@ -13,6 +13,7 @@ interface MockIssue {
   title: string;
   body: string;
   state: "open" | "closed";
+  user: { login: string; type: string };
   comments: string[];
 }
 
@@ -51,7 +52,14 @@ class MockGitHub {
     }
     if (req.method === "POST" && url === "/repos/owner/alerts/issues") {
       const b = body as { title: string; body: string };
-      const issue: MockIssue = { number: this.nextNumber++, title: b.title, body: b.body, state: "open", comments: [] };
+      const issue: MockIssue = {
+        number: this.nextNumber++,
+        title: b.title,
+        body: b.body,
+        state: "open",
+        user: { login: "agent-board-reviewer[bot]", type: "Bot" },
+        comments: [],
+      };
       this.issues.push(issue);
       return send(201, { number: issue.number, title: issue.title });
     }
@@ -173,5 +181,45 @@ describe("health-worker (issue #24)", () => {
     expect(r.status).toBe("down");
     expect(r.action).toBe("opened");
     expect(gh.issues[0]!.body).toContain("HTTP 500");
+  });
+
+  test("ignores matching-title issues opened by non-bot/unverified authors", async () => {
+    const { gh, auth, getNow } = await setup();
+    // Third-party user opens a spoofed issue with the exact alert title.
+    gh.issues.push({
+      number: 99,
+      title: HEALTH_ALERT_TITLE,
+      body: "spoof",
+      state: "open",
+      user: { login: "stranger", type: "User" },
+      comments: [],
+    });
+
+    // When factory is down, checkHealth still opens its own alert instead of being suppressed.
+    const down = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: async () => new Response("down", { status: 503 }),
+    });
+    expect(down.action).toBe("opened");
+    expect(down.issue_number).toBe(1);
+
+    // When factory recovers, only the bot's own alert (#1) is closed; #99 is untouched.
+    const up = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: async () => new Response(JSON.stringify({ tick_at: getNow() }), { status: 200 }),
+    });
+    expect(up).toEqual({ status: "up", action: "closed", issue_number: 1 });
+    expect(gh.issues.find((i) => i.number === 99)!.state).toBe("open");
+    expect(gh.issues.find((i) => i.number === 1)!.state).toBe("closed");
   });
 });

@@ -18,6 +18,7 @@ export interface HealthCheckConfig {
   readonly auth: AppAuth;
   readonly now: () => number;
   readonly staleMs?: number;
+  readonly botLogin?: string;
   readonly fetchFn?: FetchFn;
 }
 
@@ -32,6 +33,13 @@ interface GitHubIssue {
   readonly number: number;
   readonly title: string;
   readonly pull_request?: unknown;
+  readonly user?: { readonly login?: string; readonly type?: string } | null;
+}
+
+function isOwnAlert(i: GitHubIssue, botLogin?: string): boolean {
+  if (i.pull_request !== undefined || i.title !== HEALTH_ALERT_TITLE) return false;
+  if (botLogin !== undefined) return i.user?.login === botLogin;
+  return i.user?.type === "Bot";
 }
 
 function splitRepo(repo: string): [string, string] {
@@ -96,7 +104,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
     repoPath("/issues?state=open&per_page=100"),
     (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
   );
-  const existing = openIssues.find((i) => i.pull_request === undefined && i.title === HEALTH_ALERT_TITLE);
+  const existing = openIssues.find((i) => isOwnAlert(i, cfg.botLogin));
 
   if (!probe.ok) {
     if (existing !== undefined) {
@@ -144,6 +152,7 @@ export interface HealthWorkerEnv {
   readonly REVIEWER_APP_ID: string;
   readonly REVIEWER_INSTALLATION_ID: string;
   readonly REVIEWER_PRIVATE_KEY_PEM: string;
+  readonly REVIEWER_BOT_LOGIN?: string;
 }
 
 export interface ScheduledEvent {
@@ -167,6 +176,7 @@ export default {
       mention: env.ALERTS_MENTION,
       auth,
       now,
+      ...(env.REVIEWER_BOT_LOGIN !== undefined ? { botLogin: env.REVIEWER_BOT_LOGIN } : {}),
     });
   },
 };
