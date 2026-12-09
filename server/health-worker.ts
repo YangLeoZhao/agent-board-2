@@ -130,7 +130,9 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
       const acked = closedIssues.find((i) => {
         if (!isOwnAlert(i, cfg.botLogin) || typeof i.closed_at !== "string") return false;
         const closedMs = Date.parse(i.closed_at);
-        return Number.isFinite(closedMs) && closedMs >= probe.tickAt!;
+        // Recovery closes only happen while tick_at is still fresh (closedMs <= tickAt + staleMs);
+        // an owner closing an outage alert always happens after the outage started (> tickAt + staleMs).
+        return Number.isFinite(closedMs) && closedMs > probe.tickAt! + staleMs;
       });
       if (acked !== undefined) {
         return { status: "down", action: "acked", issue_number: acked.number, reason: probe.reason };

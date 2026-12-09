@@ -289,5 +289,29 @@ describe("health-worker (issue #24)", () => {
     expect(second.status).toBe("down");
     expect(second.action).toBe("acked");
     expect(gh.issues).toHaveLength(1);
+
+    // Recovery closure (closed_at <= tick_at + staleMs) must NOT suppress a new outage if the alarm stops right after recovery.
+    gh.issues = [
+      {
+        number: 1,
+        title: HEALTH_ALERT_TITLE,
+        body: "prior outage",
+        state: "closed",
+        closed_at: new Date(staleTick + 60_000).toISOString(),
+        user: { login: "agent-board-reviewer[bot]", type: "Bot" },
+        comments: [],
+      },
+    ];
+    const afterRecovery = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      auth,
+      now: getNow,
+      fetchFn: async () => Response.json({ tick_at: staleTick }),
+    });
+    expect(afterRecovery.status).toBe("down");
+    expect(afterRecovery.action).toBe("opened");
+    expect(gh.issues).toHaveLength(2);
   });
 });
