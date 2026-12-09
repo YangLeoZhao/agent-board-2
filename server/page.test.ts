@@ -3,17 +3,18 @@
 // Cloudflare Access stands: it adds the owner's Access token to every request the
 // browser makes. Each command button is pressed twice at once, and the server's answer is
 // held while the page is checked: one command is sent, and nothing shows as done.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Request } from "playwright-core";
-import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
+import { type Browser, type BrowserContext, type Locator, type Page, type Request } from "playwright-core";
+import { afterAll, beforeAll, expect, onTestFinished, test as vitest, vi } from "vitest";
 import { specHash } from "../core/step.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { CLAIMS, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
 import { SCHEMA } from "./test/harness.ts";
+import { launchBrowser } from "./test/browser.ts";
 import { ROOT, modules } from "./test/modules.ts";
 import { ENV, gate } from "./test/world.ts";
 
@@ -55,7 +56,9 @@ export class ${CLASS} extends w.FactoryObject {
 let mf: Miniflare;
 let origin: string;
 let jwt: string;
-let browser: Browser;
+// Without a browser the page's tests are skipped, except in CI, where that fails (server/test/browser.ts).
+const browser = await launchBrowser();
+const test = browser === null ? vitest.skip : vitest;
 let keyNo = 0;
 // Miniflare's own directory goes in one of ours, which afterAll removes (server/workerd.test.ts).
 const tmp = mkdtempSync(join(tmpdir(), "page-test-"));
@@ -100,8 +103,6 @@ beforeAll(async () => {
     else process.env.TMPDIR = outer;
   }
   origin = (await mf.ready).origin;
-  // The browser bundled with playwright-core where it is installed; else the machine's Chrome (CI's runner image has one).
-  browser = await chromium.launch(existsSync(chromium.executablePath()) ? {} : { channel: "chrome" });
 });
 
 afterAll(async () => {
@@ -120,7 +121,7 @@ interface Opened {
 }
 
 async function open(options: { signedIn?: boolean; width?: number } = {}): Promise<Opened> {
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await browser!.newContext({
     viewport: { width: options.width ?? 1000, height: 800 },
     extraHTTPHeaders: options.signedIn === false ? {} : { "cf-access-jwt-assertion": jwt },
   });
@@ -340,4 +341,23 @@ test("at a phone's width nothing overflows sideways, and every button can be pre
   const shot = process.env.PAGE_SCREENSHOT;
   await o.page.screenshot({ path: shot ?? join(tempDir("page-"), "phone.png"), fullPage: true });
   expect(o.errors).toEqual([]);
+});
+
+vitest("which browser: the bundled one if present, else Chrome; none fails in CI and skips elsewhere", async () => {
+  const fake = {} as Browser;
+  const said: string[] = [];
+  const tried: unknown[] = [];
+  const finder = (ci: boolean, has: boolean, works: boolean) => ({
+    ci, bundled: "/b/chrome", has: () => has, say: (l: string) => void said.push(l),
+    launch: async (o: object) => (tried.push(o), works ? fake : Promise.reject(new Error("Executable doesn't exist\nmore"))),
+  });
+  expect(await launchBrowser(finder(true, true, true))).toBe(fake);
+  expect(await launchBrowser(finder(true, false, true))).toBe(fake);
+  expect(tried).toEqual([{}, { channel: "chrome" }]);
+  await expect(launchBrowser(finder(true, false, false))).rejects.toThrow(
+    "no browser for the status page's test: looked for playwright-core's Chromium at /b/chrome, then the installed Google Chrome; the installed Google Chrome (channel \"chrome\") failed: Executable doesn't exist");
+  expect(said).toEqual([]);
+  expect(await launchBrowser(finder(false, false, false))).toBeNull();
+  expect(said).toHaveLength(1);
+  expect(said[0]).toMatch(/^SKIPPED server\/page\.test\.ts: no browser for the status page's test: looked for /);
 });
