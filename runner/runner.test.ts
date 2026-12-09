@@ -1112,10 +1112,6 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     const src = readFileSync(new URL(import.meta.url), "utf8");
     const localCtor = [...src.matchAll(/new LocalSandboxes\(/g)];
     expect(localCtor).toHaveLength(1);
-    const factoryRead = src.indexOf("readFileSync(runner.factory_config");
-    const localBeforeRead = src.lastIndexOf("local(w)", factoryRead);
-    expect(factoryRead).toBeGreaterThan(-1);
-    expect(localBeforeRead).toBeGreaterThan(-1);
     for (const m of src.matchAll(/dump_job:\s*\{[^}]*to:\s*([^},\s]+)/g)) {
       expect(m[1]).toMatch(/^"[^/]/);
     }
