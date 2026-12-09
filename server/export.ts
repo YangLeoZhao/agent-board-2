@@ -209,17 +209,16 @@ export async function restoreFromExport(
     throw new Error(`restoreFromExport: invalid ${UNLOGGED_KEY} seq`);
   }
 
-  const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-  // Refuse incomplete exports: events must be contiguous 1..unlogged.seq with no gaps or missing tail.
+  const ordered = [...bySeq.values()].filter((e) => e.seq <= unlogged.seq).sort((a, b) => a.seq - b.seq);
+  // Refuse incomplete exports: events 1..unlogged.seq must all be present and contiguous.
+  // Extra events with seq > unlogged.seq (from an interrupted later export) are ignored so
+  // the last published snapshot remains restorable.
   for (let i = 0; i < unlogged.seq; i++) {
     const expected = i + 1;
     const got = ordered[i]?.seq;
     if (got !== expected) {
       throw new Error(`restoreFromExport: missing event seq ${expected} (expected 1..${unlogged.seq}, got ${ordered.length} events)`);
     }
-  }
-  if (ordered.length !== unlogged.seq) {
-    throw new Error(`restoreFromExport: event count ${ordered.length} exceeds ${UNLOGGED_KEY} seq ${unlogged.seq}`);
   }
 
   replayLoggedEvents(into, env, ordered);

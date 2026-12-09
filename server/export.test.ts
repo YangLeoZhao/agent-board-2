@@ -261,6 +261,17 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
       if (k !== chunks[2]) noLast.objects.set(k, v);
     }
     await expect(restoreFromExport(noLast, memory(), SCHEMA, w.factory.x.env)).rejects.toThrow(/missing event seq/);
+
+    // Extra uncommitted chunk past unlogged.seq (export crashed before publishing unlogged.json) -> restores cleanly to unlogged.seq.
+    const exportedSeq = (JSON.parse((await bucket.get("unlogged.json"))!) as { seq: number }).seq;
+    await w.create();
+    const partial = new MemoryBucket();
+    for (const [k, v] of bucket.objects) partial.objects.set(k, v);
+    const extraRow = w.db.exec("SELECT * FROM events ORDER BY seq DESC LIMIT 1")[0]!;
+    const extraSeq = String(extraRow.seq).padStart(12, "0");
+    await partial.put(`events/${extraSeq}-${extraSeq}.ndjson`, JSON.stringify(extraRow) + "\n");
+    const restored = await restoreFromExport(partial, memory(), SCHEMA, w.factory.x.env);
+    expect(restored.events).toBe(exportedSeq);
   });
 
   test("Factory.alarm() runs scheduled incremental export on cadence, retries on failure, and reports export status on /healthz (S3)", async () => {
