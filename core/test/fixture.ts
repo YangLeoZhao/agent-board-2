@@ -48,6 +48,7 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
     merged: false,
     merge_sha: null,
     base_ref: s.config.repo.main,
+    head_ref: t.branch ?? "none",
     head_sha: head,
     main_sha: s.factory.main_sha ?? sha("m0"),
     behind_by: t.up_to_date ? 0 : 1,

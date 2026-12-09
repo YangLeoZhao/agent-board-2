@@ -840,6 +840,9 @@ function apply(c: Ctx): void {
       need(("pushed" in result) === (j.kind === "build"), "invalid");
       const m = outcomeOf(j, t, result, diff);
       need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
+      // A first push names the PR it opened, from the runner: it counts only if that PR is on the
+      // job's branch and its head is the pushed commit. Later pushes are bound to the ticket's PR below.
+      need(m.outcome !== "pushed" || t.pr === "open" || (o!.head_ref === j.inputs.branch && o!.head_sha === (result as BuildResult).pushed), "invalid");
       need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: e.payload.token, out: m.out }));
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
       const x: Extra =

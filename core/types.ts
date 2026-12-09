@@ -324,6 +324,7 @@ export interface Observation {
   merged: boolean;
   merge_sha: Sha | null;
   base_ref: string;
+  head_ref: string; // the PR's head branch: a first push must be on its job's
   head_sha: Sha;
   main_sha: Sha;
   behind_by: number;

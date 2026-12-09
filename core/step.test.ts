@@ -639,6 +639,19 @@ describe("rejections", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "review", env_used: 1 });
   });
 
+  test("a later push is taken even when someone pushed on top before the reading: only a first push names its PR", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t, sha("abc"));
+    run.lease(t);
+    run.review(t, "changes");
+    expect(run.ticket(t)).toMatchObject({ phase: "build", pr: "open" });
+    run.lease(t);
+    const r = run.push(t, sha("x"), { head_sha: sha("y"), head_ref: "someone/else" });
+    expect(r.rejected).toBe(null);
+    expect(r.actions.slice(0, 2)).toEqual(["Deliver", "BuildPush"]);
+  });
+
   test("a review whose findings come with no diff to check them against is no verdict", () => {
     const run = new Run();
     const t = run.create();

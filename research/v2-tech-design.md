@@ -597,6 +597,7 @@ through the GitHub API. It is the only way GitHub facts enter the factory.
   "state": "open" | "closed",
   "merged": false, "merge_sha": null,
   "base_ref": "main",
+  "head_ref": "factory/T12-1",
   "head_sha": "<sha>",
   "main_sha": "<sha>",
   "behind_by": 0,
@@ -609,6 +610,9 @@ through the GitHub API. It is the only way GitHub facts enter the factory.
 ```
 
 A head with no checks reported yet reads as `pending`, by the rule of §10.2.
+`head_ref` binds a first push to its ticket: a build's first report names the PR
+it opened, and `step` takes it only if that PR is on the job's branch and its head
+is the pushed commit. Later pushes are bound by the ticket's own `pr_number`.
 `owner_review` is null unless the latest review by a code owner is an approval.
 
 An observation is complete or it is not used: if any API call it needs fails,

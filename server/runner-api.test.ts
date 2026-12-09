@@ -602,6 +602,33 @@ describe("report", () => {
     });
   });
 
+  test("a first build naming another ticket's open PR is invalid, and attaches nothing", async () => {
+    const w = await world();
+    const a = await w.create();
+    const b = await w.create();
+    await w.approve(a);
+    await w.lease(a, 2);
+    await w.push(a); // a's PR is open, numbered 50 + a, on a's branch
+    await w.approve(b);
+    const g = await lease(1);
+    expect(await report(g.job, g.token, pushed(w.ticket(a).head_sha!, 50 + a))).toEqual({ accepted: false, reason: "invalid" });
+    expect(w.events("JobReported").at(-1)).toMatchObject({ rejected: "invalid", actions: [] });
+    expect(w.ticket(b)).toMatchObject({ phase: "build", pr: "none", pr_number: null });
+    expect(w.ticket(a)).toMatchObject({ pr: "open", pr_number: 50 + a });
+    expect(w.state.factory.halted).toBe(false);
+  });
+
+  test("a first build whose PR is on its branch but at another commit is invalid", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const g = await lease();
+    w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("someone-else") }));
+    expect(w.github.pr(77).head_ref).toBe(g.inputs.branch);
+    expect(await report(g.job, g.token, pushed(sha("h"), 77))).toEqual({ accepted: false, reason: "invalid" });
+    expect(w.ticket(t)).toMatchObject({ phase: "build", pr: "none" });
+  });
+
   test("a report whose transition breaks an invariant is rolled back, halts the factory, and is answered invalid, then and again", async () => {
     const w = await world();
     const a = await w.create();
@@ -611,11 +638,12 @@ describe("report", () => {
     await w.push(a); // a's PR is open, numbered 50 + a
     await w.approve(b);
     const g = await lease(1);
-    // b's runner reports a push to a's PR: two tickets would hold one open PR.
-    expect(await report(g.job, g.token, pushed(w.ticket(a).head_sha!, 50 + a))).toEqual({ accepted: false, reason: "invalid" });
+    // GitHub answers for a's PR number with a PR on b's branch at b's push: two tickets would hold one open PR.
+    w.github.prs.set(50 + a, { ...w.github.pr(50 + a), head_ref: w.ticket(b).branch!, head_sha: sha("hb") });
+    expect(await report(g.job, g.token, pushed(sha("hb"), 50 + a))).toEqual({ accepted: false, reason: "invalid" });
     expect(w.events("JobReported").at(-1)).toMatchObject({ rejected: "invariant" });
     expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "invariant" });
     expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token });
-    expect(await report(g.job, g.token, pushed(w.ticket(a).head_sha!, 50 + a))).toEqual({ accepted: false, reason: "invalid" });
+    expect(await report(g.job, g.token, pushed(sha("hb"), 50 + a))).toEqual({ accepted: false, reason: "invalid" });
   });
 });
