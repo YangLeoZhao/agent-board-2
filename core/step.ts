@@ -376,13 +376,15 @@ class Ctx {
 
   private concrete(action: TicketAction, t0: TicketRow, t: TicketRow, s1: T.TicketState, args: readonly TicketArg[], x: Extra): TicketRow {
     const { ts } = this.e;
+    const redMain = (mainSha: Sha | null = this.factory.main_sha, upToDate = true) =>
+      this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, rev_fp: null, rev_job_id: null, pinned_sha: null,
-      owner_review_sha: null,
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
+      rev_fp: null, rev_job_id: null, pinned_sha: null, owner_review_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
-      return { ...r, ci_since: ts };
+      return { ...r, ci_since: ts, ci_red: redMain() };
     };
     switch (action) {
       case "Approve": {
@@ -399,7 +401,7 @@ class Ctx {
       }
       case "Edit": {
         const { title, body } = x.edit!;
-        t = { ...t, title, body, spec_hash: specHash(title, body), version: t.version + 1 };
+        t = { ...t, title, body, spec_hash: specHash(title, body), version: t.version + 1, ci_red: false };
         break;
       }
       case "OwnerApprove":
@@ -425,7 +427,13 @@ class Ctx {
         if (s1.ci === "pending") t = rerun(t);
         break;
       case "Baseline":
-        t = { ...t, ci_since: null };
+        t = { ...t, ci_since: null, ci_red: false };
+        break;
+      case "CiPass":
+      case "CiBlame":
+      case "PrClosed":
+      case "Stop":
+        t = { ...t, ci_red: false };
         break;
       case "SlotGrant":
         t = { ...t, observe_due: ts }; // read the PR now: the merge decision waits for a reading after the grant
@@ -433,6 +441,8 @@ class Ctx {
       case "UpdateBranch":
         if (args[0] !== "conflict") {
           t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null), rev_fp: t0.rev_fp, rev_job_id: t0.rev_job_id, owner_review_sha: s1.ownerOk ? t0.owner_review_sha : null };
+        } else {
+          t = { ...t, ci_red: false };
         }
         break;
       case "RequestMerge":
@@ -526,7 +536,7 @@ class Ctx {
       if (r === null) continue;
       switch (r.action) {
         case "OtherPush":
-          this.ticketAction(id, "OtherPush", [r.head], { reading: r });
+          this.ticketAction(id, "OtherPush", [r.head], { reading: r, main_sha: o.main_sha });
           break;
         case "CIDone":
           this.ticketAction(id, "CIDone", [r.result], { runs: r.runs });
@@ -599,8 +609,16 @@ function settle(c: Ctx, id: TicketId): void {
     const t = c.ticket(id);
     if (t.effect_id !== null) return; // waiting on a branch update or a merge call
     const on = enabledFactoryActions(abstract(t, c.factory, c.jobOf(t)));
-    if (on.length > 1) throw new Error(`settle: T${id} has ${on.join(" and ")} enabled at once`);
-    const choice = on[0];
+    let choice: Choice | undefined;
+    if (on.length === 2 && on.includes("CiRetry") && on.includes("Update")) {
+      // A first CI failure on a behind head updates from fixed main if CI was
+      // in flight during a red-main baseline; otherwise it gets one free CiRetry.
+      choice = t.ci_red ? "Update" : "CiRetry";
+    } else if (on.length > 1) {
+      throw new Error(`settle: T${id} has ${on.join(" and ")} enabled at once`);
+    } else {
+      choice = on[0];
+    }
     if (choice === undefined) {
       if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
         c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
@@ -636,10 +654,26 @@ function settle(c: Ctx, id: TicketId): void {
           }
           return;
         }
-        c.ticketAction(id, f.baseline === "green" ? "CiBlame" : "Baseline", [], { haltReason: "baseline" });
+        if (f.baseline === "green") {
+          c.ticketAction(id, "CiBlame");
+        } else {
+          c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+          taintPendingCi(c);
+        }
         break;
       default:
         c.ticketAction(id, choice);
+    }
+  }
+}
+
+// Mark open tickets whose CI is still in flight when main is observed red so
+// that if their stale run fails after main is fixed and resumed, they update
+// from fixed main instead of taking CiRetry on the stale head (#87).
+function taintPendingCi(c: Ctx): void {
+  for (const t of Object.values(c.tickets)) {
+    if (t.phase === "ci" && t.pr === "open" && t.ci === "pending" && !t.ci_red) {
+      c.tickets[t.id] = { ...t, ci_red: true };
     }
   }
 }
@@ -715,7 +749,7 @@ function apply(c: Ctx): void {
         max_work: 0, max_env: 0, work_used: 0, env_used: 0,
         pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
         owner_lane: false, owner_ok: false, owner_review_sha: null, observed_at: null, observed_seq: null, observe_due: null,
-        ci: "none", ci_retried: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
+        ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
         rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
       };
       return;
@@ -813,7 +847,7 @@ function apply(c: Ctx): void {
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
       const x: Extra =
         m.action === "BuildPush"
-          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp }
+          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp, main_sha: o!.main_sha }
           : m.action === "ReviewChanges"
             ? { review: { job: j.id, findings: (result as ReviewResult).findings } }
             : {};
@@ -869,7 +903,10 @@ function apply(c: Ctx): void {
       const moved = f.main_sha !== null && main_sha !== f.main_sha;
       c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha };
       if (moved) c.staleCiReadings();
-      if (baseline === "red" && !c.factory.halted) c.factoryAction("Halt", "baseline");
+      if (baseline === "red") {
+        taintPendingCi(c);
+        if (!c.factory.halted) c.factoryAction("Halt", "baseline");
+      }
       if (baseline !== f.baseline || main_sha !== f.baseline_sha) settleAll(c);
       break;
     }
@@ -883,7 +920,7 @@ function apply(c: Ctx): void {
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
       if (may && e.payload.outcome === "updated" && o.diff_fp === t.diff_fp) {
         c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
-          head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp,
+          head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
       } else if (may && e.payload.outcome === "conflict") {
         c.ticketAction(t.id, "UpdateBranch", ["conflict"], { main_sha: o.main_sha });
