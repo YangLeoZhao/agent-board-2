@@ -131,7 +131,7 @@ export class Run {
   lease(id: TicketId, runner = 1): number {
     const j = this.jobOf(id);
     const token = this.state.factory.next_token;
-    this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha });
+    this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha, main_sha: this.state.factory.main_sha });
     return token;
   }
 

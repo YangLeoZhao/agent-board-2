@@ -47,7 +47,7 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     if (job?.state === "queued") {
       out.push([4, () => run.send("LeaseGranted", {
         job: job.id, runner: 1 + g.int(3), token: g.chance(0.95) ? s.factory.next_token : s.factory.next_token + 1,
-        head_at_lease: t.head_sha,
+        head_at_lease: t.head_sha, main_sha: g.chance(0.95) ? s.factory.main_sha : sha(fresh()),
       })]);
     }
     if (job?.state === "leased") {

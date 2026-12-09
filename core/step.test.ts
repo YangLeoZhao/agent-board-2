@@ -459,7 +459,8 @@ describe("6.7 the owner intervenes", () => {
     run.push(a, sha("abc"));
     run.approve(b);
     expect(run.send("Halted", { reason: "owner", note: null }).actions).toEqual(["Halt"]);
-    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null }).rejected).toBe("not-enabled");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: sha("old") }).rejected).toBe("invalid");
+    expect(run.send("LeaseGranted", { job: run.jobOf(b).id, runner: 2, token: run.state.factory.next_token, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBe("not-enabled");
     expect(waitingOn(run.ticket(b), run.state.factory, run.jobOf(b), [run.state.runners[1]!])).toEqual({ on: "owner:resume", detail: "owner" });
     expect(run.ci(a, "fail", [1]).actions).toEqual(["CIDone"]);
     expect(run.ticket(a)).toMatchObject({ ci: "fail", ci_retried: false });

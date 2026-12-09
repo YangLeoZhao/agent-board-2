@@ -815,11 +815,11 @@ function apply(c: Ctx): void {
     }
     // ------------------------------------------------ runners and timers
     case "LeaseGranted": {
-      const { job: jid, runner: rid, token, head_at_lease } = e.payload;
+      const { job: jid, runner: rid, token, head_at_lease, main_sha } = e.payload;
       const j = c.job(jid);
       const r = c.runners[rid];
       need(r !== undefined, "invalid");
-      need(token === c.factory.next_token && head_at_lease === c.ticket(j.ticket_id).head_sha, "invalid");
+      need(token === c.factory.next_token && head_at_lease === c.ticket(j.ticket_id).head_sha && main_sha === c.factory.main_sha, "invalid");
       need(r!.enabled && !r!.limited && !c.factory.halted);
       need(c.leaseAction(jid, "Lease", rid));
       return;

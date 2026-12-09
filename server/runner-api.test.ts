@@ -7,6 +7,8 @@ import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
+import { Factory } from "./do.ts";
+import { SCHEMA } from "./test/harness.ts";
 import { ENV, World, credential, gate } from "./test/world.ts";
 
 interface Reply {
@@ -147,7 +149,7 @@ describe("lease", () => {
       github: { token: "gh-build-1", expires: w.github.expires }, heartbeat_s: ENV.config.timers.heartbeat_s,
     });
     expect(j).toMatchObject({ state: "leased", runner_id: 1 });
-    expect(w.events().at(-1)).toMatchObject({ kind: "LeaseGranted", actor: "runner:1", rejected: null });
+    expect(w.events().at(-1)).toMatchObject({ kind: "LeaseGranted", actor: "runner:1", rejected: null, payload: { main_sha: g.main_sha } });
     expect(w.state.runners[1]!.last_seen_at).toBe(w.clock.now());
   });
 
@@ -164,6 +166,26 @@ describe("lease", () => {
     const second = await lease(3);
     expect([second.kind, second.inputs.ticket.id]).toEqual(["build", a]);
     expect(w.github.calls.filter((x) => x.method === "mintToken").map((x) => x.arg)).toEqual(["review", "build"]);
+  });
+
+  test("the grant names main as the lease recorded it, even if main moves before the answer", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    const { apply } = await import("./store.ts");
+    let moveMain = false;
+    const f = new Factory(w.db, { github: w.github, alerts: w.alerts, clock: w.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64) },
+      async () => {
+        if (!moveMain) return;
+        moveMain = false; // another request's event, while the lease's submit waits on its alarm
+        apply(w.db, ENV, { ts: w.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload: { main_sha: sha("m1"), ci: "pass" } });
+      });
+    api = new RunnerApi(f);
+    const before = w.state.factory.main_sha;
+    moveMain = true;
+    const g = await lease();
+    expect(w.state.factory.main_sha).toBe(sha("m1"));
+    expect(g.main_sha).toBe(before);
+    expect(w.events("LeaseGranted").at(-1)!.payload.main_sha).toBe(before);
   });
 
   test("a review's grant names the head it reviews", async () => {
@@ -213,6 +235,18 @@ describe("lease", () => {
     await w.alarm();
     expect((await reply).status).toBe(204);
     expect(w.factory.nextAlarm()).toBe(until + 15_000);
+  });
+
+  test("a wait whose alarm cannot be set fails, and leaves nothing to hold the next alarm", async () => {
+    const w = await world();
+    let failing = true;
+    const f = new Factory(w.db, { github: w.github, alerts: w.alerts, clock: w.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64) },
+      async () => { if (failing) throw new Error("setAlarm failed"); });
+    const until = w.clock.now() + 25_000;
+    await expect(f.changed(until)).rejects.toThrow("setAlarm failed");
+    failing = false;
+    w.clock.t = until + 1;
+    expect(f.nextAlarm()).toBe(w.clock.now() + 15_000);
   });
 
   test("a job queued while a lease request waits is granted to it at once", async () => {
@@ -271,6 +305,9 @@ describe("lease", () => {
     const r = await p;
     expect(r.body.inputs.ticket.id).toBe(b);
     expect(w.state.jobs[r.body.job]).toMatchObject({ state: "leased", runner_id: 1, token: r.body.token });
+    // The lost try is recorded, refused, with no job_id: the lease's main is looked up by job_id (leasedMain).
+    expect(w.db.exec("SELECT json_extract(payload, '$.job') AS job, job_id FROM events WHERE kind = 'LeaseGranted' AND rejected IS NOT NULL"))
+      .toEqual([{ job: w.ticket(a).job_id, job_id: null }]);
     expect(w.github.count("mintToken")).toBe(2);
   });
 
@@ -461,11 +498,12 @@ describe("report", () => {
     expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }, 1)).toEqual({ accepted: true });
   });
 
-  test("a result of the other kind is invalid", async () => {
+  test("a review's result on a build job reads no diff, and is invalid", async () => {
     const w = await world();
     await w.approve(await w.create());
     const g = await lease();
-    expect(await report(g.job, g.token, reviewed(sha("h"), "approve", []))).toEqual({ accepted: false, reason: "invalid" });
+    expect(await report(g.job, g.token, reviewed(sha("h"), "changes", [{ path: "a", line: 1, text: "x" }]))).toEqual({ accepted: false, reason: "invalid" });
+    expect(w.github.count("changedLines")).toBe(0);
   });
 
   describe("a review", () => {
@@ -474,7 +512,7 @@ describe("report", () => {
       const t = await w.create();
       await toReview(w, t);
       const g = await lease(2);
-      w.github.diffs.set(g.head_at_lease!, [{ path: "src/a.ts", lines: [3, 4] }, { path: "img.png", lines: [] }]);
+      w.github.diffs.set(`${g.main_sha}..${g.head_at_lease}`, [{ path: "src/a.ts", lines: [3, 4] }, { path: "img.png", lines: [] }]);
       return { w, t, g };
     }
 
@@ -482,8 +520,8 @@ describe("report", () => {
       const { w, t, g } = await reviewing();
       const findings = [{ path: "src/a.ts", line: 4, text: "x" }, { path: "img.png", line: null, text: "y" }];
       expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", findings), 2)).toEqual({ accepted: true });
-      expect(w.events().at(-1)).toMatchObject({ actions: ["Deliver", "ReviewChanges"], payload: { diff: w.github.diffs.get(g.head_at_lease!) } });
-      expect(w.github.calls.filter((c) => c.method === "changedLines").map((c) => c.arg)).toEqual([g.head_at_lease]);
+      expect(w.events().at(-1)).toMatchObject({ actions: ["Deliver", "ReviewChanges"], payload: { diff: w.github.diffs.get(`${g.main_sha}..${g.head_at_lease}`) } });
+      expect(w.github.calls.filter((c) => c.method === "changedLines").map((c) => c.arg)).toEqual([`${g.main_sha}..${g.head_at_lease}`]);
       expect(w.ticket(t).phase).toBe("build");
     });
 
@@ -503,6 +541,41 @@ describe("report", () => {
       const { w, g } = await reviewing();
       expect(await report(g.job, g.token, reviewed("", "approve", []), 2)).toEqual({ accepted: true });
       expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewEnvFail"]);
+    });
+
+    test.each([
+      ["a line the leased diff adds is taken", 3, ["Deliver", "ReviewChanges"]],
+      ["a line only today's diff adds is a failed session", 7, ["Deliver", "ReviewEnvFail"]],
+    ])("after main moves during the session, %s: the diff is read against main as the lease named it", async (_, line, actions) => {
+      const { w, g } = await reviewing();
+      const moved = sha("m1");
+      await w.send("MainObserved", { main_sha: moved, ci: "pass" }, "github");
+      expect(w.state.factory.main_sha).toBe(moved);
+      w.github.diffs.set(`${moved}..${g.head_at_lease}`, [{ path: "src/a.ts", lines: [7] }]);
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", [{ path: "src/a.ts", line, text: "x" }]), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions.slice(0, 2)).toEqual(actions);
+      expect(w.github.calls.filter((c) => c.method === "changedLines").map((c) => c.arg)).toEqual([`${g.main_sha}..${g.head_at_lease}`]);
+    });
+
+    test("leased a second time after main moved, is read against the main of its own lease", async () => {
+      const { w, g } = await reviewing();
+      w.clock.advance(120_000);
+      await w.alarm(); // the first lease expires
+      const moved = sha("m1");
+      await w.send("MainObserved", { main_sha: moved, ci: "pass" }, "github");
+      const again = await lease(2);
+      expect([again.job, again.main_sha]).toEqual([g.job, moved]);
+      w.github.diffs.set(`${moved}..${g.head_at_lease}`, [{ path: "src/a.ts", lines: [7] }]);
+      expect(await report(again.job, again.token, reviewed(g.head_at_lease!, "changes", [{ path: "src/a.ts", line: 7, text: "x" }]), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions.slice(0, 2)).toEqual(["Deliver", "ReviewChanges"]);
+    });
+
+    test("a build's result on a review job reads no PR, and is invalid", async () => {
+      const { w, g } = await reviewing();
+      const reads = w.github.count("observePr"); // the build's, before the review
+      w.github.failures.observePr = 1;
+      expect(await report(g.job, g.token, pushed(sha("h"), 77), 2)).toEqual({ accepted: false, reason: "invalid" });
+      expect(w.github.count("observePr")).toBe(reads);
     });
 
     test("with no findings reads no diff", async () => {

@@ -116,13 +116,13 @@ export class FakeGitHub implements GitHubPort {
     if (this.loseStatusResponse) await new Promise(() => undefined);
   }
 
-  // The lines each head changes, as a review's findings are checked against them.
-  readonly diffs = new Map<Sha, ChangedFile[]>();
+  // The lines each head changes against each base, by `<base>..<head>`, as a review's findings are checked against them.
+  readonly diffs = new Map<string, ChangedFile[]>();
 
-  async changedLines(head: Sha): Promise<ChangedFile[]> {
-    await this.enter("changedLines", head);
-    const d = this.diffs.get(head);
-    if (d === undefined) throw new Error(`no diff for ${head}`);
+  async changedLines(base: Sha, head: Sha): Promise<ChangedFile[]> {
+    await this.enter("changedLines", `${base}..${head}`);
+    const d = this.diffs.get(`${base}..${head}`);
+    if (d === undefined) throw new Error(`no diff for ${base}..${head}`);
     return structuredClone(d);
   }
 
@@ -267,7 +267,7 @@ export class World {
   async lease(id: TicketId, runner = 1): Promise<number> {
     const t = this.ticket(id);
     const token = this.state.factory.next_token;
-    await this.send("LeaseGranted", { job: t.job_id!, runner, token, head_at_lease: t.head_sha }, `runner:${runner}`);
+    await this.send("LeaseGranted", { job: t.job_id!, runner, token, head_at_lease: t.head_sha, main_sha: this.state.factory.main_sha }, `runner:${runner}`);
     return token;
   }
 

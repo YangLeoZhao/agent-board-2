@@ -355,7 +355,8 @@ export interface EventPayloads {
   RunnerRegistered: { name: string; token_hash: Hash }; // the hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
   // from runners (server/runner-api.ts)
-  LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null };
+  // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
+  LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null; main_sha: Sha | null };
   RunnerLimited: { runner: RunnerId };
   RunnerRecovered: { runner: RunnerId };
   // `runner` is the reporting runner. `observation` is the server's reading of the PR a build

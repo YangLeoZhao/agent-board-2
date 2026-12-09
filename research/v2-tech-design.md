@@ -476,7 +476,11 @@ and both specs park at the same event.
 
 A lease is a runner's claim on a job for a limited time. It is not a row: it is
 the `token`, `runner_id`, `leased_at`, `expires_at` and `head_at_lease` columns
-of a leased job, and it is gone when they are null.
+of a leased job, and it is gone when they are null. Main's head as the grant
+names it to the runner is in the `LeaseGranted` event (`main_sha`), which `step`
+takes only if it is the factory's current main. A review's findings are checked
+against the diff from that main, not today's, so a correct review stands when
+main moves during the session.
 
 - **Token.** Every lease gets a new number from `factory.next_token`. A report
   is accepted only if the job is leased and the report carries the live token
@@ -578,7 +582,8 @@ The server validates a result before it accepts it. A build result must have a
 well-formed SHA or null. A review result must name `head_at_lease` as its
 `sha`, must have at least one finding if the verdict is `changes`, and every
 finding must point at a line the diff changed: the server reads the diff's lines
-(`GitHubPort.changedLines`) into the report's event, and `step` checks them. A
+against main as the lease named it (`GitHubPort.changedLines`, §3.5) into the
+report's event, and `step` checks them. A
 result that fails validation is treated as `failed_step: "model"`.
 
 ### 3.8 Observation

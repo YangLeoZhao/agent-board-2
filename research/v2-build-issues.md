@@ -432,7 +432,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **Why.** These are the only calls that change a repository, and one of them changes main. Each must be pinned to the exact commit it was decided for and safe to repeat, because a response can be lost after GitHub has already acted. And the webhook must be treated as a hint and nothing more: V1's status drift came from trusting messages.
 
 **What.**
-- `server/github/calls.ts`: `mergePr`, `updateBranch`, `rerunCi`, `postStatus`, `mintToken` and `changedLines`, completing `GitHubPort`. `changedLines(head)` is the files `head` changes against its merge base with main, each with the new-side lines it adds, as `runner/job.ts` `changedLines` reads a diff (issue 08 added it: a review's findings are checked against it).
+- `server/github/calls.ts`: `mergePr`, `updateBranch`, `rerunCi`, `postStatus`, `mintToken` and `changedLines`, completing `GitHubPort`. `changedLines(base, head)` is the files `head` changes against its merge base with `base` (main as the lease named it), each with the new-side lines it adds, as `runner/job.ts` `changedLines` reads a diff (issue 08 added it: a review's findings are checked against it).
 - `server/github/webhook.ts`: verifies the signature, finds the ticket by PR number or head SHA, and sets `observe_due` to now.
 
 **How.**
@@ -560,7 +560,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 **What.**
 - `runner/account.ts`: reads the token from a file only the runner's user can read, hands it to the agent process, and never writes it anywhere else.
 - The probe: after any failed session, run the `probe` command from config, one turn on the same token, in the same sandbox before it is destroyed. A probe on the timer runs in a fresh sandbox. A probe never runs on the host. It passes: report `failed_step: "model"`. It fails: report `failed_step: "account"`.
-- The limited state: after a failed probe the runner takes no work, sends `limited: true` on its lease requests, repeats the probe every `probe_s` seconds, and resumes on the first pass.
+- The limited state: after a failed probe the runner takes no work, sends `limited: true` on its lease requests, repeats the probe every `probe_s` seconds, and resumes on the first pass. The server answers a limited request `204` at once (`server/runner-api.ts`), so the runner pauses between limited requests; without the pause it asks in a tight loop.
 - The search: before the host commits, and before it sends any report, it searches the changed files, the `note` and the findings for the token, raw and URL-encoded, base64-encoded and JSON-escaped. A match fails the job as `model`, raises a fault, and nothing is pushed or sent.
 
 **How.**
@@ -630,6 +630,7 @@ After every step assert every invariant of design §13.4. At the end of every ru
 - Cause outside events with real actions: push to the PR as a person, close it, merge something else into main, kill the runner mid-job. Record each run's event log.
 - Sessions run on Leo's own Claude account. A run can stop on its usage limit. That is the limited state working, and the scripts wait it out instead of failing.
 - Decide whether a runner whose config differs from the job's `config_hash` refuses the lease. The runner of issue 13 checks only the prompt's hash.
+- Bind the ports in `server/worker.ts`: its deploy wiring throws until then. Place the production `Clock`, the one reader of the wall clock: `server/clock.test.ts` forbids it in every `server/*.ts`, so it goes in an adapter directory beside `server/github/`, and the test names it.
 
 **Done when.**
 - All nine scripts pass on the sandbox repository, three times in a row.

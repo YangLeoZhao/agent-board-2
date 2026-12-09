@@ -87,9 +87,14 @@ export class Factory {
   // alarm is the only timer. An alarm wakes every wait, for the events its readings and
   // effects applied.
   async changed(until: Ts): Promise<void> {
-    const woken = new Promise<void>((resolve) => this.waiting.set(resolve, until));
-    await this.schedule();
-    await woken;
+    let wake!: () => void;
+    const woken = new Promise<void>((resolve) => this.waiting.set((wake = resolve), until));
+    try {
+      await this.schedule();
+      await woken;
+    } finally {
+      this.waiting.delete(wake); // a wait whose alarm could not be set must not hold the next alarm at its end
+    }
   }
 
   private wake(): void {

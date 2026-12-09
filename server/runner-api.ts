@@ -7,13 +7,14 @@
 // facts an event needs (main's head, a GitHub token, a reading of the PR, the diff's
 // lines) and asks `step` before it spends a GitHub token on a lease.
 import type {
-  ChangedFile, EventRejection, HeartbeatReply, JobId, JobRow, LeaseGrant, Observation, ReportReply, ReportRefusal,
-  ReportRequest, RunnerId, RunnerRow, TicketRow, Ts,
+  ChangedFile, EventPayloads, EventRejection, HeartbeatReply, JobId, JobRow, LeaseGrant, Observation, ReportReply, ReportRefusal,
+  ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, VERDICTS } from "../core/types.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
+import type { Sql } from "./sql.ts";
 import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
 // A lease request waits this long for work before it is answered 204.
@@ -43,6 +44,12 @@ const BODIES = {
   "/runner/heartbeat": shaped({ job: positive, token: positive }),
   "/runner/report": shaped({ job: positive, token: positive, result }),
 } as const;
+
+// Main as the live lease (job, token) named it to its runner. Only a taken event has a job_id.
+function leasedMain(db: Sql, job: JobId, token: number): Sha | null {
+  const e = db.exec("SELECT payload FROM events WHERE kind = 'LeaseGranted' AND job_id = ? AND json_extract(payload, '$.token') = ?", [job, token])[0]!;
+  return (JSON.parse(e.payload as string) as EventPayloads["LeaseGranted"]).main_sha;
+}
 
 export class RunnerApi {
   private readonly f: Factory;
@@ -105,7 +112,8 @@ export class RunnerApi {
   private leaseEvent(job: JobRow, runner: RunnerId): Incoming {
     const { db } = this.f.x;
     const head = row<TicketRow>(db, "tickets", job.ticket_id)!.head_sha;
-    return this.event(runner, null, { kind: "LeaseGranted", payload: { job: job.id, runner, token: factoryRow(db).next_token, head_at_lease: head } });
+    const { next_token: token, main_sha } = factoryRow(db);
+    return this.event(runner, null, { kind: "LeaseGranted", payload: { job: job.id, runner, token, head_at_lease: head, main_sha } });
   }
 
   // The oldest queued review, else the oldest queued build, that `step` would lease
@@ -120,13 +128,14 @@ export class RunnerApi {
     const job = queued.find((j) => preview(db, env, this.leaseEvent(j, runner)).rejected === null);
     if (job === undefined) return null;
     const grant = await github.mintToken(job.kind);
-    // The token and the head as they are now: the job may have gone while the token was made.
-    if ((await this.f.submit(this.leaseEvent(job, runner))).rejected !== null) return this.grant(runner);
+    // The token, the head and main as they are now: the job may have gone while the token was made.
+    const e = this.leaseEvent(job, runner);
+    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
     return {
       job: j.id, token: j.token!, kind: j.kind, inputs: j.inputs, head_at_lease: j.head_at_lease,
-      main_sha: factoryRow(db).main_sha!, github: grant, heartbeat_s: env.config.timers.heartbeat_s,
+      main_sha: (e.payload as EventPayloads["LeaseGranted"]).main_sha!, github: grant, heartbeat_s: env.config.timers.heartbeat_s,
     };
   }
 
@@ -160,10 +169,14 @@ export class RunnerApi {
     });
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
     if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
-    const head = row<JobRow>(db, "jobs", req.job)?.head_at_lease ?? null;
-    // A push comes with a reading of its PR; findings come with the lines of the diff they name.
-    const observation: Observation | null = "pushed" in res && res.pushed !== null && res.pr_number !== null ? await github.observePr(res.pr_number) : null;
-    const diff: ChangedFile[] | null = "verdict" in res && res.findings.length > 0 && head !== null ? await github.changedLines(head) : null;
+    // What GitHub is read for follows the job's kind, not the result's: a result of the other kind is refused unread.
+    const job = row<JobRow>(db, "jobs", req.job);
+    // A build's push comes with a reading of its PR.
+    const observation: Observation | null =
+      job?.kind === "build" && "pushed" in res && res.pushed !== null && res.pr_number !== null ? await github.observePr(res.pr_number) : null;
+    // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
+    const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, req.job, req.token) : null;
+    const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;
     return reply((await this.f.submit(event(observation, diff))).rejected);
   }
 }
