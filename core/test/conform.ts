@@ -185,6 +185,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const recordInto = (
     destFailures: Failure[],
     destPending: { f: Failure; extra: string[]; missing: string[] }[],
+    resolveMissing: boolean,
     action: string,
     state: string,
     at: () => string,
@@ -195,17 +196,43 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     const missing = [...tlc].filter((h) => !code.has(h));
     if (extra.length === 0 && missing.length === 0) return;
     if (destFailures.length + destPending.length >= maxFailures) return;
-    for (const h of missing) need.set(h, "");
+    if (resolveMissing) for (const h of missing) need.set(h, "");
     destPending.push({ f: { action, state, at: at(), extra, missing: [] }, extra, missing });
   };
-  const record = (action: string, state: string, at: () => string, code: Map<string, string>, tlc: Set<string>): void =>
-    recordInto(failures, pending, action, state, at, code, tlc);
   if (spec.init !== undefined) {
     const code = new Map(spec.init.map((s) => [hash(canon(s)), canon(s)] as const));
-    record("Init", "init", () => "", code, new Set(inits));
+    recordInto(failures, pending, true, "Init", "init", () => "", code, new Set(inits));
   }
 
-  // Pass 2: run every checked action (and any co-located mutants) on every state and compare.
+  // Pass 2: evaluate real actions and co-located mutants through the exact same loop
+  // so any defect in the evaluation path is tested by the mutants too.
+  interface EvalEntry {
+    readonly action: Action<S>;
+    readonly ai: number;
+    readonly countBound: boolean;
+    readonly resolveMissing: boolean;
+    readonly failures: Failure[];
+    readonly pending: { f: Failure; extra: string[]; missing: string[] }[];
+  }
+  const entries: EvalEntry[] = [
+    ...checked.map((action, ai) => ({
+      action,
+      ai,
+      countBound: true,
+      resolveMissing: true,
+      failures,
+      pending,
+    })),
+    ...mutants.map((m) => ({
+      action: m.action,
+      ai: m.ai,
+      countBound: false,
+      resolveMissing: false,
+      failures: m.failures,
+      pending: m.pending,
+    })),
+  ];
+
   let states = 0;
   const bounded: Record<string, number> = Object.fromEntries(checked.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
@@ -215,23 +242,13 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     const s = decode(item.vars);
     const tlc = checked.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
-    checked.forEach((a, ai) => {
+    entries.forEach((e) => {
+      if (!e.countBound && e.failures.length + e.pending.length >= maxFailures) return;
+      const a = e.action;
       const code = new Map<string, string>();
-      if (a.bound !== undefined && !a.bound(item.vars)) bounded[a.name]!++;
-      else for (const args of combos(a.params)) {
-        const next = a.fn(s, ...(args as never[]));
-        if (next !== null) {
-          const json = canon(next);
-          code.set(hash(json), json);
-        }
-      }
-      record(a.name, item.id, () => canon(s), code, tlc[ai]!);
-    });
-    for (const m of mutants) {
-      if (m.failures.length + m.pending.length >= maxFailures) continue;
-      const a = m.action;
-      const code = new Map<string, string>();
-      if (a.bound === undefined || a.bound(item.vars)) {
+      if (a.bound !== undefined && !a.bound(item.vars)) {
+        if (e.countBound) bounded[a.name]!++;
+      } else {
         for (const args of combos(a.params)) {
           const next = a.fn(s, ...(args as never[]));
           if (next !== null) {
@@ -240,11 +257,11 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
           }
         }
       }
-      recordInto(m.failures, m.pending, a.name, item.id, () => canon(s), code, tlc[m.ai]!);
-    }
+      recordInto(e.failures, e.pending, e.resolveMissing, a.name, item.id, () => canon(s), code, tlc[e.ai]!);
+    });
   }
 
-  // Pass 3, only on failure: find the states TLC has and the code lacks.
+  // Pass 3, only on real-action failure: find the states TLC has and the code lacks.
   if (need.size > 0)
     for await (const item of readGraph(spec.graph)) {
       if (item.kind !== "state") continue;

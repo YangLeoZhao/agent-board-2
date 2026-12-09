@@ -20,10 +20,7 @@ jobs:
       # everywhere), so a PR can never make main skip.
       - id: key
         run: |
-          hash=$({
-            echo "epoch=v1 java=21"
-            git ls-tree -r HEAD -- spec scripts/tlc.sh scripts/fetch-tlc.sh scripts/tla2tools.lock .github/workflows/ci.yml
-          } | sha256sum | cut -d' ' -f1)
+          hash=$(scripts/ci-key.sh model-check)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
           echo "model-check input hash: $hash"
       - id: pass-cache
@@ -73,14 +70,8 @@ jobs:
       - uses: actions/checkout@v5
       - id: key
         run: |
-          hash=$({
-            echo "epoch=v1 java=21 node=22"
-            git ls-tree -r HEAD -- spec core scripts/tlc.sh scripts/tlc-graph.sh scripts/fetch-tlc.sh scripts/tla2tools.lock package.json package-lock.json tsconfig.json vitest.conformance.config.ts .github/workflows/ci.yml
-          } | sha256sum | cut -d' ' -f1)
-          graph_hash=$({
-            echo "epoch=v1 java=21"
-            git ls-tree -r HEAD -- spec core/test/Ticket.conf.cfg core/test/Ticket.reapprove.cfg core/test/Ticket.budgets.cfg core/test/Queue.conf.cfg core/test/Queue.noslot-nostrict.conf.cfg core/test/Queue.3t-noslot-strict.conf.cfg scripts/tlc-graph.sh scripts/fetch-tlc.sh scripts/tla2tools.lock
-          } | sha256sum | cut -d' ' -f1)
+          hash=$(scripts/ci-key.sh conformance)
+          graph_hash=$(scripts/ci-key.sh graph)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
           echo "graph_hash=$graph_hash" >> "$GITHUB_OUTPUT"
           echo "conformance input hash: $hash"
