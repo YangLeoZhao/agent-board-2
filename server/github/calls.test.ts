@@ -146,8 +146,24 @@ class MockGitHubHttp {
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/commits/") && !url.includes("/check-runs") && !url.endsWith("/status")) {
       const sha = url.split("/").pop()!;
-      const parents = sha === UPDATED_SHA ? [{ sha: HEAD_SHA }, { sha: MAIN_SHA }] : [{ sha: HEAD_SHA }];
-      return send(200, { sha, parents });
+      if (sha === UPDATED_SHA) {
+        return send(200, {
+          sha,
+          parents: [{ sha: HEAD_SHA }, { sha: MAIN_SHA }],
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+        });
+      }
+      if (sha === "e".repeat(40)) {
+        // Outside evil merge commit with same parents but NOT created by GitHub's POST /merges (not web-flow verified).
+        return send(200, {
+          sha,
+          parents: [{ sha: HEAD_SHA }, { sha: MAIN_SHA }],
+          committer: { login: "outside-writer" },
+          commit: { verification: { verified: false } },
+        });
+      }
+      return send(200, { sha, parents: [{ sha: HEAD_SHA }] });
     }
 
     // Merge PR
@@ -340,6 +356,16 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(ans.outcome).toBe("updated");
     expect(ans.sha).toBe(UPDATED_SHA);
     expect(ans.observation.head_sha).toBe(UPDATED_SHA);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
+  test("rejects outside merge commit with matching parents when not verified by GitHub web-flow", async () => {
+    const { adapter, mock } = await setup();
+    mock.pr.head_sha = "e".repeat(40);
+    mock.pr.behind_by = 0;
+    const ans = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
+    expect(ans.outcome).toBe("error");
+    expect(ans.sha).toBe(null);
     expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
   });
 

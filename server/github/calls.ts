@@ -57,6 +57,8 @@ interface GitHubPullSummary {
 
 interface GitHubCommitDetail {
   readonly parents?: readonly { readonly sha?: string }[];
+  readonly committer?: { readonly login?: string | null } | null;
+  readonly commit?: { readonly verification?: { readonly verified?: boolean } | null } | null;
 }
 
 interface GitHubCheckRunDetail {
@@ -343,7 +345,16 @@ export class GitHubAdapter implements GitHubPort {
         this.repoPath(`/commits/${encodeURIComponent(before.head_sha)}`),
       );
       const parents = (commit.parents ?? []).map((p) => p.sha).filter((s): s is string => typeof s === "string");
-      if (parents.length === 2 && parents.includes(effect.head_sha) && parents.includes(effect.main_sha)) {
+      const githubCreated =
+        commit.commit?.verification?.verified === true &&
+        commit.committer?.login === "web-flow";
+      if (
+        before.diff_fp !== null &&
+        githubCreated &&
+        parents.length === 2 &&
+        parents.includes(effect.head_sha) &&
+        parents.includes(effect.main_sha)
+      ) {
         return { outcome: "updated", sha: before.head_sha, observation: before };
       }
       return { outcome: "error", sha: null, observation: before };
