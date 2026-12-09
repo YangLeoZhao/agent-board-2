@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
-import { HttpServer } from "./server.ts";
+import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -78,6 +78,63 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
     body = { accepted: false, reason: "stale-token" };
     expect(await server().report({ job: 40, token: 91, result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null } }))
       .toEqual(body);
+  });
+});
+
+// Status codes: 200 is an answer, 204 is "no work" for a lease, and anything
+// else is no answer, whatever its body.
+async function serving(status: number, body?: object): Promise<HttpServer> {
+  const http = createServer((_, res) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void http.close());
+  return new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG);
+}
+
+describe("HttpServer's status codes", () => {
+  test("a 204 to a lease request is no work", async () => {
+    expect(await (await serving(204)).lease({ limited: false })).toBeNull();
+  });
+
+  test.each([500, 401, 404])("a %i is no answer, even with a body that reads as one", async (status) => {
+    const s = await serving(status, { accepted: true, live: true, github: null });
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } }))
+      .rejects.toThrow(`server report: ${status}`);
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(`server heartbeat: ${status}`);
+  });
+
+  // The server holds a lease request up to 25 s before it answers 204.
+  test("each call has its own timeout, and a lease request outwaits the server's hold", async () => {
+    expect(SERVER_TIMEOUTS_MS).toEqual({ lease: 40_000, heartbeat: 20_000, report: 30_000 });
+    const http = createServer((_, res) => void setTimeout(() => {
+      res.writeHead(204);
+      res.end();
+    }, 250));
+    await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+    onTestFinished(() => {
+      http.closeAllConnections();
+      http.close();
+    });
+    const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 400, heartbeat: 100, report: 100 });
+    expect(await s.lease({ limited: false })).toBeNull();
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
+  });
+
+  test("a call the server never answers is given up", async () => {
+    const sockets: Socket[] = [];
+    const silent = createNetServer((s) => void sockets.push(s));
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+    onTestFinished(() => {
+      for (const s of sockets) s.destroy();
+      silent.close();
+    });
+    const s = new HttpServer(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 200, heartbeat: 200, report: 200 });
+    await expect(s.lease({ limited: false })).rejects.toThrow(/timeout/);
+    await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
   });
 });
 

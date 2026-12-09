@@ -1,19 +1,22 @@
-// A world for the runner's tests: local git repositories, a fake server that
-// speaks the runner protocol and GitHub's pull-request calls, the scripted
-// agent in place of Claude Code, and `main` run against them.
+// A world for the runner's tests: local git repositories served over HTTP, a
+// fake server that speaks the runner protocol and GitHub's pull-request calls,
+// the scripted agent in place of Claude Code, and `main` run against them.
+// Everything it creates is removed when the test finishes.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { onTestFinished } from "vitest";
 import type {
   BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, ReportReply, ReviewResult,
 } from "../../core/types.ts";
 import { main, type Os } from "../main.ts";
-import { tempDir } from "../../core/test/temp.ts";
+import { GitHttp } from "./git-http.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const FAKE_AGENT = join(ROOT, "runner", "fake-agent.ts");
@@ -32,31 +35,36 @@ export interface Pr {
   head: string;
   base: string;
   title: string;
+  state?: "open" | "closed";
 }
 
 export class World {
-  readonly dir = tempDir("runner-test-");
+  readonly dir = mkdtempSync(join(tmpdir(), "runner-test-"));
   readonly origin = join(this.dir, "remote", `${REPO}.git`);
   readonly seed = join(this.dir, "seed");
   readonly factory = join(this.dir, "factory");
   readonly work = join(this.dir, "work");
   readonly log: string[] = [];
+  readonly gitHttp = new GitHttp(join(this.dir, "remote"));
   main_sha = "";
 
   // The fake server's state and its knobs.
   grants: LeaseGrant[] = [];
+  leases = 0; // lease requests
   reports: (BuildResult | ReviewResult)[] = [];
   reportAttempts = 0;
+  failLeases = 0; // answer the first N lease requests with 503
+  failHeartbeats = false; // answer every heartbeat with 500
   failReports = 0; // answer the first N report attempts with 500
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
-  onLiveFalse: number | null = null; // when the server first answered `live: false`
   pulls: Pr[] = [];
   jobLogs = new Map<number, string | number | { status?: number; body?: string; redirect?: string }>();
   githubToken = "ghs_first";
   githubAuth: string[] = []; // the token on each GitHub call
   logStorageAuth: (string | undefined)[] = []; // authorization header received by the redirect target
-  failPulls = false;
+  failPulls: boolean | "GET" = false; // fail every pulls call, or only the lookup
+  pullsGate: Promise<void> = Promise.resolve(); // the lookup of open PRs is answered once this resolves
   private url = "";
   private logStorageUrl = "";
   private onReport: (() => void) | null = null;
@@ -139,28 +147,29 @@ export class World {
     return g;
   }
 
-  runnerConfig(over: Record<string, string> = {}): string {
+  runnerConfig(over: Record<string, string | undefined> = {}): string {
     writeFileSync(join(this.dir, "credential"), "runner-credential\n");
     writeFileSync(join(this.dir, "model-token"), "model-token-for-tests\n");
     const path = join(this.dir, "runner.json");
     writeFileSync(path, JSON.stringify({
       server: this.url, credential_file: join(this.dir, "credential"), token_file: join(this.dir, "model-token"),
-      work_dir: this.work, github_api: this.url, git_url: `file://${join(this.dir, "remote")}/{repo}.git`,
+      work_dir: this.work, github_api: this.url, git_url: `${this.gitHttp.url}/{repo}.git`,
       factory_config: join(this.factory, "factory.config.json"), ...over,
     }));
     return path;
   }
 
   // Runs the runner until the server has a report, or until `until` resolves.
-  async run(opts: { env?: Record<string, string>; os?: FakeOs; until?: Promise<void> } = {}): Promise<number> {
+  async run(opts: { env?: Record<string, string>; os?: FakeOs; until?: Promise<void>; runner?: Record<string, string | undefined> } = {}): Promise<number> {
     const stop = new AbortController();
+    onTestFinished(() => stop.abort()); // a test that timed out leaves no runner behind
     const reported = new Promise<void>((r) => (this.onReport = r));
     void (opts.until ?? reported).then(() => stop.abort());
     const env = opts.env ?? {
       RUNNER_UNSAFE_LOCAL: "1",
       ...(process.env["RUNNER_SANDBOX"] === "lima" ? { RUNNER_SANDBOX: "lima" } : {}),
     };
-    return main([this.runnerConfig()], env, opts.os ?? new FakeOs(), stop.signal, (l) => this.log.push(l));
+    return main([this.runnerConfig(opts.runner)], env, opts.os ?? new FakeOs(), stop.signal, (l) => this.log.push(l));
   }
 
   get result(): BuildResult & ReviewResult {
@@ -193,6 +202,15 @@ export class World {
     await new Promise<void>((r) => storage.listen(0, "127.0.0.1", r));
     storage.unref();
     this.logStorageUrl = `http://127.0.0.1:${(storage.address() as AddressInfo).port}`;
+    await this.gitHttp.listen();
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      server.close();
+      storage.closeAllConnections();
+      storage.close();
+      await this.gitHttp.close();
+      rmSync(this.dir, { recursive: true, force: true });
+    });
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -206,15 +224,15 @@ export class World {
     if (req.url?.startsWith("/runner/")) {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
+        if (++this.leases <= this.failLeases) return send(503);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);
         return send(200, g);
       }
       if (req.url === "/runner/heartbeat") {
         this.heartbeats++;
-        const r = this.heartbeat();
-        if (!r.live) this.onLiveFalse ??= Date.now();
-        return send(200, r);
+        if (this.failHeartbeats) return send(500);
+        return send(200, this.heartbeat());
       }
       if (req.url === "/runner/report") {
         if (++this.reportAttempts <= this.failReports) return send(500);
@@ -226,10 +244,12 @@ export class World {
     const pulls = `/repos/${REPO}/pulls`;
     if (req.url?.startsWith(pulls)) {
       this.githubAuth.push(auth.replace(/^Bearer /, ""));
-      if (this.failPulls) return send(502);
+      if (this.failPulls === true || (this.failPulls === "GET" && req.method === "GET")) return send(502, { message: "Server Error" });
       if (req.method === "GET") {
-        const head = new URL(req.url, this.url).searchParams.get("head");
-        return send(200, this.pulls.filter((p) => `owner:${p.head}` === head));
+        await this.pullsGate;
+        const q = new URL(req.url, this.url).searchParams;
+        const state = q.get("state") ?? "open"; // GitHub's default
+        return send(200, this.pulls.filter((p) => `owner:${p.head}` === q.get("head") && (state === "all" || (p.state ?? "open") === state)));
       }
       const { title, head, base } = JSON.parse(body) as Pr;
       const pr = { number: 57 + this.pulls.length, head, base, title };

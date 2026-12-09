@@ -5,6 +5,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { allowedHosts, defaultRun, LimaSandboxes, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
@@ -272,6 +273,18 @@ describe("LimaSandboxes against a fake limactl", () => {
       // destroy verifies the instance is gone before it believes it.
       ["limactl", "list"],
     ]);
+  });
+
+  test("once destroy has begun, nothing more reaches the machine", async () => {
+    const { calls, sandboxes } = setup();
+    const sandbox = await sandboxes.create();
+    const destroyed = sandbox.destroy();
+    const before = calls.length;
+    await expect(sandbox.copyIn(tmpdir(), sandbox.work, () => true)).rejects.toThrow(/sandbox destroyed/);
+    await expect(sandbox.copyOut(sandbox.work, join(tmpdir(), "never"), () => true)).rejects.toThrow(/sandbox destroyed/);
+    await expect(sandbox.exec(["true"], { cwd: sandbox.work, env: {}, timeoutMs: 1000 })).rejects.toThrow(/sandbox destroyed/);
+    expect(calls.slice(before).filter((c) => c[0] === "ssh")).toEqual([]);
+    await destroyed;
   });
 
   test("destroy retries when the first delete does not take", async () => {
