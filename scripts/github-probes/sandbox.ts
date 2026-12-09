@@ -21,6 +21,12 @@ export function rest(c: Client, repo: string) {
         branch,
         ...(sha === null ? {} : { sha }),
       }),
+    deleteFile: (branch: string, path: string, sha: string) =>
+      c.call("DELETE", `${r}/contents/${path}`, {
+        message: `probe: delete ${path}`,
+        branch,
+        sha,
+      }),
     tree: (sha: string) => c.call("GET", `${r}/git/trees/${sha}?recursive=1`),
     commit: (sha: string) => c.call("GET", `${r}/git/commits/${sha}`),
     compare: (base: string, head: string) => c.call("GET", `${r}/compare/${base}...${head}`),
