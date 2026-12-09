@@ -376,6 +376,121 @@ describe("6.6 CI fails: four different causes", () => {
     expect(kinds(obsA)).toEqual(["UpdateBranch"]);
   });
 
+  test("in-flight CI on another ticket at Baseline halt updates from fixed main if its stale run fails after resume (#87)", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    // A fails twice on red m0 while B's CI is still pending on m0.
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    const halt = run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(halt.actions).toEqual(["Halt", "Baseline"]);
+    expect(run.ticket(a)).toMatchObject({ phase: "ci", ci: "none", ci_red: false });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // Owner fixes main (m1 green) and resumes.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    // B's stale m0 CI failure arrives alongside behind_by=1: must emit UpdateBranch instead of CiRetry, with work_used=0.
+    const obsB = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: sha(`h${b}`), state: "fail", runs: [901] },
+    }));
+    expect(obsB.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obsB)).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "fail", ci_retried: false, work_used: 0 });
+    // Once UpdateBranch finishes cleanly on m1, ci_red is cleared and B runs fresh CI.
+    const updated = run.send("BranchAnswered", {
+      ticket: b,
+      outcome: "updated",
+      sha: sha("hb-m1"),
+      observation: run.read(b, { main_sha: sha("m1"), head_sha: sha("hb-m1"), behind_by: 0, ci: { sha: sha("hb-m1"), state: "pending", runs: [] } }),
+    });
+    expect(updated.actions).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false, up_to_date: true, work_used: 0 });
+    // After ci_red is cleared, a later failure on a moving green main (m2) gets its normal free CiRetry.
+    run.send("MainObserved", { main_sha: sha("m2"), ci: "pass" });
+    const laterFail = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m2"),
+      head_sha: sha("hb-m1"),
+      behind_by: 1,
+      ci: { sha: sha("hb-m1"), state: "fail", runs: [903] },
+    }));
+    expect(laterFail.actions).toEqual(["MainAdvances", "CIDone", "CiRetry"]);
+    expect(kinds(laterFail)).toEqual(["RerunCi"]);
+  });
+
+  test("in-flight CI on another ticket is also marked ci_red when Baseline fires directly on already-red main (#87)", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    run.approve(a);
+    run.lease(a);
+    run.push(a, sha("ha"), { main_sha: sha("m0") });
+    run.ci(a, "fail", [1]);
+    // Main is observed red, owner resumes while m0 is still red, then B pushes and enters ci=pending on m0.
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    run.send("Resumed", {});
+    run.approve(b);
+    run.lease(b);
+    run.push(b, sha("hb"), { main_sha: sha("m0") });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false });
+    // A's second failure hits Baseline directly (baseline is already red) and marks B ci_red.
+    const second = run.ci(a, "fail", [2]);
+    expect(second.actions).toEqual(["CIDone", "Baseline"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // Owner fixes main to m1 and resumes; B's stale failure triggers UpdateBranch instead of CiRetry.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    const obsB = run.send("PrObserved", run.read(b, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: sha("hb"), state: "fail", runs: [904] },
+    }));
+    expect(obsB.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obsB)).toEqual(["UpdateBranch"]);
+  });
+
+  test("in-flight CI on another ticket at Baseline halt still advances normally if its run passes (#87)", () => {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const t of [a, b]) {
+      run.approve(t);
+      run.lease(t);
+      run.push(t, sha(`h${t}`), { main_sha: sha("m0") });
+    }
+    run.ci(a, "fail", [1]);
+    run.ci(a, "fail", [2]);
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    // B's in-flight run passes: ci_red clears and B proceeds to review without wasting CI.
+    const pass = run.ci(b, "pass", [902]);
+    expect(pass.actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "review", ci: "pass", ci_red: false });
+  });
+
+  test("periodic MainObserved(red) with no failing ticket still marks in-flight CI as ci_red (#87)", () => {
+    const { run, t } = inCi();
+    const halt = run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    expect(halt.actions).toEqual(["Halt"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    const obs = run.send("PrObserved", run.read(t, {
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: run.ticket(t).head_sha!, state: "fail", runs: [905] },
+    }));
+    expect(obs.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(obs)).toEqual(["UpdateBranch"]);
+  });
+
   test("on a moving green main, a behind ticket still gets one free CiRetry and is blamed on the second failure", () => {
     const { run, t } = inCi();
     run.send("MainObserved", { main_sha: sha("m0"), ci: "pass" });

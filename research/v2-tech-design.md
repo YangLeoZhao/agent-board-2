@@ -233,6 +233,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 |---|---|---|---|
 | `ci` | enum | `none`, `pending`, `pass`, `fail` or `error`, for `head_sha` | `ci` |
 | `ci_retried` | bool | A failed run on this head was already run again | `ciRetried` |
+| `ci_red` | bool | Current `ci` run was in flight during a red-main baseline; chooses `UpdateBranch` over `CiRetry` if behind | |
 | `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here | |
 | `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
