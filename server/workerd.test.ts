@@ -99,9 +99,13 @@ beforeAll(async () => {
   await call({ op: "submit", event: { actor: "owner:leo", ticket_id: null, dedup: null, kind: "RunnerRegistered", payload: { name: "r1" } } });
 });
 
+// Ours is removed in every case: also if Miniflare failed to start (mf unset) or to dispose.
 afterAll(async () => {
-  await mf.dispose();
-  rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    await mf?.dispose();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test("wrangler.toml binds the class it migrates to SQLite", () => {

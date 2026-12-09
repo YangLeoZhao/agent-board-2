@@ -107,8 +107,8 @@ const rowTypes = {
     ["ticket_id", "job_id", "dedup", "rejected", "ticket_after"],
   ),
   effects: columns<OneOf<T.EffectRow>>()(
-    ["id", "kind", "ticket_id", "payload", "state", "attempts", "due", "error", "created_seq", "result_seq"],
-    ["ticket_id", "error", "result_seq"],
+    ["id", "kind", "ticket_id", "payload", "state", "attempts", "due", "error", "created_seq", "result_seq", "started_at", "fault_id"],
+    ["ticket_id", "error", "result_seq", "started_at", "fault_id"],
   ),
   faults: columns<T.FaultRow>()(
     ["id", "class", "subject", "detail", "raised_seq", "acked_seq", "resolved_seq", "notified_at",
