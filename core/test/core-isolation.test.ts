@@ -70,15 +70,82 @@ function readCallArgs(src: string, openParenIdx: number): string[] {
 
 const IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+const ANY_DYNAMIC_IMPORT_RE = /\bimport\s*\(/g;
+const NODE_IMPORT_STMT_RE = /\bimport\s+(?!type\b)([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+const ALLOWED_FS_NAMES = new Set(["existsSync", "readFileSync", "createReadStream"]);
+const FORBIDDEN_MODULES = new Set([
+  "node:fs/promises",
+  "fs/promises",
+  "node:child_process",
+  "child_process",
+  "node:module",
+  "module",
+  "node:worker_threads",
+  "worker_threads",
+]);
+const URL_BINDING_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(\s*["']([^"'\\]*)["']\s*,\s*import\.meta\.url\s*\)/g;
 const CALL_RE = /\b(new\s+URL|readFileSync|createReadStream|createRequire|import\.meta\.resolve)\s*\(/g;
 
-// Checks every runtime path read in a conformance-loaded file.
-// - Resolves literals used with `root` (or any base other than `import.meta.url`) against REPO_ROOT.
-// - Rejects template literals unless they start with `core/`, `spec/`, or `.tlc/graph/` and contain no `..`.
-// - Rejects computed path arguments (except `createReadStream(path, ...)` in core/test/graph.ts).
+// Checks every runtime path read and fs/dynamic-import boundary in a conformance-loaded file.
+// Allowlist for conformance-loaded files:
+// - `node:fs` / `fs`: only named imports `existsSync`, `readFileSync`, `createReadStream`, with no aliases.
+// - No `node:fs/promises`, `node:child_process`, `node:module`, `node:worker_threads`, or dynamic `import(`.
+// - Bare string paths in fs calls resolve against REPO_ROOT (Node's cwd).
+// - `new URL(arg0, base)` requires `base` to be `import.meta.url` or a file-local `const x = new URL("...", import.meta.url)`.
+// - Rejects backslash escapes, percent-encoded escapes, template escapes, and computed path arguments
+//   (except `createReadStream(path, ...)` in core/test/graph.ts).
 export function checkRuntimeReads(file: string, src: string): string[] {
   const relFile = relative(CORE_DIR, file);
   const violations: string[] = [];
+
+  // 0a. Forbid dynamic `import(` in conformance-loaded files so helpers cannot bypass the static walk.
+  for (const _ of src.matchAll(ANY_DYNAMIC_IMPORT_RE)) {
+    violations.push(`${relFile} -> dynamic import()`);
+  }
+
+  // 0b. Enforce module/import allowlist for filesystem and process modules.
+  for (const m of src.matchAll(NODE_IMPORT_STMT_RE)) {
+    const clause = m[1]!.trim();
+    const mod = m[2]!;
+    if (FORBIDDEN_MODULES.has(mod)) {
+      violations.push(`${relFile} -> forbidden import ${mod}`);
+      continue;
+    }
+    if (mod === "node:fs" || mod === "fs") {
+      const named = /^\{([\s\S]*)\}$/.exec(clause);
+      if (named === null) {
+        violations.push(`${relFile} -> non-named fs import (${clause})`);
+        continue;
+      }
+      const specs = named[1]!.split(",").map((s) => s.trim()).filter((s) => s !== "");
+      for (const spec of specs) {
+        if (spec.startsWith("type ")) continue;
+        if (/\bas\b/.test(spec) || !ALLOWED_FS_NAMES.has(spec)) {
+          violations.push(`${relFile} -> disallowed fs import ${spec}`);
+        }
+      }
+    }
+  }
+
+  // Collect file-local `const root = new URL("...", import.meta.url)` base URLs.
+  const urlBases = new Map<string, URL>();
+  const fileUrl = pathToFileURL(file);
+  for (const m of src.matchAll(URL_BINDING_RE)) {
+    const name = m[1]!;
+    const raw = m[2]!;
+    try {
+      const parsed = new URL(raw, fileUrl);
+      if (parsed.protocol === "file:") urlBases.set(name, parsed);
+    } catch {
+      // Invalid URL will be flagged when the `new URL(...)` call itself is checked below.
+    }
+  }
+
+  const resolveUrlBase = (baseArg: string): URL | null => {
+    if (baseArg === "import.meta.url") return fileUrl;
+    if (/^[A-Za-z_$][\w$]*$/.test(baseArg)) return urlBases.get(baseArg) ?? null;
+    return null;
+  };
 
   for (const m of src.matchAll(CALL_RE)) {
     const callee = m[1]!.replace(/\s+/g, " ");
@@ -107,30 +174,31 @@ export function checkRuntimeReads(file: string, src: string): string[] {
         continue;
       }
       if (callee === "new URL") {
-        // Resolve with WHATWG URL semantics so percent-encoded dot/slash segments (%2e%2e, %2f)
-        // and file:// URLs are normalized identically to Node's runtime `new URL(...)`.
-        const base =
-          arg1 !== "" && arg1 !== "import.meta.url"
-            ? pathToFileURL(`${REPO_ROOT}/`)
-            : pathToFileURL(file);
+        // Base must be `import.meta.url` or a file-local binding to `new URL("...", import.meta.url)`.
+        const base = resolveUrlBase(arg1);
+        if (base === null) {
+          violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+          continue;
+        }
         let target: string;
         try {
           const parsed = new URL(raw, base);
           if (parsed.protocol !== "file:") {
-            violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+            violations.push(`${relFile} -> ${callee}(${arg0}, ${arg1})`);
             continue;
           }
           target = resolve(fileURLToPath(parsed));
         } catch {
-          violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+          violations.push(`${relFile} -> ${callee}(${arg0}, ${arg1})`);
           continue;
         }
         if (target === REPO_ROOT) continue; // locating repo root
         if (!allowedTarget(target)) {
-          violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
+          violations.push(`${relFile} -> ${callee}(${arg0}, ${arg1})`);
         }
       } else {
-        const target = raw.startsWith("/") ? raw : resolve(dirname(file), raw);
+        // Bare string paths in fs calls resolve against Node's cwd (REPO_ROOT).
+        const target = raw.startsWith("/") ? raw : resolve(REPO_ROOT, raw);
         if (!allowedTarget(target)) {
           violations.push(`${relFile} -> ${callee}(${arg0})`);
         }
@@ -144,9 +212,12 @@ export function checkRuntimeReads(file: string, src: string): string[] {
       const body = tmplMatch[1]!;
       const allowedPrefix =
         body.startsWith("core/") || body.startsWith("spec/") || body.startsWith(".tlc/graph/");
-      // Reject traversal (`..`), percent-encoding (`%2e%2e`, `%2f`), and backslashes.
-      if (!allowedPrefix || body.includes("..") || body.includes("%") || body.includes("\\")) {
-        violations.push(`${relFile} -> ${callee}(${arg0})`);
+      const baseOk =
+        callee !== "new URL" ||
+        (resolveUrlBase(arg1) !== null && resolve(fileURLToPath(resolveUrlBase(arg1)!)) === REPO_ROOT);
+      // Reject traversal (`..`), percent-encoding (`%2e%2e`, `%2f`), backslashes, and untrusted bases.
+      if (!allowedPrefix || !baseOk || body.includes("..") || body.includes("%") || body.includes("\\")) {
+        violations.push(`${relFile} -> ${callee}(${arg0}${arg1 ? `, ${arg1}` : ""})`);
       }
       continue;
     }
@@ -216,35 +287,51 @@ describe("core/ import and runtime-read isolation", () => {
 
   test("guard catches root-relative outside reads, template-literal escapes, and computed paths (#122)", () => {
     const fakeFile = resolve(CORE_DIR, "test/fake.conformance.ts");
+    const withRoot = (body: string) => `const root = new URL("../../", import.meta.url);\n${body}`;
+
     // Plant 1: root-relative read outside core/ and spec/
-    expect(checkRuntimeReads(fakeFile, `
-      const root = new URL("../../", import.meta.url);
-      readFileSync(new URL("server/schema.sql", root), "utf8");
-    `)).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('readFileSync(new URL("server/schema.sql", root), "utf8");'))).toHaveLength(1);
 
     // Plant 2: template-literal escape via import.meta.url
     expect(checkRuntimeReads(fakeFile, "new URL(`../../server/${x}`, import.meta.url);")).toHaveLength(1);
 
     // Plant 3: template literal with traversal after allowed prefix
-    expect(checkRuntimeReads(fakeFile, "new URL(`core/../../server/${x}`, root);")).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot("new URL(`core/../../server/${x}`, root);"))).toHaveLength(1);
 
     // Plant 4: computed path argument
     expect(checkRuntimeReads(fakeFile, "readFileSync(somePath, 'utf8');")).toHaveLength(1);
 
     // Plant 5: WHATWG URL percent-encoded traversal (%2e%2e) and backslash/JS escapes in literals
-    expect(checkRuntimeReads(fakeFile, 'new URL("core/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
-    expect(checkRuntimeReads(fakeFile, 'new URL("spec/%2e%2e/server/schema.sql", root);')).toHaveLength(1);
-    expect(checkRuntimeReads(fakeFile, "new URL(`core/%2e%2e/${x}`, root);")).toHaveLength(1);
-    expect(checkRuntimeReads(fakeFile, 'new URL("file:///etc/passwd", root);')).toHaveLength(1);
-    expect(checkRuntimeReads(fakeFile, 'new URL("core\\\\..\\\\server\\\\schema.sql", root);')).toHaveLength(1);
-    expect(checkRuntimeReads(fakeFile, 'new URL("core/\\x2e\\x2e/server/schema.sql", root);')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('new URL("core/%2e%2e/server/schema.sql", root);'))).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('new URL("spec/%2e%2e/server/schema.sql", root);'))).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot("new URL(`core/%2e%2e/${x}`, root);"))).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('new URL("file:///etc/passwd", root);'))).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('new URL("core\\\\..\\\\server\\\\schema.sql", root);'))).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, withRoot('new URL("core/\\x2e\\x2e/server/schema.sql", root);'))).toHaveLength(1);
+
+    // Plant 6 (M1): bare string fs path resolves against REPO_ROOT (Node's cwd), not dirname(file)
+    expect(checkRuntimeReads(fakeFile, 'readFileSync("server/schema.sql", "utf8");')).toHaveLength(1);
+
+    // Plant 7 (M1): forbidden modules, aliased/disallowed fs imports, and dynamic import()
+    expect(checkRuntimeReads(fakeFile, 'import { readFile } from "node:fs/promises";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { readFileSync as rf } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { openSync } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import * as fs from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'await import("./zzhelper.ts");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'await import(`../../server/${n}.ts`);')).toHaveLength(1);
+
+    // Plant 8 (M1): untrusted `new URL` base (literal URL or pathToFileURL)
+    expect(checkRuntimeReads(fakeFile, 'new URL("spec/x.json", "file:///home/user/other-repo/");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'new URL("spec/x.json", pathToFileURL("/tmp"));')).toHaveLength(1);
 
     // Allowed conformance patterns still pass
     expect(checkRuntimeReads(fakeFile, `
+      import { existsSync, readFileSync } from "node:fs";
       const root = new URL("../../", import.meta.url);
       new URL(".tlc/graph/Lease.dot", root);
       readFileSync(new URL("spec/Lease.cfg", root), "utf8");
       readFileSync(new URL(\`core/test/\${name}.cfg\`, root), "utf8");
+      existsSync(".tlc/graph/Lease.dot");
     `)).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@
 # Single source of truth for the conformance TLC graphs (issue #122).
 # Called by both `npm run conformance` (package.json) and `.github/workflows/ci.yml`.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 scripts/tlc-graph.sh Lease spec/Lease.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg

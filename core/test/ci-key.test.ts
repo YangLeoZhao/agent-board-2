@@ -31,6 +31,7 @@ describe("scripts/ci-key.sh", () => {
     expect(inputs).toContain("core/ticket.ts");
     expect(inputs).toContain("package-lock.json");
     expect(inputs).toContain("vitest.conformance.config.ts");
+    expect(inputs).toContain("scripts/tlc-graphs.sh");
     expect(inputs).not.toContain("server/");
     expect(inputs).not.toContain("runner/");
   });
@@ -40,6 +41,7 @@ describe("scripts/ci-key.sh", () => {
     expect(inputs).toContain("spec/Ticket.tla");
     expect(inputs).toContain("core/test/Ticket.conf.cfg");
     expect(inputs).toContain("core/test/Queue.3t-noslot-strict.conf.cfg");
+    expect(inputs).toContain("scripts/tlc-graphs.sh");
     expect(inputs).not.toContain("core/ticket.ts");
     expect(inputs).not.toContain("server/");
   });

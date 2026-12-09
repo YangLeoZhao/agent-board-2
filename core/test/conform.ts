@@ -99,8 +99,6 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   const ignore = new Set(spec.ignore ?? []);
   const stutter = new Set(spec.stutter ?? []);
   const actionIx = new Map(spec.actions.map((a, i) => [a.name, i]));
-  const checked = spec.actions;
-  const checkedIx = actionIx;
   const maxFailures = spec.maxFailures ?? 20;
   const failures: Failure[] = [];
   const decode = (vars: TlaState): S => {
@@ -140,7 +138,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
       if (stutter.has(item.action) && item.from !== item.to)
         throw new Error(`${spec.graph}: a ${item.action} edge that is not a self-loop: ${item.from} -> ${item.to}`);
       if (stutter.has(item.action)) continue;
-      const a = checkedIx.get(item.action);
+      const a = actionIx.get(item.action);
       if (a === undefined) continue; // no such action (reported below, once per label)
       src.push(num(item.from));
       dst.push(num(item.to));
@@ -166,7 +164,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   }
 
   const mutants = (spec.mutants ?? []).map((m) => {
-    const ai = checkedIx.get(m.action.name);
+    const ai = actionIx.get(m.action.name);
     if (ai === undefined) throw new Error(`mutant ${m.name}: ${m.action.name} is not a checked action`);
     return {
       name: m.name,
@@ -213,7 +211,7 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
     readonly pending: { f: Failure; extra: string[]; missing: string[] }[];
   }
   const entries: EvalEntry[] = [
-    ...checked.map((action, ai) => ({
+    ...spec.actions.map((action, ai) => ({
       action,
       ai,
       countBound: true,
@@ -232,13 +230,13 @@ export async function conform<S>(spec: ConformSpec<S>): Promise<Report> {
   ];
 
   let states = 0;
-  const bounded: Record<string, number> = Object.fromEntries(checked.filter((a) => a.bound).map((a) => [a.name, 0]));
+  const bounded: Record<string, number> = Object.fromEntries(spec.actions.filter((a) => a.bound).map((a) => [a.name, 0]));
   for await (const item of readGraph(spec.graph)) {
     if (item.kind !== "state") continue;
     states++;
     const i = ids.get(BigInt(item.id))!;
     const s = decode(item.vars);
-    const tlc = checked.map(() => new Set<string>());
+    const tlc = spec.actions.map(() => new Set<string>());
     for (let k = start[i]!; k < start[i + 1]!; k++) tlc[outAct[k]!]!.add(hashes[outDst[k]!]!);
     entries.forEach((e) => {
       if (!e.countBound && e.failures.length + e.pending.length >= maxFailures) return;
