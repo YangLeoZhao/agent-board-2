@@ -376,13 +376,14 @@ class Ctx {
 
   private concrete(action: TicketAction, t0: TicketRow, t: TicketRow, s1: T.TicketState, args: readonly TicketArg[], x: Extra): TicketRow {
     const { ts } = this.e;
+    const redMain = this.factory.baseline === "red" && this.factory.baseline_sha === this.factory.main_sha;
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: false, rev_fp: null, rev_job_id: null, pinned_sha: null,
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain, rev_fp: null, rev_job_id: null, pinned_sha: null,
       owner_review_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
-      return { ...r, ci_since: ts };
+      return { ...r, ci_since: ts, ci_red: redMain };
     };
     switch (action) {
       case "Approve": {
@@ -419,10 +420,10 @@ class Ctx {
         break;
       case "CiRetry":
       case "CiAgain":
-        t = rerun({ ...t, ci_red: false });
+        t = rerun(t);
         break;
       case "CiEnv":
-        if (s1.ci === "pending") t = rerun({ ...t, ci_red: false });
+        if (s1.ci === "pending") t = rerun(t);
         break;
       case "Baseline":
         t = { ...t, ci_since: null, ci_red: false };

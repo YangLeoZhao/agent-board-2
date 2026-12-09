@@ -425,24 +425,15 @@ describe("6.6 CI fails: four different causes", () => {
     expect(kinds(laterFail)).toEqual(["RerunCi"]);
   });
 
-  test("in-flight CI on another ticket is also marked ci_red when Baseline fires directly on already-red main (#87)", () => {
+  test("a build finishing during a red-main halt marks its new head ci_red so stale failure updates after resume (#87)", () => {
     const run = new Run();
-    const a = run.create("A");
     const b = run.create("B");
-    run.approve(a);
-    run.lease(a);
-    run.push(a, sha("ha"), { main_sha: sha("m0") });
-    run.ci(a, "fail", [1]);
-    // Main is observed red, owner resumes while m0 is still red, then B pushes and enters ci=pending on m0.
-    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
-    run.send("Resumed", {});
     run.approve(b);
     run.lease(b);
+    // Main is observed red while B's build is still running; no further MainObserved arrives for m0.
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    // B's build finishes and pushes against red m0 during the halt: newHead must set ci_red immediately.
     run.push(b, sha("hb"), { main_sha: sha("m0") });
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: false });
-    // A's second failure hits Baseline directly (baseline is already red) and marks B ci_red.
-    const second = run.ci(a, "fail", [2]);
-    expect(second.actions).toEqual(["CIDone", "Baseline"]);
     expect(run.ticket(b)).toMatchObject({ phase: "ci", ci: "pending", ci_red: true });
     // Owner fixes main to m1 and resumes; B's stale failure triggers UpdateBranch instead of CiRetry.
     run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
