@@ -81,8 +81,13 @@ function upsert(db: Sql, table: Table, row: { id: number }): void {
   db.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT (id) DO UPDATE SET ${set}`, vals);
 }
 
+// The partial index `unsettled` (server/schema.sql), word for word.
+// Archived tickets too: archiving hides a ticket, it ends no wait.
+export const UNSETTLED =
+  "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
+
 export function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
-  const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`} ORDER BY id`, params).map((r) => decode<R>(table, r));
+  const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`}`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
@@ -364,7 +369,7 @@ function refuse(db: Sql, e: Incoming, seq: Seq): void {
 // `rebuild` copies them from the source database, so an effect that ran is never
 // brought back as `pending`.
 export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
-  factory: ["tick_at"],
+  factory: ["tick_at", "config_hash"],
   jobs: ["expires_at"],
   runners: ["last_seen_at", "version"],
   effects: ["state", "attempts", "due", "error", "result_seq", "started_at", "fault_id"],
@@ -377,18 +382,23 @@ export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
 // other event must replay to the answer the log holds, or rebuild throws.
 // Then the UNLOGGED columns are copied from `from`, row by row.
 export function rebuild(from: Sql, into: Sql, env: Env): void {
-  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected FROM events ORDER BY seq")) {
+  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq")) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
       kind: row.kind as EventKind, payload: JSON.parse(row.payload as string),
     } as Incoming;
     const seq = row.seq as Seq;
+    const cfgHash = row.config_hash as string;
     if (row.rejected === "invariant") {
-      into.transaction(() => refuse(into, e, seq));
+      into.transaction(() => {
+        into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
+        refuse(into, e, seq);
+      });
       continue;
     }
     const logged = answerOf(row);
     into.transaction(() => {
+      into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
       const replayed = commit(into, env, e, seq);
       if (JSON.stringify(replayed) !== JSON.stringify(logged)) {
         throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);

@@ -6,9 +6,17 @@
 // A lease or a report is an event, and `step` takes or refuses it. This file finds the
 // facts an event needs (main's head, a GitHub token, a reading of the PR, the diff's
 // lines) and asks `step` before it spends a GitHub token on a lease.
+//
+// Config mismatch (§7.2 decision, #68): detected here on `POST /runner/lease` rather
+// than as a report outcome, so a mismatched runner never receives a lease, never mints
+// a GitHub token, and never spends an environment retry. When `config_hash` differs from
+// `factory.config_hash`, the server answers 409 and raises a `config-mismatch` fault
+// naming both hashes (resolved when the runner reconnects with the matching hash, or
+// acknowledged). When a queued job carries a different `inputs.config_hash`, it is not
+// leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
 import type {
-  ChangedFile, EventPayloads, EventRejection, HeartbeatReply, JobId, JobRow, LeaseGrant, Observation, ReportReply, ReportRefusal,
-  ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
+  ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
+  Observation, ReportReply, ReportRefusal, ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, VERDICTS } from "../core/types.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
@@ -39,8 +47,9 @@ const result = (v: unknown) =>
     sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
     failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage,
   })(v);
+const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
-  "/runner/lease": shaped({ limited: flag }),
+  "/runner/lease": shaped({ limited: flag, config_hash: nonEmpty }, ["config_hash"]),
   "/runner/heartbeat": shaped({ job: positive, token: positive }),
   "/runner/report": shaped({ job: positive, token: positive, result }),
 } as const;
@@ -84,7 +93,7 @@ export class RunnerApi {
     const body = await objectBody(req);
     if (body instanceof Response) return body;
     if (!BODIES[path as keyof typeof BODIES](body)) return json(400, { error: "body does not have this call's fields" });
-    if (path === "/runner/lease") return this.lease(r, body.limited as boolean);
+    if (path === "/runner/lease") return this.lease(r, body.limited as boolean, body.config_hash as Hash | undefined);
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
     return json(200, await this.report(r, body as unknown as ReportRequest));
   }
@@ -102,15 +111,42 @@ export class RunnerApi {
 
   // ------------------------------------------------------------ lease
 
-  private async lease(r: RunnerRow, limited: boolean): Promise<Response> {
+  private async raiseMismatch(runner: RunnerId, subject: string, detail: { [key: string]: Json }): Promise<void> {
+    const open = this.f.x.db.exec(
+      "SELECT id FROM faults WHERE class = 'config-mismatch' AND subject = ? AND resolved_seq IS NULL",
+      [subject],
+    );
+    if (open.length > 0) return;
+    await this.f.submit(this.event(runner, null, { kind: "FaultRaised", payload: { class: "config-mismatch", subject, detail } }));
+  }
+
+  private async resolveMismatch(runner: RunnerId, subject: string): Promise<void> {
+    const open = this.f.x.db.exec(
+      "SELECT id FROM faults WHERE class = 'config-mismatch' AND subject = ? AND resolved_seq IS NULL",
+      [subject],
+    );
+    for (const f of open) {
+      await this.f.submit(this.event(runner, null, { kind: "FaultResolved", payload: { fault: f.id as FaultId } }));
+    }
+  }
+
+  private async lease(r: RunnerRow, limited: boolean, configHash?: Hash): Promise<Response> {
     this.f.seen(r.id);
     // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
     const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
     if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
+    if (r.enabled && configHash !== undefined) {
+      const serverHash = this.f.config_hash;
+      if (configHash !== serverHash) {
+        await this.raiseMismatch(r.id, `R${r.id}`, { runner: r.id, runner_config_hash: configHash, server_config_hash: serverHash });
+        return json(409, { error: "config_hash mismatch", runner_config_hash: configHash, server_config_hash: serverHash });
+      }
+      await this.resolveMismatch(r.id, `R${r.id}`);
+    }
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
     for (;;) {
-      const grant = await this.grant(r.id);
+      const grant = await this.grant(r.id, configHash);
       if (grant !== null) return json(200, grant);
       if (this.now() >= until) return noContent();
       await this.f.changed(until);
@@ -128,17 +164,28 @@ export class RunnerApi {
   // to this runner now. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease.
-  private async grant(runner: RunnerId): Promise<LeaseGrant | null> {
+  private async grant(runner: RunnerId, configHash?: Hash): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
     const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"));
     queued.sort((a, b) => (a.kind === b.kind ? a.created_seq - b.created_seq : a.kind === "review" ? -1 : 1));
-    const job = queued.find((j) => preview(db, env, this.leaseEvent(j, runner)).rejected === null);
+    let job: JobRow | undefined;
+    for (const j of queued) {
+      if (preview(db, env, this.leaseEvent(j, runner)).rejected !== null) continue;
+      if (configHash !== undefined && j.inputs.config_hash !== configHash) {
+        await this.raiseMismatch(runner, `J${j.id}`, {
+          job: j.id, runner, runner_config_hash: configHash, job_config_hash: j.inputs.config_hash,
+        });
+        continue;
+      }
+      job = j;
+      break;
+    }
     if (job === undefined) return null;
     const grant = await github.mintToken(job.kind);
     // The token, the head and main as they are now: the job may have gone while the token was made.
     const e = this.leaseEvent(job, runner);
-    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner);
+    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
     return {

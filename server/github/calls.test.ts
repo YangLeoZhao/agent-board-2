@@ -147,7 +147,7 @@ class MockGitHubHttp {
       return send(200, { check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }] });
     }
     if (req.method === "GET" && url.includes("/commits/") && url.endsWith("/status")) {
-      return send(200, { statuses: [] });
+      return send(200, { statuses: [{ id: 999, context: "ext-status", state: "failure" }] });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/commits/") && !url.includes("/check-runs") && !url.endsWith("/status")) {
       const sha = url.split("/").pop()!;
@@ -216,15 +216,22 @@ class MockGitHubHttp {
     if (req.method === "GET" && url.startsWith("/repos/o/r/check-runs/")) {
       const id = Number(url.split("/").pop());
       if (id === 999) return send(404, { message: "Not Found (commit status id)" });
+      if (id === 998) return send(404, { message: "Not Found (unknown / permission error)" });
       if (id === 12) return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
-      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: null, check_suite: { id: 702 } });
+      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: "failure", check_suite: { id: 702 } });
       if (id === 14) return send(200, { id, head_sha: "f".repeat(40), status: "completed", conclusion: "failure", check_suite: { id: 703 } });
       return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/actions/runs?")) {
       if (this.paginateWorkflowRuns) {
         if (!url.includes("page=2")) {
-          return send(200, { workflow_runs: [{ id: 901, check_suite_id: 701 }] }, {
+          return send(200, {
+            workflow_runs: [
+              { id: 901, check_suite_id: 701 },
+              { id: 902, check_suite_id: 702 },
+              { id: 903, check_suite_id: 703 },
+            ],
+          }, {
             link: `<${this.url}/repos/o/r/actions/runs?head_sha=${HEAD_SHA}&page=2>; rel="next"`,
           });
         }
@@ -472,15 +479,35 @@ describe("GitHubAdapter.updateBranch", () => {
 });
 
 describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", () => {
-  test("rerunCi skips 404 statuses, passing/in-progress/other-sha runs, paginates workflow runs, and deduplicates suites", async () => {
+  test("rerunCi skips verified commit-status 404s, passing/in-progress/other-sha runs, paginates workflow runs, and deduplicates suites", async () => {
     const { adapter, mock } = await setup();
     mock.paginateWorkflowRuns = true;
-    // 999=404 status, 12=passing, 13=in_progress, 14=other head_sha, 10 & 11=failed on HEAD_SHA (suite 700, page 2 of workflow runs)
+    // 999=verified commit status (404 on /check-runs, present in /commits/{sha}/status)
+    // 12=passing (wf 901), 13=in_progress (wf 902), 14=other head_sha (wf 903)
+    // 10 & 11=failed on HEAD_SHA (suite 700, wf 900 on page 2)
     await adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [999, 12, 13, 14, 10, 11] });
     const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
     expect(reruns).toHaveLength(1);
     expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
     expect(reruns[0]!.auth).toBe("Bearer ghs_reviewer_token");
+  });
+
+  test("rerunCi rejects unknown 404 check-run IDs and rejects when no qualifying workflow run is rerun (#115)", async () => {
+    const { adapter, mock } = await setup();
+    // 998 returns 404 on /check-runs and is NOT in /commits/{sha}/status -> must reject with 404.
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [998] })).rejects.toThrow(/404/);
+
+    // Only non-qualifying runs (other sha, in-progress, passing, or commit-status-only) -> must reject.
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [14] })).rejects.toThrow(/no qualifying/);
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [13] })).rejects.toThrow(/no qualifying/);
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [999] })).rejects.toThrow(/no qualifying/);
+
+    // Qualifying check run whose check_suite_id has no matching workflow run -> must reject.
+    mock.workflowRuns = [];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).rejects.toThrow(/no matching workflow run/);
+
+    // Empty runs list is a no-op.
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [] })).resolves.toBeUndefined();
   });
 
   test("postStatus sets phase-specific commit status, ignores forged marker from another user, paginates comments, and is idempotent", async () => {

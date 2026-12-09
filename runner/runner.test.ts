@@ -966,7 +966,7 @@ describe("the lease", () => {
       },
     };
     await runOnce({
-      server: new HttpServer(runner.server, "runner-credential", config), config, runner, sandboxes,
+      server: new HttpServer(runner.server, "runner-credential", config), config, configHash: "c".repeat(64), runner, sandboxes,
       modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
     }, new AbortController().signal);
     expect(beatsAtLoss).toBeGreaterThan(0);
@@ -1432,7 +1432,7 @@ describe("the model account", () => {
     // The job's machine and its probe's; after that, none can be made.
     const sandboxes: Sandboxes = { create: () => (made++ < 2 ? inner.create() : Promise.reject(new Error("limactl start failed"))) };
     const d: Parameters<typeof runOnce>[0] = {
-      server: new HttpServer(runner.server, "runner-credential", config), config, runner, sandboxes,
+      server: new HttpServer(runner.server, "runner-credential", config), config, configHash: "a".repeat(64), runner, sandboxes,
       modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
     };
     const stop = new AbortController();

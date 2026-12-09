@@ -2,9 +2,20 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultRow, JobRow, Json, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
+
+export const MODEL_ACCOUNT_NOTE_MAX = 500;
+
+export function boundAccountNote(note: string | null | undefined): string | null {
+  if (note === null || note === undefined || note.length === 0) return null;
+  if (note.length <= MODEL_ACCOUNT_NOTE_MAX) return note;
+  const end = note.charCodeAt(MODEL_ACCOUNT_NOTE_MAX - 1) >= 0xd800 && note.charCodeAt(MODEL_ACCOUNT_NOTE_MAX - 1) <= 0xdbff
+    ? MODEL_ACCOUNT_NOTE_MAX - 1
+    : MODEL_ACCOUNT_NOTE_MAX;
+  return note.slice(0, end);
+}
 
 export interface Tables {
   readonly factory: FactoryRow;
@@ -16,6 +27,7 @@ export interface Tables {
   readonly ts: (seq: Seq) => Ts; // when an event happened
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
+  readonly accountNote?: (runner: RunnerId) => string | null; // the runner's latest `account` result note
 }
 
 interface Candidate {
@@ -86,7 +98,13 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     ended: (f, v) => v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq)),
   },
   "model-account": {
-    raise: (v) => v.runners.filter((r) => r.limited).map((r) => ({ subject: `R${r.id}`, detail: { runner: r.id } })),
+    raise: (v) =>
+      v.runners
+        .filter((r) => r.limited)
+        .map((r) => {
+          const note = boundAccountNote(v.accountNote?.(r.id));
+          return { subject: `R${r.id}`, detail: note === null ? { runner: r.id } : { runner: r.id, note } };
+        }),
     ended: (f, v) => !v.runners.some((r) => `R${r.id}` === f.subject && r.limited),
   },
   // A failed Notify is about the alert channel itself: all of them share one subject,
@@ -120,6 +138,17 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const t = ticketOf(f, v)!;
       return v.lastEvent(t.id).seq > f.raised_seq;
     },
+  },
+  // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
+  // or from a queued job's. Acknowledging stops alerts without resolving it (otherwise
+  // the runner's next poll would raise a fresh fault): a runner mismatch resolves when
+  // that runner reconnects with the matching hash or is disabled, and a job mismatch
+  // when the job is no longer queued.
+  "config-mismatch": {
+    raise: () => [],
+    ended: (f, v) =>
+      (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
+      (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
   },
 };
 
