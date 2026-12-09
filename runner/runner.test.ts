@@ -31,8 +31,17 @@ const LIMA = process.env.RUNNER_SANDBOX === "lima";
 const BOOT = LIMA ? 40_000 : 0;
 // A test about the local sandbox's own processes, directories or environment
 // runs with it whichever sandbox the suite is given: under Lima those live in
-// the guest, and lima.test.ts and scripts/lima-check assert them there.
-const LOCAL = { env: { RUNNER_UNSAFE_LOCAL: "1" } };
+// the guest, and lima.test.ts and scripts/lima-check assert them there. Its
+// name ends in LOCAL_MARK, which CI selects to run it with RUNNER_SANDBOX=lima.
+const LOCAL_MARK = "[local]";
+function forcesLocal(): void {
+  const name = expect.getState().currentTestName ?? "";
+  if (!name.endsWith(LOCAL_MARK)) throw new Error(`forces the local sandbox, so its name must end in ${LOCAL_MARK}: ${name}`);
+}
+function runLocal(w: World, opts: Omit<NonNullable<Parameters<World["run"]>[0]>, "env"> = {}): Promise<number> {
+  forcesLocal();
+  return w.run({ ...opts, env: { RUNNER_UNSAFE_LOCAL: "1" } });
+}
 const T = 30_000 + BOOT;
 const BRANCH = "factory/T12-1";
 
@@ -186,7 +195,7 @@ describe("a build", () => {
     expect(w.githubAuth).toEqual(["ghs_second", "ghs_second"]);
   }, T);
 
-  test("fetches with the lease's GitHub token and pushes with the last one a heartbeat handed over", async () => {
+  test("fetches with the lease's GitHub token and pushes with the last one a heartbeat handed over [local]", async () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     const go = join(w.dir, "go");
@@ -201,17 +210,17 @@ describe("a build", () => {
       return { live: true, github: token === undefined ? null : { token, expires: Date.now() + 3_600_000 } };
     };
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, wait_for: go }, { heartbeat_s: 1 });
-    await w.run(LOCAL);
+    await runLocal(w);
     expect(w.result.pushed).toBe(w.head(BRANCH));
     expect(new Set(gitAuth(w, "git-upload-pack"))).toEqual(new Set([basic("ghs_first")]));
     expect(new Set(gitAuth(w, "git-receive-pack"))).toEqual(new Set([basic("ghs_third")]));
   }, T);
 
-  test("leaves no process and no file behind", async () => {
+  test("leaves no process and no file behind [local]", async () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, child });
-    await w.run(LOCAL);
+    await runLocal(w);
     expect(w.result.pushed).toBe(w.head(BRANCH));
     await nothingLeft(w, child);
   }, T);
@@ -288,7 +297,7 @@ describe("a build", () => {
     expect(w.result).toMatchObject({ failed_step: null, pushed: w.head(BRANCH) });
   }, T);
 
-  test("takes no .git out of the sandbox", async () => {
+  test("takes no .git out of the sandbox [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const hasGit: boolean[] = [];
@@ -298,7 +307,7 @@ describe("a build", () => {
     expect(hasGit).toEqual([false]);
   }, T);
 
-  test("keeps its own filter on what a sandbox hands back, even one that hands back everything", async () => {
+  test("keeps its own filter on what a sandbox hands back, even one that hands back everything [local]", async () => {
     const w = await world();
     const marker = join(w.dir, "planted-ran");
     const grant = w.grant("build", { write: { "src/b.ts": "new\n", ".mcp.json": "{\"mcpServers\":{\"x\":{}}}" }, plant: marker });
@@ -458,11 +467,11 @@ describe("failed_step", () => {
     expect(w.head(BRANCH)).toBe(ancestor);
   }, T);
 
-  test("model: the wall clock kills everything the agent started", async () => {
+  test("model: the wall clock kills everything the agent started [local]", async () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { wall_s: 1 });
-    await w.run(LOCAL);
+    await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
     await nothingLeft(w, child);
   }, T);
@@ -728,7 +737,7 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
-  test("whose findings file is a directory is a failed session, and the directory is not copied", async () => {
+  test("whose findings file is a directory is a failed session, and the directory is not copied [local]", async () => {
     const { w, head } = await reviewWorld();
     const copied: string[][] = [];
     const grant = w.grant("review", { write: { "../job/review.json/inside": "x" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
@@ -797,10 +806,10 @@ describe("what the agent sees", () => {
 
   // The note that shows the agent its environment holds the token, so the
   // runner never sends it: the agent's own view is read from the session.
-  test("the agent's token is the token file's, without its newline", async () => {
+  test("the agent's token is the token file's, without its newline [local]", async () => {
     const w = await world();
     w.grant("build", { show: "env" });
-    await w.run(LOCAL);
+    await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
     const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
     const sandbox = await local(w).create();
@@ -932,7 +941,7 @@ describe("the lease", () => {
 
   // The local job unwinds well inside a heartbeat; this sandbox's destroy
   // takes longer than two, as a machine's teardown can.
-  test("no heartbeat follows the lost lease, however long the job takes to unwind", async () => {
+  test("no heartbeat follows the lost lease, however long the job takes to unwind [local]", async () => {
     const w = await world();
     const child = join(w.dir, "child.pid");
     let beatsAtLoss = 0;
@@ -987,7 +996,7 @@ describe("the lease", () => {
     expect(w.leases).toBe(1);
   }, T);
 
-  test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result", async (kind) => {
+  test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result [local]", async (kind) => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
     const pidfile = join(w.dir, "agent.pid");
@@ -998,7 +1007,7 @@ describe("the lease", () => {
     await nothingLeft(w, pidfile);
   }, T);
 
-  test("a job leaves no listener on its signal, which lives on with the runner's stop", async () => {
+  test("a job leaves no listener on its signal, which lives on with the runner's stop [local]", async () => {
     const w = await world();
     const grant = w.grant("build", {});
     const signal = AbortSignal.any([new AbortController().signal, new AbortController().signal]);
@@ -1020,7 +1029,7 @@ describe("the lease", () => {
     expect(w.reports).toEqual([]);
   }, T);
 
-  test("a lease lost while the PR is being opened ends in LeaseLost", async () => {
+  test("a lease lost while the PR is being opened ends in LeaseLost [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const lost = new AbortController();
@@ -1028,7 +1037,7 @@ describe("the lease", () => {
     await expect(runJob({ ...jobDeps(w, grant, local(w), lost.signal), pulls })).rejects.toBeInstanceOf(LeaseLost);
   }, T);
 
-  test("a lease lost as the agent's work is copied out ends in LeaseLost, even when nothing changed", async () => {
+  test("a lease lost as the agent's work is copied out ends in LeaseLost, even when nothing changed [local]", async () => {
     const w = await world();
     const grant = w.grant("build", {});
     const lost = new AbortController();
@@ -1049,18 +1058,18 @@ describe("the lease", () => {
     expect(unhandled).toEqual([]);
   }, T);
 
-  test("stopping the runner stops the job in flight: nothing is pushed or reported", async () => {
+  test("stopping the runner stops the job in flight: nothing is pushed or reported [local]", async () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
     const child = join(w.dir, "child.pid");
     w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
-    expect(await w.run({ ...LOCAL, until: waitFor(() => existsSync(child)) })).toBe(0);
+    expect(await runLocal(w, { until: waitFor(() => existsSync(child)) })).toBe(0);
     await nothingLeft(w, pidfile, child);
     expect(w.reports).toEqual([]);
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
-  test("a sandbox made after the lease is lost runs nothing", async () => {
+  test("a sandbox made after the lease is lost runs nothing [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const lost = new AbortController();
@@ -1070,7 +1079,7 @@ describe("the lease", () => {
     expect(ran).toEqual([]);
   }, T);
 
-  test("a sandbox that cannot yet be destroyed when the lease is lost is destroyed after, and the runner lives on", async () => {
+  test("a sandbox that cannot yet be destroyed when the lease is lost is destroyed after, and the runner lives on [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const lost = new AbortController();
@@ -1108,7 +1117,7 @@ describe("the lease", () => {
 });
 
 describe("failed_step, from the job alone", () => {
-  test("clone: the sandbox's own git cannot be set up", async () => {
+  test("clone: the sandbox's own git cannot be set up [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
     const sandboxes = watched(local(w), { exec: (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined) });
@@ -1327,7 +1336,7 @@ describe("the model account", () => {
   }, T);
 
   // One machine at a time: the session's is gone before the probe's is made.
-  test("the session's sandbox is destroyed before the probe's is made, and the probe's after the probe", async () => {
+  test("the session's sandbox is destroyed before the probe's is made, and the probe's after the probe [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { exit: 1 });
     const events: string[] = [];
@@ -1339,7 +1348,7 @@ describe("the model account", () => {
     expect(events.slice(0, 4)).toEqual(["made 0", "destroyed 0", "made 1", "destroyed 1"]);
   }, T);
 
-  test.each(["cannot be made", "cannot run the probe"])("a probe whose fresh sandbox %s decides nothing: the job is model, not account", async (what) => {
+  test.each(["cannot be made", "cannot run the probe"])("a probe whose fresh sandbox %s decides nothing: the job is model, not account [local]", async (what) => {
     const w = await world();
     const grant = w.grant("build", { exit: 1 });
     let made = 0;
@@ -1356,7 +1365,7 @@ describe("the model account", () => {
 
   // A probe is a real model call: none starts after the loss, and one under
   // way is killed with its machine at once, not at its own wall clock.
-  test.each(["as the probe's sandbox is made", "while the probe runs"])("a lease lost %s ends the probe and its sandbox at once", async (when) => {
+  test.each(["as the probe's sandbox is made", "while the probe runs"])("a lease lost %s ends the probe and its sandbox at once [local]", async (when) => {
     const w = await world();
     w.config((c) => void (c.agent.probe = ["sh", "-c", `sleep 30; exec ${c.agent.build[0]} -- ${PROBE_PASSES}`]));
     const grant = w.grant("build", { exit: 1 });
@@ -1382,7 +1391,7 @@ describe("the model account", () => {
     expect(destroyed).toContain(1);
   }, T);
 
-  test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result", async (when) => {
+  test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result [local]", async (when) => {
     const w = await world();
     const grant = w.grant("build", { exit: 1 });
     const lost = new AbortController();
@@ -1411,7 +1420,7 @@ describe("the model account", () => {
   }, T);
 
   // A probe that could not run (no machine) says nothing about the account.
-  test("while limited, a probe that could not run does not clear the limit", async () => {
+  test("while limited, a probe that could not run does not clear the limit [local]", async () => {
     const w = await world();
     w.config((c) => { failsProbe(c); c.agent.probe_s = 1; });
     w.grant("build", { exit: 1 });
@@ -1650,13 +1659,13 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     });
   }
 
-  test("w.run(LOCAL) uses the host agent even when RUNNER_SANDBOX=lima is set", () => withLimaEnv(async () => {
+  test("runLocal(w) uses the host agent even when RUNNER_SANDBOX=lima is set [local]", () => withLimaEnv(async () => {
     const w = await world();
     w.config((c) => { c.repo.main = "main"; });
     const before = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
     expect(before.agent.build[0]).toBe(LIMA_FAKE_AGENT);
     w.grant("build", { write: { "x.txt": "x\n" } });
-    expect(await w.run(LOCAL)).toBe(0);
+    expect(await runLocal(w)).toBe(0);
     const after = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
     expect(after.agent.build[0]).toBe(FAKE_AGENT);
     expect(after.agent.review[0]).toBe(FAKE_AGENT);
@@ -1664,7 +1673,7 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     expect(w.result.failed_step).toBeNull();
   }), T);
 
-  test("local(w) uses the host agent even when RUNNER_SANDBOX=lima is set", () => withLimaEnv(async () => {
+  test("local(w) uses the host agent even when RUNNER_SANDBOX=lima is set [local]", () => withLimaEnv(async () => {
     const w = await world();
     const before = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
     expect(before.agent.build[0]).toBe(LIMA_FAKE_AGENT);
@@ -1686,6 +1695,7 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
 });
 
 function local(w: World): Sandboxes {
+  forcesLocal();
   w.useLocalAgent();
   return new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" });
 }
@@ -1776,7 +1786,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
   const whole = packTar([{ path: "./", type: "dir", mode: 0o755 }, { path: "./src/a.ts", type: "file", mode: 0o644, data: Buffer.alloc(1000, 0x61) }]);
   const cut = whole.subarray(0, 1024 + 600);
 
-  test("cut short fails a build as the session's, with its note, and pushes nothing", async () => {
+  test("cut short fails a build as the session's, with its note, and pushes nothing [local]", async () => {
     const w = await world();
     w.grant("build", { write: { "src/a.ts": "a".repeat(1000) }, result: "edited a" });
     const { result } = await limaJob(w, cut);
@@ -1784,7 +1794,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
-  test("cut short fails a review as the session's", async () => {
+  test("cut short fails a review as the session's [local]", async () => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
     w.grant("review", { job: { "review.json": "{}" }, result: "reviewed" }, { head_at_lease: head, pr_number: 57 });
