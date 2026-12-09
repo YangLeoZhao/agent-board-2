@@ -41,6 +41,8 @@ export interface GitHubPort {
 export interface AlertPort {
   // Opens, comments on or closes the fault's alert issue (§3.12).
   notify(fault: FaultRow): Promise<{ issue_number: number }>;
+  // Returns true if the alert issue has been closed on GitHub (owner acknowledgement, §3.12).
+  isClosed?(issue_number: number): Promise<boolean>;
 }
 
 export interface Clock {

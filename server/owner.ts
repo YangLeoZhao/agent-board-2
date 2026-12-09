@@ -9,9 +9,10 @@ import { ownerRefusal, waitingOn } from "../core/step.ts";
 import type { Actor, Event, FactoryRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import type { Factory } from "./do.ts";
+import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
-import type { Sql } from "./sql.ts";
+import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
   readonly access: AccessConfig;
@@ -142,12 +143,33 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 
 // ------------------------------------------------------------------ the door
 
+async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  if (typeof body.sql !== "string") return json(400, { error: "sql must be a string" });
+  const rawParams = body.params ?? [];
+  if (
+    !Array.isArray(rawParams) ||
+    !rawParams.every((p) => p === null || typeof p === "string" || (typeof p === "number" && Number.isFinite(p)))
+  ) {
+    return json(400, { error: "params must be an array of string, number, or null" });
+  }
+  try {
+    const rows = runReadOnlySql(f.x.db, body.sql, rawParams as SqlValue[]);
+    return json(200, { rows });
+  } catch (err) {
+    if (err instanceof ReadOnlySqlError) return json(400, { error: err.message });
+    return json(400, { error: err instanceof Error ? err.message : "SQL error" });
+  }
+}
+
 export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<Response> {
   const url = new URL(req.url);
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
+  if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
   for (const c of COMMANDS) {
     const m = c.path.exec(url.pathname);
     if (m === null || c.method !== req.method) continue;

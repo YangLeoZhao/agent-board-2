@@ -46,6 +46,8 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly checkingAcks = new Set<FaultId>(); // open fault issues currently being checked for closure
+  private ackCheckAt: Ts = -Infinity; // next scheduled sweep of open alert issues
   private readonly runningNotify = new Map<EffectId, FaultId>(); // Notify effects currently running in this DO instance
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
@@ -219,6 +221,45 @@ export class Factory {
     }
   }
 
+  // Trigger an immediate check of open alert issues (e.g. from an alerts.repo `issues` webhook).
+  checkAlertsNow(): void {
+    this.ackCheckAt = -Infinity;
+    this.checkAlertAcks(this.now());
+  }
+
+  // Sweep open, unacknowledged faults that have an alert issue; a closed issue becomes FaultAcked.
+  private checkAlertAcks(now: Ts): void {
+    const isClosed = this.x.alerts.isClosed;
+    if (isClosed === undefined || this.ackCheckAt > now) return;
+    const open = Object.values(
+      byId<FaultRow>(this.x.db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) AND acked_seq IS NULL AND issue_number IS NOT NULL"),
+    );
+    if (open.length === 0) return;
+    this.ackCheckAt = now + this.x.env.config.timers.sweep_active_s * 1000;
+    for (const f of open) {
+      if (this.checkingAcks.has(f.id)) continue;
+      this.checkingAcks.add(f.id);
+      this.spawn(async () => {
+        try {
+          if (await isClosed.call(this.x.alerts, f.issue_number!)) {
+            apply(this.x.db, this.x.env, {
+              ts: this.now(),
+              actor: "github",
+              ticket_id: null,
+              dedup: null,
+              kind: "FaultAcked",
+              payload: { fault: f.id },
+            });
+          }
+        } catch {
+          // A failed issue read is retried on the next sweep.
+        } finally {
+          this.checkingAcks.delete(f.id);
+        }
+      });
+    }
+  }
+
   // Repeat alerts that are due, each on its own. One that fails is tried again ALERT_RETRY_MS later.
   private repeatAlerts(now: Ts): void {
     for (const [id, at] of this.alerts()) {
@@ -244,6 +285,7 @@ export class Factory {
       () => this.expireLeases(),
       () => this.ciTimeouts(now),
       () => this.observer.start(now, (w) => this.spawn(w)),
+      () => this.checkAlertAcks(now),
       () => this.repeatAlerts(now),
       () => this.kick(),
       () => {
