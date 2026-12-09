@@ -60,6 +60,7 @@ export class GitHttp {
       },
       stdio: ["pipe", "pipe", "ignore"],
     });
+    cgi.stdin.on("error", () => {}); // http-backend may answer and exit before it reads the body
     cgi.stdin.end(Buffer.concat(chunks));
     const out: Buffer[] = [];
     for await (const c of cgi.stdout) out.push(c as Buffer);

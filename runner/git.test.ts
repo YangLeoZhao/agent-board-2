@@ -12,6 +12,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { AUTHOR, Git, GIT_TIMEOUT_MS, GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { GitHttp } from "./test/git-http.ts";
 import { REPO, world } from "./test/world.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 const spawned = vi.hoisted(() => [] as { cmd: string; args: readonly string[]; opts: object; pid: number | undefined }[]);
 vi.mock("node:child_process", async (importOriginal) => {
@@ -237,4 +238,15 @@ test("GitHub is not called, or not answered, once the lease is lost", async () =
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
   await expect(pulls.findOrOpen("b", "t")).rejects.toThrow(/abort/);
   expect(seen).toEqual(["GET"]);
+});
+
+test("the test git server answers a request git http-backend does not read, without an unhandled error", async () => {
+  const dir = tempDir("git-http-");
+  const server = await new GitHttp(dir).listen();
+  onTestFinished(() => server.close());
+  // No repository there: http-backend answers and exits before it reads the 8 MiB body.
+  const res = await fetch(`${server.url}/none.git/git-upload-pack`, {
+    method: "POST", headers: { "content-type": "application/x-git-upload-pack-request" }, body: Buffer.alloc(8 << 20),
+  });
+  expect(res.status).toBe(404);
 });
