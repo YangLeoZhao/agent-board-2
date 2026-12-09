@@ -24,12 +24,12 @@ export function fillTemplate(template: readonly string[], fill: Fill): string[] 
 }
 
 // The agent's whole environment. Nothing is inherited from the host.
-export function agentEnv(token: string, sandbox: Sandbox, home = sandbox.home): Record<string, string> {
+export function agentEnv(token: string, sandbox: Sandbox): Record<string, string> {
   return {
     CLAUDE_CODE_OAUTH_TOKEN: token,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     PATH: sandbox.path,
-    HOME: home,
+    HOME: sandbox.home,
     LANG: "C.UTF-8",
     TERM: "dumb",
   };
@@ -48,11 +48,10 @@ export async function runAgent(
   fill: Fill,
   token: string,
   wallMs: number,
-  place: { cwd: string; home: string } = { cwd: sandbox.work, home: sandbox.home },
 ): Promise<Outcome> {
   const run = await sandbox.exec(fillTemplate(template, fill), {
-    cwd: place.cwd,
-    env: agentEnv(token, sandbox, place.home),
+    cwd: sandbox.work,
+    env: agentEnv(token, sandbox),
     timeoutMs: wallMs,
   });
   const result = lastResult(run.stdout);

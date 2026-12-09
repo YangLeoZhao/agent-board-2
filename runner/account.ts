@@ -18,13 +18,12 @@
 //
 // Claude Code reports a usage limit, a rate limit or a refused token only as
 // text. The runner does not read it. After a failed session it runs the
-// `probe` command, one turn on the same token in the same sandbox: a pass
+// `probe` command, one turn on the same token in a fresh sandbox: a pass
 // means the session failed on its own (`model`), a fail that the account
 // did (`account`), and the runner is then limited until a probe passes.
 
 import { constants as C } from "node:fs";
 import { open } from "node:fs/promises";
-import { posix } from "node:path";
 import type { Config } from "../core/types.ts";
 import { runAgent, type Fill } from "./agent.ts";
 import type { Sandbox, Sandboxes } from "./sandbox.ts";
@@ -113,42 +112,27 @@ export const LEAK_NOTE = "the runner found the model token in what the session p
 // The probe's own wall clock: one turn, no tools.
 export const PROBE_WALL_MS = 120_000;
 
-// One turn on the token in `sandbox`. A failed session must not decide it:
-// every process it left running is killed first, and the probe runs in a
-// HOME and a directory made for it, away from any settings the session
-// wrote. True when the account works; null when the probe could not be set
-// up, which says nothing about the account.
-export async function probe(sandbox: Sandbox, config: Config, model: string, token: string, log: (l: string) => void): Promise<boolean | null> {
+// One turn on the token, in a fresh sandbox, on the model of the job that
+// failed, both after a failed session and on the timer. Never in the failed
+// session's sandbox: that machine is the session's to shape (its ssh keys,
+// its shell's startup files), so nothing run there afterwards is a
+// mechanical test. True when the account works; null when the probe could
+// not run, which says nothing about the account.
+export async function probe(sandboxes: Sandboxes, config: Config, model: string, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean | null> {
   const fill: Fill = { "{prompt}": "Reply with the single word ok.", "{model}": model, "{effort}": config.models.effort, "{max_turns}": "1" };
-  const parent = posix.dirname(sandbox.work);
-  const made = await sandbox.stop().then(() => sandbox.exec(["sh", "-c", 'd=$(mktemp -d "$1/probe.XXXXXX") && mkdir "$d/home" "$d/work" && printf %s "$d"', "sh", parent], {
-    cwd: parent, env: { PATH: sandbox.path, LANG: "C.UTF-8" }, timeoutMs: 60_000,
-  })).catch(() => null);
-  const dir = made?.code === 0 ? made.stdout.trim() : "";
-  if (!dir.startsWith(`${parent}/probe.`)) {
-    log("runner: the probe could not be set up");
-    return null;
-  }
-  const ok = (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS, { cwd: `${dir}/work`, home: `${dir}/home` })).ok;
-  log(`runner: the probe ${ok ? "passed" : "failed"}`);
-  return ok;
-}
-
-// The probe on the timer, in a fresh sandbox, on the model of the job that
-// failed. A sandbox that cannot be made is a failed probe: the runner stays
-// limited and tries again.
-export async function probeFresh(sandboxes: Sandboxes, config: Config, model: string, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean> {
   let sandbox: Sandbox | null = null;
   const kill = () => void sandbox?.destroy().catch(() => {});
   stop.addEventListener("abort", kill);
   try {
-    if (stop.aborted) return false;
+    if (stop.aborted) return null;
     sandbox = await sandboxes.create();
-    if (stop.aborted) return false;
-    return (await probe(sandbox, config, model, token, log)) === true;
+    if (stop.aborted) return null;
+    const ok = (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS)).ok;
+    log(`runner: the probe ${ok ? "passed" : "failed"}`);
+    return ok;
   } catch (e) {
     log(`runner: the probe could not run: ${e instanceof Error ? e.message : String(e)}`);
-    return false;
+    return null;
   } finally {
     stop.removeEventListener("abort", kill);
     await (sandbox as Sandbox | null)?.destroy().catch(() => {});

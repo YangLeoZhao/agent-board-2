@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { envRefusals, probeFresh, readToken, templateRefusals } from "./account.ts";
+import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
@@ -184,7 +184,7 @@ async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promis
   if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
   if (Date.now() >= limited.probeAt) {
     const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
-    if (token !== null && (await probeFresh(d.sandboxes, d.config, limited.model, token, d.log, stop))) {
+    if (token !== null && (await probe(d.sandboxes, d.config, limited.model, token, d.log, stop)) === true) {
       d.modelToken = token;
       d.limited = null;
       return d.log("runner: the model account passed its probe: no longer limited");

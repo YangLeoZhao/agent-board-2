@@ -427,20 +427,6 @@ export class LimaSandbox implements Sandbox {
     });
   }
 
-  // As the agent user, every process the agent user has, this command's own
-  // included, so neither its exit code nor its failing says anything (a
-  // shell startup file the agent wrote may flood the output). Twice, each
-  // attempted whatever the other did: a process forked while the first ran
-  // is caught by the second. ssh never multiplexes, so each command opens a
-  // connection of its own.
-  async stop(): Promise<void> {
-    if (this.destroyed) throw new Error("sandbox destroyed");
-    for (const pid of this.groups) killGroup(pid);
-    for (let i = 0; i < 2; i++) {
-      await this.deps.run(this.sshArgv("kill -KILL -1"), { timeoutMs: SSH_MS, maxStdout: SSH_OUTPUT_MAX }).catch(() => undefined);
-    }
-  }
-
   async destroy(): Promise<void> {
     // One cleanup, shared by every caller. runJob's abort listener
     // fires destroy without awaiting it, and runJob's finally awaits

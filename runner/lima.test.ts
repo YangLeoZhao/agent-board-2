@@ -304,40 +304,6 @@ describe("LimaSandboxes against a fake limactl", () => {
     await destroyed;
   });
 
-  test("stop kills every process of the agent user, twice, each time over a connection of its own", async () => {
-    const { calls, sandboxes } = setup();
-    const sandbox = await sandboxes.create();
-    const before = calls.length;
-    await sandbox.stop();
-    const kills = calls.slice(before);
-    expect(kills).toHaveLength(2);
-    for (const c of kills) {
-      expect(c[0]).toBe("ssh");
-      expect(c.slice(c.indexOf("-l"), c.indexOf("-l") + 2)).toEqual(["-l", "agent"]);
-      expect(c).toContain("ControlMaster=no");
-      expect(c).toContain("ControlPath=none");
-      expect(c.at(-1)).toBe("kill -KILL -1");
-    }
-    await sandbox.destroy();
-    await expect(sandbox.stop()).rejects.toThrow(/sandbox destroyed/);
-  });
-
-  test("stop makes both kills whatever either does, and resolves", async () => {
-    for (const fails of [0, 1]) {
-      const home = tempDir("lima-home-");
-      const image = join(home, "image.qcow2");
-      writeFileSync(image, "qcow2");
-      const { calls, run: inner } = fakeRun("-P OUTPUT DROP");
-      let kills = 0;
-      const run: RunCmd = (argv, opts) =>
-        argv.at(-1) === "kill -KILL -1" && kills++ === fails ? (calls.push([...argv]), Promise.reject(new Error("output exceeds the bound"))) : inner(argv, opts);
-      const sandbox = await new LimaSandboxes({ home, image, run, name: () => "factory-test-1" }).create();
-      await expect(sandbox.stop()).resolves.toBeUndefined();
-      expect(calls.filter((c) => c.at(-1) === "kill -KILL -1"), `kill ${fails + 1} rejects`).toHaveLength(2);
-      await sandbox.destroy();
-    }
-  });
-
   test("destroy retries when the first delete does not take", async () => {
     const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");

@@ -22,7 +22,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
-import { holdsToken, LEAK_NOTE, probe, probeFresh } from "./account.ts";
+import { holdsToken, LEAK_NOTE, probe } from "./account.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -283,17 +283,16 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
   if (r.code !== 0) throw new Error("the sandbox's git init failed");
 }
 
-// A failed session is followed by the probe, in the same sandbox, or in a
-// fresh one if the session left its own unable to set the probe up.
+// A failed session is followed by the probe, in a fresh sandbox (account.ts).
+// The session's own is destroyed first: nothing more runs there, and one
+// machine at a time. A probe that could not run says nothing: `model`.
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
   if (outcome.ok) return outcome;
-  // A lost lease killed the session and the sandbox: probe nothing, make nothing.
-  const log = d.log ?? (() => {});
-  if (d.signal.aborted) throw new LeaseLost();
-  const account = (await probe(sandbox, d.config, d.grant.inputs.model, d.modelToken, log))
-    ?? (await probeFresh(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, log, d.signal));
-  throw new StepFailed(account ? "model" : "account", "the session failed", outcome);
+  // After a lost lease the probe makes nothing, and step() gives no result.
+  await sandbox.destroy().catch(() => {});
+  const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);
+  throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
 }
 
 // The last search before a result leaves: a note or a finding holding the

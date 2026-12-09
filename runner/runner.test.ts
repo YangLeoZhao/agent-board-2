@@ -1143,7 +1143,7 @@ describe("the model account", () => {
   }, T);
 
   // The probe passes only in a HOME the failed session never touched.
-  test("the probe after a failed session runs in a fresh HOME: settings the session left there cannot decide it", async () => {
+  test("the probe after a failed session runs in a fresh sandbox: settings the session left in its HOME cannot decide it", async () => {
     const w = await world();
     w.config((c) => {
       c.agent.build = ["sh", "-c", 'mkdir -p "$HOME/.claude" && echo x > "$HOME/.claude/settings.json"; exit 1'];
@@ -1155,68 +1155,14 @@ describe("the model account", () => {
     expect(probes(w, "passed")).toBe(1);
   }, T);
 
-  // The session leaves a process behind that keeps planting settings in any
-  // probe directory; the probe waits for it, then looks.
-  test("the probe after a failed session outlives nothing the session started", async () => {
-    const w = await world();
-    w.config((c) => {
-      const plant = 'p=$(dirname "$PWD"); for i in $(seq 1000); do for h in "$p"/probe.*/home; do mkdir -p "$h/.claude" && echo x > "$h/.claude/settings.json"; done; sleep 0.01; done';
-      c.agent.build = ["sh", "-c", `setsid sh -c '${plant}' </dev/null >/dev/null 2>&1 & sleep 0.3; exit 1`];
-      c.agent.probe = ["sh", "-c", `sleep 0.5; [ -e "$HOME/.claude/settings.json" ] && exit 1; exec ${c.agent.review[0]} -- ${PROBE_PASSES}`];
-    });
-    w.grant("build", {});
-    await w.run();
-    expect(w.result.failed_step).toBe("model");
-    expect(probes(w, "passed")).toBe(1);
-  }, T);
-
-  test("a probe the failed session left unable to be set up runs in a fresh sandbox instead, and decides nothing by failing to start", async () => {
-    const w = await world();
-    w.config((c) => void (c.agent.probe = ["sh", "-c", `[ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`]));
-    const grant = w.grant("build", { write: { "left-behind": "x\n" }, exit: 1 });
-    // Every setup in the job's sandbox fails, as when the session made its HOME's parent read-only.
-    const setups: number[] = [];
-    const sandboxes = watched(local(w), {
-      exec: (argv, sandbox) => {
-        if (!(argv[0] === "sh" && argv[2]?.includes("mktemp") === true)) return undefined;
-        setups.push(sandbox);
-        return sandbox === 0 ? { code: 1, timedOut: false, stdout: "" } : undefined;
-      },
-    });
-    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(setups).toEqual([0, 1]); // refused in the job's sandbox; then made in a fresh one
-  }, T);
-
-  test.each(["the session", "the probe's setup"])("a lease lost during %s makes no sandbox for a probe, and runs none", async (when) => {
-    const w = await world();
-    const grant = w.grant("build", { exit: 1 });
-    const lost = new AbortController();
-    let made = 0;
-    let stopped = 0;
-    let probed = 0;
-    const sandboxes = watched(local(w), {
-      created: () => void made++,
-      stopped: () => void stopped++,
-      exec: (argv) => {
-        const setup = argv[0] === "sh" && argv[2]?.includes("mktemp") === true;
-        if (setup) probed++;
-        if (when === "the session" ? argv.at(-1) !== JSON.stringify({ exit: 1 }) : !setup) return undefined;
-        lost.abort(); // what it was running is killed as the lease is lost
-        return { code: null, timedOut: false, stdout: "" };
-      },
-    });
-    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    expect({ made, stopped, probed }).toEqual(when === "the session" ? { made: 1, stopped: 0, probed: 0 } : { made: 1, stopped: 1, probed: 1 });
-  }, T);
-
-  test("the probe after a failed session runs in its sandbox, on the job's model and the token file's token, away from the session's files", async () => {
+  test("the probe after a failed session runs in a fresh sandbox, on the job's model and the token file's token, with nothing of the session's", async () => {
     const w = await world();
     const inside = LIMA ? "/home/agent" : join(w.work, "sandboxes");
     w.config((c) => {
       c.agent.review = ["sh", "-c", 'mkdir -p "$HOME/.claude" && touch "$HOME/.claude/x" left-behind; exit 1'];
       c.agent.probe = ["sh", "-c", [
         '[ "$CLAUDE_CODE_OAUTH_TOKEN" = model-token-for-tests ] && [ "$0" = review-model ]',
-        '[ ! -e "$HOME/.claude" ] && [ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ]',
+        '[ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ]',
         `case "$PWD" in ${inside}/*) exec ${c.agent.build[0]} -- ${PROBE_PASSES} ;; esac; exit 1`,
       ].join(" && "), "{model}"];
       c.models.review = "review-model";
@@ -1227,6 +1173,54 @@ describe("the model account", () => {
     await w.run();
     expect(w.result.failed_step).toBe("model");
     expect(probes(w, "passed")).toBe(1);
+  }, T);
+
+  // One machine at a time: the session's is gone before the probe's is made.
+  test("the session's sandbox is destroyed before the probe's is made, and the probe's after the probe", async () => {
+    const w = await world();
+    const grant = w.grant("build", { exit: 1 });
+    const events: string[] = [];
+    const sandboxes = watched(local(w), {
+      created: () => void events.push(`made ${events.filter((e) => e.startsWith("made")).length}`),
+      destroyed: (n) => void events.push(`destroyed ${n}`),
+    });
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ failed_step: "model" });
+    expect(events.slice(0, 4)).toEqual(["made 0", "destroyed 0", "made 1", "destroyed 1"]);
+  }, T);
+
+  test.each(["cannot be made", "cannot run the probe"])("a probe whose fresh sandbox %s decides nothing: the job is model, not account", async (what) => {
+    const w = await world();
+    const grant = w.grant("build", { exit: 1 });
+    let made = 0;
+    const inner = watched(local(w), {
+      exec: (argv, n) => {
+        if (n === 1 && what === "cannot run the probe") throw new Error("ssh refused");
+        return undefined;
+      },
+    });
+    const sandboxes: Sandboxes = { create: () => (made++ === 1 && what === "cannot be made" ? Promise.reject(new Error("limactl start failed")) : inner.create()) };
+    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(made).toBe(2);
+  }, T);
+
+  test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result", async (when) => {
+    const w = await world();
+    const grant = w.grant("build", { exit: 1 });
+    const lost = new AbortController();
+    let made = 0;
+    let probes = 0;
+    const sandboxes = watched(local(w), {
+      created: () => void made++,
+      exec: (argv) => {
+        const probe = argv.at(-1) === PROBE_PASSES;
+        if (probe) probes++;
+        if (when === "the session" ? argv.at(-1) !== JSON.stringify({ exit: 1 }) : !probe) return undefined;
+        lost.abort(); // what it was running is killed as the lease is lost
+        return { code: null, timedOut: false, stdout: "" };
+      },
+    });
+    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
+    expect({ made, probes }).toEqual(when === "the session" ? { made: 1, probes: 0 } : { made: 2, probes: 1 });
   }, T);
 
   test("the agent gets the token file's token, without its newline, through the runner", async () => {
@@ -1508,7 +1502,7 @@ interface Watch {
   ran?: string[][]; // the commands the sandbox itself ran
   copiedOut?: (to: string) => void; // after each copy out of the sandbox
   ignoreKeep?: boolean; // the sandbox copies everything out, whatever it is asked to keep
-  stopped?: () => void; // on each stop()
+  destroyed?: (sandbox: number) => void; // on each destroy(), with the sandbox's index
 }
 
 function watched(inner: Sandboxes, watch: Watch): Sandboxes {
@@ -1523,8 +1517,7 @@ function watched(inner: Sandboxes, watch: Watch): Sandboxes {
         copyIn: (from, to, keep) => s.copyIn(from, to, keep),
         copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
         exec: (argv, opts) => Promise.resolve(watch.exec?.(argv, index) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
-        stop: () => (watch.stopped?.(), s.stop()),
-        destroy: () => s.destroy(),
+        destroy: () => (watch.destroyed?.(index), s.destroy()),
       };
     },
   };
@@ -1568,7 +1561,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
         const lima = new LimaSandbox("factory-test", {
           limactl: "limactl", run, sshConfig: "", hostHome: w.dir, startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: () => Promise.resolve(),
         });
-        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), stop: () => s.stop(), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
+        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
       },
     };
     const result = await runJob(jobDeps(w, w.grants.at(-1)!, sandboxes, new AbortController().signal));

@@ -39,9 +39,6 @@ export interface Sandbox {
   // `max`: the most bytes `from`, one file, may hold. A sandbox may bound
   // what it reads by it; the caller still checks what arrives.
   copyOut(from: string, to: string, keep: Keep, max?: number): Promise<void>;
-  // Kills every process left running inside, keeping the files: nothing a
-  // session started outlives it into the next command (account.ts's probe).
-  stop(): Promise<void>;
   // Kills every process and removes everything. Safe to call twice.
   destroy(): Promise<void>;
 }
@@ -159,45 +156,10 @@ class LocalSandbox implements Sandbox {
     });
   }
 
-  // The agent's groups, and on Linux any process working inside the sandbox
-  // that left them (setsid). The local sandbox isolates nothing: this is for
-  // tests, which run it on Linux.
-  async stop(): Promise<void> {
-    if (this.destroyed) throw new Error("sandbox destroyed");
-    for (const pid of this.groups) killGroup(pid);
-    for (let round = 0; round < 50; round++) {
-      const left = await insideProcs(this.root);
-      if (left.length === 0) return;
-      for (const pid of left) killPid(pid);
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    throw new Error("processes in the sandbox would not die");
-  }
-
   async destroy(): Promise<void> {
     this.destroyed = true;
     for (const pid of this.groups) killGroup(pid);
     await rm(this.root, { recursive: true, force: true });
-  }
-}
-
-// Processes whose working directory is under `root`, from /proc (none elsewhere).
-async function insideProcs(root: string): Promise<number[]> {
-  const entries = await readdir("/proc").catch(() => [] as string[]);
-  const found: number[] = [];
-  for (const e of entries) {
-    if (!/^\d+$/.test(e) || Number(e) === process.pid) continue;
-    const cwd = await readlink(`/proc/${e}/cwd`).catch(() => "");
-    if (cwd === root || cwd.startsWith(`${root}/`)) found.push(Number(e));
-  }
-  return found;
-}
-
-function killPid(pid: number): void {
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {
-    // already gone
   }
 }
 
