@@ -706,6 +706,13 @@ describe("config_hash mismatch (#68)", () => {
       detail: { runner: 1, runner_config_hash: wrongHash, server_config_hash: serverHash },
     });
 
+    // Acknowledging silences alerts without resolving or reopening the fault on subsequent polls.
+    await w.send("FaultAcked", { fault: open[0]!.id }, "github");
+    await w.alarm();
+    expect(w.state.faults[open[0]!.id]!.resolved_seq).toBe(null);
+    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash })).status).toBe(409);
+    expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toHaveLength(1);
+
     // Once the runner reconnects with the matching config_hash, the fault resolves and the job leases normally.
     const r3 = await post("/runner/lease", { limited: false, config_hash: serverHash });
     expect(r3.status).toBe(200);
