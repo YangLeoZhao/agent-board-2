@@ -376,14 +376,15 @@ class Ctx {
 
   private concrete(action: TicketAction, t0: TicketRow, t: TicketRow, s1: T.TicketState, args: readonly TicketArg[], x: Extra): TicketRow {
     const { ts } = this.e;
-    const redMain = this.factory.baseline === "red" && this.factory.baseline_sha === this.factory.main_sha;
+    const redMain = (mainSha: Sha | null = this.factory.main_sha) =>
+      this.factory.baseline === "red" && this.factory.baseline_sha === mainSha;
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain, rev_fp: null, rev_job_id: null, pinned_sha: null,
-      owner_review_sha: null,
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha),
+      rev_fp: null, rev_job_id: null, pinned_sha: null, owner_review_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
-      return { ...r, ci_since: ts, ci_red: redMain };
+      return { ...r, ci_since: ts, ci_red: redMain() };
     };
     switch (action) {
       case "Approve": {
@@ -535,7 +536,7 @@ class Ctx {
       if (r === null) continue;
       switch (r.action) {
         case "OtherPush":
-          this.ticketAction(id, "OtherPush", [r.head], { reading: r });
+          this.ticketAction(id, "OtherPush", [r.head], { reading: r, main_sha: o.main_sha });
           break;
         case "CIDone":
           this.ticketAction(id, "CIDone", [r.result], { runs: r.runs });
@@ -846,7 +847,7 @@ function apply(c: Ctx): void {
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
       const x: Extra =
         m.action === "BuildPush"
-          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp }
+          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp, main_sha: o!.main_sha }
           : m.action === "ReviewChanges"
             ? { review: { job: j.id, findings: (result as ReviewResult).findings } }
             : {};
@@ -919,7 +920,7 @@ function apply(c: Ctx): void {
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
       if (may && e.payload.outcome === "updated" && o.diff_fp === t.diff_fp) {
         c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
-          head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp,
+          head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
       } else if (may && e.payload.outcome === "conflict") {
         c.ticketAction(t.id, "UpdateBranch", ["conflict"], { main_sha: o.main_sha });
