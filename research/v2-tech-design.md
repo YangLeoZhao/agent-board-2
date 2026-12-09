@@ -233,7 +233,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 |---|---|---|---|
 | `ci` | enum | `none`, `pending`, `pass`, `fail` or `error`, for `head_sha` | `ci` |
 | `ci_retried` | bool | A failed run on this head was already run again | `ciRetried` |
-| `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here | |
+| `ci_since` | ts? | When `ci` became `pending`. The CI timeout starts here, or at the last rerun sent for the head (an effect's `started_at`, §3.11), whichever is later | |
 | `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
 | `rev_at` | int | The `approval_no` under which that review ran | `revAt` |
@@ -717,6 +717,8 @@ there and is carried out on restart.
 | `error` | text? | A code, never free text: `call-failed` (the call rejected, or passed its deadline), `answer-failed` (`apply` threw on its answer) |
 | `created_seq` | seq | The event that produced it |
 | `result_seq` | seq? | The event that recorded its result |
+| `started_at` | ts? | When its last attempt started, written by the executor with `state` and, like it, not logged. A `RerunCi`'s is when the rerun was sent: the CI timeout of its head counts from it, so the time survives a restart |
+| `fault_id` | int? | Once `failed`: the `effect-failed` fault raised for it (§3.12). Set by the alarm's fault read (`server/do.ts`), not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`). The read visits only failed effects without one |
 
 **States.**
 
@@ -757,7 +759,7 @@ stack alerts.
 | Class | Raised when | Resolved when |
 |---|---|---|
 | `parked` | a ticket parks | it is approved again or archived |
-| `halted` | the factory halts for any reason but `owner` | the owner resumes |
+| `halted` | the factory halts for any reason but `owner` or `invariant` (an invariant halt raises `invariant` alone: one cause, one alert) | the owner resumes |
 | `invariant` | a spec invariant was false after `step` | the owner resumes |
 | `wait-owner` | a ticket has been in `owner` for 4 hours | it leaves `owner` |
 | `wait-approve` | a ticket has been in `hold` for 24 hours | it leaves `hold` |
@@ -794,6 +796,11 @@ note.
 The trade is stated: the channel rides on GitHub. If GitHub is down there is
 no alert, and nothing can merge either. The fault machinery does not change if
 the channel is swapped later: it sits behind `AlertPort`.
+
+The alarm reads these conditions from live rows only, each table through a partial index of
+them (`server/schema.sql`): unsettled tickets, queued jobs, open faults, failed effects not
+yet alerted, and the last `InvariantViolated`. Of the history, only tickets merged outside
+the factory stay in the read once archived, with their `merged-outside` faults.
 
 `stuck` is the backstop. `Settles` proves the machine never stalls, so a stuck
 ticket means the code or the world is not behaving as the spec assumes.

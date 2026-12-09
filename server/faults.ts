@@ -62,7 +62,11 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   halted: {
-    raise: (v) => (v.factory.halted && v.factory.halt_reason !== "owner" ? factory({ reason: v.factory.halt_reason }) : []),
+    // An invariant halt raises `invariant` alone: one cause, one alert.
+    raise: (v) => {
+      const r = v.factory.halt_reason;
+      return v.factory.halted && r !== "owner" && r !== "invariant" ? factory({ reason: r }) : [];
+    },
     ended: (_, v) => !v.factory.halted,
   },
   invariant: {
