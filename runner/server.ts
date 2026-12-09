@@ -51,7 +51,20 @@ export class HttpServer implements Server {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (res.status !== 200 && res.status !== 204) throw new Error(`server ${path}: ${res.status}`);
+    if (res.status !== 200 && res.status !== 204) {
+      let detail = "";
+      if (res.status === 409) {
+        try {
+          const b = (await res.json()) as { error?: unknown; runner_config_hash?: unknown; server_config_hash?: unknown };
+          if (typeof b.runner_config_hash === "string" && typeof b.server_config_hash === "string") {
+            detail = ` (${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_config_hash} server=${b.server_config_hash})`;
+          }
+        } catch {
+          // Non-JSON 409 body: fall back to status code only.
+        }
+      }
+      throw new Error(`server ${path}: ${res.status}${detail}`);
+    }
     return res;
   }
 }

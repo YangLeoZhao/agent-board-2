@@ -135,8 +135,8 @@ export class RunnerApi {
     // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
     const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
     if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
-    if (configHash !== undefined) {
-      const serverHash = factoryRow(this.f.x.db).config_hash;
+    if (r.enabled && configHash !== undefined) {
+      const serverHash = this.f.config_hash;
       if (configHash !== serverHash) {
         await this.raiseMismatch(r.id, `R${r.id}`, { runner: r.id, runner_config_hash: configHash, server_config_hash: serverHash });
         return json(409, { error: "config_hash mismatch", runner_config_hash: configHash, server_config_hash: serverHash });

@@ -124,11 +124,13 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
   // or from a queued job's. Acknowledging stops alerts without resolving it (otherwise
   // the runner's next poll would raise a fresh fault): a runner mismatch resolves when
-  // that runner reconnects with the matching hash, and a job mismatch when the job is no
-  // longer queued.
+  // that runner reconnects with the matching hash or is disabled, and a job mismatch
+  // when the job is no longer queued.
   "config-mismatch": {
     raise: () => [],
-    ended: (f, v) => f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued"),
+    ended: (f, v) =>
+      (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
+      (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
   },
 };
 
