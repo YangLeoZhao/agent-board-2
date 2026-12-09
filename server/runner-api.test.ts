@@ -677,3 +677,71 @@ describe("report", () => {
     expect(await report(g.job, g.token, pushed(sha("hb"), 50 + a))).toEqual({ accepted: false, reason: "invalid" });
   });
 });
+
+describe("config_hash mismatch (#68)", () => {
+  test("a runner with a different config_hash gets 409, spends no env retry, and raises one fault naming both hashes", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const serverHash = w.state.factory.config_hash;
+    const wrongHash = "d".repeat(64);
+
+    const r1 = await post("/runner/lease", { limited: false, config_hash: wrongHash });
+    expect(r1.status).toBe(409);
+    expect(r1.body).toEqual({ error: "config_hash mismatch", runner_config_hash: wrongHash, server_config_hash: serverHash });
+
+    // Second request does not duplicate the open fault.
+    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash })).status).toBe(409);
+
+    // Queued job was never leased and spent zero environment retries; no GitHub token minted.
+    expect(w.ticket(t)).toMatchObject({ phase: "build", env_used: 0 });
+    expect(Object.values(w.state.jobs)).toMatchObject([{ state: "queued", token: null }]);
+    expect(w.github.count("mintToken")).toBe(0);
+
+    const open = Object.values(w.state.faults).filter((f) => f.class === "config-mismatch" && f.resolved_seq === null);
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({
+      class: "config-mismatch",
+      subject: "R1",
+      detail: { runner: 1, runner_config_hash: wrongHash, server_config_hash: serverHash },
+    });
+
+    // Once the runner reconnects with the matching config_hash, the fault resolves and the job leases normally.
+    const r3 = await post("/runner/lease", { limited: false, config_hash: serverHash });
+    expect(r3.status).toBe(200);
+    expect(w.state.faults[open[0]!.id]!.resolved_seq).not.toBe(null);
+    expect(w.ticket(t).env_used).toBe(0);
+  });
+
+  test("an empty config_hash is rejected with 400", async () => {
+    await world();
+    expect((await post("/runner/lease", { limited: false, config_hash: "" })).status).toBe(400);
+  });
+
+  test("a queued job whose inputs.config_hash differs from the runner's is not leased, spends no env retry, and raises a fault", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const serverHash = w.state.factory.config_hash;
+    const oldJobHash = "a".repeat(64);
+    const job = Object.values(w.state.jobs)[0]!;
+    // Simulate a job queued under an older config before the server and runner both updated.
+    w.db.exec("UPDATE jobs SET inputs = json_set(inputs, '$.config_hash', ?) WHERE id = ?", [oldJobHash, job.id]);
+
+    const reply = post("/runner/lease", { limited: false, config_hash: serverHash });
+    await vi.waitFor(() =>
+      expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch" && f.subject === `J${job.id}`)).toHaveLength(1),
+    );
+    w.clock.advance(LEASE_WAIT_MS);
+    await w.alarm();
+    expect((await reply).status).toBe(204);
+
+    expect(w.ticket(t)).toMatchObject({ phase: "build", env_used: 0 });
+    expect(w.state.jobs[job.id]).toMatchObject({ state: "queued", token: null });
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(Object.values(w.state.faults).find((f) => f.subject === `J${job.id}`)).toMatchObject({
+      class: "config-mismatch",
+      detail: { job: job.id, runner: 1, runner_config_hash: serverHash, job_config_hash: oldJobHash },
+    });
+  });
+});

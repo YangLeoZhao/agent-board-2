@@ -7,11 +7,12 @@
 // runner.json: {server, credential_file, token_file, work_dir, github_api,
 // git_url ("https://github.com/{repo}.git"), factory_config}.
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
-import type { Config, LeaseGrant } from "../core/types.ts";
+import type { Config, Hash, LeaseGrant } from "../core/types.ts";
 import { FORBIDDEN_ENV } from "./agent.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
@@ -34,6 +35,7 @@ type RunnerConfig = Record<(typeof RUNNER_KEYS)[number], string>;
 interface Deps {
   server: Server;
   config: Config;
+  configHash: Hash;
   runner: RunnerConfig;
   sandboxes: Sandboxes;
   modelToken: string;
@@ -70,8 +72,10 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   if (await os.launchdLoaded(V1_SERVICE)) throw new Error(`launchd has ${V1_SERVICE} loaded: V1's runner kills this one after each job`);
   if (args.length !== 1) throw new Error("usage: main.ts <runner.json>");
   const runner = runnerConfig(JSON.parse(await readFile(args[0]!, "utf8")));
-  const parsed = parseConfig(JSON.parse(await readFile(runner.factory_config, "utf8")));
+  const rawConfig = await readFile(runner.factory_config, "utf8");
+  const parsed = parseConfig(JSON.parse(rawConfig));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const configHash = createHash("sha256").update(rawConfig).digest("hex");
   let sandboxes: Sandboxes;
   if (env["RUNNER_SANDBOX"] === "lima") {
     const lima = new LimaSandboxes({ log });
@@ -85,7 +89,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const modelToken = (await readFile(runner.token_file, "utf8")).trim();
-  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, runner, sandboxes, modelToken, log };
+  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, modelToken, log };
 }
 
 function runnerConfig(v: unknown): RunnerConfig {
@@ -102,7 +106,7 @@ function runnerConfig(v: unknown): RunnerConfig {
 export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   let grant: LeaseGrant | null;
   try {
-    grant = await d.server.lease({ limited: false });
+    grant = await d.server.lease({ limited: false, config_hash: d.configHash });
   } catch (e) {
     d.log(`runner: lease: ${String(e)}`);
     return sleep(5_000, stop);

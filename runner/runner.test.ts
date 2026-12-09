@@ -794,7 +794,7 @@ describe("the lease", () => {
       },
     };
     await runOnce({
-      server: new HttpServer(runner.server, "runner-credential", parsed.config), config: parsed.config, runner, sandboxes,
+      server: new HttpServer(runner.server, "runner-credential", parsed.config), config: parsed.config, configHash: "c".repeat(64), runner, sandboxes,
       modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
     }, new AbortController().signal);
     expect(beatsAtLoss).toBeGreaterThan(0);

@@ -121,6 +121,9 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       return v.lastEvent(t.id).seq > f.raised_seq;
     },
   },
+  // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
+  // or from a queued job's; resolved on owner acknowledgement or when the runner matches.
+  "config-mismatch": { raise: () => [], ended: "ack" },
 };
 
 export type FaultEvent =
