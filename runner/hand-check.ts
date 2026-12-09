@@ -9,12 +9,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../core/config.ts";
+import { readToken } from "./account.ts";
 import { runAgent, type Fill } from "./agent.ts";
 import { LocalSandboxes } from "./sandbox.ts";
 
 const [tokenFile] = process.argv.slice(2);
 if (tokenFile === undefined) throw new Error("usage: hand-check.ts <token file>");
-const token = (await readFile(tokenFile, "utf8")).trim();
+const token = await readToken(tokenFile);
 const parsed = parseConfig(JSON.parse(await readFile(new URL("../factory.config.json", import.meta.url), "utf8")));
 if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 const config = parsed.config;
