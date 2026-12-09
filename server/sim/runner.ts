@@ -2,7 +2,7 @@
 // Models normal build/review work, crashes, stalls, zombies (late push and stale
 // report), duplicate reports, and temporary model usage limits.
 import type {
-  BuildResult, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha,
+  BuildResult, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, Ts,
 } from "../../core/types.ts";
 import type { RunnerApi } from "../runner-api.ts";
 import type { SimGitHub } from "./github.ts";
@@ -10,6 +10,7 @@ import type { Rng } from "./rng.ts";
 
 export interface ZombieGrant {
   grant: LeaseGrant;
+  stalledAt: Ts; // 0 when the server already reported live=false
   pushed: boolean;
   reported: boolean;
 }
@@ -75,7 +76,7 @@ export class SimRunner {
       const body = (await res.json()) as HeartbeatReply;
       if (!body.live) {
         if (this.chaos && this.rng.bool(0.35)) {
-          this.zombies.push({ grant: this.active, pushed: false, reported: false });
+          this.zombies.push({ grant: this.active, stalledAt: 0, pushed: false, reported: false });
         }
         this.active = null;
         return false;
@@ -94,9 +95,9 @@ export class SimRunner {
   }
 
   // Stall: stop heartbeating and remember the grant as a zombie to return later.
-  stall(): boolean {
+  stall(now: Ts): boolean {
     if (this.active === null) return false;
-    this.zombies.push({ grant: this.active, pushed: false, reported: false });
+    this.zombies.push({ grant: this.active, stalledAt: now, pushed: false, reported: false });
     this.active = null;
     return true;
   }
@@ -151,8 +152,9 @@ export class SimRunner {
     return null;
   }
 
-  // A stalled/zombie runner wakes up late: either pushes to GitHub or sends a stale report.
-  async zombieAct(api: RunnerApi): Promise<boolean> {
+  // A stalled/zombie runner wakes up late: either pushes to GitHub or, once its
+  // lease TTL has elapsed, sends a stale report so rejection is exercised.
+  async zombieAct(api: RunnerApi, now: Ts, leaseTtlMs: number): Promise<boolean> {
     if (this.zombies.length === 0) return false;
     const idx = this.rng.int(this.zombies.length);
     const z = this.zombies[idx]!;
@@ -168,6 +170,7 @@ export class SimRunner {
       return true;
     }
     if (!z.reported) {
+      if (z.stalledAt !== 0 && now - z.stalledAt < leaseTtlMs) return false;
       z.reported = true;
       this.zombies.splice(idx, 1);
       const result: BuildResult | ReviewResult = z.grant.kind === "build"

@@ -313,9 +313,9 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
       } else if (sub < 0.90 && sr.active !== null) {
         sr.crash();
       } else if (sub < 0.95 && sr.active !== null) {
-        sr.stall();
+        sr.stall(clock.now());
       } else if (sub < 0.97 && sr.zombies.length > 0) {
-        await sr.zombieAct(runnerApi);
+        await sr.zombieAct(runnerApi, clock.now(), env.config.timers.lease_ttl_s * 1000);
       } else if (sub < 0.985 && sr.lastReport !== null) {
         await sr.resendLastReport(runnerApi);
       } else if (runnerEnabled(sr.id)) {
@@ -416,7 +416,7 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
     if (rng.bool(0.35)) {
       for (const sr of runners) {
         if (sr.active !== null && sr.zombies.some((z) => z.grant.job === sr.active!.job)) {
-          await sr.zombieAct(runnerApi);
+          await sr.zombieAct(runnerApi, clock.now(), env.config.timers.lease_ttl_s * 1000);
           break;
         }
       }
