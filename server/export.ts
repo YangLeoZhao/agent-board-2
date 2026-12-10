@@ -141,11 +141,11 @@ export async function exportIncremental(
         [cursor, chunkSize],
       );
       if (page.length < chunkSize) {
-        return { page, unlogged: readUnlogged(db, chunkSize) };
+        return { page, unlogged: readUnlogged(db) };
       }
       const nextCursor = page[page.length - 1]!.seq as Seq;
       const more = db.exec("SELECT 1 FROM events WHERE seq > ? LIMIT 1", [nextCursor]).length > 0;
-      return { page, unlogged: more ? null : readUnlogged(db, chunkSize) };
+      return { page, unlogged: more ? null : readUnlogged(db) };
     });
 
     if (batch.page.length > 0) {
@@ -397,7 +397,7 @@ export function runReadOnlySql(
     const rows: SqlRow[] = [];
     let bytes = 2; // "[]"
     let truncated = false;
-    const cursor = db.iterate ? db.iterate(sql, params) : db.exec(sql, params);
+    const cursor = db.iterate(sql, params);
     for (const r of cursor) {
       if (rows.length >= maxRows) {
         truncated = true;

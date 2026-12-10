@@ -29,6 +29,7 @@ export function cachedSql(db: DatabaseSync): Sql {
   };
   return {
     exec: run,
+    iterate: (q, p = []) => db.prepare(q).iterate(...p) as Iterable<SqlRow>,
     transaction<V>(fn: () => V): V {
       const top = depth++ === 0;
       if (top) db.exec("BEGIN");
