@@ -224,6 +224,12 @@ describe("refused at start, by name", () => {
   });
 });
 
+test("every Secrets Store name is one the store accepts (wrangler 4.116.0: letters, digits, - and _)", () => {
+  for (const t of [FACTORY, HEALTH]) {
+    for (const s of list(t, "secrets_store_secrets")) expect(s.secret_name).toMatch(/^[A-Za-z0-9_-]+$/);
+  }
+});
+
 test("factory.deploy.json is factory.config.json with the placeholders filled in, and the health Worker alerts where it does", () => {
   const template = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8"));
   const fill = { ...template, repo: { ...template.repo, name: CONFIG.repo.name }, alerts: { ...template.alerts, repo: CONFIG.alerts.repo, mention: CONFIG.alerts.mention } };

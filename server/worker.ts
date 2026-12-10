@@ -5,10 +5,10 @@
 // error thrown while answering is a 500: the runner asks again, and so may the owner,
 // with the same Idempotency-Key.
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
-import { handleWebhook } from "./github/webhook.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
 import { BindingError, bindings, readSecrets } from "./prod/bindings.ts";
+import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
 import { RunnerApi } from "./runner-api.ts";
 import type { Sql } from "./sql.ts";
@@ -42,18 +42,8 @@ export function worker<E extends { FACTORY: Namespace }>(
       return path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, this.owner, req);
     }
 
-    // A delivery only says what to read now: a ticket's PR, main, or the alert issues.
     private async webhook(req: Request): Promise<Response> {
-      const f = this.factory;
-      const c = f.x.env.config;
-      const res = await handleWebhook(req, {
-        secret: await this.secret(), repoFullName: c.repo.name, alertsRepoFullName: c.alerts.repo, defaultBranch: c.repo.main,
-        db: f.x.db, clock: f.x.clock,
-        onMainPush: () => f.mainMoved(),
-        onIssues: () => f.checkAlertsNow(),
-      });
-      await f.observeSoon(); // the tickets it made due (onTicketDue), and main
-      return res;
+      return webhook(this.factory, await this.secret(), req);
     }
   }
   return {

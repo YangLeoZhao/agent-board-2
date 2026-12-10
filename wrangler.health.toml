@@ -26,4 +26,4 @@ REVIEWER_BOT_LOGIN = "factory-reviewer-ylz[bot]"
 [[secrets_store_secrets]]
 binding = "REVIEWER_APP_KEY"
 store_id = "STORE_ID"
-secret_name = "Reviewer app key"
+secret_name = "reviewer-app-key"

@@ -1,27 +1,21 @@
-// The webhook as server/worker.ts mounts it on the factory: a signed delivery makes a
-// ticket's PR, main, or the alert issues due now, and the alarm comes for them at once,
-// not at the next sweep. An unsigned one changes nothing.
+// The webhook as server/worker.ts mounts it on the factory (server/prod/webhook.ts): a signed
+// delivery makes a ticket's PR, main, or the alert issues due now, and the alarm comes for
+// them at once, not at the next sweep. An unsigned one changes nothing, the alarm included.
 import { expect, test } from "vitest";
 import { ALARM_MS } from "./do.ts";
-import { handleWebhook, signWebhook } from "./github/webhook.ts";
+import { signWebhook } from "./github/webhook.ts";
+import { webhook } from "./prod/webhook.ts";
 import { ENV, World } from "./test/world.ts";
 
 const SECRET = "fake-webhook-secret";
 const S = 1000;
 
-// The handler with the callbacks worker.ts gives it, then the alarm set again.
 async function deliver(w: World, event: string, body: object, signed = true): Promise<number> {
   const text = JSON.stringify(body);
   const req = new Request("http://factory/github/webhook", {
     method: "POST", body: text, headers: { "x-github-event": event, "x-hub-signature-256": signed ? signWebhook(text, SECRET) : "sha256=" + "0".repeat(64) },
   });
-  const c = ENV.config;
-  const res = await handleWebhook(req, {
-    secret: SECRET, repoFullName: c.repo.name, alertsRepoFullName: c.alerts.repo, defaultBranch: c.repo.main, db: w.db, clock: w.clock,
-    onMainPush: () => w.factory.mainMoved(), onIssues: () => w.factory.checkAlertsNow(),
-  });
-  await w.factory.observeSoon();
-  return res.status;
+  return (await webhook(w.factory, SECRET, req)).status;
 }
 
 async function inCi(): Promise<[World, number]> {
@@ -41,6 +35,9 @@ test("a signed delivery about the PR brings its reading forward to now", async (
   w.clock.advance(S);
   expect(await deliver(w, "pull_request", { pull_request: { number: pr, head: { sha: w.ticket(t).head_sha } }, repository: { full_name: ENV.config.repo.name } }, false)).toBe(401);
   expect(w.alarms.at(-1)).not.toBe(w.clock.now());
+  const alarms = w.alarms.length;
+  for (let i = 0; i < 3; i++) expect(await deliver(w, "push", { ref: "refs/heads/main", repository: { full_name: ENV.config.repo.name } }, false)).toBe(401);
+  expect(w.alarms.length).toBe(alarms); // refused deliveries set no alarm
   expect(await deliver(w, "pull_request", { pull_request: { number: pr, head: { sha: w.ticket(t).head_sha } }, repository: { full_name: ENV.config.repo.name } })).toBe(200);
   expect([w.ticket(t).observe_due, w.alarms.at(-1)]).toEqual([w.clock.now(), w.clock.now()]);
   const before = w.github.count("observePr");

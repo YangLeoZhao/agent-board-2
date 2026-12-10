@@ -37,8 +37,10 @@ binding = "EXPORTS"
 bucket_name = "agent-board-2-exports"
 
 # Cloudflare's Secrets Store: each value is read with `await get()`, never as a string.
-# The App keys' names are as Leo reported them (setup record 1.3); scripts/deploy/deploy.sh
-# checks every name against the store's listing before deploying.
+# Setup record 1.3 has the builder key as `builder-app-key` and the reviewer's as "Reviewer
+# app key", which the store cannot hold (names are letters, digits, `-` and `_`): the
+# reviewer's is taken to be `reviewer-app-key` until scripts/deploy/deploy.sh check reads
+# the store's listing, which every name here must match before deploying.
 [[secrets_store_secrets]]
 binding = "BUILDER_APP_KEY"
 store_id = "STORE_ID"
@@ -47,7 +49,7 @@ secret_name = "builder-app-key"
 [[secrets_store_secrets]]
 binding = "REVIEWER_APP_KEY"
 store_id = "STORE_ID"
-secret_name = "Reviewer app key"
+secret_name = "reviewer-app-key"
 
 [[secrets_store_secrets]]
 binding = "WEBHOOK_SECRET"

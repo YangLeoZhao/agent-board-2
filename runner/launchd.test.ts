@@ -71,6 +71,13 @@ test("install.sh refuses while V1's runner is loaded, bootstraps the system doma
   expect(install).toMatch(/launchctl print "system\/\$V1"[^\n]*\n[^\n]*refuse/);
   expect(install).toContain(`LABEL=${LABEL}`);
   expect(install).toMatch(/launchctl bootstrap system "\$PLIST"/);
+  // Root runs nothing the runner's user can change: node only through as_user or as_you, the
+  // renderer from your checkout, no node found on the runner's PATH, no write in its home as root.
+  const code = install.split("\n").filter((l) => !l.trimStart().startsWith("#"));
+  expect(code.filter((l) => l.includes('"$NODE"') && !/^\s*(private "\$\()?as_(user|you) "\$NODE"/.test(l) && !l.includes("stat -L"))).toEqual([]);
+  expect(install).toContain('as_you "$NODE" "$SRC/runner/launchd.ts"');
+  expect(install).not.toMatch(/command -v node/);
+  expect(code.filter((l) => /^\s*(rm|mv|chmod|tail|tee|mkdir)\b.*\$(REPO|FACTORY|LOG_DIR|RUNNER_JSON)/.test(l))).toEqual([]);
   expect(uninstall).toContain(`LABEL=${LABEL}`);
   expect(uninstall).toMatch(/launchctl bootout "system\/\$LABEL"/);
 });

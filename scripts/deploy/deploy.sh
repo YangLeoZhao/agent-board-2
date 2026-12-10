@@ -88,10 +88,12 @@ case ${1:-} in
     # Then, within 5 minutes, `npx wrangler@4.116.0 tail agent-board-2-health` shows its
     # scheduled run end "Ok". The token goes in a header read from a file descriptor, not an argument.
     url=${2:?usage: deploy.sh smoke https://agent-board-2.<subdomain>.workers.dev}
-    curl -fsS "$url/healthz" && echo
+    curl -fsS "$url/healthz"
+    echo
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$FACTORY_DIR/owner-token node scripts/factory get factory
     curl -fsS -X POST "$url/factory/sql" -H @<(printf 'authorization: Bearer %s\n' "$(tr -d '\n' <"$FACTORY_DIR/owner-token")") \
-      -H 'content-type: application/json' -d '{"sql": "SELECT id, name, enabled, last_seen_at FROM runners"}' && echo
+      -H 'content-type: application/json' -d '{"sql": "SELECT id, name, enabled, last_seen_at FROM runners"}'
+    echo
     echo "deploy.sh: now $(date +%s)000 ms; open the Access hostname in a private window: Access asks you to sign in, then the status page loads"
     ;;
   *) sed -n '2,18p' "$0"; exit 2 ;;
