@@ -15,7 +15,9 @@ export const crashes: Scenario = {
     let t;
     try {
       const id = await approved(w, "6.8", "Add `e2e/restart.txt` containing `restart`.", { build: [{ write: { "e2e/restart.txt": "restart\n" } }] });
-      await o.phase(id, "merging", w.patienceMs);
+      // Locally the answer is held, so `merging` is seen; for real the restart races the call.
+      const at = await o.until(id, "merging", (t) => t.phase === "merging" || t.phase === "merged", w.patienceMs);
+      if (at.phase === "merged") w.log("6.8: the merge answered before the restart: the race was lost, the end state still holds");
       await w.restartServer();
       hold.release();
       t = await o.phase(id, "merged", w.patienceMs);
