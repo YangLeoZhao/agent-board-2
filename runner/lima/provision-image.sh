@@ -45,25 +45,11 @@ usermod -s /bin/sh -p '*' agent
 # sshd reads no key file, rc or environment file of the agent's
 # (sshd-agent.conf); and PAM reads no ~/.pam_environment, which Ubuntu's
 # sshd stack does by default (user_readenv=1).
-install -d -m 755 /etc/ssh/authorized_keys
+install -d -m 755 -o root -g root /etc/ssh/authorized_keys
 install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent
 rm -rf /home/agent/.ssh
 install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf
 sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd
-# Proved here, at build time, rather than by a failed check on the Mac later.
-mkdir -p /run/sshd
-effective="$(/usr/sbin/sshd -T -C user=agent,host=localhost,addr=127.0.0.1)"
-for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do
-  if ! grep -qxF "$want" <<<"$effective"; then
-    echo "provision-image: sshd's setting for the agent is not: $want" >&2
-    exit 1
-  fi
-done
-if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
-  echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
-  exit 1
-fi
-
 for d in work job home; do
   install -d -m 755 -o agent -g agent "/home/agent/$d"
 done
@@ -91,3 +77,32 @@ fi
 
 apt-get clean
 rm -rf /var/lib/apt/lists/*
+
+# Proved here, at build time, rather than by a failed check on the Mac an
+# hour later: sshd's effective settings for the agent, PAM, the login shell,
+# and that the key and its directory are root's (sshd's StrictModes would
+# accept a directory the agent owns, and the agent could replace the key).
+mkdir -p /run/sshd
+effective="$(/usr/sbin/sshd -T -C user=agent,host=localhost,addr=127.0.0.1)"
+for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do
+  if ! grep -qxF "$want" <<<"$effective"; then
+    echo "provision-image: sshd's setting for the agent is not: $want" >&2
+    exit 1
+  fi
+done
+if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
+  echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
+  exit 1
+fi
+shell="$(getent passwd agent | cut -d: -f7)"
+if [ "$shell" != /bin/sh ]; then
+  echo "provision-image: the agent's login shell is $shell, not /bin/sh" >&2
+  exit 1
+fi
+for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do
+  got="$(stat -c '%n %U:%G %a' "${want%% *}")"
+  if [ "$got" != "$want" ]; then
+    echo "provision-image: $got, not $want" >&2
+    exit 1
+  fi
+done
