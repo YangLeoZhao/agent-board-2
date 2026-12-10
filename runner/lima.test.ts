@@ -82,6 +82,8 @@ describe("the image's sshd and the agent user", () => {
     expect(checks).toContain('if [ "$(readlink "$manager")" != /dev/null ]; then');
     expect(checks).toContain('for tool in "crontab -l:not allowed" "atq:do not have permission"; do');
     expect(checks).toContain('*"${tool#*:}"*) ;;');
+    expect(checks).toContain("for tool in anacron incrond sendmail; do");
+    expect(checks).toMatch(/^for path in \/etc\/crontab \/etc\/cron\.d .*\/usr\/lib\/systemd\/user; do$/m);
     expect(checks).toContain('for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do');
     // Last, so it judges what the whole script left.
     expect(script.at(-1)).toBe("done");

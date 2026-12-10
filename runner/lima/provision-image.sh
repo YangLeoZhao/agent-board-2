@@ -117,6 +117,22 @@ for tool in "crontab -l:not allowed" "atq:do not have permission"; do
     *) echo "provision-image: the agent may use ${cmd%% *}: $said" >&2; exit 1 ;;
   esac
 done
+# Every other way a job of the agent's could run with no process left:
+# system cron and systemd paths it could write, and schedulers or a mail
+# server (~/.forward) the image does not have. One that appears is a
+# decision to make, not to inherit.
+for path in /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /var/spool/cron /etc/systemd/system /etc/systemd/user /usr/lib/systemd/system /usr/lib/systemd/user; do
+  if [ -e "$path" ] && su -s /bin/sh agent -c "test -w '$path'"; then
+    echo "provision-image: the agent can write $path" >&2
+    exit 1
+  fi
+done
+for tool in anacron incrond sendmail; do
+  if command -v "$tool" >/dev/null; then
+    echo "provision-image: $tool is installed: decide how the agent is kept from it" >&2
+    exit 1
+  fi
+done
 shell="$(getent passwd agent | cut -d: -f7)"
 if [ "$shell" != /bin/sh ]; then
   echo "provision-image: the agent's login shell is $shell, not /bin/sh" >&2
