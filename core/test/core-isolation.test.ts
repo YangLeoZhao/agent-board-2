@@ -68,42 +68,313 @@ function readCallArgs(src: string, openParenIdx: number): string[] {
   return args;
 }
 
-const FROM_IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?[^;"']*?\s+from\s+["']([^"']+)["']/g;
-const SIDE_EFFECT_IMPORT_RE = /\bimport\s+["']([^"']+)["']/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-const ANY_DYNAMIC_IMPORT_RE = /\bimport\s*\(/g;
-const VALUE_FROM_IMPORT_RE = /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["']([^"']+)["']/g;
+// Strip JS/TS comments (`//...` and `/*...*/`) while preserving string and template literals
+// and replacing comments with spaces/newlines so token and line boundaries stay intact.
+function stripComments(src: string): string {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  const tmplExprDepths: number[] = [];
+
+  while (i < n) {
+    const ch = src[i]!;
+    const next = src[i + 1];
+
+    // Single- or double-quoted string literal
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = src[i]!;
+        out += c;
+        i++;
+        if (c === "\\" && i < n) {
+          out += src[i]!;
+          i++;
+        } else if (c === q) {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Template literal start
+    if (ch === "`") {
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = src[i]!;
+        if (c === "\\" && i + 1 < n) {
+          out += c + src[i + 1]!;
+          i += 2;
+        } else if (c === "$" && src[i + 1] === "{") {
+          out += "${";
+          i += 2;
+          tmplExprDepths.push(1);
+          break;
+        } else if (c === "`") {
+          out += c;
+          i++;
+          break;
+        } else {
+          out += c;
+          i++;
+        }
+      }
+      continue;
+    }
+
+    // Track `{` / `}` inside template `${...}` expressions so closing `}` resumes template body.
+    if (tmplExprDepths.length > 0) {
+      if (ch === "{") {
+        tmplExprDepths[tmplExprDepths.length - 1]!++;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === "}") {
+        const d = --tmplExprDepths[tmplExprDepths.length - 1]!;
+        out += ch;
+        i++;
+        if (d === 0) {
+          tmplExprDepths.pop();
+          while (i < n) {
+            const c = src[i]!;
+            if (c === "\\" && i + 1 < n) {
+              out += c + src[i + 1]!;
+              i += 2;
+            } else if (c === "$" && src[i + 1] === "{") {
+              out += "${";
+              i += 2;
+              tmplExprDepths.push(1);
+              break;
+            } else if (c === "`") {
+              out += c;
+              i++;
+              break;
+            } else {
+              out += c;
+              i++;
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    // Line comment
+    if (ch === "/" && next === "/") {
+      out += " ";
+      i += 2;
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+
+    // Block comment (preserve newlines so newline-delimited statements stay separated)
+    if (ch === "/" && next === "*") {
+      out += " ";
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
+        if (src[i] === "\n") out += "\n";
+        i++;
+      }
+      if (i < n) i += 2;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+type ParsedImport =
+  | { readonly kind: "dynamic"; readonly spec: string | null }
+  | { readonly kind: "side-effect"; readonly spec: string; readonly isTypeOnly: false }
+  | { readonly kind: "from"; readonly clause: string; readonly spec: string; readonly isTypeOnly: boolean };
+
+function isIdentChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+}
+
+function skipWs(code: string, i: number): number {
+  while (i < code.length && /\s/.test(code[i]!)) i++;
+  return i;
+}
+
+function readQuoted(code: string, i: number): { value: string; end: number } | null {
+  const q = code[i];
+  if (q !== "'" && q !== '"') return null;
+  let value = "";
+  let j = i + 1;
+  while (j < code.length) {
+    const c = code[j]!;
+    if (c === "\\" && j + 1 < code.length) {
+      value += c + code[j + 1]!;
+      j += 2;
+    } else if (c === q) {
+      return { value, end: j + 1 };
+    } else {
+      value += c;
+      j++;
+    }
+  }
+  return null;
+}
+
+// Parse static `import`, `export ... from`, and dynamic `import(` statements from comment-stripped code.
+// Handles quoted export names inside `{ "openSync" as o }` without regex truncation.
+function parseImports(code: string): ParsedImport[] {
+  const out: ParsedImport[] = [];
+  const n = code.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = code[i]!;
+    if (ch === "'" || ch === '"') {
+      const q = readQuoted(code, i);
+      i = q ? q.end : i + 1;
+      continue;
+    }
+    if (ch === "`") {
+      i++;
+      while (i < n) {
+        if (code[i] === "\\" && i + 1 < n) i += 2;
+        else if (code[i] === "`") { i++; break; }
+        else i++;
+      }
+      continue;
+    }
+
+    if (
+      (code.startsWith("import", i) || code.startsWith("export", i)) &&
+      !isIdentChar(code[i - 1]) &&
+      code[i - 1] !== "." &&
+      !isIdentChar(code[i + 6])
+    ) {
+      const kw = code.slice(i, i + 6);
+      let j = skipWs(code, i + 6);
+
+      if (kw === "import" && code[j] === ".") {
+        i = j + 1;
+        continue;
+      }
+
+      if (kw === "import" && code[j] === "(") {
+        const argStart = skipWs(code, j + 1);
+        const lit = readQuoted(code, argStart);
+        out.push({ kind: "dynamic", spec: lit?.value ?? null });
+        i = j + 1;
+        continue;
+      }
+
+      if (kw === "import" && (code[j] === '"' || code[j] === "'")) {
+        const lit = readQuoted(code, j);
+        if (lit) {
+          out.push({ kind: "side-effect", spec: lit.value, isTypeOnly: false });
+          i = lit.end;
+          continue;
+        }
+      }
+
+      // Scan an import/re-export clause up to `from "..."` while tracking `{ ... }` depth.
+      // Quotes are allowed inside `{ ... }` (e.g. `import { "openSync" as o } from "node:fs"`).
+      const clauseStart = j;
+      let braceDepth = 0;
+      let foundFrom: { clauseEnd: number; spec: string; end: number } | null = null;
+      while (j < n) {
+        const c = code[j]!;
+        if (c === "{") {
+          braceDepth++;
+          j++;
+          continue;
+        }
+        if (c === "}") {
+          if (braceDepth > 0) braceDepth--;
+          j++;
+          continue;
+        }
+        if (c === "'" || c === '"') {
+          if (braceDepth === 0) break;
+          const lit = readQuoted(code, j);
+          if (!lit) break;
+          j = lit.end;
+          continue;
+        }
+        if (braceDepth === 0 && c === ";") break;
+        if (
+          braceDepth === 0 &&
+          code.startsWith("from", j) &&
+          !isIdentChar(code[j - 1]) &&
+          !isIdentChar(code[j + 4])
+        ) {
+          const afterFrom = skipWs(code, j + 4);
+          const lit = readQuoted(code, afterFrom);
+          if (lit) {
+            foundFrom = { clauseEnd: j, spec: lit.value, end: lit.end };
+            break;
+          }
+        }
+        j++;
+      }
+
+      if (foundFrom !== null) {
+        const rawClause = code.slice(clauseStart, foundFrom.clauseEnd).trim();
+        const isTypeOnly = /^type(?:\s+\{|\s+\*|\s+[A-Za-z_$])/.test(rawClause);
+        out.push({ kind: "from", clause: rawClause, spec: foundFrom.spec, isTypeOnly });
+        i = foundFrom.end;
+        continue;
+      }
+
+      i += 6;
+      continue;
+    }
+
+    i++;
+  }
+
+  return out;
+}
+
 const ALLOWED_FS_NAMES = new Set(["existsSync", "readFileSync", "createReadStream"]);
 const ALLOWED_MODULES = new Set(["node:fs", "node:readline", "node:crypto", "vitest"]);
 const URL_BINDING_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(\s*["']([^"'\\]*)["']\s*,\s*import\.meta\.url\s*\)/g;
-const CALL_RE = /\b(new\s+URL|readFileSync|createReadStream|createRequire|import\.meta\.resolve)\s*\(/g;
+const CALL_RE = /\b(new\s+URL|existsSync|readFileSync|createReadStream|createRequire|import\.meta\.resolve)\s*(?:\?\.\s*)?\(/g;
+const FORBIDDEN_ESCAPE_RE =
+  /\b(?:vi\s*(?:\??\.\s*(?:importActual|importMock|mock|doMock|hoisted)\b|(?:\?\.)?\[\s*["'`][^"'`]*(?:importActual|importMock|mock|doMock))|process\s*(?:\??\.\s*(?:getBuiltinModule|binding|_linkedBinding|dlopen)\b|(?:\?\.)?\[\s*["'`][^"'`]*(?:getBuiltinModule|binding|_linkedBinding|dlopen))|globalThis\s*(?:\?\.)?\[\s*["'`]process["'`]\s*\])/g;
 
 // Checks every runtime path read and fs/dynamic-import boundary in a conformance-loaded file.
-// Allowlist for conformance-loaded files (#141):
+// Allowlist for conformance-loaded files (#141, #169):
+// - Comments are stripped before parsing so `/* ... */` or `//` cannot split `import(` or hide quotes.
 // - External modules: only `node:fs`, `node:readline`, `node:crypto`, and `vitest` (all other modules,
 //   including bare specifiers and other `node:*` modules such as `node:sqlite`, are rejected).
 // - Relative imports: only inside `core/`.
-// - `node:fs`: only named imports `existsSync`, `readFileSync`, `createReadStream`, with no aliases.
-// - No dynamic `import(`.
-// - Bare string paths in fs calls resolve against REPO_ROOT (Node's cwd).
+// - `node:fs`: only named imports `existsSync`, `readFileSync`, `createReadStream`, with no aliases or quoted names.
+// - No dynamic `import(`, `vi.importActual`/`vi.importMock`, `process.getBuiltinModule`/`process.binding`, or `createRequire`.
+// - Bare string paths in fs calls (`existsSync`, `readFileSync`, `createReadStream`) resolve against REPO_ROOT (Node's cwd).
 // - `new URL(arg0, base)` requires `base` to be `import.meta.url` or a file-local `const x = new URL("...", import.meta.url)`.
 // - Rejects backslash escapes, percent-encoded escapes, template escapes, and computed path arguments
-//   (except `createReadStream(path, ...)` in core/test/graph.ts).
+//   (except `createReadStream(path, ...)` and `existsSync(path)` in core/test/graph.ts).
 export function checkRuntimeReads(file: string, src: string): string[] {
   const relFile = relative(CORE_DIR, file);
   const violations: string[] = [];
+  const code = stripComments(src);
+  const imports = parseImports(code);
 
-  // 0a. Forbid dynamic `import(` in conformance-loaded files so helpers cannot bypass the static walk.
-  for (const _ of src.matchAll(ANY_DYNAMIC_IMPORT_RE)) {
-    violations.push(`${relFile} -> dynamic import()`);
+  // 0a. Forbid dynamic `import(` and runtime module-loader escape hatches.
+  for (const imp of imports) {
+    if (imp.kind === "dynamic") violations.push(`${relFile} -> dynamic import()`);
+  }
+  for (const m of code.matchAll(FORBIDDEN_ESCAPE_RE)) {
+    violations.push(`${relFile} -> forbidden loader ${m[0].replace(/\s+/g, " ")}`);
   }
 
-  // 0b. Enforce module allowlist (relative inside core/, or in ALLOWED_MODULES).
-  const valueMods = [
-    ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
-    ...[...src.matchAll(VALUE_FROM_IMPORT_RE)].map((m) => m[2]!),
-  ];
-  for (const mod of valueMods) {
+  // 0b. Enforce module allowlist (relative inside core/, or in ALLOWED_MODULES)
+  // and named-import allowlist on `node:fs`.
+  for (const imp of imports) {
+    if (imp.kind === "dynamic" || imp.isTypeOnly) continue;
+    const mod = imp.spec;
     if (mod.startsWith(".")) {
       const target = resolve(dirname(file), mod);
       if (!inside(CORE_DIR, target)) {
@@ -113,23 +384,22 @@ export function checkRuntimeReads(file: string, src: string): string[] {
     }
     if (!ALLOWED_MODULES.has(mod)) {
       violations.push(`${relFile} -> disallowed module import ${mod}`);
+      continue;
     }
-  }
-
-  // 0c. Enforce named-import allowlist on `node:fs`.
-  for (const m of src.matchAll(VALUE_FROM_IMPORT_RE)) {
-    const clause = m[1]!.trim();
-    const mod = m[2]!;
     if (mod === "node:fs") {
-      const named = /^\{([\s\S]*)\}$/.exec(clause);
+      if (imp.kind !== "from") {
+        violations.push(`${relFile} -> side-effect fs import`);
+        continue;
+      }
+      const named = /^\{([\s\S]*)\}$/.exec(imp.clause);
       if (named === null) {
-        violations.push(`${relFile} -> non-named fs import (${clause})`);
+        violations.push(`${relFile} -> non-named fs import (${imp.clause})`);
         continue;
       }
       const specs = named[1]!.split(",").map((s) => s.trim()).filter((s) => s !== "");
       for (const spec of specs) {
-        if (spec.startsWith("type ")) continue;
-        if (/\bas\b/.test(spec) || !ALLOWED_FS_NAMES.has(spec)) {
+        if (/^type\s+/.test(spec)) continue;
+        if (/["']/.test(spec) || /\bas\b/.test(spec) || !ALLOWED_FS_NAMES.has(spec)) {
           violations.push(`${relFile} -> disallowed fs import ${spec}`);
         }
       }
@@ -139,7 +409,7 @@ export function checkRuntimeReads(file: string, src: string): string[] {
   // Collect file-local `const root = new URL("...", import.meta.url)` base URLs.
   const urlBases = new Map<string, URL>();
   const fileUrl = pathToFileURL(file);
-  for (const m of src.matchAll(URL_BINDING_RE)) {
+  for (const m of code.matchAll(URL_BINDING_RE)) {
     const name = m[1]!;
     const raw = m[2]!;
     try {
@@ -156,21 +426,21 @@ export function checkRuntimeReads(file: string, src: string): string[] {
     return null;
   };
 
-  for (const m of src.matchAll(CALL_RE)) {
+  for (const m of code.matchAll(CALL_RE)) {
     const callee = m[1]!.replace(/\s+/g, " ");
     if (callee === "createRequire") {
       violations.push(`${relFile} -> createRequire`);
       continue;
     }
     const openIdx = m.index! + m[0].length - 1;
-    const args = readCallArgs(src, openIdx);
+    const args = readCallArgs(code, openIdx);
     const arg0 = args[0] ?? "";
     const arg1 = args[1] ?? "";
 
     // `readFileSync(new URL(...))` — the inner `new URL(...)` is inspected on its own match.
     if (callee !== "new URL" && arg0.startsWith("new URL(")) continue;
-    // `core/test/graph.ts` streams the graph path passed in by the conformance specs.
-    if (file === GRAPH_READER_FILE && callee === "createReadStream" && arg0 === "path") continue;
+    // `core/test/graph.ts` reads/checks the graph path passed in by the conformance specs.
+    if (file === GRAPH_READER_FILE && (callee === "createReadStream" || callee === "existsSync") && arg0 === "path") continue;
 
     // 1. String literal: "..." or '...'
     const strMatch = /^["']([^"']*)["']$/.exec(arg0);
@@ -246,11 +516,9 @@ describe("core/ import and runtime-read isolation", () => {
     const violations: string[] = [];
     for (const file of files) {
       const src = readFileSync(file, "utf8");
-      const specifiers = [
-        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
-        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
-        ...[...src.matchAll(DYNAMIC_IMPORT_RE)].map((m) => m[1]!),
-      ];
+      const specifiers = parseImports(stripComments(src))
+        .map((imp) => imp.spec)
+        .filter((s): s is string => s !== null);
       for (const spec of specifiers) {
         if (spec.startsWith("node:") || spec === "vitest") continue;
         if (spec.startsWith(".")) {
@@ -278,10 +546,9 @@ describe("core/ import and runtime-read isolation", () => {
       if (visited.has(file)) continue;
       visited.add(file);
       const src = readFileSync(file, "utf8");
-      for (const spec of [
-        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
-        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
-      ]) {
+      for (const imp of parseImports(stripComments(src))) {
+        if (imp.kind === "dynamic") continue;
+        const spec = imp.spec;
         if (spec.startsWith(".")) {
           const target = resolve(dirname(file), spec);
           if (inside(CORE_DIR, target) && !visited.has(target)) queue.push(target);
@@ -341,6 +608,21 @@ describe("core/ import and runtime-read isolation", () => {
     // Plant 8 (M1): untrusted `new URL` base (literal URL or pathToFileURL)
     expect(checkRuntimeReads(fakeFile, 'new URL("spec/x.json", "file:///home/user/other-repo/");')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'new URL("spec/x.json", pathToFileURL("/tmp"));')).toHaveLength(1);
+
+    // Plant 9 (#169): quoted import clauses, apostrophe in comment, commented dynamic import,
+    // vi.importActual/importMock, process.getBuiltinModule/binding, and existsSync outside allowed roots.
+    expect(checkRuntimeReads(fakeFile, 'import { "openSync" as o } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { existsSync /* don\'t */, openSync } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { "readFileSync" as rf } from "node:fs"; rf("server/schema.sql");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { "DatabaseSync" as D } from "node:sqlite";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { "readFileSync" as r } from "../../server/schema.sql";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'await vi.importActual("node:fs/promises");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'await vi.importMock("node:sqlite");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'process.getBuiltinModule("node:fs");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'process.binding("fs");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'await import/*x*/("./z.ts");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'existsSync("server/schema.sql");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'existsSync(somePath);')).toHaveLength(1);
 
     // Allowed conformance patterns still pass
     expect(checkRuntimeReads(fakeFile, `
