@@ -419,11 +419,23 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
   }
 }
 
-// Read the UNLOGGED columns from `db`, keyed by table name.
-export function readUnlogged(db: Sql): UnloggedSnapshot {
+// Read the UNLOGGED columns from `db` in bounded pages, keyed by table name.
+export function readUnlogged(db: Sql, pageSize = 500): UnloggedSnapshot {
   const out: Partial<Record<Table, SqlRow[]>> = {};
   for (const [table, cols] of Object.entries(UNLOGGED) as [Table, readonly string[]][]) {
-    out[table] = db.exec(`SELECT id, ${cols.join(", ")} FROM ${table} ORDER BY id`);
+    const rows: SqlRow[] = [];
+    let lastId = 0;
+    for (;;) {
+      const page = db.exec(
+        `SELECT id, ${cols.join(", ")} FROM ${table} WHERE id > ? ORDER BY id LIMIT ?`,
+        [lastId, pageSize],
+      );
+      if (page.length === 0) break;
+      for (const r of page) rows.push(r);
+      lastId = page[page.length - 1]!.id as number;
+      if (page.length < pageSize) break;
+    }
+    out[table] = rows;
   }
   return out;
 }
