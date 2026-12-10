@@ -108,14 +108,7 @@ jobs:
       - if: steps.pass-cache.outputs.cache-hit != 'true'
         run: npm ci
       - if: steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
-        run: |
-          scripts/tlc-graph.sh Lease spec/Lease.cfg
-          scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
-          scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg
-          scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg
-          scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg
-          scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg
-          scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg
+        run: scripts/tlc-graphs.sh
       - if: steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
