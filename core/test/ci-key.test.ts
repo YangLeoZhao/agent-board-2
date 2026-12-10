@@ -100,5 +100,16 @@ describe("scripts/ci-key.sh", () => {
     git("commit", "-q", "-am", "restore workflow");
     const ghRestored = git("rev-parse", "HEAD");
     expect(trust(base, ghRestored)).toBe(1);
+
+    // 4. Merged topic branch that edited and restored scripts/ci-key.sh -> still untrusted (exit 1).
+    git("checkout", "-q", "-b", "topic-tamper", base);
+    writeFileSync(join(dir, "scripts/ci-key.sh"), "#!/usr/bin/env bash\n# topic tamper\n");
+    git("commit", "-q", "-am", "topic touch ci-key");
+    writeFileSync(join(dir, "scripts/ci-key.sh"), "#!/usr/bin/env bash\n");
+    git("commit", "-q", "-am", "topic restore ci-key");
+    git("checkout", "-q", "-b", "pr-head", serverHead);
+    git("merge", "-q", "--no-ff", "topic-tamper", "-m", "merge topic");
+    const mergedHead = git("rev-parse", "HEAD");
+    expect(trust(base, mergedHead)).toBe(1);
   });
 });

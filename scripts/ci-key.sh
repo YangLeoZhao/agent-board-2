@@ -64,8 +64,8 @@ case "$mode" in
       exit 2
     fi
     # Untrusted if any commit in base..head touched .github/ or scripts/ci-key.sh
-    # (even if a later commit restored it). Fail closed if git log fails.
-    if ! touched=$(git log -c --format= --name-only "${base}..${head_ref}" -- .github scripts/ci-key.sh); then
+    # (even if a later commit or merged topic branch restored it). Fail closed if git log fails.
+    if ! touched=$(git log --full-history -c --format= --name-only "${base}..${head_ref}" -- .github scripts/ci-key.sh); then
       exit 1
     fi
     if [ -n "$touched" ]; then
