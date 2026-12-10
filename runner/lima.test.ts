@@ -65,7 +65,7 @@ describe("the image's sshd and the agent user", () => {
     for (const line of [
       "useradd -m -s /bin/sh agent",
       "usermod -s /bin/sh -p '*' agent",
-      "install -d -m 755 /etc/ssh/authorized_keys",
+      "install -d -m 755 -o root -g root /etc/ssh/authorized_keys",
       "install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent",
       "rm -rf /home/agent/.ssh",
       "install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf",
@@ -73,7 +73,13 @@ describe("the image's sshd and the agent user", () => {
     ]) expect(script).toContain(line);
     expect(script.filter((l) => /bin\/bash|\/home\/agent\/\.ssh\/|-o agent .*factory-agent\.pub/.test(l))).toEqual([]);
     // The build stops on the image's effective settings, not on the file alone.
-    expect(script.join("\n")).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    const checks = script.join("\n");
+    expect(checks).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    expect(checks).toContain('if [ "$shell" != /bin/sh ]; then');
+    expect(checks).toContain('for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do');
+    // Last, so it judges what the whole script left.
+    expect(script.at(-1)).toBe("done");
+    expect(script.slice(-25).join("\n")).toContain("/usr/sbin/sshd -T");
     expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
   });
 

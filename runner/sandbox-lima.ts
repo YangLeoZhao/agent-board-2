@@ -10,8 +10,8 @@
 // guest user `agent`: no sudo, a locked password, the runner's ssh key as
 // its only way in. That key, sshd's settings for the user, and its login
 // shell are root's (runner/lima/sshd-agent.conf), so a session cannot
-// change what a later ssh command from the host runs (issue #118). The network rule is root's, set by a systemd unit baked
-// into the image before sshd starts (runner/lima/factory-net.sh); create()
+// change what a later ssh command from the host runs (issue #118). The
+// network rule is root's, set by a systemd unit baked into the image before sshd starts (runner/lima/factory-net.sh); create()
 // still checks the OUTPUT policy is DROP before it hands the sandbox out,
 // so a machine whose fence did not come up is never used.
 
