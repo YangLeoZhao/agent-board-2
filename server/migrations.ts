@@ -1,6 +1,8 @@
 // Numbered schema migrations (design §8). Applied in order inside a transaction
 // when the Durable Object starts; each applied number is recorded in
-// `schema_migrations`. A migration never rewrites `events`.
+// `schema_migrations`. A migration never rewrites `events`, and text
+// enumerations live in BEFORE INSERT / BEFORE UPDATE triggers so adding a
+// value drops and recreates triggers without rebuilding any table.
 import type { Ts } from "../core/types.ts";
 import type { Sql } from "./sql.ts";
 
@@ -10,81 +12,7 @@ export interface Migration {
   readonly statements: readonly string[];
 }
 
-export const MIGRATIONS: readonly Migration[] = [
-  {
-    version: 1,
-    description: "add config-mismatch and export-failed fault classes to faults CHECK constraint (PR #107, PR #146)",
-    statements: [
-      `CREATE TABLE faults_new (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  class         TEXT NOT NULL CHECK (class IN
-                ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed')),
-  subject       TEXT NOT NULL,
-  detail        TEXT NOT NULL,
-  raised_seq    INTEGER NOT NULL,
-  acked_seq     INTEGER,
-  resolved_seq  INTEGER,
-  notified_at   INTEGER,
-  notify_count  INTEGER NOT NULL DEFAULT 0,
-  issue_number  INTEGER
-)`,
-      `INSERT INTO faults_new (id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number)
-       SELECT id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number FROM faults`,
-      `DROP TABLE faults`,
-      `ALTER TABLE faults_new RENAME TO faults`,
-      `CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL`,
-      `CREATE INDEX fault_subjects ON faults (class, subject, raised_seq)`,
-    ],
-  },
-  {
-    version: 2,
-    description: "add account_reports partial index on events (PR #127)",
-    statements: [
-      `CREATE INDEX IF NOT EXISTS account_reports ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.result.failed_step') = 'account'`,
-    ],
-  },
-  {
-    version: 3,
-    description: "add live_notify partial index on effects (PR #131)",
-    statements: [
-      `CREATE INDEX IF NOT EXISTS live_notify ON effects (id) WHERE kind = 'Notify' AND state IN ('pending', 'running')`,
-    ],
-  },
-  {
-    version: 4,
-    description: "add runner_recoveries partial index on events (PR #147)",
-    statements: [
-      `CREATE INDEX IF NOT EXISTS runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL`,
-    ],
-  },
-  {
-    version: 5,
-    description: "add token-leak fault class to faults CHECK constraint (#116)",
-    statements: [
-      `CREATE TABLE faults_new (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  class         TEXT NOT NULL CHECK (class IN
-                ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')),
-  subject       TEXT NOT NULL,
-  detail        TEXT NOT NULL,
-  raised_seq    INTEGER NOT NULL,
-  acked_seq     INTEGER,
-  resolved_seq  INTEGER,
-  notified_at   INTEGER,
-  notify_count  INTEGER NOT NULL DEFAULT 0,
-  issue_number  INTEGER
-)`,
-      `INSERT INTO faults_new (id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number)
-       SELECT id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number FROM faults`,
-      `DROP TABLE faults`,
-      `ALTER TABLE faults_new RENAME TO faults`,
-      `CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL`,
-      `CREATE INDEX fault_subjects ON faults (class, subject, raised_seq)`,
-    ],
-  },
-];
+export const MIGRATIONS: readonly Migration[] = [];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
 
@@ -93,11 +21,17 @@ const CREATE_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at    INTEGER NOT NULL
 )`;
 
-// Allowlist for migration statements that mention `events` or its append-only triggers.
-// Only creating an index on `events` is allowed; anything else naming `events` or `events_*` is refused.
+// Allowlist for migration statements that mention `events` or its triggers.
+// Allowed: creating an index on `events`, or dropping/recreating a BEFORE INSERT
+// enum validation trigger (`events_<col>_insert` whose body is a single RAISE).
+// Anything else naming `events` or `events_*` (including `events_no_update` and
+// `events_no_delete`) is refused.
 const NAMES_EVENTS = /\bevents(?:_\w*)?\b/i;
-const ALLOWED_EVENTS_STMT =
-  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?\w+["`\]]?\s+ON\s+["`[]?events["`\]]?\s*\([^;]+$/i;
+const ALLOWED_EVENTS_STMTS: readonly RegExp[] = [
+  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?\w+["`\]]?\s+ON\s+["`[]?events["`\]]?\s*\([^;]+$/i,
+  /^DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?events_\w+_insert["`\]]?$/i,
+  /^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?events_\w+_insert["`\]]?\s+BEFORE\s+INSERT\s+ON\s+["`[]?events["`\]]?\s+WHEN\s+(?:NEW\.\w+\s+IS\s+NOT\s+NULL\s+AND\s+)?NEW\.\w+\s+NOT\s+IN\s*\(\s*'[^']*'(?:\s*,\s*'[^']*')*\s*\)\s+BEGIN\s+SELECT\s+RAISE\s*\(\s*ABORT\s*,\s*'[^';]*'\s*\)\s*;\s*END$/i,
+];
 
 export function assertNoEventsRewrite(statement: string): void {
   const stripped = statement
@@ -107,7 +41,7 @@ export function assertNoEventsRewrite(statement: string): void {
     .replace(/;\s*$/, "")
     .trim();
   if (!NAMES_EVENTS.test(stripped)) return;
-  if (!ALLOWED_EVENTS_STMT.test(stripped)) {
+  if (!ALLOWED_EVENTS_STMTS.some((re) => re.test(stripped))) {
     throw new Error(`Migration may not rewrite the events table: ${stripped.slice(0, 80)}`);
   }
 }

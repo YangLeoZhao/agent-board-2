@@ -1,5 +1,4 @@
-// Schema migrations (issue #136, design §8).
-import { readFileSync } from "node:fs";
+// Schema migrations (issue #136, #165, #166, design §8).
 import { describe, expect, test } from "vitest";
 import { Factory } from "./do.ts";
 import { exportIncremental, restoreFromExport, type ObjectBucket } from "./export.ts";
@@ -13,11 +12,9 @@ import {
   verifySchema,
   type Migration,
 } from "./migrations.ts";
-import { init } from "./store.ts";
+import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
-
-const SCHEMA_1544857 = readFileSync(new URL("./test/schema-1544857.sql", import.meta.url), "utf8");
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
@@ -45,60 +42,114 @@ function fakeBucket(): ObjectBucket {
   };
 }
 
-describe("schema migrations (#136)", () => {
-  test("brings a database created from the 1544857 schema forward to match a fresh schema.sql database", async () => {
-    const legacy = memory();
-    init(legacy, SCHEMA_1544857, {
-      id: 1,
-      halted: false,
-      halt_reason: null,
-      halt_seq: null,
-      main_sha: null,
-      main_seen_at: null,
-      baseline_sha: null,
-      baseline: "unknown",
-      next_token: 1,
-      config_hash: "a".repeat(64),
-      tick_at: 1_000,
+describe("schema migrations (#136, #165, #166)", () => {
+  test("extends an enum on tickets (FK parent) and events (append-only) via trigger drop/recreate with existing rows (#166)", async () => {
+    const db = memory();
+    const factory = makeFactory(db);
+    await factory.start();
+    // Seed existing rows across FK parent/child tables and append-only events.
+    await factory.submit({
+      ts: 1_000,
+      actor: "owner:leo",
+      ticket_id: null,
+      dedup: null,
+      kind: "RunnerRegistered",
+      payload: { name: "r1", token_hash: "b".repeat(64) },
     });
-    // Seed an existing event + fault rows (with all columns populated) to prove migration 1
-    // preserves whole rows and sqlite_sequence while rebuilding `faults`.
-    legacy.exec(
-      "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'FaultRaised', 'timer', '{}', ?)",
-      ["a".repeat(64)],
+    await factory.submit({
+      ts: 1_100,
+      actor: "owner:leo",
+      ticket_id: null,
+      dedup: null,
+      kind: "TicketCreated",
+      payload: { title: "T1", body: "body" },
+    });
+    db.exec(
+      "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, outcome, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'succeeded', 'pushed', 1, 2)",
     );
-    legacy.exec(
-      "INSERT INTO faults (class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number) VALUES ('parked', 'T1', '{\"ticket\":1}', 1, 1, 2, 1500, 3, 42)",
+    db.exec(
+      "INSERT INTO effects (kind, ticket_id, payload, due, created_seq) VALUES ('Notify', 1, '{}', 2000, 2)",
     );
-    legacy.exec(
-      "INSERT INTO faults (class, subject, detail, raised_seq, notified_at, notify_count, issue_number) VALUES ('stuck', 'T2', '{\"ticket\":2}', 1, 1600, 1, 43)",
-    );
-    expect(currentVersion(legacy)).toBe(0);
-    const beforeFaults = legacy.exec("SELECT * FROM faults ORDER BY id");
-    const beforeEvents = legacy.exec("SELECT * FROM events ORDER BY seq");
-    const beforeSeq = legacy.exec("SELECT * FROM sqlite_sequence ORDER BY name");
+    db.exec("UPDATE tickets SET effect_id = 1, rev_job_id = 1 WHERE id = 1");
 
-    await makeFactory(legacy).start();
+    const beforeTickets = db.exec("SELECT * FROM tickets ORDER BY id");
+    const beforeJobs = db.exec("SELECT * FROM jobs ORDER BY id");
+    const beforeEvents = db.exec("SELECT * FROM events ORDER BY seq");
+    const beforeSeq = db.exec("SELECT * FROM sqlite_sequence ORDER BY name");
 
-    expect(currentVersion(legacy)).toBe(LATEST_MIGRATION);
-    // Whole rows of faults, events, and sqlite_sequence are preserved byte-for-byte.
-    expect(legacy.exec("SELECT * FROM faults ORDER BY id")).toEqual(beforeFaults);
-    expect(legacy.exec("SELECT * FROM events ORDER BY seq")).toEqual(beforeEvents);
-    expect(legacy.exec("SELECT * FROM sqlite_sequence ORDER BY name")).toEqual(beforeSeq);
-    // New 'config-mismatch' class is accepted after migration 1.
-    legacy.exec(
-      "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('config-mismatch', 'R1', '{}', 2)",
-    );
+    // Before migration, the new enum values are refused.
+    expect(() =>
+      db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'superseded' WHERE id = 1"),
+    ).toThrow(ConstraintError);
+    expect(() =>
+      db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1200, 'TicketSuperseded', 'owner:leo', '{}', ?)", [
+        "a".repeat(64),
+      ]),
+    ).toThrow(ConstraintError);
 
-    // Both new indexes exist and full schema matches a fresh database created from schema.sql.
-    const migratedObjects = readSchemaObjects(legacy);
-    expect(migratedObjects.has("index:account_reports")).toBe(true);
-    expect(migratedObjects.has("index:live_notify")).toBe(true);
+    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
+    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
+    const oldEventKindList =
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')";
+    const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
+    const nextSchema = SCHEMA
+      .replaceAll(oldTicketParkValues, newTicketParkValues)
+      .replace(oldEventKindList, newEventKindList);
+    expect(nextSchema).not.toBe(SCHEMA);
+
+    const nextMigrations: readonly Migration[] = [
+      ...MIGRATIONS,
+      {
+        version: LATEST_MIGRATION + 1,
+        description: "add superseded to tickets.park_reason and TicketSuperseded to events.kind",
+        statements: [
+          "DROP TRIGGER tickets_park_reason_insert",
+          `CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ${newTicketParkValues}
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END`,
+          "DROP TRIGGER tickets_park_reason_update",
+          `CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ${newTicketParkValues}
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END`,
+          "DROP TRIGGER events_kind_insert",
+          `CREATE TRIGGER events_kind_insert BEFORE INSERT ON events
+  WHEN NEW.kind NOT IN ${newEventKindList}
+  BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END`,
+        ],
+      },
+    ];
+
+    await makeFactory(db, nextSchema, nextMigrations).start();
+
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION + 1);
+    // Existing rows and sqlite_sequence are preserved byte-for-byte without rebuilding any table.
+    expect(db.exec("SELECT * FROM tickets ORDER BY id")).toEqual(beforeTickets);
+    expect(db.exec("SELECT * FROM jobs ORDER BY id")).toEqual(beforeJobs);
+    expect(db.exec("SELECT * FROM events ORDER BY seq")).toEqual(beforeEvents);
+    expect(db.exec("SELECT * FROM sqlite_sequence ORDER BY name")).toEqual(beforeSeq);
+
+    // Schema matches a fresh database created from nextSchema.
     const fresh = memory();
-    await makeFactory(fresh).start();
-    expect(currentVersion(fresh)).toBe(LATEST_MIGRATION);
-    expect(migratedObjects).toEqual(readSchemaObjects(fresh));
+    await makeFactory(fresh, nextSchema, nextMigrations).start();
+    expect(readSchemaObjects(db)).toEqual(readSchemaObjects(fresh));
+
+    // New enum values are accepted; unlisted values are still refused.
+    db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'superseded' WHERE id = 1");
+    expect(() =>
+      db.exec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1"),
+    ).toThrow(ConstraintError);
+    db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1200, 'TicketSuperseded', 'owner:leo', '{}', ?)", [
+      "a".repeat(64),
+    ]);
+    expect(() =>
+      db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1201, 'BogusKind', 'owner:leo', '{}', ?)", [
+        "a".repeat(64),
+      ]),
+    ).toThrow(ConstraintError);
+    // Append-only triggers remain intact.
+    expect(() => db.exec("UPDATE events SET actor = 'x' WHERE seq = 1")).toThrow(/events is append-only/);
+    expect(() => db.exec("DELETE FROM events WHERE seq = 1")).toThrow(/events is append-only/);
   });
 
   test("a failing migration rolls back completely, leaving the previous version unchanged, and refuses to start", async () => {
@@ -240,6 +291,11 @@ describe("schema migrations (#136)", () => {
       "/* comment */ DELETE FROM events",
       "DROP TRIGGER events_no_update",
       "DROP TRIGGER events_no_delete",
+      "DROP TRIGGER IF EXISTS events_no_update",
+      "DROP TRIGGER events_kind_insert; DELETE FROM events",
+      "CREATE TRIGGER events_kind_insert AFTER INSERT ON events BEGIN DELETE FROM events; END",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('Resumed') BEGIN DELETE FROM events; END",
+      "CREATE TRIGGER events_kind_update BEFORE UPDATE ON events WHEN NEW.kind NOT IN ('Resumed') BEGIN SELECT RAISE(ABORT, 'x'); END",
       "CREATE INDEX idx_ev ON events (seq); DELETE FROM events",
     ];
 
@@ -253,9 +309,21 @@ describe("schema migrations (#136)", () => {
       expect(db.exec("SELECT * FROM events ORDER BY seq")).toEqual(beforeEvents);
     }
 
-    // Creating an index on events is allowed.
+    // Creating an index on events and replacing an events BEFORE INSERT enum trigger are allowed.
     expect(() => assertNoEventsRewrite("CREATE INDEX idx_ev ON events (seq)")).not.toThrow();
     expect(() => assertNoEventsRewrite("/* c */ CREATE INDEX IF NOT EXISTS idx_ev ON events (seq) WHERE rejected IS NULL;")).not.toThrow();
+    expect(() => assertNoEventsRewrite("DROP TRIGGER events_kind_insert")).not.toThrow();
+    expect(() => assertNoEventsRewrite("DROP TRIGGER IF EXISTS events_rejected_insert;")).not.toThrow();
+    expect(() =>
+      assertNoEventsRewrite(
+        "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'Resumed') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END;",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertNoEventsRewrite(
+        "CREATE TRIGGER events_rejected_insert BEFORE INSERT ON events WHEN NEW.rejected IS NOT NULL AND NEW.rejected NOT IN ('invalid', 'duplicate') BEGIN SELECT RAISE(ABORT, 'invalid events.rejected'); END",
+      ),
+    ).not.toThrow();
   });
 
   test("ignores Cloudflare Durable Object internal _cf_* tables on restart without hiding non-_cf_ tables", async () => {
@@ -267,52 +335,5 @@ describe("schema migrations (#136)", () => {
     // A table like scf_cache must NOT be hidden by SQLite LIKE '_' wildcarding.
     db.exec("CREATE TABLE scf_cache (id INTEGER PRIMARY KEY)");
     await expect(makeFactory(db).start()).rejects.toThrow(/unexpected table scf_cache/);
-  });
-
-  test("upgrades an unversioned post-#146 database that already contains an export-failed fault row", async () => {
-    const db = memory();
-    // Simulate a database created on main after #146/#147 (before schema_migrations existed).
-    await makeFactory(db).start();
-    db.exec("DROP TABLE schema_migrations");
-    db.exec(
-      "INSERT INTO events (ts, kind, actor, payload, actions, config_hash) VALUES (1000, 'FaultRaised', 'system', '{}', '[]', ?)",
-      ["h".repeat(64)],
-    );
-    db.exec(
-      "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('export-failed', 'export', '{\"error\":\"R2 down\"}', 1)",
-    );
-
-    await expect(makeFactory(db).start()).resolves.toBeUndefined();
-    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
-    expect(db.exec("SELECT class, subject FROM faults")).toEqual([{ class: "export-failed", subject: "export" }]);
-  });
-
-  test("migration 5 upgrades a version-4 database: its faults kept, token-leak accepted (#116)", async () => {
-    // schema.sql as it was at version 4: no token-leak class.
-    const schema4 = SCHEMA.replace(", 'token-leak'))", "))");
-    expect(schema4).not.toBe(SCHEMA);
-    const db = memory();
-    init(db, SCHEMA_1544857, {
-      id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
-      baseline: "unknown", next_token: 1, config_hash: "a".repeat(64), tick_at: 1_000,
-    });
-    migrate(db, schema4, 1_000, MIGRATIONS.slice(0, 4));
-    expect(currentVersion(db)).toBe(4);
-    db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'FaultRaised', 'timer', '{}', ?)", ["a".repeat(64)]);
-    // An open fault, alerted twice; an acknowledged and resolved one; one never alerted: every column set somewhere.
-    db.exec(`INSERT INTO faults (id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number) VALUES
-      (3, 'export-failed', 'factory', '{"error":"R2 down"}', 1, NULL, NULL, 1500, 2, 41),
-      (7, 'merged-outside', 'T4', '{"ticket":4,"pr":57}', 1, 1, 1, 1200, 5, 42),
-      (9, 'stuck', 'T5', '{"ticket":5,"phase":"ci"}', 1, NULL, NULL, NULL, 0, NULL)`);
-    const before = db.exec("SELECT * FROM faults ORDER BY id");
-    expect(() => db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('token-leak', 'J1', '{}', 1)")).toThrow();
-
-    await makeFactory(db).start();
-    expect(currentVersion(db)).toBe(5);
-    expect(db.exec("SELECT * FROM faults ORDER BY id")).toEqual(before);
-    // The next id follows the largest kept one, as AUTOINCREMENT promised before.
-    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('stuck', 'T6', '{}', 1)");
-    expect(db.exec("SELECT MAX(id) AS id FROM faults")).toEqual([{ id: 10 }]);
-    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('token-leak', 'J1', '{\"job\":1,\"ticket\":1,\"runner\":1}', 1)");
   });
 });
