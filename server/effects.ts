@@ -84,7 +84,10 @@ function dropped(x: Ctx, e: EffectRow): boolean {
 export async function notify(x: Ctx, fault: FaultId): Promise<void> {
   const f = row<FaultRow>(x.db, "faults", fault)!;
   const { issue_number } = await x.alerts.notify(f);
-  x.db.exec("UPDATE faults SET notified_at = ?, notify_count = notify_count + 1, issue_number = ? WHERE id = ?", [x.clock.now(), issue_number, fault]);
+  x.db.exec(
+    "UPDATE faults SET notified_at = ?, notify_count = notify_count + 1, issue_number = COALESCE(?, issue_number) WHERE id = ?",
+    [x.clock.now(), issue_number, fault],
+  );
 }
 
 // One attempt. Returns the answer event, if the kind has one. `giveUp` answers `error`.

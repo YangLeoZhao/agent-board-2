@@ -167,6 +167,13 @@ export class FakeAlerts implements AlertPort {
     if (this.loseResponse) await new Promise(() => undefined);
     return { issue_number: issue.number };
   }
+
+  async isClosed(issue_number: number): Promise<boolean> {
+    for (const issue of this.issues.values()) {
+      if (issue.number === issue_number) return !issue.open;
+    }
+    return false;
+  }
 }
 
 export interface Logged {

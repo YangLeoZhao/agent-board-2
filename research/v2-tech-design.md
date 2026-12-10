@@ -1138,17 +1138,6 @@ per-call metering returns with an API key (§16).
 
 The schema is `server/schema.sql`. One transaction around `step` is `server/store.ts`.
 
-### 8.1 Getting the data out
-
-<!-- delete-when: server/export.ts -->
-
-A Durable Object has no external SQL console. Two
-things replace it, and both are built by milestone 5 and exercised in the
-cutover test: a scheduled export of `events` to object storage, and an
-owner-only `POST /factory/sql` that runs a read-only query. There is no
-write path around `step`. An owner who needs to force a state does it with a
-command the spec has, and if the spec lacks the command, that is a spec change.
-
 ---
 
 ## 9. Runner and sandbox

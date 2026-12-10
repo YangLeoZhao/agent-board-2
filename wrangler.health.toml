@@ -1,0 +1,12 @@
+# Separate scheduled health-check Worker (design §3.12, issue #24).
+# Shares only server/github/auth.ts with the factory server.
+# Secrets: FACTORY_URL, ALERTS_REPO, ALERTS_MENTION,
+#          REVIEWER_APP_ID, REVIEWER_INSTALLATION_ID, REVIEWER_PRIVATE_KEY_PEM,
+#          REVIEWER_BOT_LOGIN (optional: CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET).
+name = "agent-board-2-health"
+main = "server/health-worker.ts"
+compatibility_date = "2026-07-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["*/5 * * * *"]

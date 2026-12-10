@@ -376,19 +376,31 @@ export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
   faults: ["notified_at", "notify_count", "issue_number"],
 };
 
-// Replay every event of `from` through `step` into `into`, a database that
-// `init` made with the same factory row. An event the log rejected for an
-// invariant was not applied, and is recorded so again without `step`. Every
-// other event must replay to the answer the log holds, or rebuild throws.
-// Then the UNLOGGED columns are copied from `from`, row by row.
-export function rebuild(from: Sql, into: Sql, env: Env): void {
-  for (const row of from.exec("SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq")) {
+export interface LoggedEventRow {
+  readonly seq: Seq;
+  readonly ts: Ts;
+  readonly kind: EventKind;
+  readonly actor: Actor;
+  readonly ticket_id: TicketId | null;
+  readonly dedup: string | null;
+  readonly payload: string;
+  readonly actions: string;
+  readonly rejected: EventRejection | null;
+  readonly config_hash: string;
+}
+
+export type UnloggedSnapshot = Readonly<Partial<Record<Table, readonly SqlRow[]>>>;
+
+// Replay a sequence of logged event rows into `into`, verifying every event
+// reproduces the logged answer.
+export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[]): void {
+  for (const row of rows) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
-      kind: row.kind as EventKind, payload: JSON.parse(row.payload as string),
+      kind: row.kind, payload: JSON.parse(row.payload),
     } as Incoming;
-    const seq = row.seq as Seq;
-    const cfgHash = row.config_hash as string;
+    const seq = row.seq;
+    const cfgHash = row.config_hash;
     if (row.rejected === "invariant") {
       into.transaction(() => {
         into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
@@ -396,7 +408,7 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
       });
       continue;
     }
-    const logged = answerOf(row);
+    const logged = answerOf(row as unknown as SqlRow);
     into.transaction(() => {
       into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
       const replayed = commit(into, env, e, seq);
@@ -405,14 +417,42 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
       }
     });
   }
+}
+
+// Read the UNLOGGED columns from `db`, keyed by table name.
+export function readUnlogged(db: Sql): UnloggedSnapshot {
+  const out: Partial<Record<Table, SqlRow[]>> = {};
+  for (const [table, cols] of Object.entries(UNLOGGED) as [Table, readonly string[]][]) {
+    out[table] = db.exec(`SELECT id, ${cols.join(", ")} FROM ${table} ORDER BY id`);
+  }
+  return out;
+}
+
+// Apply a snapshot of UNLOGGED columns onto `into`, row by row.
+export function applyUnlogged(into: Sql, snapshot: UnloggedSnapshot): void {
   into.transaction(() => {
-    for (const [table, cols] of Object.entries(UNLOGGED)) {
+    for (const [table, cols] of Object.entries(UNLOGGED) as [Table, readonly string[]][]) {
+      const byRowId = new Map<number, SqlRow>();
+      for (const r of snapshot[table] ?? []) byRowId.set(r.id as number, r);
       for (const r of into.exec(`SELECT id FROM ${table} ORDER BY id`)) {
         const id = r.id as number;
-        const row = from.exec(`SELECT ${cols.join(", ")} FROM ${table} WHERE id = ?`, [id])[0];
-        if (row === undefined) throw new Error(`rebuild: ${table} ${id} is not in the source`);
-        into.exec(`UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => row[c] as SqlValue), id]);
+        const src = byRowId.get(id);
+        if (src === undefined) throw new Error(`rebuild: ${table} ${id} is not in the source`);
+        into.exec(`UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => src[c] as SqlValue), id]);
       }
     }
   });
+}
+
+// Replay every event of `from` through `step` into `into`, a database that
+// `init` made with the same factory row. An event the log rejected for an
+// invariant was not applied, and is recorded so again without `step`. Every
+// other event must replay to the answer the log holds, or rebuild throws.
+// Then the UNLOGGED columns are copied from `from`, row by row.
+export function rebuild(from: Sql, into: Sql, env: Env): void {
+  const rows = from.exec(
+    "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
+  ) as unknown as LoggedEventRow[];
+  replayLoggedEvents(into, env, rows);
+  applyUnlogged(into, readUnlogged(from));
 }

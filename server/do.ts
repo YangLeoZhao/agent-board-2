@@ -12,6 +12,7 @@ import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
+import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
@@ -23,6 +24,8 @@ export const ALARM_MS = 15_000;
 export const HARD_LIMIT_GRACE_MS = 300_000;
 // A repeat alert that failed is tried again this long after.
 export const ALERT_RETRY_MS = 60_000;
+// Default cadence for scheduled append-only event exports (1 hour).
+export const EXPORT_INTERVAL_MS = 3_600_000;
 
 export interface Wiring {
   readonly github: GitHubPort;
@@ -31,6 +34,7 @@ export interface Wiring {
   readonly env: Env;
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
+  readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -46,6 +50,13 @@ export class Factory {
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
+  private readonly checkingAcks = new Set<FaultId>(); // open fault issues currently being checked for closure
+  private ackCheckAt: Ts = -Infinity; // next scheduled sweep of open alert issues
+  private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
+  private exportAt: Ts = -Infinity;
+  private exporting = false;
+  private lastExportOkAt: Ts | null = null;
+  private lastExportError: string | null = null;
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -54,6 +65,7 @@ export class Factory {
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
+    this.exportCfg = w.export === undefined ? null : { bucket: w.export.bucket, intervalMs: w.export.interval_ms ?? EXPORT_INTERVAL_MS };
   }
 
   private now(): Ts {
@@ -216,6 +228,50 @@ export class Factory {
     }
   }
 
+  // Returns export status when scheduled export is configured, or null otherwise.
+  exportStatus(): { readonly last_ok_at: Ts | null; readonly last_error: string | null } | null {
+    if (this.exportCfg === null) return null;
+    return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError };
+  }
+
+  // Trigger an immediate check of open alert issues (e.g. from an alerts.repo `issues` webhook).
+  checkAlertsNow(): void {
+    this.ackCheckAt = -Infinity;
+    this.checkAlertAcks(this.now());
+  }
+
+  // Sweep open, unacknowledged faults that have an alert issue; a closed issue becomes FaultAcked.
+  private checkAlertAcks(now: Ts): void {
+    if (this.ackCheckAt > now) return;
+    const open = Object.values(
+      byId<FaultRow>(this.x.db, "faults", "resolved_seq IS NULL AND acked_seq IS NULL AND issue_number IS NOT NULL"),
+    );
+    if (open.length === 0) return;
+    this.ackCheckAt = now + this.x.env.config.timers.sweep_active_s * 1000;
+    for (const f of open) {
+      if (this.checkingAcks.has(f.id)) continue;
+      this.checkingAcks.add(f.id);
+      this.spawn(async () => {
+        try {
+          if (await this.x.alerts.isClosed(f.issue_number!)) {
+            apply(this.x.db, this.x.env, {
+              ts: this.now(),
+              actor: "github",
+              ticket_id: null,
+              dedup: null,
+              kind: "FaultAcked",
+              payload: { fault: f.id },
+            });
+          }
+        } catch {
+          // A failed issue read is retried on the next sweep.
+        } finally {
+          this.checkingAcks.delete(f.id);
+        }
+      });
+    }
+  }
+
   // Repeat alerts that are due, each on its own. One that fails is tried again ALERT_RETRY_MS later.
   private repeatAlerts(now: Ts): void {
     for (const [id, at] of this.alerts()) {
@@ -232,6 +288,26 @@ export class Factory {
     }
   }
 
+  // Scheduled append-only export of events + unlogged columns to object storage.
+  private scheduledExport(now: Ts): void {
+    if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
+    const cfg = this.exportCfg;
+    this.exporting = true;
+    this.exportAt = now + cfg.intervalMs;
+    this.spawn(async () => {
+      try {
+        await exportIncremental(this.x.db, cfg.bucket, this.now());
+        this.lastExportOkAt = this.now();
+        this.lastExportError = null;
+      } catch (err) {
+        this.lastExportError = err instanceof Error ? err.message : String(err);
+        this.exportAt = this.now() + ALERT_RETRY_MS;
+      } finally {
+        this.exporting = false;
+      }
+    });
+  }
+
   // The alarm's own work runs whatever calls are out, and in this order: leases, the CI
   // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
@@ -241,12 +317,14 @@ export class Factory {
       () => this.expireLeases(),
       () => this.ciTimeouts(now),
       () => this.observer.start(now, (w) => this.spawn(w)),
+      () => this.checkAlertAcks(now),
       () => this.repeatAlerts(now),
       () => this.kick(),
       () => {
         for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
       },
       () => this.kick(), // the raised faults' first alerts
+      () => this.scheduledExport(now),
     ];
     for (const step of steps) this.guard(step);
     this.wake();
