@@ -71,8 +71,9 @@ case "$mode" in
     if [ -n "$touched" ]; then
       exit 1
     fi
-    # A merge resolving a watched path to the PR side shows in no -c listing; catch it by the net diff.
-    if ! git diff --quiet "$base" "$head_ref" -- .github scripts/ci-key.sh; then
+    # A merge resolving a watched path to the PR side shows in no -c listing; catch it by the net
+    # diff from the merge base, so edits on main alone do not count against an unsynced PR.
+    if ! git diff --quiet "${base}...${head_ref}" -- .github scripts/ci-key.sh; then
       exit 1
     fi
     exit 0

@@ -132,6 +132,8 @@ describe("scripts/ci-key.sh", () => {
     git("checkout", "-q", "-b", "pr-synced", serverHead);
     git("merge", "-q", "--no-ff", "main2", "-m", "merge main");
     expect(trust(main2, git("rev-parse", "HEAD"))).toBe(0);
+    // ...and a PR that has not merged main yet is not blamed for main's edit (exit 0).
+    expect(trust(main2, serverHead)).toBe(0);
 
     // 7. Merge resolving ci.yml to the PR side, undoing main's change -> untrusted (exit 1).
     git("checkout", "-q", "-b", "pr-revert", serverHead);
