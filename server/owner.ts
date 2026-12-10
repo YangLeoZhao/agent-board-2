@@ -16,7 +16,7 @@ import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
-  readonly access: AccessConfig;
+  readonly access: AccessConfig | null; // null: no Access application yet, and every Access token is refused
   readonly token_hash: Hash; // SHA-256 of the command line's bearer token
 }
 
@@ -28,7 +28,7 @@ export const EVENTS_PAGE = 500;
 // passed over for the bearer token.
 async function who(req: Request, auth: OwnerAuth, now: Ts): Promise<Actor | null> {
   const jwt = req.headers.get("cf-access-jwt-assertion");
-  if (jwt !== null) return (await accessOwner(jwt, auth.access, now)) ? `owner:${auth.access.email}` : null;
+  if (jwt !== null) return auth.access !== null && (await accessOwner(jwt, auth.access, now)) ? `owner:${auth.access.email}` : null;
   const token = bearer(req);
   return token !== null && sameText(await sha256Hex(token), auth.token_hash) ? "owner:cli" : null;
 }

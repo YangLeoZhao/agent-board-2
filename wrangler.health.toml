@@ -1,12 +1,29 @@
-# Separate scheduled health-check Worker (design §3.12, issue #24).
-# Shares only server/github/auth.ts with the factory server.
-# Secrets: FACTORY_URL, ALERTS_REPO, ALERTS_MENTION,
-#          REVIEWER_APP_ID, REVIEWER_INSTALLATION_ID, REVIEWER_PRIVATE_KEY_PEM,
-#          REVIEWER_BOT_LOGIN (optional: CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET).
+# Separate scheduled health-check Worker (design §3.12, issue #24; server/health-worker.ts): every 5 minutes it
+# reads the factory's /healthz through a service binding, and opens or closes
+# `ALERT: factory down` as the reviewer App. Shares only server/github/auth.ts with the
+# factory server. server/deploy.test.ts runs it in workerd with these bindings.
+# Deploy after the factory Worker: scripts/deploy/deploy.sh.
 name = "agent-board-2-health"
-main = "server/health-worker.ts"
+main = "server/prod/health.ts"
 compatibility_date = "2026-07-01"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[[services]]
+binding = "FACTORY"
+service = "agent-board-2"
+
+# alerts.repo and alerts.mention of factory.deploy.json, and the reviewer App.
+[vars]
+ALERTS_REPO = "YangLeoZhao/factory-sandbox"
+ALERTS_MENTION = "YangLeoZhao"
+REVIEWER_APP_ID = "6086491"
+REVIEWER_INSTALLATION_ID = "189738916"
+REVIEWER_BOT_LOGIN = "factory-reviewer-ylz[bot]"
+
+[[secrets_store_secrets]]
+binding = "REVIEWER_APP_KEY"
+store_id = "STORE_ID"
+secret_name = "reviewer-app-key"
