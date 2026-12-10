@@ -65,6 +65,8 @@ interface GitHubCommitDetail {
 }
 
 interface GitHubCheckRunDetail {
+  readonly id?: number;
+  readonly name?: string | null;
   readonly head_sha?: string | null;
   readonly status?: string | null;
   readonly conclusion?: string | null;
@@ -74,6 +76,7 @@ interface GitHubCheckRunDetail {
 interface GitHubWorkflowRunRow {
   readonly id: number;
   readonly check_suite_id?: number;
+  readonly status?: string | null;
 }
 
 const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
@@ -313,9 +316,11 @@ export class GitHubAdapter implements GitHubPort {
   // Reruns failed required GitHub Actions workflow jobs on `sha` using the reviewer App
   // (Actions write permission). Skips commit status IDs (404 on /check-runs), check runs
   // belonging to another commit and passing conclusions; runs already queued or
-  // in progress on `effect.sha` count as rerun (#138).
+  // in progress on `effect.sha` (either the newer check run of the same name from
+  // a rerun, or a non-completed workflow run for its suite) count as rerun (#138, #170).
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
-    const suiteIds = new Set<number>();
+    if (effect.runs.length === 0) return;
+    const failedRuns: { name: string | null; suiteId: number }[] = [];
     let running = 0;
     let statusIds: Set<number> | null = null;
     for (const runId of effect.runs) {
@@ -348,10 +353,39 @@ export class GitHubAdapter implements GitHubPort {
         !PASS_CONCLUSIONS.has(detail.conclusion) &&
         typeof detail.check_suite?.id === "number"
       ) {
-        suiteIds.add(detail.check_suite.id);
+        const name = typeof detail.name === "string" && detail.name.length > 0 ? detail.name : null;
+        failedRuns.push({ name, suiteId: detail.check_suite.id });
       }
     }
-    if (effect.runs.length === 0) return;
+    if (failedRuns.length === 0) {
+      if (running > 0) return;
+      throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
+    }
+
+    // Probe 09 showed GitHub creates a NEW check-run id on rerun while the old named
+    // id stays completed/failure. Check the latest check run per name on `effect.sha`.
+    const latestByName = new Map<string, GitHubCheckRunDetail>();
+    if (failedRuns.some((r) => r.name !== null)) {
+      const shaCheckRuns = await this.reviewerAuth.paginate<GitHubCheckRunDetail>(
+        this.repoPath(`/commits/${encodeURIComponent(effect.sha)}/check-runs?per_page=100`),
+        (b) => ((b as { check_runs?: readonly GitHubCheckRunDetail[] })?.check_runs ?? []),
+      );
+      for (const cr of shaCheckRuns) {
+        if (typeof cr.name !== "string" || typeof cr.id !== "number") continue;
+        const prev = latestByName.get(cr.name);
+        if (prev === undefined || cr.id > (prev.id ?? -1)) latestByName.set(cr.name, cr);
+      }
+    }
+
+    const suiteIds = new Set<number>();
+    for (const r of failedRuns) {
+      const latest = r.name !== null ? latestByName.get(r.name) : undefined;
+      if (latest !== undefined && (latest.status === "queued" || latest.status === "in_progress")) {
+        running++;
+        continue;
+      }
+      suiteIds.add(r.suiteId);
+    }
     if (suiteIds.size === 0) {
       if (running > 0) return;
       throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
@@ -361,20 +395,27 @@ export class GitHubAdapter implements GitHubPort {
       this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(effect.sha)}&per_page=100`),
       (b) => ((b as { workflow_runs?: readonly GitHubWorkflowRunRow[] })?.workflow_runs ?? []),
     );
-    const wfBySuite = new Map<number, number>();
+    const wfBySuite = new Map<number, GitHubWorkflowRunRow>();
     for (const wf of workflowRuns) {
-      if (typeof wf.check_suite_id === "number") wfBySuite.set(wf.check_suite_id, wf.id);
+      if (typeof wf.check_suite_id !== "number") continue;
+      const prev = wfBySuite.get(wf.check_suite_id);
+      if (prev === undefined || wf.id > prev.id) wfBySuite.set(wf.check_suite_id, wf);
     }
 
     let reran = 0;
     for (const suiteId of suiteIds) {
-      const wfId = wfBySuite.get(suiteId);
-      if (wfId !== undefined) {
-        await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wfId}/rerun-failed-jobs`), undefined, [201, 202, 204]);
-        reran++;
+      const wf = wfBySuite.get(suiteId);
+      if (wf === undefined) continue;
+      // Probe 09 showed rerun keeps the same workflow run id & check_suite_id with
+      // status != "completed", and POSTing while running returns 403.
+      if (wf.status !== undefined && wf.status !== null && wf.status !== "completed") {
+        running++;
+        continue;
       }
+      await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wf.id}/rerun-failed-jobs`), undefined, [201, 202, 204]);
+      reran++;
     }
-    if (reran === 0) {
+    if (reran === 0 && running === 0) {
       throw new Error(`rerunCi: no matching workflow run found for ${effect.sha}`);
     }
   }
