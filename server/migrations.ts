@@ -106,7 +106,7 @@ export function parseSchemaObjects(schema: string): Map<string, SchemaObject> {
 export function readSchemaObjects(db: Sql): Map<string, SchemaObject> {
   const out = new Map<string, SchemaObject>();
   const rows = db.exec(
-    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND tbl_name NOT LIKE '_cf_%' AND sql IS NOT NULL ORDER BY type, name",
+    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND tbl_name NOT GLOB '_cf_*' AND sql IS NOT NULL ORDER BY type, name",
   );
   for (const r of rows) {
     const type = r.type as SchemaObject["type"];

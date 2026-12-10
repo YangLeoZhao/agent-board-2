@@ -139,11 +139,14 @@ describe("schema migrations (#136)", () => {
     expect(() => assertNoEventsRewrite("CREATE INDEX idx_ev ON events (seq)")).not.toThrow();
   });
 
-  test("ignores Cloudflare Durable Object internal _cf_* tables on restart", async () => {
+  test("ignores Cloudflare Durable Object internal _cf_* tables on restart without hiding non-_cf_ tables", async () => {
     const db = memory();
     await makeFactory(db).start();
     db.exec("CREATE TABLE _cf_METADATA (key INTEGER PRIMARY KEY, value BLOB)");
     db.exec("CREATE INDEX _cf_meta_idx ON _cf_METADATA (key)");
     await expect(makeFactory(db).start()).resolves.toBeUndefined();
+    // A table like scf_cache must NOT be hidden by SQLite LIKE '_' wildcarding.
+    db.exec("CREATE TABLE scf_cache (id INTEGER PRIMARY KEY)");
+    await expect(makeFactory(db).start()).rejects.toThrow(/unexpected table scf_cache/);
   });
 });
