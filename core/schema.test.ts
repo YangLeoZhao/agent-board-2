@@ -118,8 +118,8 @@ const rowTypes = {
 };
 
 describe("schema", () => {
-  test("has the seven tables of design §2", () => {
-    expect([...tables.keys()].sort()).toEqual(Object.keys(rowTypes).sort());
+  test("has the seven tables of design §2 plus schema_migrations", () => {
+    expect([...tables.keys()].sort()).toEqual([...Object.keys(rowTypes), "schema_migrations"].sort());
   });
 
   test("every CHECK (x IN (...)) list has an enum, and every listed enum has its CHECK", () => {
