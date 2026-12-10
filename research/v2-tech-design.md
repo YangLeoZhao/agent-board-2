@@ -567,9 +567,9 @@ Review:
 `leak` is present, and `true`, only when the runner found the model token in what
 the session produced: the tree (a file's contents, its name, a link's target), the
 `note` or the findings. The job then fails as `model` with a fixed note, nothing is
-committed, pushed or sent, and the server, accepting the report from the runner
-holding the lease, raises a `token-leak` fault on the job (§3.12). A result with
-`leak` and any other `failed_step` is refused.
+committed, pushed or sent, and `step`, accepting the report from the runner
+holding the lease, raises a `token-leak` fault on the job with it, in the same
+transaction (§3.12). A result with `leak` and any other `failed_step` is refused.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I

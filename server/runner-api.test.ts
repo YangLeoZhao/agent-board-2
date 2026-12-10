@@ -885,22 +885,25 @@ describe("a report with leak", () => {
     expect(w.state.jobs[job]!.state).toBe("leased");
   });
 
-  test("is raised once per job, however often the report is sent, and a repeat raises it if the server stopped between the report and the fault", async () => {
+  test("is raised once per job, however often the report is sent, with the report itself: a restart right after it loses nothing", async () => {
     const w = await world();
-    const { job, token } = await leased(w);
+    const { t, job, token } = await leased(w);
     for (let i = 0; i < 3; i++) expect(await report(job, token, leaked())).toEqual({ accepted: true });
     expect(leaks(w)).toHaveLength(1);
-    expect(w.events("FaultRaised").filter((e) => e.payload.class === "token-leak")).toHaveLength(1);
-
-    const w2 = await world();
-    const second = await leased(w2);
-    const submit = w2.factory.submit.bind(w2.factory);
-    const spy = vi.spyOn(w2.factory, "submit").mockImplementationOnce(submit).mockImplementationOnce(() => Promise.reject(new Error("stopped")));
-    await expect(post("/runner/report", { job: second.job, token: second.token, result: leaked() })).rejects.toThrow("stopped");
-    spy.mockRestore();
-    expect(leaks(w2)).toEqual([]);
-    expect(await report(second.job, second.token, leaked())).toEqual({ accepted: true });
-    expect(leaks(w2)).toHaveLength(1);
+    // One transaction: the fault is raised by the report's own event, with its Notify.
+    const [reported] = w.events("JobReported").filter((e) => e.rejected === null);
+    expect(leaks(w)[0]!.raised_seq).toBe(reported!.seq);
+    expect(w.effect("Notify").map((e) => e.payload)).toEqual([{ fault: leaks(w)[0]!.id }]);
+    // The server restarts before anything else runs: the report released the lease, so the
+    // runner's next heartbeat ends its retries; the alert goes out all the same.
+    const again = new Factory(w.db, { schema: SCHEMA, env: ENV, github: w.github, alerts: w.alerts, clock: w.clock, config_hash: w.state.factory.config_hash }, () => Promise.resolve());
+    await again.start();
+    api = new RunnerApi(again);
+    expect(await heartbeat(job, token)).toEqual({ live: false });
+    await again.alarm();
+    await again.settled();
+    expect(w.alerts.sent.map((s) => [s.fault.class, s.fault.subject, s.fault.detail])).toContainEqual(["token-leak", `J${job}`, { job, ticket: t, runner: 1 }]);
+    expect(leaks(w)).toHaveLength(1);
   });
 
   test("stays open through later jobs until the owner acknowledges it, and rebuild replays it", async () => {

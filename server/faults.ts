@@ -156,9 +156,9 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     raise: () => [],
     ended: () => false,
   },
-  // Raised by RunnerApi, once per job, when it accepts a report with `leak: true`: the
-  // runner found the model token in what the job produced. A suspected leak of the
-  // year-long login: it stays open until the owner acknowledges it.
+  // Raised by `step` with the report that carries `leak: true` (core/step.ts JobReported),
+  // in the same transaction: the runner found the model token in what the job produced.
+  // A suspected leak of the year-long login: it stays open until the owner acknowledges it.
   "token-leak": {
     raise: () => [],
     ended: "ack",
