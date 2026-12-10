@@ -91,9 +91,15 @@ function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
   return { sql, fence: () => { alive = false; } };
 }
 
+export interface SimStepHandle {
+  readonly ownerFetch: (req: Request) => Promise<Response>;
+  readonly ownerToken: string;
+}
+
 export interface SimOptions {
   steps?: number | undefined;
   drainSteps?: number | undefined;
+  onStep?: ((step: number, handle: SimStepHandle) => Promise<void>) | undefined;
 }
 
 export interface SeedResult {
@@ -279,6 +285,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   const tracker = new InvariantTracker();
   checkStep(seed, 0, rawDb, github, tracker);
+  if (opts.onStep !== undefined) {
+    await opts.onStep(0, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
+  }
 
   // ------------------------------------------------------------------ chaos phase
   for (let step = 1; step <= chaosSteps; step++) {
@@ -479,6 +488,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
     for (const r of runners) if (r.violations.length > 0) fail(seed, step, "NoStaleAccept", r.violations[0]!);
     checkStep(seed, step, rawDb, github, tracker);
+    if (opts.onStep !== undefined) {
+      await opts.onStep(step, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
+    }
   }
 
   // ------------------------------------------------------------------ drain phase
