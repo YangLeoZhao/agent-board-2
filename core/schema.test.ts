@@ -1,6 +1,6 @@
 // The types must not drift from the schema. This reads server/schema.sql and
-// checks every CHECK (x IN (...)) list against its enum array, and every
-// column's name and nullability against the row types.
+// checks every boolean CHECK (x IN (...)) and enum trigger list against its
+// enum array, and every column's name and nullability against the row types.
 
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -11,23 +11,52 @@ const schemaSql = (): string => readFileSync(new URL("../server/schema.sql", imp
 interface Table {
   columns: Map<string, { nullable: boolean }>;
   checks: Map<string, (string | number)[]>;
+  insertTriggers: Map<string, { values: string[]; nullableGuard: boolean }>;
+  updateTriggers: Map<string, { values: string[]; nullableGuard: boolean }>;
 }
+
+const parseList = (raw: string): (string | number)[] =>
+  raw.split(",").map((v) => v.trim()).map((v) => (/^'.*'$/.test(v) ? v.slice(1, -1) : Number(v)));
 
 function parseSchema(sql: string): Map<string, Table> {
   const tables = new Map<string, Table>();
   for (const m of sql.matchAll(/CREATE TABLE (\w+) \(\n([\s\S]*?)\n\);/g)) {
     const [, name, body] = m as unknown as [string, string, string];
-    const table: Table = { columns: new Map(), checks: new Map() };
+    const table: Table = {
+      columns: new Map(),
+      checks: new Map(),
+      insertTriggers: new Map(),
+      updateTriggers: new Map(),
+    };
     for (const line of body.split("\n")) {
       const col = /^ {2}([a-z_]+)\s+(INTEGER|TEXT)\b(.*)$/.exec(line);
       if (col) table.columns.set(col[1]!, { nullable: !/NOT NULL|PRIMARY KEY/.test(col[3]!) });
     }
     for (const c of body.matchAll(/CHECK \((\w+) IN\s*\(([^)]*)\)\)/g)) {
-      const values = c[2]!.split(",").map((v) => v.trim()).map((v) => (/^'.*'$/.test(v) ? v.slice(1, -1) : Number(v)));
+      const values = parseList(c[2]!);
       if (table.checks.has(c[1]!)) throw new Error(`${name}.${c[1]} has two IN checks`);
       table.checks.set(c[1]!, values);
     }
     tables.set(name, table);
+  }
+  const triggerRe =
+    /CREATE TRIGGER (\w+) BEFORE (INSERT|UPDATE OF (\w+)) ON (\w+)\s+WHEN (NEW\.(\w+) IS NOT NULL AND )?NEW\.(\w+) NOT IN \(([^)]*)\)\s+BEGIN SELECT RAISE\(ABORT, 'invalid (\w+)\.(\w+)'\); END;/g;
+  for (const m of sql.matchAll(triggerRe)) {
+    const [, trigName, event, updateCol, tableName, nullGuard, nullCol, col, list, errTable, errCol] = m as unknown as [
+      string, string, string, string | undefined, string, string | undefined, string | undefined, string, string, string, string,
+    ];
+    const table = tables.get(tableName);
+    if (!table) throw new Error(`Trigger ${trigName} references unknown table ${tableName}`);
+    const isUpdate = event.startsWith("UPDATE");
+    const expectedName = `${tableName}_${col}_${isUpdate ? "update" : "insert"}`;
+    if (trigName !== expectedName) throw new Error(`Trigger ${trigName} should be named ${expectedName}`);
+    if (isUpdate && updateCol !== col) throw new Error(`Trigger ${trigName} updates ${updateCol} but checks ${col}`);
+    if (nullGuard && nullCol !== col) throw new Error(`Trigger ${trigName} null-guards ${nullCol} but checks ${col}`);
+    if (errTable !== tableName || errCol !== col) throw new Error(`Trigger ${trigName} raises for ${errTable}.${errCol}`);
+    const values = parseList(list).map(String);
+    const target = isUpdate ? table.updateTriggers : table.insertTriggers;
+    if (target.has(col)) throw new Error(`${tableName}.${col} has duplicate ${isUpdate ? "update" : "insert"} trigger`);
+    target.set(col, { values, nullableGuard: nullGuard !== undefined });
   }
   return tables;
 }
@@ -122,14 +151,30 @@ describe("schema", () => {
     expect([...tables.keys()].sort()).toEqual([...Object.keys(rowTypes), "schema_migrations"].sort());
   });
 
-  test("every CHECK (x IN (...)) list has an enum, and every listed enum has its CHECK", () => {
-    const found = [...tables].flatMap(([t, table]) => [...table.checks.keys()].map((c) => `${t}.${c}`));
-    expect(found.sort()).toEqual(Object.keys(enums).sort());
+  test("every boolean CHECK and enum trigger has an enum, and every listed enum is enforced", () => {
+    const checkKeys = [...tables].flatMap(([t, table]) => [...table.checks.keys()].map((c) => `${t}.${c}`));
+    const insertKeys = [...tables].flatMap(([t, table]) => [...table.insertTriggers.keys()].map((c) => `${t}.${c}`));
+    const updateKeys = [...tables].flatMap(([t, table]) => [...table.updateTriggers.keys()].map((c) => `${t}.${c}`));
+    // Booleans stay as table CHECKs; all text enums live in triggers.
+    expect(checkKeys.sort()).toEqual(["factory.halted", "tickets.slot"]);
+    expect([...checkKeys, ...insertKeys].sort()).toEqual(Object.keys(enums).sort());
+    // Every mutable table's enum trigger has a matching BEFORE UPDATE trigger; append-only events has INSERT only.
+    expect(updateKeys.sort()).toEqual(insertKeys.filter((k) => !k.startsWith("events.")).sort());
   });
 
   test.each(Object.entries(enums))("%s equals its enum array", (key, values) => {
     const [t, c] = key.split(".") as [string, string];
-    expect(tables.get(t)?.checks.get(c)).toEqual([...values]);
+    const table = tables.get(t)!;
+    if (values === BOOL) {
+      expect(table.checks.get(c)).toEqual([...values]);
+      return;
+    }
+    const nullable = table.columns.get(c)!.nullable;
+    const ins = table.insertTriggers.get(c);
+    expect(ins).toEqual({ values: [...values], nullableGuard: nullable });
+    if (t !== "events") {
+      expect(table.updateTriggers.get(c)).toEqual({ values: [...values], nullableGuard: nullable });
+    }
   });
 
   test.each(Object.entries(rowTypes))("%s columns and nullability match the row type", (t, row) => {

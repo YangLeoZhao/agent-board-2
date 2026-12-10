@@ -13,7 +13,12 @@ import { ENV } from "./test/world.ts";
 import { SCHEMA } from "./test/harness.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
-const SCHEMA_1544857 = readFileSync(new URL("./test/schema-1544857.sql", import.meta.url), "utf8");
+const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
+const NEW_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
+const OLD_EVENT_KIND =
+  "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')";
+const NEW_EVENT_KIND = OLD_EVENT_KIND.replace(")", ", 'TicketSuperseded')");
+const NEXT_SCHEMA = SCHEMA.replaceAll(OLD_TICKET_PARK, NEW_TICKET_PARK).replace(OLD_EVENT_KIND, NEW_EVENT_KIND);
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
@@ -92,24 +97,68 @@ export class ${CLASS} extends factoryObject(wire) {
     }
   }
 }
-export class LegacyFactory extends factoryObject(wire) {
+const enumUpgradeMigrations = [
+  ...MIGRATIONS,
+  {
+    version: LATEST_MIGRATION + 1,
+    description: "extend tickets.park_reason and events.kind triggers in workerd (#166)",
+    statements: [
+      "DROP TRIGGER tickets_park_reason_insert",
+      "CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ${NEW_TICKET_PARK} BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER tickets_park_reason_update",
+      "CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ${NEW_TICKET_PARK} BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER events_kind_insert",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ${NEW_EVENT_KIND} BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
+    ],
+  },
+];
+export class EnumUpgradeFactory extends factoryObject((env) => ({ ...wire(env), schema: env.NEXT_SCHEMA, migrations: enumUpgradeMigrations })) {
   constructor(ctx, env) {
     const db = durableSql(ctx.storage);
+    let refusedBefore = { ticket: null, event: null };
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
-      init(db, env.SCHEMA_1544857, {
+      init(db, env.SCHEMA, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null,
         baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 1000,
       });
-      db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'FaultRaised', 'timer', '{}', ?)", ["c".repeat(64)]);
-      db.exec("INSERT INTO faults (class, subject, detail, raised_seq, notified_at, notify_count, issue_number) VALUES ('parked', 'T1', ?, 1, 1500, 2, 42)", [JSON.stringify({ ticket: 1 })]);
+      db.exec("INSERT INTO runners (name, token_hash) VALUES ('r1', ?)", ["a".repeat(64)]);
+      db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)", ["c".repeat(64)]);
+      db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('T1', 'body', ?, 1, 1)", ["s".repeat(64)]);
+      db.exec("INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, outcome, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'succeeded', 'pushed', 1, 1)");
+      db.exec("INSERT INTO effects (kind, ticket_id, payload, due, created_seq) VALUES ('Notify', 1, '{}', 2000, 1)");
+      db.exec("UPDATE tickets SET effect_id = 1, rev_job_id = 1 WHERE id = 1");
+      try { db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'superseded' WHERE id = 1"); } catch (e) { refusedBefore.ticket = { constraint: e instanceof ConstraintError, message: e.message }; }
+      try { db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'TicketSuperseded', 'owner:leo', '{}', ?)", ["c".repeat(64)]); } catch (e) { refusedBefore.event = { constraint: e instanceof ConstraintError, message: e.message }; }
     }
     super(ctx, env);
+    this.refusedBefore = refusedBefore;
   }
   async fetch() {
     const db = this.factory.x.db;
+    const tryExec = (q, p = []) => { try { db.exec(q, p); return { ok: true }; } catch (e) { return { ok: false, constraint: e instanceof ConstraintError, message: e.message }; } };
+    const beforeCounts = {
+      tickets: db.exec("SELECT id, title, phase, park_reason, effect_id, rev_job_id FROM tickets ORDER BY id"),
+      jobs: db.exec("SELECT id, ticket_id, kind, state FROM jobs ORDER BY id"),
+      events: db.exec("SELECT seq, kind, actor FROM events ORDER BY seq"),
+    };
+    const updateExistingTicket = tryExec("UPDATE tickets SET phase = 'parked', park_reason = 'superseded' WHERE id = 1");
+    const insertNewTicket = tryExec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq, park_reason) VALUES ('T2', 'b', ?, 1, 'parked', 1, 'superseded')", ["s".repeat(64)]);
+    const badTicket = tryExec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1");
+    const insertNewEvent = tryExec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1002, 'TicketSuperseded', 'owner:leo', '{}', ?)", ["c".repeat(64)]);
+    const badEvent = tryExec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1003, 'BogusKind', 'owner:leo', '{}', ?)", ["c".repeat(64)]);
+    const appendOnlyUpdate = tryExec("UPDATE events SET actor = 'x' WHERE seq = 1");
+    const appendOnlyDelete = tryExec("DELETE FROM events WHERE seq = 1");
     return Response.json({
       version: currentVersion(db),
-      faults: db.exec("SELECT class, subject, notified_at, notify_count, issue_number FROM faults ORDER BY id"),
+      refusedBefore: this.refusedBefore,
+      beforeCounts,
+      updateExistingTicket,
+      insertNewTicket,
+      badTicket,
+      insertNewEvent,
+      badEvent,
+      appendOnlyUpdate,
+      appendOnlyDelete,
       alarm: await this.ctx.storage.getAlarm(),
     });
   }
@@ -130,7 +179,7 @@ export class BrokenFactory extends factoryObject((env) => ({ ...wire(env), migra
 export default {
   fetch: (request, env) => {
     const path = new URL(request.url).pathname;
-    if (path === "/legacy") return env.LEGACY_FACTORY.get(env.LEGACY_FACTORY.idFromName("legacy")).fetch(request);
+    if (path === "/enum-upgrade") return env.ENUM_UPGRADE_FACTORY.get(env.ENUM_UPGRADE_FACTORY.idFromName("enum-upgrade")).fetch(request);
     if (path === "/broken") return env.BROKEN_FACTORY.get(env.BROKEN_FACTORY.idFromName("broken")).fetch(request);
     return env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(request);
   },
@@ -159,10 +208,10 @@ beforeAll(async () => {
       compatibilityFlags: toml("compatibility_flags") as string[],
       durableObjects: {
         [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true },
-        LEGACY_FACTORY: { className: "LegacyFactory", useSQLite: true },
+        ENUM_UPGRADE_FACTORY: { className: "EnumUpgradeFactory", useSQLite: true },
         BROKEN_FACTORY: { className: "BrokenFactory", useSQLite: true },
       },
-      bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, SCHEMA_1544857 },
+      bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, NEXT_SCHEMA },
     });
   } finally {
     if (outer === undefined) delete process.env.TMPDIR;
@@ -191,7 +240,8 @@ describe("durableSql in workerd", () => {
     expect(r.error.message).toContain(kind);
   };
 
-  test("a CHECK", () => refused("UPDATE factory SET baseline = 'blue' WHERE id = 1", "CHECK constraint failed"));
+  test("a CHECK", () => refused("UPDATE factory SET halted = 2 WHERE id = 1", "CHECK constraint failed"));
+  test("an enum trigger", () => refused("UPDATE factory SET baseline = 'blue' WHERE id = 1", "invalid factory.baseline"));
   test("a NOT NULL", () => refused("INSERT INTO runners (name, token_hash) VALUES (NULL, 'h')", "NOT NULL constraint failed"));
   test("a UNIQUE column", () => refused("INSERT INTO runners (name, token_hash) VALUES ('r1', 'h')", "UNIQUE constraint failed"));
   test("a unique index", async () => {
@@ -253,14 +303,42 @@ describe("the object in workerd", () => {
     expect(r.alarm).toBe(now + 15_000);
   });
 
-  test("starts on a 1544857 database, migrates to latest, and preserves existing faults (#165)", async () => {
-    const res = await mf.dispatchFetch("http://factory/legacy");
+  test("migrates an enumeration on tickets (FK parent) and events (append-only) on a database with rows (#166)", async () => {
+    const res = await mf.dispatchFetch("http://factory/enum-upgrade");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { version: number; faults: unknown[]; alarm: number };
-    expect(body.version).toBe(LATEST_MIGRATION);
-    expect(body.faults).toEqual([
-      { class: "parked", subject: "T1", notified_at: 1500, notify_count: 2, issue_number: 42 },
-    ]);
+    const body = (await res.json()) as {
+      version: number;
+      refusedBefore: {
+        ticket: { constraint: boolean; message: string } | null;
+        event: { constraint: boolean; message: string } | null;
+      };
+      beforeCounts: { tickets: unknown[]; jobs: unknown[]; events: unknown[] };
+      updateExistingTicket: { ok: boolean };
+      insertNewTicket: { ok: boolean };
+      badTicket: { ok: boolean; constraint?: boolean; message?: string };
+      insertNewEvent: { ok: boolean };
+      badEvent: { ok: boolean; constraint?: boolean; message?: string };
+      appendOnlyUpdate: { ok: boolean; constraint?: boolean; message?: string };
+      appendOnlyDelete: { ok: boolean; constraint?: boolean; message?: string };
+      alarm: number;
+    };
+    expect(body.version).toBe(LATEST_MIGRATION + 1);
+    // Before migration, both new enum values were refused as ConstraintError.
+    expect(body.refusedBefore.ticket).toMatchObject({ constraint: true, message: expect.stringContaining("invalid tickets.park_reason") });
+    expect(body.refusedBefore.event).toMatchObject({ constraint: true, message: expect.stringContaining("invalid events.kind") });
+    // Existing rows (including FK parent+child rows) survived migration intact.
+    expect(body.beforeCounts.tickets).toEqual([{ id: 1, title: "T1", phase: "idle", park_reason: null, effect_id: 1, rev_job_id: 1 }]);
+    expect(body.beforeCounts.jobs).toEqual([{ id: 1, ticket_id: 1, kind: "build", state: "succeeded" }]);
+    expect(body.beforeCounts.events).toEqual([{ seq: 1, kind: "TicketCreated", actor: "owner:leo" }]);
+    // After migration, both new enum values are accepted and unlisted values are still refused.
+    expect(body.updateExistingTicket).toEqual({ ok: true });
+    expect(body.insertNewTicket).toEqual({ ok: true });
+    expect(body.badTicket).toMatchObject({ ok: false, constraint: true, message: expect.stringContaining("invalid tickets.park_reason") });
+    expect(body.insertNewEvent).toEqual({ ok: true });
+    expect(body.badEvent).toMatchObject({ ok: false, constraint: true, message: expect.stringContaining("invalid events.kind") });
+    // Append-only triggers on events remain enforced.
+    expect(body.appendOnlyUpdate).toMatchObject({ ok: false, constraint: true, message: expect.stringContaining("events is append-only") });
+    expect(body.appendOnlyDelete).toMatchObject({ ok: false, constraint: true, message: expect.stringContaining("events is append-only") });
     expect(body.alarm).toBeGreaterThan(NOW);
   });
 
