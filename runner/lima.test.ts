@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { allowedHosts, defaultRun, ENV_READER, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, ENV_READER, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
@@ -68,6 +68,7 @@ describe("the image's sshd and the agent user", () => {
       "install -d -m 755 -o root -g root /etc/ssh/authorized_keys",
       "install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent",
       "rm -rf /home/agent/.ssh",
+      'systemctl mask "user@$(id -u agent).service"',
       "install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf",
       "sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd",
     ]) expect(script).toContain(line);
@@ -76,10 +77,11 @@ describe("the image's sshd and the agent user", () => {
     const checks = script.join("\n");
     expect(checks).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
     expect(checks).toContain('if [ "$shell" != /bin/sh ]; then');
+    expect(checks).toContain('if [ "$(readlink "$manager")" != /dev/null ]; then');
     expect(checks).toContain('for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do');
     // Last, so it judges what the whole script left.
     expect(script.at(-1)).toBe("done");
-    expect(script.slice(-25).join("\n")).toContain("/usr/sbin/sshd -T");
+    expect(script.findIndex((l) => l.includes("/usr/sbin/sshd -T"))).toBeGreaterThan(script.indexOf("rm -rf /var/lib/apt/lists/*"));
     expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
   });
 
@@ -166,7 +168,7 @@ function shown(stdout: string): { env: Record<string, string>; stdin_null: boole
 
 // A LimaSandbox whose `ssh` is a script on PATH that records its arguments
 // and runs the command line as sshd would: `sh -c`, with ssh's stdin.
-function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`) {
+function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`, run: RunCmd = fakeRun("-P OUTPUT DROP").run) {
   const dir = tempDir("lima-fake-ssh-");
   const args = join(dir, "args");
   writeFileSync(join(dir, "ssh"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${args}'\n${body}`, { mode: 0o755 });
@@ -174,7 +176,7 @@ function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`) {
   process.env.PATH = `${dir}:${saved ?? ""}`;
   onTestFinished(() => void (process.env.PATH = saved));
   const sandbox = new LimaSandbox("factory-test-1", {
-    limactl: "limactl", run: fakeRun("-P OUTPUT DROP").run, sshConfig: join(dir, "ssh.config"), hostHome: dir,
+    limactl: "limactl", run, sshConfig: join(dir, "ssh.config"), hostHome: dir,
     startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: async () => {},
   });
   return { dir, sandbox, args: () => readFileSync(args) };
@@ -215,6 +217,39 @@ describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh"
     const { sandbox } = fakeSsh("exit 255\n");
     const env = { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests", BIG: "x".repeat(4 << 20) }; // past any pipe buffer
     expect(await sandbox.exec(["true"], { cwd: "/", env, timeoutMs: 10_000 })).toMatchObject({ code: 255, timedOut: false });
+  });
+
+  // The third half of #118: nothing of a session's survives into the host's later ssh commands.
+  test("after the command, before exec returns, the host ends the agent's processes as root", async () => {
+    const roots: { argv: string[]; sshDone: boolean }[] = [];
+    let dir = "";
+    const run: RunCmd = (argv) => {
+      roots.push({ argv: [...argv], sshDone: existsSync(join(dir, "ssh-done")) });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    const fake = fakeSsh(`for a; do last=$a; done\n/bin/sh -c "$last"\ns=$?\ntouch "$(dirname "$0")/ssh-done"\nexit $s\n`, run);
+    dir = fake.dir;
+    const r = await fake.sandbox.exec(["sh", "-c", "exit 3"], { cwd: "/", env: {}, timeoutMs: 10_000 });
+    expect(r.code).toBe(3);
+    expect(roots).toEqual([{ argv: ["limactl", "shell", "factory-test-1", "--", "sudo", "-n", "sh", "-c", END_SESSION], sshDone: true }]);
+  });
+
+  test("an exec whose session cannot be ended fails, and names no value", async () => {
+    const run: RunCmd = () => Promise.resolve({ code: 1, stdout: Buffer.alloc(0) });
+    const { sandbox } = fakeSsh(undefined, run);
+    const e = await sandbox.exec(["true"], { cwd: "/", env: { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests" }, timeoutMs: 10_000 }).catch((err: Error) => err);
+    expect((e as Error).message).toBe(`the agent's processes outlived its session in the sandbox (${END_KILLS} kills)`);
+  });
+
+  test("an exec cut short by destroy ends with the machine, sending nothing more to it", async () => {
+    const roots: string[][] = [];
+    const run: RunCmd = (argv) => (roots.push([...argv]), Promise.resolve({ code: 0, stdout: Buffer.alloc(0) }));
+    const { sandbox } = fakeSsh("exec sleep 30\n", run);
+    const running = sandbox.exec(["true"], { cwd: "/", env: {}, timeoutMs: 60_000 });
+    await new Promise((r) => setTimeout(r, 200));
+    await sandbox.destroy();
+    expect((await running).code).toBe(null); // killed by the signal
+    expect(roots).toEqual([]);
   });
 
   test("an ssh that cannot start rejects with an error that does not hold the token", async () => {

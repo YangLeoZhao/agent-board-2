@@ -39,6 +39,10 @@ fi
 # The login shell is dash: sshd runs the host's command as `sh -c`, for
 # which dash reads no startup file (bash would read ~/.bashrc).
 usermod -s /bin/sh -p '*' agent
+# The agent's systemd user manager never starts: at the host's next login it
+# would run units from ~/.config/systemd/user, which the agent writes. The
+# host ends every process of the agent's after each exec (sandbox-lima.ts).
+systemctl mask "user@$(id -u agent).service"
 
 # Nothing the agent owns may change what a later ssh command from the host
 # runs (issue #118): the runner's key is root's, outside the agent's home;
@@ -92,6 +96,11 @@ for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no
 done
 if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
   echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
+  exit 1
+fi
+manager="/etc/systemd/system/user@$(id -u agent).service"
+if [ "$(readlink "$manager")" != /dev/null ]; then
+  echo "provision-image: the agent's user manager is not masked ($manager)" >&2
   exit 1
 fi
 shell="$(getent passwd agent | cut -d: -f7)"

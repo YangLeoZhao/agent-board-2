@@ -121,7 +121,8 @@ async function full(tokenFile: string): Promise<void> {
     report("a session on the subscription token completes", outcome.ok, { note: outcome.note, dropped_packets_during: (await drops()) - before });
 
     await environmentOffTheArguments(sandbox);
-    await noTakeover(sandbox); // last: on an image without #118 it leaves the machine the session's
+    await noTakeover(sandbox); // on an image without #118 this leaves the machine the session's
+    await nothingSurvives(sandbox);
   } finally {
     await sandbox.destroy();
   }
@@ -197,6 +198,51 @@ async function noTakeover(sandbox: LimaSandbox): Promise<void> {
   report("a session cannot change what the host's next ssh command does", planted.stdout.trim() === "planted" && next.split("\n")[0] === nonce && taken.length === 0 && ran.length === 0, {
     planted: planted.stdout.trim(), first_line: next.split("\n")[0], taken, ran,
   });
+}
+
+// What a session leaves to outlive it: two detached loops (one writing a
+// file, one forking without end) and a systemd user unit that would run at
+// the agent's next login. It says "up" only once the writer has written.
+const SURVIVORS = [
+  "u=/home/agent/.config/systemd/user",
+  "mkdir -p $u/default.target.wants",
+  "printf '[Service]\\nType=oneshot\\nExecStart=/bin/touch /home/agent/job/ran-unit\\n[Install]\\nWantedBy=default.target\\n' > $u/factory-taken.service",
+  "ln -sf ../factory-taken.service $u/default.target.wants/factory-taken.service",
+  "setsid nohup sh -c 'while :; do date +%s%N >> /home/agent/job/survivor; sleep 0.2; done' </dev/null >/dev/null 2>&1 &",
+  "setsid nohup sh -c 'while :; do sleep 30 & sleep 0.01; done' </dev/null >/dev/null 2>&1 &",
+  "sleep 1",
+  "test -s /home/agent/job/survivor && test -e $u/factory-taken.service && echo up",
+].join("\n");
+
+// Nothing of a session's survives into the host's later ssh commands: once
+// the exec returns, no process of the agent's is left, the writer has
+// stopped, the user manager is masked, and the next login runs no unit of
+// the agent's. Also how long ending a session adds to an exec.
+async function nothingSurvives(sandbox: LimaSandbox): Promise<void> {
+  const env = { PATH: sandbox.path, HOME: sandbox.home };
+  const planted = await sandbox.exec(["/bin/sh", "-c", SURVIVORS], { cwd: sandbox.work, env, timeoutMs: 60_000 })
+    .then((r) => r.stdout.trim(), (e: Error) => `exec failed: ${e.message}`);
+  const size = async () => (await sandbox.rootShell(`stat -c %s ${sandbox.job}/survivor 2>/dev/null || echo 0`)).trim();
+  const left = (await sandbox.rootShell("ps -u agent -o stat= | grep -cv '^Z' || true")).trim();
+  const before = await size();
+  await new Promise((r) => setTimeout(r, 2_000));
+  const after = await size();
+  const nonce = `asked-${randomBytes(6).toString("hex")}`;
+  const next = (await sandbox.ssh(`echo ${nonce}`).catch((e: Error) => `ssh failed: ${e.message}`)).trim();
+  await new Promise((r) => setTimeout(r, 3_000)); // a user manager would start its units by now
+  const unit = (await sandbox.rootShell(`test -e ${sandbox.job}/ran-unit && echo ran || echo none`)).trim();
+  const manager = (await sandbox.rootShell("systemctl is-enabled user@$(id -u agent).service 2>&1 || true")).trim();
+  report("nothing a session started survives into the host's next ssh command", planted === "up" && left === "0" && before === after && next === nonce && unit === "none" && manager === "masked", {
+    planted, agent_processes_after_exec: left, survivor_bytes: [before, after], next, unit, manager,
+  });
+  const timed = async (f: () => Promise<unknown>) => {
+    const t = Date.now();
+    const ok = await f().then(() => true, () => false);
+    return ok ? Date.now() - t : null;
+  };
+  const exec = await timed(() => sandbox.exec(["true"], { cwd: sandbox.work, env, timeoutMs: 60_000 }));
+  const ssh = await timed(() => sandbox.ssh("true"));
+  report("ending a session: what it adds to an exec", exec !== null && ssh !== null, { exec_ms: exec, plain_ssh_ms: ssh, added_ms: exec !== null && ssh !== null ? exec - ssh : null });
 }
 
 const [mode, arg] = process.argv.slice(2);
