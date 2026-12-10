@@ -137,10 +137,10 @@ async function createAdapterFixture(): Promise<PortFixture> {
       return send(201, { sha: updatedSha });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/check-runs/")) {
-      return send(200, { id: 101, head_sha: headSha, status: ciStatus, conclusion: ciConclusion, check_suite: { id: 5 } });
+      return send(200, { id: 101, name: "ci", head_sha: headSha, status: ciStatus, conclusion: ciConclusion, check_suite: { id: 5 } });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/actions/runs?")) {
-      return send(200, { workflow_runs: [{ id: 9, check_suite_id: 5 }] });
+      return send(200, { workflow_runs: [{ id: 9, check_suite_id: 5, status: ciStatus }] });
     }
     if (req.method === "POST" && url.endsWith("/rerun-failed-jobs")) {
       ciStatus = "in_progress";
