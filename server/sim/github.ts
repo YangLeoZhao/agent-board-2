@@ -171,7 +171,7 @@ export class SimGitHub implements GitHubPort {
   // The calls the fake failed on purpose since the last check, by `method:argument` (key()):
   // check.ts holds every failed effect attempt to one of them. And anything it did not expect.
   readonly injectedKeys = new Set<string>();
-  readonly writeCalls = new Set<string>(); // the merge calls and branch updates made since the last check, by key
+  readonly writeCalls = new Map<string, number>(); // the merge calls and branch updates made since the last check, by key
   readonly unexpected: string[] = [];
 
   private unexpectedCall(msg: string): never {
@@ -251,7 +251,7 @@ export class SimGitHub implements GitHubPort {
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
     const key = `mergePr:${JSON.stringify(effect)}`;
     await this.waitGate(key);
-    this.writeCalls.add(key);
+    this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
     this.checkNotHalted("mergePr", effect);
     this.maybeFail(key);
     this.writeFails(key, effect.pr);
@@ -318,7 +318,7 @@ export class SimGitHub implements GitHubPort {
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
     const key = `updateBranch:${JSON.stringify(effect)}`;
     await this.waitGate(key);
-    this.writeCalls.add(key);
+    this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
     this.checkNotHalted("updateBranch", effect);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.head_sha);

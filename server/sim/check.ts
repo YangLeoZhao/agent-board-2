@@ -81,7 +81,7 @@ export class InvariantTracker {
   readonly leasedTokens = new Map<number, { token: number; head_at_lease: Sha | null }>();
   readonly interruptedEffects = new Map<number, number>();
   readonly attemptsSeen = new Map<number, { attempts: number; cut: number }>(); // effect -> as last checked
-  readonly answeredCalls = new Map<number, number>(); // MergePr/UpdateBranch effect -> attempts last judged by AnswerBound
+  readonly answeredCalls = new Map<number, number>(); // MergePr/UpdateBranch effect -> attempts as last checked
   lastCheckedEventSeq = 0;
   halted = false; // as the log's actions left it
 }
@@ -145,13 +145,20 @@ export function checkStep(
     }
   }
   // AnswerBound: after its last retry, the effect only reads the PR; it does not call the merge or update again.
+  // Calls are known by their payload, which a later effect can repeat: each attempt up to the last retry may make one.
+  const may = new Map<string, number>();
+  const after: [id: number, kind: string, call: string, attempts: number][] = [];
   for (const e of effects) {
     const id = e.id as number;
-    if (!ANSWERED.has(e.kind as string) || (e.attempts as number) <= ANSWER_BACKOFF_S.length + 1) continue;
-    if ((tracker.answeredCalls.get(id) ?? 0) >= (e.attempts as number)) continue;
-    tracker.answeredCalls.set(id, e.attempts as number);
+    const attempts = e.attempts as number;
+    if (!ANSWERED.has(e.kind as string) || (tracker.answeredCalls.get(id) ?? 0) >= attempts) continue;
+    tracker.answeredCalls.set(id, attempts);
     const call = `${e.kind === "MergePr" ? "mergePr" : "updateBranch"}:${JSON.stringify(JSON.parse(e.payload as string))}`;
-    if (github.writeCalls.has(call)) fail(seed, step, "AnswerBound", `effect ${id} (${e.kind}) attempt ${e.attempts} called GitHub again`);
+    if (attempts <= ANSWER_BACKOFF_S.length + 1) may.set(call, (may.get(call) ?? 0) + 1);
+    else after.push([id, e.kind as string, call, attempts]);
+  }
+  for (const [id, kind, call, attempts] of after) {
+    if ((github.writeCalls.get(call) ?? 0) > (may.get(call) ?? 0)) fail(seed, step, "AnswerBound", `effect ${id} (${kind}) attempt ${attempts} called GitHub again`);
   }
   github.injectedKeys.clear();
   github.writeCalls.clear();
