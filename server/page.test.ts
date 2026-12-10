@@ -284,7 +284,7 @@ test("a token-leak fault says which ticket, job and runner, that nothing was sen
   const fault = (await api("GET", "/faults")).faults.find((f: { class: string }) => f.class === "token-leak");
   const o = await open();
   const item = o.page.locator(`li.fault[data-fault="${fault.id}"]`);
-  expect((await item.locator(".note").textContent())?.trim())
+  expect((await item.locator(".action").textContent())?.trim())
     .toBe("Runner R1 found the model token in what job J7 produced for ticket T3. Nothing was pushed or sent. Rotate the model token.");
   expect(holdsToken(await o.page.content(), "sk-ant-oat01-fake-token-for-tests-only")).toBe(false);
   expect(o.errors).toEqual([]);

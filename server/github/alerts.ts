@@ -14,7 +14,7 @@
 // Every HTTP call runs through AppAuth (60s AbortSignal.timeout).
 import type { AlertPort } from "../../core/ports.ts";
 import type { FaultRow } from "../../core/types.ts";
-import { boundAccountNote, TOKEN_LEAK_ACTION } from "../faults.ts";
+import { boundAccountNote, faultAction } from "../faults.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
 
 export interface GitHubAlertsConfig {
@@ -118,7 +118,8 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
       lines.push("", "Model account note (quoted):", quoteNote(note));
     }
   }
-  if (fault.class === "token-leak") lines.push("", TOKEN_LEAK_ACTION);
+  const action = faultAction(fault);
+  if (action !== null) lines.push("", action);
   lines.push("", "Close this issue to acknowledge the alert.");
   return lines.join("\n");
 }

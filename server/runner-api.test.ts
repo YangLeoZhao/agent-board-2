@@ -6,7 +6,7 @@ import { sha } from "../core/test/fixture.ts";
 import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
-import { TOKEN_LEAK_ACTION } from "./faults.ts";
+import { faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
@@ -850,7 +850,8 @@ describe("a report with leak", () => {
     const body = formatFaultBody(leaks(w)[0]!, "@owner");
     expect(body).toContain(`- ticket: \`${t}\``);
     expect(body).toContain("- runner: `1`");
-    expect(body).toContain(TOKEN_LEAK_ACTION);
+    expect(body).toContain(`Runner R1 found the model token in what job J${job} produced for ticket T${t}. Nothing was pushed or sent. Rotate the model token.`);
+    expect(faultAction(leaks(w)[0]!)).not.toBeNull();
   });
 
   test("a result without leak raises none, and a leak on any step but model, or not true, is refused", async () => {

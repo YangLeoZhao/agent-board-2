@@ -159,9 +159,14 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   },
 };
 
-// What the owner should do about a `token-leak` fault, for the alert and the page.
-export const TOKEN_LEAK_ACTION =
-  "The runner found the model token in what the job produced. Nothing was pushed or sent. Rotate the model token.";
+// What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
+// from its ids alone; null where its class and subject say enough.
+export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | null {
+  if (f.class !== "token-leak") return null;
+  const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
+  return `Runner R${id("runner")} found the model token in what job J${id("job")} produced for ticket T${id("ticket")}. ` +
+    "Nothing was pushed or sent. Rotate the model token.";
+}
 
 export type FaultEvent =
   | { readonly kind: "FaultRaised"; readonly payload: EventPayloads["FaultRaised"] }
