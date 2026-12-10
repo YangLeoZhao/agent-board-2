@@ -558,6 +558,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild((w) => w.run(), OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
     refused(c);
     expect(c.w.result.note).toBe(MARKERS_NOTE);
+    expect(c.w.result).not.toHaveProperty("leak"); // a refusal, not the token
   }, T);
 
   test("a file left unresolved, and nothing else changed [local]", async () => {
@@ -820,7 +821,7 @@ describe("what the agent sees", () => {
     const w = await world();
     w.grant("build", { show: "env" });
     await runLocal(w);
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     const { sandboxes, config } = local(w);
     const sandbox = await sandboxes.create();
     onTestFinished(() => sandbox.destroy());
@@ -1539,18 +1540,20 @@ describe("the model account", () => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": `export const x = 1;\n${form}\n` }, result: "I added b" });
     await run(w, { runner: leaky(w, token) });
-    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything() });
+    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything(), leak: true });
     expect(w.head(BRANCH)).toBeNull();
     expect(w.pulls).toEqual([]);
     expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
+    expect(holdsToken(w.log.join("\n"), token)).toBe(false);
   };
   const noteHolds = async (run: Run, token: string, form: string) => {
     const w = await world();
     w.grant("build", { write: { "src/b.ts": "new\n" }, result: `done: ${form}` });
     await run(w, { runner: leaky(w, token) });
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(w.head(BRANCH)).toBeNull();
     expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
+    expect(holdsToken(w.log.join("\n"), token)).toBe(false);
   };
 
   test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form), T);
@@ -1570,7 +1573,7 @@ describe("the model account", () => {
       const w = await world();
       w.grant("build", script);
       await runLocal(w, { runner: leaky(w) });
-      expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+      expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
       expect(w.head(BRANCH)).toBeNull();
     }
   }, 2 * T);
@@ -1579,7 +1582,7 @@ describe("the model account", () => {
     const w = await world();
     w.grant("build", { exit: 1, result: FAKE });
     await w.run({ runner: leaky(w) });
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
   }, T);
 
   test("a finding that holds the token is not sent: the review fails as model", async () => {
@@ -1588,7 +1591,7 @@ describe("the model account", () => {
     const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: `see ${Buffer.from(FAKE).toString("base64")}` }] };
     w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
     await w.run({ runner: leaky(w) });
-    expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE });
+    expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
   }, T);
 
   describe("start-up", () => {

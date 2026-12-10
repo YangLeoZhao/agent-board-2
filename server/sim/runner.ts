@@ -2,7 +2,7 @@
 // Models normal build/review work, crashes, stalls, zombies (late push and stale
 // report), duplicate reports, and temporary model usage limits.
 import type {
-  BuildResult, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, Ts,
+  BuildResult, Hash, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, Ts,
 } from "../../core/types.ts";
 import type { RunnerApi } from "../runner-api.ts";
 import { injected, type SimGitHub } from "./github.ts";
@@ -21,6 +21,7 @@ export class SimRunner {
   readonly credential: string;
   private readonly rng: Rng;
   private readonly github: SimGitHub;
+  private readonly configHash: Hash;
 
   limited = false;
   active: LeaseGrant | null = null;
@@ -32,12 +33,13 @@ export class SimRunner {
   // Set by world during drain so runners finish cleanly without crashing/stalling.
   chaos = true;
 
-  constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub) {
+  constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub, configHash: Hash) {
     this.id = id;
     this.name = name;
     this.credential = credential;
     this.rng = rng;
     this.github = github;
+    this.configHash = configHash;
   }
 
   private req(path: string, body: unknown): Request {
@@ -69,7 +71,7 @@ export class SimRunner {
   // or a queued job exists so long-poll does not block the single-threaded loop.
   async pollLease(api: RunnerApi): Promise<LeaseGrant | null> {
     if (this.active !== null) return null;
-    const res = await this.post(api, "/runner/lease", { limited: this.limited }, [200, 204]);
+    const res = await this.post(api, "/runner/lease", { limited: this.limited, config_hash: this.configHash }, [200, 204]);
     if (res === null || res.status === 204) return null;
     const grant = (await res.json()) as LeaseGrant;
     this.granted.set(`${grant.job}:${grant.token}`, grant);
@@ -194,6 +196,10 @@ export class SimRunner {
       const r = this.rng.next();
       if (r < 0.10) {
         return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
+      }
+      if (r < 0.12) {
+        // The runner found the model token in the session's output (#116): the server raises token-leak.
+        return { pushed: null, pr_number: null, failed_step: "model", note: "sim token found", usage: null, leak: true };
       }
       if (r < 0.22) {
         return { pushed: null, pr_number: null, failed_step: "model", note: "sim model fail", usage: null };

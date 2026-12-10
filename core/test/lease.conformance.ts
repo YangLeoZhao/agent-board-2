@@ -1,10 +1,11 @@
 // core/lease.ts against TLC's state graph of spec/Lease.cfg.
 // Needs the graph: scripts/tlc-graph.sh Lease spec/Lease.cfg
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as L from "../lease.ts";
 import type { LeaseConst, LeaseState, Msg, Out } from "../lease.ts";
 import { conform, explain, type Action, type Report } from "./conform.ts";
+import { graphExists } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, recField, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
@@ -91,7 +92,7 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
 
 describe("Lease conformance", () => {
   test("the graph exists", () => {
-    expect(existsSync(graph), `missing ${graph}: run scripts/tlc-graph.sh Lease spec/Lease.cfg`).toBe(true);
+    expect(graphExists(graph), `missing ${graph}: run scripts/tlc-graph.sh Lease spec/Lease.cfg`).toBe(true);
   });
 
   test("core/lease.ts makes exactly the transitions of TLC's graph", async () => {

@@ -879,6 +879,18 @@ function apply(c: Ctx): void {
       need(m.outcome !== "pushed" || t.pr === "open" || (o!.head_ref === j.inputs.branch && o!.head_sha === (result as BuildResult).pushed), "invalid");
       need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: e.payload.token, out: m.out }));
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
+      // The runner found the model token in what the job produced (#116): a token-leak fault,
+      // raised with the report that says so, so that no restart can lose it. Once per job:
+      // a job's report is accepted once.
+      if (result.leak === true) {
+        need(result.failed_step === "model", "invalid");
+        const id = c.next.fault++;
+        c.faults[id] = {
+          id, class: "token-leak", subject: `J${j.id}`, detail: { job: j.id, ticket: t.id, runner: e.payload.runner },
+          raised_seq: e.seq, acked_seq: null, resolved_seq: null, notified_at: null, notify_count: 0, issue_number: null,
+        };
+        c.emit("Notify", null, { fault: id });
+      }
       const x: Extra =
         m.action === "BuildPush"
           ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp, main_sha: o!.main_sha }

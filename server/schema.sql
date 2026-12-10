@@ -228,7 +228,7 @@ CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   class         TEXT NOT NULL CHECK (class IN
                 ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed')),
+                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')),
   subject       TEXT NOT NULL,
   detail        TEXT NOT NULL,
   raised_seq    INTEGER NOT NULL,
@@ -240,3 +240,8 @@ CREATE TABLE faults (
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
+
+CREATE TABLE schema_migrations (
+  version       INTEGER PRIMARY KEY,
+  applied_at    INTEGER NOT NULL
+);
