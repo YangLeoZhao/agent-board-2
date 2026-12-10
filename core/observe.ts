@@ -1,4 +1,4 @@
-// From a reading of GitHub to spec actions: the six ordered rules. This is the
+// From a reading of GitHub to spec actions: the seven ordered rules. This is the
 // one layer with no spec behind it, so it stays small and pure.
 //
 // `step` applies the rules one at a time, each on the row as the rules before

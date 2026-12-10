@@ -224,7 +224,7 @@ describe("Ticket conformance", () => {
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
     expect(ACTIONS).toHaveLength(37);
-    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 36 fire, and no Next
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 37 fire, and no Next
     expect(r.labels).not.toHaveProperty("Next");
   });
 

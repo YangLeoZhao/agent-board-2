@@ -1,4 +1,4 @@
-// The six rules of core/observe.ts, one at a time, on a ticket in `ci` with an open PR.
+// The seven rules of core/observe.ts, one at a time, on a ticket in `ci` with an open PR.
 import { describe, expect, test } from "vitest";
 import { actionsFromReading, ownerApproved, sameRuns } from "./observe.ts";
 import { Run, fp, reading, sha } from "./test/fixture.ts";
@@ -43,19 +43,27 @@ describe("actionsFromReading", () => {
     expect(on({ ...t, up_to_date: false }, { ...o, behind_by: 1 })).toEqual([]);
   });
 
-  test("4 and 5: the owner's approval counts only for the current diff", () => {
+  test("4: owner lane changed under an unchanged head", () => {
+    const { t, o } = inCi();
+    expect(on(t, { ...o, owner_lane: true })).toEqual([{ action: "OwnerLaneChange" }]);
+    expect(on({ ...t, owner_lane: true }, { ...o, owner_lane: false })).toEqual([{ action: "OwnerLaneChange" }]);
+    expect(on({ ...t, pr: "closed" }, { ...o, owner_lane: true })).toEqual([]);
+  });
+
+  test("5 and 6: the owner's approval counts only for the current diff", () => {
     const { t, o } = inCi();
     const lane = { ...t, owner_lane: true };
+    const laneO = { ...o, owner_lane: true };
     const approval = { state: "approved" as const, sha: sha("abc"), fp: t.diff_fp! };
-    expect(on(lane, { ...o, owner_review: approval })).toEqual([{ action: "OwnerApprove", sha: sha("abc") }]);
-    expect(on(lane, { ...o, owner_review: { ...approval, fp: fp("old") } })).toEqual([]);
-    expect(on({ ...lane, owner_ok: true }, { ...o, owner_review: { ...approval, fp: fp("old") } })).toEqual([{ action: "OwnerRevoke" }]);
-    expect(on({ ...lane, owner_ok: true }, { ...o, owner_review: null })).toEqual([{ action: "OwnerRevoke" }]);
-    expect(on({ ...lane, owner_ok: true }, { ...o, owner_review: approval })).toEqual([]);
+    expect(on(lane, { ...laneO, owner_review: approval })).toEqual([{ action: "OwnerApprove", sha: sha("abc") }]);
+    expect(on(lane, { ...laneO, owner_review: { ...approval, fp: fp("old") } })).toEqual([]);
+    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: { ...approval, fp: fp("old") } })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: null })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: approval })).toEqual([]);
     expect(on(t, { ...o, owner_review: approval })).toEqual([]); // not on the owner's paths
   });
 
-  test("6: a final CI result on our head, consumed once", () => {
+  test("7: a final CI result on our head, consumed once", () => {
     const { t, o } = inCi();
     const ci = { sha: sha("abc"), state: "fail" as const, runs: [2, 1] };
     expect(on(t, { ...o, ci })).toEqual([{ action: "CIDone", result: "fail", runs: [2, 1] }]);
@@ -69,7 +77,7 @@ describe("actionsFromReading", () => {
     const { t, o } = inCi();
     const lane = { ...t, owner_lane: true, owner_ok: true };
     const all = on(lane, { ...o, state: "closed", head_sha: sha("x"), behind_by: 1, owner_review: null, ci: { sha: sha("abc"), state: "pass", runs: [9] } });
-    expect(all.map((a) => a.action)).toEqual(["OtherClose", "OtherPush", "MainAdvances", "OwnerRevoke", "CIDone"]);
+    expect(all.map((a) => a.action)).toEqual(["OtherClose", "OtherPush", "MainAdvances", "OwnerLaneChange", "OwnerRevoke", "CIDone"]);
   });
 
   test("helpers", () => {
