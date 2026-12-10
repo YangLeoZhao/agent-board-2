@@ -11,6 +11,7 @@ import type { Miniflare } from "miniflare";
 import type { Browser, BrowserContext, Locator, Page, Request } from "playwright-core";
 import { afterAll, beforeEach, expect, onTestFinished, test as vitest, vi } from "vitest";
 import { specHash } from "../core/step.ts";
+import { holdsToken } from "../runner/account.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import type { Config } from "../core/types.ts";
@@ -275,6 +276,17 @@ test("a model-account fault note containing markup is shown as plain text (#117)
   expect((await note.textContent())?.trim()).toBe(raw);
   expect(await item.locator("img, b, script").count()).toBe(0);
   expect(await o.page.evaluate(() => (globalThis as unknown as { __xss?: unknown }).__xss)).toBeUndefined();
+  expect(o.errors).toEqual([]);
+});
+
+test("a token-leak fault says which ticket, job and runner, that nothing was sent, and to rotate the token, and holds no form of it (#116)", async () => {
+  await submit({ actor: "runner:1", ticket_id: null, dedup: null, kind: "FaultRaised", payload: { class: "token-leak", subject: "J7", detail: { job: 7, ticket: 3, runner: 1 } } });
+  const fault = (await api("GET", "/faults")).faults.find((f: { class: string }) => f.class === "token-leak");
+  const o = await open();
+  const item = o.page.locator(`li.fault[data-fault="${fault.id}"]`);
+  expect((await item.locator(".note").textContent())?.trim())
+    .toBe("Runner R1 found the model token in what job J7 produced for ticket T3. Nothing was pushed or sent. Rotate the model token.");
+  expect(holdsToken(await o.page.content(), "sk-ant-oat01-fake-token-for-tests-only")).toBe(false);
   expect(o.errors).toEqual([]);
 });
 

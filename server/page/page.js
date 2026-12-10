@@ -79,6 +79,13 @@ async function send(what, key, method, path, body) {
 
 // ------------------------------------------------------------------ drawing
 
+// What the owner should do about a token-leak fault (server/faults.ts TOKEN_LEAK_ACTION), from its ids alone.
+function tokenLeak(d) {
+  const id = (v) => plainId(v) ?? "?";
+  return `Runner R${id(d?.runner)} found the model token in what job J${id(d?.job)} produced for ticket T${id(d?.ticket)}. ` +
+    "Nothing was pushed or sent. Rotate the model token.";
+}
+
 function factoryPart(factory, faults) {
   const f = factory.factory;
   const open = faults.faults.filter((x) => x.resolved_seq === null);
@@ -92,6 +99,7 @@ function factoryPart(factory, faults) {
     el("ul", { id: "faults" }, ...open.map((x) => el("li", { class: "fault", data: { fault: String(x.id) } },
       `${x.class} ${x.subject}${x.acked_seq === null ? "" : " (acknowledged)"} `,
       x.detail && typeof x.detail.note === "string" && x.detail.note !== "" ? el("span", { class: "note" }, `${x.detail.note} `) : null,
+      x.class === "token-leak" ? el("span", { class: "note" }, `${tokenLeak(x.detail)} `) : null,
       x.acked_seq === null && plainId(x.id) !== null
         ? commandButton("Acknowledge", `acknowledge fault ${x.id}`, "POST", `/faults/${plainId(x.id)}/ack`, {})
         : null))),

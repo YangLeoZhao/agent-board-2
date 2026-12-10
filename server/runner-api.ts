@@ -41,12 +41,15 @@ const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
+// `leak` is `true` or absent, and only on a `model` failure (design §3.7).
+const leak = (v: unknown) => v === true;
+const leakIsModel = (v: unknown) => !Object.hasOwn(v as object, "leak") || (v as { failed_step: unknown }).failed_step === "model";
 const result = (v: unknown) =>
-  shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage })(v) ||
-  shaped({
-    sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
-    failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage,
-  })(v);
+  (shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak }, ["leak"])(v) ||
+    shaped({
+      sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak,
+    }, ["leak"])(v)) && leakIsModel(v);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped({ limited: flag, config_hash: nonEmpty }, ["config_hash"]),
@@ -214,6 +217,27 @@ export class RunnerApi {
   // A report is keyed by its runner, job and token, so a repeat is answered from the
   // first, and no other runner's report can take its key.
   private async report(r: RunnerRow, req: ReportRequest): Promise<ReportReply> {
+    const answer = await this.deliver(r, req);
+    await this.leak(r, `report:${r.id}:${req.job}:${req.token}`);
+    return answer;
+  }
+
+  // A `token-leak` fault for the job of an accepted report with `leak`, once per job.
+  // Read from the accepted event, not the request: a repeat of the report also raises
+  // it, if the server stopped between the report and the fault. Its detail is ids only.
+  private async leak(r: RunnerRow, dedup: string): Promise<void> {
+    const { db } = this.f.x;
+    const e = db.exec("SELECT payload FROM events WHERE dedup = ? AND rejected IS NULL AND kind = 'JobReported'", [dedup])[0];
+    if (e === undefined) return;
+    const { job, result } = JSON.parse(e.payload as string) as EventPayloads["JobReported"];
+    if (result.leak !== true) return;
+    const subject = `J${job}`;
+    if (db.exec("SELECT id FROM faults WHERE class = 'token-leak' AND subject = ?", [subject]).length > 0) return;
+    const ticket = row<JobRow>(db, "jobs", job)!.ticket_id;
+    await this.f.submit(this.event(r.id, null, { kind: "FaultRaised", payload: { class: "token-leak", subject, detail: { job, ticket, runner: r.id } } }));
+  }
+
+  private async deliver(r: RunnerRow, req: ReportRequest): Promise<ReportReply> {
     const { db, github } = this.f.x;
     const dedup = `report:${r.id}:${req.job}:${req.token}`;
     const first = db.exec("SELECT rejected FROM events WHERE dedup = ?", [dedup])[0];

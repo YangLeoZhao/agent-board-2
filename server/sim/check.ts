@@ -321,8 +321,14 @@ export function checkStep(
     const payload = JSON.parse(ev.payload as string) as {
       job: number;
       token: number;
-      result: { sha?: Sha };
+      result: { sha?: Sha; leak?: true };
     };
+    // A report with `leak` raised one token-leak fault on its job, with its alert (#116).
+    if (payload.result.leak === true) {
+      const raised = db.exec("SELECT id FROM faults WHERE class = 'token-leak' AND subject = ?", [`J${payload.job}`]);
+      const notified = raised.length === 1 && db.exec("SELECT id FROM effects WHERE kind = 'Notify' AND json_extract(payload, '$.fault') = ?", [raised[0]!.id!]).length > 0;
+      if (!notified) fail(seed, step, "TokenLeakFault", `event ${seq} (JobReported) with leak on J${payload.job}: ${raised.length} token-leak faults, notified=${notified}`);
+    }
     const actions = JSON.parse(ev.actions as string) as string[];
     const lease = tracker.leasedTokens.get(payload.job);
     if (lease === undefined || lease.token !== payload.token) {

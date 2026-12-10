@@ -150,7 +150,18 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
       (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
   },
+  // Raised by RunnerApi, once per job, when it accepts a report with `leak: true`: the
+  // runner found the model token in what the job produced. A suspected leak of the
+  // year-long login: it stays open until the owner acknowledges it.
+  "token-leak": {
+    raise: () => [],
+    ended: "ack",
+  },
 };
+
+// What the owner should do about a `token-leak` fault, for the alert and the page.
+export const TOKEN_LEAK_ACTION =
+  "The runner found the model token in what the job produced. Nothing was pushed or sent. Rotate the model token.";
 
 export type FaultEvent =
   | { readonly kind: "FaultRaised"; readonly payload: EventPayloads["FaultRaised"] }

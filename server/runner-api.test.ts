@@ -4,7 +4,10 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
 import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
+import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
+import { TOKEN_LEAK_ACTION } from "./faults.ts";
+import { formatFaultBody } from "./github/alerts.ts";
 import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
 import { Factory } from "./do.ts";
@@ -818,5 +821,148 @@ describe("config_hash mismatch (#68)", () => {
     await w.send("RunnerDisabled", { runner: 1 });
     await w.alarm();
     expect(w.state.faults[fault.id]!.resolved_seq).not.toBe(null);
+  });
+});
+
+// #116: the runner found the model token in what a job produced. The token never reaches
+// the server; what it sends is the runner's fixed note and `leak`. The fault names the job,
+// the ticket and the runner, and stays open until the owner acknowledges it.
+describe("a report with leak", () => {
+  const FAKE = "sk-ant-oat01-fake-token-for-tests-only";
+  const leaked = (): BuildResult => ({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true });
+  const leaks = (w: World) => Object.values(w.state.faults).filter((f) => f.class === "token-leak");
+
+  async function leased(w: World, runner = 1) {
+    const t = await w.create();
+    await w.approve(t);
+    const token = await w.lease(t, runner);
+    return { t, job: w.ticket(t).job_id!, token };
+  }
+
+  test("raises one token-leak fault on the job, naming the ticket and the runner, and alerts it", async () => {
+    const w = await world();
+    const { t, job, token } = await leased(w);
+    expect(await report(job, token, leaked())).toEqual({ accepted: true });
+    expect(w.state.jobs[job]).toMatchObject({ state: "succeeded", outcome: "model-failed" });
+    expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${job}`, detail: { job, ticket: t, runner: 1 }, acked_seq: null, resolved_seq: null })]);
+    await w.alarm();
+    expect(w.alerts.sent.map((s) => s.fault.class)).toContain("token-leak");
+    const body = formatFaultBody(leaks(w)[0]!, "@owner");
+    expect(body).toContain(`- ticket: \`${t}\``);
+    expect(body).toContain("- runner: `1`");
+    expect(body).toContain(TOKEN_LEAK_ACTION);
+  });
+
+  test("a result without leak raises none, and a leak on any step but model, or not true, is refused", async () => {
+    const w = await world();
+    const { job, token } = await leased(w);
+    for (const bad of [{ ...leaked(), failed_step: "push" }, { ...leaked(), failed_step: null }, { ...leaked(), leak: false }, { ...leaked(), leak: "yes" }]) {
+      expect((await post("/runner/report", { job, token, result: bad })).status).toBe(400);
+    }
+    const { leak: _, ...plain } = leaked();
+    expect(await report(job, token, plain)).toEqual({ accepted: true });
+    expect(leaks(w)).toEqual([]);
+  });
+
+  test("a review's leak raises it too", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const job = w.ticket(t).job_id!;
+    const token = await w.lease(t);
+    expect(await report(job, token, { sha: sha(`h${t}`), verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true })).toEqual({ accepted: true });
+    expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${job}`, detail: { job, ticket: t, runner: 1 } })]);
+  });
+
+  test("is raised only from the runner holding the lease: not without a credential, not from another runner, not on a stale token", async () => {
+    const w = await world();
+    const { job, token } = await leased(w);
+    expect((await post("/runner/report", { job, token, result: leaked() }, {})).status).toBe(401);
+    expect(await report(job, token, leaked(), 2)).toEqual({ accepted: false, reason: "stale-token" });
+    expect(await report(job, token + 1, leaked())).toEqual({ accepted: false, reason: "stale-token" });
+    expect(leaks(w)).toEqual([]);
+    expect(w.state.jobs[job]!.state).toBe("leased");
+  });
+
+  test("is raised once per job, however often the report is sent, and a repeat raises it if the server stopped between the report and the fault", async () => {
+    const w = await world();
+    const { job, token } = await leased(w);
+    for (let i = 0; i < 3; i++) expect(await report(job, token, leaked())).toEqual({ accepted: true });
+    expect(leaks(w)).toHaveLength(1);
+    expect(w.events("FaultRaised").filter((e) => e.payload.class === "token-leak")).toHaveLength(1);
+
+    const w2 = await world();
+    const second = await leased(w2);
+    const submit = w2.factory.submit.bind(w2.factory);
+    const spy = vi.spyOn(w2.factory, "submit").mockImplementationOnce(submit).mockImplementationOnce(() => Promise.reject(new Error("stopped")));
+    await expect(post("/runner/report", { job: second.job, token: second.token, result: leaked() })).rejects.toThrow("stopped");
+    spy.mockRestore();
+    expect(leaks(w2)).toEqual([]);
+    expect(await report(second.job, second.token, leaked())).toEqual({ accepted: true });
+    expect(leaks(w2)).toHaveLength(1);
+  });
+
+  test("stays open through later jobs until the owner acknowledges it, and rebuild replays it", async () => {
+    const w = await world();
+    const { t, job, token } = await leased(w);
+    expect(await report(job, token, leaked())).toEqual({ accepted: true });
+    const [fault] = leaks(w);
+    // The ticket reworks; its next build pushes and passes CI.
+    const next = await w.lease(t);
+    w.github.prs.set(50 + t, { ...w.sync(t), pr_number: 50 + t, head_sha: sha(`h${t}`), diff_fp: sha(`fp${t}`), behind_by: 0 });
+    expect(await report(w.ticket(t).job_id!, next, pushed(sha(`h${t}`), 50 + t))).toEqual({ accepted: true });
+    await w.ciPass(t);
+    w.clock.advance(3_600_000);
+    await w.alarm();
+    expect(w.state.faults[fault!.id]).toMatchObject({ acked_seq: null, resolved_seq: null });
+    await w.send("FaultAcked", { fault: fault!.id });
+    await w.alarm();
+    expect(w.state.faults[fault!.id]!.resolved_seq).not.toBe(null);
+    // Acknowledged, it is not raised again for the same job.
+    expect(await report(job, token, leaked())).toEqual({ accepted: true });
+    expect(leaks(w)).toHaveLength(1);
+
+    const fresh = memory();
+    await new Factory(fresh, { schema: SCHEMA, env: ENV, github: w.github, alerts: w.alerts, clock: w.clock, config_hash: w.state.factory.config_hash }, () => Promise.resolve()).start();
+    rebuild(w.db, fresh, ENV);
+    expect(dump(fresh)).toBe(dump(w.db));
+  });
+
+  // The forms runner/account.ts searches for: raw, percent-encoded (once and twice), base64
+  // (standard, URL-safe, wrapped, at an offset) and JSON-escaped.
+  const FORMS: [string, string][] = [
+    ["raw", FAKE],
+    ["percent-encoded", [...FAKE].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("")],
+    ["double percent-encoded", [...FAKE].map((c) => `%25${c.charCodeAt(0).toString(16)}`).join("")],
+    ["base64", Buffer.from(FAKE).toString("base64")],
+    ["base64url, after one byte", Buffer.from(`x${FAKE}`).toString("base64url")],
+    ["base64, wrapped", Buffer.from(`xy${FAKE}`).toString("base64").replace(/(.{8})/g, "$1\n")],
+    ["JSON \\u-escaped", [...FAKE].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")],
+  ];
+
+  test.each(FORMS)("the token %s, in a session's note and findings, is in no fault, event, effect, alert or log line", async (_, form) => {
+    expect(holdsToken(form, FAKE)).toBe(true);
+    const lines: string[] = [];
+    for (const m of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+    try {
+      const w = await world();
+      const t = await w.create();
+      await toReview(w, t);
+      const job = w.ticket(t).job_id!;
+      const token = await w.lease(t);
+      // What the session produced, and what the runner sends in its place (runner/job.ts `sealed`).
+      const session: ReviewResult = { ...reviewed(sha(`h${t}`), "changes", [{ path: "src/a.ts", line: 1, text: form }]), note: `done: ${form}` };
+      const sent: ReviewResult = { ...session, verdict: null, findings: [], ...LEAKED };
+      expect(await report(job, token, sent)).toEqual({ accepted: true });
+      await w.alarm();
+      const fault = leaks(w)[0]!;
+      const seen: [string, string][] = [
+        ["fault", JSON.stringify(fault)], ["events", JSON.stringify(w.events())], ["effects", JSON.stringify(w.effects())],
+        ["alert body", formatFaultBody(fault, "@owner")], ["alerts sent", JSON.stringify(w.alerts.sent)], ["log", lines.join("\n")],
+      ];
+      expect(seen.filter(([, text]) => holdsToken(text, FAKE)).map(([where]) => where)).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

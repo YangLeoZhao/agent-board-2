@@ -551,7 +551,8 @@ Build:
 ```json
 {"pushed": "<sha>" | null, "pr_number": 57 | null,
  "failed_step": "clone" | "model" | "account" | "push" | null,
- "note": "..." | null, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "turns": 0} | null}
+ "note": "..." | null, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "turns": 0} | null,
+ "leak": true}
 ```
 
 Review:
@@ -559,8 +560,16 @@ Review:
 ```json
 {"sha": "<sha reviewed>", "verdict": "approve" | "changes" | null,
  "findings": [{"path": "src/a.ts", "line": 40, "text": "..."}],
- "failed_step": "clone" | "model" | "account" | null, "note": "..." | null, "usage": {...} | null}
+ "failed_step": "clone" | "model" | "account" | null, "note": "..." | null, "usage": {...} | null,
+ "leak": true}
 ```
+
+`leak` is present, and `true`, only when the runner found the model token in what
+the session produced: the tree (a file's contents, its name, a link's target), the
+`note` or the findings. The job then fails as `model` with a fixed note, nothing is
+committed, pushed or sent, and the server, accepting the report from the runner
+holding the lease, raises a `token-leak` fault on the job (§3.12). A result with
+`leak` and any other `failed_step` is refused.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I
@@ -780,6 +789,7 @@ stack alerts.
 | `merged-outside` | a PR was merged by someone other than the factory | the owner acknowledges it |
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
+| `token-leak` | the server accepts a report with `leak` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or

@@ -106,8 +106,10 @@ export function holdsToken(data: string | Uint8Array, token: string): boolean {
   });
 }
 
-// The note a job reports in place of one that held the token.
+// The note a job reports in place of one that held the token, and what its result says
+// instead of the session's: the server raises a `token-leak` fault on `leak`.
 export const LEAK_NOTE = "the runner found the model token in what the session produced: nothing was committed or sent";
+export const LEAKED = { failed_step: "model", note: LEAK_NOTE, leak: true } as const;
 
 // The probe's own wall clock: one turn, no tools.
 export const PROBE_WALL_MS = 120_000;
