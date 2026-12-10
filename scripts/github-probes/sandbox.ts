@@ -57,6 +57,7 @@ export function rest(c: Client, repo: string) {
     checkRuns: (sha: string, filter: "latest" | "all") =>
       c.call("GET", `${r}/commits/${sha}/check-runs?check_name=ci&filter=${filter}&per_page=100`),
     runsOfSuite: (suite: number) => c.call("GET", `${r}/actions/runs?check_suite_id=${suite}`),
+    runsForSha: (sha: string) => c.call("GET", `${r}/actions/runs?head_sha=${sha}&per_page=100`),
     rerunFailed: (run: number) => c.call("POST", `${r}/actions/runs/${run}/rerun-failed-jobs`),
     cancelRun: (run: number) => c.call("POST", `${r}/actions/runs/${run}/cancel`),
   };
