@@ -20,7 +20,7 @@ export async function createGitFakeFixture(): Promise<{
   const branch = "factory/T1-1";
   gh.git(["update-ref", `refs/heads/${branch}`, gh.branchSha("main")!]);
   const headSha = gh.commit(branch, { "src/a.ts": "one\ntwo\nthree\n" }, "agent-board-builder[bot]");
-  const auth = (installationId: string) => new AppAuth({ appId: installationId, installationId, privateKeyPem: PEM }, { api: gh.url });
+  const auth = (installationId: string) => new AppAuth({ appId: installationId, installationId, privateKeyPem: PEM }, { api: gh.url, clock: { now: () => Date.now() } });
   const builderAuth = auth("101");
   const opened = await builderAuth.call<{ number: number }>("POST", "/repos/o/r/pulls", { title: "T1", head: branch, base: "main" }, [201]);
   await expect.poll(() => [gh.branchSha("main")!, headSha].every((s) => gh.git(["rev-parse", s]) && ciDone(gh, s)), { timeout: 5000 }).toBe(true);
