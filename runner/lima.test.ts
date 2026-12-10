@@ -5,7 +5,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -110,8 +110,11 @@ describe("the image's sshd and the agent user", () => {
   });
 });
 
-// END_SESSION itself, as root, where sudo needs no password (CI's runners,
-// a root container): a throwaway user stands in for the agent.
+// END_SESSION itself, run as root against a throwaway user standing in for
+// the agent. It needs root or passwordless sudo (CI's runners have the
+// latter: the test process is an unprivileged user there), and does every
+// read and write of the user's through sudo, as END_SESSION does. Where
+// neither exists it is skipped, and says so in one line.
 const SUDO = process.platform === "linux" && (() => {
   try {
     execFileSync("sudo", ["-n", "true"], { stdio: "ignore" });
@@ -120,42 +123,63 @@ const SUDO = process.platform === "linux" && (() => {
     return false;
   }
 })();
+if (!SUDO) process.stderr.write("lima.test.ts: END_SESSION's root test is skipped: this machine has neither root nor passwordless sudo\n");
+
+// Its users and directories, by name: a run killed before its own clean-up
+// leaves them, and the next run removes them first. The directory is under
+// /var/tmp because the runner's TMPDIR (scripts/vitest-tmp.sh's, mode 700)
+// is not reachable by the throwaway user.
+const END_USER = /^fend[0-9a-f]{6}$/;
+const END_DIRS = "/var/tmp/factory-end-session-";
 
 describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => {
   test("ends a continuous forker and a thread whose main thread exited, and is not held up by a zombie it cannot kill", () => {
-    const user = `fend${randomBytes(3).toString("hex")}`;
     const sudo = (...a: string[]) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
-    sudo("useradd", "-M", "-s", "/bin/sh", user);
-    // The user's own directory, outside the runner's TMPDIR, which only the runner can enter.
-    const dir = sudo("mktemp", "-d", "/var/tmp/factory-end-session-XXXXXX").trim();
-    sudo("chown", user, dir);
-    sudo("chmod", "755", dir); // mktemp makes it 700: the runner, not root on CI, reads the thread's file
-    const parent = join(tempDir("end-session-"), "zombie-parent"); // written by root
-    onTestFinished(() => {
-      for (const a of [["pkill", "-KILL", "-u", user], ["sh", "-c", `kill -KILL "$(cat '${parent}')"`], ["userdel", user], ["rm", "-rf", dir]]) {
-        try {
-          sudo(...a);
-        } catch {
-          // already gone
+    const sweep = (users: string[]) => {
+      for (const u of users) {
+        // The kill loop itself: one pkill does not stop a forker, and userdel refuses a user with processes.
+        for (const a of [["sh", "-c", endSessionScript(u)], ["userdel", u]]) {
+          try {
+            sudo(...a);
+          } catch {
+            // already gone, or reported by the test itself
+          }
         }
       }
+      sudo("sh", "-c", `rm -rf ${END_DIRS}*`);
+    };
+    sweep(sudo("getent", "passwd").split("\n").map((l) => l.split(":")[0]!).filter((u) => END_USER.test(u)));
+    const user = `fend${randomBytes(3).toString("hex")}`;
+    onTestFinished(() => {
+      try {
+        sudo("sh", "-c", `kill -KILL "$(cat ${END_DIRS}*/zombie-parent 2>/dev/null)" 2>/dev/null || true`);
+      } finally {
+        sweep([user]);
+      }
     });
+    sudo("useradd", "-M", "-s", "/bin/sh", user);
+    const dir = sudo("mktemp", "-d", `${END_DIRS}XXXXXX`).trim();
+    sudo("chown", user, dir);
+    const size = () => Number(sudo("stat", "-c", "%s", join(dir, "thread")).trim());
     const bg = (cmd: string) => `setsid nohup ${cmd} </dev/null >/dev/null 2>&1 &`;
     sudo("-u", user, "sh", "-c", bg(`sh -c 'while :; do sh -c "sleep 5" & done'`));
     sudo("-u", user, "sh", "-c", bg(`python3 -c "import ctypes, threading, time; threading.Thread(target=lambda: [(open('${dir}/thread', 'a').write('t'), time.sleep(0.1)) for _ in iter(int, 1)]).start(); time.sleep(0.3); ctypes.CDLL(None).pthread_exit(None)"`));
     // A zombie of the user's whose root parent never reaps it, as sshd's session process lingers.
-    sudo("sh", "-c", bg(`python3 -c "import os, pwd, time; open('${parent}', 'w').write(str(os.getpid())); pid = os.fork(); pid == 0 and (os.setuid(pwd.getpwnam('${user}').pw_uid), os._exit(0)); time.sleep(60)"`));
+    sudo("sh", "-c", bg(`python3 -c "import os, pwd, time; open('${dir}/zombie-parent', 'w').write(str(os.getpid())); pid = os.fork(); pid == 0 and (os.setuid(pwd.getpwnam('${user}').pw_uid), os._exit(0)); time.sleep(60)"`));
     execFileSync("sleep", ["1"]);
     const states = () => sudo("sh", "-c", `ps -L -u ${user} -o stat= || true`).split("\n").filter((l) => l.trim() !== "");
-    expect(states().filter((s) => !s.startsWith("Z")).length).toBeGreaterThan(10);
+    const live = states().filter((s) => !s.startsWith("Z")).length;
+    expect(live).toBeGreaterThan(10);
     const started = Date.now();
     sudo("sh", "-c", endSessionScript(user)); // throws on a non-zero exit
-    expect(Date.now() - started).toBeLessThan(15_000);
+    const took = Date.now() - started;
+    expect(took).toBeLessThan(15_000);
     expect(states().filter((s) => !s.startsWith("Z"))).toEqual([]);
     expect(states().filter((s) => s.startsWith("Z")).length).toBeGreaterThan(0); // the zombie is still there, and ignored
-    const size = statSync(join(dir, "thread")).size;
+    const written = size();
     execFileSync("sleep", ["0.5"]);
-    expect(statSync(join(dir, "thread")).size).toBe(size);
+    expect(size()).toBe(written);
+    process.stderr.write(`lima.test.ts: END_SESSION ran as root against ${user}: ${live} live threads ended in ${took} ms, the zombie ignored\n`); // in CI's log: proof it ran there
   }, 60_000); // CI's runner took 21 s with the forker running
 });
 
