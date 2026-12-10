@@ -1,0 +1,72 @@
+{
+ "source": "issue #156: the probes against YangLeoZhao/factory-sandbox, run 48451353472, Dec 10 2026 (only the answers the fake reproduces)",
+ "results": {
+  "01-merge-names-head": {
+   "merge": {
+    "status": 409,
+    "message": "Head branch was modified. Review and try the merge again."
+   }
+  },
+  "02-merge-behind-main": {
+   "merge": {
+    "status": 405
+   }
+  },
+  "03-merge-needs-approval": {
+   "reviewer": {
+    "status": 405,
+    "message": "At least 1 approving review is required by reviewers with write access."
+   }
+  },
+  "04-author-cannot-approve": {
+   "builder_approves_own": {
+    "status": 422,
+    "message": "Unprocessable Entity"
+   },
+   "merge_after_reviewer_approval": {
+    "status": 200,
+    "message": "Pull Request successfully merged"
+   }
+  },
+  "05-commit-dismisses-approval": {
+   "review_state": "DISMISSED"
+  },
+  "06-branch-update-dismissal": {
+   "dismissed": false,
+   "review_state": "APPROVED"
+  },
+  "07-merge-branch-answers": {
+   "clean": {
+    "status": 201,
+    "parents": 2
+   },
+   "nothing_to_merge": {
+    "status": 204,
+    "message": null
+   },
+   "conflict": {
+    "status": 409,
+    "message": "Merge conflict"
+   }
+  },
+  "08-squash-tree-equals-head": {
+   "tree_equal": true
+  },
+  "09-rerun-failed-jobs": {
+   "rerun": 201,
+   "statuses": [
+    "queued",
+    "in_progress",
+    "completed"
+   ],
+   "same_sha": true,
+   "new_id": true
+  },
+  "15-github-owner-path": {
+   "merge": {
+    "status": 405,
+    "message": "Waiting on code owner review from YangLeoZhao."
+   }
+  }
+ }
+}
