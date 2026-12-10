@@ -113,7 +113,7 @@ function observe(run: Run, g: Rng, t: TicketRow, fresh: () => string, ci: () => 
   const moved = g.chance(0.06);
   const head = moved ? sha(fresh()) : o.head_sha;
   const diff = moved ? fp(head) : o.diff_fp;
-  const lane = moved && g.chance(0.3) ? !o.owner_lane : o.owner_lane;
+  const lane = g.chance(moved ? 0.3 : 0.05) ? !o.owner_lane : o.owner_lane;
   const runs = t.ci === "pending" && g.chance(0.7) ? [Number(fresh())] : [...(t.ci_seen ?? [])];
   return {
     ...o,
