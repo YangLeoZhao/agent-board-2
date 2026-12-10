@@ -57,7 +57,8 @@ describe("simulation harness", () => {
 // "<invariant>: <detail>": the record's MainGreen and ReviewedMerge name a PR, merge_rec's a ticket.
 const ROOT = new URL("../../", import.meta.url).pathname;
 // `first` is the seed that caught it when its budget was set: it is tried before the budget is scanned.
-type Plant = readonly [name: string, file: string, edits: readonly (readonly [from: string, to: string])[], caught: RegExp, budget: number, first: number];
+type Edits = readonly (readonly [from: string, to: string])[];
+type Plant = readonly [name: string, file: string, edits: Edits, caught: RegExp, budget: number, first: number, also?: readonly [file: string, edits: Edits]];
 const PLANTS: readonly Plant[] = [
   ["a report accepted without checking the token (step, and the Lease fence behind it)", "core/step.ts",
     [['j.state === "leased" && j.token === e.payload.token && ', 'j.state === "leased" && '], ["fenced: true", "fenced: false"]], /ReportTokenChecked/, 50, 5],
@@ -92,6 +93,26 @@ const PLANTS: readonly Plant[] = [
   ["the report handler throwing a TypeError (a server error is not an injected failure)", "server/runner-api.ts",
     [['const main = job?.kind === "review"', 'if (job?.kind === "review" && req.token % 3 === 0) throw new TypeError("planted"); const main = job?.kind === "review"']],
     /^ServerError: TypeError/, 20, 1],
+  // #120: budgets, faults and alerts, halt.
+  ["a rework not charged", "core/ticket.ts",
+    [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 6],
+  ["a CI environment retry not charged", "core/ticket.ts",
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 1],
+  ["a merge call or branch update that never gives up", "server/effects.ts",
+    [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
+      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 5],
+  ["no fault ever raised", "server/faults.ts",
+    [['      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });\n', ""]], /^Faulted/, 110, 9],
+  ["every alert dropped, and counted as sent", "server/effects.ts",
+    [["const { issue_number } = await x.alerts.notify(f);", "const issue_number = null;"]], /^AlertSent/, 5, 1],
+  ["a fault never alerted (the raise's alert and its repeats)", "server/effects.ts",
+    [["      await notify(x, e.payload.fault);\n      return null;", "      return null;"]], /^Alerted/, 15, 1,
+    ["server/do.ts", [["() => this.repeatAlerts(now),", "() => undefined,"]]]],
+  ["the slot granted while halted", "core/step.ts",
+    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 63,
+    ["core/ticket.ts", [["OwnerDone(s) && !s.halted)) return null;", "OwnerDone(s))) return null;"]]]],
+  ["a lease granted while halted", "core/step.ts",
+    [["need(r!.enabled && !r!.limited && !c.factory.halted);", "need(r!.enabled && !r!.limited);"]], /^HaltGates: .* granted a lease/, 10, 2],
 ];
 
 function sim(dir: string, ...args: string[]): string {
@@ -104,18 +125,26 @@ const caughtBy = (stderr: string, caught: RegExp) => {
   return m !== null && caught.test(`${m[3]}: ${m[4]}`) ? m : null;
 };
 
+// A copy of core/ and server/ with each file's edits applied.
+function planted(changes: readonly (readonly [file: string, edits: Edits])[]): string {
+  const dir = tempDir("sim-plant-");
+  for (const f of ["core", "server", "package.json", "factory.config.json"]) cpSync(join(ROOT, f), join(dir, f), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+  for (const [file, edits] of changes) {
+    let text = readFileSync(join(dir, file), "utf8");
+    for (const [from, to] of edits) {
+      expect(text.split(from).length - 1, `${file} no longer holds exactly one: ${from}`).toBe(1);
+      text = text.replace(from, to);
+    }
+    writeFileSync(join(dir, file), text);
+  }
+  return dir;
+}
+
 describe("planted bugs", () => {
-  for (const [name, file, edits, caught, budget, first] of PLANTS) {
+  for (const [name, file, edits, caught, budget, first, also] of PLANTS) {
     it(`catches ${name} within ${budget} seeds, and the seed reproduces it`, () => {
-      const dir = tempDir("sim-plant-");
-      for (const f of ["core", "server", "package.json", "factory.config.json"]) cpSync(join(ROOT, f), join(dir, f), { recursive: true });
-      symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
-      let text = readFileSync(join(dir, file), "utf8");
-      for (const [from, to] of edits) {
-        expect(text.split(from).length - 1, `${file} no longer holds exactly one: ${from}`).toBe(1);
-        text = text.replace(from, to);
-      }
-      writeFileSync(join(dir, file), text);
+      const dir = planted(also === undefined ? [[file, edits]] : [[file, edits], also]);
       // Its known first catch, else seeds 1 to the budget; then that seed again, alone.
       let found = sim(dir, "--seed", String(first));
       let m = caughtBy(found, caught);
@@ -127,6 +156,18 @@ describe("planted bugs", () => {
       expect(sim(dir, "--seed", m![1]!)).toContain(m![0]);
     }, 300_000);
   }
+
+  // Only the run's action counts see an action that stops firing: here the owner's Stop, always refused.
+  // Over the seeds that fire Stop on this tree, the planted copy runs clean and reports it missing.
+  it("catches an action that never fires (the owner's Stop refused) by its zero count alone", async () => {
+    let n = 1;
+    while ((await runSeed(n)).actions.Stop === 0 && n < 50) n++;
+    expect(n, "Stop fires in none of the first 50 seeds").toBeLessThan(50);
+    const dir = planted([["core/step.ts", [['need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));', "need(false);"]]]]);
+    const out = sim(dir, "--seeds", String(n));
+    expect(out).not.toMatch(FAILURE);
+    expect(out).toMatch(/missing Ticket actions \(\d+\): (.*, )?Stop(,|$)/m);
+  }, 300_000);
 });
 
 // The fake's two sets of rules differ only in what design §10.1 adds to the spec's MergeAllowed:
