@@ -312,9 +312,11 @@ export class GitHubAdapter implements GitHubPort {
 
   // Reruns failed required GitHub Actions workflow jobs on `sha` using the reviewer App
   // (Actions write permission). Skips commit status IDs (404 on /check-runs), check runs
-  // belonging to another commit, in-progress runs, and passing conclusions.
+  // belonging to another commit and passing conclusions; runs already queued or
+  // in progress on `effect.sha` count as rerun (#138).
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const suiteIds = new Set<number>();
+    let running = 0;
     let statusIds: Set<number> | null = null;
     for (const runId of effect.runs) {
       const path = this.repoPath(`/check-runs/${runId}`);
@@ -334,8 +336,12 @@ export class GitHubAdapter implements GitHubPort {
       }
       if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
       const detail = res.body;
+      if (detail?.head_sha !== effect.sha) continue;
+      if (detail.status === "queued" || detail.status === "in_progress") {
+        running++;
+        continue;
+      }
       if (
-        detail?.head_sha === effect.sha &&
         detail.status === "completed" &&
         detail.conclusion !== null &&
         detail.conclusion !== undefined &&
@@ -347,6 +353,7 @@ export class GitHubAdapter implements GitHubPort {
     }
     if (effect.runs.length === 0) return;
     if (suiteIds.size === 0) {
+      if (running > 0) return;
       throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
     }
 
