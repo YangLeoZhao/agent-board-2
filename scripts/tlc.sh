@@ -34,7 +34,7 @@ for cfg in spec/*.cfg; do
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
     echo "ok   $line"
-    grep -E '^(Running .* with [0-9]+ workers|Finished checking temporal properties|Finished in )' "$log" | sed 's/^/     /' || true
+    grep -E '^(Running .* with [0-9]+ workers?|Finished checking temporal properties|Finished in )' "$log" | sed 's/^/     /' || true
     [[ $gha == true ]] && echo "::notice title=$name::$line"
   else
     echo "FAIL $line"; cat "$log"
