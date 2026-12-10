@@ -88,11 +88,22 @@ case ${1:-} in
     wrangler secret list --format pretty
     ;;
   access-secrets)
-    # Three prompts, once runbook step 1 has an Access application: ACCESS_ISSUER is
-    # https://<team>.cloudflareaccess.com, ACCESS_AUD the application's "Application Audience
-    # (AUD) Tag", OWNER_EMAIL the email it lets in. All three or none: with one or two set, every
-    # request answers 500 naming the missing one. Without them an Access token is refused.
-    for name in ACCESS_ISSUER ACCESS_AUD OWNER_EMAIL; do wrangler secret put "$name"; done
+    # Three questions, once runbook step 1 has an Access application: the team domain
+    # (https://<team>.cloudflareaccess.com), the application's "Application Audience (AUD) Tag",
+    # and the email it lets in. Each is checked here as the Worker checks it, and all three go up in
+    # one `secret bulk`, one new version: a version with only some of them would answer 500 on
+    # every route. Nothing is changed if one is wrong. You should then see OWNER_TOKEN_HASH and
+    # the three listed.
+    read -r -p "ACCESS_ISSUER: " issuer
+    read -r -p "ACCESS_AUD: " aud
+    read -r -p "OWNER_EMAIL: " email
+    [[ $issuer =~ ^https://[a-z0-9-]+\.cloudflareaccess\.com$ ]] || die "ACCESS_ISSUER must be https://<team>.cloudflareaccess.com; nothing was changed"
+    [[ -n $aud && ! $aud =~ [[:space:]] ]] || die "ACCESS_AUD must be the AUD tag, with no spaces; nothing was changed"
+    [[ $email =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || die "OWNER_EMAIL must be an email address; nothing was changed"
+    ACCESS_ISSUER=$issuer ACCESS_AUD=$aud OWNER_EMAIL=$email node -e '
+      const e = process.env;
+      process.stdout.write(JSON.stringify({ ACCESS_ISSUER: e.ACCESS_ISSUER, ACCESS_AUD: e.ACCESS_AUD, OWNER_EMAIL: e.OWNER_EMAIL }));' |
+      wrangler secret bulk
     wrangler secret list --format pretty
     ;;
   smoke)

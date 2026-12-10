@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Removes the runner's launchd job (scripts/runner-service/install.sh):
 # the runner stops and does not start again at boot. It keeps runner.json, the credential,
-# the model token, the logs and the copy of the code; to remove those too, after it:
-#   sudo rm -rf ~fafactoryctory/agent-board-2 ~fafactoryctory/.factory/{runner.json,runner-credential,work} /Library/Logs/agentboard2
+# the model token, the logs and the copy of the code; to remove those too, after it, the
+# runner's files as the runner's user (root must not follow paths that user controls):
+#   sudo -u fafactoryctory rm -rf ~fafactoryctory/agent-board-2 ~fafactoryctory/.factory/{runner.json,runner-credential,work}
+#   sudo rm -rf /Library/Logs/agentboard2
 # (the model token stays: setup record 2.4). Usage: sudo scripts/runner-service/uninstall.sh
 # You should see "uninstall.sh: removed". A job in flight is not reported: its lease
 # expires and the server gives the job to the next runner (design §6.3).
