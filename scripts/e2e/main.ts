@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RealWorld } from "./real.ts";
-import { envFor, replays } from "./replay.ts";
+import { envFor, logRows, replays } from "./replay.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -30,7 +30,7 @@ export function parseArgs(args: readonly string[]): { ids: string[]; times: numb
 async function main(): Promise<number> {
   const { ids, times } = parseArgs(process.argv.slice(2));
   const need = (k: string) => process.env[k] ?? (() => { throw new Error(`${k} must be set`); })();
-  const root = new URL("../..", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const configText = readFileSync(join(root, "factory.deploy.json"), "utf8");
   const dir = join(homedir(), ".factory", "e2e", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(dir, { recursive: true });
@@ -53,9 +53,11 @@ async function main(): Promise<number> {
         w.log(`FAIL §${s.id} ${s.title} (round ${round}): ${(e as Error).message}`);
       }
     }
-    const r = await replays(w.owner, envFor(configText)).then((x) => `replays: ${x.events} events, ${x.tickets} tickets, the same end state`, (e: Error) => (failed++, `REPLAY FAILED: ${e.message}`));
+    // The rows replayed are the ones saved: what replayLoggedEvents reads, again, later.
+    const rows = await logRows(w.owner);
+    writeFileSync(join(dir, `events-round-${round}.json`), JSON.stringify(rows));
+    const r = await replays(w.owner, envFor(configText), rows).then((x) => `replays: ${x.events} events, ${x.tickets} tickets, the same end state`, (e: Error) => (failed++, `REPLAY FAILED: ${e.message}`));
     w.log(r);
-    writeFileSync(join(dir, `events-round-${round}.json`), JSON.stringify(await w.owner.allEvents(), null, 1));
   }
   w.log(`${failed === 0 ? "all passed" : `${failed} failed`}; logs in ${dir}`);
   return failed === 0 ? 0 : 1;

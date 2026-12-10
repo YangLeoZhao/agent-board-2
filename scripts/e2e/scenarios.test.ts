@@ -4,7 +4,7 @@
 // at the end the whole event log replays to the same end state (replay.ts).
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { LocalStack } from "./local.ts";
-import { envFor, replays } from "./replay.ts";
+import { envFor, logRows, replays } from "./replay.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -28,7 +28,8 @@ for (const s of SCENARIOS) {
   }, 120_000);
 }
 
-test("the event log of every run above replays to the same end state", async () => {
-  const r = await replays(stack.owner, envFor(stack.configText));
+test("the event log of every run above, saved as main.ts saves it, replays to the same end state", async () => {
+  const saved = JSON.parse(JSON.stringify(await logRows(stack.owner)));
+  const r = await replays(stack.owner, envFor(stack.configText), saved);
   expect(r.tickets).toBeGreaterThanOrEqual(SCENARIOS.length);
 });

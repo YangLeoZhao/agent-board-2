@@ -50,11 +50,11 @@ test("the runner is killed and started as the job scripts/runner-service install
   ]);
 });
 
-test("the real model is told the plan's first build exactly, and where its CI rule goes", () => {
+test("the real model is given the words, and where its CI rule goes; nothing else of the scripted plan", () => {
   expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" }, ci: "fail" }] })).toBe(
-    'Add a file.\n\n- Create or replace `e2e/a.txt` so that it contains exactly: "a\\n"\n' +
-      '- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `fail`.\n',
+    'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `fail`.\n',
   );
+  expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" } }] })).toBe("Add a file.\n\n");
 });
 
 test("the command line picks scenarios and rounds", () => {

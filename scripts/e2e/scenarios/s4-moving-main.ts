@@ -2,15 +2,16 @@
 // first to the slot merges, which leaves the second behind, so the second's branch is
 // updated from main, tested again, and merges without a second review.
 import { assert, type Scenario } from "../world.ts";
-import { actions, approved } from "./common.ts";
+import { actions, approved, fresh } from "./common.ts";
 
 export const movingMain: Scenario = {
   id: "6.4",
   title: "two tickets and a moving main",
   asserts: 2,
   async run(w) {
-    const a = await approved(w, "6.4", "Add `e2e/first.txt` containing `first`.", { build: [{ write: { "e2e/first.txt": "first\n" } }] });
-    const b = await approved(w, "6.4", "Add `e2e/second.txt` containing `second`.", { build: [{ write: { "e2e/second.txt": "second\n" } }] });
+    const [fa, fb] = [fresh("first"), fresh("second")];
+    const a = await approved(w, "6.4", fa.words, { build: [{ write: { [fa.path]: fa.text } }] });
+    const b = await approved(w, "6.4", fb.words, { build: [{ write: { [fb.path]: fb.text } }] });
     await w.owner.phase(a, "merged", w.patienceMs);
     await w.owner.phase(b, "merged", w.patienceMs);
     const [aa, ab] = [await actions(w.owner, a), await actions(w.owner, b)];

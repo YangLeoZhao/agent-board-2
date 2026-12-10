@@ -22,10 +22,15 @@ export function envFor(configText: string): Env {
   return { config: parsed.config, prompts: { build: { file: "prompts/build.md", hash: hash("prompts/build.md") }, review: { file: "prompts/review.md", hash: hash("prompts/review.md") } } };
 }
 
-export async function replays(o: Owner, env: Env): Promise<{ events: number; tickets: number }> {
+// The event log as `replayLoggedEvents` reads it, through the owner's read-only query.
+export async function logRows(o: Owner): Promise<LoggedEventRow[]> {
   const res = await o.call("POST", "/factory/sql", { sql: "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq" });
   if (res.status !== 200 || res.body.truncated) throw new Error(`the event log could not be read whole: ${res.status}`);
-  const rows = res.body.rows as LoggedEventRow[];
+  return res.body.rows as LoggedEventRow[];
+}
+
+export async function replays(o: Owner, env: Env, given?: readonly LoggedEventRow[]): Promise<{ events: number; tickets: number }> {
+  const rows = given ?? (await logRows(o));
   const db = memory();
   init(db, SCHEMA, {
     id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,

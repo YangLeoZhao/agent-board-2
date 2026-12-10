@@ -3,15 +3,15 @@
 // started again, takes it and the ticket merges. (Killing the runner mid-build is a "Done
 // when" line of issue 17.)
 import { assert, type Scenario } from "../world.ts";
-import { actions, approved, waitingOn } from "./common.ts";
+import { actions, approved, fresh, waitingOn } from "./common.ts";
 
 export const runnerDies: Scenario = {
   id: "6.3",
   title: "a runner dies mid-build, and the job is taken again",
   asserts: 2,
   async run(w) {
-    const id = await approved(w, "6.3", "Add `e2e/slow.txt` containing `slow`. Take your time.",
-      { build: [{ write: { "e2e/slow.txt": "slow\n" }, until_ms: Date.now() + 15_000 }, { write: { "e2e/slow.txt": "slow\n" } }] });
+    const f = fresh("slow");
+    const id = await approved(w, "6.3", f.words, { build: [{ write: { [f.path]: f.text }, until_ms: Date.now() + 15_000 }, { write: { [f.path]: f.text } }] });
     await waitingOn(w.owner, id, "job:running", w.patienceMs);
     await w.killRunner();
     await w.owner.until(id, "expired", (t) => t.env_used >= 1, w.patienceMs);

@@ -3,19 +3,18 @@
 // never judged the code (timed out) costs one environment retry. (The fourth, main
 // broken, halts the factory and needs the owner to resume: see §6.7's halt.)
 import { assert, type Scenario } from "../world.ts";
-import { actions, approved } from "./common.ts";
+import { actions, approved, fresh } from "./common.ts";
 
 export const ciFails: Scenario = {
   id: "6.6",
   title: "CI fails: flaky, wrong, and broken",
   asserts: 3,
   async run(w) {
-    const flaky = await approved(w, "6.6", "Add `e2e/flaky.txt` containing `flaky`, and mark this commit's CI flaky.",
-      { build: [{ write: { "e2e/flaky.txt": "flaky\n" }, ci: "flaky" }] });
-    const wrong = await approved(w, "6.6", "Add `e2e/wrong.txt` containing `wrong`, with a CI rule that fails; when CI fails, remove the rule.",
-      { build: [{ write: { "e2e/wrong.txt": "wrong\n" }, ci: "fail" }, { ci: null }] });
-    const broke = await approved(w, "6.6", "Add `e2e/broke.txt` containing `broke`, with a CI rule that times out once.",
-      { build: [{ write: { "e2e/broke.txt": "broke\n" }, ci: "error" }] });
+    const [ff, fx, fb] = [fresh("flaky"), fresh("wrong"), fresh("broke")];
+    const flaky = await approved(w, "6.6", `${ff.words} Add the CI rule below as well.`, { build: [{ write: { [ff.path]: ff.text }, ci: "flaky" }] });
+    const wrong = await approved(w, "6.6", `${fx.words} Add the CI rule below as well; if CI fails, remove the rule file and change nothing else.`,
+      { build: [{ write: { [fx.path]: fx.text }, ci: "fail" }, { ci: null }] });
+    const broke = await approved(w, "6.6", `${fb.words} Add the CI rule below as well.`, { build: [{ write: { [fb.path]: fb.text }, ci: "error" }] });
     const [f, x, b] = [await w.owner.phase(flaky, "merged", w.patienceMs), await w.owner.phase(wrong, "merged", w.patienceMs), await w.owner.phase(broke, "merged", w.patienceMs)];
     const [af, ax, ab] = [await actions(w.owner, flaky), await actions(w.owner, wrong), await actions(w.owner, broke)];
     assert(af.includes("CiRetry") && f.work_used === 0 && f.env_used === 0, `flaky: run again, no cost: ${af.join(" ")}`);

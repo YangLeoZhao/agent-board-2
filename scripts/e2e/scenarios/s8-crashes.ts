@@ -3,7 +3,7 @@
 // merged at the pinned sha, and answers `merged` without a second merge. (Restarting the
 // Worker mid-merge is a "Done when" line of issue 17.)
 import { assert, type Scenario } from "../world.ts";
-import { approved } from "./common.ts";
+import { approved, fresh } from "./common.ts";
 
 export const crashes: Scenario = {
   id: "6.8",
@@ -14,7 +14,8 @@ export const crashes: Scenario = {
     const hold = w.holdMergeAnswer();
     let t;
     try {
-      const id = await approved(w, "6.8", "Add `e2e/restart.txt` containing `restart`.", { build: [{ write: { "e2e/restart.txt": "restart\n" } }] });
+      const f = fresh("restart");
+      const id = await approved(w, "6.8", f.words, { build: [{ write: { [f.path]: f.text } }] });
       // Locally the answer is held, so `merging` is seen; for real the restart races the call.
       const at = await o.until(id, "merging", (t) => t.phase === "merging" || t.phase === "merged", w.patienceMs);
       if (at.phase === "merged") w.log("6.8: the merge answered before the restart: the race was lost, the end state still holds");

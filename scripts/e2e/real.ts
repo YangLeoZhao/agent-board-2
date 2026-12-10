@@ -49,12 +49,12 @@ export class RealWorld implements World {
     (this.o.log ?? ((l: string) => console.log(l)))(`${new Date().toISOString()} ${line}`);
   }
 
-  // The real model gets words. The plan's first build is spelled out so a model does it exactly,
-  // and its CI rule names the file the sandbox's workflow reads for this ticket (scripts/e2e/agent.ts).
+  // The real model gets the words, which say exactly what is wanted; a reviewer reads them as the
+  // requirement, so nothing of the scripted plan is added but the CI rule, which names the file
+  // the sandbox's workflow reads for this ticket (as scripts/e2e/agent.ts writes it locally).
   body(words: string, plan: Plan): string {
     const first = plan.build?.[0];
     const lines = [words, ""];
-    for (const [path, text] of Object.entries(first?.write ?? {})) lines.push(`- Create or replace \`${path}\` so that it contains exactly: ${JSON.stringify(text)}`);
     if (typeof first?.ci === "string") {
       lines.push(`- Create \`.e2e/ci/T<n>\`, where <n> is this ticket's number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line \`${first.ci}\`.`);
     }

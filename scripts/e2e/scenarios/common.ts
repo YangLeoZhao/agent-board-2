@@ -3,6 +3,14 @@ import type { Owner, Ticket } from "../owner.ts";
 import type { Plan, World } from "../world.ts";
 
 let n = 0;
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+
+// A file no earlier ticket or round made: a build asked for one already on main changes nothing,
+// opens no PR, and spends rework (BuildNoChange). `dir` is "owned" for the owner's paths.
+export function fresh(name: string, dir = "e2e"): { path: string; text: string; words: string } {
+  const path = `${dir}/${name}-${RUN}-${++n}.txt`;
+  return { path, text: `${name}\n`, words: `Add a file \`${path}\` containing exactly the line \`${name}\`. Change nothing else.` };
+}
 
 // A ticket for one scenario: its words, the scripted agent's plan, approved at once.
 export async function approved(w: World, scenario: string, words: string, plan: Plan): Promise<number> {

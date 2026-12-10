@@ -2,6 +2,7 @@
 // after the approval. The end state: merged, one approval's budget untouched, the merge
 // recorded with all four checks, and the PR merged on GitHub at the head that was reviewed.
 import { assert, type Scenario } from "../world.ts";
+import { approved, fresh } from "./common.ts";
 
 export const straight: Scenario = {
   id: "6.1",
@@ -9,9 +10,8 @@ export const straight: Scenario = {
   asserts: 9,
   async run(w) {
     const o = w.owner;
-    const id = await o.create("e2e 6.1: add a greeting",
-      w.body("Add a file `e2e/greeting.txt` containing exactly the line `hello`. Change nothing else.", { build: [{ write: { "e2e/greeting.txt": "hello\n" } }] }));
-    await o.approve(id);
+    const f = fresh("hello");
+    const id = await approved(w, "6.1", f.words, { build: [{ write: { [f.path]: f.text } }] });
     const t = await o.phase(id, "merged", w.patienceMs);
     assert(t.work_used === 0 && t.env_used === 0, `no rework and no retry (work ${t.work_used}, env ${t.env_used})`);
     assert(t.merge_rec !== null && Object.values(t.merge_rec).every((v) => v === true || typeof v !== "boolean"), "the merge record holds");
