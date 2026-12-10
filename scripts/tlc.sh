@@ -19,7 +19,7 @@ for cfg in spec/*.cfg; do
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
   log=.tlc/$name.log
   start=$SECONDS
-  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup \
+  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -lncheck final \
     -metadir ".tlc/$name.states" -config "$cfg" "spec/$module.tla" > "$log" 2>&1
   code=$?
   states=$(grep -oE '[0-9,]+ distinct states found' "$log" | tail -n 1)

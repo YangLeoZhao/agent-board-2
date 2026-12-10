@@ -5,6 +5,7 @@
 // 2. Owner-only read-only SQL execution for `POST /factory/sql`, refusing every
 //    statement that writes, alters schema, runs pragmas, or chains statements.
 import type { Seq, Ts } from "../core/types.ts";
+import { MIGRATIONS, type Migration } from "./migrations.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
 import {
   applyUnlogged,
@@ -140,11 +141,11 @@ export async function exportIncremental(
         [cursor, chunkSize],
       );
       if (page.length < chunkSize) {
-        return { page, unlogged: readUnlogged(db, chunkSize) };
+        return { page, unlogged: readUnlogged(db) };
       }
       const nextCursor = page[page.length - 1]!.seq as Seq;
       const more = db.exec("SELECT 1 FROM events WHERE seq > ? LIMIT 1", [nextCursor]).length > 0;
-      return { page, unlogged: more ? null : readUnlogged(db, chunkSize) };
+      return { page, unlogged: more ? null : readUnlogged(db) };
     });
 
     if (batch.page.length > 0) {
@@ -189,6 +190,7 @@ export async function restoreFromExport(
   into: Sql,
   schema: string,
   env: Env,
+  migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<{ readonly events: number }> {
   if (into.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
     init(into, schema, {
@@ -203,7 +205,7 @@ export async function restoreFromExport(
       next_token: 1,
       config_hash: "",
       tick_at: 0,
-    });
+    }, migrations);
   }
 
   const keys = [...(await bucket.list(EVENTS_PREFIX))].filter((k) => CHUNK_RE.test(k)).sort();
@@ -242,6 +244,29 @@ export async function restoreFromExport(
   applyUnlogged(into, unlogged.tables);
 
   return { events: ordered.length };
+}
+
+const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,40}$/;
+
+// Structured code-only summary for an export failure (#168 item 1, design §3.12).
+// Never includes `err.message` or raw strings so secrets and unbounded bodies cannot
+// enter the append-only event log, exports, or GitHub alert issues.
+export function exportErrorCode(err: unknown): string {
+  const name =
+    err instanceof Error && SAFE_ERROR_TOKEN.test(err.name) ? err.name : "Error";
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { status?: unknown; code?: unknown };
+    if (typeof rec.status === "number" && Number.isInteger(rec.status) && rec.status >= 100 && rec.status <= 599) {
+      return `${name}: ${rec.status}`;
+    }
+    if (typeof rec.code === "number" && Number.isInteger(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+    if (typeof rec.code === "string" && SAFE_ERROR_TOKEN.test(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+  }
+  return name;
 }
 
 // ------------------------------------------------------------------ read-only SQL
@@ -395,7 +420,7 @@ export function runReadOnlySql(
     const rows: SqlRow[] = [];
     let bytes = 2; // "[]"
     let truncated = false;
-    const cursor = db.iterate ? db.iterate(sql, params) : db.exec(sql, params);
+    const cursor = db.iterate(sql, params);
     for (const r of cursor) {
       if (rows.length >= maxRows) {
         truncated = true;

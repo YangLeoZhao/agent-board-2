@@ -657,6 +657,43 @@ describe("faultEvents", () => {
     await w.alarm();
     const ep5 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
     expect(ep5.detail).toEqual({ runner: 1, note: "real episode 5 note" });
+
+    // 5. Another runner's (R2) accepted RunnerRecovered between R1's account report and R1's limit keeps R1's note (#168).
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    await w.send("RunnerLimited", { runner: 2 }, "runner:2");
+    const t5 = await w.create();
+    await w.approve(t5);
+    const tok6 = await w.lease(t5, 1);
+    await w.send("JobReported", {
+      job: w.ticket(t5).job_id!, token: tok6, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past R2 recovery", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerRecovered", { runner: 2 }, "runner:2");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep6 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep6.detail).toEqual({ runner: 1, note: "kept past R2 recovery" });
+
+    // 6. A refused RunnerRecovered on R1 between R1's account report and R1's limit keeps R1's note (#168).
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const t6 = await w.create();
+    await w.approve(t6);
+    const tok7 = await w.lease(t6, 1);
+    await w.send("JobReported", {
+      job: w.ticket(t6).job_id!, token: tok7, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past refused recovery", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    // R1 is not limited yet, so RunnerRecovered is rejected.
+    const refused = await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    expect(refused.rejected).not.toBeNull();
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep7 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep7.detail).toEqual({ runner: 1, note: "kept past refused recovery" });
   });
 
 });

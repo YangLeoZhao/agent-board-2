@@ -161,6 +161,10 @@ describe("09 rerun failed jobs", () => {
     const seen = o.observed.seen as { id: number; status: string }[];
     const first = (o.observed.first as { id: number }).id;
     expect(seen.filter((s) => s.id !== first).map((s) => s.status)).toEqual(["queued", "in_progress", "completed"]);
+    expect(o.observed.rerun_while_running).toMatchObject({ status: 403 });
+    expect(o.observed.before_workflow_runs).toMatchObject([{ status: "completed", run_attempt: 1 }]);
+    expect(o.observed.while_running_workflow_runs).toMatchObject([{ status: "in_progress", run_attempt: 2 }]);
+    expect(o.observed.after_workflow_runs).toMatchObject([{ status: "completed", run_attempt: 2 }]);
   });
   test("a rerun under the old id fails", async () => expect((await run(9, { rerunKeepsId: true })).status).toBe("fail"));
   test("a rerun never seen pending fails", async () => expect((await run(9, { rerunSkipsPending: true })).status).toBe("fail"));

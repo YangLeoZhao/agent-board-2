@@ -11,6 +11,9 @@ import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { ENV } from "./test/world.ts";
 import { SCHEMA } from "./test/harness.ts";
+import { LATEST_MIGRATION } from "./migrations.ts";
+
+const SCHEMA_1544857 = readFileSync(new URL("./test/schema-1544857.sql", import.meta.url), "utf8");
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
@@ -35,8 +38,10 @@ function modules(path: string, out = new Map<string, string>()): Map<string, str
 // The object, wired to an alert channel that records and a GitHub that is never
 // called here, plus a `fetch` through which the test drives it.
 const ENTRY = `
-import { factoryObject } from "./server/do.ts";
-import { ConstraintError } from "./server/sql.ts";
+import { Factory, factoryObject } from "./server/do.ts";
+import { LATEST_MIGRATION, MIGRATIONS, currentVersion } from "./server/migrations.ts";
+import { ConstraintError, durableSql } from "./server/sql.ts";
+import { init } from "./server/store.ts";
 const sent = [];
 let now = ${NOW};
 const unused = () => Promise.reject(new Error("GitHub is not called here"));
@@ -48,8 +53,19 @@ const wire = (env) => ({
   schema: env.SCHEMA,
   config_hash: "c".repeat(64),
 });
+const brokenMigrations = [
+  ...MIGRATIONS,
+  {
+    version: LATEST_MIGRATION + 1,
+    description: "partial write then failure in workerd",
+    statements: [
+      "CREATE TABLE should_not_persist (id INTEGER PRIMARY KEY)",
+      "THIS IS NOT VALID SQL",
+    ],
+  },
+];
 export class ${CLASS} extends factoryObject(wire) {
-  constructor(ctx, env) { super(ctx, env); this.ctx = ctx; }
+  constructor(ctx, env) { super(ctx, env); this.ctx = ctx; this.env = env; }
   async fetch(request) {
     const q = await request.json();
     const db = this.factory.x.db;
@@ -63,10 +79,62 @@ export class ${CLASS} extends factoryObject(wire) {
         return Response.json({ sent, alarm: await this.ctx.storage.getAlarm(), now });
       case "tick": now += q.ms; return Response.json(now);
       case "getAlarm": return Response.json(await this.ctx.storage.getAlarm());
+      case "brokenStart": {
+        const f = new Factory(db, { ...wire(this.env), migrations: brokenMigrations }, (at) => this.ctx.storage.setAlarm(at));
+        let error = null;
+        try { await f.start(); } catch (e) { error = e.message; }
+        return Response.json({
+          error,
+          version: currentVersion(db),
+          leaked: db.exec("SELECT name FROM sqlite_master WHERE name = 'should_not_persist'"),
+        });
+      }
     }
   }
 }
-export default { fetch: (request, env) => env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(request) };
+export class LegacyFactory extends factoryObject(wire) {
+  constructor(ctx, env) {
+    const db = durableSql(ctx.storage);
+    if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
+      init(db, env.SCHEMA_1544857, {
+        id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null,
+        baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 1000,
+      });
+      db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'FaultRaised', 'timer', '{}', ?)", ["c".repeat(64)]);
+      db.exec("INSERT INTO faults (class, subject, detail, raised_seq, notified_at, notify_count, issue_number) VALUES ('parked', 'T1', ?, 1, 1500, 2, 42)", [JSON.stringify({ ticket: 1 })]);
+    }
+    super(ctx, env);
+  }
+  async fetch() {
+    const db = this.factory.x.db;
+    return Response.json({
+      version: currentVersion(db),
+      faults: db.exec("SELECT class, subject, notified_at, notify_count, issue_number FROM faults ORDER BY id"),
+      alarm: await this.ctx.storage.getAlarm(),
+    });
+  }
+}
+export class BrokenFactory extends factoryObject((env) => ({ ...wire(env), migrations: brokenMigrations })) {
+  constructor(ctx, env) {
+    const db = durableSql(ctx.storage);
+    if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
+      init(db, env.SCHEMA, {
+        id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null,
+        baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 1000,
+      });
+    }
+    super(ctx, env);
+  }
+  async fetch() { return Response.json({ ok: true }); }
+}
+export default {
+  fetch: (request, env) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/legacy") return env.LEGACY_FACTORY.get(env.LEGACY_FACTORY.idFromName("legacy")).fetch(request);
+    if (path === "/broken") return env.BROKEN_FACTORY.get(env.BROKEN_FACTORY.idFromName("broken")).fetch(request);
+    return env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(request);
+  },
+};
 `;
 
 let mf: Miniflare;
@@ -89,8 +157,12 @@ beforeAll(async () => {
       modulesRoot: ROOT,
       compatibilityDate: toml("compatibility_date") as string,
       compatibilityFlags: toml("compatibility_flags") as string[],
-      durableObjects: { [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true } },
-      bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA },
+      durableObjects: {
+        [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true },
+        LEGACY_FACTORY: { className: "LegacyFactory", useSQLite: true },
+        BROKEN_FACTORY: { className: "BrokenFactory", useSQLite: true },
+      },
+      bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, SCHEMA_1544857 },
     });
   } finally {
     if (outer === undefined) delete process.env.TMPDIR;
@@ -179,5 +251,28 @@ describe("the object in workerd", () => {
     expect((await exec("SELECT state FROM effects ORDER BY id DESC LIMIT 1")).rows).toEqual([{ state: "running" }]);
     expect((await exec("SELECT tick_at FROM factory")).rows).toEqual([{ tick_at: now }]);
     expect(r.alarm).toBe(now + 15_000);
+  });
+
+  test("starts on a 1544857 database, migrates to latest, and preserves existing faults (#165)", async () => {
+    const res = await mf.dispatchFetch("http://factory/legacy");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { version: number; faults: unknown[]; alarm: number };
+    expect(body.version).toBe(LATEST_MIGRATION);
+    expect(body.faults).toEqual([
+      { class: "parked", subject: "T1", notified_at: 1500, notify_count: 2, issue_number: 42 },
+    ]);
+    expect(body.alarm).toBeGreaterThan(NOW);
+  });
+
+  test("refuses to start and rolls back cleanly on a failing migration (#165)", async () => {
+    // 1. factoryObject startup fails when a migration throws inside blockConcurrencyWhile.
+    const res = await mf.dispatchFetch("http://factory/broken");
+    expect(res.status).toBe(500);
+
+    // 2. Rollback verified on workerd's durableSql: partial table is gone and version is unchanged.
+    const r = (await call({ op: "brokenStart" })) as { error: string | null; version: number; leaked: unknown[] };
+    expect(r.error).toBeTruthy();
+    expect(r.version).toBe(LATEST_MIGRATION);
+    expect(r.leaked).toEqual([]);
   });
 });
