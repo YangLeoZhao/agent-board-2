@@ -379,9 +379,14 @@ export class Factory {
         return JSON.parse(r.payload as string);
       },
       accountNote: (runner) => {
-        const r = db.exec(
-          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' ORDER BY seq DESC LIMIT 1",
+        const rec = db.exec(
+          "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
           [runner],
+        )[0];
+        const since = typeof rec?.seq === "number" ? rec.seq : 0;
+        const r = db.exec(
+          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' AND seq > ? ORDER BY seq DESC LIMIT 1",
+          [runner, since],
         )[0];
         return typeof r?.note === "string" ? r.note : null;
       },

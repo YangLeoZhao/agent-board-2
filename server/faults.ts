@@ -27,7 +27,7 @@ export interface Tables {
   readonly ts: (seq: Seq) => Ts; // when an event happened
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
-  readonly accountNote?: (runner: RunnerId) => string | null; // the runner's latest `account` result note
+  readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
 }
 
 interface Candidate {
@@ -102,7 +102,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.runners
         .filter((r) => r.limited)
         .map((r) => {
-          const note = boundAccountNote(v.accountNote?.(r.id));
+          const note = boundAccountNote(v.accountNote(r.id));
           return { subject: `R${r.id}`, detail: note === null ? { runner: r.id } : { runner: r.id, note } };
         }),
     ended: (f, v) => !v.runners.some((r) => `R${r.id}` === f.subject && r.limited),
