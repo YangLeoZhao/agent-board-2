@@ -1,0 +1,216 @@
+// The local stack the scenarios run on in CI: the deployed Worker (server/worker.ts, bound
+// as wrangler.toml binds it, as server/deploy.test.ts runs it) in workerd through miniflare,
+// listening on a local port; the git-backed fake GitHub (fake-github.ts), which the
+// Worker's calls to api.github.com reach and which sends it signed webhooks; and the
+// real runner (runner/main.ts) as a process, with the local sandbox and the scripted
+// agent (agent.ts). The factory's config is factory.deploy.json with that agent and
+// short timers; the Worker bundles it and the runner reads it, so their hashes agree.
+import { type ChildProcess, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Miniflare } from "miniflare";
+import { signWebhook } from "../../server/github/webhook.ts";
+import { parseToml, type Toml } from "../../server/test/toml.ts";
+import { MAIN, ROOT, modules } from "../../server/test/workerd.ts";
+import { FakeGitHub } from "./fake-github.ts";
+import { Owner } from "./owner.ts";
+import type { Plan, World } from "./world.ts";
+
+const TOML = parseToml(readFileSync(join(ROOT, "wrangler.toml"), "utf8"));
+const VARS = TOML.vars as Record<string, string>;
+const AGENT = join(ROOT, "scripts/e2e/agent.ts");
+const OWNER_TOKEN = "fake-owner-token";
+const WEBHOOK_SECRET = "fake-webhook-secret";
+const RUNNER_CREDENTIAL = "fake-runner-credential";
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const pem = () => generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+
+// factory.deploy.json with the scripted agent and timers in seconds, not minutes.
+export function e2eConfig(): string {
+  const c = JSON.parse(readFileSync(join(ROOT, "factory.deploy.json"), "utf8"));
+  for (const k of ["build", "review"] as const) c.agent[k] = [AGENT, ...c.agent[k].slice(1)];
+  c.agent.probe = [AGENT, ...c.agent.probe.slice(1)];
+  c.agent.probe_s = 5;
+  Object.assign(c.timers, { heartbeat_s: 1, lease_ttl_s: 4, ci_timeout_s: 60, sweep_active_s: 2, sweep_job_s: 2 });
+  c.limits.build.wall_s = 120;
+  c.limits.review.wall_s = 120;
+  return `${JSON.stringify(c, null, 2)}\n`;
+}
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const port = (s.address() as { port: number }).port;
+  await new Promise<void>((r) => s.close(() => r()));
+  return port;
+}
+
+export class LocalStack implements World {
+  readonly name = "local" as const;
+  readonly patienceMs = 60_000;
+  readonly owner: Owner;
+  readonly gh: FakeGitHub;
+  readonly dir: string;
+  readonly configText = e2eConfig();
+  private readonly keys = { BUILDER_APP_KEY: pem(), REVIEWER_APP_KEY: pem(), WEBHOOK_SECRET };
+  private mf: Miniflare | null = null;
+  private runner: ChildProcess | null = null;
+  private port = 0;
+  readonly lines: string[] = [];
+
+  private constructor(gh: FakeGitHub, dir: string) {
+    this.gh = gh;
+    this.dir = dir;
+    this.owner = new Owner(() => this.url, OWNER_TOKEN, (l) => this.log(l));
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  log(line: string): void {
+    this.lines.push(`${new Date().toISOString()} ${line}`);
+  }
+
+  static async start(): Promise<LocalStack> {
+    const c = JSON.parse(readFileSync(join(ROOT, "factory.deploy.json"), "utf8"));
+    const gh = await new FakeGitHub({
+      repo: c.repo.name, owner: c.alerts.mention,
+      installations: { [VARS.BUILDER_INSTALLATION_ID!]: "factory-builder-ylz[bot]", [VARS.REVIEWER_INSTALLATION_ID!]: VARS.REVIEWER_BOT_LOGIN! },
+    }).start();
+    const s = new LocalStack(gh, mkdtempSync(join(tmpdir(), "e2e-local-")));
+    gh.webhook = (event, payload) => s.deliver(event, payload);
+    s.port = await freePort();
+    await s.startServer();
+    const factory = join(s.dir, "factory");
+    mkdirSync(factory);
+    writeFileSync(join(factory, "factory.deploy.json"), s.configText);
+    cpSync(join(ROOT, "prompts"), join(factory, "prompts"), { recursive: true });
+    writeFileSync(join(s.dir, "credential"), `${RUNNER_CREDENTIAL}\n`, { mode: 0o600 });
+    writeFileSync(join(s.dir, "model-token"), "fake-model-token\n", { mode: 0o600 });
+    writeFileSync(join(s.dir, "runner.json"), JSON.stringify({
+      server: s.url, credential_file: join(s.dir, "credential"), token_file: join(s.dir, "model-token"), work_dir: join(s.dir, "work"),
+      github_api: gh.url, git_url: gh.gitUrl, factory_config: join(factory, "factory.deploy.json"),
+    }));
+    await s.owner.runnerAdd("local-1", sha256(RUNNER_CREDENTIAL));
+    await s.startRunner();
+    return s;
+  }
+
+  // A signed delivery to the Worker, as GitHub sends one; a lost one is the sweep's to make up.
+  private deliver(event: string, payload: Record<string, unknown>): void {
+    const body = JSON.stringify(payload);
+    void fetch(`${this.url}/github/webhook`, {
+      method: "POST", body, headers: { "x-github-event": event, "x-hub-signature-256": signWebhook(body, WEBHOOK_SECRET) },
+    }).then((r) => r.text(), () => undefined);
+  }
+
+  private async startServer(): Promise<void> {
+    const list = (t: Toml, key: string) => (t[key] ?? []) as Record<string, string>[];
+    const mods = modules(MAIN).map((m) => (m.path.endsWith("/factory.deploy.json") ? { ...m, contents: this.configText } : m));
+    const outer = process.env.TMPDIR;
+    process.env.TMPDIR = this.dir;
+    try {
+      this.mf = new Miniflare({
+        modules: mods, modulesRoot: ROOT, host: "127.0.0.1", port: this.port,
+        compatibilityDate: TOML.compatibility_date as string, compatibilityFlags: TOML.compatibility_flags as string[],
+        durableObjects: Object.fromEntries(list(TOML, "durable_objects.bindings").map((d) => [d.name!, { className: d.class_name!, useSQLite: true }])),
+        durableObjectsPersist: join(this.dir, "do"),
+        r2Buckets: list(TOML, "r2_buckets").map((b) => b.binding!), r2Persist: join(this.dir, "r2"),
+        secretsStoreSecrets: Object.fromEntries(list(TOML, "secrets_store_secrets").map((b) => [b.binding!, { store_id: b.store_id!, secret_name: b.secret_name! }])),
+        bindings: {
+          ...VARS, ACCESS_ISSUER: "https://fake-team.cloudflareaccess.com", ACCESS_AUD: "fake-aud", OWNER_EMAIL: "owner@example.com", OWNER_TOKEN_HASH: sha256(OWNER_TOKEN),
+        },
+        // The Worker's calls to GitHub reach the fake; anything else is refused.
+        outboundService: async (req: Request) => {
+          const u = new URL(req.url);
+          if (u.hostname !== "api.github.com") return new Response("no network here", { status: 599 });
+          const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+          const headers = new Headers(req.headers);
+          for (const h of ["host", "connection", "content-length", "transfer-encoding"]) headers.delete(h);
+          try {
+            return await fetch(`${this.gh.url}${u.pathname}${u.search}`, { method: req.method, headers, ...(body === undefined ? {} : { body }) });
+          } catch (e) {
+            this.log(`outbound: ${req.method} ${u.pathname}: ${String(e)}`);
+            return new Response("the fake did not answer", { status: 502 });
+          }
+        },
+      });
+      await this.mf.ready;
+    } finally {
+      if (outer === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = outer;
+    }
+    for (const [binding, value] of Object.entries(this.keys)) {
+      const admin = (await this.mf.getSecretsStoreSecretAPI(binding))();
+      try {
+        await admin.create(value);
+      } catch {
+        // already there after a restart
+      }
+    }
+    this.log("server: started");
+  }
+
+  body(words: string, plan: Plan): string {
+    return `${words}\n\n\`\`\`e2e\n${JSON.stringify({ key: randomUUID(), ...plan })}\n\`\`\`\n`;
+  }
+
+  async push(branch: string, files: Record<string, string | null>, message: string): Promise<string> {
+    return this.gh.commit(branch, files, this.gh.opts.owner, message);
+  }
+  async approvePr(pr: number): Promise<void> {
+    this.gh.approveAsOwner(pr);
+  }
+  async closePr(pr: number): Promise<void> {
+    this.gh.closePr(pr);
+  }
+  async mergePr(pr: number): Promise<string> {
+    return this.gh.mergeOutside(pr);
+  }
+  async mainSha(): Promise<string> {
+    return this.gh.branchSha("main")!;
+  }
+
+  async startRunner(): Promise<void> {
+    const child = spawn(process.execPath, [join(ROOT, "scripts/e2e/run-runner.ts"), join(this.dir, "runner.json")], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(this.dir, "home"), RUNNER_UNSAFE_LOCAL: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    for (const out of [child.stdout!, child.stderr!]) out.on("data", (d: Buffer) => d.toString().split("\n").filter(Boolean).forEach((l) => this.log(l)));
+    this.runner = child;
+    this.log("runner: started");
+  }
+
+  async killRunner(): Promise<void> {
+    const child = this.runner;
+    if (child === null || child.exitCode !== null) return;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGKILL");
+    await exited;
+    this.runner = null;
+    this.log("runner: killed");
+  }
+
+  async restartServer(): Promise<void> {
+    await this.mf?.dispose();
+    this.log("server: stopped");
+    await this.startServer();
+  }
+
+  holdMergeAnswer(): { release(): void } {
+    let release!: () => void;
+    this.gh.mergeHold = new Promise<void>((r) => (release = r));
+    return { release: () => ((this.gh.mergeHold = null), release()) };
+  }
+
+  async close(): Promise<void> {
+    await this.killRunner();
+    await this.mf?.dispose();
+    await this.gh.close();
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}

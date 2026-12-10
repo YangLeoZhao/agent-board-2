@@ -10,8 +10,10 @@
 // behind GitHubPort and never sees HTTP. This one is the only one a runner and the deployed
 // Worker can both talk to.
 //
-// CI: the `ci` check of a commit ends as `.e2e/ci` in its tree says: absent or "pass",
-// "fail", "flaky" (fails, then passes when re-run), "error" (times out) or "hang".
+// CI: the `ci` check of a ticket's branch (`factory/T<id>-<n>`) ends as `.e2e/ci/T<id>`
+// in its head's tree says: absent or "pass", "fail", "flaky" (fails, then passes when
+// re-run), "error" (times out, then passes when re-run) or "hang". The rule names its
+// ticket, so one merged into main touches no other ticket, and main's own CI reads none.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -42,7 +44,7 @@ interface Pull {
   merge_commit_sha: string | null;
 }
 interface Review { id: number; pr: number; user: string; state: string; commit_id: string }
-interface CheckRun { id: number; name: string; head_sha: string; status: string; conclusion: string | null; suite: number; started: number; attempt: number }
+interface CheckRun { id: number; name: string; head_sha: string; status: string; conclusion: string | null; suite: number; started: number; attempt: number; rule: string }
 interface WorkflowRun { id: number; suite: number; head_sha: string; attempt: number }
 interface Issue { number: number; title: string; body: string; state: string; user: string; comments: { id: number; user: string; body: string }[] }
 interface Status { id: number; sha: string; context: string; state: string; at: number }
@@ -65,6 +67,9 @@ export class FakeGitHub {
   url = ""; // the REST API
   gitUrl = ""; // runner.json's git_url: `${gitUrl}` with {repo}
   webhook: Webhook | null = null;
+  // While set, a merge call is carried out at once and answered only when this resolves:
+  // a server restarted meanwhile never hears the answer (design §6.8).
+  mergeHold: Promise<void> | null = null;
   now: () => number = () => Date.now();
   // What the tests read: every API request, method and path.
   readonly requests: { method: string; path: string; who: string }[] = [];
@@ -186,7 +191,7 @@ export class FakeGitHub {
     }
     for (const [b, sha] of now) {
       if (this.refs.get(b) === sha) continue;
-      this.ciFor(sha);
+      this.ciFor(sha, b);
       if (b === "main") {
         this.emit("push", { ref: "refs/heads/main", after: sha });
         continue;
@@ -201,16 +206,18 @@ export class FakeGitHub {
     this.refs = now;
   }
 
-  private ciRule(sha: string): string {
-    const r = this.tryGit(["show", `${sha}:.e2e/ci`]);
+  private ciRule(sha: string, branch: string | null): string {
+    const ticket = /^factory\/T(\d+)-\d+$/.exec(branch ?? "")?.[1];
+    if (ticket === undefined) return "pass";
+    const r = this.tryGit(["show", `${sha}:.e2e/ci/T${ticket}`]);
     return r.ok ? r.out.trim() : "pass";
   }
 
-  private ciFor(sha: string): void {
+  private ciFor(sha: string, branch: string | null = null): void {
     if (this.workflows.some((w) => w.head_sha === sha)) return;
     const suite = this.ids++;
     this.workflows.push({ id: this.ids++, suite, head_sha: sha, attempt: 1 });
-    this.runs.push({ id: this.ids++, name: "ci", head_sha: sha, status: "queued", conclusion: null, suite, started: this.now(), attempt: 1 });
+    this.runs.push({ id: this.ids++, name: "ci", head_sha: sha, status: "queued", conclusion: null, suite, started: this.now(), attempt: 1, rule: this.ciRule(sha, branch) });
   }
 
   // Check runs move on: queued, in progress, completed, as the rule says.
@@ -219,12 +226,12 @@ export class FakeGitHub {
     for (const r of this.runs) {
       if (r.status === "completed") continue;
       const age = this.now() - r.started;
-      const rule = this.ciRule(r.head_sha);
+      const rule = r.rule;
       if (rule === "hang") continue;
       if (r.status === "queued" && age >= this.opts.ciMs / 3) r.status = "in_progress";
       if (r.status === "in_progress" && age >= this.opts.ciMs) {
         r.status = "completed";
-        r.conclusion = rule === "fail" ? "failure" : rule === "error" ? "timed_out" : rule === "flaky" && r.attempt === 1 ? "failure" : "success";
+        r.conclusion = rule === "fail" ? "failure" : r.attempt > 1 ? "success" : rule === "error" ? "timed_out" : rule === "flaky" ? "failure" : "success";
         this.emit("check_run", { action: "completed", check_run: { ...this.runJson(r), pull_requests: this.pullsAt(r.head_sha).map((p) => ({ number: p.number })) } });
       }
     }
@@ -412,6 +419,8 @@ export class FakeGitHub {
     this.requests.push({ method: req.method ?? "", path: url.pathname + url.search, who });
     this.sync();
     const r = this.route(req.method ?? "GET", url, body, auth, who, req.headers.accept ?? "");
+    if (req.method === "PUT" && url.pathname.endsWith("/merge") && r.status === 200 && this.mergeHold !== null) await this.mergeHold;
+    if (res.destroyed) return;
     res.writeHead(r.status, { "content-type": r.raw === undefined ? "application/json" : "text/plain" });
     res.end(r.raw ?? (r.body === undefined ? "" : JSON.stringify(r.body)));
   }
@@ -479,7 +488,8 @@ export class FakeGitHub {
       const w = this.workflows.find((x) => x.id === Number(m![1]));
       if (w === undefined) return { status: 404, body: { message: "Not Found" } };
       w.attempt++;
-      this.runs.push({ id: this.ids++, name: "ci", head_sha: w.head_sha, status: "queued", conclusion: null, suite: w.suite, started: this.now(), attempt: w.attempt });
+      const first = this.runs.find((r) => r.suite === w.suite)!;
+      this.runs.push({ id: this.ids++, name: "ci", head_sha: w.head_sha, status: "queued", conclusion: null, suite: w.suite, started: this.now(), attempt: w.attempt, rule: first.rule });
       return { status: 201, body: {} };
     }
     if (method === "GET" && /^\/actions\/jobs\/\d+\/logs$/.test(p)) return { status: 200, raw: "fake CI log: the check failed\n" };
@@ -493,7 +503,7 @@ export class FakeGitHub {
       if (this.openPulls().some((x) => x.head === body.head)) return { status: 422, body: { message: "A pull request already exists" } };
       const pull: Pull = { number: this.nextNumber++, head: body.head, sha, author: who, title: String(body.title ?? ""), state: "open", merged: false, merge_commit_sha: null };
       this.pulls.set(pull.number, pull);
-      this.ciFor(sha);
+      this.ciFor(sha, pull.head);
       this.emit("pull_request", { action: "opened", pull_request: this.pullJson(pull) });
       return { status: 201, body: this.pullJson(pull) };
     }

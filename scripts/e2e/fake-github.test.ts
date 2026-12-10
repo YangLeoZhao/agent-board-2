@@ -111,7 +111,7 @@ test("08: a squash merge has the head's tree", async () => {
 });
 
 test("09: a re-run of failed jobs answers 201, and a new check run goes queued, in progress, completed on the same sha", async () => {
-  const p = await pr({ ".e2e/ci": "fail\n" });
+  const p = await pr({ [`.e2e/ci/T${n + 1}`]: "fail\n" });
   await ciDone(p.head);
   const first = (await api(REVIEWER, "GET", `/commits/${p.head}/check-runs`)).body.check_runs[0];
   expect(first.conclusion).toBe("failure");

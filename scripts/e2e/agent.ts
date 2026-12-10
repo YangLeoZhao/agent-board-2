@@ -5,8 +5,10 @@
 //
 //   {"build": [<attempt 1>, <attempt 2>, ...], "review": ["changes", "approve", ...]}
 //
-// A build attempt is {"write": {path: text}, "remove": [path]}; the last one repeats. The
-// attempt number travels in the tree, in `.e2e/attempt`, so a rework sees the one before.
+// A build attempt is {"write": {path: text}, "remove": [path], "ci": rule or null, "until_ms": t};
+// "ci" sets (null: removes) the ticket's CI rule, `.e2e/ci/T<id>` (fake-github.ts). The last one
+// repeats. The attempt number travels in the tree, in `.e2e/attempts/<key>` (the plan's
+// `key`, one per ticket), so a rework sees the one before and another ticket does not.
 // A review answers for the attempt at the head it reviews; "changes" carries one finding
 // on the first line the diff adds. With no ticket (the account probe) it only answers.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,8 +17,11 @@ import { dirname, join } from "node:path";
 interface Build {
   write?: Record<string, string>;
   remove?: string[];
+  ci?: string | null;
+  until_ms?: number; // a long build: it ends no earlier than this time (epoch ms), for a scenario that acts while it runs
 }
 interface Plan {
+  key?: string;
   build?: Build[];
   review?: ("approve" | "changes")[];
 }
@@ -37,7 +42,8 @@ if (!existsSync(ticketFile)) {
 }
 const block = /```e2e\n([\s\S]*?)```/.exec(readFileSync(ticketFile, "utf8"));
 const plan: Plan = block === null ? {} : JSON.parse(block[1]!);
-const attempt = existsSync(".e2e/attempt") ? Number(readFileSync(".e2e/attempt", "utf8")) : 0;
+const counter = `.e2e/attempts/${(plan.key ?? "none").replace(/[^\w-]/g, "")}`;
+const attempt = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
 const pick = <T>(list: readonly T[] | undefined, i: number): T | undefined => (list === undefined || list.length === 0 ? undefined : list[Math.min(i, list.length - 1)]);
 
 if (existsSync(join(job, "diff.patch"))) {
@@ -52,7 +58,7 @@ if (existsSync(join(job, "diff.patch"))) {
       const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
       if (file) path = file[1]!;
       else if (hunk) line = Number(hunk[1]) - 1;
-      else if (l.startsWith("+") && path !== "" && path !== ".e2e/attempt") {
+      else if (l.startsWith("+") && path !== "" && !path.startsWith(".e2e/")) {
         findings.push({ path, line: line + 1, text: `Attempt ${attempt}: the scripted review asks for changes.` });
         break;
       } else if (!l.startsWith("-")) line++;
@@ -67,7 +73,16 @@ if (existsSync(join(job, "diff.patch"))) {
     writeFileSync(path, text);
   }
   for (const path of step.remove ?? []) rmSync(path, { force: true, recursive: true });
-  mkdirSync(".e2e", { recursive: true });
-  writeFileSync(".e2e/attempt", String(attempt + 1));
+  if (step.ci !== undefined) {
+    const rule = `.e2e/ci/T${/^# T(\d+):/.exec(readFileSync(ticketFile, "utf8"))![1]}`;
+    if (step.ci === null) rmSync(rule, { force: true });
+    else {
+      mkdirSync(".e2e/ci", { recursive: true });
+      writeFileSync(rule, `${step.ci}\n`);
+    }
+  }
+  if (step.until_ms !== undefined) await new Promise((r) => setTimeout(r, Math.max(0, step.until_ms! - Date.now())));
+  mkdirSync(dirname(counter), { recursive: true });
+  writeFileSync(counter, String(attempt + 1));
   done(`build: attempt ${attempt + 1}`);
 }
