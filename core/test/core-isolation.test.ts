@@ -68,11 +68,11 @@ function readCallArgs(src: string, openParenIdx: number): string[] {
   return args;
 }
 
-const IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
+const FROM_IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?[^;"']*?\s+from\s+["']([^"']+)["']/g;
+const SIDE_EFFECT_IMPORT_RE = /\bimport\s+["']([^"']+)["']/g;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
 const ANY_DYNAMIC_IMPORT_RE = /\bimport\s*\(/g;
-const VALUE_IMPORT_RE = /\b(?:import|export)\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
-const NODE_IMPORT_STMT_RE = /\b(?:import|export)\s+(?!type\b)([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+const VALUE_FROM_IMPORT_RE = /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["']([^"']+)["']/g;
 const ALLOWED_FS_NAMES = new Set(["existsSync", "readFileSync", "createReadStream"]);
 const ALLOWED_MODULES = new Set(["node:fs", "node:readline", "node:crypto", "vitest"]);
 const URL_BINDING_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(\s*["']([^"'\\]*)["']\s*,\s*import\.meta\.url\s*\)/g;
@@ -99,8 +99,11 @@ export function checkRuntimeReads(file: string, src: string): string[] {
   }
 
   // 0b. Enforce module allowlist (relative inside core/, or in ALLOWED_MODULES).
-  for (const m of src.matchAll(VALUE_IMPORT_RE)) {
-    const mod = m[1]!;
+  const valueMods = [
+    ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
+    ...[...src.matchAll(VALUE_FROM_IMPORT_RE)].map((m) => m[2]!),
+  ];
+  for (const mod of valueMods) {
     if (mod.startsWith(".")) {
       const target = resolve(dirname(file), mod);
       if (!inside(CORE_DIR, target)) {
@@ -114,7 +117,7 @@ export function checkRuntimeReads(file: string, src: string): string[] {
   }
 
   // 0c. Enforce named-import allowlist on `node:fs`.
-  for (const m of src.matchAll(NODE_IMPORT_STMT_RE)) {
+  for (const m of src.matchAll(VALUE_FROM_IMPORT_RE)) {
     const clause = m[1]!.trim();
     const mod = m[2]!;
     if (mod === "node:fs") {
@@ -244,7 +247,8 @@ describe("core/ import and runtime-read isolation", () => {
     for (const file of files) {
       const src = readFileSync(file, "utf8");
       const specifiers = [
-        ...[...src.matchAll(IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
         ...[...src.matchAll(DYNAMIC_IMPORT_RE)].map((m) => m[1]!),
       ];
       for (const spec of specifiers) {
@@ -274,8 +278,10 @@ describe("core/ import and runtime-read isolation", () => {
       if (visited.has(file)) continue;
       visited.add(file);
       const src = readFileSync(file, "utf8");
-      for (const m of src.matchAll(IMPORT_RE)) {
-        const spec = m[1]!;
+      for (const spec of [
+        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
+      ]) {
         if (spec.startsWith(".")) {
           const target = resolve(dirname(file), spec);
           if (inside(CORE_DIR, target) && !visited.has(target)) queue.push(target);
@@ -324,6 +330,8 @@ describe("core/ import and runtime-read isolation", () => {
     expect(checkRuntimeReads(fakeFile, 'import { writeHeapSnapshot } from "node:v8";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import Database from "better-sqlite3";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import "node:sqlite";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import "node:sqlite";\nimport { existsSync } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import "node:sqlite"\nimport { existsSync } from "node:fs"')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import { readFileSync as rf } from "node:fs";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import { openSync } from "node:fs";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import * as fs from "node:fs";')).toHaveLength(1);
