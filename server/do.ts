@@ -12,9 +12,9 @@ import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportIncremental, type ObjectBucket } from "./export.ts";
+import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
-import { migrate, stampLatest } from "./migrations.ts";
+import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -36,6 +36,7 @@ export interface Wiring {
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
+  readonly migrations?: readonly Migration[];
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -45,6 +46,7 @@ export const deadline = (j: JobRow): Ts =>
 export class Factory {
   readonly x: Ctx;
   private readonly schema: string;
+  private readonly migrations: readonly Migration[];
   readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private readonly observer: Observer;
@@ -63,6 +65,7 @@ export class Factory {
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
+    this.migrations = w.migrations ?? MIGRATIONS;
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
@@ -83,10 +86,9 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-      });
-      stampLatest(db, this.now());
+      }, this.migrations);
     } else {
-      migrate(db, this.schema, this.now());
+      migrate(db, this.schema, this.now(), this.migrations);
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
@@ -240,6 +242,16 @@ export class Factory {
     return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError };
   }
 
+  // A webhook set a ticket's observe_due, or moved main's reading: the alarm comes for it now.
+  async observeSoon(): Promise<void> {
+    await this.schedule();
+  }
+
+  // A webhook saw main move: main is read at the next alarm, if a ticket is busy (observer.ts).
+  mainMoved(): void {
+    this.observer.mainMoved();
+  }
+
   // Trigger an immediate check of open alert issues (e.g. from an alerts.repo `issues` webhook).
   checkAlertsNow(): void {
     this.ackCheckAt = -Infinity;
@@ -318,7 +330,9 @@ export class Factory {
           });
         }
       } catch (err) {
-        this.lastExportError = err instanceof Error ? err.message : String(err);
+        console.error("export failed:", err);
+        const code = exportErrorCode(err);
+        this.lastExportError = code;
         this.exportAt = this.now() + ALERT_RETRY_MS;
         if (
           this.x.db.exec(
@@ -331,7 +345,7 @@ export class Factory {
             ticket_id: null,
             dedup: null,
             kind: "FaultRaised",
-            payload: { class: "export-failed", subject: "factory", detail: { error: this.lastExportError } },
+            payload: { class: "export-failed", subject: "factory", detail: { error: code } },
           });
         }
       } finally {
@@ -458,15 +472,16 @@ export interface DurableState {
 }
 
 // The Durable Object class, given how to reach GitHub, the alert channel and the
-// clock from the Worker's bindings. The Worker that routes to it (issue 08) exports
-// `factoryObject(wire)` under the class name in wrangler.toml.
-export function factoryObject<E>(wire: (env: E) => Wiring) {
+// clock from the Worker's bindings and the object's database. The Worker that routes
+// to it (issue 08) exports `factoryObject(wire)` under the class name in wrangler.toml.
+export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
   return class FactoryObject {
     readonly factory: Factory;
 
     constructor(ctx: DurableState, env: E) {
       this.ctx = ctx;
-      this.factory = new Factory(durableSql(ctx.storage), wire(env), (at) => ctx.storage.setAlarm(at));
+      const db = durableSql(ctx.storage);
+      this.factory = new Factory(db, wire(env, db), (at) => ctx.storage.setAlarm(at));
       void ctx.blockConcurrencyWhile(() => this.factory.start());
     }
 

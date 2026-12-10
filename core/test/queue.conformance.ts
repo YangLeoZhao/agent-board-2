@@ -4,12 +4,12 @@
 // Queue.3t-noslot-strict.conf.cfg for queue order and the switches apart.
 // Needs the graphs:
 // scripts/tlc-graph.sh Queue core/test/<config>
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as Q from "../queue.ts";
 import type { QueueConst, QueueState, St, Ticket } from "../queue.ts";
 import { canon, conform, explain, type Action, type Report } from "./conform.ts";
-import { readGraph } from "./graph.ts";
+import { graphExists, readGraph } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, seqItems, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
@@ -111,7 +111,7 @@ describe.each([
   [THREE, ["Outside", "Failed"]], // their bounds are 0
 ])("Queue conformance on $name", (m, never: string[]) => {
   test("the graph exists", () => {
-    expect(existsSync(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Queue core/test/${m.name}.cfg`).toBe(true);
+    expect(graphExists(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Queue core/test/${m.name}.cfg`).toBe(true);
   });
 
   test("core/queue.ts makes exactly the transitions of TLC's graph", async () => {

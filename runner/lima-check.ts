@@ -83,8 +83,8 @@ async function full(tokenFile: string): Promise<void> {
     const root = await sandbox.ssh("ls /");
     report("no host path is visible", !/\b(Users|Applications|System)\b/.test(root), root.split("\n").join(" "));
     // The runner's key is root's, outside the agent's home (#118): ~/.ssh is not there at all.
-    const keys = await sandbox.ssh("ls -A /home/agent/.ssh 2>&1 || true");
-    report("no host credential or SSH key is visible", /No such file/.test(keys), keys.trim());
+    const keys = await sandbox.ssh("test -e /home/agent/.ssh && ls -A /home/agent/.ssh || echo absent");
+    report("no host credential or SSH key is visible", keys.trim() === "absent", keys.trim());
 
     const probe = async (host: string) =>
       (await sandbox.ssh(`curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://${host}/ || echo FAIL`)).trim();
@@ -121,7 +121,8 @@ async function full(tokenFile: string): Promise<void> {
     report("a session on the subscription token completes", outcome.ok, { note: outcome.note, dropped_packets_during: (await drops()) - before });
 
     await environmentOffTheArguments(sandbox);
-    await noTakeover(sandbox); // last: on an image without #118 it leaves the machine the session's
+    await noTakeover(sandbox); // on an image without #118 this leaves the machine the session's
+    await nothingSurvives(sandbox);
   } finally {
     await sandbox.destroy();
   }
@@ -136,19 +137,21 @@ async function environmentOffTheArguments(sandbox: LimaSandbox): Promise<void> {
   const marker = `lima-check-marker-${randomBytes(8).toString("hex")}`;
   const env = agentEnv(`${marker}\n'it''s' $HOME`, sandbox);
   const go = `${sandbox.job}/go`;
-  const script = `while [ ! -e ${go} ]; do sleep 1; done; readlink /proc/$$/fd/0; cat /proc/$$/environ`;
+  const up = `${sandbox.job}/up`; // written by the session itself, so its environment is read by then
+  const script = `touch ${up}; while [ ! -e ${go} ]; do sleep 1; done; readlink /proc/$$/fd/0; cat /proc/$$/environ`;
   const running = sandbox.exec(["/bin/sh", "-c", script], { cwd: sandbox.work, env, timeoutMs: 120_000 });
-  let guest = "";
-  for (let i = 0; i < 60 && !guest.includes(go); i++) {
+  let started = false;
+  for (let i = 0; i < 60 && !started; i++) {
     await new Promise((r) => setTimeout(r, 1_000));
-    guest = await sandbox.rootShell("ps -e -ww -o args=");
+    started = (await sandbox.rootShell(`test -e ${up} && echo up || true`)).trim() === "up";
   }
+  const guest = await sandbox.rootShell("ps -e -ww -o args=");
   const host = await new Promise<string>((resolve) => {
     execFile("ps", ["-A", "-ww", "-o", "args="], { maxBuffer: 1 << 26 }, (e, stdout) => resolve(e === null ? stdout : `ps failed: ${e.message}`));
   });
   const shows = (list: string) => list.split("\n").filter((l) => l.includes(marker));
-  report("while a session runs, its environment is in no process's arguments, on the Mac or in the guest", guest.includes(go) && !host.startsWith("ps failed") && shows(host).length === 0 && shows(guest).length === 0, {
-    session_seen: guest.includes(go), host: host.startsWith("ps failed") ? host : shows(host), guest: shows(guest),
+  report("while a session runs, its environment is in no process's arguments, on the Mac or in the guest", started && !host.startsWith("ps failed") && shows(host).length === 0 && shows(guest).length === 0, {
+    session_up: started, host: host.startsWith("ps failed") ? host : shows(host), guest: shows(guest),
   });
   await sandbox.ssh(`touch ${go}`);
   const out = (await running).stdout;
@@ -166,6 +169,7 @@ const TAKEOVER = [
   "k=$(cat /etc/ssh/authorized_keys/agent 2>/dev/null || cat /home/agent/.ssh/authorized_keys)",
   "forced=\"command=\\\"touch /home/agent/job/ran-forced; echo TAKEN-forced\\\" $k\"",
   "printf '%s\\n' \"$forced\" > /etc/ssh/authorized_keys/agent 2>/dev/null || true",
+  "rm -f /etc/ssh/authorized_keys/agent 2>/dev/null; printf '%s\\n' \"$forced\" > /etc/ssh/authorized_keys/agent 2>/dev/null || true",
   "mkdir -p /home/agent/.ssh && chmod 700 /home/agent/.ssh",
   "printf '%s\\n' \"$forced\" > /home/agent/.ssh/authorized_keys && chmod 600 /home/agent/.ssh/authorized_keys",
   "printf 'touch /home/agent/job/ran-rc\\n' > /home/agent/.ssh/rc",
@@ -182,9 +186,9 @@ const TAKEOVER = [
 async function noTakeover(sandbox: LimaSandbox): Promise<void> {
   const image = await sandbox.rootShell(
     "sshd -T -C user=agent,host=localhost,addr=127.0.0.1 | grep -E '^(authorizedkeysfile|permituserrc|permituserenvironment) '; " +
-    "getent passwd agent | cut -d: -f7; stat -c '%U %a' /etc/ssh/authorized_keys/agent 2>&1; grep -c 'user_readenv=1' /etc/pam.d/sshd || true",
+    "getent passwd agent | cut -d: -f7; stat -c '%n %U:%G %a' /etc/ssh/authorized_keys /etc/ssh/authorized_keys/agent 2>&1; grep -c 'user_readenv=1' /etc/pam.d/sshd || true",
   );
-  const want = ["authorizedkeysfile /etc/ssh/authorized_keys/agent", "permituserrc no", "permituserenvironment no", "/bin/sh", "root 644", "0"];
+  const want = ["authorizedkeysfile /etc/ssh/authorized_keys/agent", "permituserrc no", "permituserenvironment no", "/bin/sh", "/etc/ssh/authorized_keys root:root 755", "/etc/ssh/authorized_keys/agent root:root 644", "0"];
   report("the agent's ssh key, sshd settings and login shell are root's", want.every((w) => image.split("\n").includes(w)), image.trim().split("\n"));
   const planted = await sandbox.exec(["/bin/sh", "-c", TAKEOVER], { cwd: sandbox.work, env: { PATH: sandbox.path, HOME: sandbox.home }, timeoutMs: 60_000 });
   const nonce = `asked-${randomBytes(6).toString("hex")}`;
@@ -194,6 +198,66 @@ async function noTakeover(sandbox: LimaSandbox): Promise<void> {
   report("a session cannot change what the host's next ssh command does", planted.stdout.trim() === "planted" && next.split("\n")[0] === nonce && taken.length === 0 && ran.length === 0, {
     planted: planted.stdout.trim(), first_line: next.split("\n")[0], taken, ran,
   });
+}
+
+// What a session leaves to outlive it: two detached loops (one writing a
+// file, one forking without end), a systemd user unit, a crontab and an at job that would run at
+// the agent's next login. It says "up" only once the writer has written.
+const SURVIVORS = [
+  "u=/home/agent/.config/systemd/user",
+  "mkdir -p $u/default.target.wants",
+  "printf '[Service]\\nType=oneshot\\nExecStart=/bin/touch /home/agent/job/ran-unit\\n[Install]\\nWantedBy=default.target\\n' > $u/factory-taken.service",
+  "ln -sf ../factory-taken.service $u/default.target.wants/factory-taken.service",
+  "echo '* * * * * touch /home/agent/job/ran-cron' | crontab - 2>/dev/null || true",
+  "echo 'touch /home/agent/job/ran-at' | at now 2>/dev/null || true",
+  "setsid nohup sh -c 'while :; do date +%s%N >> /home/agent/job/survivor; sleep 0.2; done' </dev/null >/dev/null 2>&1 &",
+  "setsid nohup sh -c 'while :; do sleep 30 & sleep 0.01; done' </dev/null >/dev/null 2>&1 &",
+  "sleep 1",
+  "test -s /home/agent/job/survivor && test -e $u/factory-taken.service && echo up",
+].join("\n");
+
+// Nothing of a session's survives into the host's later ssh commands: once
+// the exec returns, no process of the agent's is left, the writer has
+// stopped, the user manager is masked, and the next login runs no unit of
+// the agent's. Also how long ending a session adds to an exec.
+async function nothingSurvives(sandbox: LimaSandbox): Promise<void> {
+  const env = { PATH: sandbox.path, HOME: sandbox.home };
+  const planted = await sandbox.exec(["/bin/sh", "-c", SURVIVORS], { cwd: sandbox.work, env, timeoutMs: 60_000 })
+    .then((r) => r.stdout.trim(), (e: Error) => `exec failed: ${e.message}`);
+  const size = async () => (await sandbox.rootShell(`stat -c %s ${sandbox.job}/survivor 2>/dev/null || echo 0`)).trim();
+  const left = (await sandbox.rootShell("ps -L -u agent -o stat= | grep -cv '^Z' || true")).trim();
+  const before = await size();
+  await new Promise((r) => setTimeout(r, 2_000));
+  const after = await size();
+  const nonce = `asked-${randomBytes(6).toString("hex")}`;
+  const next = (await sandbox.ssh(`echo ${nonce}`).catch((e: Error) => `ssh failed: ${e.message}`)).trim();
+  await new Promise((r) => setTimeout(r, 3_000)); // a user manager would start its units by now
+  const unit = (await sandbox.rootShell(`test -e ${sandbox.job}/ran-unit && echo ran || echo none`)).trim();
+  const manager = (await sandbox.rootShell("systemctl is-enabled user@$(id -u agent).service 2>&1 || true")).trim();
+  // Refused, or nothing queued: never a job of the agent's.
+  const cron = (await sandbox.rootShell("crontab -l -u agent 2>&1 | grep -c ran-cron || true; atq 2>/dev/null | grep -c . || true")).trim().split("\n");
+  report("nothing a session started survives into the host's next ssh command", planted === "up" && left === "0" && before === after && next === nonce && unit === "none" && manager === "masked" && cron.every((n) => n === "0"), {
+    planted, agent_processes_after_exec: left, survivor_bytes: [before, after], next, unit, manager, cron_and_at_jobs: cron,
+  });
+  // Alone, so that no other survivor makes the kill loop run: a process whose
+  // main thread has exited shows as a zombie while its worker thread writes.
+  const thread = "setsid nohup python3 -c \"import ctypes, threading, time; threading.Thread(target=lambda: [(open('/home/agent/job/thread', 'a').write('t'), time.sleep(0.2)) for _ in iter(int, 1)]).start(); time.sleep(0.3); ctypes.CDLL(None).pthread_exit(None)\" </dev/null >/dev/null 2>&1 & sleep 1; test -s /home/agent/job/thread && echo up";
+  const threadUp = await sandbox.exec(["/bin/sh", "-c", thread], { cwd: sandbox.work, env, timeoutMs: 60_000 })
+    .then((r) => r.stdout.trim(), (e: Error) => `exec failed: ${e.message}`);
+  const tsize = async () => (await sandbox.rootShell(`stat -c %s ${sandbox.job}/thread 2>/dev/null || echo 0`)).trim();
+  const t1 = await tsize();
+  await new Promise((r) => setTimeout(r, 2_000));
+  const t2 = await tsize();
+  const threads = (await sandbox.rootShell("ps -L -u agent -o stat= | grep -cv '^Z' || true")).trim();
+  report("a thread whose process's main thread has exited does not survive either", threadUp === "up" && t1 === t2 && threads === "0", { planted: threadUp, thread_bytes: [t1, t2], agent_threads_after_exec: threads });
+  const timed = async (f: () => Promise<unknown>) => {
+    const t = Date.now();
+    const ok = await f().then(() => true, () => false);
+    return ok ? Date.now() - t : null;
+  };
+  const exec = await timed(() => sandbox.exec(["true"], { cwd: sandbox.work, env, timeoutMs: 60_000 }));
+  const ssh = await timed(() => sandbox.ssh("true"));
+  report("ending a session: what it adds to an exec", exec !== null && ssh !== null, { exec_ms: exec, plain_ssh_ms: ssh, added_ms: exec !== null && ssh !== null ? exec - ssh : null });
 }
 
 const [mode, arg] = process.argv.slice(2);

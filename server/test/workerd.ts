@@ -65,6 +65,7 @@ const w = worker(
     config_hash: ${JSON.stringify(WORKERD_CONFIG_HASH)},
   }),
   (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
+  () => () => Promise.resolve("fake-webhook-secret"),
 );
 export default { fetch: w.fetch };
 export class ${CLASS} extends w.FactoryObject {
@@ -97,7 +98,7 @@ export function startWorker(o: WorkerOptions): Miniflare {
       durableObjects: { [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true } },
       bindings: {
         CONFIG: o.config ?? ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: o.keys, OWNER_HASH: o.auth.token_hash,
-        ISSUER: o.auth.access.issuer, AUDIENCE: o.auth.access.audience, EMAIL: o.auth.access.email,
+        ISSUER: o.auth.access!.issuer, AUDIENCE: o.auth.access!.audience, EMAIL: o.auth.access!.email,
       },
       ...(o.listen === true ? { host: "127.0.0.1", port: 0 } : {}),
     });

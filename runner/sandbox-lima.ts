@@ -10,10 +10,12 @@
 // guest user `agent`: no sudo, a locked password, the runner's ssh key as
 // its only way in. That key, sshd's settings for the user, and its login
 // shell are root's (runner/lima/sshd-agent.conf), so a session cannot
-// change what a later ssh command from the host runs (issue #118). The network rule is root's, set by a systemd unit baked
-// into the image before sshd starts (runner/lima/factory-net.sh); create()
-// still checks the OUTPUT policy is DROP before it hands the sandbox out,
-// so a machine whose fence did not come up is never used.
+// change what a later ssh command from the host runs (issue #118), and no
+// process of the session outlives its exec (END_SESSION). The network rule
+// is root's, set by a systemd unit baked into the image before sshd starts
+// (runner/lima/factory-net.sh); create() still checks the OUTPUT policy is
+// DROP before it hands the sandbox out, so a machine whose fence did not
+// come up is never used.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -337,9 +339,19 @@ export class LimaSandbox implements Sandbox {
     return r.stdout.toString("utf8");
   }
 
+  // Ends everything the session left in the guest before the host sends its
+  // next ssh command (the copy-out, a clean-up): a process the agent left
+  // running shares the uid of that command and could rewrite what it reads.
+  // As root, through Lima's user, which the agent cannot touch.
+  private async endSession(): Promise<void> {
+    const r = await this.deps.run([this.deps.limactl, "shell", this.name, "--", "sudo", "-n", "sh", "-c", END_SESSION], { timeoutMs: 120_000 });
+    if (r.code === OUTLIVED) throw new Error(`the agent's processes outlived its session in the sandbox (${END_KILLS} kills)`);
+    if (r.code !== 0) throw new Error(`ending the agent's session in the sandbox failed (exit ${r.code})`);
+  }
+
   // A command as root, through Lima's own shell (the instance user, whose
-  // sudo is passwordless). Only create()'s fence check and lima-check use
-  // this; a job never does.
+  // sudo is passwordless). create()'s fence check, the end of every exec,
+  // and lima-check use this; a job's own commands never do.
   async rootShell(command: string): Promise<string> {
     const r = await this.deps.run([this.deps.limactl, "shell", this.name, "--", "sudo", "-n", "sh", "-c", command], { timeoutMs: 120_000 });
     if (r.code !== 0) throw new Error(`a root command in the sandbox failed (exit ${r.code}): ${command}`);
@@ -433,7 +445,10 @@ export class LimaSandbox implements Sandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         if (pid !== undefined) this.groups.delete(pid);
-        resolve({ code, timedOut: timedOut || code === 124 || code === 137, stdout: out.toString("utf8") });
+        const result = { code, timedOut: timedOut || code === 124 || code === 137, stdout: out.toString("utf8") };
+        // A sandbox being destroyed is torn down whole: nothing to end.
+        if (this.destroyed) return resolve(result);
+        this.endSession().then(() => resolve(result), reject);
       });
     });
   }
@@ -471,6 +486,33 @@ export function tarOut(from: string, prune: readonly string[]): string {
   const excludes = prune.map((name) => `--exclude=${quote(name)} `).join("");
   return `tar -cf - ${prune.length > 0 ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
 }
+
+// Ends a user's login sessions and kills every process of its uid until
+// none is left: a session that keeps forking still ends, within END_KILLS
+// rounds, or the script exits OUTLIVED. A zombie runs nothing and cannot be
+// killed (the ssh session's own sshd lingers as one until root's sshd reaps
+// it), so it does not count; threads are counted one by one (-L), since a
+// process whose main thread has exited shows as a zombie while its other
+// threads run. The image masks the agent's user manager and denies it cron
+// and at, so nothing restarts. Run as root after every exec.
+export const END_KILLS = 100;
+export const OUTLIVED = 3;
+export function endSessionScript(user: string): string {
+  if (!/^[a-z_][a-z0-9_-]*$/.test(user)) throw new Error(`endSessionScript: ${JSON.stringify(user)} is not a user name`);
+  return [
+    `loginctl terminate-user ${user} 2>/dev/null || true`,
+    `pkill -KILL -u ${user} || true`, // once whatever the count says: a zombie-led group is killed by its pid
+    "i=0",
+    `while ps -L -u ${user} -o stat= | grep -qv '^Z'; do`,
+    `  [ "$i" -lt ${END_KILLS} ] || exit ${OUTLIVED}`,
+    `  pkill -KILL -u ${user} || true`,
+    "  i=$((i + 1))",
+    "  sleep 0.05",
+    "done",
+    'echo "rounds $i"', // for the test of this script; the sandbox reads only the exit code
+  ].join("\n");
+}
+export const END_SESSION = endSessionScript(AGENT);
 
 // The guest shell that starts an exec's command. The environment comes in
 // on its stdin as `export K='v'` lines, never in an argument, so no process

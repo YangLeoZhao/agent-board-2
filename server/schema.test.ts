@@ -131,7 +131,7 @@ const CASES: readonly Case[] = [
   check("effects", "kind IN ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')", { kind: "Email" }, { kind: "PostStatus" }),
   check("effects", "state IN ('pending', 'running', 'done', 'failed', 'dropped')", { state: "lost" }, { state: "dropped" }),
 
-  check("faults", "class IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed')", { class: "boredom" }, { class: "stuck" }),
+  check("faults", "class IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')", { class: "boredom" }, { class: "stuck" }),
   unique("faults", "open_fault", "faults.class, faults.subject", undefined, { subject: "T1" }, { subject: "T1", resolved_seq: 2 }),
 ];
 

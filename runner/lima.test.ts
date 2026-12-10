@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { allowedHosts, defaultRun, ENV_READER, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
@@ -65,15 +65,29 @@ describe("the image's sshd and the agent user", () => {
     for (const line of [
       "useradd -m -s /bin/sh agent",
       "usermod -s /bin/sh -p '*' agent",
-      "install -d -m 755 /etc/ssh/authorized_keys",
+      "install -d -m 755 -o root -g root /etc/ssh/authorized_keys",
       "install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent",
       "rm -rf /home/agent/.ssh",
+      'systemctl mask "user@$(id -u agent).service"',
+      "printf 'root\\n' > /etc/cron.allow",
+      "printf 'root\\n' > /etc/at.allow",
       "install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf",
       "sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd",
     ]) expect(script).toContain(line);
     expect(script.filter((l) => /bin\/bash|\/home\/agent\/\.ssh\/|-o agent .*factory-agent\.pub/.test(l))).toEqual([]);
     // The build stops on the image's effective settings, not on the file alone.
-    expect(script.join("\n")).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    const checks = script.join("\n");
+    expect(checks).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    expect(checks).toContain('if [ "$shell" != /bin/sh ]; then');
+    expect(checks).toContain('if [ "$(readlink "$manager")" != /dev/null ]; then');
+    expect(checks).toContain('for tool in "crontab -l:not allowed" "atq:do not have permission"; do');
+    expect(checks).toContain('*"${tool#*:}"*) ;;');
+    expect(checks).toContain("for tool in anacron incrond sendmail; do");
+    expect(checks).toMatch(/^for path in \/etc\/crontab \/etc\/cron\.d .*\/usr\/lib\/systemd\/user; do$/m);
+    expect(checks).toContain('for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do');
+    // Last, so it judges what the whole script left.
+    expect(script.at(-1)).toBe("done");
+    expect(script.findIndex((l) => l.includes("/usr/sbin/sshd -T"))).toBeGreaterThan(script.indexOf("rm -rf /var/lib/apt/lists/*"));
     expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
   });
 
@@ -94,6 +108,87 @@ describe("the image's sshd and the agent user", () => {
     // Lima's own user, which limactl shell logs in as, keeps its key file and rc.
     expect(effective("lima")).toEqual(["authorizedkeysfile .ssh/authorized_keys", "permituserenvironment no", "permituserrc yes"]);
   });
+});
+
+// END_SESSION itself, run as root against a throwaway user standing in for
+// the agent. It needs root or passwordless sudo (CI's runners have the
+// latter: the test process is an unprivileged user there), and does every
+// read and write of the user's through sudo, as END_SESSION does. Where
+// neither exists it is skipped, and says so in one line.
+const SUDO = process.platform === "linux" && (() => {
+  try {
+    execFileSync("sudo", ["-n", "true"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+if (!SUDO) process.stderr.write("lima.test.ts: END_SESSION's root test is skipped: this machine has neither root nor passwordless sudo\n");
+
+// Its users and directories: a run killed before its own clean-up leaves
+// them, and the next run removes them first. The directories are under
+// /var/tmp because the runner's TMPDIR (scripts/vitest-tmp.sh's, mode 700)
+// is not reachable by the throwaway user; they sit in one root-owned parent
+// (a symlink there is refused), so nothing another local user writes under
+// /var/tmp is ever read, killed by its pid, or removed as root.
+const END_USER = /^fend[0-9a-f]{6}$/;
+const END_ROOT = "/var/tmp/factory-end-session";
+
+describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => {
+  test("ends a continuous forker and a thread whose main thread exited, and is not held up by a zombie it cannot kill", () => {
+    const sudo = (...a: string[]) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
+    const sweep = (users: string[]) => {
+      for (const u of users) {
+        // The kill loop itself: one pkill does not stop a forker, and userdel refuses a user with processes.
+        for (const a of [["sh", "-c", endSessionScript(u)], ["userdel", u]]) {
+          try {
+            sudo(...a);
+          } catch {
+            // already gone, or reported by the test itself
+          }
+        }
+      }
+      sudo("sh", "-c", `rm -rf ${END_ROOT}/*`);
+    };
+    sudo("sh", "-c", `[ ! -L ${END_ROOT} ] && install -d -o root -g root -m 755 ${END_ROOT} && [ "$(stat -c %U:%G:%a ${END_ROOT})" = root:root:755 ]`);
+    sweep(sudo("getent", "passwd").split("\n").map((l) => l.split(":")[0]!).filter((u) => END_USER.test(u)));
+    const user = `fend${randomBytes(3).toString("hex")}`;
+    const parent = `${END_ROOT}/zombie-parent-${user}`; // root's: only this run's root process writes it
+    onTestFinished(() => {
+      try {
+        sudo("sh", "-c", `[ -f ${parent} ] && kill -KILL "$(cat ${parent})" 2>/dev/null || true`);
+      } finally {
+        sweep([user]);
+      }
+    });
+    sudo("useradd", "-M", "-s", "/bin/sh", user);
+    const dir = sudo("mktemp", "-d", `${END_ROOT}/${user}-XXXXXX`).trim();
+    sudo("chown", user, dir);
+    const size = () => Number(sudo("stat", "-c", "%s", join(dir, "thread")).trim());
+    const bg = (cmd: string) => `setsid nohup ${cmd} </dev/null >/dev/null 2>&1 &`;
+    // A forker that never stops of itself, capped so that it cannot starve the shared CI machine:
+    // at most 600 processes for the user (RLIMIT_NPROC), about 200 forks a second, and 60 s at most.
+    sudo("-u", user, "sh", "-c", bg(`sh -c 'ulimit -u 600; exec timeout 60 sh -c "while :; do sleep 5 & sleep 0.005; done"'`));
+    sudo("-u", user, "sh", "-c", bg(`python3 -c "import ctypes, threading, time; threading.Thread(target=lambda: [(open('${dir}/thread', 'a').write('t'), time.sleep(0.1)) for _ in iter(int, 1)]).start(); time.sleep(0.3); ctypes.CDLL(None).pthread_exit(None)"`));
+    // A zombie of the user's whose root parent never reaps it, as sshd's session process lingers.
+    sudo("sh", "-c", bg(`python3 -c "import os, pwd, time; open('${parent}', 'w').write(str(os.getpid())); pid = os.fork(); pid == 0 and (os.setuid(pwd.getpwnam('${user}').pw_uid), os._exit(0)); time.sleep(60)"`));
+    execFileSync("sleep", ["1"]);
+    const states = () => sudo("sh", "-c", `ps -L -u ${user} -o stat= || true`).split("\n").filter((l) => l.trim() !== "");
+    const live = states().filter((s) => !s.startsWith("Z")).length;
+    expect(live).toBeGreaterThan(10);
+    const started = Date.now();
+    // Throws on a non-zero exit (OUTLIVED included); 50 s is only a guard against a hang.
+    const out = execFileSync("sudo", ["-n", "sh", "-c", endSessionScript(user)], { encoding: "utf8", timeout: 50_000 });
+    const took = Date.now() - started;
+    const rounds = Number(/^rounds (\d+)$/m.exec(out)?.[1]);
+    expect(rounds).toBeLessThan(END_KILLS);
+    expect(states().filter((s) => !s.startsWith("Z"))).toEqual([]);
+    expect(states().filter((s) => s.startsWith("Z")).length).toBeGreaterThan(0); // the zombie is still there, and ignored
+    const written = size();
+    execFileSync("sleep", ["0.5"]);
+    expect(size()).toBe(written);
+    process.stderr.write(`lima.test.ts: END_SESSION ran as root against ${user}: ${live} live threads ended in ${rounds} rounds, ${took} ms, the zombie ignored\n`); // in CI's log: proof it ran there
+  }, 60_000); // CI's runner took 21 s with the forker running
 });
 
 describe("quoting and the remote command", () => {
@@ -160,7 +255,7 @@ function shown(stdout: string): { env: Record<string, string>; stdin_null: boole
 
 // A LimaSandbox whose `ssh` is a script on PATH that records its arguments
 // and runs the command line as sshd would: `sh -c`, with ssh's stdin.
-function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`) {
+function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`, run: RunCmd = fakeRun("-P OUTPUT DROP").run) {
   const dir = tempDir("lima-fake-ssh-");
   const args = join(dir, "args");
   writeFileSync(join(dir, "ssh"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${args}'\n${body}`, { mode: 0o755 });
@@ -168,7 +263,7 @@ function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`) {
   process.env.PATH = `${dir}:${saved ?? ""}`;
   onTestFinished(() => void (process.env.PATH = saved));
   const sandbox = new LimaSandbox("factory-test-1", {
-    limactl: "limactl", run: fakeRun("-P OUTPUT DROP").run, sshConfig: join(dir, "ssh.config"), hostHome: dir,
+    limactl: "limactl", run, sshConfig: join(dir, "ssh.config"), hostHome: dir,
     startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: async () => {},
   });
   return { dir, sandbox, args: () => readFileSync(args) };
@@ -209,6 +304,42 @@ describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh"
     const { sandbox } = fakeSsh("exit 255\n");
     const env = { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests", BIG: "x".repeat(4 << 20) }; // past any pipe buffer
     expect(await sandbox.exec(["true"], { cwd: "/", env, timeoutMs: 10_000 })).toMatchObject({ code: 255, timedOut: false });
+  });
+
+  // The third half of #118: nothing of a session's survives into the host's later ssh commands.
+  test("after the command, before exec returns, the host ends the agent's processes as root", async () => {
+    const roots: { argv: string[]; sshDone: boolean }[] = [];
+    let dir = "";
+    const run: RunCmd = (argv) => {
+      roots.push({ argv: [...argv], sshDone: existsSync(join(dir, "ssh-done")) });
+      return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+    };
+    const fake = fakeSsh(`for a; do last=$a; done\n/bin/sh -c "$last"\ns=$?\ntouch "$(dirname "$0")/ssh-done"\nexit $s\n`, run);
+    dir = fake.dir;
+    const r = await fake.sandbox.exec(["sh", "-c", "exit 3"], { cwd: "/", env: {}, timeoutMs: 10_000 });
+    expect(r.code).toBe(3);
+    expect(roots).toEqual([{ argv: ["limactl", "shell", "factory-test-1", "--", "sudo", "-n", "sh", "-c", END_SESSION], sshDone: true }]);
+  });
+
+  test.each([
+    [OUTLIVED, `the agent's processes outlived its session in the sandbox (${END_KILLS} kills)`],
+    [1, "ending the agent's session in the sandbox failed (exit 1)"], // limactl or sudo: the cause is kept
+  ])("an exec whose session cannot be ended (exit %s) fails, and names no value", async (code, message) => {
+    const run: RunCmd = () => Promise.resolve({ code, stdout: Buffer.alloc(0) });
+    const { sandbox } = fakeSsh(undefined, run);
+    const e = await sandbox.exec(["true"], { cwd: "/", env: { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests" }, timeoutMs: 10_000 }).catch((err: Error) => err);
+    expect((e as Error).message).toBe(message);
+  });
+
+  test("an exec cut short by destroy ends with the machine, sending nothing more to it", async () => {
+    const roots: string[][] = [];
+    const run: RunCmd = (argv) => (roots.push([...argv]), Promise.resolve({ code: 0, stdout: Buffer.alloc(0) }));
+    const { sandbox } = fakeSsh("exec sleep 30\n", run);
+    const running = sandbox.exec(["true"], { cwd: "/", env: {}, timeoutMs: 60_000 });
+    await new Promise((r) => setTimeout(r, 200));
+    await sandbox.destroy();
+    expect((await running).code).toBe(null); // killed by the signal
+    expect(roots).toEqual([]);
   });
 
   test("an ssh that cannot start rejects with an error that does not hold the token", async () => {

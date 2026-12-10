@@ -92,6 +92,7 @@ function factoryPart(factory, faults) {
     el("ul", { id: "faults" }, ...open.map((x) => el("li", { class: "fault", data: { fault: String(x.id) } },
       `${x.class} ${x.subject}${x.acked_seq === null ? "" : " (acknowledged)"} `,
       x.detail && typeof x.detail.note === "string" && x.detail.note !== "" ? el("span", { class: "note" }, `${x.detail.note} `) : null,
+      typeof x.action === "string" ? el("span", { class: "action" }, `${x.action} `) : null,
       x.acked_seq === null && plainId(x.id) !== null
         ? commandButton("Acknowledge", `acknowledge fault ${x.id}`, "POST", `/faults/${plainId(x.id)}/ack`, {})
         : null))),

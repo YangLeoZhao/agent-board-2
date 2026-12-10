@@ -6,16 +6,17 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
 import { ownerRefusal, waitingOn } from "../core/step.ts";
-import type { Actor, Event, FactoryRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
+import { faultAction } from "./faults.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
-  readonly access: AccessConfig;
+  readonly access: AccessConfig | null; // null: no Access application yet, and every Access token is refused
   readonly token_hash: Hash; // SHA-256 of the command line's bearer token
 }
 
@@ -27,7 +28,7 @@ export const EVENTS_PAGE = 500;
 // passed over for the bearer token.
 async function who(req: Request, auth: OwnerAuth, now: Ts): Promise<Actor | null> {
   const jwt = req.headers.get("cf-access-jwt-assertion");
-  if (jwt !== null) return (await accessOwner(jwt, auth.access, now)) ? `owner:${auth.access.email}` : null;
+  if (jwt !== null) return auth.access !== null && (await accessOwner(jwt, auth.access, now)) ? `owner:${auth.access.email}` : null;
   const token = bearer(req);
   return token !== null && sameText(await sha256Hex(token), auth.token_hash) ? "owner:cli" : null;
 }
@@ -151,7 +152,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       ...(exp === null ? {} : { export: exp }),
     });
   }
-  if (path === "/faults") return json(200, { faults: Object.values(byId(db, "faults")) });
+  if (path === "/faults") return json(200, { faults: Object.values(byId<FaultRow>(db, "faults")).map((f) => ({ ...f, action: faultAction(f) })) });
   if (path === "/events") {
     const after = query.get("after") ?? "0";
     if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });

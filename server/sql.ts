@@ -9,7 +9,7 @@ export type SqlRow = Record<string, SqlValue>;
 
 export interface Sql {
   exec(query: string, params?: readonly SqlValue[]): SqlRow[];
-  iterate?(query: string, params?: readonly SqlValue[]): Iterable<SqlRow>;
+  iterate(query: string, params?: readonly SqlValue[]): Iterable<SqlRow>;
   transaction<R>(fn: () => R): R;
 }
 

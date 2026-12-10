@@ -19,6 +19,10 @@ class Recorder implements Sql {
     this.log.push([query, params]);
     return this.db.exec(query, params);
   }
+  iterate(query: string, params: readonly SqlValue[] = []): Iterable<SqlRow> {
+    this.log.push([query, params]);
+    return this.db.iterate(query, params);
+  }
   transaction<R>(fn: () => R): R {
     return this.db.transaction(fn);
   }
@@ -280,19 +284,21 @@ test("scheduled export runs outside the 60s alarm hot path and pages its reads b
   await w.create();
 
   // First alarm triggers the initial export: events are paged by PK (seq > ? LIMIT ?),
-  // and readUnlogged is explicitly exempt as the hourly full-snapshot backup (paged by id > ? LIMIT ?).
+  // and readUnlogged is explicitly exempt as the hourly full-snapshot backup.
   r.log = [];
   await f.alarm();
   await f.settled();
   const exportEventQueries = r.log.filter(([q]) => q.includes("FROM events WHERE seq > ?"));
   expect(exportEventQueries.length).toBeGreaterThan(0);
   for (const [q] of exportEventQueries) expect(q).toMatch(/LIMIT (?:\?|1)$/);
+  const unloggedQueries = r.log.filter(([q]) => /^SELECT id, .* FROM (?:factory|jobs|runners|effects|faults) ORDER BY id$/.test(q));
+  expect(unloggedQueries).toHaveLength(5);
 
-  // Subsequent 60s alarms between hourly exports execute ZERO export queries.
+  // Subsequent 60s alarms between hourly exports execute ZERO export or readUnlogged queries.
   r.log = [];
   w.clock.advance(60_000);
   await f.alarm();
   await f.settled();
   expect(r.log.filter(([q]) => q.includes("FROM events WHERE seq > ?"))).toEqual([]);
-  expect(r.log.filter(([q]) => q.includes("WHERE id > ? ORDER BY id LIMIT ?"))).toEqual([]);
+  expect(r.log.filter(([q]) => /^SELECT id, .* FROM (?:factory|jobs|runners|effects|faults) ORDER BY id$/.test(q))).toEqual([]);
 });
