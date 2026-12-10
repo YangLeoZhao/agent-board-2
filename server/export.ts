@@ -123,28 +123,45 @@ export async function exportIncremental(
   chunkSize = EXPORT_CHUNK_SIZE,
 ): Promise<ExportResult> {
   const fromSeq = await lastExportedSeq(bucket);
-  // Capture both new events and UNLOGGED columns in one synchronous transaction
-  // before any await, so a state transition during upload cannot mix points in time.
-  const { rows, unloggedTables } = db.transaction(() => ({
-    rows: db.exec(
-      "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq",
-      [fromSeq],
-    ),
-    unloggedTables: readUnlogged(db),
-  }));
-
+  let cursor = fromSeq;
   let lastSeq = fromSeq;
+  let exportedEvents = 0;
   let chunkKey: string | null = null;
-  // Write bounded chunks of at most `chunkSize` events so large backlogs never
-  // allocate a single unbounded NDJSON string or R2 object.
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const slice = rows.slice(i, i + chunkSize);
-    const first = slice[0]!.seq as Seq;
-    const end = slice[slice.length - 1]!.seq as Seq;
-    lastSeq = end;
-    chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
-    const ndjson = slice.map((r) => JSON.stringify(r)).join("\n") + "\n";
-    await bucket.put(chunkKey, ndjson);
+  let unloggedTables!: UnloggedSnapshot;
+
+  // Read `events` in bounded pages of `chunkSize` and upload each chunk before
+  // reading the next. Once a page reaches the current tip of `events`, snapshot
+  // `UNLOGGED` in that same synchronous transaction so events and unlogged match
+  // the exact same point in time.
+  for (;;) {
+    const batch = db.transaction(() => {
+      const page = db.exec(
+        "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+        [cursor, chunkSize],
+      );
+      if (page.length < chunkSize) {
+        return { page, unlogged: readUnlogged(db, chunkSize) };
+      }
+      const nextCursor = page[page.length - 1]!.seq as Seq;
+      const more = db.exec("SELECT 1 FROM events WHERE seq > ? LIMIT 1", [nextCursor]).length > 0;
+      return { page, unlogged: more ? null : readUnlogged(db, chunkSize) };
+    });
+
+    if (batch.page.length > 0) {
+      const first = batch.page[0]!.seq as Seq;
+      const end = batch.page[batch.page.length - 1]!.seq as Seq;
+      cursor = end;
+      lastSeq = end;
+      exportedEvents += batch.page.length;
+      chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
+      const ndjson = batch.page.map((r) => JSON.stringify(r)).join("\n") + "\n";
+      await bucket.put(chunkKey, ndjson);
+    }
+
+    if (batch.unlogged !== null) {
+      unloggedTables = batch.unlogged;
+      break;
+    }
   }
 
   const unlogged: UnloggedFile = {
@@ -160,7 +177,7 @@ export async function exportIncremental(
   return {
     from_seq: fromSeq,
     last_seq: lastSeq,
-    exported_events: rows.length,
+    exported_events: exportedEvents,
     chunk_key: chunkKey,
   };
 }
@@ -374,16 +391,12 @@ export function runReadOnlySql(
   const maxBytes = opts.maxBytes ?? SQL_MAX_BYTES;
   return db.transaction(() => {
     const before = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
-    const all = db.exec(sql, params);
-    const after = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
-    if (after !== before) {
-      throw new ReadOnlySqlError("read-only SQL must not modify the database");
-    }
     const encoder = new TextEncoder();
     const rows: SqlRow[] = [];
     let bytes = 2; // "[]"
     let truncated = false;
-    for (const r of all) {
+    const cursor = db.iterate ? db.iterate(sql, params) : db.exec(sql, params);
+    for (const r of cursor) {
       if (rows.length >= maxRows) {
         truncated = true;
         break;
@@ -395,6 +408,10 @@ export function runReadOnlySql(
       }
       rows.push(r);
       bytes += size;
+    }
+    const after = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
+    if (after !== before) {
+      throw new ReadOnlySqlError("read-only SQL must not modify the database");
     }
     return { rows, truncated };
   });

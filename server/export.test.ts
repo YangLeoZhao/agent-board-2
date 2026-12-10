@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { sha256Hex } from "./auth.ts";
 import {
   ReadOnlySqlError,
+  SQL_MAX_ROWS,
   assertReadOnlySql,
   exportIncremental,
   r2Bucket,
@@ -279,14 +280,16 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(restored.events).toBe(exportedSeq);
   });
 
-  test("Factory.alarm() runs scheduled incremental export on cadence, retries on failure, and reports export status on authenticated GET /factory (not /healthz) (S3)", async () => {
+  test("Factory.alarm() raises export-failed fault once per failing episode, retries at ALERT_RETRY_MS, repeats, resolves on success, and reports export status on authenticated GET /factory (#145)", async () => {
     const { Factory } = await import("./do.ts");
     const bucket = new MemoryBucket();
     let failNext = true;
+    let putAttempts = 0;
     const flakyBucket = {
       get: (k: string) => bucket.get(k),
       list: (p: string) => bucket.list(p),
       async put(k: string, body: string): Promise<void> {
+        putAttempts++;
         if (failNext) throw new Error("r2 unavailable");
         await bucket.put(k, body);
       },
@@ -301,7 +304,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
         env: w.factory.x.env,
         schema: SCHEMA,
         config_hash: w.factory.config_hash,
-        export: { bucket: flakyBucket, interval_ms: 60_000 },
+        export: { bucket: flakyBucket, interval_ms: 3_600_000 },
       },
       async () => {},
     );
@@ -320,14 +323,41 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
       ).json()) as { export: { last_ok_at: number | null; last_error: string | null } };
 
     await w.create();
-    // First attempt fails -> error recorded on authenticated GET /factory, NOT leaked on unauthenticated /healthz.
+    // First attempt fails -> raises export-failed fault, alerts owner, error on authenticated /factory only.
     await f.alarm();
     await f.settled();
     const healthRaw = (await (await owner(f, ownerAuth, new Request("http://factory/healthz"))).json()) as Record<string, unknown>;
     expect(healthRaw).not.toHaveProperty("export");
     expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "r2 unavailable" });
+    const openExportFaults = () =>
+      Object.values(w.state.faults).filter((x) => x.class === "export-failed" && x.resolved_seq === null);
+    expect(openExportFaults()).toHaveLength(1);
+    const fault = openExportFaults()[0]!;
+    expect(fault.subject).toBe("factory");
+    expect(fault.detail).toEqual({ error: "r2 unavailable" });
+    expect(w.alerts.sent.filter((s) => s.fault.id === fault.id)).toHaveLength(1);
+    expect(putAttempts).toBe(1);
 
-    // 60s later: retry succeeds -> error clears and last_ok_at is populated.
+    // 59s later (< ALERT_RETRY_MS = 60s): NOT retried yet.
+    w.clock.advance(59_000);
+    await f.alarm();
+    await f.settled();
+    expect(putAttempts).toBe(1);
+
+    // 1s later (60s = ALERT_RETRY_MS): retried, fails again -> STILL only one export-failed fault.
+    w.clock.advance(1_000);
+    await f.alarm();
+    await f.settled();
+    expect(putAttempts).toBe(2);
+    expect(Object.values(w.state.faults).filter((x) => x.class === "export-failed")).toHaveLength(1);
+
+    // 15 minutes after raise: repeat alert fires like every other fault.
+    w.clock.advance(15 * 60_000);
+    await f.alarm();
+    await f.settled();
+    expect(w.alerts.sent.filter((s) => s.fault.id === fault.id).length).toBeGreaterThanOrEqual(2);
+
+    // Next retry succeeds -> clears error, resolves export-failed fault, closes alert.
     failNext = false;
     w.clock.advance(60_000);
     await f.alarm();
@@ -335,19 +365,76 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     const factoryOk = await getFactory();
     expect(factoryOk.export.last_error).toBeNull();
     expect(factoryOk.export.last_ok_at).toBe(w.clock.now());
+    expect(openExportFaults()).toHaveLength(0);
+    expect(w.state.faults[fault.id]!.resolved_seq).not.toBeNull();
     expect(await bucket.list("events/")).toHaveLength(1);
 
     // Before interval elapses, another alarm does not export again.
     await w.create();
-    w.clock.advance(30_000);
+    w.clock.advance(60_000);
     await f.alarm();
     await f.settled();
     expect(await bucket.list("events/")).toHaveLength(1);
 
     // After interval elapses, alarm exports the new event chunk.
-    w.clock.advance(30_000);
+    w.clock.advance(3_600_000);
     await f.alarm();
     await f.settled();
     expect(await bucket.list("events/")).toHaveLength(2);
+  });
+
+  test("runReadOnlySql stops cursor at cap on a 10M-row recursive CTE in under 1s (#145)", async () => {
+    const w = await new World().start();
+    const start = performance.now();
+    const res = runReadOnlySql(
+      w.db,
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT x FROM c",
+    );
+    const elapsedMs = performance.now() - start;
+    expect(res.truncated).toBe(true);
+    expect(res.rows).toHaveLength(SQL_MAX_ROWS);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  test("runReadOnlySql rejects and rolls back if total_changes() advances during execution (#145)", async () => {
+    const w = await new World().start();
+    const tickBefore = w.db.exec("SELECT tick_at FROM factory WHERE id = 1")[0]!.tick_at;
+    const sneakyDb = {
+      exec: (q: string, p?: readonly (string | number | null)[]) => w.db.exec(q, p),
+      iterate: (q: string, p?: readonly (string | number | null)[]) => {
+        w.db.exec("UPDATE factory SET tick_at = 123456 WHERE id = 1");
+        return w.db.iterate!(q, p);
+      },
+      transaction: <R,>(fn: () => R) => w.db.transaction(fn),
+    };
+    expect(() => runReadOnlySql(sneakyDb, "SELECT 1 AS n")).toThrow(ReadOnlySqlError);
+    // Transaction rolled back: tick_at is unchanged.
+    expect(w.db.exec("SELECT tick_at FROM factory WHERE id = 1")[0]!.tick_at).toBe(tickBefore);
+  });
+
+  test("exportIncremental reads events and unlogged rows in bounded LIMIT pages (fails if chunking is removed) (#145)", async () => {
+    const w = await new World().start();
+    for (let i = 0; i < 12; i++) await w.create();
+    const queries: { q: string; count: number }[] = [];
+    const spyingDb = {
+      exec: (q: string, p?: readonly (string | number | null)[]) => {
+        const rows = w.db.exec(q, p);
+        queries.push({ q, count: rows.length });
+        return rows;
+      },
+      transaction: <R,>(fn: () => R) => w.db.transaction(fn),
+    };
+    const bucket = new MemoryBucket();
+    const chunkSize = 4;
+    const res = await exportIncremental(spyingDb, bucket, w.clock.now(), chunkSize);
+    expect(res.exported_events).toBeGreaterThanOrEqual(12);
+    const chunks = (await bucket.list("events/")).slice().sort();
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    const eventSelects = queries.filter((x) => x.q.includes("FROM events WHERE seq > ?"));
+    expect(eventSelects.length).toBeGreaterThanOrEqual(3);
+    for (const s of eventSelects) {
+      expect(s.q).toMatch(/LIMIT (?:\?|1)$/);
+      expect(s.count).toBeLessThanOrEqual(chunkSize);
+    }
   });
 });

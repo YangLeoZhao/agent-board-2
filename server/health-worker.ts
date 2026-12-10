@@ -1,14 +1,20 @@
 // Separate scheduled health-check Worker (design §3.12, issue #24).
-// Shares ONLY GitHub App sign-in (`server/github/auth.ts`) with the factory server
-// and nothing else. Runs every 5 minutes, reads `GET /healthz` (`factory.tick_at`),
-// keeps one `ALERT: factory down` issue open while `tick_at` is more than 5 minutes
-// old (or `/healthz` fails), and closes it when `tick_at` is fresh again.
+// Shares ONLY GitHub App sign-in (`server/github/auth.ts`) and pure alert
+// helpers (`server/github/alert-helpers.ts`) with the factory server. Runs
+// every 5 minutes, reads `GET /healthz` (`factory.tick_at`), keeps one
+// `ALERT: factory down` issue open while `tick_at` is more than 5 minutes old
+// (or `/healthz` fails), reminds on the normal repeat schedule, honors owner
+// close until the factory is seen healthy again, and closes it on recovery.
+import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./github/alert-helpers.ts";
 import { AppAuth } from "./github/auth.ts";
 
 export type FetchFn = typeof fetch;
 
 export const HEALTH_ALERT_TITLE = "ALERT: factory down";
+export const HEALTH_ALERT_LABEL = "factory-down";
+export const HEALTH_RECOVERED_LABEL = "factory-recovered";
 export const DEFAULT_STALE_MS = 5 * 60 * 1000;
+export const DEFAULT_REPEAT_S: readonly number[] = [900, 3600];
 const REQUEST_TIMEOUT_MS = 60_000;
 
 export interface HealthCheckConfig {
@@ -19,42 +25,43 @@ export interface HealthCheckConfig {
   readonly auth: AppAuth;
   readonly now: () => number;
   readonly staleMs?: number;
+  readonly repeatS?: readonly number[];
   readonly accessHeaders?: { readonly clientId: string; readonly clientSecret: string };
   readonly fetchFn?: FetchFn;
 }
 
 export interface HealthCheckResult {
   readonly status: "up" | "down";
-  readonly action: "ok" | "opened" | "already-open" | "acked" | "closed";
+  readonly action: "ok" | "opened" | "already-open" | "reminded" | "acked" | "closed";
   readonly issue_number: number | null;
   readonly reason?: string;
 }
 
-interface GitHubIssue {
-  readonly number: number;
-  readonly title: string;
-  readonly state?: string;
-  readonly closed_at?: string | null;
-  readonly pull_request?: unknown;
-  readonly user?: { readonly login?: string; readonly type?: string } | null;
+interface GitHubComment {
+  readonly created_at?: string;
+  readonly user?: { readonly login?: string } | null;
 }
 
-function isOwnAlert(i: GitHubIssue, botLogin: string): boolean {
-  return i.pull_request === undefined && i.title === HEALTH_ALERT_TITLE && i.user?.login === botLogin;
+function labelNames(issue: GitHubIssue): string[] {
+  return (issue.labels ?? []).flatMap((l) => {
+    const name = typeof l === "string" ? l : l.name;
+    return typeof name === "string" && name !== "" ? [name] : [];
+  });
 }
 
-function splitRepo(repo: string): [string, string] {
-  const parts = repo.split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`alertsRepo must be "owner/repo", got ${JSON.stringify(repo)}`);
-  }
-  return [parts[0], parts[1]];
+function hasLabel(issue: GitHubIssue, name: string): boolean {
+  return labelNames(issue).includes(name);
 }
 
-function normalizeMention(mention: string): string {
-  const trimmed = mention.trim();
-  if (trimmed === "") return "";
-  return trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
+function withRecoveredLabels(issue: GitHubIssue): string[] {
+  return Array.from(new Set([...labelNames(issue), HEALTH_ALERT_LABEL, HEALTH_RECOVERED_LABEL]));
+}
+
+function nextRepeatAt(raisedAt: number, lastNotifiedAt: number, repeatS: readonly number[]): number {
+  const last = repeatS[repeatS.length - 1]!;
+  const sent = Math.max(0, (lastNotifiedAt - raisedAt) / 1000);
+  const next = sent < last ? Math.min(...repeatS.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
+  return raisedAt + next * 1000;
 }
 
 async function probeFactory(
@@ -101,44 +108,77 @@ async function probeFactory(
 }
 
 export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckResult> {
-  const [owner, repo] = splitRepo(cfg.alertsRepo);
+  const [owner, repo] = splitRepo(cfg.alertsRepo, "alertsRepo");
   const repoPath = (suffix: string) => `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${suffix}`;
   const staleMs = cfg.staleMs ?? DEFAULT_STALE_MS;
+  const repeatS = cfg.repeatS ?? DEFAULT_REPEAT_S;
   const fetchFn = cfg.fetchFn ?? fetch;
   const now = cfg.now();
   if (typeof cfg.botLogin !== "string" || cfg.botLogin.trim() === "") {
     throw new Error("HealthCheckConfig.botLogin must be non-empty");
   }
   const creator = `&creator=${encodeURIComponent(cfg.botLogin)}`;
+  const label = `&labels=${encodeURIComponent(HEALTH_ALERT_LABEL)}`;
 
   const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn, cfg.accessHeaders);
-  const openIssues = await cfg.auth.paginate<GitHubIssue>(
-    repoPath(`/issues?state=open&per_page=100${creator}`),
-    (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
+  const openRaw = await cfg.auth.call<unknown>(
+    "GET",
+    repoPath(`/issues?state=open${label}${creator}&per_page=10`),
+    undefined,
+    [200],
   );
-  const existing = openIssues.find((i) => isOwnAlert(i, cfg.botLogin));
+  const openIssues = Array.isArray(openRaw) ? (openRaw as GitHubIssue[]) : [];
+  const existing = openIssues.find((i) => isOwnIssue(i, HEALTH_ALERT_TITLE, cfg.botLogin));
+
+  const latestClosed = async (): Promise<GitHubIssue | undefined> => {
+    const raw = await cfg.auth.call<unknown>(
+      "GET",
+      repoPath(`/issues?state=closed${label}${creator}&sort=created&direction=desc&per_page=1`),
+      undefined,
+      [200],
+    );
+    const closed = Array.isArray(raw) ? (raw as GitHubIssue[]) : [];
+    return closed.find((i) => isOwnIssue(i, HEALTH_ALERT_TITLE, cfg.botLogin));
+  };
 
   if (!probe.ok) {
     if (existing !== undefined) {
+      const raisedAt = typeof existing.created_at === "string" ? Date.parse(existing.created_at) : NaN;
+      if (Number.isFinite(raisedAt) && repeatS.length > 0 && now >= nextRepeatAt(raisedAt, raisedAt, repeatS)) {
+        let lastNotifiedAt = raisedAt;
+        if ((existing.comments ?? 0) > 0) {
+          const comments = await cfg.auth.paginate<GitHubComment>(
+            repoPath(`/issues/${existing.number}/comments?per_page=100`),
+            (body) => (Array.isArray(body) ? (body as GitHubComment[]) : []),
+          );
+          for (const c of comments) {
+            if (c.user?.login !== cfg.botLogin || typeof c.created_at !== "string") continue;
+            const ts = Date.parse(c.created_at);
+            if (Number.isFinite(ts) && ts > lastNotifiedAt) lastNotifiedAt = ts;
+          }
+        }
+        if (now >= nextRepeatAt(raisedAt, lastNotifiedAt, repeatS)) {
+          const ping = normalizeMention(cfg.mention);
+          const head = ping ? `${ping} ` : "";
+          await cfg.auth.call(
+            "POST",
+            repoPath(`/issues/${existing.number}/comments`),
+            { body: `${head}Factory still down.\n- reason: \`${probe.reason}\`\n- checked_at_ms: \`${now}\`` },
+            [201],
+          );
+          return { status: "down", action: "reminded", issue_number: existing.number, reason: probe.reason };
+        }
+      }
       return { status: "down", action: "already-open", issue_number: existing.number, reason: probe.reason };
     }
-    // If the owner already closed an alert for this same stale-tick_at outage, do not reopen every 5 min.
-    if (probe.tickAt !== null) {
-      const closedIssues = await cfg.auth.paginate<GitHubIssue>(
-        repoPath(`/issues?state=closed&per_page=100${creator}`),
-        (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
-      );
-      const acked = closedIssues.find((i) => {
-        if (!isOwnAlert(i, cfg.botLogin) || typeof i.closed_at !== "string") return false;
-        const closedMs = Date.parse(i.closed_at);
-        // Recovery closes only happen while tick_at is still fresh (closedMs <= tickAt + staleMs);
-        // an owner closing an outage alert always happens after the outage started (> tickAt + staleMs).
-        return Number.isFinite(closedMs) && closedMs > probe.tickAt! + staleMs;
-      });
-      if (acked !== undefined) {
-        return { status: "down", action: "acked", issue_number: acked.number, reason: probe.reason };
-      }
+
+    // Owner close holds across every down case (unreachable, HTTP error, stale tick_at)
+    // until the factory has been seen healthy again (which stamps HEALTH_RECOVERED_LABEL).
+    const latest = await latestClosed();
+    if (latest !== undefined && !hasLabel(latest, HEALTH_RECOVERED_LABEL)) {
+      return { status: "down", action: "acked", issue_number: latest.number, reason: probe.reason };
     }
+
     const ping = normalizeMention(cfg.mention);
     const body = [
       ...(ping ? [ping, ""] : []),
@@ -149,7 +189,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
     const created = await cfg.auth.call<GitHubIssue>(
       "POST",
       repoPath("/issues"),
-      { title: HEALTH_ALERT_TITLE, body },
+      { title: HEALTH_ALERT_TITLE, body, labels: [HEALTH_ALERT_LABEL] },
       [201],
     );
     return { status: "down", action: "opened", issue_number: created.number, reason: probe.reason };
@@ -165,10 +205,22 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
     await cfg.auth.call(
       "PATCH",
       repoPath(`/issues/${existing.number}`),
-      { state: "closed" },
+      { state: "closed", labels: withRecoveredLabels(existing) },
       [200],
     );
     return { status: "up", action: "closed", issue_number: existing.number };
+  }
+
+  // If the owner previously closed an alert during an outage, mark it recovered now
+  // that the factory is healthy again so a future outage will open a fresh alert.
+  const latest = await latestClosed();
+  if (latest !== undefined && !hasLabel(latest, HEALTH_RECOVERED_LABEL)) {
+    await cfg.auth.call(
+      "PATCH",
+      repoPath(`/issues/${latest.number}`),
+      { labels: withRecoveredLabels(latest) },
+      [200],
+    );
   }
 
   return { status: "up", action: "ok", issue_number: null };

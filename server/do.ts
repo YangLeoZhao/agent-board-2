@@ -309,9 +309,35 @@ export class Factory {
         await exportIncremental(this.x.db, cfg.bucket, this.now());
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
+        for (const r of this.x.db.exec(
+          "SELECT id FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL",
+        )) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultResolved",
+            payload: { fault: r.id as FaultId },
+          });
+        }
       } catch (err) {
         this.lastExportError = err instanceof Error ? err.message : String(err);
         this.exportAt = this.now() + ALERT_RETRY_MS;
+        if (
+          this.x.db.exec(
+            "SELECT 1 FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL LIMIT 1",
+          ).length === 0
+        ) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultRaised",
+            payload: { class: "export-failed", subject: "factory", detail: { error: this.lastExportError } },
+          });
+        }
       } finally {
         this.exporting = false;
       }
@@ -418,6 +444,7 @@ export class Factory {
       ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
+      ...(this.exportCfg !== null && !this.exporting ? [this.exportAt] : []),
     ];
     return Math.max(now, Math.min(...times));
   }
