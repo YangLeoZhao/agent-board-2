@@ -133,6 +133,12 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(\E j \in Jobs: Expire(j))
         /\ WF_vars(\E m \in Msgs: Deliver(m))
 
+\* Negative control: without fairness on Expire, a crashed runner's lease never expires.
+SpecNoExpire == /\ Init /\ [][Next]_vars
+                /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+                /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
+                /\ WF_vars(\E m \in Msgs: Deliver(m))
+
 (* --------------------------- properties --------------------------------- *)
 
 OneLiveHolder == \A j \in Jobs:
