@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
-import { describe, expect, test } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { tempDir } from "./temp.ts";
 
 const ROOT = resolve(new URL("../..", import.meta.url).pathname);
 const SCRIPT = resolve(ROOT, "scripts/ci-key.sh");
@@ -44,5 +46,59 @@ describe("scripts/ci-key.sh", () => {
     expect(inputs).toContain("scripts/tlc-graphs.sh");
     expect(inputs).not.toContain("core/ticket.ts");
     expect(inputs).not.toContain("server/");
+  });
+
+  test("trust-markers rejects any range touching scripts/ci-key.sh or .github/ even if later restored, and trusts server/-only ranges (#140)", () => {
+    const dir = tempDir("ci-key-trust-");
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      }).trim();
+    const trust = (base: string, head: string) =>
+      spawnSync("bash", [SCRIPT, "trust-markers", base, head], { cwd: dir, encoding: "utf8" }).status;
+
+    git("init", "-q");
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: ci\n");
+    writeFileSync(join(dir, "scripts/ci-key.sh"), "#!/usr/bin/env bash\n");
+    writeFileSync(join(dir, "server/a.ts"), "export const a = 1;\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+
+    // 1. Server-only commit -> trusted (exit 0).
+    writeFileSync(join(dir, "server/a.ts"), "export const a = 2;\n");
+    git("commit", "-q", "-am", "server only");
+    const serverHead = git("rev-parse", "HEAD");
+    expect(trust(base, serverHead)).toBe(0);
+
+    // 2. Commit touching scripts/ci-key.sh, then a second commit restoring it -> still untrusted (exit 1).
+    git("checkout", "-q", base);
+    writeFileSync(join(dir, "scripts/ci-key.sh"), "#!/usr/bin/env bash\n# tampered\n");
+    git("commit", "-q", "-am", "touch ci-key");
+    writeFileSync(join(dir, "scripts/ci-key.sh"), "#!/usr/bin/env bash\n");
+    git("commit", "-q", "-am", "restore ci-key");
+    const ciKeyRestored = git("rev-parse", "HEAD");
+    expect(trust(base, ciKeyRestored)).toBe(1);
+
+    // 3. Commit touching .github/workflows/ci.yml, then a second commit restoring it -> still untrusted (exit 1).
+    git("checkout", "-q", base);
+    writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: tampered\n");
+    git("commit", "-q", "-am", "touch workflow");
+    writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: ci\n");
+    git("commit", "-q", "-am", "restore workflow");
+    const ghRestored = git("rev-parse", "HEAD");
+    expect(trust(base, ghRestored)).toBe(1);
   });
 });

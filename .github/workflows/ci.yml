@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       # Content-hash pass marker (issue #98): exhaustive TLC depends only on
       # spec/, the TLC scripts/lock, Java version, and this workflow. GitHub
       # scopes caches by ref (PR caches are isolated; main caches are visible
@@ -23,7 +25,18 @@ jobs:
           hash=$(scripts/ci-key.sh model-check)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
           echo "model-check input hash: $hash"
-      - id: pass-cache
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if scripts/ci-key.sh trust-markers "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"; then
+              echo "trust=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "trust=false" >> "$GITHUB_OUTPUT"
+              echo "::notice title=model-check::pass markers disabled - a commit in this PR touched .github/ or scripts/ci-key.sh"
+            fi
+          else
+            echo "trust=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.key.outputs.trust == 'true'
+        id: pass-cache
         uses: actions/cache/restore@v4
         with:
           path: .ci-pass/model-check
@@ -71,6 +84,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - id: key
         run: |
           hash=$(scripts/ci-key.sh conformance)
@@ -79,7 +94,18 @@ jobs:
           echo "graph_hash=$graph_hash" >> "$GITHUB_OUTPUT"
           echo "conformance input hash: $hash"
           echo "conformance graph hash: $graph_hash"
-      - id: pass-cache
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if scripts/ci-key.sh trust-markers "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"; then
+              echo "trust=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "trust=false" >> "$GITHUB_OUTPUT"
+              echo "::notice title=conformance::pass markers disabled - a commit in this PR touched .github/ or scripts/ci-key.sh"
+            fi
+          else
+            echo "trust=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.key.outputs.trust == 'true'
+        id: pass-cache
         uses: actions/cache/restore@v4
         with:
           path: .ci-pass/conformance
