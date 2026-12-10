@@ -12,7 +12,7 @@
 // `model` the session and what it produced, `push` the commit, the push and
 // the pull request. A failed session is `model` if the probe then passes and
 // `account` if it fails (account.ts). The token in the tree, the note or the
-// findings fails the job as `model`, before anything is committed or sent.
+// findings fails the job as `model` with `leak`, before anything is committed or sent.
 
 import { createHash } from "node:crypto";
 import { constants as C } from "node:fs";
@@ -22,7 +22,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
-import { holdsToken, LEAK_NOTE, probe } from "./account.ts";
+import { holdsToken, LEAKED, probe } from "./account.ts";
 import { runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -48,11 +48,13 @@ export class LeaseLost extends Error {}
 class StepFailed extends Error {
   readonly step: BuildFailedStep;
   readonly outcome: Outcome | null;
+  readonly leak: boolean;
 
-  constructor(step: BuildFailedStep, cause: unknown, outcome: Outcome | null = null) {
+  constructor(step: BuildFailedStep, cause: unknown, outcome: Outcome | null = null, leak = false) {
     super(`${step}: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.step = step;
     this.outcome = outcome;
+    this.leak = leak;
   }
 }
 
@@ -173,7 +175,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const ignored = await ignoredPaths(git);
       const after = await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel));
       if (await treeHoldsToken(git.dir, before, after, d.modelToken) || holdsToken(outcome.note ?? "", d.modelToken)) {
-        throw new StepFailed("model", "the token is in the session's output", { ...outcome, note: LEAK_NOTE });
+        throw new StepFailed("model", "the token is in the session's output", outcome, true);
       }
       const changed = changes(before, after);
       const { max_files, max_bytes } = inputs.limits;
@@ -202,7 +204,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    return { ...buildResult(inputs, null, null, e.outcome), failed_step: e.step };
+    return { ...buildResult(inputs, null, null, e.outcome), failed_step: e.step, ...(e.leak ? LEAKED : {}) };
   }
 }
 
@@ -317,8 +319,8 @@ function sealed<R extends BuildResult | ReviewResult>(d: JobDeps, r: R): R {
   if (![r.note ?? "", ...findings].some((t) => holdsToken(t, d.modelToken))) return r;
   d.log?.(`runner: J${d.grant.job}: the model token is in the session's output; it is not sent`);
   return "findings" in r
-    ? { ...r, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE }
-    : { ...r, failed_step: "model", note: LEAK_NOTE };
+    ? { ...r, verdict: null, findings: [], ...LEAKED }
+    : { ...r, ...LEAKED };
 }
 
 // The paths, link targets and contents of every file the session added or changed.

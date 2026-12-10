@@ -459,12 +459,12 @@ describe("health-worker (issue #24, #145)", () => {
       healthWorker.scheduled(
         { scheduledTime: getNow() },
         {
-          FACTORY_URL: "https://factory.test",
+          FACTORY: { fetch: (u: string, i?: RequestInit) => globalThis.fetch(u, i) },
           ALERTS_REPO: "owner/alerts",
           ALERTS_MENTION: "@YangLeoZhao",
           REVIEWER_APP_ID: "2",
           REVIEWER_INSTALLATION_ID: "20",
-          REVIEWER_PRIVATE_KEY_PEM: PEM,
+          REVIEWER_APP_KEY: { get: async () => PEM },
           REVIEWER_BOT_LOGIN: undefined as unknown as string,
         },
       ),
@@ -484,12 +484,12 @@ describe("health-worker (issue #24, #145)", () => {
       await healthWorker.scheduled(
         { scheduledTime: getNow() },
         {
-          FACTORY_URL: "https://factory.test",
+          FACTORY: { fetch: (u: string, i?: RequestInit) => globalThis.fetch(u, i) },
           ALERTS_REPO: "owner/alerts",
           ALERTS_MENTION: "@YangLeoZhao",
           REVIEWER_APP_ID: "2",
           REVIEWER_INSTALLATION_ID: "20",
-          REVIEWER_PRIVATE_KEY_PEM: PEM,
+          REVIEWER_APP_KEY: { get: async () => PEM },
           REVIEWER_BOT_LOGIN: "custom-reviewer[bot]",
         },
       );

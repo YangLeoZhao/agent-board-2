@@ -56,8 +56,30 @@ case "$mode" in
       git ls-tree -r HEAD -- core/test | awk '$4 ~ /\.cfg$/'
     }
     ;;
+  trust-markers)
+    base="${2:-}"
+    head_ref="${3:-}"
+    if [ -z "$base" ] || [ -z "$head_ref" ]; then
+      echo "usage: $0 trust-markers <base> <head>" >&2
+      exit 2
+    fi
+    # Untrusted if any commit in base..head touched .github/ or scripts/ci-key.sh
+    # (even if a later commit or merged topic branch restored it). Fail closed if git log fails.
+    if ! touched=$(git log --full-history -c --format= --name-only "${base}..${head_ref}" -- .github scripts/ci-key.sh); then
+      exit 1
+    fi
+    if [ -n "$touched" ]; then
+      exit 1
+    fi
+    # A merge resolving a watched path to the PR side shows in no -c listing; catch it by the net
+    # diff from the merge base, so edits on main alone do not count against an unsynced PR.
+    if ! git diff --quiet "${base}...${head_ref}" -- .github scripts/ci-key.sh; then
+      exit 1
+    fi
+    exit 0
+    ;;
   *)
-    echo "usage: $0 <model-check|conformance|graph> [--inputs]" >&2
+    echo "usage: $0 <model-check|conformance|graph|trust-markers> [--inputs|<base> <head>]" >&2
     exit 2
     ;;
 esac

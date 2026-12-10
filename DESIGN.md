@@ -113,13 +113,13 @@ Neither can push to main.
 **Job contract.** The runner, not the model, writes the result:
 
 - build: `{pushed: sha|null, pr_number: n|null,
-  failed_step: "clone"|"model"|"account"|"push"|null, note, usage}`
+  failed_step: "clone"|"model"|"account"|"push"|null, note, usage, leak?: true}`
 - review: `{sha, verdict: "approve"|"changes"|null, findings: [{path, line, text}],
-  failed_step: "clone"|"model"|"account"|null, note, usage}`
+  failed_step: "clone"|"model"|"account"|null, note, usage, leak?: true}`
 
-The failure class comes from the mechanical step that failed, never from prose.
-`note` is the session's last message, shown to the owner and never parsed.
-`usage` is the session's token counts, a metric that limits nothing.
+The failure class comes from the mechanical step that failed, never from prose. `note` is
+the session's last message, shown to the owner, never parsed; `usage`, token counts, limits
+nothing. `leak`, with `model`: the runner found the model token, and the server raises `token-leak`.
 
 ## Spec to code
 

@@ -1,16 +1,18 @@
 # The Worker and its one Durable Object, the factory's single writer (server/do.ts).
 # `main` routes every request to the object and exports it as FactoryObject
-# (server/worker.ts). Its secrets: ACCESS_ISSUER, ACCESS_AUD, OWNER_EMAIL and
-# OWNER_TOKEN_HASH. server/workerd.test.ts and server/worker.test.ts run it in
-# workerd with this file's date, flags and class name.
+# (server/worker.ts). server/workerd.test.ts, server/worker.test.ts and
+# server/deploy.test.ts run it in workerd with this file's date, flags, class name and
+# bindings; server/prod/wiring.ts checks each binding and names any that is missing.
+# Its Worker secrets, set with `wrangler secret put`: ACCESS_ISSUER, ACCESS_AUD,
+# OWNER_EMAIL and OWNER_TOKEN_HASH. Deploy with scripts/deploy/deploy.sh.
 name = "agent-board-2"
 main = "server/worker.ts"
 compatibility_date = "2026-07-01"
 compatibility_flags = ["nodejs_compat"] # core/step.ts hashes with node:crypto
 
-[[rules]] # the status page's script is served as text (server/page.ts), as .html files are by default
+[[rules]] # served or hashed as text: the status page's script (server/page.ts), the config and prompts (server/prod/wiring.ts)
 type = "Text"
-globs = ["**/page/page.js"]
+globs = ["**/page/page.js", "**/factory.deploy.json", "**/prompts/*.md"]
 fallthrough = true
 
 [[durable_objects.bindings]]
@@ -20,3 +22,36 @@ class_name = "FactoryObject"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["FactoryObject"]
+
+# The two Apps of research/setup-record.md, step 1.3.
+[vars]
+BUILDER_APP_ID = "6086318"
+BUILDER_INSTALLATION_ID = "189734175"
+REVIEWER_APP_ID = "6086491"
+REVIEWER_INSTALLATION_ID = "189738916"
+REVIEWER_BOT_LOGIN = "factory-reviewer-ylz[bot]"
+
+# The export of `events` (server/export.ts). The bucket is made once: scripts/deploy/deploy.sh.
+[[r2_buckets]]
+binding = "EXPORTS"
+bucket_name = "agent-board-2-exports"
+
+# Cloudflare's Secrets Store: each value is read with `await get()`, never as a string.
+# Setup record 1.3 has the builder key as `builder-app-key` and the reviewer's as "Reviewer
+# app key", which the store cannot hold (names are letters, digits, `-` and `_`): the
+# reviewer's is taken to be `reviewer-app-key` until scripts/deploy/deploy.sh check reads
+# the store's listing, which every name here must match before deploying.
+[[secrets_store_secrets]]
+binding = "BUILDER_APP_KEY"
+store_id = "STORE_ID"
+secret_name = "builder-app-key"
+
+[[secrets_store_secrets]]
+binding = "REVIEWER_APP_KEY"
+store_id = "STORE_ID"
+secret_name = "reviewer-app-key"
+
+[[secrets_store_secrets]]
+binding = "WEBHOOK_SECRET"
+store_id = "STORE_ID"
+secret_name = "factory-webhook-secret"

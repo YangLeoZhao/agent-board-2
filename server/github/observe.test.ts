@@ -47,7 +47,7 @@ function makeServer(routes: Record<string, FakeRoute | ((url: string, init?: Req
   };
   const auth = new AppAuth(
     { appId: "1", installationId: "1", privateKeyPem: privateKey },
-    { api: "https://api.example", fetch: fakeFetch },
+    { api: "https://api.example", fetch: fakeFetch, clock: { now: () => Date.now() } },
   );
   return { auth, calls };
 }
