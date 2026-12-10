@@ -56,7 +56,7 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
 
   test("a lease grant missing a field the runner reads is no answer", async () => {
     body = withField("inputs.branch", undefined);
-    await expect(server().lease({ limited: false })).rejects.toThrow(/inputs\.branch/);
+    await expect(server().lease({ limited: false, config_hash: "c" })).rejects.toThrow(/inputs\.branch/);
   });
 
   test("a heartbeat reply with a field of the wrong type is no answer", async () => {
@@ -72,7 +72,7 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
 
   test("well-formed replies come back exactly as sent", async () => {
     body = { ...grant(), head_at_lease: SHA, extra: 1 };
-    expect(await server().lease({ limited: false })).toEqual(body);
+    expect(await server().lease({ limited: false, config_hash: "c" })).toEqual(body);
     body = { live: true, github: { token: "ghs_y", expires: 1 } };
     expect(await server().heartbeat({ job: 40, token: 91 })).toEqual(body);
     body = { accepted: false, reason: "stale-token" };
@@ -95,7 +95,7 @@ async function serving(status: number, body?: object): Promise<HttpServer> {
 
 describe("HttpServer's status codes", () => {
   test("a 204 to a lease request is no work", async () => {
-    expect(await (await serving(204)).lease({ limited: false })).toBeNull();
+    expect(await (await serving(204)).lease({ limited: false, config_hash: "c" })).toBeNull();
   });
 
   test.each([500, 401, 404])("a %i is no answer, even with a body that reads as one", async (status) => {
@@ -118,7 +118,7 @@ describe("HttpServer's status codes", () => {
       http.close();
     });
     const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 400, heartbeat: 100, report: 100 });
-    expect(await s.lease({ limited: false })).toBeNull();
+    expect(await s.lease({ limited: false, config_hash: "c" })).toBeNull();
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
     await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
   });
@@ -132,7 +132,7 @@ describe("HttpServer's status codes", () => {
       silent.close();
     });
     const s = new HttpServer(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 200, heartbeat: 200, report: 200 });
-    await expect(s.lease({ limited: false })).rejects.toThrow(/timeout/);
+    await expect(s.lease({ limited: false, config_hash: "c" })).rejects.toThrow(/timeout/);
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
     await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
   });

@@ -365,7 +365,7 @@ describe("faultEvents", () => {
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
     factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], runners: Object.values(w.state.runners),
-    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), ...over,
+    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
     id: 1, class: "parked", subject: "T1", detail: {}, raised_seq: 5, acked_seq: null, resolved_seq: null,
@@ -505,8 +505,11 @@ describe("faultEvents", () => {
     const w = await new World().start(2);
     await w.send("MainObserved", w.github.main, "github");
     const t1 = await w.create();
+    const t2 = await w.create();
     await w.approve(t1);
+    await w.approve(t2);
     const tok1 = await w.lease(t1, 1);
+    const tok2 = await w.lease(t2, 1);
     const note1 = "Usage limit reached. Your limit will reset at 7pm (UTC).";
     await w.send("JobReported", {
       job: w.ticket(t1).job_id!, token: tok1, runner: 1,
@@ -520,17 +523,16 @@ describe("faultEvents", () => {
     expect(open1).toHaveLength(1);
     expect(open1[0]).toMatchObject({ class: "model-account", subject: "R1", detail: { runner: 1, note: note1 } });
 
-    // A second account result while the fault is open does not raise a second fault.
-    const t2 = await w.create();
-    await w.approve(t2);
-    const tok2 = await w.lease(t2, 2);
+    // A second accepted account result from the SAME runner while its fault is open leaves one fault with detail unchanged.
     await w.send("JobReported", {
-      job: w.ticket(t2).job_id!, token: tok2, runner: 2,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "second runner note", usage: null },
+      job: w.ticket(t2).job_id!, token: tok2, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "second note from R1", usage: null },
       observation: null, diff: null,
-    }, "runner:2");
+    }, "runner:1");
     await w.alarm();
-    expect(Object.values(w.state.faults).filter((f) => f.class === "model-account" && f.subject === "R1")).toHaveLength(1);
+    const afterSecond = Object.values(w.state.faults).filter((f) => f.class === "model-account" && f.subject === "R1");
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond[0]!.detail).toEqual({ runner: 1, note: note1 });
 
     // After R1 recovers and hits a new account limit with a note over the bound, the new fault carries the truncated note.
     await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
@@ -563,6 +565,98 @@ describe("faultEvents", () => {
     await fInit.start();
     rebuild(w.db, fresh, ENV);
     expect(dump(fresh)).toBe(dump(w.db));
+  });
+
+  test("model-account note comes only from the current episode and accepted account reports of that runner (#137)", async () => {
+    const w = await new World().start(2);
+    await w.send("MainObserved", w.github.main, "github");
+
+    // 1. Accepted account report in episode 1 -> fault carries note.
+    const t1 = await w.create();
+    await w.approve(t1);
+    const tok1 = await w.lease(t1, 1);
+    await w.send("JobReported", {
+      job: w.ticket(t1).job_id!, token: tok1, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "resets Monday 7pm", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep1 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep1.detail).toEqual({ runner: 1, note: "resets Monday 7pm" });
+
+    // Recover, then hit a new limit episode with NO new accepted report -> must NOT reuse episode 1's note.
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    expect(w.state.faults[ep1.id]!.resolved_seq).not.toBe(null);
+
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep2 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep2.detail).toEqual({ runner: 1 });
+
+    // 2. Refused (stale-token) account report in episode 3 must NOT populate the note.
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const t2 = await w.create();
+    await w.approve(t2);
+    const tok2 = await w.lease(t2, 1);
+    const job2 = w.ticket(t2).job_id!;
+    await w.send("JobReported", {
+      job: job2, token: tok2 + 999, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "stale-token note", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep3 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep3.detail).toEqual({ runner: 1 });
+
+    // Finish job2 cleanly, recover R1.
+    await w.send("JobReported", {
+      job: job2, token: tok2, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "model", note: "non-account error", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+
+    // 3. Another runner's (R2) accepted account report must NOT leak into R1's fault.
+    const t3 = await w.create();
+    await w.approve(t3);
+    const tok3 = await w.lease(t3, 2);
+    await w.send("JobReported", {
+      job: w.ticket(t3).job_id!, token: tok3, runner: 2,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "runner 2 reset time", usage: null },
+      observation: null, diff: null,
+    }, "runner:2");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep4 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep4.detail).toEqual({ runner: 1 });
+
+    // 4. Same runner: accepted account report followed by a later accepted non-account report in the same episode
+    //    must still pick the account report's note (not the non-account report's note).
+    await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const t4 = await w.create();
+    await w.approve(t4);
+    const tok4 = await w.lease(t4, 1);
+    await w.send("JobReported", {
+      job: w.ticket(t4).job_id!, token: tok4, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "real episode 5 note", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    const tok5 = await w.lease(t4, 1);
+    await w.send("JobReported", {
+      job: w.ticket(t4).job_id!, token: tok5, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "model", note: "later non-account crash", usage: null },
+      observation: null, diff: null,
+    }, "runner:1");
+    await w.send("RunnerLimited", { runner: 1 }, "runner:1");
+    await w.alarm();
+    const ep5 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
+    expect(ep5.detail).toEqual({ runner: 1, note: "real episode 5 note" });
   });
 
 });

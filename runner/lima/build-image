@@ -36,7 +36,7 @@ cleanup # a leftover from an earlier, failed build
 limactl create --name "$NAME" "$HERE/build-template.yaml"
 limactl start "$NAME"
 
-for f in provision-image.sh allowed-hosts.txt factory-net.sh factory-net.service; do
+for f in provision-image.sh allowed-hosts.txt factory-net.sh factory-net.service sshd-agent.conf; do
   limactl copy "$HERE/$f" "$NAME:/tmp/$f"
 done
 limactl copy "$HOME/.lima/_config/user.pub" "$NAME:/tmp/factory-agent.pub"
