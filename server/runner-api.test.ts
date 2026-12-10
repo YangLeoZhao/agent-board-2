@@ -956,9 +956,13 @@ describe("a report with leak", () => {
       expect(await report(job, token, sent)).toEqual({ accepted: true });
       await w.alarm();
       const fault = leaks(w)[0]!;
+      // Each as stored, and each string in it as itself: a JSON-escaped form is escaped again in the JSON.
+      const strings = (v: unknown): string[] =>
+        typeof v === "string" ? [v] : typeof v === "object" && v !== null ? Object.values(v).flatMap(strings) : [];
+      const text = (v: unknown) => [JSON.stringify(v), ...strings(v)].join("\n");
       const seen: [string, string][] = [
-        ["fault", JSON.stringify(fault)], ["events", JSON.stringify(w.events())], ["effects", JSON.stringify(w.effects())],
-        ["alert body", formatFaultBody(fault, "@owner")], ["alerts sent", JSON.stringify(w.alerts.sent)], ["log", lines.join("\n")],
+        ["fault", text(fault)], ["events", text(w.events())], ["effects", text(w.effects())],
+        ["alert body", formatFaultBody(fault, "@owner")], ["alerts sent", text(w.alerts.sent)], ["log", lines.join("\n")],
       ];
       expect(seen.filter(([, text]) => holdsToken(text, FAKE)).map(([where]) => where)).toEqual([]);
     } finally {
