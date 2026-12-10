@@ -22,11 +22,25 @@ export function envFor(configText: string): Env {
   return { config: parsed.config, prompts: { build: { file: "prompts/build.md", hash: hash("prompts/build.md") }, review: { file: "prompts/review.md", hash: hash("prompts/review.md") } } };
 }
 
-// The event log as `replayLoggedEvents` reads it, through the owner's read-only query.
-export async function logRows(o: Owner): Promise<LoggedEventRow[]> {
-  const res = await o.call("POST", "/factory/sql", { sql: "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq" });
-  if (res.status !== 200 || res.body.truncated) throw new Error(`the event log could not be read whole: ${res.status}`);
-  return res.body.rows as LoggedEventRow[];
+// The event log as `replayLoggedEvents` reads it, through the owner's read-only query: in pages
+// under its row cap, up to the last event when the read began, so a long history is read whole.
+export async function logRows(o: Owner, page = 5000): Promise<LoggedEventRow[]> {
+  const q = async (sql: string, params: number[]) => {
+    const res = await o.call("POST", "/factory/sql", { sql, params });
+    if (res.status !== 200 || res.body.truncated) throw new Error(`the event log could not be read: ${res.status}`);
+    return res.body.rows as Record<string, unknown>[];
+  };
+  const last = ((await q("SELECT COALESCE(MAX(seq), 0) AS last FROM events", []))[0]!.last as number);
+  const rows: LoggedEventRow[] = [];
+  while ((rows.at(-1)?.seq ?? 0) < last) {
+    const got = (await q(
+      `SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ${page}`,
+      [rows.at(-1)?.seq ?? 0, last],
+    )) as unknown as LoggedEventRow[];
+    if (got.length === 0) break;
+    rows.push(...got);
+  }
+  return rows;
 }
 
 export async function replays(o: Owner, env: Env, given?: readonly LoggedEventRow[]): Promise<{ events: number; tickets: number }> {

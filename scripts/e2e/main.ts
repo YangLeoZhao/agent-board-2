@@ -53,11 +53,17 @@ async function main(): Promise<number> {
         w.log(`FAIL §${s.id} ${s.title} (round ${round}): ${(e as Error).message}`);
       }
     }
-    // The rows replayed are the ones saved: what replayLoggedEvents reads, again, later.
-    const rows = await logRows(w.owner);
-    writeFileSync(join(dir, `events-round-${round}.json`), JSON.stringify(rows));
-    const r = await replays(w.owner, envFor(configText), rows).then((x) => `replays: ${x.events} events, ${x.tickets} tickets, the same end state`, (e: Error) => (failed++, `REPLAY FAILED: ${e.message}`));
-    w.log(r);
+    // The rows replayed are the ones saved: what replayLoggedEvents reads, again, later. A failure
+    // to read or replay them is this round's, and the next round still runs.
+    try {
+      const rows = await logRows(w.owner);
+      writeFileSync(join(dir, `events-round-${round}.json`), JSON.stringify(rows));
+      const x = await replays(w.owner, envFor(configText), rows);
+      w.log(`replays: ${x.events} events, ${x.tickets} tickets, the same end state`);
+    } catch (e) {
+      failed++;
+      w.log(`REPLAY FAILED (round ${round}): ${(e as Error).message}`);
+    }
   }
   w.log(`${failed === 0 ? "all passed" : `${failed} failed`}; logs in ${dir}`);
   return failed === 0 ? 0 : 1;

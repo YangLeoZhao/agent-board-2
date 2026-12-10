@@ -29,7 +29,9 @@ for (const s of SCENARIOS) {
 }
 
 test("the event log of every run above, saved as main.ts saves it, replays to the same end state", async () => {
-  const saved = JSON.parse(JSON.stringify(await logRows(stack.owner)));
+  const all = await logRows(stack.owner);
+  expect(await logRows(stack.owner, 7)).toEqual(all); // read in pages, the same log
+  const saved = JSON.parse(JSON.stringify(all));
   const r = await replays(stack.owner, envFor(stack.configText), saved);
   expect(r.tickets).toBeGreaterThanOrEqual(SCENARIOS.length);
 });
