@@ -57,7 +57,7 @@ jobs:
         run: |
           mkdir -p .ci-pass
           echo "${{ steps.key.outputs.hash }}" > .ci-pass/model-check
-      - if: steps.pass-cache.outputs.cache-hit != 'true'
+      - if: steps.key.outputs.trust == 'true' && steps.pass-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ci-pass/model-check
@@ -99,7 +99,7 @@ jobs:
               echo "trust=true" >> "$GITHUB_OUTPUT"
             else
               echo "trust=false" >> "$GITHUB_OUTPUT"
-              echo "::notice title=conformance::pass markers disabled - a commit in this PR touched .github/ or scripts/ci-key.sh"
+              echo "::notice title=conformance::pass markers and graph cache disabled - a commit in this PR touched .github/ or scripts/ci-key.sh"
             fi
           else
             echo "trust=true" >> "$GITHUB_OUTPUT"
@@ -113,7 +113,7 @@ jobs:
           lookup-only: true
       - if: steps.pass-cache.outputs.cache-hit == 'true'
         run: echo "::notice title=conformance::skipped - exact inputs already passed (${{ steps.key.outputs.hash }})"
-      - if: steps.pass-cache.outputs.cache-hit != 'true'
+      - if: steps.key.outputs.trust == 'true' && steps.pass-cache.outputs.cache-hit != 'true'
         id: graph-cache
         uses: actions/cache/restore@v4
         with:
@@ -135,7 +135,7 @@ jobs:
         run: npm ci
       - if: steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         run: scripts/tlc-graphs.sh
-      - if: steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+      - if: steps.key.outputs.trust == 'true' && steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .tlc/graph
@@ -146,7 +146,7 @@ jobs:
         run: |
           mkdir -p .ci-pass
           echo "${{ steps.key.outputs.hash }}" > .ci-pass/conformance
-      - if: steps.pass-cache.outputs.cache-hit != 'true'
+      - if: steps.key.outputs.trust == 'true' && steps.pass-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ci-pass/conformance

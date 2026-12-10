@@ -111,5 +111,36 @@ describe("scripts/ci-key.sh", () => {
     git("merge", "-q", "--no-ff", "topic-tamper", "-m", "merge topic");
     const mergedHead = git("rev-parse", "HEAD");
     expect(trust(base, mergedHead)).toBe(1);
+
+    // 5. Evil merge: only the merge commit itself edits ci.yml -> untrusted (exit 1).
+    git("checkout", "-q", "-b", "side", base);
+    writeFileSync(join(dir, "server/b.ts"), "export const b = 1;\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "side server");
+    git("checkout", "-q", "-b", "evil", serverHead);
+    git("merge", "-q", "--no-ff", "--no-commit", "side");
+    writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: evil\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "evil merge");
+    expect(trust(base, git("rev-parse", "HEAD"))).toBe(1);
+
+    // 6. Main changed ci.yml, the PR merged main in, base = new main tip -> main's change does not count (exit 0).
+    git("checkout", "-q", "-b", "main2", base);
+    writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: ci v2\n");
+    git("commit", "-q", "-am", "main changes workflow");
+    const main2 = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-b", "pr-synced", serverHead);
+    git("merge", "-q", "--no-ff", "main2", "-m", "merge main");
+    expect(trust(main2, git("rev-parse", "HEAD"))).toBe(0);
+
+    // 7. Merge resolving ci.yml to the PR side, undoing main's change -> untrusted (exit 1).
+    git("checkout", "-q", "-b", "pr-revert", serverHead);
+    git("merge", "-q", "--no-ff", "--no-commit", "main2");
+    git("checkout", serverHead, "--", ".github/workflows/ci.yml");
+    git("commit", "-q", "-m", "merge main, keep old workflow");
+    expect(trust(main2, git("rev-parse", "HEAD"))).toBe(1);
+
+    // 8. Unknown base sha -> fails closed (exit 1).
+    expect(trust("0".repeat(40), serverHead)).toBe(1);
   });
 });
