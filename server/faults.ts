@@ -150,6 +150,12 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
       (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
   },
+  // Raised on demand by Factory.scheduledExport when an export fails, and resolved
+  // on the next successful export. Acknowledging stops alerts without resolving it.
+  "export-failed": {
+    raise: () => [],
+    ended: () => false,
+  },
 };
 
 export type FaultEvent =
