@@ -491,13 +491,15 @@ export function tarOut(from: string, prune: readonly string[]): string {
 // none is left: a session that keeps forking still ends, within END_KILLS
 // rounds, or the exec fails. A zombie runs nothing and cannot be killed (the
 // ssh session's own sshd lingers as one until root's sshd reaps it), so it
-// does not count. The image masks the agent's user manager, so nothing
+// does not count; threads are counted one by one (-L), since a process whose
+// main thread has exited shows as a zombie while its other threads run. The image masks the agent's user manager, so nothing
 // restarts. Run as root after every exec.
 export const END_KILLS = 100;
 export const END_SESSION = [
   "loginctl terminate-user agent 2>/dev/null || true",
+  "pkill -KILL -u agent || true", // once whatever the count says: a zombie-led group is killed by its pid
   "i=0",
-  "while ps -u agent -o stat= | grep -qv '^Z'; do",
+  "while ps -L -u agent -o stat= | grep -qv '^Z'; do",
   `  [ "$i" -lt ${END_KILLS} ] || exit 1`,
   "  pkill -KILL -u agent || true",
   "  i=$((i + 1))",

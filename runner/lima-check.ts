@@ -223,7 +223,7 @@ async function nothingSurvives(sandbox: LimaSandbox): Promise<void> {
   const planted = await sandbox.exec(["/bin/sh", "-c", SURVIVORS], { cwd: sandbox.work, env, timeoutMs: 60_000 })
     .then((r) => r.stdout.trim(), (e: Error) => `exec failed: ${e.message}`);
   const size = async () => (await sandbox.rootShell(`stat -c %s ${sandbox.job}/survivor 2>/dev/null || echo 0`)).trim();
-  const left = (await sandbox.rootShell("ps -u agent -o stat= | grep -cv '^Z' || true")).trim();
+  const left = (await sandbox.rootShell("ps -L -u agent -o stat= | grep -cv '^Z' || true")).trim();
   const before = await size();
   await new Promise((r) => setTimeout(r, 2_000));
   const after = await size();
@@ -235,6 +235,17 @@ async function nothingSurvives(sandbox: LimaSandbox): Promise<void> {
   report("nothing a session started survives into the host's next ssh command", planted === "up" && left === "0" && before === after && next === nonce && unit === "none" && manager === "masked", {
     planted, agent_processes_after_exec: left, survivor_bytes: [before, after], next, unit, manager,
   });
+  // Alone, so that no other survivor makes the kill loop run: a process whose
+  // main thread has exited shows as a zombie while its worker thread writes.
+  const thread = "setsid nohup python3 -c \"import ctypes, threading, time; threading.Thread(target=lambda: [(open('/home/agent/job/thread', 'a').write('t'), time.sleep(0.2)) for _ in iter(int, 1)]).start(); time.sleep(0.3); ctypes.CDLL(None).pthread_exit(None)\" </dev/null >/dev/null 2>&1 & sleep 1; test -s /home/agent/job/thread && echo up";
+  const threadUp = await sandbox.exec(["/bin/sh", "-c", thread], { cwd: sandbox.work, env, timeoutMs: 60_000 })
+    .then((r) => r.stdout.trim(), (e: Error) => `exec failed: ${e.message}`);
+  const tsize = async () => (await sandbox.rootShell(`stat -c %s ${sandbox.job}/thread 2>/dev/null || echo 0`)).trim();
+  const t1 = await tsize();
+  await new Promise((r) => setTimeout(r, 2_000));
+  const t2 = await tsize();
+  const threads = (await sandbox.rootShell("ps -L -u agent -o stat= | grep -cv '^Z' || true")).trim();
+  report("a thread whose process's main thread has exited does not survive either", threadUp === "up" && t1 === t2 && threads === "0", { planted: threadUp, thread_bytes: [t1, t2], agent_threads_after_exec: threads });
   const timed = async (f: () => Promise<unknown>) => {
     const t = Date.now();
     const ok = await f().then(() => true, () => false);
