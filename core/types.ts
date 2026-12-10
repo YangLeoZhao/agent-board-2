@@ -450,7 +450,7 @@ export interface GitHubGrant {
 
 export interface LeaseRequest {
   limited: boolean;
-  config_hash?: Hash;
+  config_hash: Hash;
 }
 
 // The 200 answer to a lease request. No work is a 204 with no body.

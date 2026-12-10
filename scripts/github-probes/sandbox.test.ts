@@ -63,6 +63,7 @@ describe("each REST call the probes make", () => {
       [() => api.checkRuns("abc", "latest"), "GET", `${R}/commits/abc/check-runs?check_name=ci&filter=latest&per_page=100`, null],
       [() => api.checkRuns("abc", "all"), "GET", `${R}/commits/abc/check-runs?check_name=ci&filter=all&per_page=100`, null],
       [() => api.runsOfSuite(77), "GET", `${R}/actions/runs?check_suite_id=77`, null],
+      [() => api.runsForSha("abc"), "GET", `${R}/actions/runs?head_sha=abc&per_page=100`, null],
       [() => api.rerunFailed(88), "POST", `${R}/actions/runs/88/rerun-failed-jobs`, null],
       [() => api.cancelRun(88), "POST", `${R}/actions/runs/88/cancel`, null],
     ];

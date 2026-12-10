@@ -1,8 +1,10 @@
 // A streaming reader of the state graph TLC writes with -dump dot,actionlabels.
 // It reads one line at a time and never holds the file.
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { parseState, type TlaState } from "./tla.ts";
+
+export const graphExists = (path: string): boolean => existsSync(path);
 
 export type GraphItem =
   | { readonly kind: "state"; readonly id: string; readonly vars: TlaState; readonly initial: boolean }

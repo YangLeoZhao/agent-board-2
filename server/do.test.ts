@@ -112,6 +112,7 @@ describe("restarts lose nothing and duplicate nothing", () => {
         if (q.startsWith("UPDATE effects SET state = ?, result_seq")) throw new Error("died");
         return w.db.exec(q, p);
       },
+      iterate: (q, p) => w.db.iterate(q, p),
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(dying);
@@ -791,6 +792,7 @@ describe("a call that never settles, or work that throws, stops nothing else", (
         if (q.startsWith("INSERT INTO events") && p?.includes("EffectFailed")) throw new Error("disk full");
         return w.db.exec(q, p);
       },
+      iterate: (q, p) => w.db.iterate(q, p),
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(failing);
@@ -833,6 +835,7 @@ describe("a call that never settles, or work that throws, stops nothing else", (
         if (q.startsWith("UPDATE effects SET state = ?, result_seq") && p?.[2] === null && p[3] === e.id) throw new Error("died");
         return w.db.exec(q, p);
       },
+      iterate: (q, p) => w.db.iterate(q, p),
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(dying);
@@ -854,6 +857,7 @@ describe("a call that never settles, or work that throws, stops nothing else", (
         if (q.startsWith("INSERT INTO events") && p?.includes("LeaseExpired")) throw new Error("disk full");
         return w.db.exec(q, p);
       },
+      iterate: (q, p) => w.db.iterate(q, p),
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(failing);
@@ -969,6 +973,7 @@ describe("a call that never settles, or work that throws, stops nothing else", (
         if (/^\s*SELECT\b/i.test(q)) queries.push(q);
         return w.db.exec(q, p);
       },
+      iterate: (q, p) => w.db.iterate(q, p),
       transaction: (fn) => w.db.transaction(fn),
     };
     w.restart(spy);

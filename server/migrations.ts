@@ -93,13 +93,21 @@ const CREATE_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at    INTEGER NOT NULL
 )`;
 
-// Rejects any migration statement that rewrites or alters the append-only event log.
-// Adding an index on `events` is allowed; mutating or dropping the table/rows is not.
-const EVENTS_MUTATION = /^\s*(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO|REPLACE\s+INTO|DROP\s+TABLE|ALTER\s+TABLE)\s+(?:IF\s+EXISTS\s+)?["`[]?events["`\]]?\b/i;
+// Allowlist for migration statements that mention `events` or its append-only triggers.
+// Only creating an index on `events` is allowed; anything else naming `events` or `events_*` is refused.
+const NAMES_EVENTS = /\bevents(?:_\w*)?\b/i;
+const ALLOWED_EVENTS_STMT =
+  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?\w+["`\]]?\s+ON\s+["`[]?events["`\]]?\s*\([^;]+$/i;
 
 export function assertNoEventsRewrite(statement: string): void {
-  const stripped = statement.replace(/--[^\n]*/g, "").trim();
-  if (EVENTS_MUTATION.test(stripped)) {
+  const stripped = statement
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\n]*/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/;\s*$/, "")
+    .trim();
+  if (!NAMES_EVENTS.test(stripped)) return;
+  if (!ALLOWED_EVENTS_STMT.test(stripped)) {
     throw new Error(`Migration may not rewrite the events table: ${stripped.slice(0, 80)}`);
   }
 }
@@ -175,16 +183,6 @@ export function currentVersion(db: Sql): number {
   if (!hasTable) return 0;
   const row = db.exec("SELECT MAX(version) AS v FROM schema_migrations")[0];
   return typeof row?.v === "number" ? row.v : 0;
-}
-
-// Record all migrations up to `migrations`'s latest as applied on a freshly initialized database.
-export function stampLatest(db: Sql, now: Ts, migrations: readonly Migration[] = MIGRATIONS): void {
-  db.transaction(() => {
-    db.exec(CREATE_MIGRATIONS_TABLE);
-    for (const m of migrations) {
-      db.exec("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", [m.version, now]);
-    }
-  });
 }
 
 // Bring an existing database forward through `migrations`, then verify its schema matches `schema`.

@@ -218,7 +218,9 @@ class MockGitHubHttp {
       if (id === 999) return send(404, { message: "Not Found (commit status id)" });
       if (id === 998) return send(404, { message: "Not Found (unknown / permission error)" });
       if (id === 12) return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
-      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: "failure", check_suite: { id: 702 } });
+      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: null, check_suite: { id: 702 } });
+      if (id === 15) return send(200, { id, head_sha: HEAD_SHA, status: "queued", conclusion: null, check_suite: { id: 704 } });
+      if (id === 16) return send(200, { id, head_sha: "f".repeat(40), status: "in_progress", conclusion: null, check_suite: { id: 705 } });
       if (id === 14) return send(200, { id, head_sha: "f".repeat(40), status: "completed", conclusion: "failure", check_suite: { id: 703 } });
       return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
     }
@@ -497,10 +499,22 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     // 998 returns 404 on /check-runs and is NOT in /commits/{sha}/status -> must reject with 404.
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [998] })).rejects.toThrow(/404/);
 
-    // Only non-qualifying runs (other sha, in-progress, passing, or commit-status-only) -> must reject.
+    // Only non-qualifying runs (other sha, other-sha in-progress, passing, or commit-status-only) -> must reject.
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [14] })).rejects.toThrow(/no qualifying/);
-    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [13] })).rejects.toThrow(/no qualifying/);
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [16] })).rejects.toThrow(/no qualifying/);
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [12] })).rejects.toThrow(/no qualifying/);
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [999] })).rejects.toThrow(/no qualifying/);
+
+    // Named runs already in progress or queued on effect.sha count as rerun (no POST, no error) (#138).
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [13] })).resolves.toBeUndefined();
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [15] })).resolves.toBeUndefined();
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
+
+    // Mix of in-progress (13) and failed (10) reruns ONLY the failed suite (900).
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [13, 10] })).resolves.toBeUndefined();
+    const mixedReruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
+    expect(mixedReruns).toHaveLength(1);
+    expect(mixedReruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
 
     // Qualifying check run whose check_suite_id has no matching workflow run -> must reject.
     mock.workflowRuns = [];

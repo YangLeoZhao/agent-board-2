@@ -157,6 +157,8 @@ export class SimGitHub implements GitHubPort {
     return true;
   }
   sideFailUntil: Ts = 0; // a side permission is missing: status posts fail (design §12)
+  private readonly writeFailUntil = new Map<number, Ts>(); // by PR: its merge calls and branch updates fail, reads answer
+  writeOutageRate = 0; // the world's (world.ts)
 
   revokeSidePermission(durationMs: number): void {
     this.sideFailUntil = Math.max(this.sideFailUntil, this.clock.now() + durationMs);
@@ -169,6 +171,7 @@ export class SimGitHub implements GitHubPort {
   // The calls the fake failed on purpose since the last check, by `method:argument` (key()):
   // check.ts holds every failed effect attempt to one of them. And anything it did not expect.
   readonly injectedKeys = new Set<string>();
+  readonly writeCalls = new Map<string, number>(); // the merge calls and branch updates made since the last check, by key
   readonly unexpected: string[] = [];
 
   private unexpectedCall(msg: string): never {
@@ -183,6 +186,21 @@ export class SimGitHub implements GitHubPort {
     }
   }
 
+  // Now and then a write starts two minutes in which the PR's merge calls and branch updates fail and
+  // reads answer: such an effect must give up with a reading after its retries (design §12, ANSWER_BACKOFF_S).
+  private writeFails(key: string, pr: number): void {
+    const now = this.clock.now();
+    if (this.writeOutageRate > 0 && now >= (this.writeFailUntil.get(pr) ?? 0) && this.oncePerPr("write-outage", pr, this.writeOutageRate)) {
+      this.writeFailUntil.set(pr, now + 120_000);
+    }
+    if (now < (this.writeFailUntil.get(pr) ?? 0)) {
+      this.injectedKeys.add(key);
+      throw new SimFailure(`sim github: ${key} failed, reads answer`);
+    }
+  }
+
+  // Judged as the server makes the call, before this fake's own await: what the factory does while
+  // the call is out is not the call's (seed 3920: a reading halted it during the gate's await).
   private checkNotHalted(method: HaltedWriteCall["method"], arg: unknown): void {
     if (this.isHalted()) {
       this.haltedWriteCalls.push({ method, ts: this.clock.now(), arg });
@@ -234,9 +252,11 @@ export class SimGitHub implements GitHubPort {
 
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
     const key = `mergePr:${JSON.stringify(effect)}`;
-    await this.waitGate(key);
     this.checkNotHalted("mergePr", effect);
+    await this.waitGate(key);
+    this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
     this.maybeFail(key);
+    this.writeFails(key, effect.pr);
     const pr = this.prs.get(effect.pr);
     if (pr === undefined) this.unexpectedCall(`sim github: no PR ${effect.pr}`);
     if (pr.merged && pr.head_sha === effect.sha && pr.merge_sha !== null) {
@@ -299,11 +319,13 @@ export class SimGitHub implements GitHubPort {
 
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
     const key = `updateBranch:${JSON.stringify(effect)}`;
-    await this.waitGate(key);
     this.checkNotHalted("updateBranch", effect);
+    await this.waitGate(key);
+    this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.head_sha);
     if (pr === undefined) this.unexpectedCall(`sim github: no PR for ticket ${effect.ticket}`);
+    this.writeFails(key, pr.pr_number);
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
       return { outcome: "error", sha: null, observation: this.observationOf(pr) };
     }
@@ -336,8 +358,8 @@ export class SimGitHub implements GitHubPort {
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const key = `rerunCi:${JSON.stringify(effect)}`;
-    await this.waitGate(key);
     this.checkNotHalted("rerunCi", effect);
+    await this.waitGate(key);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.sha);
     if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha) {

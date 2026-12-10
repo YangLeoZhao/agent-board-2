@@ -16,7 +16,7 @@ import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
 import { byId, factoryRow, type Env } from "../store.ts";
 import {
   cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
-  missingTicketActions, REST_PHASES, type TicketAction,
+  missingTicketActions, REST_PHASES, unalerted, type TicketAction,
 } from "./check.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
@@ -52,6 +52,7 @@ class SimAlerts implements AlertPort {
   private readonly rng: Rng;
   failRate = 0.1;
   injectedKeys: Set<string> = new Set(); // the fake GitHub's, so check.ts sees one record
+  readonly sent = new Map<number, number>(); // the channel's own record: alerts it got, by fault
   private issueSeq = 0;
 
   constructor(rng: Rng) {
@@ -63,11 +64,23 @@ class SimAlerts implements AlertPort {
       this.injectedKeys.add(`notify:${fault.id}`);
       throw new SimFailure("sim alerts: failed");
     }
+    this.sent.set(fault.id, (this.sent.get(fault.id) ?? 0) + 1);
     return { issue_number: ++this.issueSeq };
   }
 
   async isClosed(_issue_number: number): Promise<boolean> {
     return false;
+  }
+}
+
+// The server, told by the world when a lease request starts waiting for work (`changed`), so that the
+// world can bring the alarm that ends the wait instead of blocking on it.
+class SimFactory extends Factory {
+  onWait: ((until: Ts) => void) | null = null;
+  override changed(until: Ts): Promise<void> {
+    const waiting = super.changed(until); // the wait is registered before this returns
+    this.onWait?.(until);
+    return waiting;
   }
 }
 
@@ -83,6 +96,10 @@ function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
       check();
       return inner.exec(q, p);
     },
+    iterate(q: string, p?: readonly SqlValue[]): Iterable<SqlRow> {
+      check();
+      return inner.iterate(q, p);
+    },
     transaction<V>(fn: () => V): V {
       check();
       return inner.transaction(fn);
@@ -91,9 +108,15 @@ function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
   return { sql, fence: () => { alive = false; } };
 }
 
+export interface SimStepHandle {
+  readonly ownerFetch: (req: Request) => Promise<Response>;
+  readonly ownerToken: string;
+}
+
 export interface SimOptions {
   steps?: number | undefined;
   drainSteps?: number | undefined;
+  onStep?: ((step: number, handle: SimStepHandle) => Promise<void>) | undefined;
 }
 
 export interface SeedResult {
@@ -141,7 +164,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   let nextAlarm: Ts | null = null;
   let fenceCurrent = () => {};
-  let factory!: Factory;
+  let factory!: SimFactory;
   let runnerApi!: RunnerApi;
 
   const isHalted = (): boolean => {
@@ -157,12 +180,13 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     isMerging: (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0,
   });
   alerts.injectedKeys = github.injectedKeys;
+  github.writeOutageRate = 0.1;
 
   const boot = async (): Promise<void> => {
     fenceCurrent();
     const { sql, fence } = fencedSql(rawDb);
     fenceCurrent = fence;
-    factory = new Factory(
+    factory = new SimFactory(
       sql,
       {
         github,
@@ -216,7 +240,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     const hash = createHash("sha256").update(cred).digest("hex");
     const r = await ownerCmd("POST", "/runners", { name, token_hash: hash });
     const id = r.data.runner as RunnerId;
-    const sr = new SimRunner(id, name, cred, rng, github);
+    const sr = new SimRunner(id, name, cred, rng, github, baseState.factory.config_hash);
     runners.push(sr);
     return sr;
   };
@@ -256,6 +280,29 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const canPollWork = (id: RunnerId): boolean =>
     !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id);
 
+  // A runner asks for work while halted, with a job queued. Its long-poll is answered at its end, which
+  // the alarm brings: the clock moves there and the alarm runs, until it is answered (design §6.7).
+  const pollHalted = async (sr: SimRunner): Promise<void> => {
+    const f = factory;
+    let waited!: Promise<Ts | null>;
+    const arm = () => { waited = new Promise((resolve) => { f.onWait = resolve; }); };
+    arm();
+    const poll = sr.pollLease(runnerApi);
+    try {
+      for (let i = 0; ; i++) {
+        const until = await Promise.race([poll.then(() => null), waited]);
+        if (until === null) break;
+        if (i === 2) fail(seed, at.step, "LeaseWait", `a lease request while halted still waits after ${i} alarms`);
+        arm();
+        clock.advance(Math.max(0, until - clock.now()));
+        await runAlarm();
+      }
+    } finally {
+      f.onWait = null;
+    }
+    await poll;
+  };
+
   // Initial alarm with chaos off so main_sha is initialized cleanly.
   github.chaos = false;
   await runAlarm();
@@ -278,7 +325,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   await createTicket(true);
 
   const tracker = new InvariantTracker();
-  checkStep(seed, 0, rawDb, github, tracker);
+  checkStep(seed, 0, rawDb, github, tracker, alerts.sent);
+  if (opts.onStep !== undefined) {
+    await opts.onStep(0, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
+  }
 
   // ------------------------------------------------------------------ chaos phase
   for (let step = 1; step <= chaosSteps; step++) {
@@ -337,6 +387,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && canPollWork(sr.id)) {
           await sr.pollLease(runnerApi);
+        } else if (!sr.limited && isHalted() && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
+          await pollHalted(sr);
         }
       } else if (sub < 0.74 && sr.active !== null) {
         await sr.finish(runnerApi);
@@ -469,6 +521,12 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         await webhook(pr);
       }
     }
+    // A halt while a review is out, which then reports: its ticket waits for the slot (design §6.7).
+    const reviewer = runners.find((r) => r.active?.kind === "review");
+    if (rng.bool(0.3) && !factoryRow(rawDb).halted && reviewer !== undefined) {
+      await ownerCmd("POST", "/factory/halt", { note: "sim halt while a review is out" });
+      await reviewer.finish(runnerApi);
+    }
     // If a MergePr effect is pending/backed-off while not halted, occasionally halt before its retry runs.
     if (!factoryRow(rawDb).halted && rng.bool(0.35)) {
       const pendingMerge = rawDb.exec("SELECT 1 FROM effects WHERE kind = 'MergePr' AND state = 'pending' LIMIT 1").length > 0;
@@ -478,7 +536,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     }
 
     for (const r of runners) if (r.violations.length > 0) fail(seed, step, "NoStaleAccept", r.violations[0]!);
-    checkStep(seed, step, rawDb, github, tracker);
+    checkStep(seed, step, rawDb, github, tracker, alerts.sent);
+    if (opts.onStep !== undefined) {
+      await opts.onStep(step, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
+    }
   }
 
   // ------------------------------------------------------------------ drain phase
@@ -492,12 +553,14 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   }
 
   // The drain resumes a halted factory, so the run ends unhalted and every ticket is checked at rest.
-  const allAtRest = (): boolean => {
+  const settled = (): boolean => {
     if (factoryRow(rawDb).halted) return false;
     const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
     const pendingEffects = rawDb.exec("SELECT 1 FROM effects WHERE state IN ('pending', 'running') LIMIT 1").length > 0;
     return tickets.every((t) => REST_PHASES.has(t.phase)) && !pendingEffects;
   };
+  // At rest also every failure has its fault and every open fault its alert (check.ts unalerted).
+  const allAtRest = (): boolean => settled() && unalerted(rawDb, alerts.sent) === null;
 
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     at.step = chaosSteps + d;
@@ -535,10 +598,12 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     }
     await runAlarm();
     for (const r of runners) if (r.violations.length > 0) fail(seed, chaosSteps + d, "NoStaleAccept", r.violations[0]!);
-    checkStep(seed, chaosSteps + d, rawDb, github, tracker);
+    checkStep(seed, chaosSteps + d, rawDb, github, tracker, alerts.sent);
   }
 
   // Reaching the drain's bound is not settling.
+  const silent = unalerted(rawDb, alerts.sent);
+  if (settled() && silent !== null) fail(seed, -1, silent[0], silent[1]);
   if (!allAtRest()) {
     const left = rawDb.exec("SELECT id, kind, state, attempts, error FROM effects WHERE state IN ('pending', 'running') ORDER BY id")
       .map((e) => `${e.kind}#${e.id}(${e.state},attempts=${e.attempts},error=${e.error})`);
