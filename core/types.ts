@@ -69,7 +69,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 // §3.12
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
-  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed",
+  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed", "token-leak",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
@@ -306,6 +306,7 @@ export interface BuildResult {
   failed_step: BuildFailedStep | null;
   note: string | null;
   usage: Usage | null;
+  leak?: true; // the runner found the model token in what the session produced (§3.7)
 }
 
 export interface ReviewResult {
@@ -315,6 +316,7 @@ export interface ReviewResult {
   failed_step: ReviewFailedStep | null;
   note: string | null;
   usage: Usage | null;
+  leak?: true;
 }
 
 // ---------------------------------------------------------------- observation (§3.8)
@@ -448,7 +450,7 @@ export interface GitHubGrant {
 
 export interface LeaseRequest {
   limited: boolean;
-  config_hash?: Hash;
+  config_hash: Hash;
 }
 
 // The 200 answer to a lease request. No work is a 204 with no body.

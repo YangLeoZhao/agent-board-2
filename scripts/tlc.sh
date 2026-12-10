@@ -19,7 +19,7 @@ for cfg in spec/*.cfg; do
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
   log=.tlc/$name.log
   start=$SECONDS
-  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup \
+  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -lncheck final \
     -metadir ".tlc/$name.states" -config "$cfg" "spec/$module.tla" > "$log" 2>&1
   code=$?
   states=$(grep -oE '[0-9,]+ distinct states found' "$log" | tail -n 1)
@@ -34,6 +34,7 @@ for cfg in spec/*.cfg; do
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
     echo "ok   $line"
+    grep -E '^(Running .* with [0-9]+ workers?|Finished checking temporal properties|Finished in )' "$log" | sed 's/^/     /' || true
     [[ $gha == true ]] && echo "::notice title=$name::$line"
   else
     echo "FAIL $line"; cat "$log"

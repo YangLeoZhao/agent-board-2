@@ -131,6 +131,7 @@ describe("GitHub webhook intake", () => {
 
     const brokenDb = {
       exec() { throw new Error("disk full"); },
+      iterate() { throw new Error("disk full"); },
       transaction<T>(fn: () => T): T { return fn(); },
     };
     const errRes = await handleWebhook(

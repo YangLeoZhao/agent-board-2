@@ -5,11 +5,12 @@
 //                    never reaches those, so a wrong Approve would pass.
 //   Ticket.budgets   MaxWork 2, MaxEnv 3: a count told from a constant, one budget from the other.
 // Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as T from "../ticket.ts";
 import type { CiResult, Head, MergeRec, TicketState, UpdateOutcome } from "../ticket.ts";
 import { conform, explain, type Action, type Report } from "./conform.ts";
+import { graphExists } from "./graph.ts";
 import { bool, num, parseValue, recField, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
@@ -214,7 +215,7 @@ const report = (c: Config, r: Report): void => {
 describe("Ticket conformance", () => {
   test("the graphs exist", () => {
     for (const c of [conf, reapprove, budgets])
-      expect(existsSync(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
+      expect(graphExists(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
   });
 
   test("core/ticket.ts makes exactly the transitions of Ticket.conf", async () => {

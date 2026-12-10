@@ -39,31 +39,26 @@ fi
 # The login shell is dash: sshd runs the host's command as `sh -c`, for
 # which dash reads no startup file (bash would read ~/.bashrc).
 usermod -s /bin/sh -p '*' agent
+# The agent's systemd user manager never starts: at the host's next login it
+# would run units from ~/.config/systemd/user, which the agent writes. The
+# host ends every process of the agent's after each exec (sandbox-lima.ts).
+systemctl mask "user@$(id -u agent).service"
+# Nor may cron or at run a job of the agent's after the host has ended its
+# session: only root may use them.
+printf 'root\n' > /etc/cron.allow
+printf 'root\n' > /etc/at.allow
+chmod 644 /etc/cron.allow /etc/at.allow
 
 # Nothing the agent owns may change what a later ssh command from the host
 # runs (issue #118): the runner's key is root's, outside the agent's home;
 # sshd reads no key file, rc or environment file of the agent's
 # (sshd-agent.conf); and PAM reads no ~/.pam_environment, which Ubuntu's
 # sshd stack does by default (user_readenv=1).
-install -d -m 755 /etc/ssh/authorized_keys
+install -d -m 755 -o root -g root /etc/ssh/authorized_keys
 install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent
 rm -rf /home/agent/.ssh
 install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf
 sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd
-# Proved here, at build time, rather than by a failed check on the Mac later.
-mkdir -p /run/sshd
-effective="$(/usr/sbin/sshd -T -C user=agent,host=localhost,addr=127.0.0.1)"
-for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do
-  if ! grep -qxF "$want" <<<"$effective"; then
-    echo "provision-image: sshd's setting for the agent is not: $want" >&2
-    exit 1
-  fi
-done
-if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
-  echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
-  exit 1
-fi
-
 for d in work job home; do
   install -d -m 755 -o agent -g agent "/home/agent/$d"
 done
@@ -91,3 +86,62 @@ fi
 
 apt-get clean
 rm -rf /var/lib/apt/lists/*
+
+# Proved here, at build time, rather than by a failed check on the Mac an
+# hour later: sshd's effective settings for the agent, PAM, the login shell,
+# and that the key and its directory are root's (sshd's StrictModes would
+# accept a directory the agent owns, and the agent could replace the key).
+mkdir -p /run/sshd
+effective="$(/usr/sbin/sshd -T -C user=agent,host=localhost,addr=127.0.0.1)"
+for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do
+  if ! grep -qxF "$want" <<<"$effective"; then
+    echo "provision-image: sshd's setting for the agent is not: $want" >&2
+    exit 1
+  fi
+done
+if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
+  echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
+  exit 1
+fi
+manager="/etc/systemd/system/user@$(id -u agent).service"
+if [ "$(readlink "$manager")" != /dev/null ]; then
+  echo "provision-image: the agent's user manager is not masked ($manager)" >&2
+  exit 1
+fi
+for tool in "crontab -l:not allowed" "atq:do not have permission"; do
+  cmd="${tool%%:*}"
+  command -v "${cmd%% *}" >/dev/null || continue
+  said="$(su -s /bin/sh agent -c "$cmd" 2>&1 || true)" # not a pipe: under pipefail, grep -q's early exit fails it
+  case "$said" in
+    *"${tool#*:}"*) ;;
+    *) echo "provision-image: the agent may use ${cmd%% *}: $said" >&2; exit 1 ;;
+  esac
+done
+# Every other way a job of the agent's could run with no process left:
+# system cron and systemd paths it could write, and schedulers or a mail
+# server (~/.forward) the image does not have. One that appears is a
+# decision to make, not to inherit.
+for path in /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /var/spool/cron /etc/systemd/system /etc/systemd/user /usr/lib/systemd/system /usr/lib/systemd/user; do
+  if [ -e "$path" ] && su -s /bin/sh agent -c "test -w '$path'"; then
+    echo "provision-image: the agent can write $path" >&2
+    exit 1
+  fi
+done
+for tool in anacron incrond sendmail; do
+  if command -v "$tool" >/dev/null; then
+    echo "provision-image: $tool is installed: decide how the agent is kept from it" >&2
+    exit 1
+  fi
+done
+shell="$(getent passwd agent | cut -d: -f7)"
+if [ "$shell" != /bin/sh ]; then
+  echo "provision-image: the agent's login shell is $shell, not /bin/sh" >&2
+  exit 1
+fi
+for want in "/etc/ssh/authorized_keys root:root 755" "/etc/ssh/authorized_keys/agent root:root 644"; do
+  got="$(stat -c '%n %U:%G %a' "${want%% *}")"
+  if [ "$got" != "$want" ]; then
+    echo "provision-image: $got, not $want" >&2
+    exit 1
+  fi
+done

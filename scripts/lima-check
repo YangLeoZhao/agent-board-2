@@ -8,7 +8,8 @@
 #      rule; a session on the subscription token completes while GitHub,
 #      the installer hosts and an arbitrary host are unreachable; while a
 #      session runs, its environment is in no process's arguments (#105);
-#      a session cannot change what the host's next ssh command does (#118);
+#      a session cannot change what the host's next ssh command does, and
+#      nothing it started survives into that command (#118);
 #   2. twenty create and destroy cycles leave no machine and no disk;
 #   3. the runner's tests of issue 13 pass with the Lima sandbox in place
 #      of the local one (a VM boot per test: this step takes a while).
