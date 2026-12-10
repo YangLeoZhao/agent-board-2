@@ -71,6 +71,8 @@ export class FakeGitHub {
   // a server restarted meanwhile never hears the answer (design §6.8).
   mergeHold: Promise<void> | null = null;
   now: () => number = () => Date.now();
+  // How long a check run takes from now on; a fixture may stretch it so a re-run stays pending.
+  ciMs: number;
   // What the tests read: every API request, method and path.
   readonly requests: { method: string; path: string; who: string }[] = [];
 
@@ -89,6 +91,7 @@ export class FakeGitHub {
 
   constructor(opts: FakeOptions) {
     this.opts = { ciMs: 300, codeowners: `owned/ @${opts.owner}\n/.github/ @${opts.owner}\n`, ...opts };
+    this.ciMs = this.opts.ciMs;
     this.dir = mkdtempSync(join(tmpdir(), "fake-github-"));
     this.bare = join(this.dir, "git", `${opts.repo}.git`);
     this.work = join(this.dir, "work");
@@ -214,7 +217,12 @@ export class FakeGitHub {
   }
 
   private ciFor(sha: string, branch: string | null = null): void {
-    if (this.workflows.some((w) => w.head_sha === sha)) return;
+    if (this.workflows.some((w) => w.head_sha === sha)) {
+      // First seen elsewhere (main, or before its PR): a factory branch's rule still applies to runs not yet finished.
+      const rule = this.ciRule(sha, branch);
+      if (rule !== "pass") for (const r of this.runs) if (r.head_sha === sha && r.status !== "completed" && r.rule === "pass") r.rule = rule;
+      return;
+    }
     const suite = this.ids++;
     this.workflows.push({ id: this.ids++, suite, head_sha: sha, attempt: 1 });
     this.runs.push({ id: this.ids++, name: "ci", head_sha: sha, status: "queued", conclusion: null, suite, started: this.now(), attempt: 1, rule: this.ciRule(sha, branch) });
@@ -228,8 +236,10 @@ export class FakeGitHub {
       const age = this.now() - r.started;
       const rule = r.rule;
       if (rule === "hang") continue;
-      if (r.status === "queued" && age >= this.opts.ciMs / 3) r.status = "in_progress";
-      if (r.status === "in_progress" && age >= this.opts.ciMs) {
+      // One step per tick: each state GitHub showed the probes (queued, in progress, completed) is seen.
+      if (r.status === "queued") {
+        if (age >= this.ciMs / 3) r.status = "in_progress";
+      } else if (age >= this.ciMs) {
         r.status = "completed";
         r.conclusion = rule === "fail" ? "failure" : r.attempt > 1 ? "success" : rule === "error" ? "timed_out" : rule === "flaky" ? "failure" : "success";
         this.emit("check_run", { action: "completed", check_run: { ...this.runJson(r), pull_requests: this.pullsAt(r.head_sha).map((p) => ({ number: p.number })) } });
@@ -324,10 +334,14 @@ export class FakeGitHub {
     return null;
   }
 
-  // A squash of the head onto main: the head's own tree, as probe 8 found.
+  // A squash of the head onto main: main and the head merged three ways. For a head up to date with
+  // main that is the head's own tree, as probe 8 found; for one behind (a merge around the factory),
+  // main's newer files are kept, as GitHub keeps them.
   private squash(p: Pull, by: string): string {
     const main = this.branchSha("main")!;
-    const tree = this.git(["rev-parse", `${p.sha}^{tree}`]);
+    const merged = this.tryGit(["merge-tree", "--write-tree", main, p.sha]);
+    if (!merged.ok) throw new Error(`#${p.number} conflicts with main: GitHub would refuse the merge`);
+    const tree = merged.out.split("\n")[0]!;
     const sha = this.git(["commit-tree", tree, "-p", main, "-m", `${p.title} (#${p.number})`], this.bare, this.ident(by));
     this.git(["update-ref", "refs/heads/main", sha, main]);
     p.merged = true;
@@ -368,7 +382,7 @@ export class FakeGitHub {
     const iso = (t: number) => new Date(t).toISOString();
     return {
       id: r.id, name: r.name, head_sha: r.head_sha, status: r.status, conclusion: r.conclusion, check_suite: { id: r.suite },
-      started_at: iso(r.started), completed_at: r.status === "completed" ? iso(r.started + this.opts.ciMs) : null,
+      started_at: iso(r.started), completed_at: r.status === "completed" ? iso(r.started + this.ciMs) : null,
     };
   }
 
@@ -447,8 +461,12 @@ export class FakeGitHub {
       return sha === null ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { object: { sha } } };
     }
     if (method === "GET" && (m = /^\/contents\/(.+)$/.exec(p))) {
-      const r = this.tryGit(["show", `${q.get("ref") ?? "main"}:${decodeURIComponent(m[1]!)}`]);
-      return r.ok ? { status: 200, raw: r.out + "\n" } : { status: 404, body: { message: "Not Found" } };
+      try {
+        const raw = execFileSync("git", ["show", `${q.get("ref") ?? "main"}:${decodeURIComponent(m[1]!)}`], { cwd: this.bare, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        return { status: 200, raw }; // the file's bytes as they are
+      } catch {
+        return { status: 404, body: { message: "Not Found" } };
+      }
     }
     if (method === "GET" && (m = /^\/compare\/(.+)\.\.\.(.+)$/.exec(p))) {
       return this.compare(decodeURIComponent(m[1]!), decodeURIComponent(m[2]!), accept.includes("diff"));

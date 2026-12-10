@@ -61,4 +61,5 @@ test("the command line picks scenarios and rounds", () => {
   expect(parseArgs(["all", "--times", "3"])).toEqual({ ids: ["6.1", "6.2", "6.3", "6.4", "6.5", "6.6", "6.7", "6.8", "6.9"], times: 3 });
   expect(parseArgs(["6.1", "6.8"])).toEqual({ ids: ["6.1", "6.8"], times: 1 });
   expect(() => parseArgs(["6.10"])).toThrow("unknown: 6.10");
+  expect(() => parseArgs(["all", "bogus"])).toThrow("unknown: bogus");
 });

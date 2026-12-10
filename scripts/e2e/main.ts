@@ -22,7 +22,7 @@ export function parseArgs(args: readonly string[]): { ids: string[]; times: numb
   const ids = t === -1 ? [...args] : args.filter((_, i) => i !== t && i !== t + 1);
   const known = SCENARIOS.map((s) => s.id);
   const chosen = ids.length === 0 || ids.includes("all") ? known : ids;
-  const bad = chosen.filter((id) => !known.includes(id));
+  const bad = ids.filter((id) => id !== "all" && !known.includes(id));
   if (bad.length > 0 || !Number.isInteger(times) || times < 1) throw new Error(`usage: main.ts [all | ${known.join(" ")}] [--times n]; unknown: ${bad.join(" ")}`);
   return { ids: chosen, times };
 }

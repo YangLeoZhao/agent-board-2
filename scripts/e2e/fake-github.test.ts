@@ -38,7 +38,7 @@ const merge = (p: { number: number }, sha: string) => api(REVIEWER, "PUT", `/pul
 const reviewState = async (p: { number: number }) => (await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body.at(-1).state;
 
 beforeAll(async () => {
-  gh = await new FakeGitHub({ repo: "owner/sandbox", owner: "YangLeoZhao", installations: { "11": BUILDER, "22": REVIEWER }, ciMs: 90 }).start();
+  gh = await new FakeGitHub({ repo: "owner/sandbox", owner: "YangLeoZhao", installations: { "11": BUILDER, "22": REVIEWER }, ciMs: 450 }).start();
   for (const [id, who] of [["11", BUILDER], ["22", REVIEWER]]) {
     const r = await fetch(`${gh.url}/app/installations/${id}/access_tokens`, { method: "POST", headers: { authorization: "Bearer fake.jwt.value" } });
     tok[who!] = ((await r.json()) as { token: string }).token;

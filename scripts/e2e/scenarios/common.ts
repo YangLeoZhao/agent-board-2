@@ -13,7 +13,11 @@ export function fresh(name: string, dir = "e2e"): { path: string; text: string; 
 }
 
 // A ticket for one scenario: its words, the scripted agent's plan, approved at once.
+// How many tickets the scenarios have made: the replay must give back every one of them.
+export const made = { tickets: 0 };
+
 export async function approved(w: World, scenario: string, words: string, plan: Plan): Promise<number> {
+  made.tickets++;
   const id = await w.owner.create(`e2e ${scenario}.${++n}: ${words.split(".")[0]!.slice(0, 60)}`, w.body(words, plan));
   await w.owner.approve(id);
   return id;

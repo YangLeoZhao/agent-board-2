@@ -50,8 +50,14 @@ export async function replays(o: Owner, env: Env, given?: readonly LoggedEventRo
     id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
     baseline: "unknown", next_token: 1, config_hash: rows[0]?.config_hash ?? "", tick_at: 0,
   });
+  if (rows.length === 0) throw new Error("the event log is empty: nothing was replayed");
   replayLoggedEvents(db, env, rows);
+  // Every ticket the factory has, not only those the replay made: a ticket missing from the log fails here.
   const ids = db.exec("SELECT id FROM tickets ORDER BY id").map((r) => r.id as number);
+  const live = await o.call("POST", "/factory/sql", { sql: "SELECT id FROM tickets WHERE id <= (SELECT COALESCE(MAX(ticket_id), 0) FROM events WHERE seq <= ?) ORDER BY id", params: [rows.at(-1)!.seq] });
+  if (live.status !== 200 || live.body.truncated) throw new Error(`the factory's tickets could not be read: ${live.status}`);
+  const liveIds = (live.body.rows as { id: number }[]).map((r) => r.id);
+  if (JSON.stringify(liveIds) !== JSON.stringify(ids)) throw new Error(`the replay has tickets ${JSON.stringify(ids)}, the factory ${JSON.stringify(liveIds)}`);
   for (const id of ids) {
     const live = await o.ticket(id);
     const again = db.exec(`SELECT ${DECIDED.join(", ")} FROM tickets WHERE id = ?`, [id])[0]!;

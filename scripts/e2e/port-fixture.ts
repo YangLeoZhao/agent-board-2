@@ -39,6 +39,7 @@ export async function createGitFakeFixture(): Promise<{
     },
     makeCiFail() {
       gh.forceCi(headSha, "failure", 101);
+      gh.ciMs = 60_000; // the re-run the contract asks for stays pending while it looks
     },
     findingsCommentCount(job: JobId) {
       return gh.comments(opened.number).filter((c) => c.body.includes(`<!-- factory:review-job:${job} -->`)).length;

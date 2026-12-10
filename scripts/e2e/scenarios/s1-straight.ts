@@ -1,6 +1,6 @@
 // Design §6.1, the straight path: approve, build, CI, review, merge, with no human action
 // after the approval. The end state: merged, one approval's budget untouched, the merge
-// recorded with all four checks, and the PR merged on GitHub at the head that was reviewed.
+// recorded with all four checks, and one build and one review.
 import { assert, type Scenario } from "../world.ts";
 import { approved, fresh } from "./common.ts";
 
