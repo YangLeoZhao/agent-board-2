@@ -344,12 +344,19 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     await f.settled();
     expect(putAttempts).toBe(1);
 
-    // 1s later (60s = ALERT_RETRY_MS): retried, fails again -> STILL only one export-failed fault.
+    // 1s later (60s = ALERT_RETRY_MS): retried, fails again -> STILL only one export-failed fault
+    // and ZERO rejected FaultRaised events logged (#168).
     w.clock.advance(1_000);
     await f.alarm();
     await f.settled();
     expect(putAttempts).toBe(2);
     expect(Object.values(w.state.faults).filter((x) => x.class === "export-failed")).toHaveLength(1);
+    expect(
+      w.db.exec("SELECT count(*) AS n FROM events WHERE kind = 'FaultRaised' AND rejected IS NOT NULL")[0]!.n,
+    ).toBe(0);
+    expect(
+      w.db.exec("SELECT count(*) AS n FROM events WHERE kind = 'FaultRaised' AND json_extract(payload, '$.class') = 'export-failed'")[0]!.n,
+    ).toBe(1);
 
     // 15 minutes after raise: repeat alert fires like every other fault.
     w.clock.advance(15 * 60_000);
@@ -412,7 +419,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     expect(w.db.exec("SELECT tick_at FROM factory WHERE id = 1")[0]!.tick_at).toBe(tickBefore);
   });
 
-  test("exportIncremental reads events and unlogged rows in bounded LIMIT pages (fails if chunking is removed) (#145)", async () => {
+  test("exportIncremental reads events in bounded LIMIT pages (fails if chunking is removed) (#145, #168)", async () => {
     const w = await new World().start();
     for (let i = 0; i < 12; i++) await w.create();
     const queries: { q: string; count: number }[] = [];
@@ -422,6 +429,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
         queries.push({ q, count: rows.length });
         return rows;
       },
+      iterate: (q: string, p?: readonly (string | number | null)[]) => w.db.iterate(q, p),
       transaction: <R,>(fn: () => R) => w.db.transaction(fn),
     };
     const bucket = new MemoryBucket();
@@ -436,5 +444,39 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
       expect(s.q).toMatch(/LIMIT (?:\?|1)$/);
       expect(s.count).toBeLessThanOrEqual(chunkSize);
     }
+  });
+
+  test("runReadOnlySql streams durableSql.iterate lazily without materializing all rows (#168)", async () => {
+    const { durableSql } = await import("./sql.ts");
+    let pulled = 0;
+    const db = durableSql({
+      sql: {
+        exec(query) {
+          if (query.includes("total_changes()")) {
+            const rows = [{ n: 0 }];
+            return { [Symbol.iterator]: () => rows[Symbol.iterator](), toArray: () => rows };
+          }
+          function* lazy() {
+            for (let i = 1; i <= 1_000; i++) {
+              pulled++;
+              yield { n: i };
+            }
+          }
+          return {
+            [Symbol.iterator]: () => lazy(),
+            toArray() {
+              throw new Error("runReadOnlySql must stream via iterate(), not toArray()");
+            },
+          };
+        },
+      },
+      transactionSync: (fn) => fn(),
+    });
+
+    const res = runReadOnlySql(db, "SELECT n FROM big", [], { maxRows: 5 });
+    expect(res.rows).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]);
+    expect(res.truncated).toBe(true);
+    // 5 returned rows + 1 peeked row to detect truncation, never all 1,000.
+    expect(pulled).toBe(6);
   });
 });

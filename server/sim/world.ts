@@ -83,6 +83,10 @@ function fencedSql(inner: Sql): { sql: Sql; fence: () => void } {
       check();
       return inner.exec(q, p);
     },
+    iterate(q: string, p?: readonly SqlValue[]): Iterable<SqlRow> {
+      check();
+      return inner.iterate(q, p);
+    },
     transaction<V>(fn: () => V): V {
       check();
       return inner.transaction(fn);
