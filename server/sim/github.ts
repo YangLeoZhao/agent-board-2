@@ -199,6 +199,8 @@ export class SimGitHub implements GitHubPort {
     }
   }
 
+  // Judged as the server makes the call, before this fake's own await: what the factory does while
+  // the call is out is not the call's (seed 3920: a reading halted it during the gate's await).
   private checkNotHalted(method: HaltedWriteCall["method"], arg: unknown): void {
     if (this.isHalted()) {
       this.haltedWriteCalls.push({ method, ts: this.clock.now(), arg });
@@ -250,9 +252,9 @@ export class SimGitHub implements GitHubPort {
 
   async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
     const key = `mergePr:${JSON.stringify(effect)}`;
+    this.checkNotHalted("mergePr", effect);
     await this.waitGate(key);
     this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
-    this.checkNotHalted("mergePr", effect);
     this.maybeFail(key);
     this.writeFails(key, effect.pr);
     const pr = this.prs.get(effect.pr);
@@ -317,9 +319,9 @@ export class SimGitHub implements GitHubPort {
 
   async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
     const key = `updateBranch:${JSON.stringify(effect)}`;
+    this.checkNotHalted("updateBranch", effect);
     await this.waitGate(key);
     this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);
-    this.checkNotHalted("updateBranch", effect);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.head_sha);
     if (pr === undefined) this.unexpectedCall(`sim github: no PR for ticket ${effect.ticket}`);
@@ -356,8 +358,8 @@ export class SimGitHub implements GitHubPort {
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     const key = `rerunCi:${JSON.stringify(effect)}`;
-    await this.waitGate(key);
     this.checkNotHalted("rerunCi", effect);
+    await this.waitGate(key);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.sha);
     if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha) {
