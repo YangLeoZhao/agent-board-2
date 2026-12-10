@@ -4,13 +4,15 @@
 // scripts/lima-check, on the Mac.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, test } from "vitest";
-import { allowedHosts, defaultRun, fileArchiveBound, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { allowedHosts, defaultRun, ENV_READER, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
+import { FAKE_AGENT } from "./test/world.ts";
 
 const TEMPLATE = "images:\n  - location: \"__IMAGE_URL__\"\nmounts: []\n";
 
@@ -43,6 +45,57 @@ describe("the allowlist and the template", () => {
   });
 });
 
+// Issue #118: nothing the agent owns changes what a later ssh command from
+// the host runs. What a real machine does with this is lima-check's.
+describe("the image's sshd and the agent user", () => {
+  const lima = (f: string) => readFileSync(new URL(`./lima/${f}`, import.meta.url), "utf8");
+  const directives = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+
+  test("sshd-agent.conf: no environment file for anyone; for the agent, a root-owned key file and no rc", () => {
+    expect(directives(lima("sshd-agent.conf"))).toEqual([
+      "PermitUserEnvironment no",
+      "Match User agent",
+      "AuthorizedKeysFile /etc/ssh/authorized_keys/agent",
+      "PermitUserRC no",
+    ]);
+  });
+
+  test("provision-image.sh: the shell is dash, the key and sshd's settings are root's, PAM reads no ~/.pam_environment", () => {
+    const script = directives(lima("provision-image.sh"));
+    for (const line of [
+      "useradd -m -s /bin/sh agent",
+      "usermod -s /bin/sh -p '*' agent",
+      "install -d -m 755 /etc/ssh/authorized_keys",
+      "install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent",
+      "rm -rf /home/agent/.ssh",
+      "install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf",
+      "sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd",
+    ]) expect(script).toContain(line);
+    expect(script.filter((l) => /bin\/bash|\/home\/agent\/\.ssh\/|-o agent .*factory-agent\.pub/.test(l))).toEqual([]);
+    // The build stops on the image's effective settings, not on the file alone.
+    expect(script.join("\n")).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
+  });
+
+  // Ubuntu 24.04's own sshd_config, which includes the drop-ins first.
+  const UBUNTU_MAIN = (dir: string) => `Include ${dir}/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\nX11Forwarding yes\nPrintMotd no\nAcceptEnv LANG LC_*\nSubsystem\tsftp\t/usr/lib/openssh/sftp-server\n`;
+  const SSHD = "/usr/sbin/sshd";
+
+  test.runIf(existsSync(SSHD) && existsSync("/run/sshd"))("the real sshd applies it to the agent alone, whatever a later file or global line says", () => {
+    const dir = tempDir("sshd-");
+    mkdirSync(join(dir, "d"));
+    writeFileSync(join(dir, "d", "00-factory-agent.conf"), lima("sshd-agent.conf"));
+    writeFileSync(join(dir, "d", "50-later.conf"), "PermitUserEnvironment yes\nMatch User agent\n\tAuthorizedKeysFile .ssh/authorized_keys\n\tPermitUserRC yes\n");
+    writeFileSync(join(dir, "main"), `${UBUNTU_MAIN(join(dir, "d"))}AuthorizedKeysFile .ssh/authorized_keys\nPermitUserRC yes\n`);
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "hostkey")]);
+    const effective = (user: string) => execFileSync(SSHD, ["-T", "-f", join(dir, "main"), "-h", join(dir, "hostkey"), "-C", `user=${user},host=localhost,addr=127.0.0.1`])
+      .toString().split("\n").filter((l) => /^(authorizedkeysfile|permituserrc|permituserenvironment) /.test(l)).sort();
+    expect(effective("agent")).toEqual(["authorizedkeysfile /etc/ssh/authorized_keys/agent", "permituserenvironment no", "permituserrc no"]);
+    // Lima's own user, which limactl shell logs in as, keeps its key file and rc.
+    expect(effective("lima")).toEqual(["authorizedkeysfile .ssh/authorized_keys", "permituserenvironment no", "permituserrc yes"]);
+  });
+});
+
 describe("quoting and the remote command", () => {
   test("quote survives spaces, quotes and dollar signs", () => {
     expect(quote("plain")).toBe("'plain'");
@@ -52,15 +105,124 @@ describe("quoting and the remote command", () => {
     expect(quote("")).toBe("''");
   });
 
-  test("remoteCommand sets exactly the given environment and the guest timeout", () => {
-    const line = remoteCommand(["claude", "-p", "--", "a prompt"], {
-      cwd: "/home/agent/work",
-      env: { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "t o k" },
-      timeoutMs: 1500,
-    });
-    expect(line).toBe(
-      "cd '/home/agent/work' && timeout -k 5 2 env -i PATH='/usr/bin:/bin' CLAUDE_CODE_OAUTH_TOKEN='t o k' 'claude' '-p' '--' 'a prompt'",
+  // Issue #105: the token was in the ssh process's arguments, so `ps` showed it.
+  test("remoteCommand puts no value of the environment in the ssh command line, and sends it on stdin", () => {
+    const env = { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests" };
+    const r = remoteCommand(["claude", "-p", "--", "a prompt"], { cwd: "/home/agent/work", env, timeoutMs: 1500 });
+    expect(r.command).toBe(
+      `cd '/home/agent/work' && timeout -k 5 2 env -i /bin/sh -c ${quote(ENV_READER)} sh 'claude' '-p' '--' 'a prompt'`,
     );
+    for (const v of Object.values(env)) expect(r.command).not.toContain(v);
+    expect(r.input.toString()).toBe("export PATH='/usr/bin:/bin'\nexport CLAUDE_CODE_OAUTH_TOKEN='fake-token-for-tests'\n");
+  });
+
+  test("the remote line, run by sh, gives the command exactly its environment, byte for byte, and /dev/null as stdin", () => {
+    const env = { ...WEIRD, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: tempDir("lima-env-home-") };
+    const r = remoteCommand([FAKE_AGENT, "--", JSON.stringify({ show: "env" })], { cwd: tempDir("lima-env-cwd-"), env, timeoutMs: 30_000 });
+    // The login's own environment is there to be left behind.
+    const out = execFileSync("/bin/sh", ["-c", r.command], { input: r.input, env: { ...process.env, FROM_THE_LOGIN: "1" } });
+    const seen = shown(out.toString());
+    expect(seen.env).toEqual(env);
+    expect(seen.stdin_null).toBe(true);
+  });
+
+  test("a name that is not a variable's, or a value with a NUL byte, is refused, and the error does not quote the value", () => {
+    const opts = (env: Record<string, string>) => ({ cwd: "/w", env, timeoutMs: 1000 });
+    expect(() => remoteCommand(["x"], opts({ "A;touch /tmp/x": "v" }))).toThrow(/not an environment variable name/);
+    let message = "";
+    try {
+      remoteCommand(["x"], opts({ CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests\0" }));
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/CLAUDE_CODE_OAUTH_TOKEN holds a NUL byte/);
+    expect(message).not.toContain("fake-token-for-tests");
+  });
+});
+
+// Values a shell line could bend: quotes, newlines, expansions, a leading dash.
+const WEIRD: Record<string, string> = {
+  CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests",
+  QUOTES: `it's "quoted" \\ \\' '`,
+  LINES: "line one\nline two\n\n",
+  EXPANDS: "$(touch /nonexistent/x) `id` ${HOME} $HOME *",
+  EMPTY: "",
+  EQUALS: "a=b=c",
+  DASH: "-n",
+  UTF8: "ünïcode ✓",
+};
+
+// The fake agent's `show: "env"` result, from its output.
+function shown(stdout: string): { env: Record<string, string>; stdin_null: boolean } {
+  const result = JSON.parse(stdout.trimEnd().split("\n").at(-1)!) as { result: string };
+  return JSON.parse(result.result) as { env: Record<string, string>; stdin_null: boolean };
+}
+
+// A LimaSandbox whose `ssh` is a script on PATH that records its arguments
+// and runs the command line as sshd would: `sh -c`, with ssh's stdin.
+function fakeSsh(body = `for a; do last=$a; done\nexec /bin/sh -c "$last"\n`) {
+  const dir = tempDir("lima-fake-ssh-");
+  const args = join(dir, "args");
+  writeFileSync(join(dir, "ssh"), `#!/bin/sh\nprintf '%s\\0' "$@" > '${args}'\n${body}`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}:${saved ?? ""}`;
+  onTestFinished(() => void (process.env.PATH = saved));
+  const sandbox = new LimaSandbox("factory-test-1", {
+    limactl: "limactl", run: fakeRun("-P OUTPUT DROP").run, sshConfig: join(dir, "ssh.config"), hostHome: dir,
+    startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: async () => {},
+  });
+  return { dir, sandbox, args: () => readFileSync(args) };
+}
+
+// Every argument list this machine shows, as `ps` reads them.
+function allArgs(): string {
+  return readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map((p) => {
+    try {
+      return readFileSync(join("/proc", p, "cmdline")).toString("latin1");
+    } catch {
+      return ""; // gone since the listing
+    }
+  }).join("\n");
+}
+
+describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh", () => {
+  test("while the agent runs, its token is in no process's arguments, and it sees exactly its environment", async () => {
+    const { dir, sandbox, args } = fakeSsh();
+    const marker = randomBytes(8).toString("hex");
+    const go = join(dir, "go");
+    const env = { ...WEIRD, CLAUDE_CODE_OAUTH_TOKEN: `fake-token-${marker}\n'`, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir };
+    const running = sandbox.exec([FAKE_AGENT, "--", JSON.stringify({ wait_for: go, show: "env" })], { cwd: dir, env, timeoutMs: 30_000 });
+    while (!allArgs().includes(go)) await new Promise((r) => setTimeout(r, 20)); // the agent is up
+    const during = allArgs();
+    writeFileSync(go, "");
+    const r = await running;
+    expect(during).not.toContain(marker);
+    expect(args().toString("latin1")).not.toContain(marker);
+    expect(args().toString("latin1")).toContain("ControlPath=none");
+    expect(r.code).toBe(0);
+    const seen = shown(r.stdout);
+    expect(seen.env).toEqual(env);
+    expect(seen.stdin_null).toBe(true);
+  }, 30_000);
+
+  test("an ssh that exits without reading the environment is a failed exec, not a crash", async () => {
+    const { sandbox } = fakeSsh("exit 255\n");
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests", BIG: "x".repeat(4 << 20) }; // past any pipe buffer
+    expect(await sandbox.exec(["true"], { cwd: "/", env, timeoutMs: 10_000 })).toMatchObject({ code: 255, timedOut: false });
+  });
+
+  test("an ssh that cannot start rejects with an error that does not hold the token", async () => {
+    const { dir, sandbox } = fakeSsh();
+    rmSync(join(dir, "ssh"));
+    const saved = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      const e = await sandbox.exec(["true"], { cwd: "/", env: { CLAUDE_CODE_OAUTH_TOKEN: "fake-token-for-tests" }, timeoutMs: 10_000 }).catch((err: Error) => err);
+      expect(e).toBeInstanceOf(Error);
+      expect(String((e as Error).message) + String((e as Error).stack)).not.toContain("fake-token-for-tests");
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 });
 

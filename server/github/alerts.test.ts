@@ -309,4 +309,22 @@ describe("GitHubAlerts (issue #24)", () => {
     await w.factory.settled();
     expect(w.state.faults[f.id]!.acked_seq).not.toBeNull();
   });
+
+  test("rejects blank or undefined botLogin with a named error, and formats export-failed error detail (#145)", async () => {
+    const auth = new AppAuth(
+      { appId: "2", installationId: "20", privateKeyPem: PEM },
+      { api: "http://127.0.0.1:1", clock: { now: () => 1_700_000_000_000 } },
+    );
+    for (const bad of ["", "   ", undefined as unknown as string]) {
+      expect(
+        () => new GitHubAlerts({ auth, repo: "owner/alerts", mention: "@YangLeoZhao", botLogin: bad }),
+      ).toThrow("GitHubAlertsConfig.botLogin must be non-empty");
+    }
+    const body = formatFaultBody(
+      sampleFault({ class: "export-failed", subject: "factory", detail: { error: "r2 timeout" } }),
+      "@YangLeoZhao",
+    );
+    expect(body).toContain("- class: `export-failed`");
+    expect(body).toContain("- error: `r2 timeout`");
+  });
 });
