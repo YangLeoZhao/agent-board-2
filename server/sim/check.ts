@@ -1,12 +1,15 @@
 // Runtime invariant checks (design §13.4), end-of-run assertions, and 36-action
 // coverage accounting for the simulation harness (issue #17).
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type { Applied } from "../../core/step.ts";
 import type {
-  FactoryRow, Phase, Sha, TicketId, TicketRow,
+  FactoryRow, FaultRow, Phase, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
-import { BACKOFF_S } from "../effects.ts";
+import { ANSWER_BACKOFF_S, BACKOFF_S } from "../effects.ts";
 import type { Sql, SqlRow, SqlValue } from "../sql.ts";
-import { byId, factoryRow, init, rebuild, type Env } from "../store.ts";
+import {
+  applyUnlogged, byId, factoryRow, init, preview, readUnlogged, replayLoggedEvents, type Env, type Incoming, type LoggedEventRow,
+} from "../store.ts";
 import type { SimGitHub } from "./github.ts";
 
 // Statement-caching Sql adapter over node:sqlite for fast in-process simulation.
@@ -29,6 +32,7 @@ export function cachedSql(db: DatabaseSync): Sql {
   };
   return {
     exec: run,
+    iterate: (q, p = []) => db.prepare(q).iterate(...p) as Iterable<SqlRow>,
     transaction<V>(fn: () => V): V {
       const top = depth++ === 0;
       if (top) db.exec("BEGIN");
@@ -64,6 +68,8 @@ const WORK_PHASES: ReadonlySet<Phase> = new Set([
   "build", "ci", "review", "queued", "merge", "merging", "merged",
 ]);
 
+const ANSWERED: ReadonlySet<string> = new Set(["MergePr", "UpdateBranch"]);
+
 const TABLES = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults"] as const;
 
 export function dumpTables(db: Sql): string {
@@ -76,7 +82,9 @@ export class InvariantTracker {
   readonly leasedTokens = new Map<number, { token: number; head_at_lease: Sha | null }>();
   readonly interruptedEffects = new Map<number, number>();
   readonly attemptsSeen = new Map<number, { attempts: number; cut: number }>(); // effect -> as last checked
+  readonly answeredCalls = new Map<number, number>(); // MergePr/UpdateBranch effect -> attempts as last checked
   lastCheckedEventSeq = 0;
+  halted = false; // as the log's actions left it
 }
 
 export function fail(seed: number, step: number, invariant: string, detail: string): never {
@@ -90,6 +98,7 @@ export function checkStep(
   db: Sql,
   github: SimGitHub,
   tracker: InvariantTracker,
+  alerts: ReadonlyMap<number, number>,
 ): void {
   const f = db.exec("SELECT halted, halt_reason, halt_seq FROM factory WHERE id = 1")[0]!;
   const tickets = db.exec(
@@ -129,8 +138,31 @@ export function checkStep(
     if (!(keys[e.kind as string] ?? []).some((k) => github.injectedKeys.has(k))) {
       fail(seed, step, "EffectErrors", `effect ${id} (${e.kind}) attempt ${e.attempts} failed (${e.error}) on no failure the fake injected`);
     }
+    // AnswerBound (design §12): from its last retry on, a merge call or branch update answers `error` with a
+    // reading of the PR, so it fails only while GitHub cannot be read.
+    const read = `observePr:${e.kind === "MergePr" ? p.pr : pr}`;
+    if (ANSWERED.has(e.kind as string) && (e.attempts as number) > ANSWER_BACKOFF_S.length && !github.injectedKeys.has(read)) {
+      fail(seed, step, "AnswerBound", `effect ${id} (${e.kind}) attempt ${e.attempts} failed (${e.error}) while GitHub could be read`);
+    }
+  }
+  // AnswerBound: after its last retry, the effect only reads the PR; it does not call the merge or update again.
+  // Calls are known by their payload, which a later effect can repeat: each attempt up to the last retry may make one.
+  const may = new Map<string, number>();
+  const after: [id: number, kind: string, call: string, attempts: number][] = [];
+  for (const e of effects) {
+    const id = e.id as number;
+    const attempts = e.attempts as number;
+    if (!ANSWERED.has(e.kind as string) || (tracker.answeredCalls.get(id) ?? 0) >= attempts) continue;
+    tracker.answeredCalls.set(id, attempts);
+    const call = `${e.kind === "MergePr" ? "mergePr" : "updateBranch"}:${JSON.stringify(JSON.parse(e.payload as string))}`;
+    if (attempts <= ANSWER_BACKOFF_S.length + 1) may.set(call, (may.get(call) ?? 0) + 1);
+    else after.push([id, e.kind as string, call, attempts]);
+  }
+  for (const [id, kind, call, attempts] of after) {
+    if ((github.writeCalls.get(call) ?? 0) > (may.get(call) ?? 0)) fail(seed, step, "AnswerBound", `effect ${id} (${kind}) attempt ${attempts} called GitHub again`);
   }
   github.injectedKeys.clear();
+  github.writeCalls.clear();
 
   // NoHaltBreach: GitHub write calls must never fire while the factory is halted.
   if (github.haltedWriteCalls.length > 0) {
@@ -307,6 +339,14 @@ export function checkStep(
     tracker.lastCheckedEventSeq = seq;
     if (ev.rejected !== null) continue;
     const kind = ev.kind as string;
+    // HaltGates (design §6.7): while halted, a queued job is not leased and the slot is not granted.
+    if (kind === "LeaseGranted" && tracker.halted) fail(seed, step, "HaltGates", `event ${seq} granted a lease while halted`);
+    for (const a of JSON.parse(ev.actions as string) as string[]) {
+      if (a === "SlotGrant" && tracker.halted) fail(seed, step, "HaltGates", `event ${seq} (${kind}) granted the slot while halted`);
+      if (a === "Halt" || a === "Baseline") tracker.halted = true;
+      if (a === "Resume") tracker.halted = false;
+    }
+    if (kind === "InvariantViolated") tracker.halted = true;
     if (kind === "LeaseGranted") {
       const payload = JSON.parse(ev.payload as string) as { job: number; token: number; head_at_lease: Sha | null };
       tracker.leasedTokens.set(payload.job, { token: payload.token, head_at_lease: payload.head_at_lease });
@@ -360,6 +400,33 @@ export function checkStep(
   if (f.halted === 1 && f.halt_reason === "invariant") {
     fail(seed, step, "NoInvariantHalt", `factory halted with halt_reason='invariant' at seq=${f.halt_seq}`);
   }
+  // The log's Halt, Baseline and Resume actions account for the factory's halt (HaltGates reads them).
+  if (tracker.halted !== (f.halted === 1)) fail(seed, step, "HaltGates", `the log's actions leave halted=${tracker.halted}, the factory has ${f.halted}`);
+
+  // AlertSent: an alert the server counts reached the channel (the fake's own record of each fault's alerts).
+  for (const fl of db.exec("SELECT id, class, subject, notify_count FROM faults")) {
+    const got = alerts.get(fl.id as number) ?? 0;
+    if ((fl.notify_count as number) > got) {
+      fail(seed, step, "AlertSent", `fault ${fl.id} (${fl.class} ${fl.subject}) counts ${fl.notify_count} alerts, the channel got ${got}`);
+    }
+  }
+}
+
+// What must hold before a run is at rest, beyond its tickets and effects (design §12: nothing fails
+// silently): every failed effect has its effect-failed fault, and every open fault reached the channel.
+// The drain waits for both (world.ts); null when they hold.
+export function unalerted(db: Sql, alerts: ReadonlyMap<number, number>): [invariant: string, detail: string] | null {
+  const faults = Object.values(byId<FaultRow>(db, "faults"));
+  for (const e of db.exec("SELECT id, kind, created_seq, result_seq FROM effects WHERE state = 'failed' ORDER BY id")) {
+    const subject = e.kind === "Notify" ? "effect:Notify" : `effect:${e.id}`;
+    const since = (e.result_seq ?? e.created_seq) as number;
+    // A channel that is down raises one fault: a failed Notify is covered by one still open.
+    if (!faults.some((f) => f.class === "effect-failed" && f.subject === subject && (f.raised_seq > since || f.resolved_seq === null))) {
+      return ["Faulted", `effect ${e.id} (${e.kind}) failed and no effect-failed fault was raised for it`];
+    }
+  }
+  const silent = faults.find((f) => f.acked_seq === null && f.resolved_seq === null && (alerts.get(f.id) ?? 0) === 0);
+  return silent === undefined ? null : ["Alerted", `fault ${silent.id} (${silent.class} ${silent.subject}) is open and never reached the channel`];
 }
 
 // End-of-run assertions (issue #17):
@@ -404,10 +471,22 @@ export function checkEnd(
     }
   }
 
-  // 3) Rebuild from event log produces identical tables.
+  // 3) Rebuild from event log produces identical tables. Each event is replayed alone, after `preview`
+  // shows the transitions it makes, so that each is judged for its budgets.
   const fresh = cachedSql(new DatabaseSync(":memory:"));
   init(fresh, schema, initialFactory);
-  rebuild(db, fresh, env);
+  const rows = db.exec(
+    "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
+  ) as unknown as LoggedEventRow[];
+  for (const row of rows) {
+    if (row.rejected === null) {
+      fresh.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [row.config_hash]);
+      const e = { ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup, kind: row.kind, payload: JSON.parse(row.payload) } as Incoming;
+      for (const a of preview(fresh, env, e).trace) checkBudget(seed, row.seq, a);
+    }
+    replayLoggedEvents(fresh, env, [row]);
+  }
+  applyUnlogged(fresh, readUnlogged(db));
   const expected = dumpTables(db);
   const actual = dumpTables(fresh);
   if (actual !== expected) {
@@ -424,6 +503,31 @@ export function checkEnd(
       }
     }
     fail(seed, -1, "RebuildIdentical", "tables differ after rebuild");
+  }
+}
+
+// BudgetCharged (design §12, spec Rework and EnvRetry): each rework and each environment retry is
+// charged one, or parks the ticket when its budget is spent; Approve starts both again; nothing else
+// changes them. `UpdateBranch` reworks only on a conflict.
+const WORK = new Set(["BuildFail", "CiBlame"]);
+const ENV = new Set(["BuildEnvFail", "ReviewEnvFail", "CiEnv", "UpdateError", "MergeError"]);
+function checkBudget(seed: number, seq: number, a: Applied): void {
+  if (a.spec !== "Ticket" || a.ticket === null) return;
+  const b = a.before.ticket!;
+  const t = a.after.ticket!;
+  const say = (what: string) => fail(seed, -1, "BudgetCharged",
+    `event ${seq} ${a.action} on T${a.ticket} ${what}: work ${b.work_used}->${t.work_used}/${b.max_work}, env ${b.env_used}->${t.env_used}/${b.max_env}, phase ${b.phase}->${t.phase}`);
+  if (a.action === "Approve") {
+    if (t.work_used !== 0 || t.env_used !== 0) say("did not start the budgets again");
+    return;
+  }
+  const work = WORK.has(a.action) || (a.action === "BuildNoChange" && b.pr !== "open") ||
+    (a.action === "ReviewChanges" && b.job_fresh) || (a.action === "UpdateBranch" && a.args[0] === "conflict");
+  const env = ENV.has(a.action);
+  const charged = (used: "work_used" | "env_used", max: "max_work" | "max_env", on: boolean): boolean =>
+    !on ? t[used] === b[used] : b[used] < b[max] ? t[used] === b[used] + 1 && t.phase !== "parked" : t[used] === b[used] && t.phase === "parked";
+  if (!charged("work_used", "max_work", work) || !charged("env_used", "max_env", env)) {
+    say(work || env ? "was not charged one" : "changed a budget");
   }
 }
 
