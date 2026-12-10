@@ -125,7 +125,7 @@ describe("server/github/auth", () => {
       });
     const auth = new AppAuth(
       { appId: "100", installationId: "42", privateKeyPem: privateKey },
-      { api: "https://api.example", timeoutMs: 30, fetch: fakeFetch },
+      { api: "https://api.example", timeoutMs: 30, fetch: fakeFetch, clock: { now: () => Date.now() } },
     );
     await expect(auth.token()).rejects.toThrow();
   });
@@ -139,7 +139,7 @@ describe("server/github/auth", () => {
     };
     const auth = new AppAuth(
       { appId: "100", installationId: "42", privateKeyPem: privateKey },
-      { api: "https://api.example", fetch: fakeFetch },
+      { api: "https://api.example", fetch: fakeFetch, clock: { now: () => Date.now() } },
     );
     let err: Error | null = null;
     try {

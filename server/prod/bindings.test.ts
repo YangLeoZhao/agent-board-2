@@ -94,3 +94,11 @@ test("a secret is read once, and a failed read is tried again", async () => {
   fail = false;
   expect([await b.webhookSecret(), await b.webhookSecret(), reads]).toEqual(["fake-webhook-secret", "fake-webhook-secret", 2]);
 });
+
+test("Access is optional: with none of its three settings it is off; with some, the missing ones are refused by name", () => {
+  const env = declared();
+  for (const k of ["ACCESS_ISSUER", "ACCESS_AUD", "OWNER_EMAIL"]) delete env[k];
+  expect(bindings(env).owner.access).toBe(null);
+  expect(refusal(() => bindings({ ...env, ACCESS_ISSUER: "https://fake-team.cloudflareaccess.com" })).message).toBe("binding ACCESS_AUD: missing");
+  expect(refusal(() => bindings({ ...env, OWNER_EMAIL: "owner@example.com" })).message).toBe("binding ACCESS_ISSUER: missing");
+});

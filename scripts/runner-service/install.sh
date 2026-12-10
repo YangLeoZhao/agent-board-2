@@ -21,6 +21,7 @@ set -euo pipefail
 LABEL=com.agentboard2.runner
 V1=com.agentboard.runner
 PLIST=/Library/LaunchDaemons/$LABEL.plist
+NEWSYSLOG=/etc/newsyslog.d/$LABEL.conf
 RUNNER_USER=${RUNNER_USER:-fafactoryctory}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -34,17 +35,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ $(uname) == Darwin ]] || die "this runs on the Mac"
-[[ $EUID -eq 0 ]] || die "run it with sudo: it writes $PLIST"
-id "$RUNNER_USER" >/dev/null 2>&1 || die "there is no user $RUNNER_USER"
 if launchctl print "system/$V1" >/dev/null 2>&1; then
   die "refuse to install: launchd has $V1 (V1's runner) loaded, and it kills this runner after each job; unload it: sudo launchctl bootout system/$V1"
 fi
+[[ $EUID -eq 0 ]] || die "run it with sudo: it writes $PLIST"
+id "$RUNNER_USER" >/dev/null 2>&1 || die "there is no user $RUNNER_USER"
 if [[ -e /Library/LaunchDaemons/$V1.plist ]]; then
   echo "install.sh: warning: /Library/LaunchDaemons/$V1.plist is still there: a reboot loads V1's runner again, and then this runner refuses to start (setup record F4)" >&2
 fi
 # git runs as you: as root it refuses a checkout root does not own.
 as_you() { sudo -u "${SUDO_USER:?run it with sudo from your own account}" "$@"; }
-[[ -z $(as_you git -C "$SRC" status --porcelain) ]] || die "the checkout at $SRC has changes: the runner must run the deployed commit; commit or stash them"
+changes=$(as_you git -C "$SRC" status --porcelain) || die "git could not read the checkout at $SRC"
+[[ -z $changes ]] || die "the checkout at $SRC has changes: the runner must run the deployed commit; commit or stash them"
 
 HOME_DIR=$(dscl . -read "/Users/$RUNNER_USER" NFSHomeDirectory | awk '{print $2}')
 FACTORY=$HOME_DIR/.factory
@@ -83,6 +85,8 @@ done
 
 # The job is out while its code is replaced.
 launchctl bootout "system/$LABEL" 2>/dev/null || true
+for _ in $(seq 1 20); do launchctl print "system/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
+! launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is still loaded 10 s after bootout: run uninstall.sh, then this again"
 commit=$(as_you git -C "$SRC" rev-parse HEAD)
 as_user rm -rf "$REPO.new"
 as_user mkdir "$REPO.new"
@@ -97,8 +101,14 @@ as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
 rm -f "$tmp"
-launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
+# The log is the runner's own file before launchd opens it, or launchd makes it as root. newsyslog
+# rotates it at 10 MB, keeping 5, as the runner's user.
+as_user touch "$LOG_DIR/runner.log"
+[[ $(stat -f '%Su' "$LOG_DIR/runner.log") == "$RUNNER_USER" && ! -L $LOG_DIR/runner.log ]] || die "$LOG_DIR/runner.log must be a file owned by $RUNNER_USER"
+printf '%s\t%s:staff\t600\t5\t10240\t*\tN\n' "$LOG_DIR/runner.log" "$RUNNER_USER" >"$NEWSYSLOG"
+chmod 644 "$NEWSYSLOG"
 launchctl enable "system/$LABEL"
+launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
 sleep 5
 pid=$(launchctl print "system/$LABEL" | awk '/^\tpid = / {print $3}')
 as_user tail -n 5 "$LOG_DIR/runner.log" 2>/dev/null || true

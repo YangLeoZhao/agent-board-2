@@ -1,7 +1,9 @@
 // The launchd job, rendered from its template with made-up paths: its shape, and that it
 // holds no secret. plutil is not on Linux, so the shape is read here.
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import { LABEL, PATH, PLIST, parseArgs, plist, type Params } from "./launchd.ts";
 import { V1_SERVICE } from "./main.ts";
@@ -80,4 +82,25 @@ test("install.sh refuses while V1's runner is loaded, bootstraps the system doma
   expect(code.filter((l) => /^\s*(rm|mv|chmod|tail|tee|mkdir)\b.*\$(REPO|FACTORY|LOG_DIR|RUNNER_JSON)/.test(l))).toEqual([]);
   expect(uninstall).toContain(`LABEL=${LABEL}`);
   expect(uninstall).toMatch(/launchctl bootout "system\/\$LABEL"/);
+});
+
+test("install.sh, run with V1's runner loaded, refuses before anything else; with it not loaded, it does not", () => {
+  const stubs = mkdtempSync(join(tmpdir(), "install-stubs-"));
+  try {
+    const run = (v1Loaded: boolean) => {
+      writeFileSync(join(stubs, "uname"), "#!/bin/sh\necho Darwin\n", { mode: 0o755 });
+      writeFileSync(join(stubs, "launchctl"), `#!/bin/sh\n[ "$1 $2" = "print system/${V1_SERVICE}" ] && exit ${v1Loaded ? 0 : 113}\nexit 113\n`, { mode: 0o755 });
+      return spawnSync("bash", [new URL("../scripts/runner-service/install.sh", import.meta.url).pathname], {
+        encoding: "utf8", env: { PATH: `${stubs}:${process.env.PATH}`, HOME: stubs },
+      });
+    };
+    const loaded = run(true);
+    expect(loaded.status).toBe(1);
+    expect(loaded.stderr).toMatch(/^install\.sh: refuse to install: launchd has com\.agentboard\.runner \(V1's runner\) loaded/m);
+    const free = run(false);
+    expect(free.status).toBe(1); // it stops later, for want of root or of the runner's user, never for V1
+    expect(free.stderr).not.toMatch(/refuse/);
+  } finally {
+    rmSync(stubs, { recursive: true, force: true });
+  }
 });

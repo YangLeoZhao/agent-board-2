@@ -182,6 +182,45 @@ describe("deployed as wrangler.toml binds it", () => {
   });
 });
 
+describe("with no Access application yet (walkthrough 3.5 not done)", () => {
+  let mf: Miniflare;
+  beforeAll(async () => {
+    mf = start(tmp, ["ACCESS_ISSUER", "ACCESS_AUD", "OWNER_EMAIL"]);
+    await store(mf, { BUILDER_APP_KEY: BUILDER.privateKey, REVIEWER_APP_KEY: REVIEWER.privateKey, WEBHOOK_SECRET });
+  });
+  afterAll(() => mf?.dispose());
+  const send = (path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => mf.dispatchFetch(`http://factory${path}`, init);
+
+  test("the owner's token, the runner API and the webhook all work; an Access token is refused", async () => {
+    const page = await send("/");
+    expect(page.status).toBe(200);
+    await page.text();
+    const read = async (headers: Record<string, string>) => {
+      const r = await send("/factory", { headers });
+      await r.text();
+      return r.status;
+    };
+    expect(await read({ authorization: `Bearer ${OWNER_TOKEN}` })).toBe(200);
+    expect(await read({ "cf-access-jwt-assertion": "a.b.c" })).toBe(401);
+    const lease = await send("/runner/heartbeat", { method: "POST", body: JSON.stringify({ job: 1, token: 1 }), headers: { authorization: "Bearer fake-stranger" } });
+    expect(lease.status).toBe(401);
+    await lease.text();
+    const text = JSON.stringify({ ref: "refs/heads/main", repository: { full_name: CONFIG.repo.name } });
+    const hook = await send("/github/webhook", { method: "POST", body: text, headers: { "x-github-event": "push", "x-hub-signature-256": signWebhook(text, WEBHOOK_SECRET) } });
+    expect(hook.status).toBe(200);
+    await hook.text();
+  });
+
+  test("a wrong owner token whose SHA-256 shares a prefix with the right one's is refused", async () => {
+    const want = sha256(OWNER_TOKEN);
+    let near = "";
+    for (let i = 0; near === ""; i++) if (sha256(`fake-near-${i}`).slice(0, 4) === want.slice(0, 4)) near = `fake-near-${i}`;
+    const r = await send("/factory", { headers: { authorization: `Bearer ${near}` } });
+    await r.text();
+    expect(r.status).toBe(401);
+  });
+});
+
 describe("refused at start, by name", () => {
   test("a binding wrangler.toml leaves out: every request is a 500 that names it", async () => {
     const mf = start(tmp, ["EXPORTS"]);

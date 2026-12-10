@@ -107,8 +107,23 @@ const app = (env: Readonly<Record<string, unknown>>, who: "BUILDER" | "REVIEWER"
   key: appKey(env, `${who}_APP_KEY`),
 });
 
-export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
+// Cloudflare Access for the owner's browser is optional (walkthrough 3.5): with none of its three
+// settings, an Access token is refused and the owner's bearer token still works; with one or two
+// of them, the missing ones are refused by name.
+const ACCESS = ["ACCESS_ISSUER", "ACCESS_AUD", "OWNER_EMAIL"] as const;
+
+function access(env: Readonly<Record<string, unknown>>): OwnerAuth["access"] {
+  if (ACCESS.every((k) => env[k] === undefined)) return null;
   const issuer = text(env, "ACCESS_ISSUER", /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/, "https://<team>.cloudflareaccess.com");
+  return {
+    issuer,
+    audience: text(env, "ACCESS_AUD", /^\S+$/, "the Access application's AUD tag"),
+    email: text(env, "OWNER_EMAIL", /^[^@\s]+@[^@\s]+$/, "an email address"),
+    keys: () => accessKeys(issuer, fetch),
+  };
+}
+
+export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
   return {
     builder: app(env, "BUILDER"),
     reviewer: app(env, "REVIEWER"),
@@ -116,12 +131,7 @@ export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
     webhookSecret: cached(storeSecret(env, "WEBHOOK_SECRET"), "WEBHOOK_SECRET"),
     exports: bucket(env, "EXPORTS"),
     owner: {
-      access: {
-        issuer,
-        audience: text(env, "ACCESS_AUD", /^\S+$/, "the Access application's AUD tag"),
-        email: text(env, "OWNER_EMAIL", /^[^@\s]+@[^@\s]+$/, "an email address"),
-        keys: () => accessKeys(issuer, fetch),
-      },
+      access: access(env),
       token_hash: text(env, "OWNER_TOKEN_HASH", /^[0-9a-f]{64}$/, "the SHA-256 of the owner's token, 64 hex digits"),
     },
   };

@@ -25,7 +25,8 @@ export interface TokenScope {
 
 export interface AuthOptions {
   readonly api?: string;
-  readonly clock?: Clock;
+  // Required: the server's time is its Clock's alone (server/clock.test.ts), here as everywhere.
+  readonly clock: Clock;
   readonly timeoutMs?: number;
   readonly fetch?: typeof fetch;
 }
@@ -70,10 +71,10 @@ export class AppAuth {
   private cached: { token: string; expiresAt: number } | null = null;
   private inflight: Promise<string> | null = null;
 
-  constructor(creds: AppCredentials, opts: AuthOptions = {}) {
+  constructor(creds: AppCredentials, opts: AuthOptions) {
     this.creds = creds;
     this.api = (opts.api ?? DEFAULT_API).replace(/\/+$/, "");
-    this.clock = opts.clock ?? { now: () => Date.now() };
+    this.clock = opts.clock;
     this.timeoutMs = opts.timeoutMs ?? GITHUB_TIMEOUT_MS;
     // workerd refuses its global fetch called as a method of another object ("Illegal invocation").
     this.fetchFn = opts.fetch ?? ((input, init) => fetch(input, init));

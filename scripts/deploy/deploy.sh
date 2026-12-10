@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # The deploy, one step at a time (build issue 17, runbook steps 2 to 6 and 9). Run each
 # from a clean checkout of agent-board-2 on your own machine, signed in with
-# `npx wrangler@4.116.0 login`. No step prints a secret: wrangler prompts for each value
-# and does not echo it, and a value made here goes to a file of mode 600 under
-# ~/.factory and to the clipboard, never to the terminal.
+# `npx wrangler@4.116.0 login`. Deploy, and install the runner (scripts/runner-service/),
+# from the same commit. No step prints a secret: wrangler prompts for a value you type and
+# does not echo it, and a value made here goes to a file of mode 600 under ~/.factory and
+# from there to wrangler's standard input, never to the terminal.
 #
 #   scripts/deploy/deploy.sh check           the Secrets Store's names against both tomls (free)
 #   scripts/deploy/deploy.sh bucket          creates the R2 bucket for the export (R2: within the free tier)
 #   scripts/deploy/deploy.sh webhook-secret  makes the webhook secret and stores it (free)
 #   scripts/deploy/deploy.sh deploy          deploys the factory Worker
-#   scripts/deploy/deploy.sh worker-secrets  sets the factory Worker's four secrets
+#   scripts/deploy/deploy.sh worker-secrets  sets the owner's token hash (the command line's sign-in)
+#   scripts/deploy/deploy.sh access-secrets  sets the three Access settings, once step 1 is done
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
 #   scripts/deploy/deploy.sh smoke <url>     the first smoke test, against the deployed Worker
 #
@@ -28,7 +30,8 @@ store_id() { store_names | awk 'NR == 1 {print $1}'; }
 
 case ${1:-} in
   check)
-    # You should see your stores, then "found <name>" for each of the four names, and no "MISSING".
+    # You should see your stores, then "found <name>" for builder-app-key and reviewer-app-key,
+    # and for factory-webhook-secret either "found" or "not yet: made at the webhook-secret step".
     wrangler whoami
     wrangler secrets-store store list --remote
     id=$(store_id)
@@ -37,9 +40,12 @@ case ${1:-} in
     echo "$listing"
     status=0
     while read -r sid name; do
-      if grep -qF -- "$name" <<<"$listing"; then echo "deploy.sh: found $name"; else echo "deploy.sh: MISSING $name in store $sid"; status=1; fi
+      # The whole name, not a part of a longer one: reviewer-app-key is not reviewer-app-key-old.
+      if grep -qE -- "(^|[^A-Za-z0-9_-])${name}([^A-Za-z0-9_-]|\$)" <<<"$listing"; then echo "deploy.sh: found $name"
+      elif [[ $name == factory-webhook-secret ]]; then echo "deploy.sh: not yet $name: made at the webhook-secret step"
+      else echo "deploy.sh: MISSING $name in store $sid"; status=1; fi
     done < <(store_names)
-    [[ $status -eq 0 ]] || die "a name above is missing: paste back the listing (names only) so the toml can match the store, or create the secret (factory-webhook-secret: the webhook-secret step)"
+    [[ $status -eq 0 ]] || die "a name above is missing: paste back the listing (names only) so the tomls can match the store"
     ;;
   bucket)
     # You should see the bucket agent-board-2-exports listed at the end.
@@ -48,38 +54,45 @@ case ${1:-} in
     wrangler r2 bucket list | grep -F "$bucket"
     ;;
   webhook-secret)
-    # Makes a random secret in ~/.factory/webhook-secret and puts it on the clipboard. At
-    # wrangler's prompt, paste it (Cmd-V) and press return. Keep the file: the same value
-    # goes into the reviewer App's webhook settings (runbook step 6).
+    # Makes a random secret in ~/.factory/webhook-secret and stores it: wrangler reads it from
+    # standard input (not a terminal), so it is never typed, shown or copied. Keep the file:
+    # the same value goes into the reviewer App's webhook settings (runbook step 6).
     mkdir -p "$FACTORY_DIR" && chmod 700 "$FACTORY_DIR"
     [[ -f $FACTORY_DIR/webhook-secret ]] || (umask 077 && openssl rand -hex 32 >"$FACTORY_DIR/webhook-secret")
-    pbcopy <"$FACTORY_DIR/webhook-secret"
-    wrangler secrets-store secret create "$(store_id)" --name factory-webhook-secret --scopes workers --remote
+    wrangler secrets-store secret create "$(store_id)" --name factory-webhook-secret --scopes workers --remote <"$FACTORY_DIR/webhook-secret"
     ;;
   deploy)
     # You should see "Deployed agent-board-2" with its https://agent-board-2.<subdomain>.workers.dev
     # address: the runbook calls it the Worker's URL. Until worker-secrets has run, every
-    # request answers 500 with {"error":"binding ACCESS_ISSUER: missing"}: that is expected.
+    # request answers 500 with {"error":"binding OWNER_TOKEN_HASH: missing"}: that is expected.
     [[ $(store_id) != STORE_ID ]] || die "run check first: the store's ID is not in wrangler.toml"
-    [[ -z $(git status --porcelain) ]] || die "the checkout has changes: deploy a commit"
+    changes=$(git status --porcelain) || die "git could not read this checkout"
+    [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
     wrangler deploy
     echo "deploy.sh: deployed commit $(git rev-parse HEAD)"
     ;;
   deploy-health)
     # You should see "Deployed agent-board-2-health" and its schedule "*/5 * * * *". It needs the
     # factory deployed (its service binding) and answering, or its first run opens "ALERT: factory down".
-    [[ -z $(git status --porcelain) ]] || die "the checkout has changes: deploy a commit"
+    changes=$(git status --porcelain) || die "git could not read this checkout"
+    [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
     wrangler deploy -c wrangler.health.toml
     ;;
   worker-secrets)
-    # Four prompts. ACCESS_ISSUER is https://<team>.cloudflareaccess.com and ACCESS_AUD the
-    # Access application's "Application Audience (AUD) Tag" (runbook step 1); OWNER_EMAIL the
-    # email Access lets in. OWNER_TOKEN_HASH is set from ~/.factory/owner-token, made here if
-    # it is not there: it is the command-line client's token, and only its SHA-256 leaves this machine.
-    for name in ACCESS_ISSUER ACCESS_AUD OWNER_EMAIL; do wrangler secret put "$name"; done
+    # Sets OWNER_TOKEN_HASH from ~/.factory/owner-token, made if it is not there: it is the
+    # command-line client's token, and only its SHA-256 leaves this machine. You should see it
+    # listed. The runner, the webhook and the command line work from here on, with or without Access.
     mkdir -p "$FACTORY_DIR" && chmod 700 "$FACTORY_DIR"
     [[ -f $FACTORY_DIR/owner-token ]] || (umask 077 && openssl rand -hex 32 >"$FACTORY_DIR/owner-token")
     tr -d '\n' <"$FACTORY_DIR/owner-token" | shasum -a 256 | awk '{printf "%s", $1}' | wrangler secret put OWNER_TOKEN_HASH
+    wrangler secret list --format pretty
+    ;;
+  access-secrets)
+    # Three prompts, once runbook step 1 has an Access application: ACCESS_ISSUER is
+    # https://<team>.cloudflareaccess.com, ACCESS_AUD the application's "Application Audience
+    # (AUD) Tag", OWNER_EMAIL the email it lets in. All three or none: with one or two set, every
+    # request answers 500 naming the missing one. Without them an Access token is refused.
+    for name in ACCESS_ISSUER ACCESS_AUD OWNER_EMAIL; do wrangler secret put "$name"; done
     wrangler secret list --format pretty
     ;;
   smoke)
@@ -96,5 +109,5 @@ case ${1:-} in
     echo
     echo "deploy.sh: now $(date +%s)000 ms; open the Access hostname in a private window: Access asks you to sign in, then the status page loads"
     ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac
