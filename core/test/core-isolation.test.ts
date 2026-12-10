@@ -68,13 +68,76 @@ function readCallArgs(src: string, openParenIdx: number): string[] {
   return args;
 }
 
-// Strip JS/TS comments (`//...` and `/*...*/`) while preserving string and template literals
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
+]);
+
+function readRegexLiteral(src: string, start: number): number {
+  let i = start + 1;
+  let inClass = false;
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === "\\" && i + 1 < src.length) {
+      i += 2;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+    } else if (c === "]") {
+      inClass = false;
+    } else if (c === "/" && !inClass) {
+      i++;
+      while (i < src.length && /[a-z]/i.test(src[i]!)) i++;
+      return i;
+    } else if (c === "\n") {
+      return i;
+    }
+    i++;
+  }
+  return i;
+}
+
+function canStartRegexAfter(token: string): boolean {
+  if (token === "" || token === "{" || token === "(" || token === "[" || token === "," || token === ";" || token === ":" ||
+      token === "=" || token === "?" || token === "!" || token === "&" || token === "|" || token === "^" || token === "~" ||
+      token === "+" || token === "-" || token === "*" || token === "%" || token === "<" || token === ">") {
+    return true;
+  }
+  return REGEX_PREFIX_KEYWORDS.has(token);
+}
+
+// Strip JS/TS comments (`//...` and `/*...*/`) while preserving string, template, and regex literals
 // and replacing comments with spaces/newlines so token and line boundaries stay intact.
 function stripComments(src: string): string {
   let out = "";
   let i = 0;
   const n = src.length;
   const tmplExprDepths: number[] = [];
+  let canStartRegex = true;
+
+  const consumeTemplateBody = () => {
+    while (i < n) {
+      const c = src[i]!;
+      if (c === "\\" && i + 1 < n) {
+        out += c + src[i + 1]!;
+        i += 2;
+      } else if (c === "$" && src[i + 1] === "{") {
+        out += "${";
+        i += 2;
+        tmplExprDepths.push(1);
+        canStartRegex = true;
+        return;
+      } else if (c === "`") {
+        out += c;
+        i++;
+        canStartRegex = false;
+        return;
+      } else {
+        out += c;
+        i++;
+      }
+    }
+  };
 
   while (i < n) {
     const ch = src[i]!;
@@ -96,6 +159,7 @@ function stripComments(src: string): string {
           break;
         }
       }
+      canStartRegex = false;
       continue;
     }
 
@@ -103,25 +167,7 @@ function stripComments(src: string): string {
     if (ch === "`") {
       out += ch;
       i++;
-      while (i < n) {
-        const c = src[i]!;
-        if (c === "\\" && i + 1 < n) {
-          out += c + src[i + 1]!;
-          i += 2;
-        } else if (c === "$" && src[i + 1] === "{") {
-          out += "${";
-          i += 2;
-          tmplExprDepths.push(1);
-          break;
-        } else if (c === "`") {
-          out += c;
-          i++;
-          break;
-        } else {
-          out += c;
-          i++;
-        }
-      }
+      consumeTemplateBody();
       continue;
     }
 
@@ -131,6 +177,7 @@ function stripComments(src: string): string {
         tmplExprDepths[tmplExprDepths.length - 1]!++;
         out += ch;
         i++;
+        canStartRegex = true;
         continue;
       }
       if (ch === "}") {
@@ -139,25 +186,9 @@ function stripComments(src: string): string {
         i++;
         if (d === 0) {
           tmplExprDepths.pop();
-          while (i < n) {
-            const c = src[i]!;
-            if (c === "\\" && i + 1 < n) {
-              out += c + src[i + 1]!;
-              i += 2;
-            } else if (c === "$" && src[i + 1] === "{") {
-              out += "${";
-              i += 2;
-              tmplExprDepths.push(1);
-              break;
-            } else if (c === "`") {
-              out += c;
-              i++;
-              break;
-            } else {
-              out += c;
-              i++;
-            }
-          }
+          consumeTemplateBody();
+        } else {
+          canStartRegex = false;
         }
         continue;
       }
@@ -183,6 +214,28 @@ function stripComments(src: string): string {
       continue;
     }
 
+    // Regex literal
+    if (ch === "/" && canStartRegex) {
+      const end = readRegexLiteral(src, i);
+      out += src.slice(i, end);
+      i = end;
+      canStartRegex = false;
+      continue;
+    }
+
+    // Identifier/keyword token (tracks whether a following `/` can start a regex literal)
+    if (isIdentChar(ch)) {
+      const start = i;
+      while (i < n && isIdentChar(src[i])) i++;
+      const word = src.slice(start, i);
+      out += word;
+      canStartRegex = canStartRegexAfter(word);
+      continue;
+    }
+
+    if (!/\s/.test(ch)) {
+      canStartRegex = canStartRegexAfter(ch);
+    }
     out += ch;
     i++;
   }
@@ -224,26 +277,69 @@ function readQuoted(code: string, i: number): { value: string; end: number } | n
 }
 
 // Parse static `import`, `export ... from`, and dynamic `import(` statements from comment-stripped code.
-// Handles quoted export names inside `{ "openSync" as o }` without regex truncation.
+// Handles quoted export names inside `{ "openSync" as o }`, regex literals, and `${...}` template expressions.
 function parseImports(code: string): ParsedImport[] {
   const out: ParsedImport[] = [];
   const n = code.length;
   let i = 0;
+  const tmplExprDepths: number[] = [];
+  let canStartRegex = true;
+
+  const skipTemplateBody = () => {
+    while (i < n) {
+      const c = code[i]!;
+      if (c === "\\" && i + 1 < n) {
+        i += 2;
+      } else if (c === "$" && code[i + 1] === "{") {
+        i += 2;
+        tmplExprDepths.push(1);
+        canStartRegex = true;
+        return;
+      } else if (c === "`") {
+        i++;
+        canStartRegex = false;
+        return;
+      } else {
+        i++;
+      }
+    }
+  };
 
   while (i < n) {
     const ch = code[i]!;
     if (ch === "'" || ch === '"') {
       const q = readQuoted(code, i);
       i = q ? q.end : i + 1;
+      canStartRegex = false;
       continue;
     }
     if (ch === "`") {
       i++;
-      while (i < n) {
-        if (code[i] === "\\" && i + 1 < n) i += 2;
-        else if (code[i] === "`") { i++; break; }
-        else i++;
+      skipTemplateBody();
+      continue;
+    }
+    if (tmplExprDepths.length > 0) {
+      if (ch === "{") {
+        tmplExprDepths[tmplExprDepths.length - 1]!++;
+        i++;
+        canStartRegex = true;
+        continue;
       }
+      if (ch === "}") {
+        const d = --tmplExprDepths[tmplExprDepths.length - 1]!;
+        i++;
+        if (d === 0) {
+          tmplExprDepths.pop();
+          skipTemplateBody();
+        } else {
+          canStartRegex = false;
+        }
+        continue;
+      }
+    }
+    if (ch === "/" && canStartRegex) {
+      i = readRegexLiteral(code, i);
+      canStartRegex = false;
       continue;
     }
 
@@ -258,6 +354,7 @@ function parseImports(code: string): ParsedImport[] {
 
       if (kw === "import" && code[j] === ".") {
         i = j + 1;
+        canStartRegex = false;
         continue;
       }
 
@@ -266,6 +363,7 @@ function parseImports(code: string): ParsedImport[] {
         const lit = readQuoted(code, argStart);
         out.push({ kind: "dynamic", spec: lit?.value ?? null });
         i = j + 1;
+        canStartRegex = true;
         continue;
       }
 
@@ -274,6 +372,7 @@ function parseImports(code: string): ParsedImport[] {
         if (lit) {
           out.push({ kind: "side-effect", spec: lit.value, isTypeOnly: false });
           i = lit.end;
+          canStartRegex = false;
           continue;
         }
       }
@@ -324,13 +423,25 @@ function parseImports(code: string): ParsedImport[] {
         const isTypeOnly = /^type(?:\s+\{|\s+\*|\s+[A-Za-z_$])/.test(rawClause);
         out.push({ kind: "from", clause: rawClause, spec: foundFrom.spec, isTypeOnly });
         i = foundFrom.end;
+        canStartRegex = false;
         continue;
       }
 
       i += 6;
+      canStartRegex = false;
       continue;
     }
 
+    if (isIdentChar(ch)) {
+      const start = i;
+      while (i < n && isIdentChar(code[i])) i++;
+      canStartRegex = canStartRegexAfter(code.slice(start, i));
+      continue;
+    }
+
+    if (!/\s/.test(ch)) {
+      canStartRegex = canStartRegexAfter(ch);
+    }
     i++;
   }
 
@@ -623,6 +734,12 @@ describe("core/ import and runtime-read isolation", () => {
     expect(checkRuntimeReads(fakeFile, 'await import/*x*/("./z.ts");')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'existsSync("server/schema.sql");')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'existsSync(somePath);')).toHaveLength(1);
+
+    // Plant 10 (#174 review): regex literals containing quotes/comment markers and template `${...}` expressions
+    expect(checkRuntimeReads(fakeFile, 'const re = /"/; import { openSync } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'const re = /"/; import { DatabaseSync } from "node:sqlite";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'const re = /"/; await import("node:sqlite");')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'const s = `${import("node:sqlite")}`;')).toHaveLength(1);
 
     // Allowed conformance patterns still pass
     expect(checkRuntimeReads(fakeFile, `
