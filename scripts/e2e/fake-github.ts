@@ -257,6 +257,15 @@ export class FakeGitHub {
     return this.squash(this.pulls.get(pr)!, this.opts.owner);
   }
 
+  // For a fixture that must name a run: the latest `ci` run on `sha` ends as `conclusion`, and takes the id `id`.
+  forceCi(sha: string, conclusion: string, id?: number): void {
+    this.ciFor(sha);
+    const r = this.runs.filter((x) => x.head_sha === sha && x.name === "ci").sort((a, b) => b.id - a.id)[0]!;
+    if (id !== undefined) r.id = id;
+    r.status = "completed";
+    r.conclusion = conclusion;
+  }
+
   pull(n: number): Readonly<Pull> | undefined {
     return this.pulls.get(n);
   }
@@ -276,6 +285,12 @@ export class FakeGitHub {
     const latest = new Map<string, Review>();
     for (const r of this.reviews) if (r.pr === p.number && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) latest.set(r.user, r);
     return new Set([...latest.values()].filter((r) => r.state === "APPROVED").map((r) => normalizeOwner(r.user)));
+  }
+
+  // Whether every check run on `sha` has completed.
+  ciDone(sha: string): boolean {
+    const runs = this.runs.filter((r) => r.head_sha === sha);
+    return runs.length > 0 && runs.every((r) => r.status === "completed");
   }
 
   private ciPassed(sha: string): boolean {
