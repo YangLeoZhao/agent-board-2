@@ -14,7 +14,7 @@
 // Every HTTP call runs through AppAuth (60s AbortSignal.timeout).
 import type { AlertPort } from "../../core/ports.ts";
 import type { FaultRow } from "../../core/types.ts";
-import { boundAccountNote } from "../faults.ts";
+import { boundAccountNote, faultAction } from "../faults.ts";
 import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
 
@@ -94,6 +94,8 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
       lines.push("", "Model account note (quoted):", quoteNote(note));
     }
   }
+  const action = faultAction(fault);
+  if (action !== null) lines.push("", action);
   lines.push("", "Close this issue to acknowledge the alert.");
   return lines.join("\n");
 }

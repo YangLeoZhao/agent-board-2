@@ -286,4 +286,33 @@ describe("schema migrations (#136)", () => {
     expect(currentVersion(db)).toBe(LATEST_MIGRATION);
     expect(db.exec("SELECT class, subject FROM faults")).toEqual([{ class: "export-failed", subject: "export" }]);
   });
+
+  test("migration 5 upgrades a version-4 database: its faults kept, token-leak accepted (#116)", async () => {
+    // schema.sql as it was at version 4: no token-leak class.
+    const schema4 = SCHEMA.replace(", 'token-leak'))", "))");
+    expect(schema4).not.toBe(SCHEMA);
+    const db = memory();
+    init(db, SCHEMA_1544857, {
+      id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
+      baseline: "unknown", next_token: 1, config_hash: "a".repeat(64), tick_at: 1_000,
+    });
+    migrate(db, schema4, 1_000, MIGRATIONS.slice(0, 4));
+    expect(currentVersion(db)).toBe(4);
+    db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'FaultRaised', 'timer', '{}', ?)", ["a".repeat(64)]);
+    // An open fault, alerted twice; an acknowledged and resolved one; one never alerted: every column set somewhere.
+    db.exec(`INSERT INTO faults (id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number) VALUES
+      (3, 'export-failed', 'factory', '{"error":"R2 down"}', 1, NULL, NULL, 1500, 2, 41),
+      (7, 'merged-outside', 'T4', '{"ticket":4,"pr":57}', 1, 1, 1, 1200, 5, 42),
+      (9, 'stuck', 'T5', '{"ticket":5,"phase":"ci"}', 1, NULL, NULL, NULL, 0, NULL)`);
+    const before = db.exec("SELECT * FROM faults ORDER BY id");
+    expect(() => db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('token-leak', 'J1', '{}', 1)")).toThrow();
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(5);
+    expect(db.exec("SELECT * FROM faults ORDER BY id")).toEqual(before);
+    // The next id follows the largest kept one, as AUTOINCREMENT promised before.
+    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('stuck', 'T6', '{}', 1)");
+    expect(db.exec("SELECT MAX(id) AS id FROM faults")).toEqual([{ id: 10 }]);
+    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('token-leak', 'J1', '{\"job\":1,\"ticket\":1,\"runner\":1}', 1)");
+  });
 });

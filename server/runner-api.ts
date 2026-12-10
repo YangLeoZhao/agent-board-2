@@ -41,12 +41,15 @@ const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
+// `leak` is `true` or absent, and only on a `model` failure (design §3.7).
+const leak = (v: unknown) => v === true;
+const leakIsModel = (v: unknown) => !Object.hasOwn(v as object, "leak") || (v as { failed_step: unknown }).failed_step === "model";
 const result = (v: unknown) =>
-  shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage })(v) ||
-  shaped({
-    sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
-    failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage,
-  })(v);
+  (shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak }, ["leak"])(v) ||
+    shaped({
+      sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak,
+    }, ["leak"])(v)) && leakIsModel(v);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped({ limited: flag, config_hash: nonEmpty }),

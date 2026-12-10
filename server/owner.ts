@@ -6,10 +6,11 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
 import { ownerRefusal, waitingOn } from "../core/step.ts";
-import type { Actor, Event, FactoryRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
+import { faultAction } from "./faults.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -151,7 +152,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       ...(exp === null ? {} : { export: exp }),
     });
   }
-  if (path === "/faults") return json(200, { faults: Object.values(byId(db, "faults")) });
+  if (path === "/faults") return json(200, { faults: Object.values(byId<FaultRow>(db, "faults")).map((f) => ({ ...f, action: faultAction(f) })) });
   if (path === "/events") {
     const after = query.get("after") ?? "0";
     if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });
