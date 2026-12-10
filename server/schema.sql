@@ -239,3 +239,8 @@ CREATE TABLE faults (
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
+
+CREATE TABLE schema_migrations (
+  version       INTEGER PRIMARY KEY,
+  applied_at    INTEGER NOT NULL
+);
