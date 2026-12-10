@@ -620,7 +620,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         if (editRes.status === 200) {
           const updated = byId<TicketRow>(rawDb, "tickets")[reviewed.id];
           if (updated !== undefined && updated.phase === "hold") {
-            for (const sr of runners) sr.noChangeNext = true;
+            for (const sr of runners) sr.noChangeTicket = updated.id;
             await ownerCmd("POST", `/tickets/${updated.id}/approve`, { spec_hash: updated.spec_hash });
           }
         }

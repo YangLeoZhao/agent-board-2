@@ -2,7 +2,7 @@
 // Models normal build/review work, crashes, stalls, zombies (late push and stale
 // report), duplicate reports, and temporary model usage limits.
 import type {
-  BuildResult, Hash, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, Ts,
+  BuildResult, Hash, HeartbeatReply, LeaseGrant, ReportReply, ReportRequest, ReviewResult, RunnerId, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import type { RunnerApi } from "../runner-api.ts";
 import { injected, type SimGitHub } from "./github.ts";
@@ -33,8 +33,8 @@ export class SimRunner {
   readonly violations: string[] = []; // NoStaleAccept breaches seen from here; world.ts fails the step
   // Set by world during drain so runners finish cleanly without crashing/stalling.
   chaos = true;
-  // Set once per seed when drain exercises edit-and-re-approve on an open PR so BuildNoChange runs.
-  noChangeNext = false;
+  // Set once per seed when drain exercises edit-and-re-approve on an open PR so only that ticket runs BuildNoChange.
+  noChangeTicket: TicketId | null = null;
 
   constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub, configHash: Hash) {
     this.id = id;
@@ -222,14 +222,13 @@ export class SimRunner {
   }
 
   private runBuild(grant: LeaseGrant, forceSuccess: boolean): BuildResult {
-    if (this.noChangeNext && grant.inputs.pr_number !== null) {
-      this.noChangeNext = false;
+    if (this.noChangeTicket === grant.inputs.ticket.id && grant.inputs.pr_number !== null) {
+      this.noChangeTicket = null;
       return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
     }
     if (!forceSuccess) {
       const r = this.rng.next();
-      // Higher no-change rate when rebuilding an existing PR (e.g. after edit-and-re-approve, design §6.7).
-      if (r < (grant.inputs.pr_number !== null ? 0.30 : 0.10)) {
+      if (r < 0.10) {
         return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
       }
       if (r < 0.12) {
