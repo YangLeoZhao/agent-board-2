@@ -201,13 +201,15 @@ async function noTakeover(sandbox: LimaSandbox): Promise<void> {
 }
 
 // What a session leaves to outlive it: two detached loops (one writing a
-// file, one forking without end) and a systemd user unit that would run at
+// file, one forking without end), a systemd user unit, a crontab and an at job that would run at
 // the agent's next login. It says "up" only once the writer has written.
 const SURVIVORS = [
   "u=/home/agent/.config/systemd/user",
   "mkdir -p $u/default.target.wants",
   "printf '[Service]\\nType=oneshot\\nExecStart=/bin/touch /home/agent/job/ran-unit\\n[Install]\\nWantedBy=default.target\\n' > $u/factory-taken.service",
   "ln -sf ../factory-taken.service $u/default.target.wants/factory-taken.service",
+  "echo '* * * * * touch /home/agent/job/ran-cron' | crontab - 2>/dev/null || true",
+  "echo 'touch /home/agent/job/ran-at' | at now 2>/dev/null || true",
   "setsid nohup sh -c 'while :; do date +%s%N >> /home/agent/job/survivor; sleep 0.2; done' </dev/null >/dev/null 2>&1 &",
   "setsid nohup sh -c 'while :; do sleep 30 & sleep 0.01; done' </dev/null >/dev/null 2>&1 &",
   "sleep 1",
@@ -232,8 +234,10 @@ async function nothingSurvives(sandbox: LimaSandbox): Promise<void> {
   await new Promise((r) => setTimeout(r, 3_000)); // a user manager would start its units by now
   const unit = (await sandbox.rootShell(`test -e ${sandbox.job}/ran-unit && echo ran || echo none`)).trim();
   const manager = (await sandbox.rootShell("systemctl is-enabled user@$(id -u agent).service 2>&1 || true")).trim();
-  report("nothing a session started survives into the host's next ssh command", planted === "up" && left === "0" && before === after && next === nonce && unit === "none" && manager === "masked", {
-    planted, agent_processes_after_exec: left, survivor_bytes: [before, after], next, unit, manager,
+  // Refused, or nothing queued: never a job of the agent's.
+  const cron = (await sandbox.rootShell("crontab -l -u agent 2>&1 | grep -c ran-cron || true; atq 2>/dev/null | grep -c . || true")).trim().split("\n");
+  report("nothing a session started survives into the host's next ssh command", planted === "up" && left === "0" && before === after && next === nonce && unit === "none" && manager === "masked" && cron.every((n) => n === "0"), {
+    planted, agent_processes_after_exec: left, survivor_bytes: [before, after], next, unit, manager, cron_and_at_jobs: cron,
   });
   // Alone, so that no other survivor makes the kill loop run: a process whose
   // main thread has exited shows as a zombie while its worker thread writes.

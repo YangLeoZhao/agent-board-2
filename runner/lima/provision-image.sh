@@ -43,6 +43,11 @@ usermod -s /bin/sh -p '*' agent
 # would run units from ~/.config/systemd/user, which the agent writes. The
 # host ends every process of the agent's after each exec (sandbox-lima.ts).
 systemctl mask "user@$(id -u agent).service"
+# Nor may cron or at run a job of the agent's after the host has ended its
+# session: only root may use them.
+printf 'root\n' > /etc/cron.allow
+printf 'root\n' > /etc/at.allow
+chmod 644 /etc/cron.allow /etc/at.allow
 
 # Nothing the agent owns may change what a later ssh command from the host
 # runs (issue #118): the runner's key is root's, outside the agent's home;
@@ -103,6 +108,15 @@ if [ "$(readlink "$manager")" != /dev/null ]; then
   echo "provision-image: the agent's user manager is not masked ($manager)" >&2
   exit 1
 fi
+for tool in "crontab -l:not allowed" "atq:do not have permission"; do
+  cmd="${tool%%:*}"
+  command -v "${cmd%% *}" >/dev/null || continue
+  said="$(su -s /bin/sh agent -c "$cmd" 2>&1 || true)" # not a pipe: under pipefail, grep -q's early exit fails it
+  case "$said" in
+    *"${tool#*:}"*) ;;
+    *) echo "provision-image: the agent may use ${cmd%% *}: $said" >&2; exit 1 ;;
+  esac
+done
 shell="$(getent passwd agent | cut -d: -f7)"
 if [ "$shell" != /bin/sh ]; then
   echo "provision-image: the agent's login shell is $shell, not /bin/sh" >&2

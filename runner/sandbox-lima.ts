@@ -344,9 +344,9 @@ export class LimaSandbox implements Sandbox {
   // running shares the uid of that command and could rewrite what it reads.
   // As root, through Lima's user, which the agent cannot touch.
   private async endSession(): Promise<void> {
-    await this.rootShell(END_SESSION).catch(() => {
-      throw new Error(`the agent's processes outlived its session in the sandbox (${END_KILLS} kills)`);
-    });
+    const r = await this.deps.run([this.deps.limactl, "shell", this.name, "--", "sudo", "-n", "sh", "-c", END_SESSION], { timeoutMs: 120_000 });
+    if (r.code === OUTLIVED) throw new Error(`the agent's processes outlived its session in the sandbox (${END_KILLS} kills)`);
+    if (r.code !== 0) throw new Error(`ending the agent's session in the sandbox failed (exit ${r.code})`);
   }
 
   // A command as root, through Lima's own shell (the instance user, whose
@@ -487,25 +487,31 @@ export function tarOut(from: string, prune: readonly string[]): string {
   return `tar -cf - ${prune.length > 0 ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
 }
 
-// Ends the agent's login sessions and kills every process of its uid until
+// Ends a user's login sessions and kills every process of its uid until
 // none is left: a session that keeps forking still ends, within END_KILLS
-// rounds, or the exec fails. A zombie runs nothing and cannot be killed (the
-// ssh session's own sshd lingers as one until root's sshd reaps it), so it
-// does not count; threads are counted one by one (-L), since a process whose
-// main thread has exited shows as a zombie while its other threads run. The image masks the agent's user manager, so nothing
-// restarts. Run as root after every exec.
+// rounds, or the script exits OUTLIVED. A zombie runs nothing and cannot be
+// killed (the ssh session's own sshd lingers as one until root's sshd reaps
+// it), so it does not count; threads are counted one by one (-L), since a
+// process whose main thread has exited shows as a zombie while its other
+// threads run. The image masks the agent's user manager and denies it cron
+// and at, so nothing restarts. Run as root after every exec.
 export const END_KILLS = 100;
-export const END_SESSION = [
-  "loginctl terminate-user agent 2>/dev/null || true",
-  "pkill -KILL -u agent || true", // once whatever the count says: a zombie-led group is killed by its pid
-  "i=0",
-  "while ps -L -u agent -o stat= | grep -qv '^Z'; do",
-  `  [ "$i" -lt ${END_KILLS} ] || exit 1`,
-  "  pkill -KILL -u agent || true",
-  "  i=$((i + 1))",
-  "  sleep 0.05",
-  "done",
-].join("\n");
+export const OUTLIVED = 3;
+export function endSessionScript(user: string): string {
+  if (!/^[a-z_][a-z0-9_-]*$/.test(user)) throw new Error(`endSessionScript: ${JSON.stringify(user)} is not a user name`);
+  return [
+    `loginctl terminate-user ${user} 2>/dev/null || true`,
+    `pkill -KILL -u ${user} || true`, // once whatever the count says: a zombie-led group is killed by its pid
+    "i=0",
+    `while ps -L -u ${user} -o stat= | grep -qv '^Z'; do`,
+    `  [ "$i" -lt ${END_KILLS} ] || exit ${OUTLIVED}`,
+    `  pkill -KILL -u ${user} || true`,
+    "  i=$((i + 1))",
+    "  sleep 0.05",
+    "done",
+  ].join("\n");
+}
+export const END_SESSION = endSessionScript(AGENT);
 
 // The guest shell that starts an exec's command. The environment comes in
 // on its stdin as `export K='v'` lines, never in an argument, so no process

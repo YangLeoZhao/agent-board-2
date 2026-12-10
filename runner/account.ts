@@ -117,8 +117,9 @@ export const PROBE_WALL_MS = 120_000;
 // session's sandbox: the image keeps a session from changing what the
 // host's next ssh command runs, and no process of the session's outlives it
 // (issue #118), but what the session wrote is still there for that command
-// to read, so nothing run there afterwards is a mechanical test. True when the account works; null when
-// the probe could not run, which says nothing about the account.
+// to read, so nothing run there afterwards is a mechanical test. True when
+// the account works; null when the probe could not run, which says nothing
+// about the account.
 export async function probe(sandboxes: Sandboxes, config: Config, model: string, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean | null> {
   const fill: Fill = { "{prompt}": "Reply with the single word ok.", "{model}": model, "{effort}": config.models.effort, "{max_turns}": "1" };
   let sandbox: Sandbox | null = null;
