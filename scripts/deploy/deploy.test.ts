@@ -31,6 +31,18 @@ test("three good answers: one secret bulk with all three, then the listing", () 
   ]);
 });
 
+test("the check's own failure is shown, not hidden, and nothing is uploaded", () => {
+  writeFileSync(join(stubs, "node"), "#!/bin/sh\necho 'node: bad option: --experimental-strip-types' >&2\nexit 9\n", { mode: 0o755 });
+  try {
+    const r = accessSecrets(["https://fake-team.cloudflareaccess.com", "fake-aud", "owner@example.com"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("deploy.sh: node: bad option: --experimental-strip-types");
+    expect(r.calls).toEqual([]);
+  } finally {
+    rmSync(join(stubs, "node"));
+  }
+});
+
 test.each([
   [["http://fake-team.cloudflareaccess.com", "fake-aud", "owner@example.com"], "ACCESS_ISSUER"],
   [["https://fake-team.cloudflareaccess.com", "", "owner@example.com"], "ACCESS_AUD"],

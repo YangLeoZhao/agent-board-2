@@ -98,13 +98,16 @@ case ${1:-} in
     read -r -p "ACCESS_AUD: " aud
     read -r -p "OWNER_EMAIL: " email
     # Checked by the Worker's own check (server/prod/bindings.ts `access`), before wrangler starts.
-    json=$(ACCESS_ISSUER=$issuer ACCESS_AUD=$aud OWNER_EMAIL=$email node --input-type=module -e '
+    # Node 22.13 runs TypeScript only when asked; its errors go to a file, never into the JSON.
+    err=$(mktemp)
+    json=$(ACCESS_ISSUER=$issuer ACCESS_AUD=$aud OWNER_EMAIL=$email node --experimental-strip-types --no-warnings --input-type=module -e '
       import { access } from "./server/prod/bindings.ts";
       const e = process.env;
       const a = access(e);
       if (a === null) throw new Error("binding ACCESS_ISSUER: missing");
-      process.stdout.write(JSON.stringify({ ACCESS_ISSUER: e.ACCESS_ISSUER, ACCESS_AUD: e.ACCESS_AUD, OWNER_EMAIL: e.OWNER_EMAIL }));' 2>&1) ||
-      die "$(grep -o "binding [A-Z_]*: .*" <<<"$json" | head -1); nothing was changed"
+      process.stdout.write(JSON.stringify({ ACCESS_ISSUER: e.ACCESS_ISSUER, ACCESS_AUD: e.ACCESS_AUD, OWNER_EMAIL: e.OWNER_EMAIL }));' 2>"$err") ||
+      { why=$(grep -o "binding [A-Z_]*: .*" "$err" | head -1 || true); [[ -n $why ]] || why=$(head -c 300 "$err"); rm -f "$err"; die "$why; nothing was changed"; }
+    rm -f "$err"
     wrangler secret bulk <<<"$json"
     wrangler secret list --format pretty
     ;;
