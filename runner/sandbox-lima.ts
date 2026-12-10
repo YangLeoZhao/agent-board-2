@@ -398,9 +398,18 @@ export class LimaSandbox implements Sandbox {
     if (this.destroyed) return Promise.reject(new Error("sandbox destroyed"));
     const [cmd, ...rest] = argv;
     if (cmd === undefined) return Promise.reject(new Error("empty command"));
-    const command = remoteCommand([cmd, ...rest], opts);
+    let remote: RemoteCommand;
+    try {
+      remote = remoteCommand([cmd, ...rest], opts);
+    } catch (e) {
+      return Promise.reject(e as Error);
+    }
     return new Promise((resolve, reject) => {
-      const child = spawn("ssh", this.sshArgv(command).slice(1), { detached: true, stdio: ["ignore", "pipe", "ignore"], env: childEnv(this.deps.hostHome) });
+      const child = spawn("ssh", this.sshArgv(remote.command).slice(1), { detached: true, stdio: ["pipe", "pipe", "ignore"], env: childEnv(this.deps.hostHome) });
+      // An ssh that dies before it reads the environment raises EPIPE here;
+      // its exit status is the answer, through "close" below.
+      child.stdin.on("error", () => {});
+      child.stdin.end(remote.input);
       const pid = child.pid;
       if (pid !== undefined) this.groups.add(pid);
       let out = Buffer.alloc(0);
@@ -461,12 +470,32 @@ export function tarOut(from: string, prune: readonly string[]): string {
   return `tar -cf - ${prune.length > 0 ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
 }
 
-// The one shell line an exec runs: enter the directory, set exactly the
-// given environment, and let the guest's timeout enforce the wall clock.
-export function remoteCommand(argv: readonly string[], opts: ExecOptions): string {
-  const env = Object.entries(opts.env).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
+// The guest shell that starts an exec's command. The environment comes in
+// on its stdin as `export K='v'` lines, never in an argument, so no process
+// list on the host or in the guest shows the token (issue #105). `env -i`
+// leaves nothing of the login's environment, and dash exports a PWD of its
+// own, so that goes unless given. The command's own stdin is /dev/null.
+export const ENV_READER = `unset PWD; eval "$(/bin/cat)" && exec "$@" </dev/null`;
+
+export interface RemoteCommand {
+  command: string; // the ssh command line: no value of the environment is in it
+  input: Buffer; // what ssh sends on stdin: the environment
+}
+
+// What an exec runs: enter the directory, set exactly the given environment,
+// and let the guest's timeout enforce the wall clock. An error names a
+// variable, never its value.
+export function remoteCommand(argv: readonly string[], opts: ExecOptions): RemoteCommand {
+  const lines = Object.entries(opts.env).map(([k, v]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`exec: ${JSON.stringify(k)} is not an environment variable name`);
+    if (v.includes("\0")) throw new Error(`exec: the value of ${k} holds a NUL byte, which no environment can carry`);
+    return `export ${k}=${quote(v)}\n`;
+  });
   const secs = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
-  return `cd ${quote(opts.cwd)} && timeout -k 5 ${secs} env -i ${env} ${argv.map(quote).join(" ")}`;
+  return {
+    command: `cd ${quote(opts.cwd)} && timeout -k 5 ${secs} env -i /bin/sh -c ${quote(ENV_READER)} sh ${argv.map(quote).join(" ")}`,
+    input: Buffer.from(lines.join("")),
+  };
 }
 
 // EPERM means the process exists under another user: alive.

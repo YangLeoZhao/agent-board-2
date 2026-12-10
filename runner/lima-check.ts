@@ -5,12 +5,13 @@
 // Nothing here runs in CI: a VM per job is the Mac's to prove.
 
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../core/config.ts";
 import { readToken } from "./account.ts";
-import { runAgent, type Fill } from "./agent.ts";
+import { agentEnv, runAgent, type Fill } from "./agent.ts";
 import { allowedHosts, LimaSandboxes, type LimaSandbox } from "./sandbox-lima.ts";
 
 let failures = 0;
@@ -117,11 +118,42 @@ async function full(tokenFile: string): Promise<void> {
     };
     const outcome = await runAgent(sandbox, config.agent.build, fill, token, 300_000);
     report("a session on the subscription token completes", outcome.ok, { note: outcome.note, dropped_packets_during: (await drops()) - before });
+
+    await environmentOffTheArguments(sandbox);
   } finally {
     await sandbox.destroy();
   }
   const left = await leftovers();
   report("destroy leaves nothing behind", left.length === 0, left);
+}
+
+// Issue #105: while a session runs, a marker in its environment is in no
+// process's arguments, on the Mac (every user's) or in the guest, and the
+// session sees exactly the environment it was given, and /dev/null as stdin.
+async function environmentOffTheArguments(sandbox: LimaSandbox): Promise<void> {
+  const marker = `lima-check-marker-${randomBytes(8).toString("hex")}`;
+  const env = agentEnv(`${marker}\n'it''s' $HOME`, sandbox);
+  const go = `${sandbox.job}/go`;
+  const script = `while [ ! -e ${go} ]; do sleep 1; done; readlink /proc/$$/fd/0; cat /proc/$$/environ`;
+  const running = sandbox.exec(["/bin/sh", "-c", script], { cwd: sandbox.work, env, timeoutMs: 120_000 });
+  let guest = "";
+  for (let i = 0; i < 60 && !guest.includes(go); i++) {
+    await new Promise((r) => setTimeout(r, 1_000));
+    guest = await sandbox.rootShell("ps -e -ww -o args=");
+  }
+  const host = await new Promise<string>((resolve) => {
+    execFile("ps", ["-A", "-ww", "-o", "args="], { maxBuffer: 1 << 26 }, (e, stdout) => resolve(e === null ? stdout : `ps failed: ${e.message}`));
+  });
+  const shows = (list: string) => list.split("\n").filter((l) => l.includes(marker));
+  report("while a session runs, its environment is in no process's arguments, on the Mac or in the guest", guest.includes(go) && !host.startsWith("ps failed") && shows(host).length === 0 && shows(guest).length === 0, {
+    session_seen: guest.includes(go), host: host.startsWith("ps failed") ? host : shows(host), guest: shows(guest),
+  });
+  await sandbox.ssh(`touch ${go}`);
+  const out = (await running).stdout;
+  const stdin = out.slice(0, out.indexOf("\n"));
+  const seen = Object.fromEntries(out.slice(out.indexOf("\n") + 1).split("\0").filter((e) => e !== "").map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)]));
+  const same = JSON.stringify(Object.entries(seen).sort()) === JSON.stringify(Object.entries(env).sort());
+  report("the session sees exactly the environment it was given, and /dev/null as stdin", same && stdin === "/dev/null", { stdin, names: Object.keys(seen).sort() });
 }
 
 const [mode, arg] = process.argv.slice(2);
