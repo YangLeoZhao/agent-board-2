@@ -305,9 +305,35 @@ export class Factory {
         await exportIncremental(this.x.db, cfg.bucket, this.now());
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
+        for (const r of this.x.db.exec(
+          "SELECT id FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL",
+        )) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultResolved",
+            payload: { fault: r.id as FaultId },
+          });
+        }
       } catch (err) {
         this.lastExportError = err instanceof Error ? err.message : String(err);
         this.exportAt = this.now() + ALERT_RETRY_MS;
+        if (
+          this.x.db.exec(
+            "SELECT 1 FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL LIMIT 1",
+          ).length === 0
+        ) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultRaised",
+            payload: { class: "export-failed", subject: "factory", detail: { error: this.lastExportError } },
+          });
+        }
       } finally {
         this.exporting = false;
       }
@@ -385,9 +411,14 @@ export class Factory {
         return JSON.parse(r.payload as string);
       },
       accountNote: (runner) => {
-        const r = db.exec(
-          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' ORDER BY seq DESC LIMIT 1",
+        const rec = db.exec(
+          "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
           [runner],
+        )[0];
+        const since = typeof rec?.seq === "number" ? rec.seq : 0;
+        const r = db.exec(
+          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' AND seq > ? ORDER BY seq DESC LIMIT 1",
+          [runner, since],
         )[0];
         return typeof r?.note === "string" ? r.note : null;
       },
@@ -409,6 +440,7 @@ export class Factory {
       ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
+      ...(this.exportCfg !== null && !this.exporting ? [this.exportAt] : []),
     ];
     return Math.max(now, Math.min(...times));
   }
