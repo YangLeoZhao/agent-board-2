@@ -191,4 +191,20 @@ describe("SimGitHub rules", () => {
     expect(await merge("spec", "pass", true)).not.toBe("refused");
     for (const rules of ["github", "spec"] as const) expect(await merge(rules, "pass", false, false)).toBe("refused");
   });
+
+  // NoHaltBreach judges a write as the server makes the call (seed 3920): one made while halted is a
+  // breach; a halt that lands while the call is out, during the fake's own await, is not.
+  it("records a write made while halted, and not one the factory halted under after it was made", async () => {
+    let halted = false;
+    const gh = new SimGitHub(new Rng(1), { now: () => 1_000_000 }, () => halted);
+    gh.chaos = false;
+    const p = gh.runnerPush(1, "factory/T1-1");
+    const rerun = { ticket: 1, sha: p.head_sha, runs: [] };
+    const out = gh.rerunCi(rerun);
+    halted = true;
+    await out;
+    expect(gh.haltedWriteCalls).toEqual([]);
+    await gh.rerunCi(rerun);
+    expect(gh.haltedWriteCalls.map((c) => c.method)).toEqual(["rerunCi"]);
+  });
 });
