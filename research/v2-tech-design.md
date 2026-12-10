@@ -789,6 +789,7 @@ stack alerts.
 | `merged-outside` | a PR was merged by someone other than the factory | the owner acknowledges it |
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
+| `export-failed` | scheduled append-only export to object storage fails | the next scheduled export succeeds |
 | `token-leak` | the server accepts a report with `leak` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,

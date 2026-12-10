@@ -69,7 +69,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 // §3.12
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
-  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "token-leak",
+  "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed", "token-leak",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 

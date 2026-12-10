@@ -116,10 +116,11 @@ export const PROBE_WALL_MS = 120_000;
 
 // One turn on the token, in a fresh sandbox, on the model of the job that
 // failed, both after a failed session and on the timer. Never in the failed
-// session's sandbox: that machine is the session's to shape (its ssh keys,
-// its shell's startup files), so nothing run there afterwards is a
-// mechanical test. True when the account works; null when the probe could
-// not run, which says nothing about the account.
+// session's sandbox: the image keeps a session from changing what the
+// host's next ssh command runs (issue #118), not from shaping what it finds
+// there (processes left running, files written), so nothing run there
+// afterwards is a mechanical test. True when the account works; null when
+// the probe could not run, which says nothing about the account.
 export async function probe(sandboxes: Sandboxes, config: Config, model: string, token: string, log: (l: string) => void, stop: AbortSignal): Promise<boolean | null> {
   const fill: Fill = { "{prompt}": "Reply with the single word ok.", "{model}": model, "{effort}": config.models.effort, "{max_turns}": "1" };
   let sandbox: Sandbox | null = null;

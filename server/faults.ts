@@ -150,6 +150,12 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       (f.subject.startsWith("J") && !v.jobs.some((j) => `J${j.id}` === f.subject && j.state === "queued")) ||
       (f.subject.startsWith("R") && !v.runners.some((r) => `R${r.id}` === f.subject && r.enabled)),
   },
+  // Raised on demand by Factory.scheduledExport when an export fails, and resolved
+  // on the next successful export. Acknowledging stops alerts without resolving it.
+  "export-failed": {
+    raise: () => [],
+    ended: () => false,
+  },
   // Raised by RunnerApi, once per job, when it accepts a report with `leak: true`: the
   // runner found the model token in what the job produced. A suspected leak of the
   // year-long login: it stays open until the owner acknowledges it.
