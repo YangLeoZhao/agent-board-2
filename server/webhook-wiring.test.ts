@@ -1,0 +1,62 @@
+// The webhook as server/worker.ts mounts it on the factory: a signed delivery makes a
+// ticket's PR, main, or the alert issues due now, and the alarm comes for them at once,
+// not at the next sweep. An unsigned one changes nothing.
+import { expect, test } from "vitest";
+import { ALARM_MS } from "./do.ts";
+import { handleWebhook, signWebhook } from "./github/webhook.ts";
+import { ENV, World } from "./test/world.ts";
+
+const SECRET = "fake-webhook-secret";
+const S = 1000;
+
+// The handler with the callbacks worker.ts gives it, then the alarm set again.
+async function deliver(w: World, event: string, body: object, signed = true): Promise<number> {
+  const text = JSON.stringify(body);
+  const req = new Request("http://factory/github/webhook", {
+    method: "POST", body: text, headers: { "x-github-event": event, "x-hub-signature-256": signed ? signWebhook(text, SECRET) : "sha256=" + "0".repeat(64) },
+  });
+  const c = ENV.config;
+  const res = await handleWebhook(req, {
+    secret: SECRET, repoFullName: c.repo.name, alertsRepoFullName: c.alerts.repo, defaultBranch: c.repo.main, db: w.db, clock: w.clock,
+    onMainPush: () => w.factory.mainMoved(), onIssues: () => w.factory.checkAlertsNow(),
+  });
+  await w.factory.observeSoon();
+  return res.status;
+}
+
+async function inCi(): Promise<[World, number]> {
+  const w = await new World().start(1);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  await w.alarm(); // main is read: the next reading of it waits a sweep
+  return [w, t];
+}
+
+test("a signed delivery about the PR brings its reading forward to now", async () => {
+  const [w, t] = await inCi();
+  const pr = w.ticket(t).pr_number!;
+  expect(w.ticket(t).observe_due).toBeGreaterThan(w.clock.now() + S); // a sweep away
+  w.clock.advance(S);
+  expect(await deliver(w, "pull_request", { pull_request: { number: pr, head: { sha: w.ticket(t).head_sha } }, repository: { full_name: ENV.config.repo.name } }, false)).toBe(401);
+  expect(w.alarms.at(-1)).not.toBe(w.clock.now());
+  expect(await deliver(w, "pull_request", { pull_request: { number: pr, head: { sha: w.ticket(t).head_sha } }, repository: { full_name: ENV.config.repo.name } })).toBe(200);
+  expect([w.ticket(t).observe_due, w.alarms.at(-1)]).toEqual([w.clock.now(), w.clock.now()]);
+  const before = w.github.count("observePr");
+  await w.alarm();
+  expect(w.github.count("observePr")).toBe(before + 1);
+});
+
+test("a push to main brings main's reading forward to the next alarm", async () => {
+  const [w] = await inCi();
+  const reads = w.github.count("observeMain");
+  w.clock.advance(S);
+  await w.alarm();
+  expect(w.github.count("observeMain")).toBe(reads); // within the sweep: not read
+  expect(await deliver(w, "push", { ref: `refs/heads/${ENV.config.repo.main}`, repository: { full_name: ENV.config.repo.name } })).toBe(200);
+  expect(w.alarms.at(-1)).toBe(w.clock.now());
+  await w.alarm();
+  expect(w.github.count("observeMain")).toBe(reads + 1);
+  expect(w.alarms.at(-1)).toBeLessThanOrEqual(w.clock.now() + ALARM_MS);
+});

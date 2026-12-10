@@ -174,43 +174,64 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   return { status: "up", action: "ok", issue_number: null };
 }
 
+// The deployed bindings (wrangler.health.toml). The factory is reached through a service
+// binding, not its public address, so Cloudflare Access does not stand in the way. The
+// reviewer App's key is a Secrets Store binding: an object whose `get()` gives the PEM.
 export interface HealthWorkerEnv {
-  readonly FACTORY_URL: string;
+  readonly FACTORY: { fetch(input: string, init?: RequestInit): Promise<Response> };
   readonly ALERTS_REPO: string;
   readonly ALERTS_MENTION: string;
   readonly REVIEWER_APP_ID: string;
   readonly REVIEWER_INSTALLATION_ID: string;
-  readonly REVIEWER_PRIVATE_KEY_PEM: string;
+  readonly REVIEWER_APP_KEY: { get(): Promise<string> };
   readonly REVIEWER_BOT_LOGIN: string;
-  readonly CF_ACCESS_CLIENT_ID?: string;
-  readonly CF_ACCESS_CLIENT_SECRET?: string;
 }
 
 export interface ScheduledEvent {
   readonly scheduledTime: number;
 }
 
+// Each binding checked before any call: a missing or malformed one throws an error that names it, never its value.
+function checked(env: Readonly<Record<string, unknown>>): HealthWorkerEnv {
+  const bad = (name: string, problem: string) => new Error(`binding ${name}: ${problem}`);
+  for (const name of ["ALERTS_REPO", "ALERTS_MENTION", "REVIEWER_APP_ID", "REVIEWER_INSTALLATION_ID", "REVIEWER_BOT_LOGIN"]) {
+    if (env[name] === undefined) throw bad(name, "missing");
+    if (typeof env[name] !== "string" || (env[name] as string).trim() === "") throw bad(name, "must be a non-empty string");
+  }
+  const key = env.REVIEWER_APP_KEY as { get?: unknown } | string | undefined;
+  if (key === undefined) throw bad("REVIEWER_APP_KEY", "missing");
+  if (typeof key === "string") throw bad("REVIEWER_APP_KEY", "is a plain string, not a Secrets Store binding ([[secrets_store_secrets]])");
+  if (typeof key !== "object" || key === null || typeof key.get !== "function") throw bad("REVIEWER_APP_KEY", "is not a Secrets Store binding");
+  const factory = env.FACTORY as { fetch?: unknown } | undefined;
+  if (factory === undefined) throw bad("FACTORY", "missing");
+  if (typeof factory !== "object" || factory === null || typeof factory.fetch !== "function") throw bad("FACTORY", "is not a service binding ([[services]])");
+  return env as unknown as HealthWorkerEnv;
+}
+
 export default {
-  async scheduled(event: ScheduledEvent, env: HealthWorkerEnv): Promise<void> {
+  async scheduled(event: ScheduledEvent, raw: HealthWorkerEnv): Promise<void> {
+    const env = checked(raw as unknown as Readonly<Record<string, unknown>>);
     const now = () => event.scheduledTime;
     const auth = new AppAuth(
       {
         appId: env.REVIEWER_APP_ID,
         installationId: env.REVIEWER_INSTALLATION_ID,
-        privateKeyPem: env.REVIEWER_PRIVATE_KEY_PEM,
+        privateKeyPem: async () => {
+          const pem = await env.REVIEWER_APP_KEY.get().catch(() => null);
+          if (typeof pem !== "string" || pem.trim() === "") throw new Error("binding REVIEWER_APP_KEY: the Secrets Store gave no key");
+          return pem;
+        },
       },
       { clock: { now } },
     );
     await checkHealth({
-      factoryUrl: env.FACTORY_URL,
+      factoryUrl: "https://factory",
       alertsRepo: env.ALERTS_REPO,
       mention: env.ALERTS_MENTION,
       botLogin: env.REVIEWER_BOT_LOGIN,
       auth,
       now,
-      ...(env.CF_ACCESS_CLIENT_ID !== undefined && env.CF_ACCESS_CLIENT_SECRET !== undefined
-        ? { accessHeaders: { clientId: env.CF_ACCESS_CLIENT_ID, clientSecret: env.CF_ACCESS_CLIENT_SECRET } }
-        : {}),
+      fetchFn: ((input: string, init?: RequestInit) => env.FACTORY.fetch(input, init)) as FetchFn,
     });
   },
 };

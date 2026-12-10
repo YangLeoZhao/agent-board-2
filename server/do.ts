@@ -234,6 +234,16 @@ export class Factory {
     return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError };
   }
 
+  // A webhook set a ticket's observe_due, or moved main's reading: the alarm comes for it now.
+  async observeSoon(): Promise<void> {
+    await this.schedule();
+  }
+
+  // A webhook saw main move: main is read at the next alarm, if a ticket is busy (observer.ts).
+  mainMoved(): void {
+    this.observer.mainMoved();
+  }
+
   // Trigger an immediate check of open alert issues (e.g. from an alerts.repo `issues` webhook).
   checkAlertsNow(): void {
     this.ackCheckAt = -Infinity;
@@ -425,15 +435,16 @@ export interface DurableState {
 }
 
 // The Durable Object class, given how to reach GitHub, the alert channel and the
-// clock from the Worker's bindings. The Worker that routes to it (issue 08) exports
-// `factoryObject(wire)` under the class name in wrangler.toml.
-export function factoryObject<E>(wire: (env: E) => Wiring) {
+// clock from the Worker's bindings and the object's database. The Worker that routes
+// to it (issue 08) exports `factoryObject(wire)` under the class name in wrangler.toml.
+export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
   return class FactoryObject {
     readonly factory: Factory;
 
     constructor(ctx: DurableState, env: E) {
       this.ctx = ctx;
-      this.factory = new Factory(durableSql(ctx.storage), wire(env), (at) => ctx.storage.setAlarm(at));
+      const db = durableSql(ctx.storage);
+      this.factory = new Factory(db, wire(env, db), (at) => ctx.storage.setAlarm(at));
       void ctx.blockConcurrencyWhile(() => this.factory.start());
     }
 

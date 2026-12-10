@@ -1,5 +1,5 @@
 {
-  "repo": {"name": "owner/name", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
+  "repo": {"name": "YangLeoZhao/factory-sandbox", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
   "budgets": {"max_work": 2, "max_env": 3},
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
   "agent": {
@@ -32,5 +32,5 @@
     "sweep_active_s": 60, "sweep_job_s": 300,
     "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
   },
-  "alerts": {"repo": "owner/name", "mention": "<owner's GitHub login>", "repeat_s": [900, 3600]}
+  "alerts": {"repo": "YangLeoZhao/factory-sandbox", "mention": "YangLeoZhao", "repeat_s": [900, 3600]}
 }

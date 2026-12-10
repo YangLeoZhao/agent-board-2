@@ -14,7 +14,8 @@ const API_VERSION = "2022-11-28";
 export interface AppCredentials {
   readonly appId: string;
   readonly installationId: string;
-  readonly privateKeyPem: string;
+  // A Secrets Store binding gives the key only through an awaited `get()` (server/prod/bindings.ts).
+  readonly privateKeyPem: string | (() => Promise<string>);
 }
 
 export interface TokenScope {
@@ -74,7 +75,8 @@ export class AppAuth {
     this.api = (opts.api ?? DEFAULT_API).replace(/\/+$/, "");
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.timeoutMs = opts.timeoutMs ?? GITHUB_TIMEOUT_MS;
-    this.fetchFn = opts.fetch ?? fetch;
+    // workerd refuses its global fetch called as a method of another object ("Illegal invocation").
+    this.fetchFn = opts.fetch ?? ((input, init) => fetch(input, init));
   }
 
   // Returns a cached installation token, refreshing when within 5 minutes of expiry.
@@ -99,7 +101,8 @@ export class AppAuth {
   // Mints a fresh installation token (optionally scoped to repositories/permissions).
   async mint(scope?: TokenScope): Promise<GitHubGrant> {
     const nowS = Math.floor(this.clock.now() / 1000);
-    const jwt = signAppJwt(this.creds.appId, this.creds.privateKeyPem, nowS);
+    const pem = this.creds.privateKeyPem;
+    const jwt = signAppJwt(this.creds.appId, typeof pem === "string" ? pem : await pem(), nowS);
     const path = `/app/installations/${encodeURIComponent(this.creds.installationId)}/access_tokens`;
     const res = await this.raw("POST", path, jwt, scope);
     if (res.status !== 201) throw new GitHubApiError("POST", path, res.status);

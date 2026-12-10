@@ -63,6 +63,7 @@ const w = worker(
     config_hash: "c".repeat(64),
   }),
   (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
+  () => () => Promise.resolve("fake-webhook-secret"),
 );
 export default { fetch: w.fetch };
 export class ${CLASS} extends w.FactoryObject {

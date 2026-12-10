@@ -18,3 +18,13 @@ test("the search finds what it looks for", () => {
     expect(FORBIDDEN.test(line)).toBe(true);
   }
 });
+
+// The production Clock is the one reader of the wall clock the deployed server is given (server/prod/wiring.ts).
+test("in the deployed wiring, only server/prod/clock.ts reads the wall clock", () => {
+  const prod = new URL("prod/", DIR);
+  const files = readdirSync(prod).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.endsWith(".d.ts"));
+  expect(files).toEqual(expect.arrayContaining(["clock.ts", "wiring.ts", "bindings.ts"]));
+  const readers = files.filter((f) => readFileSync(new URL(f, prod), "utf8").split("\n").some((l) => FORBIDDEN.test(l)));
+  expect(readers).toEqual(["clock.ts"]);
+  expect(readFileSync(new URL("prod/wiring.ts", DIR), "utf8")).toMatch(/clock: wallClock/);
+});

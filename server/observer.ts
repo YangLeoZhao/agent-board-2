@@ -52,6 +52,11 @@ export class Observer {
     return busy.length > 0 ? this.mainAt : null;
   }
 
+  // Main moved: read it again now, unless a reading of it is out.
+  mainMoved(): void {
+    if (this.mainAt !== Infinity) this.mainAt = -Infinity;
+  }
+
   // Starts the readings that are due. Each runs on its own (`spawn`).
   start(now: Ts, spawn: (work: () => Promise<unknown>) => void): void {
     for (const t of Object.values(byId<TicketRow>(this.x.db, "tickets", "pr = 'open' AND observe_due IS NOT NULL"))) {
