@@ -14,7 +14,7 @@ import type {
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
-import { migrate, stampLatest } from "./migrations.ts";
+import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -36,6 +36,7 @@ export interface Wiring {
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
+  readonly migrations?: readonly Migration[];
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -45,6 +46,7 @@ export const deadline = (j: JobRow): Ts =>
 export class Factory {
   readonly x: Ctx;
   private readonly schema: string;
+  private readonly migrations: readonly Migration[];
   readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private readonly observer: Observer;
@@ -63,6 +65,7 @@ export class Factory {
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
+    this.migrations = w.migrations ?? MIGRATIONS;
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
@@ -83,10 +86,9 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-      });
-      stampLatest(db, this.now());
+      }, this.migrations);
     } else {
-      migrate(db, this.schema, this.now());
+      migrate(db, this.schema, this.now(), this.migrations);
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
