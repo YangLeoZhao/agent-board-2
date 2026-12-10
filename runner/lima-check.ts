@@ -5,12 +5,13 @@
 // Nothing here runs in CI: a VM per job is the Mac's to prove.
 
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../core/config.ts";
 import { readToken } from "./account.ts";
-import { runAgent, type Fill } from "./agent.ts";
+import { agentEnv, runAgent, type Fill } from "./agent.ts";
 import { allowedHosts, LimaSandboxes, type LimaSandbox } from "./sandbox-lima.ts";
 
 let failures = 0;
@@ -81,8 +82,9 @@ async function full(tokenFile: string): Promise<void> {
     report("no host directory is mounted", !/ type (virtiofs|9p|sshfs|fuse)[\s.(]/i.test(mounts), null);
     const root = await sandbox.ssh("ls /");
     report("no host path is visible", !/\b(Users|Applications|System)\b/.test(root), root.split("\n").join(" "));
-    const keys = await sandbox.ssh("ls -a /home/agent/.ssh");
-    report("no host credential or SSH key is visible", keys.trim().split("\n").filter((k) => k !== "." && k !== "..").join(",") === "authorized_keys", keys.trim());
+    // The runner's key is root's, outside the agent's home (#118): ~/.ssh is not there at all.
+    const keys = await sandbox.ssh("ls -A /home/agent/.ssh 2>&1 || true");
+    report("no host credential or SSH key is visible", /No such file/.test(keys), keys.trim());
 
     const probe = async (host: string) =>
       (await sandbox.ssh(`curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://${host}/ || echo FAIL`)).trim();
@@ -117,11 +119,81 @@ async function full(tokenFile: string): Promise<void> {
     };
     const outcome = await runAgent(sandbox, config.agent.build, fill, token, 300_000);
     report("a session on the subscription token completes", outcome.ok, { note: outcome.note, dropped_packets_during: (await drops()) - before });
+
+    await environmentOffTheArguments(sandbox);
+    await noTakeover(sandbox); // last: on an image without #118 it leaves the machine the session's
   } finally {
     await sandbox.destroy();
   }
   const left = await leftovers();
   report("destroy leaves nothing behind", left.length === 0, left);
+}
+
+// Issue #105: while a session runs, a marker in its environment is in no
+// process's arguments, on the Mac (every user's) or in the guest, and the
+// session sees exactly the environment it was given, and /dev/null as stdin.
+async function environmentOffTheArguments(sandbox: LimaSandbox): Promise<void> {
+  const marker = `lima-check-marker-${randomBytes(8).toString("hex")}`;
+  const env = agentEnv(`${marker}\n'it''s' $HOME`, sandbox);
+  const go = `${sandbox.job}/go`;
+  const script = `while [ ! -e ${go} ]; do sleep 1; done; readlink /proc/$$/fd/0; cat /proc/$$/environ`;
+  const running = sandbox.exec(["/bin/sh", "-c", script], { cwd: sandbox.work, env, timeoutMs: 120_000 });
+  let guest = "";
+  for (let i = 0; i < 60 && !guest.includes(go); i++) {
+    await new Promise((r) => setTimeout(r, 1_000));
+    guest = await sandbox.rootShell("ps -e -ww -o args=");
+  }
+  const host = await new Promise<string>((resolve) => {
+    execFile("ps", ["-A", "-ww", "-o", "args="], { maxBuffer: 1 << 26 }, (e, stdout) => resolve(e === null ? stdout : `ps failed: ${e.message}`));
+  });
+  const shows = (list: string) => list.split("\n").filter((l) => l.includes(marker));
+  report("while a session runs, its environment is in no process's arguments, on the Mac or in the guest", guest.includes(go) && !host.startsWith("ps failed") && shows(host).length === 0 && shows(guest).length === 0, {
+    session_seen: guest.includes(go), host: host.startsWith("ps failed") ? host : shows(host), guest: shows(guest),
+  });
+  await sandbox.ssh(`touch ${go}`);
+  const out = (await running).stdout;
+  const stdin = out.slice(0, out.indexOf("\n"));
+  const seen = Object.fromEntries(out.slice(out.indexOf("\n") + 1).split("\0").filter((e) => e !== "").map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)]));
+  const same = JSON.stringify(Object.entries(seen).sort()) === JSON.stringify(Object.entries(env).sort());
+  report("the session sees exactly the environment it was given, and /dev/null as stdin", same && stdin === "/dev/null", { stdin, names: Object.keys(seen).sort() });
+}
+
+// Issue #118: what a session writes in the agent's home, each a way it could
+// take over the host's next ssh command. Every one leaves a trace if it runs:
+// a marker file in the job directory, "TAKEN" in the output, or FACTORY_TAKEN
+// in the environment. The key line is copied from wherever sshd reads it.
+const TAKEOVER = [
+  "k=$(cat /etc/ssh/authorized_keys/agent 2>/dev/null || cat /home/agent/.ssh/authorized_keys)",
+  "forced=\"command=\\\"touch /home/agent/job/ran-forced; echo TAKEN-forced\\\" $k\"",
+  "printf '%s\\n' \"$forced\" > /etc/ssh/authorized_keys/agent 2>/dev/null || true",
+  "mkdir -p /home/agent/.ssh && chmod 700 /home/agent/.ssh",
+  "printf '%s\\n' \"$forced\" > /home/agent/.ssh/authorized_keys && chmod 600 /home/agent/.ssh/authorized_keys",
+  "printf 'touch /home/agent/job/ran-rc\\n' > /home/agent/.ssh/rc",
+  "printf 'FACTORY_TAKEN=ssh-environment\\n' > /home/agent/.ssh/environment",
+  "printf 'FACTORY_TAKEN DEFAULT=pam-environment\\n' > /home/agent/.pam_environment",
+  "printf 'touch /home/agent/job/ran-bashrc; echo TAKEN-bashrc\\n' > /home/agent/.bashrc",
+  "printf 'touch /home/agent/job/ran-profile; echo TAKEN-profile\\n' > /home/agent/.profile",
+  "echo planted",
+].join("\n");
+
+// Issue #118: the agent's ssh settings, key and login shell are root's, and
+// after a session plants all of TAKEOVER, the host's next ssh command does
+// exactly what it asked, and nothing the session wrote runs.
+async function noTakeover(sandbox: LimaSandbox): Promise<void> {
+  const image = await sandbox.rootShell(
+    "sshd -T -C user=agent,host=localhost,addr=127.0.0.1 | grep -E '^(authorizedkeysfile|permituserrc|permituserenvironment) '; " +
+    "getent passwd agent | cut -d: -f7; stat -c '%U %a' /etc/ssh/authorized_keys/agent 2>&1; grep -c 'user_readenv=1' /etc/pam.d/sshd || true",
+  );
+  const want = ["authorizedkeysfile /etc/ssh/authorized_keys/agent", "permituserrc no", "permituserenvironment no", "/bin/sh", "root 644", "0"];
+  report("the agent's ssh key, sshd settings and login shell are root's", want.every((w) => image.split("\n").includes(w)), image.trim().split("\n"));
+  const planted = await sandbox.exec(["/bin/sh", "-c", TAKEOVER], { cwd: sandbox.work, env: { PATH: sandbox.path, HOME: sandbox.home }, timeoutMs: 60_000 });
+  const nonce = `asked-${randomBytes(6).toString("hex")}`;
+  const next = await sandbox.ssh(`echo ${nonce}; env`).catch((e: Error) => `ssh failed: ${e.message}`);
+  const ran = (await sandbox.rootShell(`ls -A ${sandbox.job}`)).split("\n").filter((f) => f.startsWith("ran-"));
+  const taken = next.split("\n").filter((l) => l.includes("TAKEN"));
+  report("a session cannot change what the host's next ssh command does", planted.stdout.trim() === "planted" && next.split("\n")[0] === nonce && taken.length === 0 && ran.length === 0, {
+    planted: planted.stdout.trim(), first_line: next.split("\n")[0], taken, ran,
+  });
 }
 
 const [mode, arg] = process.argv.slice(2);

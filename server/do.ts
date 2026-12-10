@@ -12,8 +12,9 @@ import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportIncremental, type ObjectBucket } from "./export.ts";
+import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -35,6 +36,7 @@ export interface Wiring {
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
+  readonly migrations?: readonly Migration[];
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -44,6 +46,7 @@ export const deadline = (j: JobRow): Ts =>
 export class Factory {
   readonly x: Ctx;
   private readonly schema: string;
+  private readonly migrations: readonly Migration[];
   readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private readonly observer: Observer;
@@ -62,6 +65,7 @@ export class Factory {
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
+    this.migrations = w.migrations ?? MIGRATIONS;
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
@@ -72,15 +76,19 @@ export class Factory {
     return this.x.clock.now();
   }
 
-  // On every start: a new database gets the schema, and an effect that was running when the server stopped is carried out again.
+  // On every start: a new database gets the schema and is stamped at the latest
+  // migration; an existing database runs any pending migrations and verifies its
+  // schema against schema.sql; an effect that was running when the server stopped
+  // is carried out again.
   async start(): Promise<void> {
     const { db } = this.x;
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-      });
+      }, this.migrations);
     } else {
+      migrate(db, this.schema, this.now(), this.migrations);
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
@@ -299,9 +307,37 @@ export class Factory {
         await exportIncremental(this.x.db, cfg.bucket, this.now());
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
+        for (const r of this.x.db.exec(
+          "SELECT id FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL",
+        )) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultResolved",
+            payload: { fault: r.id as FaultId },
+          });
+        }
       } catch (err) {
-        this.lastExportError = err instanceof Error ? err.message : String(err);
+        console.error("export failed:", err);
+        const code = exportErrorCode(err);
+        this.lastExportError = code;
         this.exportAt = this.now() + ALERT_RETRY_MS;
+        if (
+          this.x.db.exec(
+            "SELECT 1 FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL LIMIT 1",
+          ).length === 0
+        ) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultRaised",
+            payload: { class: "export-failed", subject: "factory", detail: { error: code } },
+          });
+        }
       } finally {
         this.exporting = false;
       }
@@ -408,6 +444,7 @@ export class Factory {
       ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
+      ...(this.exportCfg !== null && !this.exporting ? [this.exportAt] : []),
     ];
     return Math.max(now, Math.min(...times));
   }

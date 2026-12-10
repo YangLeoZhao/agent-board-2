@@ -11,7 +11,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { CLAIMS, NOW, OWNER_TOKEN, ownerAuth, keyPair, sign } from "./test/access.ts";
 import { ENV } from "./test/world.ts";
-import { CLASS, MAIN, ROOT, startWorker } from "./test/workerd.ts";
+import { CLASS, MAIN, ROOT, WORKERD_CONFIG_HASH, startWorker } from "./test/workerd.ts";
 
 const RUNNER_CREDENTIAL = "runner-1-test-credential";
 let mf: Miniflare;
@@ -61,7 +61,7 @@ test("a ticket goes from the owner to a runner and back, over HTTP", async () =>
     method: "POST", body: JSON.stringify({ actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload: { main_sha: "a".repeat(40), ci: "pass" } }),
   });
 
-  const lease = await runner("lease", { limited: false });
+  const lease = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH });
   expect(lease.status).toBe(200);
   const g = parseLeaseGrant(lease.body, ENV.config);
   expect([g.kind, g.inputs.ticket.id, g.github.token]).toEqual(["build", 1, "gh-build"]);

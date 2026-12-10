@@ -5,6 +5,7 @@
 // 2. Owner-only read-only SQL execution for `POST /factory/sql`, refusing every
 //    statement that writes, alters schema, runs pragmas, or chains statements.
 import type { Seq, Ts } from "../core/types.ts";
+import { MIGRATIONS, type Migration } from "./migrations.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
 import {
   applyUnlogged,
@@ -123,28 +124,45 @@ export async function exportIncremental(
   chunkSize = EXPORT_CHUNK_SIZE,
 ): Promise<ExportResult> {
   const fromSeq = await lastExportedSeq(bucket);
-  // Capture both new events and UNLOGGED columns in one synchronous transaction
-  // before any await, so a state transition during upload cannot mix points in time.
-  const { rows, unloggedTables } = db.transaction(() => ({
-    rows: db.exec(
-      "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq",
-      [fromSeq],
-    ),
-    unloggedTables: readUnlogged(db),
-  }));
-
+  let cursor = fromSeq;
   let lastSeq = fromSeq;
+  let exportedEvents = 0;
   let chunkKey: string | null = null;
-  // Write bounded chunks of at most `chunkSize` events so large backlogs never
-  // allocate a single unbounded NDJSON string or R2 object.
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const slice = rows.slice(i, i + chunkSize);
-    const first = slice[0]!.seq as Seq;
-    const end = slice[slice.length - 1]!.seq as Seq;
-    lastSeq = end;
-    chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
-    const ndjson = slice.map((r) => JSON.stringify(r)).join("\n") + "\n";
-    await bucket.put(chunkKey, ndjson);
+  let unloggedTables!: UnloggedSnapshot;
+
+  // Read `events` in bounded pages of `chunkSize` and upload each chunk before
+  // reading the next. Once a page reaches the current tip of `events`, snapshot
+  // `UNLOGGED` in that same synchronous transaction so events and unlogged match
+  // the exact same point in time.
+  for (;;) {
+    const batch = db.transaction(() => {
+      const page = db.exec(
+        "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+        [cursor, chunkSize],
+      );
+      if (page.length < chunkSize) {
+        return { page, unlogged: readUnlogged(db) };
+      }
+      const nextCursor = page[page.length - 1]!.seq as Seq;
+      const more = db.exec("SELECT 1 FROM events WHERE seq > ? LIMIT 1", [nextCursor]).length > 0;
+      return { page, unlogged: more ? null : readUnlogged(db) };
+    });
+
+    if (batch.page.length > 0) {
+      const first = batch.page[0]!.seq as Seq;
+      const end = batch.page[batch.page.length - 1]!.seq as Seq;
+      cursor = end;
+      lastSeq = end;
+      exportedEvents += batch.page.length;
+      chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
+      const ndjson = batch.page.map((r) => JSON.stringify(r)).join("\n") + "\n";
+      await bucket.put(chunkKey, ndjson);
+    }
+
+    if (batch.unlogged !== null) {
+      unloggedTables = batch.unlogged;
+      break;
+    }
   }
 
   const unlogged: UnloggedFile = {
@@ -160,7 +178,7 @@ export async function exportIncremental(
   return {
     from_seq: fromSeq,
     last_seq: lastSeq,
-    exported_events: rows.length,
+    exported_events: exportedEvents,
     chunk_key: chunkKey,
   };
 }
@@ -172,6 +190,7 @@ export async function restoreFromExport(
   into: Sql,
   schema: string,
   env: Env,
+  migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<{ readonly events: number }> {
   if (into.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
     init(into, schema, {
@@ -186,7 +205,7 @@ export async function restoreFromExport(
       next_token: 1,
       config_hash: "",
       tick_at: 0,
-    });
+    }, migrations);
   }
 
   const keys = [...(await bucket.list(EVENTS_PREFIX))].filter((k) => CHUNK_RE.test(k)).sort();
@@ -225,6 +244,29 @@ export async function restoreFromExport(
   applyUnlogged(into, unlogged.tables);
 
   return { events: ordered.length };
+}
+
+const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,40}$/;
+
+// Structured code-only summary for an export failure (#168 item 1, design §3.12).
+// Never includes `err.message` or raw strings so secrets and unbounded bodies cannot
+// enter the append-only event log, exports, or GitHub alert issues.
+export function exportErrorCode(err: unknown): string {
+  const name =
+    err instanceof Error && SAFE_ERROR_TOKEN.test(err.name) ? err.name : "Error";
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { status?: unknown; code?: unknown };
+    if (typeof rec.status === "number" && Number.isInteger(rec.status) && rec.status >= 100 && rec.status <= 599) {
+      return `${name}: ${rec.status}`;
+    }
+    if (typeof rec.code === "number" && Number.isInteger(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+    if (typeof rec.code === "string" && SAFE_ERROR_TOKEN.test(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+  }
+  return name;
 }
 
 // ------------------------------------------------------------------ read-only SQL
@@ -374,16 +416,12 @@ export function runReadOnlySql(
   const maxBytes = opts.maxBytes ?? SQL_MAX_BYTES;
   return db.transaction(() => {
     const before = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
-    const all = db.exec(sql, params);
-    const after = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
-    if (after !== before) {
-      throw new ReadOnlySqlError("read-only SQL must not modify the database");
-    }
     const encoder = new TextEncoder();
     const rows: SqlRow[] = [];
     let bytes = 2; // "[]"
     let truncated = false;
-    for (const r of all) {
+    const cursor = db.iterate(sql, params);
+    for (const r of cursor) {
       if (rows.length >= maxRows) {
         truncated = true;
         break;
@@ -395,6 +433,10 @@ export function runReadOnlySql(
       }
       rows.push(r);
       bytes += size;
+    }
+    const after = Number(db.exec("SELECT total_changes() AS n")[0]?.n ?? 0);
+    if (after !== before) {
+      throw new ReadOnlySqlError("read-only SQL must not modify the database");
     }
     return { rows, truncated };
   });

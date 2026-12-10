@@ -19,6 +19,10 @@ class Recorder implements Sql {
     this.log.push([query, params]);
     return this.db.exec(query, params);
   }
+  iterate(query: string, params: readonly SqlValue[] = []): Iterable<SqlRow> {
+    this.log.push([query, params]);
+    return this.db.iterate(query, params);
+  }
   transaction<R>(fn: () => R): R {
     return this.db.transaction(fn);
   }
@@ -252,4 +256,49 @@ test("alarm() and nextAlarm() touch only live rows even with many merged tickets
   );
   const notifying = (w.factory as unknown as { notifying(): Set<number> }).notifying();
   expect(notifying.has(faultId)).toBe(true);
+});
+
+test("scheduled export runs outside the 60s alarm hot path and pages its reads by primary key (#145)", async () => {
+  const { Factory } = await import("./do.ts");
+  const r = new Recorder();
+  const w = await new World(r).start();
+  const objects = new Map<string, string>();
+  const bucket = {
+    async get(k: string) { return objects.get(k) ?? null; },
+    async put(k: string, body: string) { objects.set(k, body); },
+    async list(prefix: string) { return [...objects.keys()].filter((k) => k.startsWith(prefix)).sort(); },
+  };
+  const f = new Factory(
+    r,
+    {
+      github: w.github,
+      alerts: w.alerts,
+      clock: w.clock,
+      env: w.factory.x.env,
+      schema: SCHEMA,
+      config_hash: w.factory.config_hash,
+      export: { bucket, interval_ms: 3_600_000 },
+    },
+    async () => {},
+  );
+  await w.create();
+
+  // First alarm triggers the initial export: events are paged by PK (seq > ? LIMIT ?),
+  // and readUnlogged is explicitly exempt as the hourly full-snapshot backup.
+  r.log = [];
+  await f.alarm();
+  await f.settled();
+  const exportEventQueries = r.log.filter(([q]) => q.includes("FROM events WHERE seq > ?"));
+  expect(exportEventQueries.length).toBeGreaterThan(0);
+  for (const [q] of exportEventQueries) expect(q).toMatch(/LIMIT (?:\?|1)$/);
+  const unloggedQueries = r.log.filter(([q]) => /^SELECT id, .* FROM (?:factory|jobs|runners|effects|faults) ORDER BY id$/.test(q));
+  expect(unloggedQueries).toHaveLength(5);
+
+  // Subsequent 60s alarms between hourly exports execute ZERO export or readUnlogged queries.
+  r.log = [];
+  w.clock.advance(60_000);
+  await f.alarm();
+  await f.settled();
+  expect(r.log.filter(([q]) => q.includes("FROM events WHERE seq > ?"))).toEqual([]);
+  expect(r.log.filter(([q]) => /^SELECT id, .* FROM (?:factory|jobs|runners|effects|faults) ORDER BY id$/.test(q))).toEqual([]);
 });
