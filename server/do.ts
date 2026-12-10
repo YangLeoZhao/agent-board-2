@@ -12,7 +12,7 @@ import type {
   EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportIncremental, type ObjectBucket } from "./export.ts";
+import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer } from "./observer.ts";
@@ -320,7 +320,9 @@ export class Factory {
           });
         }
       } catch (err) {
-        this.lastExportError = err instanceof Error ? err.message : String(err);
+        console.error("export failed:", err);
+        const code = exportErrorCode(err);
+        this.lastExportError = code;
         this.exportAt = this.now() + ALERT_RETRY_MS;
         if (
           this.x.db.exec(
@@ -333,7 +335,7 @@ export class Factory {
             ticket_id: null,
             dedup: null,
             kind: "FaultRaised",
-            payload: { class: "export-failed", subject: "factory", detail: { error: this.lastExportError } },
+            payload: { class: "export-failed", subject: "factory", detail: { error: code } },
           });
         }
       } finally {

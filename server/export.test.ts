@@ -1,9 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "./auth.ts";
+import { Factory } from "./do.ts";
 import {
   ReadOnlySqlError,
   SQL_MAX_ROWS,
   assertReadOnlySql,
+  exportErrorCode,
   exportIncremental,
   r2Bucket,
   restoreFromExport,
@@ -11,6 +13,7 @@ import {
   type ObjectBucket,
   type R2Like,
 } from "./export.ts";
+import { formatFaultBody } from "./github/alerts.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { World } from "./test/world.ts";
@@ -328,13 +331,13 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     await f.settled();
     const healthRaw = (await (await owner(f, ownerAuth, new Request("http://factory/healthz"))).json()) as Record<string, unknown>;
     expect(healthRaw).not.toHaveProperty("export");
-    expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "r2 unavailable" });
+    expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "Error" });
     const openExportFaults = () =>
       Object.values(w.state.faults).filter((x) => x.class === "export-failed" && x.resolved_seq === null);
     expect(openExportFaults()).toHaveLength(1);
     const fault = openExportFaults()[0]!;
     expect(fault.subject).toBe("factory");
-    expect(fault.detail).toEqual({ error: "r2 unavailable" });
+    expect(fault.detail).toEqual({ error: "Error" });
     expect(w.alerts.sent.filter((s) => s.fault.id === fault.id)).toHaveLength(1);
     expect(putAttempts).toBe(1);
 
@@ -388,6 +391,82 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     await f.alarm();
     await f.settled();
     expect(await bucket.list("events/")).toHaveLength(2);
+  });
+
+  test("export-failed stores only a short error code, never raw secrets or 1 MB messages (#168 item 1)", async () => {
+    const signedUrlSecret = "X-Amz-Signature=SECRET_R2_SIGNED_URL_12345";
+    const bearerSecret = "Bearer SECRET_BEARER_TOKEN_98765";
+    const giantMsg = `PUT https://r2.example/bucket/events/001.ndjson?${signedUrlSecret} failed (${bearerSecret}): ${"x".repeat(1_000_000)}`;
+    const bucket = new MemoryBucket();
+    let failOnce = true;
+    const secretBucket: ObjectBucket = {
+      get: (k) => bucket.get(k),
+      list: (p) => bucket.list(p),
+      put: async (k, body) => {
+        if (failOnce) {
+          failOnce = false;
+          const err = new Error(giantMsg) as Error & { status?: number };
+          err.name = "R2Error";
+          err.status = 403;
+          throw err;
+        }
+        return bucket.put(k, body);
+      },
+    };
+    const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const w = await new World().start();
+      const f = new Factory(
+        w.db,
+        {
+          github: w.github,
+          alerts: w.alerts,
+          clock: w.clock,
+          env: w.factory.x.env,
+          schema: SCHEMA,
+          config_hash: w.factory.config_hash,
+          export: { bucket: secretBucket, interval_ms: 3_600_000 },
+        },
+        async () => {},
+      );
+      await w.create();
+      await f.alarm();
+      await f.settled();
+
+      // Worker log receives the full error; fault, event, alert body, and subsequent export hold only the code.
+      expect(errLog).toHaveBeenCalledTimes(1);
+      const fault = Object.values(w.state.faults).find((x) => x.class === "export-failed")!;
+      expect(fault).toBeDefined();
+      expect(fault.detail).toEqual({ error: "R2Error: 403" });
+
+      const eventRows = w.db.exec("SELECT payload FROM events WHERE kind = 'FaultRaised'");
+      const eventJson = JSON.stringify(eventRows);
+      expect(eventJson).not.toContain(signedUrlSecret);
+      expect(eventJson).not.toContain(bearerSecret);
+      expect(eventJson).toContain("R2Error: 403");
+
+      const alertBody = formatFaultBody(fault, "owner");
+      expect(alertBody.length).toBeLessThan(65_536);
+      expect(alertBody).not.toContain(signedUrlSecret);
+      expect(alertBody).not.toContain(bearerSecret);
+      expect(alertBody).toContain("R2Error: 403");
+
+      // Next retry succeeds and exports the FaultRaised event chunk to R2; exported data holds neither secret.
+      w.clock.advance(60_000);
+      await f.alarm();
+      await f.settled();
+      const exported = [...bucket.objects.values()].join("\n");
+      expect(exported).toContain("R2Error: 403");
+      expect(exported).not.toContain(signedUrlSecret);
+      expect(exported).not.toContain(bearerSecret);
+
+      // Direct unit checks on exportErrorCode for tainted names, raw strings, and error codes.
+      expect(exportErrorCode(Object.assign(new Error("secret"), { code: "ECONNRESET" }))).toBe("Error: ECONNRESET");
+      expect(exportErrorCode(Object.assign(new Error("secret"), { name: "Bearer LEAKED", status: 500 }))).toBe("Error: 500");
+      expect(exportErrorCode("raw string with Bearer SECRET")).toBe("Error");
+    } finally {
+      errLog.mockRestore();
+    }
   });
 
   test("runReadOnlySql stops cursor at cap on a 10M-row recursive CTE in under 1s (#145)", async () => {
