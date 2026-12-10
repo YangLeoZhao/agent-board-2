@@ -52,8 +52,8 @@ class MockGitHubHttp {
   ];
   compareDiff = "";
   checkSuiteId = 700;
-  commitCheckRuns: { id: number; name: string; status: string; conclusion: string | null }[] = [
-    { id: 1, name: "ci", status: "completed", conclusion: "success" },
+  commitCheckRuns: { id: number; name: string; status: string; conclusion: string | null; check_suite?: { id: number } }[] = [
+    { id: 1, name: "ci", status: "completed", conclusion: "success", check_suite: { id: 700 } },
   ];
   workflowRuns: { id: number; check_suite_id: number; status?: string }[] = [
     { id: 900, check_suite_id: 700, status: "completed" },
@@ -531,20 +531,20 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     const { adapter, mock } = await setup();
 
     // Case 1 (probe 09 shape): named run 10 stays completed/failure, while a newer check run
-    // with the same name ("ci") on HEAD_SHA is queued (workflow run still listed as completed so
-    // this specifically exercises the newer-check-run branch).
+    // with the same name ("ci") and same check_suite (700) on HEAD_SHA is queued (workflow run
+    // still listed as completed so this specifically exercises the newer-check-run branch).
     mock.commitCheckRuns = [
-      { id: 10, name: "ci", status: "completed", conclusion: "failure" },
-      { id: 20, name: "ci", status: "queued", conclusion: null },
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 20, name: "ci", status: "queued", conclusion: null, check_suite: { id: 700 } },
     ];
     mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "completed" }];
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
     expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
 
-    // Same with newer check run in_progress.
+    // Same with newer check run in_progress in the same check_suite.
     mock.commitCheckRuns = [
-      { id: 10, name: "ci", status: "completed", conclusion: "failure" },
-      { id: 21, name: "ci", status: "in_progress", conclusion: null },
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 21, name: "ci", status: "in_progress", conclusion: null, check_suite: { id: 700 } },
     ];
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
     expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
@@ -553,11 +553,23 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     // same-name check run is also completed/failure, but the workflow run on HEAD_SHA is
     // in_progress (probe 09: same id & check_suite_id, status: "in_progress", POST would 403).
     mock.commitCheckRuns = [
-      { id: 10, name: "ci", status: "completed", conclusion: "failure" },
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
     ];
     mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "in_progress" }];
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
     expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
+
+    // Case 3 (unrelated workflow): a queued check run with the same name ("ci") in a DIFFERENT
+    // check_suite (799) must NOT suppress rerunning failed suite 700.
+    mock.commitCheckRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 30, name: "ci", status: "queued", conclusion: null, check_suite: { id: 799 } },
+    ];
+    mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "completed" }];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+    const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
+    expect(reruns).toHaveLength(1);
+    expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
   });
 
   test("postStatus sets phase-specific commit status, ignores forged marker from another user, paginates comments, and is idempotent", async () => {

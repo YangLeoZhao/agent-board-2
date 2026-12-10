@@ -362,9 +362,11 @@ export class GitHubAdapter implements GitHubPort {
       throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
     }
 
-    // Probe 09 showed GitHub creates a NEW check-run id on rerun while the old named
-    // id stays completed/failure. Check the latest check run per name on `effect.sha`.
-    const latestByName = new Map<string, GitHubCheckRunDetail>();
+    // Probe 09 showed GitHub creates a NEW check-run id in the SAME check_suite on rerun
+    // while the old named id stays completed/failure. Check the latest check run per
+    // (check_suite_id, name) on `effect.sha` so a same-name check in another workflow
+    // cannot suppress retrying the failed suite.
+    const latestByKey = new Map<string, GitHubCheckRunDetail>();
     if (failedRuns.some((r) => r.name !== null)) {
       const shaCheckRuns = await this.reviewerAuth.paginate<GitHubCheckRunDetail>(
         this.repoPath(`/commits/${encodeURIComponent(effect.sha)}/check-runs?per_page=100`),
@@ -372,14 +374,18 @@ export class GitHubAdapter implements GitHubPort {
       );
       for (const cr of shaCheckRuns) {
         if (typeof cr.name !== "string" || typeof cr.id !== "number") continue;
-        const prev = latestByName.get(cr.name);
-        if (prev === undefined || cr.id > (prev.id ?? -1)) latestByName.set(cr.name, cr);
+        const suiteKey = typeof cr.check_suite?.id === "number" ? `${cr.check_suite.id}:${cr.name}` : `:${cr.name}`;
+        const prev = latestByKey.get(suiteKey);
+        if (prev === undefined || cr.id > (prev.id ?? -1)) latestByKey.set(suiteKey, cr);
       }
     }
 
     const suiteIds = new Set<number>();
     for (const r of failedRuns) {
-      const latest = r.name !== null ? latestByName.get(r.name) : undefined;
+      const latest =
+        r.name !== null
+          ? (latestByKey.get(`${r.suiteId}:${r.name}`) ?? latestByKey.get(`:${r.name}`))
+          : undefined;
       if (latest !== undefined && (latest.status === "queued" || latest.status === "in_progress")) {
         running++;
         continue;
