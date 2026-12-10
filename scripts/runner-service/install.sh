@@ -7,7 +7,7 @@
 #   sudo scripts/runner-service/install.sh --server https://agent-board-2.<subdomain>.workers.dev
 #
 # It copies that commit to ~RUNNER_USER/agent-board-2, so the runner hashes the same
-# factory.config.json and prompts as the server. --server is needed only the first time,
+# factory.deploy.json and prompts as the server. --server is needed only the first time,
 # to write ~RUNNER_USER/.factory/runner.json; an existing runner.json is kept. Before it:
 # the runner's credential is in ~RUNNER_USER/.factory/runner-credential (runbook step 7)
 # and the model token in ~RUNNER_USER/.factory/model-token (setup record 2.4), each mode
@@ -69,7 +69,7 @@ if [[ ! -f $RUNNER_JSON ]]; then
   as_user tee "$RUNNER_JSON" >/dev/null <<JSON
 {"server": "$server", "credential_file": "$FACTORY/runner-credential", "token_file": "$FACTORY/model-token",
  "work_dir": "$FACTORY/work", "github_api": "https://api.github.com", "git_url": "https://github.com/{repo}.git",
- "factory_config": "$REPO/factory.config.json"}
+ "factory_config": "$REPO/factory.deploy.json"}
 JSON
   chmod 600 "$RUNNER_JSON"
 fi

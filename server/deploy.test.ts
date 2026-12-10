@@ -15,7 +15,7 @@ import { ROOT, modules } from "./test/workerd.ts";
 
 const FACTORY = parseToml(readFileSync(join(ROOT, "wrangler.toml"), "utf8"));
 const HEALTH = parseToml(readFileSync(join(ROOT, "wrangler.health.toml"), "utf8"));
-const CONFIG_TEXT = readFileSync(join(ROOT, "factory.config.json"), "utf8");
+const CONFIG_TEXT = readFileSync(join(ROOT, "factory.deploy.json"), "utf8");
 const CONFIG = JSON.parse(CONFIG_TEXT);
 const OWNER_TOKEN = "fake-owner-token";
 const WEBHOOK_SECRET = "fake-webhook-secret";
@@ -222,4 +222,16 @@ describe("refused at start, by name", () => {
       await expect(run(rest)).rejects.toThrow(name === "REVIEWER_BOT_LOGIN" ? "HealthCheckConfig.botLogin must be non-empty" : `binding ${name}: missing`);
     }
   });
+});
+
+test("factory.deploy.json is factory.config.json with the placeholders filled in, and the health Worker alerts where it does", () => {
+  const template = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8"));
+  const fill = { ...template, repo: { ...template.repo, name: CONFIG.repo.name }, alerts: { ...template.alerts, repo: CONFIG.alerts.repo, mention: CONFIG.alerts.mention } };
+  expect(CONFIG).toEqual(fill);
+  expect([template.repo.name, template.alerts.repo]).toEqual(["owner/name", "owner/name"]);
+  for (const v of [CONFIG.repo.name, CONFIG.alerts.repo]) expect(v).not.toBe("owner/name");
+  expect(CONFIG.alerts.mention).toMatch(/^[A-Za-z0-9-]+$/);
+  const vars = HEALTH.vars as Record<string, string>;
+  expect([vars.ALERTS_REPO, vars.ALERTS_MENTION]).toEqual([CONFIG.alerts.repo, CONFIG.alerts.mention]);
+  for (const k of ["REVIEWER_APP_ID", "REVIEWER_INSTALLATION_ID", "REVIEWER_BOT_LOGIN"]) expect(vars[k]).toBe((FACTORY.vars as Record<string, string>)[k]);
 });

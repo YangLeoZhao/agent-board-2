@@ -12,7 +12,7 @@ compatibility_flags = ["nodejs_compat"] # core/step.ts hashes with node:crypto
 
 [[rules]] # served or hashed as text: the status page's script (server/page.ts), the config and prompts (server/prod/wiring.ts)
 type = "Text"
-globs = ["**/page/page.js", "**/factory.config.json", "**/prompts/*.md"]
+globs = ["**/page/page.js", "**/factory.deploy.json", "**/prompts/*.md"]
 fallthrough = true
 
 [[durable_objects.bindings]]

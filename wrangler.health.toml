@@ -15,7 +15,7 @@ crons = ["*/5 * * * *"]
 binding = "FACTORY"
 service = "agent-board-2"
 
-# alerts.repo and alerts.mention of factory.config.json, and the reviewer App.
+# alerts.repo and alerts.mention of factory.deploy.json, and the reviewer App.
 [vars]
 ALERTS_REPO = "YangLeoZhao/factory-sandbox"
 ALERTS_MENTION = "YangLeoZhao"

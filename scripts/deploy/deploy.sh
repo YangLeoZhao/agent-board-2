@@ -83,13 +83,16 @@ case ${1:-} in
     wrangler secret list --format pretty
     ;;
   smoke)
-    # You should see: /healthz with a recent tick_at; GET /factory with your runner in
-    # "runners" (after runbook step 8); the page's address. Then, within 5 minutes,
-    # `npx wrangler@4.116.0 tail agent-board-2-health` shows its scheduled run finish "Ok".
+    # You should see: /healthz with a recent tick_at (ms); GET /factory; then the runners,
+    # with leo-mac's last_seen_at within the last two minutes once runbook step 8 is done.
+    # Then, within 5 minutes, `npx wrangler@4.116.0 tail agent-board-2-health` shows its
+    # scheduled run end "Ok". The token goes in a header read from a file descriptor, not an argument.
     url=${2:?usage: deploy.sh smoke https://agent-board-2.<subdomain>.workers.dev}
     curl -fsS "$url/healthz" && echo
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$FACTORY_DIR/owner-token node scripts/factory get factory
-    echo "deploy.sh: now open $url/ in a private window: Access asks you to sign in, then the status page loads"
+    curl -fsS -X POST "$url/factory/sql" -H @<(printf 'authorization: Bearer %s\n' "$(tr -d '\n' <"$FACTORY_DIR/owner-token")") \
+      -H 'content-type: application/json' -d '{"sql": "SELECT id, name, enabled, last_seen_at FROM runners"}' && echo
+    echo "deploy.sh: now $(date +%s)000 ms; open the Access hostname in a private window: Access asks you to sign in, then the status page loads"
     ;;
   *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

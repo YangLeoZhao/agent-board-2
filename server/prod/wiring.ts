@@ -1,5 +1,6 @@
 // The deployed factory's ports, bound from wrangler.toml: GitHub through both Apps, the
-// alert issues, the export to R2, the wall clock. The config and the two prompts are
+// alert issues, the export to R2, the wall clock. The deployment's config (factory.deploy.json:
+// factory.config.json with the sandbox repository in place of its placeholders) and the two prompts are
 // bundled as text (wrangler.toml's Text rule), so their hashes are of the bytes the
 // runner hashes on the Mac. The bindings are checked in ./bindings.ts.
 import { createHash } from "node:crypto";
@@ -15,7 +16,7 @@ import { row } from "../store.ts";
 import { BindingError, type App, type Bindings } from "./bindings.ts";
 import { wallClock } from "./clock.ts";
 // @ts-expect-error: TypeScript reads a .json import as JSON; wrangler.toml's Text rule bundles this one as its text.
-import CONFIG from "../../factory.config.json";
+import CONFIG from "../../factory.deploy.json";
 import BUILD_PROMPT from "../../prompts/build.md";
 import REVIEW_PROMPT from "../../prompts/review.md";
 import SCHEMA from "../schema.sql";
@@ -27,7 +28,7 @@ export interface Texts {
   readonly schema: string;
 }
 
-// The bundled files. factory.config.json must come as text: as parsed JSON its hash would not be the runner's.
+// The bundled files. factory.deploy.json must come as text: as parsed JSON its hash would not be the runner's.
 export function bundled(): Texts {
   const texts = { config: CONFIG as unknown, build: BUILD_PROMPT, review: REVIEW_PROMPT, schema: SCHEMA };
   for (const [name, v] of Object.entries(texts)) {
@@ -42,10 +43,10 @@ const PLACEHOLDER = /^owner\/name$|^<.*>$/;
 
 export function config(raw: string): Config {
   const parsed = parseConfig(JSON.parse(raw));
-  if (!parsed.ok) throw new BindingError("factory.config.json", parsed.errors.join("; "));
+  if (!parsed.ok) throw new BindingError("factory.deploy.json", parsed.errors.join("; "));
   const c = parsed.config;
   for (const [key, v] of [["repo.name", c.repo.name], ["alerts.repo", c.alerts.repo], ["alerts.mention", c.alerts.mention]] as const) {
-    if (PLACEHOLDER.test(v)) throw new BindingError("factory.config.json", `${key} is still the placeholder ${v}`);
+    if (PLACEHOLDER.test(v)) throw new BindingError("factory.deploy.json", `${key} is still the placeholder ${v}`);
   }
   return c;
 }

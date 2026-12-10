@@ -868,6 +868,10 @@ event and job.
 }
 ```
 
+The deployment loads `factory.deploy.json`: this file with the repository,
+`alerts.repo` and `alerts.mention` filled in, and nothing else different
+(`server/deploy.test.ts`). The runner on the Mac hashes the same file.
+
 **Models.** Both job kinds default to Claude Opus 5.5, `claude-opus-5-5`
 (Leo, Dec 6, 2026). `effort` is set explicitly because that model's own
 default is medium.
