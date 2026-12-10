@@ -42,8 +42,19 @@ interface GitHubComment {
   readonly user?: { readonly login?: string } | null;
 }
 
+function labelNames(issue: GitHubIssue): string[] {
+  return (issue.labels ?? []).flatMap((l) => {
+    const name = typeof l === "string" ? l : l.name;
+    return typeof name === "string" && name !== "" ? [name] : [];
+  });
+}
+
 function hasLabel(issue: GitHubIssue, name: string): boolean {
-  return (issue.labels ?? []).some((l) => (typeof l === "string" ? l === name : l.name === name));
+  return labelNames(issue).includes(name);
+}
+
+function withRecoveredLabels(issue: GitHubIssue): string[] {
+  return Array.from(new Set([...labelNames(issue), HEALTH_ALERT_LABEL, HEALTH_RECOVERED_LABEL]));
 }
 
 function nextRepeatAt(raisedAt: number, lastNotifiedAt: number, repeatS: readonly number[]): number {
@@ -194,7 +205,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
     await cfg.auth.call(
       "PATCH",
       repoPath(`/issues/${existing.number}`),
-      { state: "closed", labels: [HEALTH_ALERT_LABEL, HEALTH_RECOVERED_LABEL] },
+      { state: "closed", labels: withRecoveredLabels(existing) },
       [200],
     );
     return { status: "up", action: "closed", issue_number: existing.number };
@@ -207,7 +218,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
     await cfg.auth.call(
       "PATCH",
       repoPath(`/issues/${latest.number}`),
-      { labels: [HEALTH_ALERT_LABEL, HEALTH_RECOVERED_LABEL] },
+      { labels: withRecoveredLabels(latest) },
       [200],
     );
   }

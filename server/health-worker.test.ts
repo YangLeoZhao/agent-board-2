@@ -514,4 +514,58 @@ describe("health-worker (issue #24, #145)", () => {
     expect(missing.action).toBe("opened");
     expect(missing.reason).toContain("missing numeric tick_at");
   });
+
+  test("recovery preserves owner-added triage labels on both open and acknowledged alerts", async () => {
+    const { gh, auth, getNow, advance } = await setup();
+    const down = async () => { throw new TypeError("down"); };
+    const up = async () => Response.json({ tick_at: getNow() - 10_000 });
+
+    // Open alert with extra triage label -> recovery closes and keeps the triage label.
+    await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: down,
+    });
+    gh.issues[0]!.labels = [...gh.issues[0]!.labels, "p1", "infra"];
+    advance(5 * 60_000);
+    await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: up,
+    });
+    expect(gh.issues[0]!.labels).toEqual([HEALTH_ALERT_LABEL, "p1", "infra", HEALTH_RECOVERED_LABEL]);
+
+    // Second outage, owner adds label + closes (acks) -> recovery preserves label while stamping factory-recovered.
+    advance(5 * 60_000);
+    await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: down,
+    });
+    gh.issues[1]!.labels = [...gh.issues[1]!.labels, "postmortem"];
+    gh.issues[1]!.state = "closed";
+    advance(5 * 60_000);
+    await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "@YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: up,
+    });
+    expect(gh.issues[1]!.labels).toEqual([HEALTH_ALERT_LABEL, "postmortem", HEALTH_RECOVERED_LABEL]);
+  });
 });
