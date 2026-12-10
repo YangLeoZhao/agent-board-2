@@ -336,7 +336,8 @@ export class FakeGitHub {
 
   // A squash of the head onto main: main and the head merged three ways. For a head up to date with
   // main that is the head's own tree, as probe 8 found; for one behind (a merge around the factory),
-  // main's newer files are kept, as GitHub keeps them.
+  // main's newer files are kept, as GitHub keeps them. Through the API a head must contain main
+  // (mergeRefusal), so only mergeOutside can reach the conflict throw.
   private squash(p: Pull, by: string): string {
     const main = this.branchSha("main")!;
     const merged = this.tryGit(["merge-tree", "--write-tree", main, p.sha]);
@@ -432,7 +433,13 @@ export class FakeGitHub {
     const who = this.tokens.get(auth) ?? "";
     this.requests.push({ method: req.method ?? "", path: url.pathname + url.search, who });
     this.sync();
-    const r = this.route(req.method ?? "GET", url, body, auth, who, req.headers.accept ?? "");
+    // Every request is answered: a throw in the fake is a 500 naming it, never a client left waiting.
+    let r: { status: number; body?: unknown; raw?: string };
+    try {
+      r = this.route(req.method ?? "GET", url, body, auth, who, req.headers.accept ?? "");
+    } catch (e) {
+      r = { status: 500, body: { message: `fake-github: ${(e as Error).message}` } };
+    }
     if (req.method === "PUT" && url.pathname.endsWith("/merge") && r.status === 200 && this.mergeHold !== null) await this.mergeHold;
     if (res.destroyed) return;
     res.writeHead(r.status, { "content-type": r.raw === undefined ? "application/json" : "text/plain" });

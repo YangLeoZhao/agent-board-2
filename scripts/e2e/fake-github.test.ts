@@ -136,3 +136,15 @@ test("15: a pull request on the owner's paths waits on the code owner", async ()
   gh.approveAsOwner(p.number);
   expect((await merge(p, p.head)).status).toBe(200);
 });
+
+test("a merge through the API of a head that conflicts with main is answered with a refusal, and main is unchanged", async () => {
+  const p = await pr({ [`src/c${n}.py`]: "x = 1\n" });
+  await ciDone(p.head);
+  await approve(REVIEWER, p);
+  const main = gh.commit("main", { [`src/c${n - 1}.py`]: "x = 2\n" });
+  const r = await merge(p, p.head);
+  expect(r.status).toBe(405);
+  expect(gh.branchSha("main")).toBe(main);
+  expect(() => gh.mergeOutside(p.number)).toThrow(/conflicts with main/);
+  expect((await api(REVIEWER, "GET", `/pulls/${p.number}`)).status).toBe(200);
+});
