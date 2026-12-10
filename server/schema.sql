@@ -194,6 +194,7 @@ CREATE TABLE events (
 CREATE INDEX ticket_events ON events (ticket_id, seq);
 CREATE INDEX violations ON events (seq) WHERE kind = 'InvariantViolated';
 CREATE INDEX account_reports ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.result.failed_step') = 'account';
+CREATE INDEX runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL;
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
@@ -227,7 +228,7 @@ CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   class         TEXT NOT NULL CHECK (class IN
                 ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch')),
+                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed')),
   subject       TEXT NOT NULL,
   detail        TEXT NOT NULL,
   raised_seq    INTEGER NOT NULL,
@@ -239,3 +240,8 @@ CREATE TABLE faults (
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
+
+CREATE TABLE schema_migrations (
+  version       INTEGER PRIMARY KEY,
+  applied_at    INTEGER NOT NULL
+);

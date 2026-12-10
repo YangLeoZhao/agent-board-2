@@ -14,6 +14,7 @@ import type {
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { migrate, stampLatest } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -72,7 +73,10 @@ export class Factory {
     return this.x.clock.now();
   }
 
-  // On every start: a new database gets the schema, and an effect that was running when the server stopped is carried out again.
+  // On every start: a new database gets the schema and is stamped at the latest
+  // migration; an existing database runs any pending migrations and verifies its
+  // schema against schema.sql; an effect that was running when the server stopped
+  // is carried out again.
   async start(): Promise<void> {
     const { db } = this.x;
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
@@ -80,7 +84,9 @@ export class Factory {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
       });
+      stampLatest(db, this.now());
     } else {
+      migrate(db, this.schema, this.now());
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
@@ -299,9 +305,35 @@ export class Factory {
         await exportIncremental(this.x.db, cfg.bucket, this.now());
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
+        for (const r of this.x.db.exec(
+          "SELECT id FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL",
+        )) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultResolved",
+            payload: { fault: r.id as FaultId },
+          });
+        }
       } catch (err) {
         this.lastExportError = err instanceof Error ? err.message : String(err);
         this.exportAt = this.now() + ALERT_RETRY_MS;
+        if (
+          this.x.db.exec(
+            "SELECT 1 FROM faults WHERE class = 'export-failed' AND subject = 'factory' AND resolved_seq IS NULL LIMIT 1",
+          ).length === 0
+        ) {
+          await this.submit({
+            ts: this.now(),
+            actor: "timer",
+            ticket_id: null,
+            dedup: null,
+            kind: "FaultRaised",
+            payload: { class: "export-failed", subject: "factory", detail: { error: this.lastExportError } },
+          });
+        }
       } finally {
         this.exporting = false;
       }
@@ -379,9 +411,14 @@ export class Factory {
         return JSON.parse(r.payload as string);
       },
       accountNote: (runner) => {
-        const r = db.exec(
-          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' ORDER BY seq DESC LIMIT 1",
+        const rec = db.exec(
+          "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
           [runner],
+        )[0];
+        const since = typeof rec?.seq === "number" ? rec.seq : 0;
+        const r = db.exec(
+          "SELECT json_extract(payload, '$.result.note') AS note FROM events WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? AND json_extract(payload, '$.result.failed_step') = 'account' AND seq > ? ORDER BY seq DESC LIMIT 1",
+          [runner, since],
         )[0];
         return typeof r?.note === "string" ? r.note : null;
       },
@@ -403,6 +440,7 @@ export class Factory {
       ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
+      ...(this.exportCfg !== null && !this.exporting ? [this.exportAt] : []),
     ];
     return Math.max(now, Math.min(...times));
   }

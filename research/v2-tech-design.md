@@ -780,6 +780,7 @@ stack alerts.
 | `merged-outside` | a PR was merged by someone other than the factory | the owner acknowledges it |
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
+| `export-failed` | scheduled append-only export to object storage fails | the next scheduled export succeeds |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or
@@ -1137,6 +1138,8 @@ per-call metering returns with an API key (§16).
 ## 8. Storage
 
 The schema is `server/schema.sql`. One transaction around `step` is `server/store.ts`.
+
+Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Migrations never rewrite `events`; `rebuild` stays a recovery and log-agreement check, not the upgrade path.
 
 ---
 

@@ -68,28 +68,23 @@ function readCallArgs(src: string, openParenIdx: number): string[] {
   return args;
 }
 
-const IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
+const FROM_IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?[^;"']*?\s+from\s+["']([^"']+)["']/g;
+const SIDE_EFFECT_IMPORT_RE = /\bimport\s+["']([^"']+)["']/g;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
 const ANY_DYNAMIC_IMPORT_RE = /\bimport\s*\(/g;
-const NODE_IMPORT_STMT_RE = /\bimport\s+(?!type\b)([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+const VALUE_FROM_IMPORT_RE = /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["']([^"']+)["']/g;
 const ALLOWED_FS_NAMES = new Set(["existsSync", "readFileSync", "createReadStream"]);
-const FORBIDDEN_MODULES = new Set([
-  "node:fs/promises",
-  "fs/promises",
-  "node:child_process",
-  "child_process",
-  "node:module",
-  "module",
-  "node:worker_threads",
-  "worker_threads",
-]);
+const ALLOWED_MODULES = new Set(["node:fs", "node:readline", "node:crypto", "vitest"]);
 const URL_BINDING_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(\s*["']([^"'\\]*)["']\s*,\s*import\.meta\.url\s*\)/g;
 const CALL_RE = /\b(new\s+URL|readFileSync|createReadStream|createRequire|import\.meta\.resolve)\s*\(/g;
 
 // Checks every runtime path read and fs/dynamic-import boundary in a conformance-loaded file.
-// Allowlist for conformance-loaded files:
-// - `node:fs` / `fs`: only named imports `existsSync`, `readFileSync`, `createReadStream`, with no aliases.
-// - No `node:fs/promises`, `node:child_process`, `node:module`, `node:worker_threads`, or dynamic `import(`.
+// Allowlist for conformance-loaded files (#141):
+// - External modules: only `node:fs`, `node:readline`, `node:crypto`, and `vitest` (all other modules,
+//   including bare specifiers and other `node:*` modules such as `node:sqlite`, are rejected).
+// - Relative imports: only inside `core/`.
+// - `node:fs`: only named imports `existsSync`, `readFileSync`, `createReadStream`, with no aliases.
+// - No dynamic `import(`.
 // - Bare string paths in fs calls resolve against REPO_ROOT (Node's cwd).
 // - `new URL(arg0, base)` requires `base` to be `import.meta.url` or a file-local `const x = new URL("...", import.meta.url)`.
 // - Rejects backslash escapes, percent-encoded escapes, template escapes, and computed path arguments
@@ -103,15 +98,29 @@ export function checkRuntimeReads(file: string, src: string): string[] {
     violations.push(`${relFile} -> dynamic import()`);
   }
 
-  // 0b. Enforce module/import allowlist for filesystem and process modules.
-  for (const m of src.matchAll(NODE_IMPORT_STMT_RE)) {
-    const clause = m[1]!.trim();
-    const mod = m[2]!;
-    if (FORBIDDEN_MODULES.has(mod)) {
-      violations.push(`${relFile} -> forbidden import ${mod}`);
+  // 0b. Enforce module allowlist (relative inside core/, or in ALLOWED_MODULES).
+  const valueMods = [
+    ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
+    ...[...src.matchAll(VALUE_FROM_IMPORT_RE)].map((m) => m[2]!),
+  ];
+  for (const mod of valueMods) {
+    if (mod.startsWith(".")) {
+      const target = resolve(dirname(file), mod);
+      if (!inside(CORE_DIR, target)) {
+        violations.push(`${relFile} -> disallowed relative import ${mod}`);
+      }
       continue;
     }
-    if (mod === "node:fs" || mod === "fs") {
+    if (!ALLOWED_MODULES.has(mod)) {
+      violations.push(`${relFile} -> disallowed module import ${mod}`);
+    }
+  }
+
+  // 0c. Enforce named-import allowlist on `node:fs`.
+  for (const m of src.matchAll(VALUE_FROM_IMPORT_RE)) {
+    const clause = m[1]!.trim();
+    const mod = m[2]!;
+    if (mod === "node:fs") {
       const named = /^\{([\s\S]*)\}$/.exec(clause);
       if (named === null) {
         violations.push(`${relFile} -> non-named fs import (${clause})`);
@@ -238,7 +247,8 @@ describe("core/ import and runtime-read isolation", () => {
     for (const file of files) {
       const src = readFileSync(file, "utf8");
       const specifiers = [
-        ...[...src.matchAll(IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
         ...[...src.matchAll(DYNAMIC_IMPORT_RE)].map((m) => m[1]!),
       ];
       for (const spec of specifiers) {
@@ -268,8 +278,10 @@ describe("core/ import and runtime-read isolation", () => {
       if (visited.has(file)) continue;
       visited.add(file);
       const src = readFileSync(file, "utf8");
-      for (const m of src.matchAll(IMPORT_RE)) {
-        const spec = m[1]!;
+      for (const spec of [
+        ...[...src.matchAll(FROM_IMPORT_RE)].map((m) => m[1]!),
+        ...[...src.matchAll(SIDE_EFFECT_IMPORT_RE)].map((m) => m[1]!),
+      ]) {
         if (spec.startsWith(".")) {
           const target = resolve(dirname(file), spec);
           if (inside(CORE_DIR, target) && !visited.has(target)) queue.push(target);
@@ -312,8 +324,14 @@ describe("core/ import and runtime-read isolation", () => {
     // Plant 6 (M1): bare string fs path resolves against REPO_ROOT (Node's cwd), not dirname(file)
     expect(checkRuntimeReads(fakeFile, 'readFileSync("server/schema.sql", "utf8");')).toHaveLength(1);
 
-    // Plant 7 (M1): forbidden modules, aliased/disallowed fs imports, and dynamic import()
+    // Plant 7 (M1 + #141): disallowed modules (allowlist), aliased/disallowed fs imports, and dynamic import()
     expect(checkRuntimeReads(fakeFile, 'import { readFile } from "node:fs/promises";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { DatabaseSync } from "node:sqlite";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import { writeHeapSnapshot } from "node:v8";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import Database from "better-sqlite3";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import "node:sqlite";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import "node:sqlite";\nimport { existsSync } from "node:fs";')).toHaveLength(1);
+    expect(checkRuntimeReads(fakeFile, 'import "node:sqlite"\nimport { existsSync } from "node:fs"')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import { readFileSync as rf } from "node:fs";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import { openSync } from "node:fs";')).toHaveLength(1);
     expect(checkRuntimeReads(fakeFile, 'import * as fs from "node:fs";')).toHaveLength(1);

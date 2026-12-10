@@ -15,6 +15,7 @@
 import type { AlertPort } from "../../core/ports.ts";
 import type { FaultRow } from "../../core/types.ts";
 import { boundAccountNote } from "../faults.ts";
+import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
 
 export interface GitHubAlertsConfig {
@@ -22,18 +23,6 @@ export interface GitHubAlertsConfig {
   readonly repo: string; // "owner/repo" (alerts.repo)
   readonly mention: string; // e.g. "@YangLeoZhao" or "YangLeoZhao"
   readonly botLogin: string; // reviewer App bot login (e.g. "agent-board-reviewer[bot]")
-}
-
-interface GitHubIssue {
-  readonly number: number;
-  readonly title: string;
-  readonly state: string;
-  readonly pull_request?: unknown;
-  readonly user?: { readonly login?: string; readonly type?: string } | null;
-}
-
-function isOwnIssue(i: GitHubIssue, title: string, botLogin: string): boolean {
-  return i.pull_request === undefined && i.title === title && i.user?.login === botLogin;
 }
 
 // Structured code/ID keys allowed in alert issue bodies. No model free text is ever
@@ -54,21 +43,8 @@ const STRUCTURED_KEYS: readonly string[] = [
   "runner_hash",
   "server_hash",
   "job_hash",
+  "error",
 ];
-
-function splitRepo(repo: string): [string, string] {
-  const parts = repo.split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`alerts.repo must be "owner/repo", got ${JSON.stringify(repo)}`);
-  }
-  return [parts[0], parts[1]];
-}
-
-function normalizeMention(mention: string): string {
-  const trimmed = mention.trim();
-  if (trimmed === "") return "";
-  return trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
-}
 
 export function alertTitle(fault: Pick<FaultRow, "class" | "subject">): string {
   return `ALERT: ${fault.class} ${fault.subject}`;
@@ -143,7 +119,7 @@ export class GitHubAlerts implements AlertPort {
     this.auth = config.auth;
     [this.owner, this.repo] = splitRepo(config.repo);
     this.mention = config.mention;
-    if (config.botLogin.trim() === "") {
+    if (typeof config.botLogin !== "string" || config.botLogin.trim() === "") {
       throw new Error("GitHubAlertsConfig.botLogin must be non-empty");
     }
     this.botLogin = config.botLogin;
