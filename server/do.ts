@@ -14,6 +14,7 @@ import type {
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { migrate, stampLatest } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -72,7 +73,10 @@ export class Factory {
     return this.x.clock.now();
   }
 
-  // On every start: a new database gets the schema, and an effect that was running when the server stopped is carried out again.
+  // On every start: a new database gets the schema and is stamped at the latest
+  // migration; an existing database runs any pending migrations and verifies its
+  // schema against schema.sql; an effect that was running when the server stopped
+  // is carried out again.
   async start(): Promise<void> {
     const { db } = this.x;
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
@@ -80,7 +84,9 @@ export class Factory {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
       });
+      stampLatest(db, this.now());
     } else {
+      migrate(db, this.schema, this.now());
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [this.config_hash]);
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");

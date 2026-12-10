@@ -18,6 +18,7 @@ interface Reply {
 }
 
 let api: RunnerApi;
+let serverHash: string;
 
 async function post(path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${credential(1)}` }, url = `http://factory${path}`): Promise<Reply> {
   const res = await api.handle(new Request(url, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
@@ -27,7 +28,7 @@ const as = (runner: number) => ({ authorization: `Bearer ${credential(runner)}` 
 
 // A lease request that finds work at once, parsed as the runner parses it.
 async function lease(runner = 1) {
-  const r = await post("/runner/lease", { limited: false }, as(runner));
+  const r = await post("/runner/lease", { limited: false, config_hash: serverHash }, as(runner));
   expect(r.status).toBe(200);
   return parseLeaseGrant(r.body, ENV.config);
 }
@@ -41,7 +42,7 @@ const report = async (job: number, token: number, result: BuildResult | ReviewRe
 // A lease request, and a promise that it is waiting: a wait sets the alarm.
 function waiting(w: World, runner = 1): { reply: Promise<Reply>; waits: () => Promise<void> } {
   const alarms = w.alarms.length;
-  const reply = post("/runner/lease", { limited: false }, as(runner));
+  const reply = post("/runner/lease", { limited: false, config_hash: serverHash }, as(runner));
   return { reply, waits: () => vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms)) };
 }
 
@@ -59,6 +60,7 @@ async function world(runners = 2): Promise<World> {
   const w = await new World().start(runners);
   await w.send("MainObserved", w.github.main, "github");
   api = new RunnerApi(w.factory);
+  serverHash = w.factory.config_hash;
   return w;
 }
 
@@ -119,8 +121,9 @@ describe("who may call", () => {
 
   test.each([
     ["not JSON", "/runner/lease", "{"],
-    ["limited not a boolean", "/runner/lease", { limited: "no" }],
-    ["an extra field", "/runner/lease", { limited: false, runner: 2 }],
+    ["missing config_hash", "/runner/lease", { limited: false }],
+    ["limited not a boolean", "/runner/lease", { limited: "no", config_hash: "a".repeat(64) }],
+    ["an extra field", "/runner/lease", { limited: false, config_hash: "a".repeat(64), runner: 2 }],
     ["a job that is not a number", "/runner/heartbeat", { job: "1", token: 1 }],
     ["a token of 0", "/runner/heartbeat", { job: 1, token: 0 }],
     ["no result", "/runner/report", { job: 1, token: 1 }],
@@ -285,7 +288,7 @@ describe("lease", () => {
     const t = await w.create();
     await w.approve(t);
     w.github.failures.mintToken = 1;
-    await expect(post("/runner/lease", { limited: false })).rejects.toThrow("mintToken failed");
+    await expect(post("/runner/lease", { limited: false, config_hash: serverHash })).rejects.toThrow("mintToken failed");
     expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ state: "queued", gen: 0 });
     expect(w.events("LeaseGranted")).toEqual([]);
     expect((await lease()).job).toBe(w.ticket(t).job_id);
@@ -299,7 +302,7 @@ describe("lease", () => {
     await w.approve(b);
     const minting = gate();
     w.github.gates.mintToken = minting.promise;
-    const p = post("/runner/lease", { limited: false });
+    const p = post("/runner/lease", { limited: false, config_hash: serverHash });
     await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
     await w.lease(a, 2); // runner 2 takes a's job meanwhile
     minting.open();
@@ -318,7 +321,7 @@ describe("lease", () => {
     await w.approve(t);
     const minting = gate();
     w.github.gates.mintToken = minting.promise;
-    const p = post("/runner/lease", { limited: false });
+    const p = post("/runner/lease", { limited: false, config_hash: serverHash });
     await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
     await w.approve(await w.create());
     await w.lease(2, 2); // another lease takes a token meanwhile
@@ -334,7 +337,7 @@ describe("a limited runner", () => {
     const w = await world(1);
     const t = await w.create();
     await w.approve(t);
-    for (let i = 0; i < 3; i++) expect((await post("/runner/lease", { limited: true })).status).toBe(204);
+    for (let i = 0; i < 3; i++) expect((await post("/runner/lease", { limited: true, config_hash: serverHash })).status).toBe(204);
     expect(w.events("RunnerLimited")).toMatchObject([{ actor: "runner:1", rejected: null }]);
     expect(w.events().filter((e) => e.rejected !== null)).toEqual([]);
     expect(w.events("LeaseGranted")).toEqual([]);
@@ -347,7 +350,7 @@ describe("a limited runner", () => {
   test("is recovered by its first request without the flag, which can then be granted work", async () => {
     const w = await world(1);
     await w.approve(await w.create());
-    await post("/runner/lease", { limited: true });
+    await post("/runner/lease", { limited: true, config_hash: serverHash });
     expect((await lease()).kind).toBe("build");
     await w.alarm();
     expect(w.events("RunnerRecovered")).toMatchObject([{ actor: "runner:1", rejected: null }]);

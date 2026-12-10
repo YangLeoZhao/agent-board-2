@@ -222,7 +222,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     const hash = createHash("sha256").update(cred).digest("hex");
     const r = await ownerCmd("POST", "/runners", { name, token_hash: hash });
     const id = r.data.runner as RunnerId;
-    const sr = new SimRunner(id, name, cred, rng, github);
+    const sr = new SimRunner(id, name, cred, rng, github, baseState.factory.config_hash);
     runners.push(sr);
     return sr;
   };
