@@ -14,14 +14,14 @@
 # 600 and owned by RUNNER_USER. The job holds no secret: the runner reads those files.
 #
 # You should see, last: "install.sh: com.agentboard2.runner is running (pid N)" and the
-# log's last lines. If it stops, it prints one line starting "install.sh:"; paste it back.
+# log's last lines, from /Library/Logs/agentboard2/runner.log. If it stops, it prints one line starting "install.sh:"; paste it back.
 # Running it again reinstalls (a new commit, say). scripts/runner-service/uninstall.sh
 # removes the job.
 set -euo pipefail
 LABEL=com.agentboard2.runner
 V1=com.agentboard.runner
 PLIST=/Library/LaunchDaemons/$LABEL.plist
-NEWSYSLOG=/etc/newsyslog.d/$LABEL.conf
+LOG_DIR=/Library/Logs/agentboard2
 RUNNER_USER=${RUNNER_USER:-fafactoryctory}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -52,7 +52,6 @@ HOME_DIR=$(dscl . -read "/Users/$RUNNER_USER" NFSHomeDirectory | awk '{print $2}
 FACTORY=$HOME_DIR/.factory
 REPO=$HOME_DIR/agent-board-2
 RUNNER_JSON=$FACTORY/runner.json
-LOG_DIR=$FACTORY/logs
 # Root runs nothing the runner's user can change: node comes from Homebrew's fixed paths and
 # must not be that user's, the plist is rendered from your checkout as you, and every file in
 # the runner's home is written, moved or read as the runner's user.
@@ -68,8 +67,8 @@ private() {
   [[ $(stat -f '%Su %Lp' "$1") == "$RUNNER_USER 600" ]] || die "$1 must be owned by $RUNNER_USER with mode 600: sudo chown $RUNNER_USER $1 && sudo chmod 600 $1"
 }
 
-as_user mkdir -p "$FACTORY" "$LOG_DIR" "$FACTORY/work"
-as_user chmod 700 "$FACTORY" "$LOG_DIR"
+as_user mkdir -p "$FACTORY" "$FACTORY/work"
+as_user chmod 700 "$FACTORY"
 if ! as_user test -f "$RUNNER_JSON"; then
   [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
   as_user tee "$RUNNER_JSON" >/dev/null <<JSON
@@ -101,16 +100,21 @@ as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
 rm -f "$tmp"
-# The log is the runner's own file before launchd opens it, or launchd makes it as root. newsyslog
-# rotates it at 10 MB, keeping 5, as the runner's user.
-as_user touch "$LOG_DIR/runner.log"
-[[ $(stat -f '%Su' "$LOG_DIR/runner.log") == "$RUNNER_USER" && ! -L $LOG_DIR/runner.log ]] || die "$LOG_DIR/runner.log must be a file owned by $RUNNER_USER"
-printf '%s\t%s:staff\t600\t5\t10240\t*\tN\n' "$LOG_DIR/runner.log" "$RUNNER_USER" >"$NEWSYSLOG"
-chmod 644 "$NEWSYSLOG"
+# launchd opens the log as root. It lives in a directory only root can change, so the runner's
+# user can write the file but cannot put a symlink in its place. Rotation is a follow-up: launchd
+# keeps the file open, so renaming it would not bound it.
+[[ ! -L $LOG_DIR ]] || die "$LOG_DIR is a symlink"
+mkdir -p "$LOG_DIR"
+chown root:wheel "$LOG_DIR"
+chmod 755 "$LOG_DIR"
+[[ ! -L $LOG_DIR/runner.log ]] || die "$LOG_DIR/runner.log is a symlink"
+touch "$LOG_DIR/runner.log"
+chown "$RUNNER_USER" "$LOG_DIR/runner.log"
+chmod 600 "$LOG_DIR/runner.log"
 launchctl enable "system/$LABEL"
 launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
 sleep 5
 pid=$(launchctl print "system/$LABEL" | awk '/^\tpid = / {print $3}')
-as_user tail -n 5 "$LOG_DIR/runner.log" 2>/dev/null || true
+tail -n 5 "$LOG_DIR/runner.log" 2>/dev/null || true
 [[ -n $pid ]] || die "$LABEL is loaded but not running: read $LOG_DIR/runner.log and paste its last lines"
 echo "install.sh: $LABEL is running (pid $pid)"

@@ -79,7 +79,12 @@ test("install.sh refuses while V1's runner is loaded, bootstraps the system doma
   expect(code.filter((l) => l.includes('"$NODE"') && !/^\s*(private "\$\()?as_(user|you) "\$NODE"/.test(l) && !l.includes("stat -L"))).toEqual([]);
   expect(install).toContain('as_you "$NODE" "$SRC/runner/launchd.ts"');
   expect(install).not.toMatch(/command -v node/);
-  expect(code.filter((l) => /^\s*(rm|mv|chmod|tail|tee|mkdir)\b.*\$(REPO|FACTORY|LOG_DIR|RUNNER_JSON)/.test(l))).toEqual([]);
+  expect(code.filter((l) => /^\s*(rm|mv|chmod|tail|tee|mkdir)\b.*\$(REPO|FACTORY|RUNNER_JSON)/.test(l))).toEqual([]);
+  // The log, which launchd opens as root, sits in a directory only root can change.
+  expect(install).toContain("LOG_DIR=/Library/Logs/agentboard2");
+  expect(code.filter((l) => /^(mkdir -p|chown root:wheel|chmod 755) "\$LOG_DIR"$/.test(l.trim()))).toHaveLength(3);
+  expect(install).toMatch(/--log "\$LOG_DIR\/runner\.log"/);
+  expect(install).not.toMatch(/newsyslog/);
   expect(uninstall).toContain(`LABEL=${LABEL}`);
   expect(uninstall).toMatch(/launchctl bootout "system\/\$LABEL"/);
 });
