@@ -509,6 +509,7 @@ export function endSessionScript(user: string): string {
     "  i=$((i + 1))",
     "  sleep 0.05",
     "done",
+    'echo "rounds $i"', // for the test of this script; the sandbox reads only the exit code
   ].join("\n");
 }
 export const END_SESSION = endSessionScript(AGENT);

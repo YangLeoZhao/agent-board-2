@@ -125,12 +125,14 @@ const SUDO = process.platform === "linux" && (() => {
 })();
 if (!SUDO) process.stderr.write("lima.test.ts: END_SESSION's root test is skipped: this machine has neither root nor passwordless sudo\n");
 
-// Its users and directories, by name: a run killed before its own clean-up
-// leaves them, and the next run removes them first. The directory is under
+// Its users and directories: a run killed before its own clean-up leaves
+// them, and the next run removes them first. The directories are under
 // /var/tmp because the runner's TMPDIR (scripts/vitest-tmp.sh's, mode 700)
-// is not reachable by the throwaway user.
+// is not reachable by the throwaway user; they sit in one root-owned parent
+// (a symlink there is refused), so nothing another local user writes under
+// /var/tmp is ever read, killed by its pid, or removed as root.
 const END_USER = /^fend[0-9a-f]{6}$/;
-const END_DIRS = "/var/tmp/factory-end-session-";
+const END_ROOT = "/var/tmp/factory-end-session";
 
 describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => {
   test("ends a continuous forker and a thread whose main thread exited, and is not held up by a zombie it cannot kill", () => {
@@ -146,40 +148,46 @@ describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => 
           }
         }
       }
-      sudo("sh", "-c", `rm -rf ${END_DIRS}*`);
+      sudo("sh", "-c", `rm -rf ${END_ROOT}/*`);
     };
+    sudo("sh", "-c", `[ ! -L ${END_ROOT} ] && install -d -o root -g root -m 755 ${END_ROOT} && [ "$(stat -c %U:%G:%a ${END_ROOT})" = root:root:755 ]`);
     sweep(sudo("getent", "passwd").split("\n").map((l) => l.split(":")[0]!).filter((u) => END_USER.test(u)));
     const user = `fend${randomBytes(3).toString("hex")}`;
+    const parent = `${END_ROOT}/zombie-parent-${user}`; // root's: only this run's root process writes it
     onTestFinished(() => {
       try {
-        sudo("sh", "-c", `kill -KILL "$(cat ${END_DIRS}*/zombie-parent 2>/dev/null)" 2>/dev/null || true`);
+        sudo("sh", "-c", `[ -f ${parent} ] && kill -KILL "$(cat ${parent})" 2>/dev/null || true`);
       } finally {
         sweep([user]);
       }
     });
     sudo("useradd", "-M", "-s", "/bin/sh", user);
-    const dir = sudo("mktemp", "-d", `${END_DIRS}XXXXXX`).trim();
+    const dir = sudo("mktemp", "-d", `${END_ROOT}/${user}-XXXXXX`).trim();
     sudo("chown", user, dir);
     const size = () => Number(sudo("stat", "-c", "%s", join(dir, "thread")).trim());
     const bg = (cmd: string) => `setsid nohup ${cmd} </dev/null >/dev/null 2>&1 &`;
-    sudo("-u", user, "sh", "-c", bg(`sh -c 'while :; do sh -c "sleep 5" & done'`));
+    // A forker that never stops of itself, capped so that it cannot starve the shared CI machine:
+    // at most 600 processes for the user (RLIMIT_NPROC), about 200 forks a second, and 60 s at most.
+    sudo("-u", user, "sh", "-c", bg(`sh -c 'ulimit -u 600; exec timeout 60 sh -c "while :; do sleep 5 & sleep 0.005; done"'`));
     sudo("-u", user, "sh", "-c", bg(`python3 -c "import ctypes, threading, time; threading.Thread(target=lambda: [(open('${dir}/thread', 'a').write('t'), time.sleep(0.1)) for _ in iter(int, 1)]).start(); time.sleep(0.3); ctypes.CDLL(None).pthread_exit(None)"`));
     // A zombie of the user's whose root parent never reaps it, as sshd's session process lingers.
-    sudo("sh", "-c", bg(`python3 -c "import os, pwd, time; open('${dir}/zombie-parent', 'w').write(str(os.getpid())); pid = os.fork(); pid == 0 and (os.setuid(pwd.getpwnam('${user}').pw_uid), os._exit(0)); time.sleep(60)"`));
+    sudo("sh", "-c", bg(`python3 -c "import os, pwd, time; open('${parent}', 'w').write(str(os.getpid())); pid = os.fork(); pid == 0 and (os.setuid(pwd.getpwnam('${user}').pw_uid), os._exit(0)); time.sleep(60)"`));
     execFileSync("sleep", ["1"]);
     const states = () => sudo("sh", "-c", `ps -L -u ${user} -o stat= || true`).split("\n").filter((l) => l.trim() !== "");
     const live = states().filter((s) => !s.startsWith("Z")).length;
     expect(live).toBeGreaterThan(10);
     const started = Date.now();
-    sudo("sh", "-c", endSessionScript(user)); // throws on a non-zero exit
+    // Throws on a non-zero exit (OUTLIVED included); 50 s is only a guard against a hang.
+    const out = execFileSync("sudo", ["-n", "sh", "-c", endSessionScript(user)], { encoding: "utf8", timeout: 50_000 });
     const took = Date.now() - started;
-    expect(took).toBeLessThan(15_000);
+    const rounds = Number(/^rounds (\d+)$/m.exec(out)?.[1]);
+    expect(rounds).toBeLessThan(END_KILLS);
     expect(states().filter((s) => !s.startsWith("Z"))).toEqual([]);
     expect(states().filter((s) => s.startsWith("Z")).length).toBeGreaterThan(0); // the zombie is still there, and ignored
     const written = size();
     execFileSync("sleep", ["0.5"]);
     expect(size()).toBe(written);
-    process.stderr.write(`lima.test.ts: END_SESSION ran as root against ${user}: ${live} live threads ended in ${took} ms, the zombie ignored\n`); // in CI's log: proof it ran there
+    process.stderr.write(`lima.test.ts: END_SESSION ran as root against ${user}: ${live} live threads ended in ${rounds} rounds, ${took} ms, the zombie ignored\n`); // in CI's log: proof it ran there
   }, 60_000); // CI's runner took 21 s with the forker running
 });
 
