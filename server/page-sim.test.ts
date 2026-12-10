@@ -182,6 +182,14 @@ async function pageSnapshot(page: Page): Promise<Snapshot> {
   return { factoryState, factoryMeta, faults, tickets };
 }
 
+// Everything the page drew in #main, plus each command button it offers.
+async function drawn(p: Page): Promise<string> {
+  const text = await p.locator("#main").innerText();
+  const commands: string[] = [];
+  for (const b of await p.locator("button.command").all()) commands.push((await b.getAttribute("data-command")) ?? "");
+  return `${text}\n${commands.join("|")}`;
+}
+
 test("status page stays equal to the owner API across a moving simulation world (#123)", async () => {
   let activeHandle!: SimStepHandle;
   const proxy = await startSimProxy(() => activeHandle);
@@ -199,88 +207,103 @@ test("status page stays equal to the owner API across a moving simulation world 
     let page: Page | undefined;
     const errors: string[] = [];
     let prevPhases = new Map<string, string>();
+    let stepError: unknown;
 
     try {
       await runSeed(seed, {
         steps: 60,
-        onStep: async (step, handle) => {
-          activeHandle = handle;
-
-          if (step === 0) {
-            context = await browser!.newContext({
-              viewport: { width: 1000, height: 800 },
-              extraHTTPHeaders: { authorization: `Bearer ${handle.ownerToken}` },
-            });
-            context.setDefaultTimeout(5_000);
-            page = await context.newPage();
-            page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
-            page.on("console", (m) => {
-              if (m.type() === "error" && !m.text().includes("409 (Conflict)")) errors.push(`console: ${m.text()}`);
-            });
-            await page.goto(`${proxy.origin}/`, { waitUntil: "networkidle" });
-            await page.locator("#tickets li.ticket").first().waitFor();
-            const expected = await apiSnapshot(handle);
-            expect(await pageSnapshot(page)).toEqual(expected);
-            prevPhases = new Map(expected.tickets.map((t) => [t.id, t.phase]));
-            return;
-          }
-
-          if (!checkpoints.has(step) || page === undefined) return;
-
-          // The world has moved underneath while the page still holds the previous checkpoint's DOM.
-          const beforeCmd = await apiSnapshot(handle);
-          for (const t of beforeCmd.tickets) {
-            const old = prevPhases.get(t.id);
-            if (old !== undefined && old !== t.phase) sawPhaseChange = true;
-          }
-          if (beforeCmd.faults.length > 0) sawFault = true;
-
-          // Pick a command button currently rendered on the stale page.
-          // Prefer a stale button that will trigger a 409 refusal if we haven't seen one yet
-          // (e.g. a Halt/Resume or Stop/Approve button whose state moved underneath).
-          const btnLocs = page.locator("button.command");
-          const btnCount = await btnLocs.count();
-          expect(btnCount).toBeGreaterThan(0);
-          const buttons: { index: number; command: string }[] = [];
-          for (let i = 0; i < btnCount; i++) {
-            buttons.push({ index: i, command: (await btnLocs.nth(i).getAttribute("data-command")) ?? "" });
-          }
-
-          let chosen = buttons[0]!;
-          if (!sawRefused) {
-            const liveTicketPhase = new Map(beforeCmd.tickets.map((t) => [t.id, t.phase]));
-            const liveHalted = beforeCmd.factoryState.startsWith("Halted:");
-            const stale = buttons.find((b) => {
-              if (b.command === "halt" && liveHalted) return true;
-              if (b.command === "resume" && !liveHalted) return true;
-              const mStop = /^stop T(\d+)$/.exec(b.command);
-              if (mStop !== null) {
-                const ph = liveTicketPhase.get(mStop[1]!);
-                return ph === "idle" || ph === "parked" || ph === "merged" || ph === undefined;
-              }
-              return false;
-            });
-            if (stale !== undefined) chosen = stale;
-          }
-
-          // Click the command button, wait for the command + full re-read to finish.
-          await btnLocs.nth(chosen.index).click();
-          await page.locator('body[data-sending="no"] #answer.done, body[data-sending="no"] #answer.refused').waitFor();
-
-          const answerClass = await page.locator("#answer").getAttribute("class");
-          if (answerClass === "done") sawDone = true;
-          if (answerClass === "refused") sawRefused = true;
-
-          // After re-reading, what the page shows must equal what the owner API answers right now.
-          const afterCmd = await apiSnapshot(handle);
-          expect(await pageSnapshot(page)).toEqual(afterCmd);
-          if (afterCmd.faults.length > 0) sawFault = true;
-          prevPhases = new Map(afterCmd.tickets.map((t) => [t.id, t.phase]));
-        },
+        onStep: (step, handle) => onStep(step, handle).catch((e: unknown) => {
+          stepError ??= e;
+          throw e;
+        }),
       });
       expect(errors).toEqual([]);
+    } catch (e) {
+      // runSeed reports an onStep failure as a sim invariant; surface the page's own assertion instead.
+      throw stepError ?? e;
     } finally {
       await context?.close();
+    }
+
+    async function onStep(step: number, handle: SimStepHandle): Promise<void> {
+      activeHandle = handle;
+
+      if (step === 0) {
+        context = await browser!.newContext({
+          viewport: { width: 1000, height: 800 },
+          extraHTTPHeaders: { authorization: `Bearer ${handle.ownerToken}` },
+        });
+        context.setDefaultTimeout(5_000);
+        page = await context.newPage();
+        page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+        page.on("console", (m) => {
+          if (m.type() === "error" && !m.text().includes("409 (Conflict)")) errors.push(`console: ${m.text()}`);
+        });
+        await page.goto(`${proxy.origin}/`, { waitUntil: "networkidle" });
+        await page.locator("#tickets li.ticket").first().waitFor();
+        const expected = await apiSnapshot(handle);
+        expect(await pageSnapshot(page)).toEqual(expected);
+        prevPhases = new Map(expected.tickets.map((t) => [t.id, t.phase]));
+        return;
+      }
+
+      if (!checkpoints.has(step) || page === undefined) return;
+
+      // The world has moved underneath while the page still holds the previous checkpoint's DOM.
+      const beforeCmd = await apiSnapshot(handle);
+      for (const t of beforeCmd.tickets) {
+        const old = prevPhases.get(t.id);
+        if (old !== undefined && old !== t.phase) sawPhaseChange = true;
+      }
+      if (beforeCmd.faults.length > 0) sawFault = true;
+
+      // Pick a command button currently rendered on the stale page.
+      // Until a refusal has been seen, prefer a button whose state moved underneath
+      // (halt/resume refuse as not-enabled; a stop on a settled ticket may still be accepted).
+      const btnLocs = page.locator("button.command");
+      const btnCount = await btnLocs.count();
+      expect(btnCount).toBeGreaterThan(0);
+      const buttons: { index: number; command: string }[] = [];
+      for (let i = 0; i < btnCount; i++) {
+        buttons.push({ index: i, command: (await btnLocs.nth(i).getAttribute("data-command")) ?? "" });
+      }
+
+      let chosen = buttons[0]!;
+      if (!sawRefused) {
+        const liveTicketPhase = new Map(beforeCmd.tickets.map((t) => [t.id, t.phase]));
+        const liveHalted = beforeCmd.factoryState.startsWith("Halted:");
+        const stale = buttons.find((b) => {
+          if (b.command === "halt" && liveHalted) return true;
+          if (b.command === "resume" && !liveHalted) return true;
+          const mStop = /^stop T(\d+)$/.exec(b.command);
+          if (mStop !== null) {
+            const ph = liveTicketPhase.get(mStop[1]!);
+            return ph === "idle" || ph === "parked" || ph === "merged" || ph === undefined;
+          }
+          return false;
+        });
+        if (stale !== undefined) chosen = stale;
+      }
+
+      // Click the command button, wait for the command + full re-read to finish.
+      await btnLocs.nth(chosen.index).click();
+      await page.locator('body[data-sending="no"] #answer.done, body[data-sending="no"] #answer.refused').waitFor();
+
+      const answerClass = await page.locator("#answer").getAttribute("class");
+      if (answerClass === "done") sawDone = true;
+      if (answerClass === "refused") sawRefused = true;
+
+      // After re-reading, what the page shows must equal what the owner API answers right now.
+      const afterCmd = await apiSnapshot(handle);
+      expect(await pageSnapshot(page)).toEqual(afterCmd);
+      // A fresh tab, with no world step in between, must draw the same page and offer the same commands.
+      const fresh = await context!.newPage();
+      await fresh.goto(`${proxy.origin}/`, { waitUntil: "networkidle" });
+      await fresh.locator("#tickets li.ticket").first().waitFor();
+      expect(await drawn(page)).toEqual(await drawn(fresh));
+      await fresh.close();
+      if (afterCmd.faults.length > 0) sawFault = true;
+      prevPhases = new Map(afterCmd.tickets.map((t) => [t.id, t.phase]));
     }
   }
 
