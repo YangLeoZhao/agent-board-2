@@ -532,13 +532,31 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
           else c.status = "in_progress";
       return { status: 200, body };
     }
-    if (req.method === "GET" && r === "/actions/runs")
+    if (req.method === "GET" && r === "/actions/runs") {
+      const sha = params.get("head_sha");
+      if (sha !== null) {
+        const mine = runs.filter((c) => c.head_sha === sha);
+        const latest = mine.at(-1);
+        const first = mine[0];
+        return {
+          status: 200,
+          body: {
+            workflow_runs: first && latest
+              ? [{ id: first.id * 10, check_suite_id: latest.id, status: latest.status, conclusion: latest.conclusion, run_attempt: mine.length }]
+              : [],
+          },
+        };
+      }
       return { status: 200, body: { workflow_runs: [{ id: Number(params.get("check_suite_id")) * 10 }] } };
+    }
     if (req.method === "POST" && (x = /^\/actions\/runs\/(\d+)\/(rerun-failed-jobs|cancel)$/.exec(r))) {
       const run = runs.find((c) => c.id * 10 === Number(x![1]))!;
       if (x[2] === "cancel") {
         Object.assign(run, { status: "completed", conclusion: q.cancelConcludes });
         return { status: 202, body: {} };
+      }
+      if (runs.some((c) => c.head_sha === run.head_sha && c.status !== "completed")) {
+        return { status: 403, body: { message: "This workflow run is already running" } };
       }
       const again = { ...run, status: "queued", conclusion: null, readsLeft: 1 };
       if (q.rerunSkipsPending) Object.assign(again, { status: "completed", conclusion: run.outcome });
