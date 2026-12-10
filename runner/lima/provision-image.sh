@@ -1,9 +1,9 @@
 #!/bin/bash
 # Provisions the build instance into the prepared image, as root. Run by
 # runner/lima/build-image, which stages this script and its inputs in /tmp:
-# allowed-hosts.txt, factory-net.sh, factory-net.service, factory-agent.pub
-# (the Lima ssh key, so the runner can ssh in as the agent user) and, when
-# the build runs in this repository's checkout, fake-agent.ts.
+# allowed-hosts.txt, factory-net.sh, factory-net.service, sshd-agent.conf,
+# factory-agent.pub (the Lima ssh key, so the runner can ssh in as the agent
+# user) and, when the build runs in this repository's checkout, fake-agent.ts.
 #
 # Everything a job needs is installed here, because a job's network cannot
 # reach an installer: the toolchain, and one pinned version of Claude Code,
@@ -32,13 +32,38 @@ fi
 # The agent user. Deliberately not Lima's default guest user, which has
 # passwordless sudo: this one has no sudo at all.
 if ! id agent >/dev/null 2>&1; then
-  useradd -m -s /bin/bash agent
+  useradd -m -s /bin/sh agent
 fi
 # '*' = no password can ever match, without the '!' lock that sshd
 # (UsePAM) treats as a locked account and refuses even for key logins.
-usermod -p '*' agent
-install -d -m 700 -o agent -g agent /home/agent/.ssh
-install -m 600 -o agent -g agent /tmp/factory-agent.pub /home/agent/.ssh/authorized_keys
+# The login shell is dash: sshd runs the host's command as `sh -c`, for
+# which dash reads no startup file (bash would read ~/.bashrc).
+usermod -s /bin/sh -p '*' agent
+
+# Nothing the agent owns may change what a later ssh command from the host
+# runs (issue #118): the runner's key is root's, outside the agent's home;
+# sshd reads no key file, rc or environment file of the agent's
+# (sshd-agent.conf); and PAM reads no ~/.pam_environment, which Ubuntu's
+# sshd stack does by default (user_readenv=1).
+install -d -m 755 /etc/ssh/authorized_keys
+install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent
+rm -rf /home/agent/.ssh
+install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf
+sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd
+# Proved here, at build time, rather than by a failed check on the Mac later.
+mkdir -p /run/sshd
+effective="$(/usr/sbin/sshd -T -C user=agent,host=localhost,addr=127.0.0.1)"
+for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do
+  if ! grep -qxF "$want" <<<"$effective"; then
+    echo "provision-image: sshd's setting for the agent is not: $want" >&2
+    exit 1
+  fi
+done
+if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
+  echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
+  exit 1
+fi
+
 for d in work job home; do
   install -d -m 755 -o agent -g agent "/home/agent/$d"
 done

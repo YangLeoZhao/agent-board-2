@@ -8,7 +8,9 @@
 // archives over ssh (runner/tar.ts on this side, GNU tar in the guest), and
 // the host never reads the guest's .git. Every process the job runs is the
 // guest user `agent`: no sudo, a locked password, the runner's ssh key as
-// its only way in. The network rule is root's, set by a systemd unit baked
+// its only way in. That key, sshd's settings for the user, and its login
+// shell are root's (runner/lima/sshd-agent.conf), so a session cannot
+// change what a later ssh command from the host runs (issue #118). The network rule is root's, set by a systemd unit baked
 // into the image before sshd starts (runner/lima/factory-net.sh); create()
 // still checks the OUTPUT policy is DROP before it hands the sandbox out,
 // so a machine whose fence did not come up is never used.
@@ -53,8 +55,8 @@ export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdRes
 export const MAX_ARCHIVE = 1 << 28;
 
 // Every ssh command but exec's is bounded in time, and one that returns
-// text in what it may print: the guest's shell startup files are the
-// agent's to write, so even `test -d` can print without end.
+// text in what it may print: what it reads in the guest (a directory, a
+// file) is the agent's to shape.
 const SSH_MS = 300_000;
 export const SSH_OUTPUT_MAX = 1 << 20;
 

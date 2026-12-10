@@ -45,6 +45,57 @@ describe("the allowlist and the template", () => {
   });
 });
 
+// Issue #118: nothing the agent owns changes what a later ssh command from
+// the host runs. What a real machine does with this is lima-check's.
+describe("the image's sshd and the agent user", () => {
+  const lima = (f: string) => readFileSync(new URL(`./lima/${f}`, import.meta.url), "utf8");
+  const directives = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+
+  test("sshd-agent.conf: no environment file for anyone; for the agent, a root-owned key file and no rc", () => {
+    expect(directives(lima("sshd-agent.conf"))).toEqual([
+      "PermitUserEnvironment no",
+      "Match User agent",
+      "AuthorizedKeysFile /etc/ssh/authorized_keys/agent",
+      "PermitUserRC no",
+    ]);
+  });
+
+  test("provision-image.sh: the shell is dash, the key and sshd's settings are root's, PAM reads no ~/.pam_environment", () => {
+    const script = directives(lima("provision-image.sh"));
+    for (const line of [
+      "useradd -m -s /bin/sh agent",
+      "usermod -s /bin/sh -p '*' agent",
+      "install -d -m 755 /etc/ssh/authorized_keys",
+      "install -m 644 -o root -g root /tmp/factory-agent.pub /etc/ssh/authorized_keys/agent",
+      "rm -rf /home/agent/.ssh",
+      "install -m 644 -o root -g root /tmp/sshd-agent.conf /etc/ssh/sshd_config.d/00-factory-agent.conf",
+      "sed -i 's/user_readenv=1/user_readenv=0/' /etc/pam.d/sshd",
+    ]) expect(script).toContain(line);
+    expect(script.filter((l) => /bin\/bash|\/home\/agent\/\.ssh\/|-o agent .*factory-agent\.pub/.test(l))).toEqual([]);
+    // The build stops on the image's effective settings, not on the file alone.
+    expect(script.join("\n")).toContain('for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no" "permituserenvironment no"; do');
+    expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
+  });
+
+  // Ubuntu 24.04's own sshd_config, which includes the drop-ins first.
+  const UBUNTU_MAIN = (dir: string) => `Include ${dir}/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\nX11Forwarding yes\nPrintMotd no\nAcceptEnv LANG LC_*\nSubsystem\tsftp\t/usr/lib/openssh/sftp-server\n`;
+  const SSHD = "/usr/sbin/sshd";
+
+  test.runIf(existsSync(SSHD) && existsSync("/run/sshd"))("the real sshd applies it to the agent alone, whatever a later file or global line says", () => {
+    const dir = tempDir("sshd-");
+    mkdirSync(join(dir, "d"));
+    writeFileSync(join(dir, "d", "00-factory-agent.conf"), lima("sshd-agent.conf"));
+    writeFileSync(join(dir, "d", "50-later.conf"), "PermitUserEnvironment yes\nMatch User agent\n\tAuthorizedKeysFile .ssh/authorized_keys\n\tPermitUserRC yes\n");
+    writeFileSync(join(dir, "main"), `${UBUNTU_MAIN(join(dir, "d"))}AuthorizedKeysFile .ssh/authorized_keys\nPermitUserRC yes\n`);
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "hostkey")]);
+    const effective = (user: string) => execFileSync(SSHD, ["-T", "-f", join(dir, "main"), "-h", join(dir, "hostkey"), "-C", `user=${user},host=localhost,addr=127.0.0.1`])
+      .toString().split("\n").filter((l) => /^(authorizedkeysfile|permituserrc|permituserenvironment) /.test(l)).sort();
+    expect(effective("agent")).toEqual(["authorizedkeysfile /etc/ssh/authorized_keys/agent", "permituserenvironment no", "permituserrc no"]);
+    // Lima's own user, which limactl shell logs in as, keeps its key file and rc.
+    expect(effective("lima")).toEqual(["authorizedkeysfile .ssh/authorized_keys", "permituserenvironment no", "permituserrc yes"]);
+  });
+});
+
 describe("quoting and the remote command", () => {
   test("quote survives spaces, quotes and dollar signs", () => {
     expect(quote("plain")).toBe("'plain'");
