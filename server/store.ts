@@ -9,6 +9,7 @@ import { step, type NewEffect, type State, type StepEvent, type StepResult } fro
 import type {
   Actor, Config, Event, EventKind, EventRejection, FactoryRow, FaultRow, JobRow, Seq, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
+import { MIGRATIONS, type Migration } from "./migrations.ts";
 import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 
 export interface Env {
@@ -177,11 +178,22 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   };
 }
 
-// A new database: the schema, and the factory row it starts from.
-export function init(db: Sql, schema: string, factory: FactoryRow): void {
+// A new database: the schema, the factory row it starts from, and schema_migrations
+// stamped to the latest migration in the same transaction.
+export function init(
+  db: Sql,
+  schema: string,
+  factory: FactoryRow,
+  migrations: readonly Migration[] = MIGRATIONS,
+): void {
   db.transaction(() => {
     for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") db.exec(statement);
     upsert(db, "factory", factory);
+    if (db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").length > 0) {
+      for (const m of migrations) {
+        db.exec("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", [m.version, factory.tick_at]);
+      }
+    }
   });
 }
 
