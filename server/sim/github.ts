@@ -89,6 +89,8 @@ export class SimGitHub implements GitHubPort {
 
   // Chaos injection knobs: active during the random phase, turned off during drain.
   chaos = true;
+  // Optional hook called after observePr builds the observation (used to inject a halt between read and merge).
+  onObservePr: ((pr: number) => Promise<void>) | null = null;
   outageUntil: Ts = 0;
   failRate = 0.08;
   loseMergeResponseRate = 0.12;
@@ -242,7 +244,9 @@ export class SimGitHub implements GitHubPort {
       // Sometimes the pushed commit's CI has already passed when the factory reads it.
       if (this.rng.bool(0.5)) this.ciComplete(pr, "pass");
     }
-    return this.observationOf(pr);
+    const obs = this.observationOf(pr);
+    if (this.onObservePr !== null) await this.onObservePr(pr_number);
+    return obs;
   }
 
   async observeMain(): Promise<EventPayloads["MainObserved"]> {

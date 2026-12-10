@@ -16,7 +16,7 @@ import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
 import { byId, factoryRow, type Env } from "../store.ts";
 import {
   cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
-  missingTicketActions, REST_PHASES, unalerted, type TicketAction,
+  missingTicketActions, RebuildChecker, REST_PHASES, unalerted, type TicketAction,
 } from "./check.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
@@ -182,7 +182,13 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   alerts.injectedKeys = github.injectedKeys;
   github.writeOutageRate = 0.1;
 
+  let initialFactory: FactoryRow | null = null;
+  let rebuildChecker: RebuildChecker | null = null;
   const boot = async (): Promise<void> => {
+    if (rebuildChecker !== null) {
+      // R1: compare rebuilt tables against live SQLite at every restart, not only at end of run.
+      rebuildChecker.verify(seed, at.step, rawDb, true);
+    }
     fenceCurrent();
     const { sql, fence } = fencedSql(rawDb);
     fenceCurrent = fence;
@@ -231,7 +237,23 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   };
 
   await boot();
-  const initialFactory: FactoryRow = structuredClone(factoryRow(rawDb));
+  initialFactory = structuredClone(factoryRow(rawDb));
+  rebuildChecker = new RebuildChecker(env, SCHEMA, initialFactory);
+
+  // H4: halt the factory right between MergePr's observePr reading and its mergePr call
+  // (during chaos, and at most once during drain so the run always settles).
+  let drainHaltInjected = false;
+  github.onObservePr = async () => {
+    if (factoryRow(rawDb).halted) return;
+    const runningMerge = rawDb.exec("SELECT 1 FROM effects WHERE kind = 'MergePr' AND state = 'running' LIMIT 1").length > 0;
+    if (!runningMerge) return;
+    if (github.chaos) {
+      if (rng.bool(0.75)) await ownerCmd("POST", "/factory/halt", { note: "sim halt between read and merge" });
+    } else if (!drainHaltInjected) {
+      drainHaltInjected = true;
+      await ownerCmd("POST", "/factory/halt", { note: "sim halt between read and merge" });
+    }
+  };
 
   // Register 2 runners via the real Owner API.
   const runners: SimRunner[] = [];
@@ -457,13 +479,22 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       if (sub < 0.14 && tickets.length < 4) {
         await createTicket(rng.bool(0.8));
       } else if (sub < 0.28 && tickets.length > 0) {
-        const t = rng.pick(tickets);
+        // F4: prefer editing a queued/owner/merge ticket (and occasionally re-approving immediately)
+        // so the edit-and-re-approve path (design §6.7) is regularly exercised.
+        const queued = tickets.filter((t) => t.phase === "queued" || t.phase === "owner" || t.phase === "merge");
+        const t = queued.length > 0 && rng.bool(0.65) ? rng.pick(queued) : rng.pick(tickets);
         const n = ++ticketTitleSeq;
-        await ownerCmd("PUT", `/tickets/${t.id}`, {
+        const editRes = await ownerCmd("PUT", `/tickets/${t.id}`, {
           version: t.version,
           title: `T${t.id}-v${n}`,
           body: `edited spec ${n}`,
         });
+        if (editRes.status === 200 && rng.bool(0.5)) {
+          const updated = byId<TicketRow>(rawDb, "tickets")[t.id];
+          if (updated !== undefined && updated.phase === "hold") {
+            await ownerCmd("POST", `/tickets/${updated.id}/approve`, { spec_hash: updated.spec_hash });
+          }
+        }
       } else if (sub < 0.50 && tickets.length > 0) {
         const candidates = tickets.filter((t) =>
           t.phase === "idle" || t.phase === "owner" || t.phase === "hold" || t.phase === "parked",
@@ -500,11 +531,15 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       await boot();
     }
 
-    // Mid-step zombie / halt-during-write injection:
-    // If any runner has a zombie for the same job it currently holds, occasionally deliver its stale report.
-    if (rng.bool(0.35)) {
+    // Mid-step zombie / stale heartbeat injection:
+    if (rng.bool(0.5)) {
       for (const sr of runners) {
-        if (sr.active !== null && sr.zombies.some((z) => z.grant.job === sr.active!.job)) {
+        if (await sr.staleHeartbeat(runnerApi)) break;
+      }
+    }
+    if (rng.bool(0.5)) {
+      for (const sr of runners) {
+        if (sr.zombies.some((z) => z.stalledAt === 0 || clock.now() - z.stalledAt >= env.config.timers.lease_ttl_s * 1000)) {
           await sr.zombieAct(runnerApi, clock.now(), env.config.timers.lease_ttl_s * 1000);
           break;
         }
@@ -562,11 +597,35 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // At rest also every failure has its fault and every open fault its alert (check.ts unalerted).
   const allAtRest = (): boolean => settled() && unalerted(rawDb, alerts.sent) === null;
 
+  let drainEditInjected = false;
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     at.step = chaosSteps + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
     // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
     if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
+
+    // F4: once per seed, edit-and-re-approve a reviewed ticket with an open PR (design §6.7)
+    // and let its rebuild return BuildNoChange so a stale review approval cannot slip through to merge.
+    if (!drainEditInjected) {
+      const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
+      const reviewed = tickets.find((t) => t.pr === "open" && t.rev_ok && (t.phase === "queued" || t.phase === "owner"));
+      if (reviewed !== undefined) {
+        drainEditInjected = true;
+        const n = ++ticketTitleSeq;
+        const editRes = await ownerCmd("PUT", `/tickets/${reviewed.id}`, {
+          version: reviewed.version,
+          title: `T${reviewed.id}-v${n}`,
+          body: `edited spec ${n}`,
+        });
+        if (editRes.status === 200) {
+          const updated = byId<TicketRow>(rawDb, "tickets")[reviewed.id];
+          if (updated !== undefined && updated.phase === "hold") {
+            for (const sr of runners) sr.noChangeNext = true;
+            await ownerCmd("POST", `/tickets/${updated.id}/approve`, { spec_hash: updated.spec_hash });
+          }
+        }
+      }
+    }
 
     for (const pr of github.openPrs()) {
       if (pr.ci.state === "pending") github.ciComplete(pr, "pass");
@@ -612,7 +671,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   }
 
   // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
-  checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory);
+  checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory, rebuildChecker);
 
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);

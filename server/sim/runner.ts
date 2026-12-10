@@ -29,9 +29,12 @@ export class SimRunner {
   lastReport: ReportRequest | null = null;
   private readonly granted = new Map<string, LeaseGrant>(); // every lease this runner was given, by job:token
   private readonly dead = new Set<string>(); // job:token of leases this runner knows have ended
+  private readonly ended = new Set<string>(); // job:token of leases already ended on the server (reported or live=false)
   readonly violations: string[] = []; // NoStaleAccept breaches seen from here; world.ts fails the step
   // Set by world during drain so runners finish cleanly without crashing/stalling.
   chaos = true;
+  // Set once per seed when drain exercises edit-and-re-approve on an open PR so BuildNoChange runs.
+  noChangeNext = false;
 
   constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub, configHash: Hash) {
     this.id = id;
@@ -86,6 +89,7 @@ export class SimRunner {
     const body = (await res.json()) as HeartbeatReply;
     if (!body.live) {
       this.dead.add(`${this.active.job}:${this.active.token}`);
+      this.ended.add(`${this.active.job}:${this.active.token}`);
       if (this.chaos && this.rng.bool(0.35)) {
         this.zombies.push({ grant: this.active, stalledAt: 0, pushed: false, reported: false });
       }
@@ -123,7 +127,9 @@ export class SimRunner {
     const body: ReportRequest = { job: grant.job, token: grant.token, result };
     this.lastReport = body;
     this.active = null;
-    return this.report(api, body);
+    const reply = await this.report(api, body);
+    if (reply !== null) this.ended.add(`${grant.job}:${grant.token}`);
+    return reply;
   }
 
   // A report, and if it was an honest approving review the factory accepted, the record of the diff it approved.
@@ -142,6 +148,22 @@ export class SimRunner {
       if (fp !== undefined) this.github.acceptedApprovals.push({ job: body.job, diff_fp: fp });
     }
     return reply;
+  }
+
+  // S2: send a heartbeat for a lease already ended on the server (reported or live=false).
+  async staleHeartbeat(api: RunnerApi): Promise<boolean> {
+    if (this.ended.size === 0) return false;
+    const key = this.rng.pick([...this.ended]);
+    const [jobStr, tokenStr] = key.split(":");
+    const job = Number(jobStr);
+    const token = Number(tokenStr);
+    const res = await this.post(api, "/runner/heartbeat", { job, token });
+    if (res === null) return false;
+    const body = (await res.json()) as HeartbeatReply;
+    if (body.live) {
+      this.violations.push(`runner ${this.name}: stale heartbeat accepted for job ${job} token ${token}`);
+    }
+    return true;
   }
 
   // Send a report for the active job with a stale/wrong token (tests server token verification).
@@ -179,6 +201,14 @@ export class SimRunner {
     }
     if (!z.reported) {
       if (z.stalledAt !== 0 && now - z.stalledAt < leaseTtlMs) return false;
+      // S2: stale heartbeat from a zombie whose lease is already dead or past its TTL.
+      const hbRes = await this.post(api, "/runner/heartbeat", { job: z.grant.job, token: z.grant.token });
+      if (hbRes !== null) {
+        const hb = (await hbRes.json()) as HeartbeatReply;
+        if (hb.live) {
+          this.violations.push(`runner ${this.name}: stale heartbeat accepted for job ${z.grant.job} token ${z.grant.token}`);
+        }
+      }
       z.reported = true;
       this.zombies.splice(idx, 1);
       const result: BuildResult | ReviewResult = z.grant.kind === "build"
@@ -192,9 +222,14 @@ export class SimRunner {
   }
 
   private runBuild(grant: LeaseGrant, forceSuccess: boolean): BuildResult {
+    if (this.noChangeNext && grant.inputs.pr_number !== null) {
+      this.noChangeNext = false;
+      return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
+    }
     if (!forceSuccess) {
       const r = this.rng.next();
-      if (r < 0.10) {
+      // Higher no-change rate when rebuilding an existing PR (e.g. after edit-and-re-approve, design §6.7).
+      if (r < (grant.inputs.pr_number !== null ? 0.30 : 0.10)) {
         return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
       }
       if (r < 0.12) {
