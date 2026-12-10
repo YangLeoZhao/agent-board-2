@@ -1139,6 +1139,8 @@ per-call metering returns with an API key (§16).
 
 The schema is `server/schema.sql`. One transaction around `step` is `server/store.ts`.
 
+Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Migrations never rewrite `events`; `rebuild` stays a recovery and log-agreement check, not the upgrade path.
+
 ---
 
 ## 9. Runner and sandbox

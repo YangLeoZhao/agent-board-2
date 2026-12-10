@@ -45,6 +45,8 @@ export function modules(path: string, out = new Map<string, Module>()): Module[]
   return [...out.values()];
 }
 
+export const WORKERD_CONFIG_HASH = "c".repeat(64);
+
 // The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
 const entry = (now: number) => `
 import { worker } from "./${MAIN}";
@@ -60,7 +62,7 @@ const w = worker(
     clock: { now: () => now },
     env: { config: env.CONFIG, prompts: env.PROMPTS },
     schema: env.SCHEMA,
-    config_hash: "c".repeat(64),
+    config_hash: ${JSON.stringify(WORKERD_CONFIG_HASH)},
   }),
   (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
 );
