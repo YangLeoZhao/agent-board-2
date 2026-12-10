@@ -5,6 +5,7 @@
 // 2. Owner-only read-only SQL execution for `POST /factory/sql`, refusing every
 //    statement that writes, alters schema, runs pragmas, or chains statements.
 import type { Seq, Ts } from "../core/types.ts";
+import { MIGRATIONS, type Migration } from "./migrations.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
 import {
   applyUnlogged,
@@ -189,6 +190,7 @@ export async function restoreFromExport(
   into: Sql,
   schema: string,
   env: Env,
+  migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<{ readonly events: number }> {
   if (into.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
     init(into, schema, {
@@ -203,7 +205,7 @@ export async function restoreFromExport(
       next_token: 1,
       config_hash: "",
       tick_at: 0,
-    });
+    }, migrations);
   }
 
   const keys = [...(await bucket.list(EVENTS_PREFIX))].filter((k) => CHUNK_RE.test(k)).sort();
