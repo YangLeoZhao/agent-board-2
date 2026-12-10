@@ -13,8 +13,11 @@ function fakeStorage(db: DatabaseSync): DurableStorage {
     sql: {
       exec(query: string, ...bindings: SqlValue[]) {
         try {
-          const rows = db.prepare(query).all(...bindings);
-          return { toArray: () => rows as Record<string, SqlValue>[] };
+          const rows = db.prepare(query).all(...bindings) as Record<string, SqlValue>[];
+          return {
+            toArray: () => rows,
+            [Symbol.iterator]: () => rows[Symbol.iterator](),
+          };
         } catch (err) {
           const code = (err as { errcode: number }).errcode % 256 === 19 ? "SQLITE_CONSTRAINT (extended: …)" : "SQLITE_ERROR";
           throw new Error(`${(err as Error).message}: ${code}`);
