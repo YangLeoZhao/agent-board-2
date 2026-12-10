@@ -149,4 +149,22 @@ describe("schema migrations (#136)", () => {
     db.exec("CREATE TABLE scf_cache (id INTEGER PRIMARY KEY)");
     await expect(makeFactory(db).start()).rejects.toThrow(/unexpected table scf_cache/);
   });
+
+  test("upgrades an unversioned post-#146 database that already contains an export-failed fault row", async () => {
+    const db = memory();
+    // Simulate a database created on main after #146/#147 (before schema_migrations existed).
+    await makeFactory(db).start();
+    db.exec("DROP TABLE schema_migrations");
+    db.exec(
+      "INSERT INTO events (ts, kind, actor, payload, actions, config_hash) VALUES (1000, 'FaultRaised', 'system', '{}', '[]', ?)",
+      ["h".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('export-failed', 'export', '{\"error\":\"R2 down\"}', 1)",
+    );
+
+    await expect(makeFactory(db).start()).resolves.toBeUndefined();
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
+    expect(db.exec("SELECT class, subject FROM faults")).toEqual([{ class: "export-failed", subject: "export" }]);
+  });
 });
