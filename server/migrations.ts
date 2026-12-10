@@ -51,6 +51,39 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS live_notify ON effects (id) WHERE kind = 'Notify' AND state IN ('pending', 'running')`,
     ],
   },
+  {
+    version: 4,
+    description: "add runner_recoveries partial index on events (PR #147)",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL`,
+    ],
+  },
+  {
+    version: 5,
+    description: "add export-failed fault class to faults CHECK constraint (PR #146)",
+    statements: [
+      `CREATE TABLE faults_new (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  class         TEXT NOT NULL CHECK (class IN
+                ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
+                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed')),
+  subject       TEXT NOT NULL,
+  detail        TEXT NOT NULL,
+  raised_seq    INTEGER NOT NULL,
+  acked_seq     INTEGER,
+  resolved_seq  INTEGER,
+  notified_at   INTEGER,
+  notify_count  INTEGER NOT NULL DEFAULT 0,
+  issue_number  INTEGER
+)`,
+      `INSERT INTO faults_new (id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number)
+       SELECT id, class, subject, detail, raised_seq, acked_seq, resolved_seq, notified_at, notify_count, issue_number FROM faults`,
+      `DROP TABLE faults`,
+      `ALTER TABLE faults_new RENAME TO faults`,
+      `CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL`,
+      `CREATE INDEX fault_subjects ON faults (class, subject, raised_seq)`,
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
