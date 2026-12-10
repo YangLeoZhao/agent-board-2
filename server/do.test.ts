@@ -27,7 +27,12 @@ test("the Durable Object starts the factory, and keeps itself up for each alarm'
   const w = new World();
   const ctx: DurableState = {
     storage: {
-      sql: { exec: (q: string, ...b: SqlValue[]) => ({ toArray: () => db.prepare(q).all(...b) as Record<string, SqlValue>[] }) },
+      sql: {
+        exec: (q: string, ...b: SqlValue[]) => ({
+          toArray: () => db.prepare(q).all(...b) as Record<string, SqlValue>[],
+          [Symbol.iterator]: () => db.prepare(q).iterate(...b) as Iterator<Record<string, SqlValue>>,
+        }),
+      },
       transactionSync: (fn) => {
         db.exec("BEGIN");
         try {
