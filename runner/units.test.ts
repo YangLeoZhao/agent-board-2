@@ -642,4 +642,40 @@ describe("config_hash on /runner/lease (#68)", () => {
     mode = "text";
     await expect(client.lease({ limited: false, config_hash: "a".repeat(64) })).rejects.toThrow(/^server lease: 409$/);
   });
+
+  test("limitedOnce sends config_hash on /runner/lease and logs 409 errors (#129)", async () => {
+    const dir = tempDir("runner-limited-cfg-hash-");
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const { runOnce } = await import("./main.ts");
+    const seen: unknown[] = [];
+    const logs: string[] = [];
+    const stop = new AbortController();
+    stop.abort(); // exit immediately after the lease call without waiting on LIMITED_PAUSE_MS
+    const hash = "d".repeat(64);
+    await runOnce(
+      {
+        runner: {
+          server: "http://unused", credential_file: join(dir, "cred"), token_file: join(dir, "tok"),
+          factory_config: join(dir, "cfg"), work_dir: join(dir, "work"), github_api: "http://unused", git_url: "http://unused",
+        },
+        config: CONFIG,
+        configHash: hash,
+        server: {
+          lease: async (req) => {
+            seen.push(req);
+            throw new Error(`server lease: 409 (config_hash mismatch: runner=${hash} server=${"e".repeat(64)})`);
+          },
+          heartbeat: async () => ({ live: true, github: null }),
+          report: async () => ({ accepted: true }),
+        },
+        sandboxes: {} as never,
+        modelToken: "tok",
+        limited: { model: "claude-opus-4-6", probeAt: Date.now() + 60_000 },
+        log: (line) => logs.push(line),
+      },
+      stop.signal,
+    );
+    expect(seen).toEqual([{ limited: true, config_hash: hash }]);
+    expect(logs.some((l) => l.includes("409") && l.includes(hash))).toBe(true);
+  });
 });
