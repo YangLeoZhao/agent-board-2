@@ -112,7 +112,7 @@ const app = (env: Readonly<Record<string, unknown>>, who: "BUILDER" | "REVIEWER"
 // of them, the missing ones are refused by name.
 const ACCESS = ["ACCESS_ISSUER", "ACCESS_AUD", "OWNER_EMAIL"] as const;
 
-function access(env: Readonly<Record<string, unknown>>): OwnerAuth["access"] {
+export function access(env: Readonly<Record<string, unknown>>): OwnerAuth["access"] {
   if (ACCESS.every((k) => env[k] === undefined)) return null;
   const issuer = text(env, "ACCESS_ISSUER", /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/, "https://<team>.cloudflareaccess.com");
   return {

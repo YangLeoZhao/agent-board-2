@@ -97,13 +97,15 @@ case ${1:-} in
     read -r -p "ACCESS_ISSUER: " issuer
     read -r -p "ACCESS_AUD: " aud
     read -r -p "OWNER_EMAIL: " email
-    [[ $issuer =~ ^https://[a-z0-9-]+\.cloudflareaccess\.com$ ]] || die "ACCESS_ISSUER must be https://<team>.cloudflareaccess.com; nothing was changed"
-    [[ -n $aud && ! $aud =~ [[:space:]] ]] || die "ACCESS_AUD must be the AUD tag, with no spaces; nothing was changed"
-    [[ $email =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || die "OWNER_EMAIL must be an email address; nothing was changed"
-    ACCESS_ISSUER=$issuer ACCESS_AUD=$aud OWNER_EMAIL=$email node -e '
+    # Checked by the Worker's own check (server/prod/bindings.ts `access`), before wrangler starts.
+    json=$(ACCESS_ISSUER=$issuer ACCESS_AUD=$aud OWNER_EMAIL=$email node --input-type=module -e '
+      import { access } from "./server/prod/bindings.ts";
       const e = process.env;
-      process.stdout.write(JSON.stringify({ ACCESS_ISSUER: e.ACCESS_ISSUER, ACCESS_AUD: e.ACCESS_AUD, OWNER_EMAIL: e.OWNER_EMAIL }));' |
-      wrangler secret bulk
+      const a = access(e);
+      if (a === null) throw new Error("binding ACCESS_ISSUER: missing");
+      process.stdout.write(JSON.stringify({ ACCESS_ISSUER: e.ACCESS_ISSUER, ACCESS_AUD: e.ACCESS_AUD, OWNER_EMAIL: e.OWNER_EMAIL }));' 2>&1) ||
+      die "$(grep -o "binding [A-Z_]*: .*" <<<"$json" | head -1); nothing was changed"
+    wrangler secret bulk <<<"$json"
     wrangler secret list --format pretty
     ;;
   smoke)

@@ -1,5 +1,6 @@
 // deploy.sh's access-secrets, run with wrangler (npx) stubbed: all three settings go up in one
-// `secret bulk`, or none does. A version with only some of them answers 500 on every route.
+// `secret bulk`, or none does, checked by the Worker's own check. A version with only some of
+// them, or one the Worker refuses, answers 500 on every route.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,9 +35,12 @@ test.each([
   [["http://fake-team.cloudflareaccess.com", "fake-aud", "owner@example.com"], "ACCESS_ISSUER"],
   [["https://fake-team.cloudflareaccess.com", "", "owner@example.com"], "ACCESS_AUD"],
   [["https://fake-team.cloudflareaccess.com", "fake-aud", "owner"], "OWNER_EMAIL"],
+  [["https://fake-team.cloudflareaccess.com", "fake-aud", "owner@example.com\u00a0"], "OWNER_EMAIL"],
+  [["https://fake-team.cloudflareaccess.com", "fake\u00a0aud", "owner@example.com"], "ACCESS_AUD"],
 ])("a bad answer changes nothing: %j", (answers, name) => {
   const r = accessSecrets(answers);
   expect(r.status).toBe(1);
-  expect(r.stderr).toContain(`deploy.sh: ${name} must be`);
+  expect(r.stderr).toContain(`deploy.sh: binding ${name}: `);
+  expect(r.stderr).toContain("nothing was changed");
   expect(r.calls).toEqual([]);
 });
