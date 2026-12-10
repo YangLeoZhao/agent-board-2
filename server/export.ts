@@ -246,6 +246,29 @@ export async function restoreFromExport(
   return { events: ordered.length };
 }
 
+const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,40}$/;
+
+// Structured code-only summary for an export failure (#168 item 1, design §3.12).
+// Never includes `err.message` or raw strings so secrets and unbounded bodies cannot
+// enter the append-only event log, exports, or GitHub alert issues.
+export function exportErrorCode(err: unknown): string {
+  const name =
+    err instanceof Error && SAFE_ERROR_TOKEN.test(err.name) ? err.name : "Error";
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { status?: unknown; code?: unknown };
+    if (typeof rec.status === "number" && Number.isInteger(rec.status) && rec.status >= 100 && rec.status <= 599) {
+      return `${name}: ${rec.status}`;
+    }
+    if (typeof rec.code === "number" && Number.isInteger(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+    if (typeof rec.code === "string" && SAFE_ERROR_TOKEN.test(rec.code)) {
+      return `${name}: ${rec.code}`;
+    }
+  }
+  return name;
+}
+
 // ------------------------------------------------------------------ read-only SQL
 
 export class ReadOnlySqlError extends Error {}
