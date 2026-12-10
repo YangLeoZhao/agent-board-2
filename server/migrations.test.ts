@@ -138,4 +138,12 @@ describe("schema migrations (#136)", () => {
     // Creating an index on events is allowed.
     expect(() => assertNoEventsRewrite("CREATE INDEX idx_ev ON events (seq)")).not.toThrow();
   });
+
+  test("ignores Cloudflare Durable Object internal _cf_* tables on restart", async () => {
+    const db = memory();
+    await makeFactory(db).start();
+    db.exec("CREATE TABLE _cf_METADATA (key INTEGER PRIMARY KEY, value BLOB)");
+    db.exec("CREATE INDEX _cf_meta_idx ON _cf_METADATA (key)");
+    await expect(makeFactory(db).start()).resolves.toBeUndefined();
+  });
 });
