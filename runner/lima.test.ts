@@ -129,6 +129,7 @@ describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => 
     // The user's own directory, outside the runner's TMPDIR, which only the runner can enter.
     const dir = sudo("mktemp", "-d", "/var/tmp/factory-end-session-XXXXXX").trim();
     sudo("chown", user, dir);
+    sudo("chmod", "755", dir); // mktemp makes it 700: the runner, not root on CI, reads the thread's file
     const parent = join(tempDir("end-session-"), "zombie-parent"); // written by root
     onTestFinished(() => {
       for (const a of [["pkill", "-KILL", "-u", user], ["sh", "-c", `kill -KILL "$(cat '${parent}')"`], ["userdel", user], ["rm", "-rf", dir]]) {
@@ -155,7 +156,7 @@ describe.runIf(SUDO)("END_SESSION, run as root against a throwaway user", () => 
     const size = statSync(join(dir, "thread")).size;
     execFileSync("sleep", ["0.5"]);
     expect(statSync(join(dir, "thread")).size).toBe(size);
-  }, 30_000);
+  }, 60_000); // CI's runner took 21 s with the forker running
 });
 
 describe("quoting and the remote command", () => {
