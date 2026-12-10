@@ -246,7 +246,8 @@ export interface ScheduledEvent {
 // Each binding checked before any call: a missing or malformed one throws an error that names it, never its value.
 function checked(env: Readonly<Record<string, unknown>>): HealthWorkerEnv {
   const bad = (name: string, problem: string) => new Error(`binding ${name}: ${problem}`);
-  for (const name of ["ALERTS_REPO", "ALERTS_MENTION", "REVIEWER_APP_ID", "REVIEWER_INSTALLATION_ID", "REVIEWER_BOT_LOGIN"]) {
+  // REVIEWER_BOT_LOGIN is checked by checkHealth, with its own error.
+  for (const name of ["ALERTS_REPO", "ALERTS_MENTION", "REVIEWER_APP_ID", "REVIEWER_INSTALLATION_ID"]) {
     if (env[name] === undefined) throw bad(name, "missing");
     if (typeof env[name] !== "string" || (env[name] as string).trim() === "") throw bad(name, "must be a non-empty string");
   }

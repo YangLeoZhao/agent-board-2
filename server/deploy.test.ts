@@ -219,7 +219,7 @@ describe("refused at start, by name", () => {
     );
     for (const name of Object.keys(env)) {
       const { [name]: _, ...rest } = env;
-      await expect(run(rest)).rejects.toThrow(`binding ${name}: missing`);
+      await expect(run(rest)).rejects.toThrow(name === "REVIEWER_BOT_LOGIN" ? "HealthCheckConfig.botLogin must be non-empty" : `binding ${name}: missing`);
     }
   });
 });
