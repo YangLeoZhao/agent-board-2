@@ -40,7 +40,8 @@ describe("simulation harness", () => {
   });
 
   // Seeds 1..1,000 in four chunks, each under its own timeout: one test for all 1,000 ran
-  // 235-285 s of a 300 s limit on CI's runners and timed out on a busy one (#191).
+  // 235-285 s of a 300 s limit on CI's runners and timed out on a busy one (#191). A chunk takes
+  // about 70 s there; 150 s keeps the four within the test job's 10 minutes and names the slow range.
   const CHUNK = 250;
   const fired = new Map<string, number>();
   let seeds = 0;
@@ -50,7 +51,7 @@ describe("simulation harness", () => {
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       seeds += CHUNK;
-    }, 300_000);
+    }, 150_000);
   }
 
   it("fires all 37 Ticket actions across the 1,000 seeds", () => {
