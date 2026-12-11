@@ -20,6 +20,8 @@ export interface Quirks {
   mergeCommitLate: boolean; // 07
   mergeCommitLacksMain: boolean; // 07
   mergeCommitLacksBranch: boolean; // 07
+  mergeCommitCommitter: string; // 07
+  mergeCommitVerified: boolean; // 07
   squashTreeDiffers: boolean; // 08
   deletesMergedBranches: boolean; // 08
   rerunKeepsId: boolean; // 09
@@ -32,6 +34,7 @@ export interface Quirks {
   tokenExtraWrite: boolean; // 12
   cancelConcludes: string; // 13
   ciFinishesBeforeCancel: boolean; // 13
+  suiteRunHiddenReads: number; // 13
   threadsDoNotBlock: boolean; // 14
   // What GitHub calls a PR that nothing blocks: clean, or has_hooks or unstable.
   readyState: string;
@@ -39,6 +42,7 @@ export interface Quirks {
   codeowners: string; // 11, 15: main's CODEOWNERS
   ownerReviewNotRequired: boolean; // 15
   workflowsWritable: boolean; // 15
+  gitPushWorkflowAllowed: boolean; // 17
 }
 
 // Time that passes only when the code under test sleeps. A loop that reads the clock again and again
@@ -75,6 +79,8 @@ export const DOCUMENTED: Quirks = {
   mergeCommitLate: false,
   mergeCommitLacksMain: false,
   mergeCommitLacksBranch: false,
+  mergeCommitCommitter: "web-flow",
+  mergeCommitVerified: true,
   squashTreeDiffers: false,
   deletesMergedBranches: false,
   rerunKeepsId: false,
@@ -87,12 +93,14 @@ export const DOCUMENTED: Quirks = {
   tokenExtraWrite: false,
   cancelConcludes: "cancelled",
   ciFinishesBeforeCancel: false,
+  suiteRunHiddenReads: 0,
   threadsDoNotBlock: false,
   readyState: "clean",
   commentsBlock: false,
   codeowners: "/owned/ @leo\n/.github/ @leo\n",
   ownerReviewNotRequired: false,
   workflowsWritable: false,
+  gitPushWorkflowAllowed: false,
 };
 
 type Files = Record<string, string>;
@@ -391,6 +399,18 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       if (late.delete(c.sha)) return { status: 404, body: { message: "Not Found" } };
       return { status: 200, body: { sha: c.sha, tree: { sha: hash(c.files) }, parents: c.parents.map((sha) => ({ sha })) } };
     }
+    if (req.method === "GET" && (x = /^\/commits\/(\w+)$/.exec(r))) {
+      const c = commits.get(x[1]!)!;
+      return {
+        status: 200,
+        body: {
+          sha: c.sha,
+          committer: { login: q.mergeCommitCommitter },
+          commit: { verification: { verified: q.mergeCommitVerified } },
+          parents: c.parents.map((sha) => ({ sha })),
+        },
+      };
+    }
     if (req.method === "GET" && (x = /^\/compare\/main\.\.\.(.+)$/.exec(r))) {
       const cached = compared.get(x[1]!);
       if (q.compareStale && cached) return cached;
@@ -407,6 +427,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       return { status: 200, body: { files } };
     }
     if (req.method === "POST" && r === "/merges") {
+      if (!body.head || !body.base) return { status: 422, body: { message: "Validation Failed" } };
       const ours = tip(body.base);
       const main = tip("main");
       if (ours.mainBase === main.sha) return { status: 204 };
@@ -497,6 +518,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         return { status: 201, body: { id } };
       }
       if (req.method === "PUT" && rest === "/merge") {
+        if (p.merged) return { status: 405, body: { message: "Pull Request is not mergeable" } };
         const refusal =
           body.sha !== head.sha && !q.mergeIgnoresSha
             ? { status: 409, body: { message: "Head branch was modified. Review and try the merge again." } }
@@ -547,7 +569,16 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
           },
         };
       }
-      return { status: 200, body: { workflow_runs: [{ id: Number(params.get("check_suite_id")) * 10 }] } };
+      const suiteId = Number(params.get("check_suite_id"));
+      const suiteRun = runs.find((c) => c.id === suiteId);
+      if (suiteRun && (suiteRun as Run & { hidden?: number }).hidden === undefined) {
+        (suiteRun as Run & { hidden?: number }).hidden = q.suiteRunHiddenReads;
+      }
+      if (suiteRun && ((suiteRun as Run & { hidden?: number }).hidden ?? 0) > 0) {
+        (suiteRun as Run & { hidden?: number }).hidden!--;
+        return { status: 200, body: { workflow_runs: [] } };
+      }
+      return { status: 200, body: { workflow_runs: [{ id: suiteId * 10 }] } };
     }
     if (req.method === "POST" && (x = /^\/actions\/runs\/(\d+)\/(rerun-failed-jobs|cancel)$/.exec(r))) {
       const run = runs.find((c) => c.id * 10 === Number(x![1]))!;
@@ -584,6 +615,16 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const res = await client(gh.url, app, "jwt", []).call("POST", "/app/installations/1/access_tokens", scope);
       const { token, ...grant } = res.body;
       return { rest: rest(client(gh.url, app, token, []), "o/r"), grant };
+    },
+    gitPush: async (_branch, files) => {
+      const touchesWorkflow = Object.keys(files).some((p) => p.startsWith(".github/workflows/"));
+      if (touchesWorkflow && !q.gitPushWorkflowAllowed) {
+        return {
+          exitCode: 1,
+          output: "remote: refusing to allow a GitHub App to create or update workflow without `workflows` permission",
+        };
+      }
+      return { exitCode: 0, output: "Everything up-to-date" };
     },
   };
   const cleanup = async () => {

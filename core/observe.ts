@@ -1,4 +1,4 @@
-// From a reading of GitHub to spec actions: the six ordered rules. This is the
+// From a reading of GitHub to spec actions: the seven ordered rules. This is the
 // one layer with no spec behind it, so it stays small and pure.
 //
 // `step` applies the rules one at a time, each on the row as the rules before
@@ -13,6 +13,7 @@ export type ReadingAction =
   | { readonly action: "OtherClose"; readonly merge_sha: Sha | null }
   | { readonly action: "OtherPush"; readonly head: Head; readonly head_sha: Sha; readonly diff_fp: Hash | null }
   | { readonly action: "MainAdvances" }
+  | { readonly action: "OwnerLaneChange" }
   | { readonly action: "OwnerApprove"; readonly sha: Sha }
   | { readonly action: "OwnerRevoke" }
   | { readonly action: "CIDone"; readonly result: CiResult; readonly runs: readonly number[] };
@@ -51,14 +52,16 @@ export const RULES: readonly Rule[] = [
       : null,
   // 3. Main moved past the head.
   (t, o) => (t.up_to_date && o.behind_by > 0 ? { action: "MainAdvances" } : null),
-  // 4. The owner approved the current diff.
+  // 4. CODEOWNERS changed on main: the PR entered or left the owner lane without its head moving.
+  (t, o) => (t.pr === "open" && o.owner_lane !== t.owner_lane ? { action: "OwnerLaneChange" } : null),
+  // 5. The owner approved the current diff.
   (t, o) =>
     t.owner_lane && !t.owner_ok && ownerApproved(o) && o.owner_review !== null
       ? { action: "OwnerApprove", sha: o.owner_review.sha }
       : null,
-  // 5. The owner's approval is gone, or is for another diff.
+  // 6. The owner's approval is gone, or is for another diff.
   (t, o) => (t.owner_lane && t.owner_ok && !ownerApproved(o) ? { action: "OwnerRevoke" } : null),
-  // 6. CI finished on our head, with runs not consumed before: a stale result after a rerun is not read twice.
+  // 7. CI finished on our head, with runs not consumed before: a stale result after a rerun is not read twice.
   (t, o) =>
     t.ci === "pending" && o.ci.sha === t.head_sha && o.ci.state !== "pending" && !sameRuns(o.ci.runs, t.ci_seen)
       ? { action: "CIDone", result: o.ci.state, runs: o.ci.runs }

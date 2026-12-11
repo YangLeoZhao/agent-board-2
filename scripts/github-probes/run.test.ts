@@ -84,7 +84,7 @@ describe("runProbes", () => {
     expect(lines).toEqual([
       "a-throws: error (boom, holding Bearer [scrubbed]; a cleanup step failed)",
       "b-passes: pass",
-      "c-fails: fail",
+      `c-fails: fail {"n":2}`,
     ]);
 
     // The first probe's cleanup ran after it threw, then both of its tokens were revoked.
@@ -192,6 +192,20 @@ describe("runProbes, credentials and order", () => {
     expect(results[2]!.observed).toEqual({ before: ["b-passes", "c-fails"] });
   });
 
+  test("prints observed JSON for answered probes with secrets scrubbed", async () => {
+    const { cfg, lines } = await harness();
+    const answered: Probe = {
+      name: "d-answers",
+      assumption: "D.",
+      async run(ctx) {
+        const echoed = (await ctx.builder.getRepo()).body.echoed;
+        return { status: "answered", observed: { ok: true, echoed } };
+      },
+    };
+    await runProbes(cfg, [answered]);
+    expect(lines).toEqual([`d-answers: answered {"ok":true,"echoed":"Bearer [scrubbed]"}`]);
+  });
+
   test("cleanup runs last-registered first, and a failed revocation is recorded", async () => {
     const { cfg } = await harness(token(2));
     const order: string[] = [];
@@ -220,9 +234,9 @@ describe("select", () => {
 });
 
 describe("the probes", () => {
-  test("are fifteen, in order, each stating its assumption in one sentence", () => {
+  test("are seventeen, in order, each stating its assumption in one sentence", () => {
     expect(PROBES.map((p) => p.name.slice(0, 3))).toEqual(
-      Array.from({ length: 15 }, (_, i) => `${String(i + 1).padStart(2, "0")}-`),
+      Array.from({ length: 17 }, (_, i) => `${String(i + 1).padStart(2, "0")}-`),
     );
     for (const p of PROBES) expect(p.assumption).toMatch(/^[^]+[^.]\.$/);
     for (const p of PROBES) expect(p.assumption).not.toMatch(/\. /);
