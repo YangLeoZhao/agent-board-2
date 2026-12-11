@@ -50,12 +50,12 @@ export function cachedSql(db: DatabaseSync): Sql {
   };
 }
 
-// All 36 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
+// All 37 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
 export const TICKET_ACTIONS = [
   "Approve", "Edit", "Stop", "Halt", "Resume", "OwnerApprove", "OwnerRevoke", "BuildPush", "BuildNoChange", "BuildFail",
   "BuildEnvFail", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
   "CiEnv", "CiAgain", "Unqueue", "NeedReview", "ToOwner", "FromOwner", "SlotGrant", "UpdateBranch", "UpdateError",
-  "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose",
+  "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
 ] as const;
 
 export type TicketAction = (typeof TICKET_ACTIONS)[number];
@@ -446,6 +446,7 @@ export function checkEnd(
   github: SimGitHub,
   schema: string,
   initialFactory: FactoryRow,
+  rebuild?: RebuildChecker,
 ): void {
   const f = factoryRow(db);
   const tickets = Object.values(byId<TicketRow>(db, "tickets"));
@@ -477,38 +478,99 @@ export function checkEnd(
     }
   }
 
-  // 3) Rebuild from event log produces identical tables. Each event is replayed alone, after `preview`
-  // shows the transitions it makes, so that each is judged for its budgets.
-  const fresh = cachedSql(new DatabaseSync(":memory:"));
-  init(fresh, schema, initialFactory);
-  const rows = db.exec(
-    "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
-  ) as unknown as LoggedEventRow[];
-  for (const row of rows) {
-    if (row.rejected === null) {
-      fresh.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [row.config_hash]);
-      const e = { ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup, kind: row.kind, payload: JSON.parse(row.payload) } as Incoming;
-      for (const a of preview(fresh, env, e).trace) checkBudget(seed, row.seq, a);
-    }
-    replayLoggedEvents(fresh, env, [row]);
+  // 3) Rebuild from event log produces identical tables, plus event-log checks (budgets, queue order, effect answer dedup).
+  (rebuild ?? new RebuildChecker(env, schema, initialFactory)).verify(seed, -1, db, true);
+}
+
+// Incrementally replays `events` into a shadow DB and compares every table against `db`.
+// Unlogged columns are applied inside a rolled-back SAVEPOINT so each check is identical
+// to a fresh rebuild from seq 1, without O(restarts * events) replay cost.
+export class RebuildChecker {
+  private readonly env: Env;
+  private readonly fresh: Sql;
+  private lastSeq = 0;
+  private readonly seenEffectAnswers = new Set<string>();
+
+  constructor(env: Env, schema: string, initialFactory: FactoryRow) {
+    this.env = env;
+    this.fresh = cachedSql(new DatabaseSync(":memory:"));
+    init(this.fresh, schema, initialFactory);
   }
-  applyUnlogged(fresh, readUnlogged(db));
-  const expected = dumpTables(db);
-  const actual = dumpTables(fresh);
-  if (actual !== expected) {
-    for (const t of TABLES) {
-      const a = JSON.stringify(fresh.exec(`SELECT * FROM ${t} ORDER BY rowid`));
-      const b = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY rowid`));
-      if (a !== b) {
-        fail(
-          seed,
-          -1,
-          "RebuildIdentical",
-          `table ${t} differs after rebuild:\nactual:   ${a.slice(0, 400)}\nexpected: ${b.slice(0, 400)}`,
-        );
+
+  verify(seed: number, step: number, db: Sql, checkLog = false): void {
+    const rows = db.exec(
+      "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events WHERE seq > ? ORDER BY seq",
+      [this.lastSeq],
+    ) as unknown as LoggedEventRow[];
+    for (const row of rows) {
+      if (checkLog) {
+        // E2: every MergeAnswered / BranchAnswered event carries its effect:<id> dedup key, at most once per effect.
+        if (row.kind === "MergeAnswered" || row.kind === "BranchAnswered") {
+          if (row.dedup === null || !/^effect:\d+$/.test(row.dedup)) {
+            fail(seed, step, "EffectAnswerDedup", `event ${row.seq} (${row.kind}) has missing/invalid dedup key: ${String(row.dedup)}`);
+          }
+          if (this.seenEffectAnswers.has(row.dedup)) {
+            fail(seed, step, "EffectAnswerDedup", `event ${row.seq} (${row.kind}) duplicates answer for ${row.dedup}`);
+          }
+          this.seenEffectAnswers.add(row.dedup);
+        }
+        if (row.rejected === null) {
+          this.fresh.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [row.config_hash]);
+          const queuedBefore = Object.values(byId<TicketRow>(this.fresh, "tickets", "phase = 'queued'"));
+          const e = { ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup, kind: row.kind, payload: JSON.parse(row.payload) } as Incoming;
+          for (const a of preview(this.fresh, this.env, e).trace) {
+            checkBudget(seed, row.seq, a);
+            if (a.spec === "Ticket" && a.action === "SlotGrant" && a.ticket !== null) {
+              const grantedSeq = a.before.ticket?.queued_seq ?? null;
+              const earlier = queuedBefore.find(
+                (q) =>
+                  q.id !== a.ticket &&
+                  q.queued_seq !== null &&
+                  grantedSeq !== null &&
+                  q.queued_seq < grantedSeq &&
+                  q.pr === "open" &&
+                  q.ci === "pass" &&
+                  q.rev_ok &&
+                  (!q.owner_lane || q.owner_ok),
+              );
+              if (earlier !== undefined) {
+                fail(
+                  seed,
+                  step,
+                  "QueueOrder",
+                  `event ${row.seq} SlotGrant gave slot to T${a.ticket} (queued_seq=${grantedSeq}) ahead of T${earlier.id} (queued_seq=${earlier.queued_seq})`,
+                );
+              }
+            }
+          }
+        }
       }
+      replayLoggedEvents(this.fresh, this.env, [row]);
+      this.lastSeq = row.seq;
     }
-    fail(seed, -1, "RebuildIdentical", "tables differ after rebuild");
+    const saved = readUnlogged(this.fresh);
+    try {
+      applyUnlogged(this.fresh, readUnlogged(db));
+      const expected = dumpTables(db);
+      const actual = dumpTables(this.fresh);
+      if (actual !== expected) {
+        for (const t of TABLES) {
+          const a = JSON.stringify(this.fresh.exec(`SELECT * FROM ${t} ORDER BY rowid`));
+          const b = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY rowid`));
+          if (a !== b) {
+            fail(
+              seed,
+              step,
+              "RebuildIdentical",
+              `table ${t} differs after rebuild:\nactual:   ${a.slice(0, 400)}\nexpected: ${b.slice(0, 400)}`,
+            );
+          }
+        }
+        fail(seed, step, "RebuildIdentical", "tables differ after rebuild");
+      }
+    } finally {
+      applyUnlogged(this.fresh, saved);
+    }
   }
 }
 

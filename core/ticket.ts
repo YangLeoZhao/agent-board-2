@@ -256,7 +256,7 @@ export function ToOwner(s: TicketState): TicketState | null {
 }
 
 export function FromOwner(s: TicketState): TicketState | null {
-  if (!(s.phase === "owner" && s.pr === "open" && s.ci === "pass" && s.ownerOk)) return null;
+  if (!(s.phase === "owner" && s.pr === "open" && s.ci === "pass" && OwnerDone(s))) return null;
   return { ...s, ...Go("queued", false) };
 }
 
@@ -349,4 +349,9 @@ export function MainAdvances(s: TicketState): TicketState | null {
 export function OtherClose(s: TicketState): TicketState | null {
   if (!(s.pr === "open" && s.phase !== "merged")) return null;
   return { ...s, pr: "closed" };
+}
+
+export function OwnerLaneChange(s: TicketState): TicketState | null {
+  if (!(s.pr === "open" && HumanTurn(s))) return null;
+  return { ...s, ownerLane: !s.ownerLane, ownerOk: false };
 }
