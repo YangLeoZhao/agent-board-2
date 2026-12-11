@@ -847,6 +847,121 @@ describe("owner lane change under unchanged head (#112)", () => {
     expect(r2.actions).toContain("SlotGrant");
     expect(run.ticket(t2)).toMatchObject({ phase: "merge", slot: true, owner_lane: false });
   });
+
+  test("lagging observation after a rework BuildPush does not fire OtherPush or stale CiPass (#190)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("b0a208c");
+    const h2 = sha("2e0cea3");
+
+    // First build pushes h1, CI passes, review requests changes -> rework build J3 leased at h1.
+    run.approve(t);
+    run.lease(t);
+    expect(run.push(t, h1).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ci(t, "pass", [1]).actions).toEqual(["CIDone", "CiPass"]);
+    run.lease(t);
+    expect(run.review(t, "changes").actions).toEqual(["Deliver", "ReviewChanges"]);
+    run.lease(t);
+    const j3 = run.jobOf(t);
+    expect(j3.head_at_lease).toBe(h1);
+
+    // Rework build pushes h2, but GitHub lags and returns h1 with h1's passing CI.
+    const staleObs = run.read(t, { head_sha: h1, diff_fp: fp("h1"), ci: { sha: h1, state: "pass", runs: [1] } });
+    const rPush = run.send("JobReported", {
+      job: j3.id,
+      token: j3.token!,
+      runner: 1,
+      result: { pushed: h2, pr_number: run.ticket(t).pr_number!, failed_step: null, note: null, usage: null },
+      observation: staleObs,
+      diff: null,
+    });
+    expect(rPush.rejected).toBeNull();
+    expect(rPush.actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t)).toMatchObject({
+      phase: "ci",
+      head_sha: h2,
+      diff_fp: null,
+      ci: "pending",
+      observed_at: null,
+      observed_seq: null,
+      job_id: null,
+    });
+
+    // A subsequent PrObserved that is STILL lagging on h1 is ignored (no OtherPush, no stale CIDone).
+    const rStillLag = run.send("PrObserved", staleObs);
+    expect(rStillLag.rejected).toBeNull();
+    expect(rStillLag.actions).toEqual([]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, diff_fp: null, ci: "pending", observed_at: null });
+
+    // Once GitHub catches up to h2 (CI still pending), observed_at and diff_fp are recorded without OtherPush.
+    const rCaughtUp = run.send(
+      "PrObserved",
+      run.read(t, { head_sha: h2, diff_fp: fp("h2"), ci: { sha: h2, state: "pending", runs: [] } }),
+    );
+    expect(rCaughtUp.rejected).toBeNull();
+    expect(rCaughtUp.actions).toEqual([]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, diff_fp: fp("h2"), ci: "pending" });
+    expect(run.ticket(t).observed_at).not.toBeNull();
+
+    // CI finishes on h2 -> one CiPass, one review job.
+    expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", head_sha: h2, diff_fp: fp("h2") });
+
+    // After h2 has been observed, a real revert/force-push back to h1 IS detected as OtherPush.
+    const rRevert = run.send("PrObserved", run.read(t, { head_sha: h1, diff_fp: fp("h1"), ci: { sha: h1, state: "pending", runs: [] } }));
+    expect(rRevert.actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ head_sha: h1, job_fresh: false });
+  });
+
+  test("an outside third commit or closed PR during a rework BuildPush is still processed (#190)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("b0a208c");
+    const h2 = sha("2e0cea3");
+    const h3 = sha("9999999");
+
+    run.approve(t);
+    run.lease(t);
+    run.push(t, h1);
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    const j3 = run.jobOf(t);
+
+    // Someone else pushed h3 between the builder's push of h2 and observePr.
+    const r = run.send("JobReported", {
+      job: j3.id,
+      token: j3.token!,
+      runner: 1,
+      result: { pushed: h2, pr_number: run.ticket(t).pr_number!, failed_step: null, note: null, usage: null },
+      observation: run.read(t, { head_sha: h3, diff_fp: fp("h3"), ci: { sha: h3, state: "pending", runs: [] } }),
+      diff: null,
+    });
+    expect(r.actions).toEqual(["Deliver", "BuildPush", "OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h3, diff_fp: fp("h3") });
+  });
+
+  test("lagging observation in BranchAnswered does not fire OtherPush or stale CiPass (#190)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("h1");
+    const h2 = sha("h2");
+    run.toReview(t, h1);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
+    expect(run.ticket(t).effect_id).not.toBeNull();
+
+    // UpdateBranch returned sha = h2, but observation lagged on h1 with passing CI.
+    const staleObs = run.read(t, { head_sha: h1, behind_by: 1, main_sha: sha("m1"), ci: { sha: h1, state: "pass", runs: [1] } });
+    const r = run.send("BranchAnswered", { ticket: t, outcome: "updated", sha: h2, observation: staleObs });
+    expect(r.rejected).toBeNull();
+    expect(r.actions).toEqual(["UpdateError"]);
+    expect(r.actions).not.toContain("OtherPush");
+    expect(r.actions).not.toContain("CIDone");
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", head_sha: h1 });
+  });
 });
 
 describe("waitingOn: every row of the design's table", () => {

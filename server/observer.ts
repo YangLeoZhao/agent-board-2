@@ -8,15 +8,20 @@
 import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { FactoryRow, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
-import { UNSETTLED, apply, byId, factoryRow, preview, type Incoming } from "./store.ts";
+import { UNSETTLED, apply, byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
 
 // A reading changes something if `step` takes an action or requests an effect with
-// it, or if it changes the factory row other than the time main was last seen.
-export function changes(before: FactoryRow, r: StepResult): boolean {
+// it, if it is the first observation of a pushed head (filling observed_at / diff_fp),
+// or if it changes the factory row other than the time main was last seen.
+export function changes(before: FactoryRow, r: StepResult, beforeTicket?: TicketRow): boolean {
   if (r.actions.length > 0 || r.effects.length > 0) return true;
+  if (beforeTicket !== undefined && beforeTicket.observed_at === null) {
+    const after = r.rows.tickets.find((t) => t.id === beforeTicket.id);
+    if (after !== undefined && after.observed_at !== null) return true;
+  }
   return r.rows.factory !== null && JSON.stringify({ ...r.rows.factory, main_seen_at: 0 }) !== JSON.stringify({ ...before, main_seen_at: 0 });
 }
 
@@ -66,9 +71,9 @@ export class Observer {
   }
 
   // Applies the event if it changes something.
-  private offer(e: Incoming): void {
+  private offer(e: Incoming, beforeTicket?: TicketRow): void {
     const { db, env } = this.x;
-    if (changes(factoryRow(db), preview(db, env, e))) apply(db, env, e);
+    if (changes(factoryRow(db), preview(db, env, e), beforeTicket)) apply(db, env, e);
   }
 
   // Reads the ticket's PR now. False if the call failed. A reading that `step` throws on
@@ -87,7 +92,8 @@ export class Observer {
     }
     // A reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back.
     quiet(false);
-    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o });
+    const before = row<TicketRow>(this.x.db, "tickets", t.id) ?? undefined;
+    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o }, before);
     return true;
   }
 

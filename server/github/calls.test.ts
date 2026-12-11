@@ -462,6 +462,22 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
   });
 
+  test("201 with lagging PR observation still on pre-update head rejects for retry (#190)", async () => {
+    const { adapter, mock } = await setup();
+    mock.branchMergeStatus = 201;
+    // Simulate GitHub returning 201 with UPDATED_SHA while GET /pulls still returns HEAD_SHA.
+    const origObserve = adapter.observePr.bind(adapter);
+    let calls = 0;
+    adapter.observePr = async (pr) => {
+      const o = await origObserve(pr);
+      calls++;
+      return calls === 2 ? { ...o, head_sha: HEAD_SHA } : o;
+    };
+    await expect(
+      adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA }),
+    ).rejects.toThrow(/lagging PR head/);
+  });
+
   test("409 conflict, 404/422 error, rate-limit 403 and 500 reject", async () => {
     const { adapter, mock } = await setup();
     mock.branchMergeStatus = 409;

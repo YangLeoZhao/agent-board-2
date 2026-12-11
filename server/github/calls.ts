@@ -302,6 +302,9 @@ export class GitHubAdapter implements GitHubPort {
 
     if (res.status === 201) {
       const sha = typeof res.body?.sha === "string" && res.body.sha !== "" ? res.body.sha : observation.head_sha;
+      if (sha !== observation.head_sha && observation.head_sha === effect.head_sha) {
+        throw new GitHubApiError("GET", this.repoPath(`/pulls/${prNum}`), 200, "lagging PR head after branch update");
+      }
       return { outcome: "updated", sha, observation };
     }
     if (res.status === 204) {
