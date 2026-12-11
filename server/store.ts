@@ -151,8 +151,9 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     "state IN ('queued', 'leased')",
     `id IN (SELECT job_id FROM tickets WHERE (${tCond}) AND job_id IS NOT NULL)`,
     `id IN (SELECT rev_job_id FROM tickets WHERE (${tCond}) AND rev_job_id IS NOT NULL)`,
+    `ticket_id IN (SELECT id FROM tickets WHERE (${tCond}) AND pr = 'open' AND observed_at IS NULL) AND kind = 'build' AND outcome = 'pushed'`,
   ];
-  const jParams: SqlValue[] = [...tParams, ...tParams];
+  const jParams: SqlValue[] = [...tParams, ...tParams, ...tParams];
   if (jobId !== null) {
     jWhere.push("id = ?");
     jParams.push(jobId);

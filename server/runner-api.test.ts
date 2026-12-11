@@ -2,7 +2,7 @@
 // with fake ports. Every answer is read back through the runner's own parsers
 // (runner/replies.ts): the server must say exactly what the runner takes.
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { sha } from "../core/test/fixture.ts";
+import { fp, sha } from "../core/test/fixture.ts";
 import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
@@ -975,5 +975,52 @@ describe("a report with leak", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("lagging GitHub PR read after rework build push (#190)", () => {
+  test("runner report + observer wait for GitHub to catch up without OtherPush or a wasted review lease", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const pr = w.ticket(t).pr_number!;
+    const h1 = w.ticket(t).head_sha!;
+    const h2 = sha("rework2");
+
+    // Review requests changes -> rework build leased at h1.
+    const rev = await lease();
+    w.github.diffs.set(`${rev.main_sha}..${h1}`, [{ path: "src/a.ts", lines: [1] }]);
+    expect(await report(rev.job, rev.token, reviewed(h1, "changes", [{ path: "src/a.ts", line: 1, text: "fix it" }]))).toEqual({
+      accepted: true,
+    });
+    const build2 = await lease();
+    expect(w.state.jobs[build2.job]!.head_at_lease).toBe(h1);
+
+    // Runner pushes h2, but GitHub still returns h1 (with h1's passing CI) for the report read and first sweep.
+    expect(await report(build2.job, build2.token, pushed(h2, pr))).toEqual({ accepted: true });
+    expect(w.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, diff_fp: null, ci: "pending", observed_at: null });
+    expect(w.ticket(t).job_id).toBeNull();
+
+    // First alarm reads the still-lagging PR (h1): ignored, no event logged, no review job created.
+    const seqBefore = w.events().length;
+    await w.alarm();
+    expect(w.events().length).toBe(seqBefore);
+    expect(w.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, diff_fp: null, ci: "pending", observed_at: null });
+
+    // GitHub catches up to h2 (CI pending): Observer logs ONE PrObserved filling observed_at and diff_fp.
+    w.github.prs.set(pr, { ...w.github.prs.get(pr)!, head_sha: h2, diff_fp: fp("rework2"), ci: { sha: h2, state: "pending", runs: [] } });
+    w.clock.advance(60_000);
+    await w.alarm();
+    expect(w.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, diff_fp: fp("rework2"), ci: "pending" });
+    expect(w.ticket(t).observed_at).not.toBeNull();
+    expect(w.events().flatMap((e) => e.actions)).not.toContain("OtherPush");
+
+    // CI passes on h2 -> exactly one review job for h2.
+    w.github.prs.set(pr, { ...w.github.prs.get(pr)!, ci: { sha: h2, state: "pass", runs: [2] } });
+    w.clock.advance(60_000);
+    await w.alarm();
+    expect(w.ticket(t)).toMatchObject({ phase: "review", head_sha: h2 });
+    const reviews = Object.values(w.state.jobs).filter((j) => j.kind === "review");
+    expect(reviews).toHaveLength(2); // 1 for h1 + 1 for h2 (no wasted review lease)
   });
 });

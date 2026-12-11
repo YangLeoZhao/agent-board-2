@@ -384,7 +384,7 @@ class Ctx {
     if (action === "Lease") {
       j = { ...j, leased_at: ts, expires_at: ts + this.cfg.timers.lease_ttl_s * 1000, head_at_lease: this.ticket(j.ticket_id).head_sha };
     } else if (j.token === null) {
-      j = { ...j, leased_at: null, expires_at: null, head_at_lease: null };
+      j = { ...j, leased_at: null, expires_at: null, head_at_lease: action === "Deliver" ? j0.head_at_lease : null };
     }
     if (st === "parked" && j0.state !== "parked") j = { ...j, park_reason: action === "Cancel" ? "cancelled" : "budget-env" };
     if ((st === "parked" || st === "succeeded") && j0.settled_seq === null) j = { ...j, settled_seq: this.e.seq };
@@ -574,7 +574,8 @@ class Ctx {
     const t = this.ticket(id);
     const { ts } = this.e;
     const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
-    this.tickets[id] = { ...t, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
+    const diff_fp = t.diff_fp === null && o.head_sha === t.head_sha ? o.diff_fp : t.diff_fp;
+    this.tickets[id] = { ...t, diff_fp, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
     if (o.main_sha !== this.factory.main_sha) {
       const moved = this.factory.main_sha !== null;
       this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
@@ -731,6 +732,32 @@ function openTicket(c: Ctx, pr: number): TicketRow {
   const t = Object.values(c.tickets).find((x) => x.pr === "open" && x.pr_number === pr);
   if (t === undefined) throw new Rejected("invalid");
   return t;
+}
+
+function prClosed(o: Observation, main: string): boolean {
+  return o.state === "closed" || o.merged || o.base_ref !== main;
+}
+
+// How long after a BuildPush a PR observation still on the pre-push head is treated as
+// GitHub read-after-write lag; after this window, a real rollback to the old head counts as OtherPush.
+export const PUSH_LAG_MS = 120_000;
+
+// A reading of the pre-push head while GitHub is still catching up to the factory's own
+// push is stale (#190): ignore it instead of reading it back as OtherPush + stale CIDone.
+function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
+  if (t.pr !== "open" || t.observed_at !== null || t.head_sha === null || t.ci_since === null) return false;
+  if (c.e.ts - t.ci_since >= PUSH_LAG_MS) return false;
+  if (prClosed(o, c.cfg.repo.main) || o.head_sha === t.head_sha) return false;
+  return Object.values(c.jobs).some(
+    (j) =>
+      j.ticket_id === t.id &&
+      j.kind === "build" &&
+      j.outcome === "pushed" &&
+      j.result !== null &&
+      "pushed" in j.result &&
+      j.result.pushed === t.head_sha &&
+      j.head_at_lease === o.head_sha,
+  );
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -892,21 +919,45 @@ function apply(c: Ctx): void {
         };
         c.emit("Notify", null, { fault: id });
       }
+      const pushed = m.action === "BuildPush" ? (result as BuildResult).pushed! : null;
+      const matched = pushed !== null && o !== null && o.head_sha === pushed;
+      // GitHub's PR endpoint can lag behind a rework push and return the pre-push head (#190):
+      // keep the pushed SHA without feeding the stale reading into RULES or CI.
+      const lagging =
+        pushed !== null &&
+        o !== null &&
+        t.pr === "open" &&
+        o.pr_number === t.pr_number &&
+        o.head_sha === t.head_sha &&
+        !matched &&
+        !prClosed(o, c.cfg.repo.main);
       const x: Extra =
         m.action === "BuildPush"
-          ? { pushed: (result as BuildResult).pushed!, pr_number: o!.pr_number, diff_fp: o!.diff_fp, main_sha: o!.main_sha }
+          ? {
+              pushed: pushed!,
+              pr_number: o!.pr_number,
+              diff_fp: matched ? o!.diff_fp : null,
+              main_sha: o!.main_sha,
+            }
           : m.action === "ReviewChanges"
             ? { review: { job: j.id, findings: (result as ReviewResult).findings } }
             : {};
-      const head: T.Head[] = m.action === "BuildPush" ? [{ upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane }] : [];
+      const head: T.Head[] =
+        m.action === "BuildPush"
+          ? [matched ? { upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane } : { upToDate: true, ownerLane: t.owner_lane }]
+          : [];
       need(c.ticketAction(t.id, m.action, head, x));
       if (m.outcome === "approve" || m.outcome === "changes") {
         if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
       }
       if (o !== null && c.ticket(t.id).pr === "open") {
         need(c.ticket(t.id).pr_number === o.pr_number, "invalid");
-        c.reading(t.id, o);
-        c.read(t.id, o);
+        if (lagging) {
+          c.tickets[t.id] = { ...c.ticket(t.id), observed_at: null, observed_seq: null, observe_due: e.ts };
+        } else {
+          c.reading(t.id, o);
+          c.read(t.id, o);
+        }
       }
       settled.push(t.id);
       break;
@@ -938,6 +989,7 @@ function apply(c: Ctx): void {
     case "PrObserved": {
       const t = openTicket(c, e.payload.pr_number);
       need(t.effect_id === null); // a branch update or merge call is out: its answer comes first
+      if (isLaggingPushRead(c, t, e.payload)) break;
       c.reading(t.id, e.payload);
       c.read(t.id, e.payload);
       settled.push(t.id);
@@ -964,18 +1016,31 @@ function apply(c: Ctx): void {
       const o = e.payload.observation;
       const t = c.ticket(t0.id);
       const may = T.UpdateBranch(abstract(t, c.factory, c.jobOf(t)), "clean-kept") !== null;
+      const lagging =
+        may &&
+        e.payload.outcome === "updated" &&
+        e.payload.sha !== null &&
+        o.head_sha === t0.head_sha &&
+        o.head_sha !== e.payload.sha &&
+        !prClosed(o, c.cfg.repo.main);
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
-      if (may && e.payload.outcome === "updated" && o.diff_fp === t.diff_fp) {
+      if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp === t.diff_fp) {
         c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
           head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
+      } else if (lagging) {
+        c.ticketAction(t.id, "UpdateError");
       } else if (may && e.payload.outcome === "conflict") {
         c.ticketAction(t.id, "UpdateBranch", ["conflict"], { main_sha: o.main_sha });
       } else if (may && e.payload.outcome === "error") {
         c.ticketAction(t.id, "UpdateError");
       }
-      c.reading(t.id, o);
-      c.read(t.id, o);
+      if (lagging) {
+        c.tickets[t.id] = { ...c.ticket(t.id), observe_due: e.ts };
+      } else {
+        c.reading(t.id, o);
+        c.read(t.id, o);
+      }
       settled.push(t.id);
       break;
     }
