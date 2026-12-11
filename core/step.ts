@@ -738,10 +738,15 @@ function prClosed(o: Observation, main: string): boolean {
   return o.state === "closed" || o.merged || o.base_ref !== main;
 }
 
+// How long after a BuildPush a PR observation still on the pre-push head is treated as
+// GitHub read-after-write lag; after this window, a real rollback to the old head counts as OtherPush.
+export const PUSH_LAG_MS = 120_000;
+
 // A reading of the pre-push head while GitHub is still catching up to the factory's own
 // push is stale (#190): ignore it instead of reading it back as OtherPush + stale CIDone.
 function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
-  if (t.pr !== "open" || t.observed_at !== null || t.head_sha === null) return false;
+  if (t.pr !== "open" || t.observed_at !== null || t.head_sha === null || t.ci_since === null) return false;
+  if (c.e.ts - t.ci_since >= PUSH_LAG_MS) return false;
   if (prClosed(o, c.cfg.repo.main) || o.head_sha === t.head_sha) return false;
   return Object.values(c.jobs).some(
     (j) =>

@@ -962,6 +962,40 @@ describe("owner lane change under unchanged head (#112)", () => {
     expect(r.actions).not.toContain("CIDone");
     expect(run.ticket(t)).toMatchObject({ phase: "merge", head_sha: h1 });
   });
+
+  test("early rollback to pre-push head is recognized as OtherPush once the lag window expires (#190)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("b0a208c");
+    const h2 = sha("2e0cea3");
+
+    run.approve(t);
+    run.lease(t);
+    run.push(t, h1);
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    const j3 = run.jobOf(t);
+
+    const oldObs = run.read(t, { head_sha: h1, diff_fp: fp("h1"), ci: { sha: h1, state: "pending", runs: [] } });
+    run.send("JobReported", {
+      job: j3.id,
+      token: j3.token!,
+      runner: 1,
+      result: { pushed: h2, pr_number: run.ticket(t).pr_number!, failed_step: null, note: null, usage: null },
+      observation: oldObs,
+      diff: null,
+    });
+    expect(run.send("PrObserved", oldObs).actions).toEqual([]);
+
+    // After the 2-minute lag window, h1 is treated as a real rollback (OtherPush), not lag.
+    run.ts += 120_000;
+    const r = run.send("PrObserved", oldObs);
+    expect(r.actions).toEqual(["OtherPush"]);
+    expect(run.ticket(t)).toMatchObject({ head_sha: h1, diff_fp: fp("h1"), job_fresh: false });
+    expect(run.ticket(t).observed_at).not.toBeNull();
+  });
 });
 
 describe("waitingOn: every row of the design's table", () => {
