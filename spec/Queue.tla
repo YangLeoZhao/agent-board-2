@@ -192,6 +192,11 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(Arrive) /\ WF_vars(Turn) /\ WF_vars(Front)
         /\ WF_vars(CiEnds) /\ WF_vars(Answer)
 
+\* Negative control: without fairness on Front, the front ticket never advances.
+SpecNoFront == /\ Init /\ [][Next]_vars
+               /\ WF_vars(Arrive) /\ WF_vars(Turn)
+               /\ WF_vars(CiEnds) /\ WF_vars(Answer)
+
 (* --------------------------- properties --------------------------------- *)
 
 \* One ticket at the front, and the queue is exactly the waiting tickets.

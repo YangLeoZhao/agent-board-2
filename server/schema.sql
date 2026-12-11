@@ -2,10 +2,12 @@
 -- changes, the event and the effects of one `step` are one transaction
 -- (server/store.ts).
 --
--- Enumerations are CHECK constraints, and so are the invariants that can be
--- stated over one row: the database refuses a row the spec forbids even if
--- the code has a bug. The same invariants are checked by store.ts after every
--- step and proved by TLC: three independent copies.
+-- Row invariants and booleans are CHECK constraints; text enumerations are
+-- BEFORE INSERT / BEFORE UPDATE triggers (BEFORE INSERT only on append-only
+-- events), so migrations can extend an enumeration without rebuilding a
+-- foreign-key parent or rewriting events. The database refuses a row the spec
+-- forbids even if the code has a bug. The same invariants are checked by
+-- store.ts after every step and proved by TLC: three independent copies.
 --
 -- Size: a ticket's whole life is 20 to 60 events, and `ticket_after`, about
 -- 1 KB, is the largest column. At 50 merges a day that is a few thousand rows
@@ -14,18 +16,29 @@
 CREATE TABLE factory (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
   halted        INTEGER NOT NULL DEFAULT 0 CHECK (halted IN (0, 1)),
-  halt_reason   TEXT CHECK (halt_reason IN ('owner', 'baseline', 'invariant')),
+  halt_reason   TEXT,
   halt_seq      INTEGER,
   main_sha      TEXT,
   main_seen_at  INTEGER,
   baseline_sha  TEXT,
-  baseline      TEXT NOT NULL DEFAULT 'unknown'
-                CHECK (baseline IN ('unknown', 'probing', 'green', 'red')),
+  baseline      TEXT NOT NULL DEFAULT 'unknown',
   next_token    INTEGER NOT NULL DEFAULT 1,
   config_hash   TEXT NOT NULL,
   tick_at       INTEGER NOT NULL DEFAULT 0,
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
 );
+CREATE TRIGGER factory_halt_reason_insert BEFORE INSERT ON factory
+  WHEN NEW.halt_reason IS NOT NULL AND NEW.halt_reason NOT IN ('owner', 'baseline', 'invariant')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.halt_reason'); END;
+CREATE TRIGGER factory_halt_reason_update BEFORE UPDATE OF halt_reason ON factory
+  WHEN NEW.halt_reason IS NOT NULL AND NEW.halt_reason NOT IN ('owner', 'baseline', 'invariant')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.halt_reason'); END;
+CREATE TRIGGER factory_baseline_insert BEFORE INSERT ON factory
+  WHEN NEW.baseline NOT IN ('unknown', 'probing', 'green', 'red')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.baseline'); END;
+CREATE TRIGGER factory_baseline_update BEFORE UPDATE OF baseline ON factory
+  WHEN NEW.baseline NOT IN ('unknown', 'probing', 'green', 'red')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.baseline'); END;
 
 CREATE TABLE tickets (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,12 +49,9 @@ CREATE TABLE tickets (
   created_seq   INTEGER NOT NULL,
   archived      INTEGER NOT NULL DEFAULT 0,
 
-  phase         TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN
-                ('idle', 'build', 'ci', 'review', 'owner', 'queued',
-                 'merge', 'merging', 'merged', 'hold', 'parked')),
+  phase         TEXT NOT NULL DEFAULT 'idle',
   phase_seq     INTEGER NOT NULL,
-  park_reason   TEXT CHECK (park_reason IN
-                ('budget-work', 'budget-env', 'pr-closed', 'merged-outside')),
+  park_reason   TEXT,
   job_id        INTEGER REFERENCES jobs (id),
   job_fresh     INTEGER NOT NULL DEFAULT 0,
   slot          INTEGER NOT NULL DEFAULT 0 CHECK (slot IN (0, 1)),
@@ -59,7 +69,7 @@ CREATE TABLE tickets (
   work_used     INTEGER NOT NULL DEFAULT 0,
   env_used      INTEGER NOT NULL DEFAULT 0,
 
-  pr            TEXT NOT NULL DEFAULT 'none' CHECK (pr IN ('none', 'open', 'closed')),
+  pr            TEXT NOT NULL DEFAULT 'none',
   pr_number     INTEGER,
   pr_gen        INTEGER NOT NULL DEFAULT 0,
   branch        TEXT,
@@ -73,8 +83,7 @@ CREATE TABLE tickets (
   observed_seq  INTEGER,
   observe_due   INTEGER,
 
-  ci            TEXT NOT NULL DEFAULT 'none'
-                CHECK (ci IN ('none', 'pending', 'pass', 'fail', 'error')),
+  ci            TEXT NOT NULL DEFAULT 'none',
   ci_retried    INTEGER NOT NULL DEFAULT 0,
   ci_red        INTEGER NOT NULL DEFAULT 0,
   ci_since      INTEGER,
@@ -117,19 +126,40 @@ CREATE INDEX active_tickets ON tickets (id) WHERE archived = 0;
 -- done with, unless it was merged outside, whose fault ends only on acknowledgement
 CREATE INDEX unsettled ON tickets (id) WHERE phase NOT IN ('idle', 'merged')
   AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside');
+CREATE TRIGGER tickets_phase_insert BEFORE INSERT ON tickets
+  WHEN NEW.phase NOT IN ('idle', 'build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging', 'merged', 'hold', 'parked')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.phase'); END;
+CREATE TRIGGER tickets_phase_update BEFORE UPDATE OF phase ON tickets
+  WHEN NEW.phase NOT IN ('idle', 'build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging', 'merged', 'hold', 'parked')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.phase'); END;
+CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END;
+CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END;
+CREATE TRIGGER tickets_pr_insert BEFORE INSERT ON tickets
+  WHEN NEW.pr NOT IN ('none', 'open', 'closed')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.pr'); END;
+CREATE TRIGGER tickets_pr_update BEFORE UPDATE OF pr ON tickets
+  WHEN NEW.pr NOT IN ('none', 'open', 'closed')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.pr'); END;
+CREATE TRIGGER tickets_ci_insert BEFORE INSERT ON tickets
+  WHEN NEW.ci NOT IN ('none', 'pending', 'pass', 'fail', 'error')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.ci'); END;
+CREATE TRIGGER tickets_ci_update BEFORE UPDATE OF ci ON tickets
+  WHEN NEW.ci NOT IN ('none', 'pending', 'pass', 'fail', 'error')
+  BEGIN SELECT RAISE(ABORT, 'invalid tickets.ci'); END;
 
 CREATE TABLE jobs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id     INTEGER NOT NULL REFERENCES tickets (id),
-  kind          TEXT NOT NULL CHECK (kind IN ('build', 'review')),
+  kind          TEXT NOT NULL,
   approval_no   INTEGER NOT NULL,
-  cause         TEXT NOT NULL CHECK (cause IN
-                ('approve', 'review-changes', 'ci-failed', 'conflict',
-                 'build-failed', 'no-change', 'ci-passed')),
+  cause         TEXT NOT NULL,
   inputs        TEXT NOT NULL,
-  state         TEXT NOT NULL DEFAULT 'queued'
-                CHECK (state IN ('queued', 'leased', 'succeeded', 'parked')),
-  park_reason   TEXT CHECK (park_reason IN ('budget-env', 'cancelled')),
+  state         TEXT NOT NULL DEFAULT 'queued',
+  park_reason   TEXT,
   gen           INTEGER NOT NULL DEFAULT 0,
   max_gen       INTEGER NOT NULL CHECK (max_gen >= 1),
   token         INTEGER,
@@ -138,8 +168,7 @@ CREATE TABLE jobs (
   expires_at    INTEGER,
   head_at_lease TEXT,
   result        TEXT,
-  outcome       TEXT CHECK (outcome IN
-                ('pushed', 'no-change', 'model-failed', 'approve', 'changes')),
+  outcome       TEXT,
   usage         TEXT,
   created_seq   INTEGER NOT NULL,
   settled_seq   INTEGER,
@@ -157,6 +186,36 @@ CREATE UNIQUE INDEX runner_job ON jobs (runner_id) WHERE state = 'leased';
 -- reviews before builds, then oldest first ('review' sorts after 'build')
 CREATE INDEX waiting_jobs ON jobs (kind DESC, created_seq) WHERE state = 'queued';
 CREATE INDEX expiring ON jobs (expires_at) WHERE state = 'leased';
+CREATE TRIGGER jobs_kind_insert BEFORE INSERT ON jobs
+  WHEN NEW.kind NOT IN ('build', 'review')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.kind'); END;
+CREATE TRIGGER jobs_kind_update BEFORE UPDATE OF kind ON jobs
+  WHEN NEW.kind NOT IN ('build', 'review')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.kind'); END;
+CREATE TRIGGER jobs_cause_insert BEFORE INSERT ON jobs
+  WHEN NEW.cause NOT IN ('approve', 'review-changes', 'ci-failed', 'conflict', 'build-failed', 'no-change', 'ci-passed')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.cause'); END;
+CREATE TRIGGER jobs_cause_update BEFORE UPDATE OF cause ON jobs
+  WHEN NEW.cause NOT IN ('approve', 'review-changes', 'ci-failed', 'conflict', 'build-failed', 'no-change', 'ci-passed')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.cause'); END;
+CREATE TRIGGER jobs_state_insert BEFORE INSERT ON jobs
+  WHEN NEW.state NOT IN ('queued', 'leased', 'succeeded', 'parked')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.state'); END;
+CREATE TRIGGER jobs_state_update BEFORE UPDATE OF state ON jobs
+  WHEN NEW.state NOT IN ('queued', 'leased', 'succeeded', 'parked')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.state'); END;
+CREATE TRIGGER jobs_park_reason_insert BEFORE INSERT ON jobs
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-env', 'cancelled')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.park_reason'); END;
+CREATE TRIGGER jobs_park_reason_update BEFORE UPDATE OF park_reason ON jobs
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-env', 'cancelled')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.park_reason'); END;
+CREATE TRIGGER jobs_outcome_insert BEFORE INSERT ON jobs
+  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'approve', 'changes')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END;
+CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs
+  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'approve', 'changes')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END;
 
 CREATE TABLE runners (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,22 +231,14 @@ CREATE TABLE runners (
 CREATE TABLE events (
   seq           INTEGER PRIMARY KEY AUTOINCREMENT,
   ts            INTEGER NOT NULL,
-  kind          TEXT NOT NULL CHECK (kind IN
-                ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed',
-                 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled',
-                 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported',
-                 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved',
-                 'PrObserved', 'MainObserved',
-                 'BranchAnswered', 'MergeAnswered', 'EffectFailed',
-                 'InvariantViolated')),
+  kind          TEXT NOT NULL,
   actor         TEXT NOT NULL,
   ticket_id     INTEGER,
   job_id        INTEGER,
   dedup         TEXT UNIQUE,
   payload       TEXT NOT NULL,
   actions       TEXT NOT NULL DEFAULT '[]',
-  rejected      TEXT CHECK (rejected IN
-                ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')),
+  rejected      TEXT,
   ticket_after  TEXT,
   config_hash   TEXT NOT NULL
 );
@@ -199,15 +250,19 @@ CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
+CREATE TRIGGER events_kind_insert BEFORE INSERT ON events
+  WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')
+  BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END;
+CREATE TRIGGER events_rejected_insert BEFORE INSERT ON events
+  WHEN NEW.rejected IS NOT NULL AND NEW.rejected NOT IN ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')
+  BEGIN SELECT RAISE(ABORT, 'invalid events.rejected'); END;
 
 CREATE TABLE effects (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind          TEXT NOT NULL CHECK (kind IN
-                ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')),
+  kind          TEXT NOT NULL,
   ticket_id     INTEGER,
   payload       TEXT NOT NULL,
-  state         TEXT NOT NULL DEFAULT 'pending'
-                CHECK (state IN ('pending', 'running', 'done', 'failed', 'dropped')),
+  state         TEXT NOT NULL DEFAULT 'pending',
   attempts      INTEGER NOT NULL DEFAULT 0,
   due           INTEGER NOT NULL,
   error         TEXT,
@@ -223,12 +278,22 @@ CREATE INDEX live_notify ON effects (id) WHERE kind = 'Notify' AND state IN ('pe
 CREATE INDEX reruns ON effects (ticket_id) WHERE kind = 'RerunCi';
 -- failed effects whose effect-failed fault is not raised yet
 CREATE INDEX unraised ON effects (id) WHERE state = 'failed' AND fault_id IS NULL;
+CREATE TRIGGER effects_kind_insert BEFORE INSERT ON effects
+  WHEN NEW.kind NOT IN ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')
+  BEGIN SELECT RAISE(ABORT, 'invalid effects.kind'); END;
+CREATE TRIGGER effects_kind_update BEFORE UPDATE OF kind ON effects
+  WHEN NEW.kind NOT IN ('MergePr', 'UpdateBranch', 'RerunCi', 'ProbeMain', 'Notify', 'PostStatus')
+  BEGIN SELECT RAISE(ABORT, 'invalid effects.kind'); END;
+CREATE TRIGGER effects_state_insert BEFORE INSERT ON effects
+  WHEN NEW.state NOT IN ('pending', 'running', 'done', 'failed', 'dropped')
+  BEGIN SELECT RAISE(ABORT, 'invalid effects.state'); END;
+CREATE TRIGGER effects_state_update BEFORE UPDATE OF state ON effects
+  WHEN NEW.state NOT IN ('pending', 'running', 'done', 'failed', 'dropped')
+  BEGIN SELECT RAISE(ABORT, 'invalid effects.state'); END;
 
 CREATE TABLE faults (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  class         TEXT NOT NULL CHECK (class IN
-                ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve',
-                 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')),
+  class         TEXT NOT NULL,
   subject       TEXT NOT NULL,
   detail        TEXT NOT NULL,
   raised_seq    INTEGER NOT NULL,
@@ -240,6 +305,12 @@ CREATE TABLE faults (
 );
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
+CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')
+  BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
+CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')
+  BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 
 CREATE TABLE schema_migrations (
   version       INTEGER PRIMARY KEY,

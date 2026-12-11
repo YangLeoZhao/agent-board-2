@@ -1,9 +1,10 @@
 // Faults (design §3.12). Each class through the alarm: raised when its condition
 // starts, alerted at 0, 15 and 60 minutes, stopped by an acknowledgement, and
 // resolved when its condition ends. Then the rules of server/faults.ts one by one.
+import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { sha } from "../core/test/fixture.ts";
-import type { FaultClass, FaultRow, TicketRow, Ts } from "../core/types.ts";
+import { FAULT_CLASSES, type FaultClass, type FaultRow, type TicketRow, type Ts } from "../core/types.ts";
 import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
@@ -694,6 +695,24 @@ describe("faultEvents", () => {
     await w.alarm();
     const ep7 = Object.values(w.state.faults).find((f) => f.class === "model-account" && f.subject === "R1" && f.resolved_seq === null)!;
     expect(ep7.detail).toEqual({ runner: 1, note: "kept past refused recovery" });
+  });
+
+  test("design §3.12 fault-class table matches FAULT_CLASSES (#177)", () => {
+    const doc = readFileSync(new URL("../research/v2-tech-design.md", import.meta.url), "utf8");
+    const start = doc.indexOf("\n### 3.12 Fault");
+    const end = doc.indexOf("\n### 3.13 ", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const section = doc.slice(start, end);
+    const tableMatch = /\| Class \| Raised when \| Resolved when \|\n\|---\|---\|---\|\n((?:\|.*\n)+)/.exec(section);
+    expect(tableMatch).not.toBeNull();
+    const docClasses = tableMatch![1]!.trim().split("\n").map((line) => {
+      const m = /^\|\s*`([^`]+)`\s*\|/.exec(line);
+      if (!m) throw new Error(`unexpected §3.12 fault table row: ${line}`);
+      return m[1]!;
+    });
+    expect(new Set(docClasses)).toEqual(new Set(FAULT_CLASSES));
+    expect(docClasses).toEqual([...FAULT_CLASSES]);
   });
 
 });

@@ -20,9 +20,15 @@ export const probe: Probe = {
       ctx.time.pollMs,
     );
     if (started.status === "completed") throw new Error(`ci completed before it could be cancelled: ${started.conclusion}`);
-    const runs: Json[] = must(await ctx.reviewer.runsOfSuite(started.check_suite.id), 200).body.workflow_runs;
-    const run = runs[0];
-    if (!run) throw new Error(`no workflow run for check suite ${started.check_suite.id}`);
+    // The workflow run can lag behind the first check run; wait until GitHub lists it.
+    const run = await waitFor(
+      ctx.clock,
+      `workflow run for check suite ${started.check_suite.id}`,
+      async () => must(await ctx.reviewer.runsOfSuite(started.check_suite.id), 200).body.workflow_runs[0],
+      (r: Json) => r !== undefined,
+      ctx.time.minute,
+      ctx.time.pollMs,
+    );
     const cancel = must(await ctx.reviewer.cancelRun(run.id), 202);
     const done = await ciDone(ctx, p.head);
     return verdict(done.conclusion !== "failure", {

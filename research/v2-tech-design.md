@@ -1153,7 +1153,7 @@ per-call metering returns with an API key (§16).
 
 The schema is `server/schema.sql`. One transaction around `step` is `server/store.ts`.
 
-Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Migrations never rewrite `events`; `rebuild` stays a recovery and log-agreement check, not the upgrade path.
+Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Text enumerations live in `BEFORE INSERT` / `BEFORE UPDATE` triggers (`BEFORE INSERT` only on append-only `events`), so a migration extends an enumeration by dropping and recreating triggers without rebuilding any foreign-key parent or rewriting `events`. Migrations never rewrite `events`; `rebuild` stays a recovery and log-agreement check, not the upgrade path.
 
 ---
 
@@ -1450,7 +1450,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. The cost is §6.5's second ask of the owner, if probe 6 shows a branch update dismisses code-owner approvals |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. Probe 6 (Dec 10, 2026, run 48451353472) showed a clean merge of main into the branch does **not** dismiss an approval (`dismissed: false`, state `APPROVED`, measured on the reviewer App), so a branch update alone does not ask for a second approval |
 | D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
 | D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |

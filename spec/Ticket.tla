@@ -350,7 +350,7 @@ ToOwner ==
                    envs, cnt, mrec, breach>>
 
 FromOwner ==
-    /\ phase = "owner" /\ pr = "open" /\ ci = "pass" /\ ownerOk
+    /\ phase = "owner" /\ pr = "open" /\ ci = "pass" /\ OwnerDone
     /\ Go("queued", FALSE)
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
@@ -485,6 +485,18 @@ OtherClose ==
                    halted, work, envs, nApprove, nEdit, nStop, nHalt, nPush,
                    nAdvance, nRed, nRevoke, mrec, breach>>
 
+\* CODEOWNERS on main changes so an open PR enters or leaves the owner lane
+\* without its head moving. Applied between merge calls, like OwnerRevoke:
+\* GitHub's code-owner rule settles a race with an in-flight merge.
+OwnerLaneChange ==
+    /\ pr = "open" /\ HumanTurn /\ nPush < MaxPush
+    /\ nPush' = nPush + 1
+    /\ ownerLane' = ~ownerLane /\ ownerOk' = FALSE
+    /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
+                   upToDate, revOk, revAt, pinned, slot, halted, work, envs,
+                   nApprove, nEdit, nStop, nHalt, nAdvance, nClose, nRed,
+                   nRevoke, mrec, breach>>
+
 \* Done, or waiting on a human: stuttering here is not a deadlock.
 Wait == (phase \in Rest \/ halted) /\ UNCHANGED vars
 
@@ -501,7 +513,7 @@ Next ==
     \/ Approve \/ Edit \/ Stop \/ Halt \/ Resume \/ OwnerApprove \/ OwnerRevoke
     \/ BuildEnds \/ ReviewEnds \/ CIDone
     \/ Factory \/ Answer
-    \/ OtherPush \/ MainAdvances \/ OtherClose
+    \/ OtherPush \/ MainAdvances \/ OtherClose \/ OwnerLaneChange
     \/ Wait
 
 \* Jobs, CI, GitHub and the factory always answer eventually. Humans and
@@ -509,6 +521,11 @@ Next ==
 Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
         /\ WF_vars(Factory) /\ WF_vars(Answer)
+
+\* Negative control: without fairness on Factory, approved work never settles.
+SpecNoFactory == /\ Init /\ [][Next]_vars
+                 /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+                 /\ WF_vars(Answer)
 
 (* --------------------------- properties --------------------------------- *)
 

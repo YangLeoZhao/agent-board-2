@@ -127,6 +127,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
     { name: "OtherPush", params: [T.HEADS], fn: (s: S, h: Head) => impl.OtherPush(s, h), bound: under("nPush", "MaxPush") },
     plain("MainAdvances", impl.MainAdvances, under("nAdvance", "MaxAdvance")),
     plain("OtherClose", impl.OtherClose, under("nClose", "MaxClose")),
+    plain("OwnerLaneChange", impl.OwnerLaneChange, under("nPush", "MaxPush")),
   ];
 }
 
@@ -222,8 +223,8 @@ describe("Ticket conformance", () => {
     const r = await runConfig(conf);
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
-    expect(ACTIONS).toHaveLength(36);
-    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 36 fire, and no Next
+    expect(ACTIONS).toHaveLength(37);
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 37 fire, and no Next
     expect(r.labels).not.toHaveProperty("Next");
   });
 

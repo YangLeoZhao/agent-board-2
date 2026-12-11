@@ -52,9 +52,12 @@ class MockGitHubHttp {
   ];
   compareDiff = "";
   checkSuiteId = 700;
-  workflowRuns: { id: number; check_suite_id: number }[] = [
-    { id: 900, check_suite_id: 700 },
-    { id: 901, check_suite_id: 701 },
+  commitCheckRuns: { id: number; name: string; status: string; conclusion: string | null; check_suite?: { id: number } }[] = [
+    { id: 1, name: "ci", status: "completed", conclusion: "success", check_suite: { id: 700 } },
+  ];
+  workflowRuns: { id: number; check_suite_id: number; status?: string }[] = [
+    { id: 900, check_suite_id: 700, status: "completed" },
+    { id: 901, check_suite_id: 701, status: "completed" },
   ];
   paginateWorkflowRuns = false;
   paginateComments = false;
@@ -144,7 +147,7 @@ class MockGitHubHttp {
       return send(200, { id: this.reviews.length });
     }
     if (req.method === "GET" && url.includes("/check-runs") && url.includes("/commits/")) {
-      return send(200, { check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }] });
+      return send(200, { check_runs: this.commitCheckRuns });
     }
     if (req.method === "GET" && url.includes("/commits/") && url.endsWith("/status")) {
       return send(200, { statuses: [{ id: 999, context: "ext-status", state: "failure" }] });
@@ -217,27 +220,27 @@ class MockGitHubHttp {
       const id = Number(url.split("/").pop());
       if (id === 999) return send(404, { message: "Not Found (commit status id)" });
       if (id === 998) return send(404, { message: "Not Found (unknown / permission error)" });
-      if (id === 12) return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
-      if (id === 13) return send(200, { id, head_sha: HEAD_SHA, status: "in_progress", conclusion: null, check_suite: { id: 702 } });
-      if (id === 15) return send(200, { id, head_sha: HEAD_SHA, status: "queued", conclusion: null, check_suite: { id: 704 } });
-      if (id === 16) return send(200, { id, head_sha: "f".repeat(40), status: "in_progress", conclusion: null, check_suite: { id: 705 } });
-      if (id === 14) return send(200, { id, head_sha: "f".repeat(40), status: "completed", conclusion: "failure", check_suite: { id: 703 } });
-      return send(200, { id, head_sha: HEAD_SHA, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
+      if (id === 12) return send(200, { id, name: "lint", head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
+      if (id === 13) return send(200, { id, name: "build", head_sha: HEAD_SHA, status: "in_progress", conclusion: null, check_suite: { id: 702 } });
+      if (id === 15) return send(200, { id, name: "unit", head_sha: HEAD_SHA, status: "queued", conclusion: null, check_suite: { id: 704 } });
+      if (id === 16) return send(200, { id, name: "other", head_sha: "f".repeat(40), status: "in_progress", conclusion: null, check_suite: { id: 705 } });
+      if (id === 14) return send(200, { id, name: "other", head_sha: "f".repeat(40), status: "completed", conclusion: "failure", check_suite: { id: 703 } });
+      return send(200, { id, name: "ci", head_sha: HEAD_SHA, status: "completed", conclusion: "failure", check_suite: { id: this.checkSuiteId } });
     }
     if (req.method === "GET" && url.startsWith("/repos/o/r/actions/runs?")) {
       if (this.paginateWorkflowRuns) {
         if (!url.includes("page=2")) {
           return send(200, {
             workflow_runs: [
-              { id: 901, check_suite_id: 701 },
-              { id: 902, check_suite_id: 702 },
-              { id: 903, check_suite_id: 703 },
+              { id: 901, check_suite_id: 701, status: "completed" },
+              { id: 902, check_suite_id: 702, status: "completed" },
+              { id: 903, check_suite_id: 703, status: "completed" },
             ],
           }, {
             link: `<${this.url}/repos/o/r/actions/runs?head_sha=${HEAD_SHA}&page=2>; rel="next"`,
           });
         }
-        return send(200, { workflow_runs: [{ id: 900, check_suite_id: this.checkSuiteId }] });
+        return send(200, { workflow_runs: [{ id: 900, check_suite_id: this.checkSuiteId, status: "completed" }] });
       }
       return send(200, { workflow_runs: this.workflowRuns });
     }
@@ -522,6 +525,51 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
 
     // Empty runs list is a no-op.
     await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [] })).resolves.toBeUndefined();
+  });
+
+  test("rerunCi follows probe 09: newer same-name queued/in-progress check run or non-completed workflow run succeeds with no POST (#170)", async () => {
+    const { adapter, mock } = await setup();
+
+    // Case 1 (probe 09 shape): named run 10 stays completed/failure, while a newer check run
+    // with the same name ("ci") and same check_suite (700) on HEAD_SHA is queued (workflow run
+    // still listed as completed so this specifically exercises the newer-check-run branch).
+    mock.commitCheckRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 20, name: "ci", status: "queued", conclusion: null, check_suite: { id: 700 } },
+    ];
+    mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "completed" }];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
+
+    // Same with newer check run in_progress in the same check_suite.
+    mock.commitCheckRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 21, name: "ci", status: "in_progress", conclusion: null, check_suite: { id: 700 } },
+    ];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
+
+    // Case 2 (workflow run still in_progress): named run 10 is completed/failure and latest
+    // same-name check run is also completed/failure, but the workflow run on HEAD_SHA is
+    // in_progress (probe 09: same id & check_suite_id, status: "in_progress", POST would 403).
+    mock.commitCheckRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+    ];
+    mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "in_progress" }];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"))).toHaveLength(0);
+
+    // Case 3 (unrelated workflow): a queued check run with the same name ("ci") in a DIFFERENT
+    // check_suite (799) must NOT suppress rerunning failed suite 700.
+    mock.commitCheckRuns = [
+      { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+      { id: 30, name: "ci", status: "queued", conclusion: null, check_suite: { id: 799 } },
+    ];
+    mock.workflowRuns = [{ id: 900, check_suite_id: 700, status: "completed" }];
+    await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+    const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
+    expect(reruns).toHaveLength(1);
+    expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
   });
 
   test("postStatus sets phase-specific commit status, ignores forged marker from another user, paginates comments, and is idempotent", async () => {

@@ -105,6 +105,7 @@ describe("pr", () => {
         steps.push(s);
       },
       mint: () => Promise.reject(new Error("not used")),
+      gitPush: () => Promise.reject(new Error("not used")),
     };
     return { gh, ctx, steps };
   }
@@ -227,7 +228,7 @@ describe("waits take their time from ctx.time", () => {
     close = gh.close;
     const fc = fakeClock(limitMs);
     const api = rest(client(gh.url, "reviewer", "t", []), "o/r");
-    const ctx: Ctx = { repo: "o/r", run: "x", builder: api, reviewer: api, clock: fc.clock, time, defer: () => {}, mint: () => Promise.reject(new Error("not used")) };
+    const ctx: Ctx = { repo: "o/r", run: "x", builder: api, reviewer: api, clock: fc.clock, time, defer: () => {}, mint: () => Promise.reject(new Error("not used")), gitPush: () => Promise.reject(new Error("not used")) };
     return { ctx, fc };
   };
   const between = (n: number, lo: number, hi: number) => {
