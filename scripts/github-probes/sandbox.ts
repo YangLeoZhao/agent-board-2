@@ -29,6 +29,7 @@ export function rest(c: Client, repo: string) {
       }),
     tree: (sha: string) => c.call("GET", `${r}/git/trees/${sha}?recursive=1`),
     commit: (sha: string) => c.call("GET", `${r}/git/commits/${sha}`),
+    repoCommit: (sha: string) => c.call("GET", `${r}/commits/${sha}`),
     compare: (base: string, head: string) => c.call("GET", `${r}/compare/${base}...${head}`),
     mergeBranch: (base: string, head: string) => c.call("POST", `${r}/merges`, { base, head }),
     openPr: (branch: string, title: string) =>
@@ -77,6 +78,8 @@ export interface Ctx {
   time: { pollMs: number; minute: number };
   // Another installation token, revoked after the probe.
   mint(app: "builder" | "reviewer", scope: Scope): Promise<{ rest: Rest; grant: Json }>;
+  // Clones `branch`, commits `files`, and runs `git push` as the builder App (token never in argv/URL/output).
+  gitPush(branch: string, files: Record<string, string>): Promise<{ exitCode: number; output: string }>;
 }
 
 export interface Outcome {

@@ -14,5 +14,9 @@ import { probe as p12 } from "./12-token-scope.ts";
 import { probe as p13 } from "./13-cancelled-not-failure.ts";
 import { probe as p14 } from "./14-conversation-resolution.ts";
 import { probe as p15 } from "./15-github-owner-path.ts";
+import { probe as p16 } from "./16-merge-already-merged.ts";
+import { probe as p17 } from "./17-git-push-workflow.ts";
 
-export const PROBES: readonly Probe[] = [p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15];
+export const PROBES: readonly Probe[] = [
+  p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15, p16, p17,
+];
