@@ -89,6 +89,8 @@ export class SimGitHub implements GitHubPort {
 
   // Chaos injection knobs: active during the random phase, turned off during drain.
   chaos = true;
+  // Optional hook called after observePr builds the observation (used to inject a halt between read and merge).
+  onObservePr: ((pr: number) => Promise<void>) | null = null;
   outageUntil: Ts = 0;
   failRate = 0.08;
   loseMergeResponseRate = 0.12;
@@ -242,7 +244,9 @@ export class SimGitHub implements GitHubPort {
       // Sometimes the pushed commit's CI has already passed when the factory reads it.
       if (this.rng.bool(0.5)) this.ciComplete(pr, "pass");
     }
-    return this.observationOf(pr);
+    const obs = this.observationOf(pr);
+    if (this.onObservePr !== null) await this.onObservePr(pr_number);
+    return obs;
   }
 
   async observeMain(): Promise<EventPayloads["MainObserved"]> {
@@ -467,12 +471,12 @@ export class SimGitHub implements GitHubPort {
     return true;
   }
 
-  // Flip whether a PR touches owner-lane files, always with a new head: spec/Ticket.tla changes
-  // ownerLane only at BuildPush and OtherPush. A CODEOWNERS change on main under an unchanged head
-  // makes the factory merge without the owner (issue #112, seed 318); the unchanged-head toggle
-  // returns when the spec models it.
+  // Flip whether a PR touches owner-lane files without changing its head (e.g. a CODEOWNERS edit on main).
   toggleOwnerLane(pr: SimPr): boolean {
-    return this.otherPush(pr, { ownerLane: !pr.owner_lane });
+    if (pr.state !== "open") return false;
+    pr.owner_lane = !pr.owner_lane;
+    if (!pr.owner_lane) pr.owner_review = null;
+    return true;
   }
 
   otherPush(pr: SimPr, opts: { ownerLane?: boolean; upToDate?: boolean } = {}): boolean {
