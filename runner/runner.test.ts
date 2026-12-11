@@ -1532,6 +1532,17 @@ describe("the model account", () => {
     ["real-shaped, - as \\u002D in a percent-encoded URL", REAL, encodeURIComponent(REAL.replace(/-/g, "\\u002D"))],
   ];
 
+  // Search both the JSON wire form and every parsed string value: JSON.stringify
+  // double-escapes backslashes, which would hide a \u-escaped token in a report string.
+  const collectStrings = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) collectStrings(x, out);
+    else if (v !== null && typeof v === "object") for (const x of Object.values(v)) collectStrings(x, out);
+    return out;
+  };
+  const reportsHoldToken = (reports: unknown, token: string): boolean =>
+    holdsToken(JSON.stringify(reports), token) || collectStrings(reports).some((s) => holdsToken(s, token));
+
   // Encoding and searching are the host's, after the copy-out: one form per
   // path (a tree, a note) comes out of a machine, the rest run on the host.
   type Run = (w: World, opts: { runner: Record<string, string> }) => Promise<number>;
@@ -1543,7 +1554,7 @@ describe("the model account", () => {
     expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything(), leak: true });
     expect(w.head(BRANCH)).toBeNull();
     expect(w.pulls).toEqual([]);
-    expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
+    expect(reportsHoldToken(w.reports, token)).toBe(false);
     expect(holdsToken(w.log.join("\n"), token)).toBe(false);
   };
   const noteHolds = async (run: Run, token: string, form: string) => {
@@ -1552,9 +1563,16 @@ describe("the model account", () => {
     await run(w, { runner: leaky(w, token) });
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(w.head(BRANCH)).toBeNull();
-    expect(holdsToken(JSON.stringify(w.reports), token)).toBe(false);
+    expect(reportsHoldToken(w.reports, token)).toBe(false);
     expect(holdsToken(w.log.join("\n"), token)).toBe(false);
   };
+
+  test("reportsHoldToken catches a \\u-escaped token in a report string that JSON.stringify hides", () => {
+    const escaped = [...REAL].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+    const planted = [{ job: 1, token: 1, result: { note: `leaked: ${escaped}` } }];
+    expect(holdsToken(JSON.stringify(planted), REAL)).toBe(false);
+    expect(reportsHoldToken(planted, REAL)).toBe(true);
+  });
 
   test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form), T);
   test.each(onHost)("a tree that holds the token %s is not committed, and nothing reported holds it [local]", (_, token, form) => treeHolds((w, o) => runLocal(w, o), token, form), T);
