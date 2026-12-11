@@ -43,15 +43,15 @@ bucket_name = "agent-board-2-exports"
 # the store's listing, which every name here must match before deploying.
 [[secrets_store_secrets]]
 binding = "BUILDER_APP_KEY"
-store_id = "STORE_ID"
+store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "builder-app-key"
 
 [[secrets_store_secrets]]
 binding = "REVIEWER_APP_KEY"
-store_id = "STORE_ID"
+store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "reviewer-app-key"
 
 [[secrets_store_secrets]]
 binding = "WEBHOOK_SECRET"
-store_id = "STORE_ID"
+store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "factory-webhook-secret"
