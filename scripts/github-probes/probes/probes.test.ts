@@ -119,7 +119,16 @@ describe("07 merge a branch", () => {
   test("a new commit at once and a distinct answer for a conflict passes", async () => {
     const o = await run(7);
     expect(o.status).toBe("pass");
-    expect(o.observed).toMatchObject({ clean: { status: 201, commit_read: 200 }, nothing_to_merge: { status: 204 }, conflict: { status: 409 } });
+    expect(o.observed).toMatchObject({
+      clean: { status: 201, commit_read: 200, committer_login: "web-flow", verified: true },
+      nothing_to_merge: { status: 204 },
+      conflict: { status: 409 },
+      invalid: { status: 422 },
+    });
+  });
+  test("a merge commit without web-flow committer or unverified fails", async () => {
+    expect((await run(7, { mergeCommitCommitter: "builder[bot]" })).status).toBe("fail");
+    expect((await run(7, { mergeCommitVerified: false })).status).toBe("fail");
   });
   test("a conflict answered as a success fails", async () => expect((await run(7, { conflictAnswer: 204 })).status).toBe("fail"));
   test("a merge commit not readable at once fails", async () => expect((await run(7, { mergeCommitLate: true })).status).toBe("fail"));
@@ -238,6 +247,11 @@ describe("13 cancelled run", () => {
     expect(o.status).toBe("pass");
     expect(o.observed).toMatchObject({ cancel: 202, conclusion: "cancelled" });
   });
+  test("waits when the workflow run lags behind the first check run", async () => {
+    const o = await run(13, { suiteRunHiddenReads: 3 });
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ cancel: 202, conclusion: "cancelled" });
+  });
   test("a cancelled run concluding failure fails", async () =>
     expect((await run(13, { cancelConcludes: "failure" })).status).toBe("fail"));
   test("a run that finished before the cancel is an error, not a pass", async () => {
@@ -307,6 +321,30 @@ describe("15 .github/ is an owner path", () => {
     expect(await run(15, { workflowsWritable: true })).toMatchObject({ status: "pass", observed: { workflow_write: { status: 201 } } }));
   test("any other answer to the merge is an error", async () => {
     for (const status of [401, 409, 422]) await rejects(15, off("PUT", MERGE, status));
+  });
+});
+
+describe("16 merge already-merged PR", () => {
+  test("records the second merge refusal and confirms PR stays merged", async () => {
+    const o = await run(16);
+    expect(o.status).toBe("answered");
+    expect(o.observed).toMatchObject({
+      first: { status: 200 },
+      again: { status: 405 },
+      merged: true,
+      state: "closed",
+    });
+  });
+});
+
+describe("17 git push workflow file", () => {
+  test("passes when git push of a workflow file by the builder App is refused", async () => {
+    const o = await run(17);
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ exit_code: 1 });
+  });
+  test("fails if the builder App can git push a workflow file", async () => {
+    expect((await run(17, { gitPushWorkflowAllowed: true })).status).toBe("fail");
   });
 });
 

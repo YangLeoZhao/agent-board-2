@@ -12,20 +12,37 @@ export const probe: Probe = {
     judge(merged, "mergeBranch");
     const commit = merged.status === 201 ? await ctx.builder.commit(merged.body.sha) : null;
     const parents: string[] = commit?.status === 200 ? commit.body.parents.map((x: Json) => x.sha) : [];
+    const repoCommit = merged.status === 201 ? await ctx.reviewer.repoCommit(merged.body.sha) : null;
+    const committerLogin: string | null = repoCommit?.status === 200 ? (repoCommit.body?.committer?.login ?? null) : null;
+    const verified: boolean | null =
+      repoCommit?.status === 200 ? (repoCommit.body?.commit?.verification?.verified ?? null) : null;
     // Recorded for the adapter, not asserted: a second merge with nothing left to bring in.
     const again = await ctx.builder.mergeBranch(clean.name, "main");
     const conflicted = await ctx.builder.mergeBranch(conflict.name, "main");
     const conflictRefused = judge(conflicted, "mergeBranch") === "refused";
+    // Empty `head` triggers a 422 validation error, distinct from a 409 conflict.
+    const invalid = await ctx.builder.mergeBranch(clean.name, "");
     return verdict(
       // A clean merge that answered 204 has no commit to read, so its parents are empty.
       parents.includes(main) &&
         parents.includes(clean.head) &&
-        conflictRefused,
+        committerLogin === "web-flow" &&
+        verified === true &&
+        conflictRefused &&
+        invalid.status === 422,
       {
         main,
-        clean: { ...answer(merged), sha: merged.body?.sha ?? null, commit_read: commit?.status ?? null, parents },
+        clean: {
+          ...answer(merged),
+          sha: merged.body?.sha ?? null,
+          commit_read: commit?.status ?? null,
+          parents,
+          committer_login: committerLogin,
+          verified,
+        },
         nothing_to_merge: answer(again),
         conflict: answer(conflicted),
+        invalid: answer(invalid),
       },
     );
   },

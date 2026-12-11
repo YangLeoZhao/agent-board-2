@@ -1,11 +1,64 @@
 // Runs probes one after another against the sandbox. Each probe signs in afresh,
 // its cleanup runs whatever happened, and results.json is rewritten after every
 // probe, so a probe that throws, or a run that dies, keeps what came before.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { type App, type Exchange, type Minted, type Scope, mint, must } from "./github.ts";
 import { type Ctx, type Outcome, type Probe, realClock, rest } from "./sandbox.ts";
 import { scrub } from "./scrub.ts";
+
+const execFileAsync = promisify(execFile);
+
+async function runGitPush(
+  repo: string,
+  branch: string,
+  files: Record<string, string>,
+  token: string,
+  secrets: readonly string[],
+): Promise<{ exitCode: number; output: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "probe-git-"));
+  const askpass = join(dir, "askpass.sh");
+  const work = join(dir, "repo");
+  try {
+    writeFileSync(
+      askpass,
+      `#!/bin/sh\ncase "$1" in\n  *Username*) printf 'x-access-token\\n' ;;\n  *) printf '%s\\n' "$PROBE_GIT_TOKEN" ;;\nesac\n`,
+    );
+    chmodSync(askpass, 0o700);
+    const env = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: askpass,
+      PROBE_GIT_TOKEN: token,
+    };
+    const git = (args: string[], cwd?: string) =>
+      execFileAsync("git", args, { cwd, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
+    await git(["clone", "--depth=1", "--branch", branch, `https://github.com/${repo}.git`, work]);
+    await git(["config", "user.name", "github-probes"], work);
+    await git(["config", "user.email", "github-probes@users.noreply.github.com"], work);
+    for (const [rel, text] of Object.entries(files)) {
+      const full = join(work, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, text);
+    }
+    await git(["add", "-A"], work);
+    await git(["commit", "-m", "probe: git push"], work);
+    try {
+      const { stdout, stderr } = await git(["push", "origin", `HEAD:refs/heads/${branch}`], work);
+      return { exitCode: 0, output: scrub(`${stdout}${stderr}`.trim(), secrets) };
+    } catch (e: unknown) {
+      const err = e as { code?: unknown; stdout?: string; stderr?: string; message?: string };
+      const exitCode = typeof err.code === "number" ? err.code : 1;
+      const raw = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim() || err.message || "git push failed";
+      return { exitCode, output: scrub(raw, secrets) };
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 export interface Config {
   api: string;
@@ -67,11 +120,13 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
       finished: "",
     };
     try {
+      const builderMinted = await signIn("builder", repoOnly);
+      const reviewerMinted = await signIn("reviewer", repoOnly);
       const ctx: Ctx = {
         repo: cfg.repo,
         run: cfg.run,
-        builder: rest((await signIn("builder", repoOnly)).client, cfg.repo),
-        reviewer: rest((await signIn("reviewer", repoOnly)).client, cfg.repo),
+        builder: rest(builderMinted.client, cfg.repo),
+        reviewer: rest(reviewerMinted.client, cfg.repo),
         clock: realClock,
         time: { pollMs: 3000, minute: 60_000 },
         defer: (step) => {
@@ -81,6 +136,7 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
           const m = await signIn(app, scope);
           return { rest: rest(m.client, cfg.repo), grant: m.grant };
         },
+        gitPush: (branchName, files) => runGitPush(cfg.repo, branchName, files, builderMinted.token, secrets),
       };
       const outcome = await probe.run(ctx);
       result.status = outcome.status;
@@ -109,7 +165,11 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
     writeFileSync(join(cfg.out, "fixtures", `${probe.name}.json`), json(log));
     writeFileSync(join(cfg.out, "results.json"), json({ repo: cfg.repo, run: cfg.run, results }));
     const problems = [result.error, ...result.cleanup].filter((x) => x !== null).join("; ");
-    cfg.log(scrub(`${probe.name}: ${result.status}${problems ? ` (${problems})` : ""}`, secrets));
+    const detail =
+      (result.status === "answered" || result.status === "fail") && result.observed !== null
+        ? ` ${JSON.stringify(result.observed)}`
+        : "";
+    cfg.log(scrub(`${probe.name}: ${result.status}${problems ? ` (${problems})` : ""}${detail}`, secrets));
   }
   return results;
 }
