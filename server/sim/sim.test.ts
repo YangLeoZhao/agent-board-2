@@ -113,6 +113,27 @@ const PLANTS: readonly Plant[] = [
     ["core/ticket.ts", [["OwnerDone(s) && !s.halted)) return null;", "OwnerDone(s))) return null;"]]]],
   ["a lease granted while halted", "core/step.ts",
     [["need(r!.enabled && !r!.limited && !c.factory.halted);", "need(r!.enabled && !r!.limited);"]], /^HaltGates: .* granted a lease/, 10, 2],
+  // #120 remaining: rebuild at each restart, queue order, stale heartbeats, halt between read & call, edit-and-re-approve, one answer per effect.
+  ["a heartbeat writing a logged column (caught at restart rebuild)", "server/do.ts",
+    [['this.x.db.exec("UPDATE jobs SET expires_at = ? WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);',
+      'this.x.db.exec("UPDATE jobs SET expires_at = ?, leased_at = COALESCE(leased_at, 0) + 1 WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);']],
+    /^RebuildIdentical: table jobs differs/, 40, 1],
+  ["a LIFO merge queue (nextHolder picks newest instead of oldest)", "core/queue.ts",
+    [["return holder === null ? (queue[0] ?? null) : null;", "return holder === null ? (queue[queue.length - 1] ?? null) : null;"]],
+    /^QueueOrder/, 50, 1],
+  ["a stale heartbeat accepted by the server", "server/do.ts",
+    [['if (j === undefined || j.state !== "leased" || j.token !== token || j.runner_id !== runner || now >= deadline(j)) return false;',
+      'if (j === undefined || j.runner_id !== runner) return false;']],
+    /^NoStaleAccept: .*stale heartbeat/, 40, 1],
+  ["a halt between MergePr's reading and its merge call (only the post-read halt guard removed)", "server/effects.ts",
+    [["if (halted(x)) throw new Deferred(x.clock.now());", "/* planted */"]],
+    /^NoHaltBreach/, 60, 1],
+  ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
+    [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
+    /ReviewedMerge/, 120, 1],
+  ["an effect answer applied without its dedup key", "server/effects.ts",
+    [["dedup: dedupOf(e.id)", "dedup: null"]],
+    /^EffectAnswerDedup/, 10, 1],
 ];
 
 function sim(dir: string, ...args: string[]): string {
