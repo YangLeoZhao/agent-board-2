@@ -1,0 +1,65 @@
+// The real world's outside commands, checked without running them: each one the scenarios
+// would make on the Mac, against GitHub and launchd, is recorded and compared here.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, expect, test } from "vitest";
+import { parseArgs } from "./main.ts";
+import { LABEL as INSTALLED } from "../../runner/launchd.ts";
+import { LABEL, PLIST, RealWorld } from "./real.ts";
+
+const clone = mkdtempSync(join(tmpdir(), "real-test-"));
+afterAll(() => rmSync(clone, { recursive: true, force: true }));
+const calls: string[] = [];
+const w = new RealWorld({
+  url: "https://factory.example", token: "fake-owner-token", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}",
+  exec: (cmd, args) => (calls.push([cmd, ...args].join(" ")), "abc"), log: () => {},
+});
+
+test("GitHub: a person's push, approval, close and merge, as Leo through gh and git", async () => {
+  calls.length = 0;
+  await w.push("factory/T3-1", { "a.txt": "a\n", "b.txt": null }, "a person's commit");
+  expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("a\n");
+  await w.approvePr(7);
+  await w.closePr(7);
+  await w.mergePr(7);
+  expect(calls).toEqual([
+    `git -C ${clone} fetch -q origin +refs/heads/factory/T3-1:refs/remotes/origin/factory/T3-1`,
+    `git -C ${clone} checkout -q -B factory/T3-1 origin/factory/T3-1`,
+    `git -C ${clone} add -A`,
+    `git -C ${clone} commit -q -m a person's commit`,
+    `git -C ${clone} push -q origin HEAD:refs/heads/factory/T3-1`,
+    `git -C ${clone} rev-parse HEAD`,
+    "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE",
+    "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash --jq .sha",
+  ]);
+});
+
+test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {
+  calls.length = 0;
+  await w.killRunner();
+  await w.startRunner();
+  await w.restartServer();
+  expect(LABEL).toBe(INSTALLED);
+  expect(calls).toEqual([
+    `sudo launchctl kill SIGKILL system/${LABEL}`,
+    `sudo launchctl bootout system/${LABEL}`,
+    `sudo launchctl bootstrap system ${PLIST}`,
+    "npx --yes wrangler@4.116.0 deploy",
+  ]);
+});
+
+test("the real model is given the words, and where its CI rule goes; nothing else of the scripted plan", () => {
+  expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" }, ci: "fail" }] })).toBe(
+    'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `fail`.\n',
+  );
+  expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" } }] })).toBe("Add a file.\n\n");
+});
+
+test("the command line picks scenarios and rounds", () => {
+  expect(parseArgs(["all", "--times", "3"])).toEqual({ ids: ["6.1", "6.2", "6.3", "6.4", "6.5", "6.6", "6.7", "6.8", "6.9"], times: 3 });
+  expect(parseArgs(["6.1", "6.8"])).toEqual({ ids: ["6.1", "6.8"], times: 1 });
+  expect(() => parseArgs(["6.10"])).toThrow("unknown: 6.10");
+  expect(() => parseArgs(["all", "bogus"])).toThrow("unknown: bogus");
+});

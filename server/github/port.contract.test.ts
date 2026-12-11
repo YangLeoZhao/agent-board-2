@@ -12,6 +12,7 @@ import { SimGitHub } from "../sim/github.ts";
 import { Rng } from "../sim/rng.ts";
 import { AppAuth } from "./auth.ts";
 import { GitHubAdapter } from "./calls.ts";
+import { createGitFakeFixture } from "../../scripts/e2e/port-fixture.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -197,6 +198,7 @@ async function createAdapterFixture(): Promise<PortFixture> {
 describe.each([
   ["GitHubAdapter (mocked HTTP)", createAdapterFixture],
   ["SimGitHub (issue #17 fake)", createSimFixture],
+  ["GitHubAdapter against the git-backed fake (scripts/e2e)", createGitFakeFixture],
 ])("GitHubPort behavioural contract: %s", (_name, make) => {
   test("observePr and observeMain return consistent readings", async () => {
     const f = await make();
