@@ -452,7 +452,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       } else if (sub < 0.60 && approvedOwnerPrs.length > 0) {
         github.ownerRevoke(rng.pick(approvedOwnerPrs));
       } else if (sub < 0.68 && openPrs.length > 0) {
-        // Flip an open PR's owner lane, with a new head (issue #112).
+        // Flip an open PR's owner lane under an unchanged head (CODEOWNERS change on main).
         github.toggleOwnerLane(rng.pick(openPrs));
       } else if (sub < 0.78) {
         const red = rng.bool(0.32);

@@ -814,6 +814,41 @@ describe("rejections", () => {
   });
 });
 
+describe("owner lane change under unchanged head (#112)", () => {
+  test("a queued PR that becomes owner-lane without head moving waits on the owner, and re-queues if owner-lane clears", () => {
+    const run = new Run();
+    const t1 = run.create("T1");
+    const t2 = run.create("T2");
+    // Hold the merge slot with t1 so t2 stays in queued.
+    run.toReview(t1, sha("a1"));
+    run.toReview(t2, sha("b1"));
+    run.lease(t1);
+    run.review(t1, "approve");
+    expect(run.ticket(t1)).toMatchObject({ phase: "merge", slot: true });
+    run.lease(t2);
+    run.review(t2, "approve");
+    expect(run.ticket(t2)).toMatchObject({ phase: "queued", owner_lane: false, owner_ok: false, head_sha: sha("b1") });
+
+    // CODEOWNERS on main changes: same head H, owner_lane = true, no owner approval.
+    const r1 = run.send("PrObserved", run.read(t2, { head_sha: sha("b1"), owner_lane: true, owner_review: null }));
+    expect(r1.actions).toEqual(["OwnerLaneChange", "ToOwner"]);
+    expect(run.ticket(t2)).toMatchObject({ phase: "owner", owner_lane: true, owner_ok: false, head_sha: sha("b1") });
+
+    // Even when t1 finishes merging and frees the slot, t2 must stay waiting on the owner.
+    run.send("PrObserved", run.read(t1));
+    run.send("MergeAnswered", { ticket: t1, outcome: "merged", merge_sha: sha("m1"), observation: null });
+    expect(run.ticket(t1).phase).toBe("merged");
+    expect(run.ticket(t2).phase).toBe("owner");
+
+    // If CODEOWNERS changes again so t2 is no longer owner-lane, it leaves owner and gets the slot.
+    const r2 = run.send("PrObserved", run.read(t2, { head_sha: sha("b1"), owner_lane: false, owner_review: null }));
+    expect(r2.actions).toContain("OwnerLaneChange");
+    expect(r2.actions).toContain("FromOwner");
+    expect(r2.actions).toContain("SlotGrant");
+    expect(run.ticket(t2)).toMatchObject({ phase: "merge", slot: true, owner_lane: false });
+  });
+});
+
 describe("waitingOn: every row of the design's table", () => {
   // A ticket with an open PR, and its build job; each case changes what it needs.
   const run = new Run();

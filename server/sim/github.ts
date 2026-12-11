@@ -471,12 +471,12 @@ export class SimGitHub implements GitHubPort {
     return true;
   }
 
-  // Flip whether a PR touches owner-lane files, always with a new head: spec/Ticket.tla changes
-  // ownerLane only at BuildPush and OtherPush. A CODEOWNERS change on main under an unchanged head
-  // makes the factory merge without the owner (issue #112, seed 318); the unchanged-head toggle
-  // returns when the spec models it.
+  // Flip whether a PR touches owner-lane files without changing its head (e.g. a CODEOWNERS edit on main).
   toggleOwnerLane(pr: SimPr): boolean {
-    return this.otherPush(pr, { ownerLane: !pr.owner_lane });
+    if (pr.state !== "open") return false;
+    pr.owner_lane = !pr.owner_lane;
+    if (!pr.owner_lane) pr.owner_review = null;
+    return true;
   }
 
   otherPush(pr: SimPr, opts: { ownerLane?: boolean; upToDate?: boolean } = {}): boolean {

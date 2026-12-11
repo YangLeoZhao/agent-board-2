@@ -39,7 +39,7 @@ describe("simulation harness", () => {
     }
   });
 
-  it("passes 1,000 seeds and fires all 36 Ticket actions", async () => {
+  it("passes 1,000 seeds and fires all 37 Ticket actions", async () => {
     const summary = await runSeeds(1000);
     expect(summary.seeds).toBe(1000);
     expect(summary.missingActions).toEqual([]);

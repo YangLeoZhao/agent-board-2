@@ -73,7 +73,7 @@ export type TicketAction =
   | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "CIDone"
   | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
   | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "PrClosed"
-  | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose";
+  | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose" | "OwnerLaneChange";
 export type TicketArg = T.Head | T.CiResult | T.UpdateOutcome;
 export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 
@@ -430,6 +430,7 @@ class Ctx {
         t = { ...t, owner_review_sha: x.reading?.action === "OwnerApprove" ? x.reading.sha : null };
         break;
       case "OwnerRevoke":
+      case "OwnerLaneChange":
         t = { ...t, owner_review_sha: null };
         break;
       case "BuildPush":
