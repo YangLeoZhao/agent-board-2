@@ -963,6 +963,49 @@ describe("owner lane change under unchanged head (#112)", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "merge", head_sha: h1 });
   });
 
+  test("a lagging rework BuildPush during a red-main halt keeps ci_red, so a stale failure on a behind head updates (#190)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("b0a208c");
+    const h2 = sha("2e0cea3");
+    run.approve(t);
+    run.lease(t);
+    run.push(t, h1);
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    const j3 = run.jobOf(t);
+
+    // Main is observed red (m0) while the rework build runs. Its push is read back lagging on h1, in a
+    // reading that already shows fixed main m1: whether h2 is on m0 or m1 is unknown until GitHub catches up.
+    run.send("MainObserved", { main_sha: sha("m0"), ci: "fail" });
+    const staleObs = run.read(t, { head_sha: h1, diff_fp: fp("h1"), main_sha: sha("m1"), ci: { sha: h1, state: "pass", runs: [1] } });
+    const rPush = run.send("JobReported", {
+      job: j3.id,
+      token: j3.token!,
+      runner: 1,
+      result: { pushed: h2, pr_number: run.ticket(t).pr_number!, failed_step: null, note: null, usage: null },
+      observation: staleObs,
+      diff: null,
+    });
+    expect(rPush.actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h2, ci: "pending", ci_red: true, observed_at: null });
+
+    // The owner resumes. GitHub catches up: h2 was built on red m0 (behind m1) and its stale run failed.
+    run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+    run.send("Resumed", {});
+    const rCaughtUp = run.send("PrObserved", run.read(t, {
+      head_sha: h2,
+      diff_fp: fp("h2"),
+      main_sha: sha("m1"),
+      behind_by: 1,
+      ci: { sha: h2, state: "fail", runs: [905] },
+    }));
+    expect(rCaughtUp.actions).toEqual(["MainAdvances", "CIDone"]);
+    expect(kinds(rCaughtUp)).toEqual(["UpdateBranch"]);
+  });
+
   test("early rollback to pre-push head is recognized as OtherPush once the lag window expires (#190)", () => {
     const run = new Run();
     const t = run.create();
