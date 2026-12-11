@@ -39,14 +39,26 @@ describe("simulation harness", () => {
     }
   });
 
-  it("passes 1,000 seeds and fires all 37 Ticket actions", async () => {
-    const summary = await runSeeds(1000);
-    expect(summary.seeds).toBe(1000);
-    expect(summary.missingActions).toEqual([]);
+  // Seeds 1..1,000 in four chunks, each under its own timeout: one test for all 1,000 ran
+  // 235-285 s of a 300 s limit on CI's runners and timed out on a busy one (#191).
+  const CHUNK = 250;
+  const fired = new Map<string, number>();
+  let seeds = 0;
+  for (let start = 1; start <= 1000; start += CHUNK) {
+    it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
+      const summary = await runSeeds(CHUNK, { startSeed: start });
+      expect(summary.seeds).toBe(CHUNK);
+      for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
+      seeds += CHUNK;
+    }, 300_000);
+  }
+
+  it("fires all 37 Ticket actions across the 1,000 seeds", () => {
+    expect(seeds).toBe(1000);
     for (const a of TICKET_ACTIONS) {
-      expect(summary.actions[a], `Ticket action ${a} fired 0 times`).toBeGreaterThan(0);
+      expect(fired.get(a) ?? 0, `Ticket action ${a} fired 0 times`).toBeGreaterThan(0);
     }
-  }, 300_000);
+  });
 });
 
 // Planted bugs (issue 09, and #111): each is applied to a copy of core/ and server/, never to the tree
