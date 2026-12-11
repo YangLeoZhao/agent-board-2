@@ -953,7 +953,10 @@ function apply(c: Ctx): void {
       if (o !== null && c.ticket(t.id).pr === "open") {
         need(c.ticket(t.id).pr_number === o.pr_number, "invalid");
         if (lagging) {
-          c.tickets[t.id] = { ...c.ticket(t.id), observed_at: null, observed_seq: null, observe_due: e.ts };
+          // Whether the pushed head is behind main is unknown until GitHub catches up. ci_red only
+          // decides anything once the head is behind (Update vs CiRetry), so take its value for behind.
+          const ci_red = c.ticket(t.id).ci_red || c.factory.baseline === "red";
+          c.tickets[t.id] = { ...c.ticket(t.id), ci_red, observed_at: null, observed_seq: null, observe_due: e.ts };
         } else {
           c.reading(t.id, o);
           c.read(t.id, o);
