@@ -1,0 +1,10 @@
+# Owner paths (design §10.1, issue #90 point 1)
+/.github/ @YangLeoZhao
+/spec/ @YangLeoZhao
+/core/ @YangLeoZhao
+/scripts/ @YangLeoZhao
+/prompts/ @YangLeoZhao
+/factory.config.json @YangLeoZhao
+/factory.deploy.json @YangLeoZhao
+/wrangler.toml @YangLeoZhao
+/wrangler.health.toml @YangLeoZhao
