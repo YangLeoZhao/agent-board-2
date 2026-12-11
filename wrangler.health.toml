@@ -21,9 +21,9 @@ ALERTS_REPO = "YangLeoZhao/factory-sandbox"
 ALERTS_MENTION = "YangLeoZhao"
 REVIEWER_APP_ID = "6086491"
 REVIEWER_INSTALLATION_ID = "189738916"
-REVIEWER_BOT_LOGIN = "factory-reviewer-ylz[bot]"
+REVIEWER_BOT_LOGIN = "factory-reviewer-lyz[bot]"
 
 [[secrets_store_secrets]]
 binding = "REVIEWER_APP_KEY"
-store_id = "STORE_ID"
+store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "reviewer-app-key"
