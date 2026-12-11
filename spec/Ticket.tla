@@ -522,6 +522,11 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
         /\ WF_vars(Factory) /\ WF_vars(Answer)
 
+\* Negative control: without fairness on Factory, approved work never settles.
+SpecNoFactory == /\ Init /\ [][Next]_vars
+                 /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+                 /\ WF_vars(Answer)
+
 (* --------------------------- properties --------------------------------- *)
 
 MainGreen     == mrec.set => mrec.tested    \* the merged tree passed CI

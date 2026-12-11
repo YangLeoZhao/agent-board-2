@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Model-check every spec/*.cfg against spec/<Module>.tla (<Module> is the name
 # before the first dot). Line 1 of each cfg states the expected result:
-#   \* expect: pass                  TLC finds no error
-#   \* expect: violates <Invariant>  TLC must find exactly that violation
+#   \* expect: pass                        TLC finds no error
+#   \* expect: violates <Invariant>        TLC must find exactly that invariant violation
+#   \* expect: violates-temporal <Prop>    TLC must report temporal violation for that sole property
 # A negative control that stops failing means a safeguard has become vacuous.
-# A cfg with PROPERTIES must show TLC checked them on the complete state space.
+# A cfg with PROPERTY/PROPERTIES must show TLC checked them on the complete state space.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 jar=${TLA2TOOLS:-.tools/tla2tools.jar}
@@ -26,10 +27,16 @@ for cfg in spec/*.cfg; do
   case $expect in
     pass) [[ $code -eq 0 ]] && grep -q 'No error has been found' "$log" ;;
     "violates "*) [[ $code -ne 0 ]] && grep -q "Invariant ${expect#violates } is violated" "$log" ;;
+    "violates-temporal "*)
+      prop=${expect#violates-temporal }
+      [[ $code -ne 0 ]] &&
+        grep -q 'Error: Temporal properties were violated\.' "$log" &&
+        [[ "$(awk '{sub(/\\\*.*/,"")} /^PROPERTY[[:space:]]/{for(i=2;i<=NF;i++) print $i; next} /^PROPERTIES([[:space:]]|$)/{f=1; for(i=2;i<=NF;i++) print $i; next} /^[A-Z]/{f=0} f{for(i=1;i<=NF;i++) print $i}' "$cfg")" == "$prop" ]]
+      ;;
     *) false ;;
   esac
   ok=$?
-  if [[ $ok -eq 0 ]] && grep -q '^PROPERTIES' "$cfg" &&
+  if [[ $ok -eq 0 ]] && grep -qE '^PROPERT(Y|IES)\b' "$cfg" &&
      ! grep -q 'temporal properties for the complete state space' "$log"; then ok=1; fi
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
