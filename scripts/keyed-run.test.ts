@@ -134,5 +134,11 @@ describe("scripts/keyed-run.sh conformance", () => {
     rmSync(join(repo, "spec/zz-local.tla"));
     expect(local).toMatch(/from the working tree, 1 of them differing from HEAD/);
     expect(local).toContain("local edit");
+    // An unstaged deletion of the last listed keyed file is skipped, not an error.
+    const last = execFileSync("bash", ["scripts/ci-key.sh", "model-check", "--files", "worktree"], { cwd: repo, encoding: "utf8" }).trim().split("\n").at(-1)!;
+    rmSync(join(repo, last));
+    const deleted = spawnSync("bash", ["scripts/keyed-run.sh", "model-check", "test", "!", "-e", last], { cwd: repo, encoding: "utf8", env: ENV });
+    execFileSync("git", ["checkout", "--", last], { cwd: repo });
+    expect(deleted.status, deleted.stderr).toBe(0);
   }, 120_000);
 });

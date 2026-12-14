@@ -99,7 +99,7 @@ list_tree() {
 if [ "$flag" = "--files" ]; then
   case "${3:-head}" in
     head) git -c core.quotePath=false ls-tree -r --name-only HEAD -- "${paths[@]}" ;;
-    worktree) git -c core.quotePath=false ls-files -co --exclude-standard -- "${paths[@]}" | while IFS= read -r f; do [ -e "$f" ] && echo "$f"; done ;;
+    worktree) git -c core.quotePath=false ls-files -co --exclude-standard -- "${paths[@]}" | while IFS= read -r f; do if [ -e "$f" ]; then printf "%s\n" "$f"; fi; done ;;
     *) echo "usage: $0 <mode> --files [head|worktree]" >&2; exit 2 ;;
   esac | awk "$keep" | awk '/^"/ { print "ci-key: refusing a path git quotes (tab, newline, quote or backslash): " $0 > "/dev/stderr"; bad = 1 } { print } END { exit bad }'
   exit 0
