@@ -75,3 +75,19 @@ test("a ticket goes from the owner to a runner and back, over HTTP", async () =>
   expect((await send("GET", "/tickets/1", { authorization: `Bearer ${RUNNER_CREDENTIAL}` })).status).toBe(401);
   expect((await send("POST", "/runner/lease", { authorization: `Bearer ${OWNER_TOKEN}` }, { limited: false })).status).toBe(401);
 });
+
+test("halted paired Worker + runner upgrade: no leases while halted, old report without leak is refused, paired runner reports after resume (#177)", async () => {
+  expect((await owner("POST", "/factory/halt", { note: "paired upgrade" }, "k-halt-upgrade")).status).toBe(200);
+  const pendingLease = runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH });
+  expect((await owner("GET", "/factory")).body.factory.halted).toBe(true);
+
+  expect((await owner("POST", "/factory/resume", {}, "k-resume-upgrade")).status).toBe(200);
+  const lease = await pendingLease;
+  expect(lease.status).toBe(200);
+  const g = parseLeaseGrant(lease.body, ENV.config);
+
+  const oldPayload = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null };
+  expect((await runner("report", { job: g.job, token: g.token, result: oldPayload })).status).toBe(400);
+  expect((await runner("report", { job: g.job, token: g.token, result: { ...oldPayload, leak: true } })).status).toBe(400);
+  expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result: { ...oldPayload, leak: false } })).body)).toEqual({ accepted: true });
+});

@@ -570,6 +570,9 @@ the session produced: the tree (a file's contents, its name, a link's target), t
 committed, pushed or sent, and `step`, accepting the report from the runner
 holding the lease, raises a `token-leak` fault on the job with it, in the same
 transaction (§3.12). A result with `leak: true` and any other `failed_step` is refused.
+Because the Worker refuses reports without `leak`, upgrading from a runner that omits it
+requires halting the factory, deploying the Worker and installing the runner from the
+same commit, and then resuming.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I
