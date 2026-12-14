@@ -66,7 +66,7 @@ test("a ticket goes from the owner to a runner and back, over HTTP", async () =>
   const g = parseLeaseGrant(lease.body, ENV.config);
   expect([g.kind, g.inputs.ticket.id, g.github.token]).toEqual(["build", 1, "gh-build"]);
   expect(parseHeartbeatReply((await runner("heartbeat", { job: g.job, token: g.token })).body)).toEqual({ live: true, github: null });
-  const result = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null };
+  const result = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false };
   expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result })).body)).toEqual({ accepted: true });
   expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result })).body)).toEqual({ accepted: true });
 

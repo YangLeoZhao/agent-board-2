@@ -148,7 +148,7 @@ export class Run {
     };
     return this.send("JobReported", {
       job: j.id, token: j.token!, runner: j.runner_id!,
-      result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null },
+      result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null, leak: false },
       observation: o, diff: null,
     });
   }
@@ -161,7 +161,7 @@ export class Run {
       result: {
         sha: j.head_at_lease!, verdict,
         findings: lines.map((line) => ({ path: "src/a.ts", line, text: `finding ${line}` })),
-        failed_step: null, note: null, usage: null,
+        failed_step: null, note: null, usage: null, leak: false,
       },
       observation: null, diff: [{ path: "src/a.ts", lines }],
     });

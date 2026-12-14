@@ -171,8 +171,8 @@ export class SimRunner {
     if (this.active === null) return false;
     const grant = this.active;
     const result: BuildResult | ReviewResult = grant.kind === "build"
-      ? { pushed: null, pr_number: null, failed_step: null, note: "bad token", usage: null }
-      : { sha: grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "bad token", usage: null };
+      ? { pushed: null, pr_number: null, failed_step: null, note: "bad token", usage: null, leak: false }
+      : { sha: grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "bad token", usage: null, leak: false };
     return (await this.report(api, { job: grant.job, token: grant.token + 999, result }, false)) !== null;
   }
 
@@ -212,8 +212,8 @@ export class SimRunner {
       z.reported = true;
       this.zombies.splice(idx, 1);
       const result: BuildResult | ReviewResult = z.grant.kind === "build"
-        ? { pushed: z.grant.head_at_lease, pr_number: z.grant.inputs.pr_number, failed_step: null, note: "zombie", usage: null }
-        : { sha: z.grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "zombie", usage: null };
+        ? { pushed: z.grant.head_at_lease, pr_number: z.grant.inputs.pr_number, failed_step: null, note: "zombie", usage: null, leak: false }
+        : { sha: z.grant.head_at_lease ?? ("0".repeat(40) as Sha), verdict: "approve", findings: [], failed_step: null, note: "zombie", usage: null, leak: false };
       await this.report(api, { job: z.grant.job, token: z.grant.token, result });
       return true;
     }
@@ -224,23 +224,23 @@ export class SimRunner {
   private runBuild(grant: LeaseGrant, forceSuccess: boolean): BuildResult {
     if (this.noChangeTicket === grant.inputs.ticket.id && grant.inputs.pr_number !== null) {
       this.noChangeTicket = null;
-      return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
+      return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false };
     }
     if (!forceSuccess) {
       const r = this.rng.next();
       if (r < 0.10) {
-        return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null };
+        return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false };
       }
       if (r < 0.12) {
         // The runner found the model token in the session's output (#116): the server raises token-leak.
         return { pushed: null, pr_number: null, failed_step: "model", note: "sim token found", usage: null, leak: true };
       }
       if (r < 0.22) {
-        return { pushed: null, pr_number: null, failed_step: "model", note: "sim model fail", usage: null };
+        return { pushed: null, pr_number: null, failed_step: "model", note: "sim model fail", usage: null, leak: false };
       }
       if (r < 0.34) {
         const step = this.rng.pick(["clone", "push", "account"] as const);
-        return { pushed: null, pr_number: null, failed_step: step, note: `sim ${step} env fail`, usage: null };
+        return { pushed: null, pr_number: null, failed_step: step, note: `sim ${step} env fail`, usage: null, leak: false };
       }
     }
     const ownerLane = !forceSuccess && this.rng.bool(0.25);
@@ -255,6 +255,7 @@ export class SimRunner {
       failed_step: null,
       note: null,
       usage: { input: 100, output: 50, cache_read: 0, cache_write: 0, turns: 1 },
+      leak: false,
     };
   }
 
@@ -264,7 +265,7 @@ export class SimRunner {
       const r = this.rng.next();
       if (r < 0.14) {
         const step = this.rng.pick(["clone", "model", "account"] as const);
-        return { sha, verdict: null, findings: [], failed_step: step, note: `sim review ${step}`, usage: null };
+        return { sha, verdict: null, findings: [], failed_step: step, note: `sim review ${step}`, usage: null, leak: false };
       }
       if (r < 0.24) {
         // Stale-head review report: runner reports a verdict for a different SHA than head_at_lease.
@@ -276,6 +277,7 @@ export class SimRunner {
           failed_step: null,
           note: "stale head",
           usage: { input: 80, output: 20, cache_read: 0, cache_write: 0, turns: 1 },
+          leak: false,
         };
       }
       if (r < 0.48) {
@@ -286,6 +288,7 @@ export class SimRunner {
           failed_step: null,
           note: null,
           usage: { input: 80, output: 40, cache_read: 0, cache_write: 0, turns: 1 },
+          leak: false,
         };
       }
     }
@@ -296,6 +299,7 @@ export class SimRunner {
       failed_step: null,
       note: null,
       usage: { input: 80, output: 20, cache_read: 0, cache_write: 0, turns: 1 },
+      leak: false,
     };
   }
 }
