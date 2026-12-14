@@ -16,7 +16,7 @@ import { LATEST_MIGRATION } from "./migrations.ts";
 const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
 const NEW_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
 const OLD_EVENT_KIND =
-  "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')";
+  "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
 const NEW_EVENT_KIND = OLD_EVENT_KIND.replace(")", ", 'TicketSuperseded')");
 const NEXT_SCHEMA = SCHEMA.replaceAll(OLD_TICKET_PARK, NEW_TICKET_PARK).replace(OLD_EVENT_KIND, NEW_EVENT_KIND);
 
@@ -176,9 +176,50 @@ export class BrokenFactory extends factoryObject((env) => ({ ...wire(env), migra
   }
   async fetch() { return Response.json({ ok: true }); }
 }
+// A fresh start (server/fresh.ts) on the real storage, its R2 export a map. "restart" is a
+// new Factory on the same storage, as a restart of the object gives.
+const objects = new Map();
+const bucket = { get: async (k) => objects.get(k) ?? null, put: async (k, v) => void objects.set(k, v), list: async (p) => [...objects.keys()].filter((k) => k.startsWith(p)).sort() };
+const freshWire = (env) => ({ ...wire(env), alerts: { notify: unused, isClosed: async () => true }, export: { bucket } });
+export class FreshFactory extends factoryObject(freshWire) {
+  constructor(ctx, env) { super(ctx, env); this.ctx = ctx; this.env = env; }
+  async fetch(request) {
+    const q = await request.json();
+    const db = this.factory.x.db;
+    const ev = (kind, payload) => this.factory.submit({ ts: (now += 1000), actor: "owner:leo", ticket_id: null, dedup: null, kind, payload });
+    switch (q.op) {
+      case "seed":
+        await ev("RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) });
+        await ev("TicketCreated", { title: "t1", body: "b" });
+        await ev("TicketCreated", { title: "t2", body: "b" });
+        await ev("Halted", { reason: "owner", note: null });
+        return Response.json({ ok: true });
+      case "fresh": {
+        now += 1000;
+        const plan = await this.factory.freshPlan();
+        const fail = (at) => { if (at === q.crashAt) throw new Error("restart at " + at); };
+        try { return Response.json({ done: await this.factory.freshStart("owner:leo", plan.confirm, fail) }); } catch (e) { return Response.json({ error: e.message }); }
+      }
+      case "restart":
+        this.factory = new Factory(db, freshWire(this.env), (at) => this.ctx.storage.setAlarm(at));
+        await this.factory.start();
+        return Response.json({ ok: true });
+      case "state":
+        return Response.json({
+          events: db.exec("SELECT seq, kind FROM events ORDER BY seq"),
+          tickets: db.exec("SELECT id FROM tickets ORDER BY id"),
+          runners: db.exec("SELECT id, name FROM runners"),
+          version: currentVersion(db),
+          tables: db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' ORDER BY name").map((r) => r.name),
+          archives: [...objects.keys()].filter((k) => k.startsWith("archive/") && k.endsWith("state.json")).length,
+        });
+    }
+  }
+}
 export default {
   fetch: (request, env) => {
     const path = new URL(request.url).pathname;
+    if (path === "/fresh") return env.FRESH_FACTORY.get(env.FRESH_FACTORY.idFromName("fresh")).fetch(request);
     if (path === "/enum-upgrade") return env.ENUM_UPGRADE_FACTORY.get(env.ENUM_UPGRADE_FACTORY.idFromName("enum-upgrade")).fetch(request);
     if (path === "/broken") return env.BROKEN_FACTORY.get(env.BROKEN_FACTORY.idFromName("broken")).fetch(request);
     return env.FACTORY.get(env.FACTORY.idFromName("factory")).fetch(request);
@@ -210,6 +251,7 @@ beforeAll(async () => {
         [toml("name", BINDINGS) as string]: { className: CLASS, useSQLite: true },
         ENUM_UPGRADE_FACTORY: { className: "EnumUpgradeFactory", useSQLite: true },
         BROKEN_FACTORY: { className: "BrokenFactory", useSQLite: true },
+        FRESH_FACTORY: { className: "FreshFactory", useSQLite: true },
       },
       bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, NEXT_SCHEMA },
     });
@@ -352,5 +394,25 @@ describe("the object in workerd", () => {
     expect(r.error).toBeTruthy();
     expect(r.version).toBe(LATEST_MIGRATION);
     expect(r.leaked).toEqual([]);
+  });
+});
+
+describe("a fresh start in workerd (#192)", () => {
+  const fresh = async (q: object) => (await mf.dispatchFetch("http://factory/fresh", { method: "POST", body: JSON.stringify(q) })).json() as Promise<any>;
+
+  test("a restart at each point leaves the old history whole; then it completes, stamped, with the runner kept", async () => {
+    await fresh({ op: "seed" });
+    const before = await fresh({ op: "state" });
+    expect(before).toMatchObject({ tickets: [{ id: 1 }, { id: 2 }], runners: [{ id: 1, name: "r1" }], version: LATEST_MIGRATION });
+    for (const crashAt of ["exported", "archived", "dropped", "created", "event", "unlogged"]) {
+      expect(await fresh({ op: "fresh", crashAt })).toEqual({ error: `restart at ${crashAt}` });
+      expect(await fresh({ op: "restart" })).toEqual({ ok: true });
+      expect({ ...(await fresh({ op: "state" })), archives: 0 }).toEqual({ ...before, archives: 0 });
+    }
+    expect((await fresh({ op: "fresh" })).done).toMatchObject({ seq: 1, discarded: { tickets: 2, events: 4 } });
+    expect(await fresh({ op: "restart" })).toEqual({ ok: true });
+    expect(await fresh({ op: "state" })).toEqual({
+      ...before, events: [{ seq: 1, kind: "HistoryStarted" }], tickets: [], archives: 6, // one from each run cut off after its archive, and the one that completed
+    });
   });
 });

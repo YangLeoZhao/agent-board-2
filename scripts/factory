@@ -16,7 +16,8 @@ const USAGE = `usage: scripts/factory <command>
   halt [note]                         resume
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256
-  runner-disable <id>`;
+  runner-disable <id>
+  fresh-start                         discards the whole history, after archiving its export: halted and idle only`;
 
 const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
 
@@ -40,32 +41,87 @@ const COMMANDS = {
   "runner-disable": (id) => ["DELETE", `runners/${id}`],
 };
 
+// The fresh start's runbook (server/fresh.ts), in the order the owner follows it.
+const AFTER = `Next:
+  1. scripts/deploy/deploy.sh deploy        the current main
+  2. scripts/factory get factory            halted, with a recent tick_at; the runner is seen within a minute (get tickets)
+  3. scripts/factory resume
+  4. one rehearsal round; its replay check runs on the new history`;
+const REFUSED = `Nothing was changed. Fix each line above, then run scripts/factory fresh-start again.`;
+const LOST = `The answer was lost. Read scripts/factory get "events?after=0": a first event HistoryStarted means it was done;
+otherwise nothing was changed (it is one transaction), and fresh-start can be run again.`;
+
+async function freshStart(call) {
+  const plan = await call("GET", "factory/fresh-start");
+  if (plan === null) return 1;
+  console.log(`${plan.factory}: ${plan.events} events (seq 1 to ${plan.last_seq}) and ${plan.tickets} tickets.`);
+  if (plan.refusals.length > 0) {
+    console.error(`It is not halted and idle:\n${plan.refusals.map((r) => `  - ${r}`).join("\n")}\n${REFUSED}`);
+    return 1;
+  }
+  console.log(`The export is brought up to date and copied under archive/; then every table is made again,
+the runners kept, and ticket, job and fault ids go on from where they ended. To go on, type:\n  ${plan.confirm}`);
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  const typed = await new Promise((resolve) => { rl.once("line", resolve); rl.once("close", () => resolve(null)); });
+  rl.close();
+  if (typed?.trim() !== plan.confirm) {
+    console.error("Not confirmed. Nothing was changed.");
+    return 1;
+  }
+  const done = await call("POST", "factory/fresh-start", { confirm: plan.confirm }, true);
+  if (done === null) return 1;
+  console.log(`Done. The old history is archived under ${done.archive}; the new one exports under ${done.export_prefix}.\n${AFTER}`);
+  return 0;
+}
+
 const [name, ...args] = process.argv.slice(2);
-const command = Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
+const command = name === "fresh-start" ? () => [] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
   process.exit(2);
 }
-const [method, path, body] = command(...args);
 // fetch puts a header it refuses into its error, so a token that is not one is stopped here, unprinted.
 const token = readFileSync(tokenFile, "utf8").trim();
 if (!/^[\x21-\x7e]+$/.test(token)) {
   console.error("FACTORY_TOKEN_FILE: not a bearer token (printable ASCII, no spaces)");
   process.exit(2);
 }
-const headers = { authorization: `Bearer ${token}` };
-if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
-if (body !== undefined) headers["content-type"] = "application/json";
-const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
-let res, answer;
-try {
-  res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
-} catch (e) {
-  console.error(`no answer: ${e.message}.${again}`);
-  process.exit(1);
+if (name === "fresh-start") {
+  // Each answer is printed by freshStart; null when there was none to go on with.
+  const call = async (method, path, body, mutating = false) => {
+    let res;
+    try {
+      res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, {
+        method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const answer = await res.json();
+      if (res.ok) return answer;
+      if (res.status === 409) console.error(`Refused:\n${answer.refused.map((r) => `  - ${r}`).join("\n")}\n${REFUSED}`);
+      else console.error(`${res.status}: ${JSON.stringify(answer)}${mutating && res.status >= 500 ? `\n${LOST}` : ""}`);
+    } catch (e) {
+      console.error(`no answer: ${e.message}${mutating ? `\n${LOST}` : ""}`);
+    }
+    return null;
+  };
+  process.exitCode = await freshStart(call);
+} else {
+  const [method, path, body] = command(...args);
+  const headers = { authorization: `Bearer ${token}` };
+  if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
+  let res, answer;
+  try {
+    res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
+  } catch (e) {
+    console.error(`no answer: ${e.message}.${again}`);
+    process.exit(1);
+  }
+  console.log(answer);
+  if (res.status >= 500) console.error(`the server failed.${again}`);
+  process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe
 }
-console.log(answer);
-if (res.status >= 500) console.error(`the server failed.${again}`);
-process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe

@@ -21,6 +21,7 @@ let seen: Seen[] = [];
 let status = 200;
 let answer: string = JSON.stringify({ seq: 1 });
 let cutOff = false; // send the headers and half the body, then drop the connection
+let byMethod: Record<string, [number, unknown]> | null = null; // an answer for each method
 let server: Server;
 let url: string;
 let dir: string;
@@ -36,6 +37,8 @@ beforeAll(async () => {
         setImmediate(() => res.destroy());
         return;
       }
+      const own = byMethod?.[req.method!];
+      if (own !== undefined) return void res.writeHead(own[0], { "content-type": "application/json" }).end(JSON.stringify(own[1]));
       res.writeHead(status, { "content-type": "application/json" }).end(answer);
     });
   });
@@ -54,6 +57,7 @@ beforeEach(() => {
   status = 200;
   answer = JSON.stringify({ seq: 1 });
   cutOff = false;
+  byMethod = null;
 });
 
 function run(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<{ code: number; out: string; err: string }> {
@@ -198,5 +202,55 @@ describe("the answer", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("usage: scripts/factory");
     expect(seen).toEqual([]);
+  });
+});
+
+describe("fresh-start", () => {
+  const PHRASE = "discard 40 events and 2 tickets of owner/sandbox";
+  const plan = (refusals: string[] = []) => [200, { factory: "owner/sandbox", events: 40, last_seq: 40, tickets: 2, confirm: PHRASE, refusals }] as [number, unknown];
+  const DONE = { seq: 1, discarded: { last_seq: 40, events: 40, tickets: 2 }, archive: "archive/2026-12-14T02-03-04Z-seq40/", export_prefix: "history/2026-12-14T02-03-04Z/" };
+
+  test("not halted and idle: it lists why, and sends nothing more", async () => {
+    byMethod = { GET: plan(["the factory is not halted: run `scripts/factory halt` first"]) };
+    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("  - the factory is not halted");
+    expect(r.err).toContain("Nothing was changed.");
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /factory/fresh-start"]);
+  });
+
+  test.each([["another line", "yes\n"], ["no line", ""]])("%s typed: not confirmed, and nothing sent", async (_, typed) => {
+    byMethod = { GET: plan() };
+    const r = await run(["fresh-start"], {}, typed);
+    expect(r.out).toContain(`To go on, type:\n  ${PHRASE}`);
+    expect(r.err).toContain("Not confirmed. Nothing was changed.");
+    expect([r.code, seen.length]).toEqual([1, 1]);
+  });
+
+  test("the phrase typed: it sends it, and prints where the old history went and what to do next", async () => {
+    byMethod = { GET: plan(), POST: [200, DONE] };
+    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+    expect(r.code).toBe(0);
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /factory/fresh-start", "POST /factory/fresh-start"]);
+    expect(JSON.parse(seen[1]!.body)).toEqual({ confirm: PHRASE });
+    expect(seen[1]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(r.out).toContain(`archived under ${DONE.archive}; the new one exports under ${DONE.export_prefix}`);
+    expect(r.out).toContain("scripts/deploy/deploy.sh deploy");
+    expect(r.out).toContain("scripts/factory resume");
+  });
+
+  test("refused when sent: the reasons, and nothing changed", async () => {
+    byMethod = { GET: plan(), POST: [409, { refused: ["job 9 (T2, build) is leased: wait for it to finish, or stop its ticket"] }] };
+    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Refused:\n  - job 9 (T2, build) is leased");
+    expect(r.err).toContain("Nothing was changed.");
+  });
+
+  test("a server failure when sent: how to tell whether it was done", async () => {
+    byMethod = { GET: plan(), POST: [500, { error: "boom" }] };
+    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('scripts/factory get "events?after=0": a first event HistoryStarted means it was done');
   });
 });

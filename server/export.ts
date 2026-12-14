@@ -59,6 +59,30 @@ export function r2Bucket(r2: R2Like): ObjectBucket {
   };
 }
 
+// The objects under `prefix`, with keys relative to it.
+export function under(bucket: ObjectBucket, prefix: string): ObjectBucket {
+  if (prefix === "") return bucket;
+  return {
+    get: (key) => bucket.get(prefix + key),
+    put: (key, body) => bucket.put(prefix + key, body),
+    list: async (p) => (await bucket.list(prefix + p)).map((k) => k.slice(prefix.length)),
+  };
+}
+
+// Where this history exports: the bucket's root, or, after a fresh start (server/fresh.ts),
+// the prefix its first event names, so that no object of an earlier history is read or overwritten.
+export function historyPrefix(db: Sql): string {
+  const r = db.exec("SELECT json_extract(payload, '$.export_prefix') AS p FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL")[0];
+  return typeof r?.p === "string" ? r.p : "";
+}
+
+// The objects an export is made of.
+export async function exportKeys(bucket: ObjectBucket): Promise<string[]> {
+  const files = (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k));
+  for (const k of [UNLOGGED_KEY, STATE_KEY]) if ((await bucket.get(k)) !== null) files.push(k);
+  return files.sort();
+}
+
 // ------------------------------------------------------------------ export & restore
 
 const EVENTS_PREFIX = "events/";
@@ -119,10 +143,11 @@ async function lastExportedSeq(bucket: ObjectBucket): Promise<Seq> {
 // when `Wiring.export` is configured), outside the regular 60s alarm hot path.
 export async function exportIncremental(
   db: Sql,
-  bucket: ObjectBucket,
+  root: ObjectBucket,
   now: Ts,
   chunkSize = EXPORT_CHUNK_SIZE,
 ): Promise<ExportResult> {
+  const bucket = under(root, historyPrefix(db));
   const fromSeq = await lastExportedSeq(bucket);
   let cursor = fromSeq;
   let lastSeq = fromSeq;

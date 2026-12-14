@@ -7,7 +7,7 @@
 // InvariantViolated through `step`, which halts the factory.
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type {
-  Actor, Config, Event, EventKind, EventRejection, FactoryRow, FaultRow, JobRow, Seq, TicketId, TicketRow, Ts,
+  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, Seq, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
 import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
@@ -93,6 +93,18 @@ export function byId<R extends { id: number }>(db: Sql, table: Table, where = ""
 }
 
 const nextId = (db: Sql, table: Table): number => db.exec(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`)[0]!.n as number;
+
+// The next id of each kind of row. A history started afresh resumes each count where its
+// first event says (HistoryStarted): the old history's ids stay unique in the world.
+function nextIds(db: Sql): State["next"] {
+  const first = db.exec("SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL")[0];
+  const floor = first === undefined ? null : (JSON.parse(first.payload as string) as EventPayloads["HistoryStarted"]).next;
+  const at = (table: Table, from: number | undefined) => Math.max(nextId(db, table), from ?? 1);
+  return {
+    ticket: at("tickets", floor?.ticket), job: at("jobs", floor?.job), effect: at("effects", floor?.effect),
+    fault: at("faults", floor?.fault), runner: nextId(db, "runners"),
+  };
+}
 const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
 
 // One row by id, decoded. The factory's is id 1.
@@ -112,10 +124,7 @@ export function load(db: Sql, env: Env): State {
     jobs: byId(db, "jobs"),
     runners: byId(db, "runners"),
     faults: byId(db, "faults"),
-    next: {
-      ticket: nextId(db, "tickets"), job: nextId(db, "jobs"), effect: nextId(db, "effects"),
-      fault: nextId(db, "faults"), runner: nextId(db, "runners"),
-    },
+    next: nextIds(db),
   };
 }
 
@@ -172,10 +181,7 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     jobs,
     runners: byId(db, "runners"),
     faults,
-    next: {
-      ticket: nextId(db, "tickets"), job: nextId(db, "jobs"), effect: nextId(db, "effects"),
-      fault: nextId(db, "faults"), runner: nextId(db, "runners"),
-    },
+    next: nextIds(db),
   };
 }
 
@@ -187,15 +193,17 @@ export function init(
   factory: FactoryRow,
   migrations: readonly Migration[] = MIGRATIONS,
 ): void {
-  db.transaction(() => {
-    for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") db.exec(statement);
-    upsert(db, "factory", factory);
-    if (db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").length > 0) {
-      for (const m of migrations) {
-        db.exec("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", [m.version, factory.tick_at]);
-      }
+  db.transaction(() => create(db, schema, factory, migrations));
+}
+
+function create(db: Sql, schema: string, factory: FactoryRow, migrations: readonly Migration[]): void {
+  for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") db.exec(statement);
+  upsert(db, "factory", factory);
+  if (db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").length > 0) {
+    for (const m of migrations) {
+      db.exec("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", [m.version, factory.tick_at]);
     }
-  });
+  }
 }
 
 // ---------------------------------------------------------------- invariants
@@ -468,4 +476,64 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
   ) as unknown as LoggedEventRow[];
   replayLoggedEvents(into, env, rows);
   applyUnlogged(into, readUnlogged(from));
+}
+
+// ---------------------------------------------------------------- a fresh start
+
+// What a fresh start discards, read in the transaction that discards it.
+export interface HistoryCount {
+  readonly last_seq: Seq;
+  readonly events: number;
+  readonly tickets: number;
+}
+export const historyCount = (db: Sql): HistoryCount => {
+  const r = db.exec("SELECT COALESCE(MAX(seq), 0) AS last_seq, COUNT(*) AS events, (SELECT COUNT(*) FROM tickets) AS tickets FROM events")[0]!;
+  return { last_seq: r.last_seq as Seq, events: r.events as number, tickets: r.tickets as number };
+};
+
+// Points inside the fresh start's transaction where a test makes it fail, as a restart would.
+export type FreshPoint = "dropped" | "created" | "event" | "unlogged";
+
+// One transaction: every table is dropped and made again from schema.sql, stamped at the
+// latest migration, and the new log's first event is HistoryStarted, answered by `step`. The
+// runners and the unlogged columns that outlive a history (tick_at, config_hash, runners'
+// last_seen_at and version) are carried over. Any failure leaves the old history as it was.
+export function startAfresh(
+  db: Sql,
+  env: Env,
+  schema: string,
+  e: { readonly ts: Ts; readonly actor: Actor; readonly archive: string; readonly export_prefix: string; readonly expect: HistoryCount },
+  migrations: readonly Migration[] = MIGRATIONS,
+  fail: (at: FreshPoint) => void = () => {},
+): Answer {
+  return db.transaction(() => {
+    const was = historyCount(db);
+    if (JSON.stringify(was) !== JSON.stringify(e.expect)) throw new Error(`fresh start: the history moved, from ${JSON.stringify(e.expect)} to ${JSON.stringify(was)}`);
+    const old = factoryRow(db);
+    const s = load(db, env);
+    const runners = Object.values(s.runners);
+    db.exec("PRAGMA defer_foreign_keys = ON");
+    const tables = db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'");
+    for (const t of tables) db.exec(`DROP TABLE ${t.name as string}`);
+    fail("dropped");
+    create(db, schema, {
+      id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
+      baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
+    }, migrations);
+    fail("created");
+    const first: Incoming = {
+      ts: e.ts, actor: e.actor, ticket_id: null, dedup: null, kind: "HistoryStarted",
+      payload: {
+        archive: e.archive, export_prefix: e.export_prefix, previous: { last_seq: was.last_seq, tickets: was.tickets },
+        next: { ticket: s.next.ticket, job: s.next.job, effect: s.next.effect, fault: s.next.fault, token: old.next_token },
+        runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since }) => ({ id, name, token_hash, enabled, limited, limited_since })),
+      },
+    };
+    const answer = commit(db, env, first, 1);
+    if (answer.rejected !== null) throw new Error(`fresh start: HistoryStarted was refused (${answer.rejected})`);
+    fail("event");
+    for (const r of runners) db.exec("UPDATE runners SET last_seen_at = ?, version = ? WHERE id = ?", [r.last_seen_at, r.version, r.id]);
+    fail("unlogged");
+    return answer;
+  });
 }
