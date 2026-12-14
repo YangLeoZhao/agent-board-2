@@ -22,7 +22,7 @@ export interface GitHubObserverConfig {
   readonly requiredChecks: readonly string[];
   // Auth used when observeMain reruns a failed main check suite once. Defaults to `auth`.
   readonly rerunAuth?: AppAuth;
-  // The clock an empty compare's settling is timed by (fingerprint.ts EmptyCompares). Defaults to Date.now.
+  // The clock an empty compare's settling is timed by (fingerprint.ts EmptyCompares). Defaults to auth's.
   readonly now?: () => number;
 }
 
@@ -88,7 +88,7 @@ export class GitHubObserver {
     this.repo = config.repo;
     this.defaultBranch = config.defaultBranch ?? "main";
     this.requiredChecks = [...config.requiredChecks];
-    this.now = config.now ?? (() => Date.now());
+    this.now = config.now ?? (() => auth.clock.now());
   }
 
   private repoPath(suffix: string): string {

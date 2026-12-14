@@ -156,7 +156,7 @@ const PLANTS: readonly Plant[] = [
   // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [["    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return true;", "    return true;"]],
-    /ReviewedMerge|OwnerMerge/, 200, 20],
+    /ReviewedMerge|OwnerMerge/, 70, 20],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
     /^EffectAnswerDedup/, 10, 1],

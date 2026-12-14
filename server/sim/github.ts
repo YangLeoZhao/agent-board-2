@@ -102,7 +102,8 @@ export class SimGitHub implements GitHubPort {
   mergeErrorRate = 0.25;
   // #195: on some PRs GitHub's compare answers with no files for a while after each new head, shorter than
   // the adapter's settling window; now and then a build's change is already on main (a real empty diff).
-  // Both, and the near edit of a branch update, also come in the drain: each is bounded, so it still settles.
+  // A PR that lags from the chaos phase lags in the drain too, and the near edit of a branch update comes
+  // there as well: each is bounded, so the drain still settles.
   compareLagRate = 0.4;
   emptyDiffRate = 0.04;
   readonly compareLagMs = EMPTY_SETTLE_MS / 2;
@@ -111,6 +112,9 @@ export class SimGitHub implements GitHubPort {
   private readonly empties = new EmptyCompares(); // the adapter's (server/github/observe.ts)
   // How often each fired, for the run's counts: a move that never fires tests nothing.
   readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0 };
+  // ReadsBound: when each `main...head` was first refused. Past the settling window a refusal is a reading for ever.
+  private readonly refusedSince = new Map<string, Ts>();
+  readonly readsUnbounded: string[] = [];
   // Heads a branch update made, with the head and main it merged: a retry finds the update done (calls.ts updateBranch).
   private readonly updatedFrom = new Map<Sha, { head: Sha; main: Sha }>();
 
@@ -251,6 +255,10 @@ export class SimGitHub implements GitHubPort {
     const files = lagging ? 0 : pr.files.length;
     if (!this.empties.caughtUp({ open: pr.state === "open", main_sha: this.mainSha, head_sha: pr.head_sha, files }, now)) {
       this.compareCounts.refused++;
+      const key = `${this.mainSha}...${pr.head_sha}`;
+      const since = this.refusedSince.get(key) ?? now;
+      this.refusedSince.set(key, since);
+      if (now - since >= EMPTY_SETTLE_MS) this.readsUnbounded.push(`PR #${pr.pr_number} at ${key} refused ${now - since} ms after its first refusal`);
       this.injectedKeys.add(`observePr:${pr.pr_number}`);
       throw new SimFailure(`sim github: compare of PR ${pr.pr_number} not caught up`);
     }
@@ -485,7 +493,7 @@ export class SimGitHub implements GitHubPort {
       };
       this.prs.set(prNum, pr);
       this.prByTicket.set(ticketId, prNum);
-      if (this.rng.bool(this.compareLagRate)) this.lagging.add(prNum);
+      if (this.chaos && this.rng.bool(this.compareLagRate)) this.lagging.add(prNum);
     }
     this.maybeLag(pr, headSha);
     this.diffs.set(`${baseMain}..${headSha}`, DEFAULT_FILES);
