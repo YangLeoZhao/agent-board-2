@@ -1,0 +1,137 @@
+// Issue #169: conformance runs in a tree of only its keyed inputs (scripts/keyed-run.sh), so a
+// read of a file outside the key fails because the file is not there. Each plant below reads
+// server/ (outside the key) of a scratch repository that holds the conformance key: run in place
+// it passes, which shows the read works; run through keyed-run.sh it must fail.
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+
+const ROOT = resolve(new URL("..", import.meta.url).pathname);
+const STRICT = (process.env.KEYED_STRICT ?? process.env.GITHUB_ACTIONS ?? "false") === "true";
+const SQL = "CREATE TABLE plant(x)";
+const ENV = { ...process.env, KEYED_PLANT: SQL, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+let dir = "";
+let repo = "";
+
+// name -> [module-level code, expression that must yield the schema text]
+const PLANTS: Record<string, [string, string]> = {
+  "quoted openSync": ['import { "openSync" as o, readFileSync } from "node:fs";', 'readFileSync(o("server/schema.sql", "r"))'],
+  "quote in a comment": ['import { existsSync /* don\'t */, openSync, readFileSync } from "node:fs";', 'readFileSync(openSync("server/schema.sql", "r"))'],
+  "quoted readFileSync": ['import { "readFileSync" as rf } from "node:fs";', 'rf("server/schema.sql")'],
+  "quoted DatabaseSync": ['import { "DatabaseSync" as D } from "node:sqlite";', 'new D("server/plant.db", { readOnly: true }).prepare("select sql from sqlite_master").get().sql'],
+  "quoted relative import": ['import { "schema" as s } from "../../server/mod.ts";', "s"],
+  "vi.importActual": ["", '(await vi.importActual("../../server/mod.ts")).schema'],
+  "vi.importMock": ["", '(await vi.importMock("../../server/mod.ts")).schema'],
+  "process.getBuiltinModule": ["", 'process.getBuiltinModule("node:fs").readFileSync("server/schema.sql")'],
+  "process.binding": ["", 'process.binding("fs").readFileUtf8("server/schema.sql", 0)'],
+  "import /* c */ ()": ["", '(await import /* c */ ("../../server/mod.ts")).schema'],
+  "existsSync": ['import { existsSync } from "node:fs";', `existsSync("server/schema.sql") ? "${SQL}" : "absent"`],
+  "assignment": ['import { readFileSync } from "node:fs"; const r = readFileSync;', 'r("server/schema.sql")'],
+  "callback": ['import { readFileSync } from "node:fs";', '["server/schema.sql"].map((p) => readFileSync(p))[0]'],
+  ".call": ['import { readFileSync } from "node:fs";', 'readFileSync.call(null, "server/schema.sql")'],
+  "shadowed root": ['import { readFileSync } from "node:fs"; const root = new URL("../../", import.meta.url);', 'readFileSync(new URL("server/schema.sql", root))'],
+  "climbing ../..": ['import { readFileSync } from "node:fs";', 'readFileSync(new URL("../../../repo/server/schema.sql", import.meta.url))'],
+  "process.cwd()": ['import { readFileSync } from "node:fs";', 'readFileSync(process.cwd() + "/server/schema.sql")'],
+  "git show": ['import { execFileSync } from "node:child_process";', 'execFileSync("git", ["show", "HEAD:server/schema.sql"])'],
+  "environment": ["", 'process.env.KEYED_PLANT ?? ""'],
+};
+// Reachable without strict mode: the checkout by its absolute path, and the network.
+const ABSOLUTE = "absolute path to the checkout";
+
+type Result = { status: string; message: string };
+
+function plantFile(code: string, expr: string): string {
+  return `import { expect, test, vi } from "vitest";\n${code}\ntest("plant", async () => {\n  expect(String(${expr})).toContain(${JSON.stringify(SQL)});\n});\n`;
+}
+
+function vitestArgs(out: string): string[] {
+  return ["run", "-c", "vitest.conformance.config.ts", "--reporter=json", `--outputFile.json=${out}`, "zz-"];
+}
+
+function results(json: string): Map<string, Result> {
+  const r = JSON.parse(json) as { testResults: { name: string; status: string; message: string; assertionResults: { status: string; failureMessages: string[] }[] }[] };
+  const out = new Map<string, Result>();
+  for (const f of r.testResults) {
+    const a = f.assertionResults[0];
+    const msg = a?.failureMessages[0] ?? f.message ?? "";
+    out.set(f.name.replace(/^.*zz-(\d+)\.conformance\.ts$/, "$1"), { status: a?.status ?? f.status, message: msg.split("\n")[0]!.replace(/\/tmp\/keyed-(?:conformance|graph|model-check)\.[^/]+/g, "<tree>").slice(0, 160) });
+  }
+  return out;
+}
+
+// Runs the plants through keyed-run.sh; the command prints the JSON report after a marker,
+// since the tree is removed when the run ends.
+function inTree(): { stdout: string; results: Map<string, Result> } {
+  const cmd = 'node_modules/.bin/vitest "$@" >/dev/null 2>&1; echo @@json@@; cat "$TMPDIR/r.json"';
+  const run = spawnSync("bash", [join(repo, "scripts/keyed-run.sh"), "--head", "conformance", "bash", "-c", cmd, "_", ...vitestArgs("./.tmp/r.json")], { cwd: repo, encoding: "utf8", env: ENV });
+  const [stdout, json] = run.stdout.split("@@json@@\n");
+  if (json === undefined) throw new Error(`keyed-run produced no report:\n${run.stdout}\n${run.stderr}`);
+  return { stdout: stdout!, results: results(json) };
+}
+
+const names = [...Object.keys(PLANTS), ABSOLUTE, ...(STRICT ? ["network"] : []), "control: keyed spec/"];
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), "keyed-run-"));
+  repo = join(dir, "repo");
+  const files = execFileSync("bash", ["scripts/ci-key.sh", "conformance", "--files", "worktree"], { cwd: ROOT, encoding: "utf8" }).trim().split("\n");
+  for (const f of files) {
+    mkdirSync(dirname(join(repo, f)), { recursive: true });
+    cpSync(join(ROOT, f), join(repo, f));
+  }
+  mkdirSync(join(repo, "server"));
+  writeFileSync(join(repo, "server/schema.sql"), `${SQL};\n`);
+  writeFileSync(join(repo, "server/mod.ts"), `export const schema = ${JSON.stringify(SQL)};\n`);
+  const db = new DatabaseSync(join(repo, "server/plant.db"));
+  db.exec(SQL);
+  db.close();
+  const all: Record<string, [string, string]> = {
+    ...PLANTS,
+    [ABSOLUTE]: ['import { readFileSync } from "node:fs";', `readFileSync(${JSON.stringify(join(repo, "server/schema.sql"))})`],
+    network: ["", `(await fetch("https://example.com/")).ok ? ${JSON.stringify(SQL)} : "offline"`],
+    "control: keyed spec/": ['import { readFileSync } from "node:fs";', `readFileSync("spec/Lease.cfg", "utf8").length > 0 ? ${JSON.stringify(SQL)} : ""`],
+  };
+  names.forEach((n, i) => writeFileSync(join(repo, `core/test/zz-${i}.conformance.ts`), plantFile(...all[n]!)));
+  writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+  cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true });
+  for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "plants"]]) execFileSync("git", args, { cwd: repo, env: ENV });
+}, 120_000);
+
+afterAll(() => {
+  if (dir !== "") rmSync(dir, { recursive: true, force: true });
+});
+
+describe("scripts/keyed-run.sh conformance", () => {
+  test("each plant reads server/ in place and fails in the keyed tree; a keyed read passes in both", () => {
+    const out = join(dir, "inplace.json");
+    spawnSync(join(repo, "node_modules/.bin/vitest"), vitestArgs(out), { cwd: repo, env: ENV });
+    const inPlace = results(readFileSync(out, "utf8"));
+    const { stdout, results: tree } = inTree();
+    expect(stdout).toMatch(/keyed-run: conformance tree of \d+ files from HEAD/);
+    const rows = names.map((n, i) => ({ plant: n, inPlace: inPlace.get(String(i))!, tree: tree.get(String(i))! }));
+    console.log(rows.map((r) => `| ${r.plant} | ${r.inPlace.status} | ${r.tree.status} | ${r.tree.message.replace(/\|/g, "\\|")} |`).join("\n"));
+    for (const r of rows) {
+      if (r.plant !== "network") expect(r.inPlace.status, `${r.plant} in place: ${r.inPlace.message}`).toBe("passed");
+      const reachable = r.plant.startsWith("control") || (r.plant === ABSOLUTE && !STRICT);
+      expect(r.tree.status, `${r.plant} in the tree: ${r.tree.message}`).toBe(reachable ? "passed" : "failed");
+    }
+  }, 180_000);
+
+  test("the tree holds exactly the files the key hashes, and nothing of the checkout's .git", () => {
+    for (const mode of ["model-check", "graph", "conformance"]) {
+      const keyed = execFileSync("bash", ["scripts/ci-key.sh", mode, "--inputs"], { cwd: repo, encoding: "utf8" }).trim().split("\n").slice(1).map((l) => l.split("\t")[1]).sort();
+      const listed = execFileSync("bash", ["scripts/keyed-run.sh", "--head", mode, "find", ".", "-path", "./node_modules", "-prune", "-o", "-type", "f", "-print"], { cwd: repo, encoding: "utf8", env: ENV })
+        .trim().split("\n").filter((l) => l.startsWith("./")).map((l) => l.slice(2)).sort();
+      expect(listed, mode).toEqual(keyed);
+    }
+    // Without --head (a developer's run), uncommitted and untracked keyed files are in the tree.
+    writeFileSync(join(repo, "spec/zz-local.tla"), "local edit\n");
+    const local = execFileSync("bash", ["scripts/keyed-run.sh", "model-check", "cat", "spec/zz-local.tla"], { cwd: repo, encoding: "utf8", env: ENV });
+    rmSync(join(repo, "spec/zz-local.tla"));
+    expect(local).toMatch(/from the working tree, 1 of them differing from HEAD/);
+    expect(local).toContain("local edit");
+  }, 120_000);
+});
