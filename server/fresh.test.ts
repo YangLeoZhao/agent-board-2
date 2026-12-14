@@ -344,6 +344,28 @@ describe("nothing is lost, and nothing is half done", () => {
     expect(w.events().map((e) => e.kind)).toEqual(["HistoryStarted"]);
   });
 
+  test("an alert issue opened again on GitHub while the archive is written: refused, and nothing changed", async () => {
+    const [w, b] = await history();
+    await w.send("FaultRaised", { class: "stuck", subject: "T2", detail: {} }, "timer");
+    await w.alarm(); // its first alert opens an issue
+    await w.send("FaultAcked", { fault: w.db.exec("SELECT id FROM faults")[0]!.id as number });
+    const issue = w.alerts.issues.get("ALERT: stuck T2")!;
+    issue.open = false; // closed on GitHub: the plan lets it go ahead
+    expect((await w.factory.freshPlan()).refusals).toEqual([]);
+    const hold = gate();
+    const reached = gate();
+    b.hold = hold.promise;
+    b.reached = () => reached.open();
+    const going = refusalsOf(fresh(w));
+    await reached.promise;
+    issue.open = true; // reopened during the final export
+    b.hold = null;
+    const before = dump(w.db);
+    hold.open();
+    expect(await going).toEqual([expect.stringMatching(/alert issue #\d+ \(fault \d+\) is open on GitHub: close it/)]);
+    expect(dump(w.db)).toBe(before);
+  });
+
   test("an event that comes while the archive is written: refused, and the history kept", async () => {
     const [w, b] = await history();
     const hold = gate();

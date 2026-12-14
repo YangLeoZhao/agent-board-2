@@ -158,8 +158,10 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   if (still.length > 0) throw new Refused([`the archive still lacks events ${JSON.stringify(still)}: nothing was changed`]);
   c.fail?.("archived");
 
-  // 3. The new history. Awaits came between: idle and the count are checked again, inside it.
-  const again = [...idleRefusals(c.db), ...c.busy()];
+  // 3. The new history. Awaits came between: the alert issues are read again, then idle, the
+  // object's own calls and the count are checked again, with no await before the transaction.
+  const issues = await openIssues(c);
+  const again = [...issues, ...idleRefusals(c.db), ...c.busy()];
   if (again.length > 0) throw new Refused(again);
   try {
     startAfresh(c.db, c.env, c.schema, { ts: now, actor, archive, export_prefix, expect: count }, c.migrations, c.fail);
