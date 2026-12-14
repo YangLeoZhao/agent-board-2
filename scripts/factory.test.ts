@@ -21,7 +21,9 @@ let seen: Seen[] = [];
 let status = 200;
 let answer: string = JSON.stringify({ seq: 1 });
 let cutOff = false; // send the headers and half the body, then drop the connection
-let byMethod: Record<string, [number, unknown]> | null = null; // an answer for each method
+// Answers by "METHOD url": one, or several given in turn. "drop" ends the connection unanswered.
+type Canned = [number, unknown] | "drop";
+let routes: Record<string, Canned | Canned[]> | null = null;
 let server: Server;
 let url: string;
 let dir: string;
@@ -37,7 +39,10 @@ beforeAll(async () => {
         setImmediate(() => res.destroy());
         return;
       }
-      const own = byMethod?.[req.method!];
+      const route = routes?.[`${req.method} ${req.url}`];
+      const turns = Array.isArray(route) && typeof route[0] !== "number" ? (route as Canned[]) : null; // several, in turn
+      const own = turns === null ? (route as Canned | undefined) : turns.length > 1 ? turns.shift()! : turns[0]!;
+      if (own === "drop") return void res.destroy();
       if (own !== undefined) return void res.writeHead(own[0], { "content-type": "application/json" }).end(JSON.stringify(own[1]));
       res.writeHead(status, { "content-type": "application/json" }).end(answer);
     });
@@ -57,7 +62,7 @@ beforeEach(() => {
   status = 200;
   answer = JSON.stringify({ seq: 1 });
   cutOff = false;
-  byMethod = null;
+  routes = null;
 });
 
 function run(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<{ code: number; out: string; err: string }> {
@@ -207,50 +212,77 @@ describe("the answer", () => {
 
 describe("fresh-start", () => {
   const PHRASE = "discard 40 events and 2 tickets of owner/sandbox";
-  const plan = (refusals: string[] = []) => [200, { factory: "owner/sandbox", events: 40, last_seq: 40, tickets: 2, confirm: PHRASE, refusals }] as [number, unknown];
+  const PLAN = "GET /factory/fresh-start", LOG = "GET /events?after=0", SEND = "POST /factory/fresh-start";
+  const plan = (refusals: string[] = []): Canned => [200, { factory: "owner/sandbox", events: 40, last_seq: 40, tickets: 2, confirm: PHRASE, refusals }];
+  const log = (archive: string | null): Canned => [200, { events: [archive === null ? { seq: 1, kind: "RunnerRegistered", payload: {} } : { seq: 1, kind: "HistoryStarted", payload: { archive } }] }];
   const DONE = { seq: 1, discarded: { last_seq: 40, events: 40, tickets: 2 }, archive: "archive/2026-12-14T02-03-04Z-seq40/", export_prefix: "history/2026-12-14T02-03-04Z/" };
+  const sent = () => seen.map((s) => `${s.method} ${s.url}`);
+
+  test("a Worker without the route: deploy first, and nothing more is sent", async () => {
+    routes = { [PLAN]: [404, { error: "no such read" }] };
+    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Deploy the current main first:\n  scripts/deploy/deploy.sh deploy");
+    expect(sent()).toEqual([PLAN]);
+  });
 
   test("not halted and idle: it lists why, and sends nothing more", async () => {
-    byMethod = { GET: plan(["the factory is not halted: run `scripts/factory halt` first"]) };
+    routes = { [PLAN]: plan(["the factory is not halted: run `scripts/factory halt` first"]) };
     const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
     expect(r.code).toBe(1);
     expect(r.err).toContain("  - the factory is not halted");
     expect(r.err).toContain("Nothing was changed.");
-    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /factory/fresh-start"]);
+    expect(sent()).toEqual([PLAN]);
   });
 
   test.each([["another line", "yes\n"], ["no line", ""]])("%s typed: not confirmed, and nothing sent", async (_, typed) => {
-    byMethod = { GET: plan() };
+    routes = { [PLAN]: plan() };
     const r = await run(["fresh-start"], {}, typed);
     expect(r.out).toContain(`To go on, type:\n  ${PHRASE}`);
     expect(r.err).toContain("Not confirmed. Nothing was changed.");
-    expect([r.code, seen.length]).toEqual([1, 1]);
+    expect([r.code, sent()]).toEqual([1, [PLAN]]);
   });
 
-  test("the phrase typed: it sends it, and prints where the old history went and what to do next", async () => {
-    byMethod = { GET: plan(), POST: [200, DONE] };
+  test("the phrase typed: it sends it, and prints where the old history went and the steps after", async () => {
+    routes = { [PLAN]: plan(), [LOG]: log(null), [SEND]: [200, DONE] };
     const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
     expect(r.code).toBe(0);
-    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /factory/fresh-start", "POST /factory/fresh-start"]);
-    expect(JSON.parse(seen[1]!.body)).toEqual({ confirm: PHRASE });
-    expect(seen[1]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
-    expect(r.out).toContain(`archived under ${DONE.archive}; the new one exports under ${DONE.export_prefix}`);
-    expect(r.out).toContain("scripts/deploy/deploy.sh deploy");
-    expect(r.out).toContain("scripts/factory resume");
+    expect(sent()).toEqual([PLAN, LOG, SEND]);
+    expect(JSON.parse(seen[2]!.body)).toEqual({ confirm: PHRASE });
+    expect(seen[2]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(r.out).toContain(`archived under ${DONE.archive}; the new one exports under ${DONE.export_prefix}.\nNext:
+  1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
+  2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
+     (the same id as before, seen within the last minute; nothing to reinstall)
+  3. scripts/factory resume
+  4. one rehearsal round (scripts/e2e/main.ts): its replay check runs on the new history`);
+    expect(r.out).not.toContain("deploy.sh");
+    expect(r.out).not.toContain("get tickets");
   });
 
   test("refused when sent: the reasons, and nothing changed", async () => {
-    byMethod = { GET: plan(), POST: [409, { refused: ["job 9 (T2, build) is leased: wait for it to finish, or stop its ticket"] }] };
+    routes = { [PLAN]: plan(), [LOG]: log(null), [SEND]: [409, { refused: ["job 9 (T2, build) is leased: wait for it to finish, or stop its ticket"] }] };
     const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
     expect(r.code).toBe(1);
     expect(r.err).toContain("Refused:\n  - job 9 (T2, build) is leased");
     expect(r.err).toContain("Nothing was changed.");
   });
 
-  test("a server failure when sent: how to tell whether it was done", async () => {
-    byMethod = { GET: plan(), POST: [500, { error: "boom" }] };
-    const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
-    expect(r.code).toBe(1);
-    expect(r.err).toContain('scripts/factory get "events?after=0": a first event HistoryStarted means it was done');
+  // A lost answer is told apart by the log's first event: a new HistoryStarted, not the one there before.
+  test.each([
+    ["first fresh start, done", null, "archive/new/", 0, "It was done: the log begins with HistoryStarted, archive archive/new/."],
+    ["first fresh start, not done", null, null, 1, "It was not done"],
+    ["repeat fresh start, done", "archive/old/", "archive/new/", 0, "It was done"],
+    ["repeat fresh start, not done", "archive/old/", "archive/old/", 1, "It was not done"],
+  ] as const)("a lost answer on a %s", async (_, was, now, code, says) => {
+    for (const lost of ["drop", [500, { error: "boom" }]] as const) {
+      seen = [];
+      routes = { [PLAN]: plan(), [LOG]: [log(was), log(now)], [SEND]: lost as Canned };
+      const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
+      expect(sent()).toEqual([PLAN, LOG, SEND, LOG]);
+      expect(r.err).toContain("The answer was lost");
+      expect(r.code).toBe(code);
+      expect(r.out + r.err).toContain(says);
+    }
   });
 });
