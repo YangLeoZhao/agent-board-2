@@ -50,7 +50,14 @@ case ${1:-} in
     # Verify each App key in the Secrets Store can actually sign an RS256 JWT without printing it.
     tmp_dir=$(mktemp -d)
     dev_pid=""
-    trap '[[ -n $dev_pid ]] && kill "$dev_pid" 2>/dev/null || true; rm -rf "$tmp_dir"' EXIT
+    stop_dev() {
+      [[ -n $dev_pid ]] || return 0
+      pkill -P "$dev_pid" 2>/dev/null || true
+      kill "$dev_pid" 2>/dev/null || true
+      wait "$dev_pid" 2>/dev/null || true
+      dev_pid=""
+    }
+    trap 'stop_dev; rm -rf "$tmp_dir"' EXIT
     compat_date=$(awk -F' = ' '/^compatibility_date/ {print $2; exit}' wrangler.toml)
     compat_flags=$(awk -F' = ' '/^compatibility_flags/ {sub(/ *#.*/, "", $2); print $2; exit}' wrangler.toml)
     cfg="$tmp_dir/wrangler.key-check.toml"
@@ -71,7 +78,7 @@ store_id = "$id"
 secret_name = "reviewer-app-key"
 EOF
     port=$(node -e 'const s = require("node:net").createServer(); s.listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });')
-    wrangler dev --remote --config "$cfg" --ip 127.0.0.1 --port "$port" >"$tmp_dir/dev.log" 2>&1 &
+    npx --yes wrangler@4.116.0 dev --remote --config "$cfg" --ip 127.0.0.1 --port "$port" >"$tmp_dir/dev.log" 2>&1 &
     dev_pid=$!
     result=""
     for _ in $(seq 1 60); do
@@ -79,9 +86,7 @@ EOF
       kill -0 "$dev_pid" 2>/dev/null || break
       sleep 0.5
     done
-    kill "$dev_pid" 2>/dev/null || true
-    wait "$dev_pid" 2>/dev/null || true
-    dev_pid=""
+    stop_dev
     [[ -n $result ]] || die "key-check preview Worker did not answer (last log: $(tail -n 5 "$tmp_dir/dev.log" | tr '\n' ' '))"
     if ! node --input-type=module -e '
       const res = JSON.parse(process.argv[1]);
