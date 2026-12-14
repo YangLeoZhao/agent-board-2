@@ -90,7 +90,7 @@ esac
 
 keep=${keep:-1}
 list_tree() {
-  git ls-tree -r HEAD -- "${paths[@]}" | awk -F'\t' "{ line = \$0; \$0 = \$2 } $keep { print line }"
+  git -c core.quotePath=false ls-tree -r HEAD -- "${paths[@]}" | awk -F'\t' "{ line = \$0; \$0 = \$2 } $keep { print line }"
 }
 
 # --files [head|worktree]: the files of the keyed tree, one per line. head lists exactly the
@@ -98,10 +98,10 @@ list_tree() {
 # developer has on disk under the same paths, so uncommitted changes are tested locally.
 if [ "$flag" = "--files" ]; then
   case "${3:-head}" in
-    head) git ls-tree -r --name-only HEAD -- "${paths[@]}" ;;
-    worktree) git ls-files -co --exclude-standard -- "${paths[@]}" | while IFS= read -r f; do [ -e "$f" ] && echo "$f"; done ;;
+    head) git -c core.quotePath=false ls-tree -r --name-only HEAD -- "${paths[@]}" ;;
+    worktree) git -c core.quotePath=false ls-files -co --exclude-standard -- "${paths[@]}" | while IFS= read -r f; do [ -e "$f" ] && echo "$f"; done ;;
     *) echo "usage: $0 <mode> --files [head|worktree]" >&2; exit 2 ;;
-  esac | awk "$keep"
+  esac | awk "$keep" | awk '/^"/ { print "ci-key: refusing a path git quotes (tab, newline, quote or backslash): " $0 > "/dev/stderr"; bad = 1 } { print } END { exit bad }'
   exit 0
 fi
 

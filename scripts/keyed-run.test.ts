@@ -95,6 +95,7 @@ beforeAll(() => {
     "control: keyed spec/": ['import { readFileSync } from "node:fs";', `readFileSync("spec/Lease.cfg", "utf8").length > 0 ? ${JSON.stringify(SQL)} : ""`],
   };
   names.forEach((n, i) => writeFileSync(join(repo, `core/test/zz-${i}.conformance.ts`), plantFile(...all[n]!)));
+  writeFileSync(join(repo, "spec/zz-résumé.tla"), "a keyed name git would quote\n");
   writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
   cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true });
   for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "plants"]]) execFileSync("git", args, { cwd: repo, env: ENV });

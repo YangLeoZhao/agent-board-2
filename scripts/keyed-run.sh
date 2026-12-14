@@ -28,6 +28,7 @@ strict=${KEYED_STRICT:-${GITHUB_ACTIONS:-false}}
 user=keyed-run
 start=$SECONDS
 files=()
+scripts/ci-key.sh "$mode" --files "$source" >/dev/null || exit 1
 while IFS= read -r f; do files+=("$f"); done < <(scripts/ci-key.sh "$mode" --files "$source")
 [[ ${#files[@]} -gt 0 ]] || { echo "keyed-run: no files for $mode" >&2; exit 1; }
 tree=$(mktemp -d "/tmp/keyed-$mode.XXXXXX")
@@ -39,7 +40,9 @@ restore() {
   [[ -n $repo_mode ]] && chmod "$repo_mode" "$repo"
   [[ $strict == true ]] && sudo -n chown -R "$(id -u):$(id -g)" "$tree"
   for d in "${carry[@]}"; do
-    [[ -e $tree/$d ]] || continue
+    [[ -e $tree/$d || -L $tree/$d ]] || continue
+    # The command could have replaced it; a symlink would lead the move back out of the tree.
+    if [[ -L $tree/$d ]]; then echo "keyed-run: not restoring $d, which the run made a symlink" >&2; continue; fi
     if [[ -e $repo/$d ]]; then echo "keyed-run: replacing $d made outside the tree during the run" >&2; rm -rf "${repo:?}/$d"; fi
     mkdir -p "$(dirname "$repo/$d")"
     mv "$tree/$d" "$repo/$d"
@@ -62,6 +65,9 @@ for d in "${carry[@]}"; do
   mkdir -p "$(dirname "$tree/$d")"
   mv "$repo/$d" "$tree/$d"
 done
+if [[ -n ${TLA2TOOLS:-} && $mode != conformance && ! -e $tree/.tools/tla2tools.jar ]]; then
+  mkdir -p "$tree/.tools" && cp "$TLA2TOOLS" "$tree/.tools/tla2tools.jar"  # checked below
+fi
 if [[ -e $tree/.tools/tla2tools.jar ]]; then
   read -r _ sha < "$tree/scripts/tla2tools.lock"
   echo "$sha  $tree/.tools/tla2tools.jar" | sha256sum -c --quiet - || exit 1
