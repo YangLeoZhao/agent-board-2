@@ -33,6 +33,7 @@ interface PortFixture {
 async function createSimFixture(): Promise<PortFixture> {
   const gh = new SimGitHub(new Rng(7), { now: () => 1_700_000_000_000 }, () => false);
   gh.chaos = false;
+  gh.compareLagRate = 0; // #195's lagging compare is the simulation's adversary, not part of the contract
   const branch = "factory/T1-1";
   const pushed = gh.runnerPush(1, branch);
   const pr = gh.prs.get(pushed.pr_number)!;

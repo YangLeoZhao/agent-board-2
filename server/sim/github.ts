@@ -102,8 +102,7 @@ export class SimGitHub implements GitHubPort {
   mergeErrorRate = 0.25;
   // #195: on some PRs GitHub's compare answers with no files for a while after each new head, shorter than
   // the adapter's settling window; now and then a build's change is already on main (a real empty diff).
-  // A PR that lags from the chaos phase lags in the drain too, and the near edit of a branch update comes
-  // there as well: each is bounded, so the drain still settles.
+  // Both, and the near edit of a branch update, also come in the drain: each is bounded, so it still settles.
   compareLagRate = 0.4;
   emptyDiffRate = 0.04;
   readonly compareLagMs = EMPTY_SETTLE_MS / 2;
@@ -493,7 +492,7 @@ export class SimGitHub implements GitHubPort {
       };
       this.prs.set(prNum, pr);
       this.prByTicket.set(ticketId, prNum);
-      if (this.chaos && this.rng.bool(this.compareLagRate)) this.lagging.add(prNum);
+      if (this.rng.bool(this.compareLagRate)) this.lagging.add(prNum);
     }
     this.maybeLag(pr, headSha);
     this.diffs.set(`${baseMain}..${headSha}`, DEFAULT_FILES);
