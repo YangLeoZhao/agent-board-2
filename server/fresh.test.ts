@@ -325,6 +325,25 @@ describe("nothing is lost, and nothing is half done", () => {
     expect(dump(w.db)).toBe(before);
   });
 
+  test("while one runs, its plan says so and a second is refused; after it ends, running is false again", async () => {
+    const [w, b] = await history();
+    const hold = gate();
+    const reached = gate();
+    b.hold = hold.promise;
+    b.reached = () => reached.open();
+    const going = fresh(w);
+    await reached.promise;
+    const p = await w.factory.freshPlan();
+    expect(p.running).toBe(true);
+    expect(p.refusals[0]).toBe("a fresh start is running: wait for it to end");
+    expect(await refusals(w, p.confirm)).toEqual(["a fresh start is running: wait for it to end"]);
+    b.hold = null;
+    hold.open();
+    await going;
+    expect((await w.factory.freshPlan()).running).toBe(false);
+    expect(w.events().map((e) => e.kind)).toEqual(["HistoryStarted"]);
+  });
+
   test("an event that comes while the archive is written: refused, and the history kept", async () => {
     const [w, b] = await history();
     const hold = gate();

@@ -6,6 +6,7 @@
 //   FACTORY_URL         the Worker, e.g. https://factory.example.workers.dev
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
+//   FACTORY_WAIT_MS     fresh-start, after a lost answer: how long to wait for it to end (10 minutes)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -83,19 +84,30 @@ the runners kept, and ticket, job and fault ids go on from where they ended. To 
     return 0;
   }
   if (done?.status === 409) return console.error(`Refused:\n${list(done.body.refused)}\n${REFUSED}`), 1;
-  // No answer, or the server failed: it is one transaction, so the log's first event says which.
-  console.error(`The answer was lost (${done === null ? "no answer" : `${done.status} ${JSON.stringify(done.body)}`}).`);
-  const after = await first();
+  // No answer, or the server failed. It may still be running (archiving), so an unchanged log
+  // proves nothing until the server says no fresh start is under way: then the log says which.
+  console.error(`The answer was lost (${done === null ? "no answer" : `${done.status} ${JSON.stringify(done.body)}`}). Waiting for it to end.`);
   const was = archiveOf(before.event);
-  if (after === null) {
-    console.error(`The log could not be read either. Read scripts/factory get "events?after=0": it was done only if
-the first event is HistoryStarted with an archive other than ${was ?? "none"}; otherwise nothing was changed.`);
-  } else if (archiveOf(after.event) !== null && archiveOf(after.event) !== was) {
-    console.log(`It was done: the log begins with HistoryStarted, archive ${archiveOf(after.event)}.\n${AFTER}`);
-    return 0;
-  } else {
-    console.error("It was not done: the log begins as it did before. Nothing was changed; run fresh-start again.");
+  const wait = Number(process.env.FACTORY_WAIT_MS ?? 600_000);
+  const until = Date.now() + wait;
+  for (;;) {
+    const now = await call("GET", "factory/fresh-start");
+    const after = await first();
+    const is = archiveOf(after?.event);
+    if (is !== null && is !== was) {
+      console.log(`It was done: the log begins with HistoryStarted, archive ${is}.\n${AFTER}`);
+      return 0;
+    }
+    if (now?.status === 200 && !now.body.running && after !== null) {
+      console.error("It was not done: no fresh start is running and the log begins as it did before. Nothing was changed; run fresh-start again.");
+      return 1;
+    }
+    if (Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10)));
   }
+  console.error(`Unknown: it may still finish. Do not run fresh-start again. Later, read scripts/factory get factory/fresh-start
+(running: false) and then scripts/factory get "events?after=0": it was done only if the first event is HistoryStarted
+with an archive other than ${was ?? "none"}.`);
   return 1;
 }
 

@@ -20,6 +20,7 @@ export interface FreshPlan extends HistoryCount {
   readonly factory: string; // the repository it works on
   readonly confirm: string; // the phrase the owner types
   readonly refusals: readonly string[]; // empty: it may go ahead
+  readonly running: boolean; // a fresh start is under way (server/do.ts)
 }
 
 export interface FreshDone {
@@ -85,7 +86,7 @@ export async function plan(c: FreshCtx): Promise<FreshPlan> {
   const factory = c.env.config.repo.name;
   const refusals = [...idleRefusals(c.db), ...(await openIssues(c))];
   if (c.bucket === null) refusals.push("no export bucket is bound: the old history could not be archived");
-  return { factory, ...count, confirm: phrase(factory, count), refusals };
+  return { factory, ...count, confirm: phrase(factory, count), refusals, running: false };
 }
 
 export class Refused extends Error {

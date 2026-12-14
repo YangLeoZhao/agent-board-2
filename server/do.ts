@@ -20,6 +20,8 @@ import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
+const RUNNING = "a fresh start is running: wait for it to end";
+
 // The alarm runs at least this often.
 export const ALARM_MS = 15_000;
 // A lease ends at this long past its job's wall-clock limit, whatever the heartbeats say (§3.5).
@@ -59,6 +61,7 @@ export class Factory {
   private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
   private exportAt: Ts = -Infinity;
   private exporting = false; // an export, or a fresh start, is running
+  private resetting = false; // a fresh start is running
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
@@ -108,13 +111,16 @@ export class Factory {
     };
   }
 
-  freshPlan(): Promise<FreshPlan> {
-    return plan(this.freshCtx());
+  // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
+  async freshPlan(): Promise<FreshPlan> {
+    const p = await plan(this.freshCtx());
+    return this.resetting ? { ...p, running: true, refusals: [RUNNING, ...p.refusals] } : p;
   }
 
   async freshStart(actor: Actor, confirm: unknown, fail?: FreshCtx["fail"]): Promise<FreshDone> {
-    if (this.exporting) throw new Refused(["an export or another fresh start is running: run it again in a minute"]);
-    this.exporting = true;
+    if (this.resetting) throw new Refused([RUNNING]);
+    if (this.exporting) throw new Refused(["an export is running: run it again in a minute"]);
+    this.exporting = this.resetting = true;
     try {
       const done = await freshStart(this.freshCtx(fail), actor, confirm, this.now());
       this.alerting.clear();
@@ -125,7 +131,7 @@ export class Factory {
       this.lastExportError = null;
       return done;
     } finally {
-      this.exporting = false;
+      this.exporting = this.resetting = false;
       this.wake();
       await this.schedule();
     }

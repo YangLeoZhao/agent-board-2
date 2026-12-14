@@ -213,7 +213,8 @@ describe("the answer", () => {
 describe("fresh-start", () => {
   const PHRASE = "discard 40 events and 2 tickets of owner/sandbox";
   const PLAN = "GET /factory/fresh-start", LOG = "GET /events?after=0", SEND = "POST /factory/fresh-start";
-  const plan = (refusals: string[] = []): Canned => [200, { factory: "owner/sandbox", events: 40, last_seq: 40, tickets: 2, confirm: PHRASE, refusals }];
+  const plan = (refusals: string[] = [], running = false): Canned => [200, { factory: "owner/sandbox", events: 40, last_seq: 40, tickets: 2, confirm: PHRASE, refusals, running }];
+  const RUNNING = plan(["a fresh start is running: wait for it to end"], true);
   const log = (archive: string | null): Canned => [200, { events: [archive === null ? { seq: 1, kind: "RunnerRegistered", payload: {} } : { seq: 1, kind: "HistoryStarted", payload: { archive } }] }];
   const DONE = { seq: 1, discarded: { last_seq: 40, events: 40, tickets: 2 }, archive: "archive/2026-12-14T02-03-04Z-seq40/", export_prefix: "history/2026-12-14T02-03-04Z/" };
   const sent = () => seen.map((s) => `${s.method} ${s.url}`);
@@ -268,7 +269,7 @@ describe("fresh-start", () => {
     expect(r.err).toContain("Nothing was changed.");
   });
 
-  // A lost answer is told apart by the log's first event: a new HistoryStarted, not the one there before.
+  // A lost answer is judged once no fresh start runs, by the log's first event: a new HistoryStarted, not the one there before.
   test.each([
     ["first fresh start, done", null, "archive/new/", 0, "It was done: the log begins with HistoryStarted, archive archive/new/."],
     ["first fresh start, not done", null, null, 1, "It was not done"],
@@ -277,12 +278,28 @@ describe("fresh-start", () => {
   ] as const)("a lost answer on a %s", async (_, was, now, code, says) => {
     for (const lost of ["drop", [500, { error: "boom" }]] as const) {
       seen = [];
-      routes = { [PLAN]: plan(), [LOG]: [log(was), log(now)], [SEND]: lost as Canned };
+      routes = { [PLAN]: [plan(), plan()], [LOG]: [log(was), log(now)], [SEND]: lost as Canned };
       const r = await run(["fresh-start"], {}, `${PHRASE}\n`);
-      expect(sent()).toEqual([PLAN, LOG, SEND, LOG]);
+      expect(sent()).toEqual([PLAN, LOG, SEND, PLAN, LOG]);
       expect(r.err).toContain("The answer was lost");
       expect(r.code).toBe(code);
       expect(r.out + r.err).toContain(says);
     }
+  });
+
+  test("a lost answer while it still runs: it waits, and the old log first read is not taken for a failure", async () => {
+    routes = { [PLAN]: [plan(), RUNNING, RUNNING, plan()], [LOG]: [log("archive/old/"), log("archive/old/"), log("archive/old/"), log("archive/new/")], [SEND]: "drop" };
+    const r = await run(["fresh-start"], { FACTORY_WAIT_MS: "5000" }, `${PHRASE}\n`);
+    expect(r.err).not.toContain("It was not done");
+    expect(r.out).toContain("It was done: the log begins with HistoryStarted, archive archive/new/.");
+    expect([r.code, sent()]).toEqual([0, [PLAN, LOG, SEND, PLAN, LOG, PLAN, LOG, PLAN, LOG]]);
+  });
+
+  test("a lost answer that is still running when the wait ends: unknown, and not to be run again", async () => {
+    routes = { [PLAN]: [plan(), RUNNING], [LOG]: log("archive/old/"), [SEND]: "drop" };
+    const r = await run(["fresh-start"], { FACTORY_WAIT_MS: "300" }, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Unknown: it may still finish. Do not run fresh-start again.");
+    expect(r.err).not.toContain("run fresh-start again.\n");
   });
 });
