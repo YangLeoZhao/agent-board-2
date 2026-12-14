@@ -9,6 +9,7 @@ import type {
   ChangedFile, EffectPayloads, EventPayloads, GitHubGrant, Hash, JobKind,
   Observation, ObservedCiState, Sha, TicketId, Ts,
 } from "../../core/types.ts";
+import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS, EmptyCompares } from "../github/fingerprint.ts";
 import type { Rng } from "./rng.ts";
 
 // A failure the simulation injects: GitHub failing, an outage, a lost answer, a restart. Any
@@ -99,6 +100,19 @@ export class SimGitHub implements GitHubPort {
   updateDismissOwnerRate = 0.5;
   mergeRefuseRaceRate = 0.50;
   mergeErrorRate = 0.25;
+  // #195: on some PRs GitHub's compare answers with no files for a while after each new head, shorter than
+  // the adapter's settling window; now and then a build's change is already on main (a real empty diff).
+  // Both, and the near edit of a branch update, also come in the drain: each is bounded, so it still settles.
+  compareLagRate = 0.4;
+  emptyDiffRate = 0.04;
+  readonly compareLagMs = EMPTY_SETTLE_MS / 2;
+  private readonly compareLag = new Map<Sha, Ts>(); // by head: until when its compare answers with no files
+  private readonly lagging = new Set<number>(); // PRs whose compare lags after each new head
+  private readonly empties = new EmptyCompares(); // the adapter's (server/github/observe.ts)
+  // How often each fired, for the run's counts: a move that never fires tests nothing.
+  readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0 };
+  // Heads a branch update made, with the head and main it merged: a retry finds the update done (calls.ts updateBranch).
+  private readonly updatedFrom = new Map<Sha, { head: Sha; main: Sha }>();
 
   // Optional gate for mid-effect restart injection: holds GitHub calls in flight
   // until abortInFlight() is called, so a restarted DO sees effects in state='running'.
@@ -228,6 +242,31 @@ export class SimGitHub implements GitHubPort {
     };
   }
 
+  // A reading as the adapter makes it: while a head's compare lags it has no files, and the adapter's
+  // EmptyCompares decides whether an empty compare is the PR's diff or the reading is incomplete.
+  reading(pr: SimPr): Observation {
+    const o = this.observationOf(pr);
+    const now = this.clock.now();
+    const lagging = now < (this.compareLag.get(pr.head_sha) ?? -Infinity);
+    const files = lagging ? 0 : pr.files.length;
+    if (!this.empties.caughtUp({ open: pr.state === "open", main_sha: this.mainSha, head_sha: pr.head_sha, files }, now)) {
+      this.compareCounts.refused++;
+      this.injectedKeys.add(`observePr:${pr.pr_number}`);
+      throw new SimFailure(`sim github: compare of PR ${pr.pr_number} not caught up`);
+    }
+    if (files === 0 && pr.state === "open") this.compareCounts.vouched++;
+    return lagging ? { ...o, diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false, owner_review: null } : o;
+  }
+
+  // A new head's compare lags behind it on a lagging PR: GitHub that lags once tends to lag again, which
+  // is what lets two lagging readings of different heads meet (core/step.test.ts, #195).
+  private maybeLag(pr: SimPr, head: Sha): void {
+    if (this.lagging.has(pr.pr_number)) {
+      this.compareLag.set(head, this.clock.now() + this.compareLagMs);
+      this.compareCounts.lagged++;
+    }
+  }
+
   openPrs(): SimPr[] {
     return [...this.prs.values()].filter((p) => p.state === "open");
   }
@@ -244,7 +283,7 @@ export class SimGitHub implements GitHubPort {
       // Sometimes the pushed commit's CI has already passed when the factory reads it.
       if (this.rng.bool(0.5)) this.ciComplete(pr, "pass");
     }
-    const obs = this.observationOf(pr);
+    const obs = this.reading(pr);
     if (this.onObservePr !== null) await this.onObservePr(pr_number);
     return obs;
   }
@@ -274,15 +313,15 @@ export class SimGitHub implements GitHubPort {
     const checksOk = !github || (pr.ci.sha === pr.head_sha && pr.ci.state === "pass");
     const ownerOk = !github || !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp);
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !checksOk || !ownerOk) {
-      return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
+      return { outcome: "refused", merge_sha: null, observation: this.reading(pr) };
     }
     if (this.chaos && this.rng.bool(this.mergeRefuseRaceRate)) {
       // Concurrent push to main right as mergePr arrived: GitHub refuses because PR is behind main.
       this.advanceMain("pass");
-      return { outcome: "refused", merge_sha: null, observation: this.observationOf(pr) };
+      return { outcome: "refused", merge_sha: null, observation: this.reading(pr) };
     }
     if (this.oncePerPr("merge-error", pr.pr_number, this.chaos ? this.mergeErrorRate : 0.2)) {
-      return { outcome: "error", merge_sha: null, observation: this.observationOf(pr) };
+      return { outcome: "error", merge_sha: null, observation: this.reading(pr) };
     }
 
     const metMain = this.mainSha;
@@ -330,22 +369,30 @@ export class SimGitHub implements GitHubPort {
     const pr = this.findPrFor(effect.ticket, effect.head_sha);
     if (pr === undefined) this.unexpectedCall(`sim github: no PR for ticket ${effect.ticket}`);
     this.writeFails(key, pr.pr_number);
+    const done = this.updatedFrom.get(pr.head_sha);
+    if (pr.state === "open" && !pr.merged && done?.head === effect.head_sha && done.main === effect.main_sha) {
+      return { outcome: "updated", sha: pr.head_sha, observation: this.reading(pr) };
+    }
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
-      return { outcome: "error", sha: null, observation: this.observationOf(pr) };
+      return { outcome: "error", sha: null, observation: this.reading(pr) };
     }
     if (this.chaos && this.rng.bool(this.updateConflictRate)) {
-      return { outcome: "conflict", sha: null, observation: this.observationOf(pr) };
+      return { outcome: "conflict", sha: null, observation: this.reading(pr) };
     }
     if (this.oncePerPr("update-error", pr.pr_number, this.chaos ? this.updateErrorRate : 0.2)) {
-      return { outcome: "error", sha: null, observation: this.observationOf(pr) };
+      return { outcome: "error", sha: null, observation: this.reading(pr) };
     }
     if (pr.base_main_sha === this.mainSha) {
-      return { outcome: "updated", sha: pr.head_sha, observation: this.observationOf(pr) };
+      return { outcome: "updated", sha: pr.head_sha, observation: this.reading(pr) };
     }
 
     const newHead = simSha(`upd-${++this.headSeq}-T${pr.ticket_id}`);
+    this.updatedFrom.set(newHead, { head: pr.head_sha, main: this.mainSha });
     pr.head_sha = newHead;
+    // Main's edit near the change shows in the patch's context: the update is clean, but its diff moves (probe 10).
+    if (pr.files.length > 0 && this.rng.bool(0.5)) pr.diff_fp = simFp(`near-${this.headSeq}-T${pr.ticket_id}`);
     this.fpOfHead.set(newHead, pr.diff_fp);
+    this.maybeLag(pr, newHead);
     pr.base_main_sha = this.mainSha;
     pr.ci = { sha: newHead, state: "pending", runs: [++this.runSeq] };
     // Clean merge of main into branch: may keep or dismiss owner approval (probe 6).
@@ -357,7 +404,7 @@ export class SimGitHub implements GitHubPort {
       }
     }
     this.diffs.set(`${this.mainSha}..${newHead}`, DEFAULT_FILES);
-    return { outcome: "updated", sha: newHead, observation: this.observationOf(pr) };
+    return { outcome: "updated", sha: newHead, observation: this.reading(pr) };
   }
 
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
@@ -401,10 +448,12 @@ export class SimGitHub implements GitHubPort {
   ): { pr_number: number; head_sha: Sha } {
     const baseMain = opts.baseMainSha ?? this.mainSha;
     const headSha = simSha(`push-${++this.headSeq}-T${ticketId}`);
-    const diffFp = simFp(`fp-${this.headSeq}-T${ticketId}`);
+    const empty = this.chaos && this.rng.bool(this.emptyDiffRate);
+    if (empty) this.compareCounts.emptyDiffs++;
+    const diffFp = empty ? EMPTY_DIFF_FP : simFp(`fp-${this.headSeq}-T${ticketId}`);
     this.fpOfHead.set(headSha, diffFp);
-    const ownerLane = opts.ownerLane ?? false;
-    const files = ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
+    const ownerLane = !empty && (opts.ownerLane ?? false);
+    const files = empty ? [] : ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
     const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
 
     let pr: SimPr;
@@ -436,7 +485,9 @@ export class SimGitHub implements GitHubPort {
       };
       this.prs.set(prNum, pr);
       this.prByTicket.set(ticketId, prNum);
+      if (this.rng.bool(this.compareLagRate)) this.lagging.add(prNum);
     }
+    this.maybeLag(pr, headSha);
     this.diffs.set(`${baseMain}..${headSha}`, DEFAULT_FILES);
     this.diffs.set(`${this.mainSha}..${headSha}`, DEFAULT_FILES);
     return { pr_number: pr.pr_number, head_sha: headSha };
@@ -473,7 +524,7 @@ export class SimGitHub implements GitHubPort {
 
   // Flip whether a PR touches owner-lane files without changing its head (e.g. a CODEOWNERS edit on main).
   toggleOwnerLane(pr: SimPr): boolean {
-    if (pr.state !== "open") return false;
+    if (pr.state !== "open" || pr.files.length === 0) return false;
     pr.owner_lane = !pr.owner_lane;
     if (!pr.owner_lane) pr.owner_review = null;
     return true;
@@ -487,6 +538,8 @@ export class SimGitHub implements GitHubPort {
     pr.base_main_sha = baseMain;
     pr.diff_fp = simFp(`other-fp-${this.headSeq}`);
     this.fpOfHead.set(headSha, pr.diff_fp);
+    this.maybeLag(pr, headSha);
+    if (pr.files.length === 0) pr.files = ["src/a.ts"];
     if (opts.ownerLane !== undefined) {
       pr.owner_lane = opts.ownerLane;
       pr.files = opts.ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];

@@ -13,7 +13,7 @@ import {
   parseCodeowners,
   type CodeownersRule,
 } from "./codeowners.ts";
-import { diffFingerprint, type CompareFile, type CompareResponse } from "./fingerprint.ts";
+import { diffFingerprint, EmptyCompares, type CompareFile, type CompareResponse } from "./fingerprint.ts";
 
 export interface GitHubObserverConfig {
   readonly owner: string;
@@ -22,6 +22,8 @@ export interface GitHubObserverConfig {
   readonly requiredChecks: readonly string[];
   // Auth used when observeMain reruns a failed main check suite once. Defaults to `auth`.
   readonly rerunAuth?: AppAuth;
+  // The clock an empty compare's settling is timed by (fingerprint.ts EmptyCompares). Defaults to Date.now.
+  readonly now?: () => number;
 }
 
 interface GitHubPr {
@@ -76,6 +78,8 @@ export class GitHubObserver {
   private readonly codeownersCache = new Map<Sha, readonly CodeownersRule[]>();
   // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
   private readonly mainRerunTriggered = new Set<string>();
+  private readonly empties = new EmptyCompares();
+  private readonly now: () => number;
 
   constructor(auth: AppAuth, config: GitHubObserverConfig) {
     this.auth = auth;
@@ -84,6 +88,7 @@ export class GitHubObserver {
     this.repo = config.repo;
     this.defaultBranch = config.defaultBranch ?? "main";
     this.requiredChecks = [...config.requiredChecks];
+    this.now = config.now ?? (() => Date.now());
   }
 
   private repoPath(suffix: string): string {
@@ -186,6 +191,11 @@ export class GitHubObserver {
 
     if (typeof compare?.behind_by !== "number") {
       throw new GitHubApiError("GET", comparePath, 200, "missing behind_by");
+    }
+    // An empty diff not yet vouched for: the reading is incomplete, as GitHub may not have caught up (#195).
+    const counted = Array.isArray(compare.files) ? compare.files.length : 1;
+    if (!this.empties.caughtUp({ open: state === "open", main_sha, head_sha, files: counted }, this.now())) {
+      throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
     }
 
     const diff_fp = diffFingerprint(compare);

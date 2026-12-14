@@ -53,3 +53,30 @@ export function diffFingerprint(compare: CompareResponse): Hash | null {
 
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
+
+// The fingerprint of an empty diff: what a compare with no files gives.
+export const EMPTY_DIFF_FP: Hash = diffFingerprint({ files: [] })!;
+
+// GitHub's compare can answer 200 with no files before it has caught up with a push (#195,
+// probe 10), and two such answers for different heads give the same EMPTY_DIFF_FP. An open PR
+// whose head is not main's has commits of its own, so its empty diff is that lag or a real one:
+// the change is already on main, or the branch reverts itself. An empty comparison is vouched for
+// only once the same `main...head` has stayed empty for EMPTY_SETTLE_MS; until then the reading is
+// incomplete and is read again. The window is shorter than a merge call's or branch update's
+// retries (effects.ts ANSWER_BACKOFF_S, 60 s), so a real empty diff still gets its answer.
+export const EMPTY_SETTLE_MS = 30_000;
+const EMPTY_KEPT = 1000;
+
+export class EmptyCompares {
+  private readonly first = new Map<string, number>();
+
+  caughtUp(c: { readonly open: boolean; readonly main_sha: string; readonly head_sha: string; readonly files: number }, now: number): boolean {
+    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return true;
+    const key = `${c.main_sha}...${c.head_sha}`;
+    const seen = this.first.get(key);
+    if (seen !== undefined) return now - seen >= EMPTY_SETTLE_MS;
+    if (this.first.size >= EMPTY_KEPT) this.first.delete(this.first.keys().next().value!);
+    this.first.set(key, now);
+    return false;
+  }
+}

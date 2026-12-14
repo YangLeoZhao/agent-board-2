@@ -20,7 +20,8 @@ export const probe: Probe = {
     const again = await ctx.builder.mergeBranch(clean.name, "main");
     const conflicted = await ctx.builder.mergeBranch(conflict.name, "main");
     const conflictRefused = judge(conflicted, "mergeBranch") === "refused";
-    // Empty `head` triggers a 422 validation error, distinct from a 409 conflict.
+    // An empty `head` is refused, distinctly from a 409 conflict: run 48788191511 answered 404 "Head does not
+    // exist" where 422 was expected (#195). updateBranch reads both as `error`; which one came is recorded.
     const invalid = await ctx.builder.mergeBranch(clean.name, "");
     return verdict(
       // A clean merge that answered 204 has no commit to read, so its parents are empty.
@@ -29,7 +30,7 @@ export const probe: Probe = {
         committerLogin === "web-flow" &&
         verified === true &&
         conflictRefused &&
-        invalid.status === 422,
+        (invalid.status === 404 || invalid.status === 422),
       {
         main,
         clean: {

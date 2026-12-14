@@ -1,6 +1,6 @@
 import { diffFingerprint } from "../../../server/github/fingerprint.ts";
-import { must } from "../github.ts";
-import { type Probe, branch, land, readText, verdict, write } from "../sandbox.ts";
+import { type Json, must } from "../github.ts";
+import { type Probe, branch, land, mainSha, poll, readText, verdict, write } from "../sandbox.ts";
 
 const PATH = "probes/probe-10.txt";
 
@@ -16,7 +16,36 @@ export const probe: Probe = {
     // The branch changes the end of the file; main then adds lines at its start, so the update is clean
     // and every hunk header's line numbers move.
     const b = await branch(ctx, "10", { [PATH]: `${base.with(19, "line 19, from the branch").join("\n")}\n` });
-    const compare = async () => must(await ctx.builder.compare("main", b.name), 200).body;
+    // GitHub's compare can answer 200 with no files before it has caught up with a push (run 48788191511, #195).
+    // Every comparison here holds the branch's change, so an empty one is read again, for up to two minutes.
+    // How long each took, and what the first empty answer said besides its files, is recorded: the factory's
+    // adapter refuses an empty compare until it has stayed empty for EMPTY_SETTLE_MS (server/github/fingerprint.ts).
+    const lag: Json[] = [];
+    const compare = async (base = "main", head = b.name) => {
+      const start = ctx.clock.now();
+      let reads = 0;
+      let empty: Json = null;
+      const r = await poll(
+        ctx.clock,
+        async () => {
+          const body = must(await ctx.builder.compare(base, head), 200).body;
+          reads++;
+          if ((body.files?.length ?? 0) === 0 && empty === null) {
+            empty = { status: body.status ?? null, ahead_by: body.ahead_by ?? null, behind_by: body.behind_by ?? null, total_commits: body.total_commits ?? null };
+          }
+          return body;
+        },
+        (body) => (body.files?.length ?? 0) > 0,
+        2 * ctx.time.minute,
+        ctx.time.pollMs,
+      );
+      const waited = ctx.clock.now() - start;
+      if (!r.done) throw new Error(`compare ${base}...${head} still had no files after ${waited / 1000}s and ${reads} reads`);
+      lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty });
+      return r.value;
+    };
+    // The factory compares main's SHA with the head's: whether that lags too, right after the push.
+    await compare(await mainSha(ctx), b.head);
     const before = await compare();
     const main = [base[0], ...lines(3, (i) => `added on main ${i}`), ...base.slice(1)];
     await land(ctx, "10-main", { [PATH]: `${main.join("\n")}\n` });
@@ -43,6 +72,8 @@ export const probe: Probe = {
       near_edit_keeps_fingerprint: afterNear === fp[1],
       near_edit_head: nearUpdate.body.sha,
       after_change: fp[2],
+      compare_lagged: lag.some((l) => l.reads !== 1),
+      lag,
     });
   },
 };

@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { AppAuth } from "./auth.ts";
+import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS } from "./fingerprint.ts";
 import { GitHubObserver } from "./observe.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -384,6 +385,75 @@ describe("server/github/observe", () => {
     expect(r.diff_fp).toBeNull();
     expect(r.owner_lane).toBe(true);
     expect(r.owner_review).toBeNull();
+  });
+
+  // #195: GitHub's compare can answer 200 with no files before it has caught up with a push.
+  describe("an empty compare on an open PR whose head is not main's", () => {
+    const emptyRoutes = (compare: Record<string, unknown> = { behind_by: 0, files: [] }) =>
+      basePrRoutes({ "GET /repos/o/r/compare/main000...head111": { body: compare } });
+    type Routes = Parameters<typeof makeServer>[0];
+    const observer = (routes: Routes, clock: { t: number }) =>
+      new GitHubObserver(makeServer(routes).auth, { owner: "o", repo: "r", requiredChecks: ["ci"], now: () => clock.t });
+
+    test("is not a diff: the reading is incomplete until the same comparison has stayed empty for the window", async () => {
+      const clock = { t: 1_000_000 };
+      const obs = observer(emptyRoutes(), clock);
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += EMPTY_SETTLE_MS - 1;
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += 1;
+      // A real empty diff (the change already on main, or a branch that reverts itself) is vouched for, once.
+      const r = await obs.observePr(42);
+      expect(r.diff_fp).toBe(EMPTY_DIFF_FP);
+      expect(r.files).toEqual([]);
+    });
+
+    test("that catches up within the window is never read as empty", async () => {
+      const clock = { t: 0 };
+      let files: unknown[] = [];
+      const routes: Routes = { ...basePrRoutes(), "GET /repos/o/r/compare/main000...head111": () => ({ body: { behind_by: 0, files } }) };
+      const obs = observer(routes, clock);
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += 10_000;
+      files = [{ status: "modified", filename: "src/app.ts", patch: "@@ -1 +1 @@\n-a\n+b" }];
+      const r = await obs.observePr(42);
+      expect(r.diff_fp).not.toBe(EMPTY_DIFF_FP);
+      expect(r.files).toEqual(["src/app.ts"]);
+    });
+
+    test("waits again for another head: two lagging heads never share the empty fingerprint early", async () => {
+      const clock = { t: 0 };
+      let head = "head111";
+      const routes: Routes = {
+        ...basePrRoutes(),
+        "GET /repos/o/r/pulls/42": () => ({
+          body: { state: "open", merged: false, merge_commit_sha: null, base: { ref: "main" }, head: { sha: head, ref: "factory/T1-1" } },
+        }),
+        "GET /repos/o/r/compare/main000...head111": { body: { behind_by: 0, files: [] } },
+        "GET /repos/o/r/compare/main000...head222": { body: { behind_by: 0, files: [] } },
+      };
+      for (const sha of ["head111", "head222"]) {
+        routes[`GET /repos/o/r/commits/${sha}/check-runs?filter=latest&per_page=100`] = { body: { check_runs: [] } };
+        routes[`GET /repos/o/r/commits/${sha}/status`] = { body: { statuses: [] } };
+      }
+      const obs = observer(routes, clock);
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += EMPTY_SETTLE_MS;
+      head = "head222";
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+    });
+
+    test("a closed PR, or a head equal to main's, is read as it is", async () => {
+      const clock = { t: 0 };
+      const closed = emptyRoutes();
+      closed["GET /repos/o/r/pulls/42"] = {
+        body: { state: "closed", merged: false, merge_commit_sha: null, base: { ref: "main" }, head: { sha: "head111", ref: "factory/T1-1" } },
+      };
+      expect((await observer(closed, clock).observePr(42)).diff_fp).toBe(EMPTY_DIFF_FP);
+      const atMain = basePrRoutes({ "GET /repos/o/r/git/ref/heads/main": { body: { object: { sha: "head111" } } } });
+      atMain["GET /repos/o/r/compare/head111...head111"] = { body: { behind_by: 0, files: [] } };
+      expect((await observer(atMain, clock).observePr(42)).diff_fp).toBe(EMPTY_DIFF_FP);
+    });
   });
 
   test("observeMain reports fail when a rerun fails a different required job in the same suite", async () => {

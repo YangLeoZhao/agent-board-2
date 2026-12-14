@@ -123,8 +123,17 @@ describe("07 merge a branch", () => {
       clean: { status: 201, commit_read: 200, committer_login: "web-flow", verified: true },
       nothing_to_merge: { status: 204 },
       conflict: { status: 409 },
-      invalid: { status: 422 },
+      invalid: { status: 404, message: "Head does not exist" },
     });
+  });
+  // Run 48788191511 answered 404 where the probe expected 422 (#195). Either passes, and is recorded.
+  test("an empty head refused with 422 also passes, and the answer is recorded", async () => {
+    const o = await run(7, { emptyHeadAnswer: 422 });
+    expect(o.status).toBe("pass");
+    expect(o.observed).toMatchObject({ invalid: { status: 422 } });
+  });
+  test("an empty head answered otherwise fails", async () => {
+    for (const status of [400, 201]) expect((await run(7, { emptyHeadAnswer: status })).status).toBe("fail");
   });
   test("a merge commit without web-flow committer or unverified fails", async () => {
     expect((await run(7, { mergeCommitCommitter: "builder[bot]" })).status).toBe("fail");
@@ -196,6 +205,31 @@ describe("10 fingerprint", () => {
     expect((await run(10, { compareKeepsForkPoint: true })).status).toBe("fail"));
   test("a fingerprint that does not change with the content fails", async () =>
     expect((await run(10, { compareStale: true })).status).toBe("fail"));
+  test("records no lag when every comparison has its files at once", async () => {
+    const o = await run(10);
+    expect(o.observed.compare_lagged).toBe(false);
+    expect((o.observed.lag as { reads: number }[]).map((l) => l.reads)).toEqual([1, 1, 1, 1, 1]);
+  });
+  // Run 48788191511: the first comparison after the push answered 200 with no files (#195).
+  test("waits out a comparison that lags with no files, and records the lag", async () => {
+    const o = await run(10, { compareLagReads: 2 });
+    expect(o.status).toBe("pass");
+    expect(o.observed.compare_lagged).toBe(true);
+    const lag = o.observed.lag as { compare: string; reads: number; waited_ms: number; first_empty: unknown }[];
+    expect(lag[0]).toEqual({
+      compare: "by-sha", reads: 3, waited_ms: 6000,
+      first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 },
+    });
+    expect(o.observed.before).toBe(o.observed.after_update);
+  });
+  test("a comparison that never catches up is an error that says so", async () => {
+    const s = await fakeSandbox({ compareLagReads: 1000 });
+    try {
+      await expect(probe(10).run(s.ctx)).rejects.toThrow(/still had no files after 120s and 41 reads/);
+    } finally {
+      await s.close();
+    }
+  });
 });
 
 describe("11 CODEOWNERS paths", () => {

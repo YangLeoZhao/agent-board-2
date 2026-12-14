@@ -17,6 +17,7 @@ export interface Quirks {
   pushKeepsApproval: boolean; // 05
   updateDismisses: boolean; // 06
   conflictAnswer: number; // 07
+  emptyHeadAnswer: number; // 07: a merge with an empty head
   mergeCommitLate: boolean; // 07
   mergeCommitLacksMain: boolean; // 07
   mergeCommitLacksBranch: boolean; // 07
@@ -28,6 +29,7 @@ export interface Quirks {
   rerunSkipsPending: boolean; // 09
   compareKeepsForkPoint: boolean; // 10
   compareStale: boolean; // 10
+  compareLagReads: number; // 10: the first reads of each new head's comparison answer 200 with no files
   ownersHiddenReads: number; // 11
   tokenScopeIgnored: boolean; // 12
   tokenRepositories: string[]; // 12
@@ -76,6 +78,7 @@ export const DOCUMENTED: Quirks = {
   pushKeepsApproval: false,
   updateDismisses: false,
   conflictAnswer: 409,
+  emptyHeadAnswer: 404, // run 48788191511: 404 "Head does not exist"
   mergeCommitLate: false,
   mergeCommitLacksMain: false,
   mergeCommitLacksBranch: false,
@@ -87,6 +90,7 @@ export const DOCUMENTED: Quirks = {
   rerunSkipsPending: false,
   compareKeepsForkPoint: false,
   compareStale: false,
+  compareLagReads: 0,
   ownersHiddenReads: 1,
   tokenScopeIgnored: false,
   tokenRepositories: ["o/r"],
@@ -260,6 +264,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
   let ids = 100;
   // The last comparison of each branch, for the quirk compareStale.
   const compared = new Map<string, Reply>();
+  // Reads of each head's comparison so far, for the quirk compareLagReads.
+  const compareReads = new Map<string, number>();
   // Merge commits not yet readable, for the quirk mergeCommitLate.
   const late = new Set<string>();
 
@@ -411,10 +417,16 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         },
       };
     }
-    if (req.method === "GET" && (x = /^\/compare\/main\.\.\.(.+)$/.exec(r))) {
-      const cached = compared.get(x[1]!);
+    if (req.method === "GET" && (x = /^\/compare\/([^.]+)\.\.\.(.+)$/.exec(r))) {
+      // The base is main, by name or by its SHA; the head a branch or a commit.
+      if (x[1] !== "main" && x[1] !== tip("main").sha) return { status: 404, body: { message: "Not Found" } };
+      const head = refs.has(x[2]!) ? tip(x[2]!) : commits.get(x[2]!);
+      if (head === undefined) return { status: 404, body: { message: "Not Found" } };
+      const reads = (compareReads.get(head.sha) ?? 0) + 1;
+      compareReads.set(head.sha, reads);
+      if (reads <= q.compareLagReads) return { status: 200, body: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, files: [] } };
+      const cached = compared.get(x[2]!);
       if (q.compareStale && cached) return cached;
-      const head = tip(x[1]!);
       const base = commits.get(q.compareKeepsForkPoint ? head.forkBase : head.mainBase)!.files;
       const names = [...new Set([...Object.keys(base), ...Object.keys(head.files)])].filter((n) => base[n] !== head.files[n]);
       const files = names.map((n) => ({
@@ -423,11 +435,12 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         sha: blob(head.files[n] ?? ""),
         patch: patch(lines(base[n]), lines(head.files[n])),
       }));
-      compared.set(x[1]!, { status: 200, body: { files } });
+      compared.set(x[2]!, { status: 200, body: { files } });
       return { status: 200, body: { files } };
     }
     if (req.method === "POST" && r === "/merges") {
-      if (!body.head || !body.base) return { status: 422, body: { message: "Validation Failed" } };
+      if (!body.head) return { status: q.emptyHeadAnswer, body: { message: "Head does not exist" } };
+      if (!body.base) return { status: 422, body: { message: "Validation Failed" } };
       const ours = tip(body.base);
       const main = tip("main");
       if (ours.mainBase === main.sha) return { status: 204 };
