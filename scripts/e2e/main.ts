@@ -7,14 +7,17 @@
 // Every run ends by replaying the event log to the same end state (replay.ts). It needs
 // `gh` signed in as Leo, push access in the sandbox clone, sudo for launchctl (6.3), and
 // `npx wrangler@4.116.0 login` in this checkout (6.8). Exit 0 only if every run passed.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RealWorld } from "./real.ts";
-import { envFor, logRows, replays } from "./replay.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
+
+export function checkDependencies(root: string): string | null {
+  return existsSync(join(root, "node_modules")) ? null : "e2e: node_modules is missing; run `npm ci` first";
+}
 
 export function parseArgs(args: readonly string[]): { ids: string[]; times: number } {
   const t = args.indexOf("--times");
@@ -28,9 +31,15 @@ export function parseArgs(args: readonly string[]): { ids: string[]; times: numb
 }
 
 async function main(): Promise<number> {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const missing = checkDependencies(root);
+  if (missing !== null) {
+    console.error(missing);
+    return 1;
+  }
+  const { envFor, logRows, replays } = await import("./replay.ts");
   const { ids, times } = parseArgs(process.argv.slice(2));
   const need = (k: string) => process.env[k] ?? (() => { throw new Error(`${k} must be set`); })();
-  const root = fileURLToPath(new URL("../..", import.meta.url));
   const configText = readFileSync(join(root, "factory.deploy.json"), "utf8");
   const dir = join(homedir(), ".factory", "e2e", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(dir, { recursive: true });

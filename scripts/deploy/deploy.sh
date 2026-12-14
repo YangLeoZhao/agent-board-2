@@ -6,7 +6,7 @@
 # does not echo it, and a value made here goes to a file of mode 600 under ~/.factory and
 # from there to wrangler's standard input, never to the terminal.
 #
-#   scripts/deploy/deploy.sh check           the Secrets Store's names against both tomls (free)
+#   scripts/deploy/deploy.sh check           the Secrets Store's names and App key signing against both tomls (free)
 #   scripts/deploy/deploy.sh bucket          creates the R2 bucket for the export (R2: within the free tier)
 #   scripts/deploy/deploy.sh webhook-secret  makes the webhook secret and stores it (free)
 #   scripts/deploy/deploy.sh deploy          deploys the factory Worker
@@ -31,6 +31,7 @@ store_id() { store_names | awk 'NR == 1 {print $1}'; }
 case ${1:-} in
   check)
     # You should see your stores, then "found <name>" for builder-app-key and reviewer-app-key,
+    # "usable <name>" once a preview Worker has signed with each key (without printing it),
     # and for factory-webhook-secret either "found" or "not yet: made at the webhook-secret step".
     wrangler whoami
     wrangler secrets-store store list --remote
@@ -46,6 +47,53 @@ case ${1:-} in
       else echo "deploy.sh: MISSING $name in store $sid"; status=1; fi
     done < <(store_names)
     [[ $status -eq 0 ]] || die "a name above is missing: paste back the listing (names only) so the tomls can match the store"
+    # Verify each App key in the Secrets Store can actually sign an RS256 JWT without printing it.
+    tmp_dir=$(mktemp -d)
+    dev_pid=""
+    trap '[[ -n $dev_pid ]] && kill "$dev_pid" 2>/dev/null || true; rm -rf "$tmp_dir"' EXIT
+    compat_date=$(awk -F' = ' '/^compatibility_date/ {print $2; exit}' wrangler.toml)
+    compat_flags=$(awk -F' = ' '/^compatibility_flags/ {sub(/ *#.*/, "", $2); print $2; exit}' wrangler.toml)
+    cfg="$tmp_dir/wrangler.key-check.toml"
+    cat >"$cfg" <<EOF
+name = "agent-board-2-key-check"
+main = "$(pwd)/scripts/deploy/key-check.ts"
+compatibility_date = $compat_date
+compatibility_flags = $compat_flags
+
+[[secrets_store_secrets]]
+binding = "BUILDER_APP_KEY"
+store_id = "$id"
+secret_name = "builder-app-key"
+
+[[secrets_store_secrets]]
+binding = "REVIEWER_APP_KEY"
+store_id = "$id"
+secret_name = "reviewer-app-key"
+EOF
+    port=$(node -e 'const s = require("node:net").createServer(); s.listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });')
+    wrangler dev --remote --config "$cfg" --ip 127.0.0.1 --port "$port" >"$tmp_dir/dev.log" 2>&1 &
+    dev_pid=$!
+    result=""
+    for _ in $(seq 1 60); do
+      if result=$(curl -fsS --max-time 5 "http://127.0.0.1:$port/" 2>/dev/null); then break; fi
+      kill -0 "$dev_pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill "$dev_pid" 2>/dev/null || true
+    wait "$dev_pid" 2>/dev/null || true
+    dev_pid=""
+    [[ -n $result ]] || die "key-check preview Worker did not answer (last log: $(tail -n 5 "$tmp_dir/dev.log" | tr '\n' ' '))"
+    if ! node --input-type=module -e '
+      const res = JSON.parse(process.argv[1]);
+      let bad = 0;
+      for (const [name, entry] of Object.entries(res)) {
+        if (entry && entry.ok === true) console.log(`deploy.sh: usable ${name}`);
+        else { console.log(`deploy.sh: UNUSABLE ${name}: ${entry?.problem ?? "unusable"}`); bad = 1; }
+      }
+      process.exit(bad);
+    ' "$result"; then
+      die "one or more App keys in the Secrets Store cannot sign: re-upload the PEM file with wrangler secrets-store secret update"
+    fi
     ;;
   bucket)
     # You should see the bucket agent-board-2-exports listed at the end.

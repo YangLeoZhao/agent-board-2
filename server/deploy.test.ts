@@ -263,6 +263,40 @@ describe("refused at start, by name", () => {
   });
 });
 
+test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejects quoted/truncated keys by name without printing them (#188)", async () => {
+  const pkcs8 = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+  const cases: readonly [string, string, string, boolean, boolean][] = [
+    ["PKCS#1 + CRLF", BUILDER.privateKey, pkcs8.replace(/\n/g, "\r\n"), true, true],
+    ["quoted paste", `"${pkcs8}"`, pkcs8, false, true],
+    ["truncated value", pkcs8, pkcs8.slice(0, 200), true, false],
+  ];
+  for (const [label, bPem, rPem, bOk, rOk] of cases) {
+    const mf = new Miniflare({
+      modulesRoot: ROOT,
+      compatibilityDate: FACTORY.compatibility_date as string,
+      compatibilityFlags: FACTORY.compatibility_flags as string[],
+      modules: modules("scripts/deploy/key-check.ts"),
+      secretsStoreSecrets: {
+        BUILDER_APP_KEY: { store_id: "test-store", secret_name: "builder-app-key" },
+        REVIEWER_APP_KEY: { store_id: "test-store", secret_name: "reviewer-app-key" },
+      },
+    });
+    try {
+      await (await mf.getSecretsStoreSecretAPI("BUILDER_APP_KEY"))().create(bPem);
+      await (await mf.getSecretsStoreSecretAPI("REVIEWER_APP_KEY"))().create(rPem);
+      const res = await mf.dispatchFetch("http://key-check/");
+      const text = await res.text();
+      expect(res.status, label).toBe(200);
+      expect(text, label).not.toContain("PRIVATE KEY");
+      const json = JSON.parse(text) as Record<string, { ok: boolean; problem: string | null }>;
+      expect(json["builder-app-key"]?.ok, label).toBe(bOk);
+      expect(json["reviewer-app-key"]?.ok, label).toBe(rOk);
+    } finally {
+      await mf.dispose();
+    }
+  }
+});
+
 test("every Secrets Store name is one the store accepts (wrangler 4.116.0: letters, digits, - and _)", () => {
   for (const t of [FACTORY, HEALTH]) {
     for (const s of list(t, "secrets_store_secrets")) expect(s.secret_name).toMatch(/^[A-Za-z0-9_-]+$/);
