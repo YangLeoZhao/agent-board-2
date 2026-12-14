@@ -49,7 +49,8 @@ const BEFORE = `The deployed Worker has no fresh-start route. Deploy the current
 const AFTER = `Next:
   1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
   2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
-     (the same id as before, seen within the last minute; nothing to reinstall)
+     (the same id as before, seen within the last minute). If runner/ changed between the installed
+     runner's commit and this deploy's, install the runner again first (scripts/runner-service/install.sh)
   3. scripts/factory resume
   4. one rehearsal round (scripts/e2e/main.ts): its replay check runs on the new history`;
 const REFUSED = `Nothing was changed. Fix each line above, then run scripts/factory fresh-start again.`;
@@ -71,8 +72,8 @@ the runners kept, and ticket, job and fault ids go on from where they ended. To 
   rl.close();
   if (typed?.trim() !== p.confirm) return console.error("Not confirmed. Nothing was changed."), 1;
   // What the log begins with now: after an earlier fresh start, already a HistoryStarted.
-  const first = async () => {
-    const r = await call("GET", "events?after=0");
+  const first = async (signal) => {
+    const r = await call("GET", "events?after=0", undefined, signal);
     return r?.status === 200 ? { event: r.body.events[0] ?? null } : null;
   };
   const before = await first();
@@ -91,8 +92,10 @@ the runners kept, and ticket, job and fault ids go on from where they ended. To 
   const wait = Number(process.env.FACTORY_WAIT_MS ?? 600_000);
   const until = Date.now() + wait;
   for (;;) {
-    const now = await call("GET", "factory/fresh-start");
-    const after = await first();
+    // Each read ends at the deadline: a slow one is no answer, and the outcome stays unknown.
+    const left = () => Math.max(1, until - Date.now());
+    const now = await call("GET", "factory/fresh-start", undefined, AbortSignal.timeout(left()));
+    const after = await first(AbortSignal.timeout(left()));
     const is = archiveOf(after?.event);
     if (is !== null && is !== was) {
       console.log(`It was done: the log begins with HistoryStarted, archive ${is}.\n${AFTER}`);
@@ -103,7 +106,7 @@ the runners kept, and ticket, job and fault ids go on from where they ended. To 
       return 1;
     }
     if (Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10)));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10, left())));
   }
   console.error(`Unknown: it may still finish. Do not run fresh-start again. Later, read scripts/factory get factory/fresh-start
 (running: false) and then scripts/factory get "events?after=0": it was done only if the first event is HistoryStarted
@@ -125,10 +128,10 @@ if (!/^[\x21-\x7e]+$/.test(token)) {
   process.exit(2);
 }
 if (name === "fresh-start") {
-  const call = async (method, path, body) => {
+  const call = async (method, path, body, signal) => {
     try {
       const res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, {
-        method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        signal, method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       const text = await res.text();

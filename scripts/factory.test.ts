@@ -24,6 +24,7 @@ let cutOff = false; // send the headers and half the body, then drop the connect
 // Answers by "METHOD url": one, or several given in turn. "drop" ends the connection unanswered.
 type Canned = [number, unknown] | "drop";
 let routes: Record<string, Canned | Canned[]> | null = null;
+let slow: Record<string, number[]> = {}; // "METHOD url": answer this many ms late, call by call (the last repeats)
 let server: Server;
 let url: string;
 let dir: string;
@@ -43,6 +44,9 @@ beforeAll(async () => {
       const turns = Array.isArray(route) && typeof route[0] !== "number" ? (route as Canned[]) : null; // several, in turn
       const own = turns === null ? (route as Canned | undefined) : turns.length > 1 ? turns.shift()! : turns[0]!;
       if (own === "drop") return void res.destroy();
+      const delays = slow[`${req.method} ${req.url}`];
+      const late = delays === undefined ? 0 : delays.length > 1 ? delays.shift()! : delays[0]!;
+      if (own !== undefined && late > 0) return void setTimeout(() => res.writeHead(own[0], { "content-type": "application/json" }).end(JSON.stringify(own[1])), late);
       if (own !== undefined) return void res.writeHead(own[0], { "content-type": "application/json" }).end(JSON.stringify(own[1]));
       res.writeHead(status, { "content-type": "application/json" }).end(answer);
     });
@@ -63,6 +67,7 @@ beforeEach(() => {
   answer = JSON.stringify({ seq: 1 });
   cutOff = false;
   routes = null;
+  slow = {};
 });
 
 function run(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<{ code: number; out: string; err: string }> {
@@ -254,9 +259,11 @@ describe("fresh-start", () => {
     expect(r.out).toContain(`archived under ${DONE.archive}; the new one exports under ${DONE.export_prefix}.\nNext:
   1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
   2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
-     (the same id as before, seen within the last minute; nothing to reinstall)
+     (the same id as before, seen within the last minute). If runner/ changed between the installed
+     runner's commit and this deploy's, install the runner again first (scripts/runner-service/install.sh)
   3. scripts/factory resume
   4. one rehearsal round (scripts/e2e/main.ts): its replay check runs on the new history`);
+    expect(r.out).toContain("install the runner again first (scripts/runner-service/install.sh)");
     expect(r.out).not.toContain("deploy.sh");
     expect(r.out).not.toContain("get tickets");
   });
@@ -293,6 +300,16 @@ describe("fresh-start", () => {
     expect(r.err).not.toContain("It was not done");
     expect(r.out).toContain("It was done: the log begins with HistoryStarted, archive archive/new/.");
     expect([r.code, sent()]).toEqual([0, [PLAN, LOG, SEND, PLAN, LOG, PLAN, LOG, PLAN, LOG]]);
+  });
+
+  test("a recovery read slower than the wait: it ends at the deadline, unknown", async () => {
+    routes = { [PLAN]: [plan(), plan()], [LOG]: log("archive/old/"), [SEND]: "drop" };
+    slow = { [PLAN]: [0, 3000] }; // only the recovery read is late
+    const started = Date.now();
+    const r = await run(["fresh-start"], { FACTORY_WAIT_MS: "300" }, `${PHRASE}\n`);
+    expect(Date.now() - started).toBeLessThan(2500);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Unknown: it may still finish.");
   });
 
   test("a lost answer that is still running when the wait ends: unknown, and not to be run again", async () => {
