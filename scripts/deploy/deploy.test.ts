@@ -138,4 +138,49 @@ esac
     assertNoKeyLeaked(r.stdout + r.stderr, builderPem);
     assertNoKeyLeaked(r.stdout + r.stderr, reviewerPem);
   });
+
+  test.each([
+    ["empty object", {}, ["builder-app-key", "reviewer-app-key"]],
+    ["missing reviewer-app-key row", { "builder-app-key": { ok: true, problem: null } }, ["reviewer-app-key"]],
+  ])("fails when key-check response is incomplete (%s)", (_, body, missingNames) => {
+    const dir = mkdtempSync(join(tmpdir(), "deploy-check-incomplete-"));
+    try {
+      const serverJs = join(dir, "serve.mjs");
+      writeFileSync(serverJs, `
+        import { createServer } from "node:http";
+        const port = Number(process.argv[2]);
+        const s = createServer((_req, res) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(${JSON.stringify(JSON.stringify(body))});
+        });
+        s.listen(port, "127.0.0.1");
+        process.on("SIGTERM", () => { s.close(); process.exit(0); });
+      `);
+      writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash
+set -euo pipefail
+shift 2
+case "$1" in
+  whoami) echo "fake-account" ;;
+  secrets-store)
+    if [[ "$2" == "store" ]]; then echo "48b25ee5db2542d68880929100d0aba7"; else printf "builder-app-key\\nreviewer-app-key\\nfactory-webhook-secret\\n"; fi
+    ;;
+  dev)
+    port=""
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == "--port" ]]; then port="$2"; shift 2; else shift; fi
+    done
+    exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverJs)} "$port"
+    ;;
+esac
+`, { mode: 0o755 });
+      const r = spawnSync("bash", [new URL("deploy.sh", import.meta.url).pathname, "check"], {
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir },
+      });
+      expect(r.status).toBe(1);
+      for (const name of missingNames) expect(r.stdout).toContain(`deploy.sh: UNUSABLE ${name}: missing from key-check response`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

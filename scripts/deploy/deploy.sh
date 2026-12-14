@@ -91,9 +91,10 @@ EOF
     if ! node --input-type=module -e '
       const res = JSON.parse(process.argv[1]);
       let bad = 0;
-      for (const [name, entry] of Object.entries(res)) {
+      for (const name of ["builder-app-key", "reviewer-app-key"]) {
+        const entry = res && typeof res === "object" ? res[name] : undefined;
         if (entry && entry.ok === true) console.log(`deploy.sh: usable ${name}`);
-        else { console.log(`deploy.sh: UNUSABLE ${name}: ${entry?.problem ?? "unusable"}`); bad = 1; }
+        else { console.log(`deploy.sh: UNUSABLE ${name}: ${entry?.problem ?? "missing from key-check response"}`); bad = 1; }
       }
       process.exit(bad);
     ' "$result"; then
