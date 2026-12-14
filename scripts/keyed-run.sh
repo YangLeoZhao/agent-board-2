@@ -82,6 +82,7 @@ mkdir -p "$tree/.home" "$tree/.tmp"
 path=$(tr ':' '\n' <<< "$PATH" | grep -v -e "^$repo/" -e "^$repo\$" -e '^\.' -e '^$' | paste -sd: -)
 env=(env -i "PATH=$path" "HOME=$tree/.home" "TMPDIR=$tree/.tmp" LANG=C.UTF-8
   "CI=${CI:-}" "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "GITHUB_STEP_SUMMARY=$tree/.summary")
+cd "$tree"  # before the strict chown, after which only $user may enter it
 if [[ $strict == true ]]; then
   id "$user" >/dev/null 2>&1 || sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   sudo -n chown -R "$user:" "$tree"
@@ -94,7 +95,6 @@ else
   bound="as $(id -un), not strict: the checkout by absolute path and the network stay reachable"
 fi
 echo "keyed-run: $mode tree of ${#files[@]} files from $origin, made in $((SECONDS - start))s at $tree; runs $bound"
-cd "$tree"
 status=0
 ${run[@]+"${run[@]}"} "${env[@]}" "$@" || status=$?
 cd "$repo"
