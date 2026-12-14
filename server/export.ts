@@ -83,6 +83,41 @@ export async function exportKeys(bucket: ObjectBucket): Promise<string[]> {
   return files.sort();
 }
 
+// The columns of an exported event, in the order a chunk's lines hold them.
+const EVENT_COLUMNS = "seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash";
+
+// Events `from` to `to` of `db` as one chunk: its key and body.
+export function eventChunk(db: Sql, from: Seq, to: Seq): [key: string, body: string] {
+  const rows = db.exec(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq BETWEEN ? AND ? ORDER BY seq`, [from, to]);
+  return [`${EVENTS_PREFIX}${padSeq(from)}-${padSeq(to)}.ndjson`, rows.map((r) => JSON.stringify(r)).join("\n") + "\n"];
+}
+
+// Events 1 to `last` of `db` that the export at `bucket` lacks, as runs [from, to]. An event it
+// holds that differs from the database's, or an `unlogged.json` not at `last`, throws.
+export async function missingEvents(bucket: ObjectBucket, db: Sql, last: Seq): Promise<[Seq, Seq][]> {
+  const held = new Map<Seq, string>();
+  for (const key of (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k))) {
+    for (const line of ((await bucket.get(key)) ?? "").split("\n")) {
+      if (line.trim() === "") continue;
+      const row = JSON.parse(line) as SqlRow;
+      held.set(row.seq as Seq, JSON.stringify(row));
+    }
+  }
+  const unlogged = await bucket.get(UNLOGGED_KEY);
+  if (unlogged === null || (JSON.parse(unlogged) as UnloggedFile).seq !== last) throw new Error(`the export's ${UNLOGGED_KEY} is not at seq ${last}`);
+  const runs: [Seq, Seq][] = [];
+  for (const r of db.iterate(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq <= ? ORDER BY seq`, [last])) {
+    const seq = r.seq as Seq;
+    const got = held.get(seq);
+    if (got === undefined) {
+      const run = runs.at(-1);
+      if (run !== undefined && run[1] === seq - 1) run[1] = seq;
+      else runs.push([seq, seq]);
+    } else if (got !== JSON.stringify(r)) throw new Error(`the export's event ${seq} differs from the database's`);
+  }
+  return runs;
+}
+
 // ------------------------------------------------------------------ export & restore
 
 const EVENTS_PREFIX = "events/";
@@ -162,7 +197,7 @@ export async function exportIncremental(
   for (;;) {
     const batch = db.transaction(() => {
       const page = db.exec(
-        "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+        `SELECT ${EVENT_COLUMNS} FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
         [cursor, chunkSize],
       );
       if (page.length < chunkSize) {

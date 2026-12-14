@@ -2,7 +2,8 @@
 // `scripts/factory fresh-start`). It refuses unless the factory is halted and idle, and the
 // owner has typed the phrase that names what will be discarded. Then, in order:
 //   1. a final export of the whole history to its place in the bucket, which must succeed;
-//   2. a copy of that export under `archive/<when>-seq<last>/`, read back and compared;
+//   2. a copy of that export under `archive/<when>-seq<last>/`, read back and compared, then
+//      checked event by event against the database (a lost chunk is written again from it);
 //      the original objects are left where they are;
 //   3. one transaction (store.ts `startAfresh`): every table made again, stamped at the
 //      latest migration, its first event HistoryStarted naming the archive. The new history
@@ -10,7 +11,7 @@
 // A failure before 3 changes no row; 3 is all or nothing.
 import type { AlertPort } from "../core/ports.ts";
 import type { Actor, Ts } from "../core/types.ts";
-import { exportIncremental, exportKeys, historyPrefix, under, type ObjectBucket } from "./export.ts";
+import { eventChunk, exportIncremental, exportKeys, historyPrefix, missingEvents, under, type ObjectBucket } from "./export.ts";
 import type { Migration } from "./migrations.ts";
 import type { Sql } from "./sql.ts";
 import { historyCount, startAfresh, type Env, type FreshPoint, type HistoryCount } from "./store.ts";
@@ -138,6 +139,22 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
     await bucket.put(archive + key, body);
     if ((await bucket.get(archive + key)) !== body) throw new Refused([`the archive copy of ${key} does not match: nothing was changed`]);
   }
+  // The archive must hold every event the database does, as the database holds it: a chunk the
+  // export lost is written again into the archive, from the database, and read back.
+  const held = under(bucket, archive);
+  const complete = async (): Promise<[number, number][]> => {
+    try {
+      return await missingEvents(held, c.db, count.last_seq);
+    } catch (err) {
+      throw new Refused([`the archive cannot be trusted: ${(err as Error).message}; nothing was changed`]);
+    }
+  };
+  for (const [a, b] of await complete()) {
+    const [key, body] = eventChunk(c.db, a, b);
+    await bucket.put(archive + key, body);
+  }
+  const still = await complete();
+  if (still.length > 0) throw new Refused([`the archive still lacks events ${JSON.stringify(still)}: nothing was changed`]);
   c.fail?.("archived");
 
   // 3. The new history. Awaits came between: idle and the count are checked again, inside it.

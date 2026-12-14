@@ -300,6 +300,31 @@ describe("nothing is lost, and nothing is half done", () => {
     expect(dump(w.db)).toBe(before);
   });
 
+  test("an export that lost a chunk: the archive gets those events from the database, and restores whole", async () => {
+    const [w, b] = await history();
+    b.objects.clear();
+    await exportIncremental(w.db, b, w.clock.now(), 5); // chunks of 5 events
+    const lost = "events/000000000006-000000000010.ndjson";
+    expect(b.objects.delete(lost)).toBe(true);
+    await expect(restoreFromExport(b, memory(), SCHEMA, ENV)).rejects.toThrow("missing event seq 6");
+    const old = dump(w.db, TABLES);
+    const done = await fresh(w);
+    expect(Object.keys(b.root())).not.toContain(lost); // the original is not repaired, only the archive
+    const into = memory();
+    await restoreFromExport(under(b, done.archive), into, SCHEMA, ENV);
+    expect(dump(into, TABLES)).toBe(old);
+  });
+
+  test("an exported event that differs from the database's: refused, and nothing changed", async () => {
+    const [w, b] = await history();
+    await exportIncremental(w.db, b, w.clock.now());
+    const key = [...b.objects.keys()].find((k) => k.startsWith("events/"))!;
+    b.objects.set(key, b.objects.get(key)!.replace('"owner:leo"', '"owner:mallory"'));
+    const before = dump(w.db);
+    expect((await refusals(w)).join()).toMatch(/archive cannot be trusted: the export's event \d+ differs/);
+    expect(dump(w.db)).toBe(before);
+  });
+
   test("an event that comes while the archive is written: refused, and the history kept", async () => {
     const [w, b] = await history();
     const hold = gate();
