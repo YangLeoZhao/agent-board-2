@@ -43,6 +43,7 @@ case "$mode" in
       tsconfig.json
       vitest.conformance.config.ts
       scripts/conformance.sh
+      scripts/mutants.ts
       .github/workflows/ci.yml
     )
     ;;
