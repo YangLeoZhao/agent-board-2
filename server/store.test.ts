@@ -232,7 +232,7 @@ test("a job's result and usage are stored and read back", () => {
   const usage = { input: 10, output: 20, cache_read: 3, cache_write: 4, turns: 5 };
   run.send("JobReported", {
     job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
-    result: { pushed: null, pr_number: null, failed_step: null, note: "nothing to do", usage },
+    result: { pushed: null, pr_number: null, failed_step: null, note: "nothing to do", usage, leak: false },
   });
   expect(load(run.db, envOf(run.state)).jobs[j.id]).toMatchObject({ usage, result: { note: "nothing to do", usage } });
   run.rebuilt();
@@ -247,7 +247,7 @@ test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolv
   const j1 = run.jobOf(t1);
   run.send("JobReported", {
     job: j1.id, token: j1.token!, runner: 1, observation: null, diff: null,
-    result: { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null },
+    result: { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false },
   });
   run.send("Stopped", { ticket: t1 }, t1);
   run.send("TicketArchived", { ticket: t1 }, t1);

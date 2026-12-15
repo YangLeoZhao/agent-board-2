@@ -262,7 +262,7 @@ describe("leases", () => {
     w.clock.t = w.state.jobs[1]!.expires_at! - 1000; // send() moves the clock one second: to the deadline
     const answer = await w.send("JobReported", {
       job: 1, token, runner: 1, observation: null, diff: null,
-      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false },
     }, "runner:1");
     expect(answer.rejected).toBe("stale-token");
     expect(w.events().slice(-2).map((e) => [e.kind, e.rejected])).toEqual([["LeaseExpired", null], ["JobReported", "stale-token"]]);
@@ -273,7 +273,7 @@ describe("leases", () => {
     w.clock.t = w.state.jobs[1]!.expires_at! - 1001;
     const answer = await w.send("JobReported", {
       job: 1, token, runner: 1, observation: null, diff: null,
-      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false },
     }, "runner:1");
     expect(answer.rejected).toBe(null);
     expect(w.events("LeaseExpired")).toEqual([]);
@@ -1039,7 +1039,7 @@ describe("a call that never settles, or work that throws, stops nothing else", (
       runner: 1,
       observation: null,
       diff: null,
-      result: { pushed: null, pr_number: null, failed_step: "workflow", note, usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "workflow", note, usage: null, leak: false },
     }, "runner:1");
     expect(w.ticket(t)).toMatchObject({
       phase: "parked",

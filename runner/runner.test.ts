@@ -75,7 +75,7 @@ describe("a build", () => {
     const r = w.result;
     expect(r).toEqual({
       pushed: w.head(BRANCH), pr_number: 57, failed_step: null, note: "I added b",
-      usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 },
+      usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 }, leak: false,
     });
     expect(commitOf(w, r.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(show(w, r.pushed!, "src/b.ts")).toBe("new");
@@ -360,7 +360,7 @@ describe("failed_step", () => {
     w.config((c) => (c.repo.name = "owner/missing"));
     w.grant("build", { write: { "x.txt": "x\n" } }).inputs.repo = "owner/missing";
     await w.run();
-    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null });
+    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false });
   }, T);
 
   test("clone: the prompt file does not match the hash the job recorded", async () => {
@@ -375,7 +375,7 @@ describe("failed_step", () => {
     const w = await world();
     w.grant("review", { job: { "review.json": "{}" } });
     await w.run();
-    expect(w.result).toEqual({ sha: "", verdict: null, findings: [], failed_step: "clone", note: null, usage: null });
+    expect(w.result).toEqual({ sha: "", verdict: null, findings: [], failed_step: "clone", note: null, usage: null, leak: false });
   }, T);
 
   // The session's output is parsed on the host: one form comes out of a machine.
@@ -558,7 +558,7 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild((w) => w.run(), OURS, THEIRS, { write: { "x.txt": "x\n" }, result: "I resolved every conflict" });
     refused(c);
     expect(c.w.result.note).toBe(MARKERS_NOTE);
-    expect(c.w.result).not.toHaveProperty("leak"); // a refusal, not the token
+    expect(c.w.result.leak).toBe(false); // a refusal, not the token
   }, T);
 
   test("a file left unresolved, and nothing else changed [local]", async () => {
@@ -688,7 +688,7 @@ describe("a review", () => {
     const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "why?" }, { path: "src/a.ts", line: 6, text: "and this" }, { path: "src/é.ts", line: 1, text: "named in full" }] };
     w.grant("review", { job: { "review.json": JSON.stringify(review) }, result: "two findings" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toEqual({ sha: head, ...review, failed_step: null, note: "two findings", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toEqual({ sha: head, ...review, failed_step: null, note: "two findings", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 }, leak: false });
   }, T);
 
   test.each([
