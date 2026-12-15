@@ -93,7 +93,7 @@ const PLANTS: readonly Plant[] = [
   ["a failed effect retried without a limit", "server/effects.ts",
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 20],
   ["a merge call not pinned to the head", "server/effects.ts",
-    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 6],
+    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
   ["the owner gate removed", "core/ticket.ts",
     [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 12],
   // One for each check #111 added, that only it catches.
