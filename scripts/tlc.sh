@@ -6,15 +6,19 @@
 #   \* expect: violates-temporal <Prop>    TLC must report temporal violation for that sole property
 # A negative control that stops failing means a safeguard has become vacuous.
 # A cfg with PROPERTY/PROPERTIES must show TLC checked them on the complete state space.
+# Under scripts/keyed-run.sh ($KEYED_FILES), the configs run must be exactly the keyed spec/*.cfg.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 jar=${TLA2TOOLS:-.tools/tla2tools.jar}
 gha=${GITHUB_ACTIONS:-false}
 mkdir -p .tlc
 fail=0
+ran=()
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 printf '| config | expect | result |\n|---|---|---|\n' >> "$summary"
 for cfg in spec/*.cfg; do
+  [[ -e $cfg ]] || continue
+  ran+=("$cfg")
   name=$(basename "$cfg" .cfg)
   module=${name%%.*}
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
@@ -50,4 +54,18 @@ for cfg in spec/*.cfg; do
   fi
   echo "| $name | $expect | $([[ $ok -eq 0 ]] && echo ok || echo FAIL): exit $code, ${states:-no state count} |" >> "$summary"
 done
+if [[ ${#ran[@]} -eq 0 ]]; then
+  echo "FAIL no spec/*.cfg ran"
+  [[ $gha == true ]] && echo "::error title=model-check::no spec/*.cfg ran"
+  fail=1
+fi
+if [[ -n ${KEYED_FILES:-} ]]; then
+  keyed=$(grep -E '^spec/[^/]+\.cfg$' "$KEYED_FILES" | LC_ALL=C sort || true)
+  if [[ $(printf '%s\n' "${ran[@]+"${ran[@]}"}" | LC_ALL=C sort) != "$keyed" ]]; then
+    echo "FAIL the configs run differ from the keyed spec/*.cfg:"
+    diff <(printf '%s\n' "$keyed") <(printf '%s\n' "${ran[@]+"${ran[@]}"}" | LC_ALL=C sort) || true
+    [[ $gha == true ]] && echo "::error title=model-check::the configs run differ from the keyed spec/*.cfg"
+    fail=1
+  fi
+fi
 exit $fail
