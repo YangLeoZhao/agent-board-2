@@ -6,6 +6,7 @@
 //   FACTORY_URL         the Worker, e.g. https://factory.example.workers.dev
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
+//   FACTORY_WAIT_MS     fresh-start, after a lost answer: how long to wait for it to end (10 minutes)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -16,7 +17,8 @@ const USAGE = `usage: scripts/factory <command>
   halt [note]                         resume
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256
-  runner-disable <id>`;
+  runner-disable <id>
+  fresh-start                         discards the whole history, after archiving its export: halted and idle only`;
 
 const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
 
@@ -40,32 +42,122 @@ const COMMANDS = {
   "runner-disable": (id) => ["DELETE", `runners/${id}`],
 };
 
+// The fresh start's runbook (server/fresh.ts). The Worker answering it already runs this code:
+// the deploy came before it. These are the steps after.
+const BEFORE = `The deployed Worker has no fresh-start route. Deploy the current main first:
+  scripts/deploy/deploy.sh deploy, then scripts/factory get factory: still halted, with a recent tick_at.`;
+const AFTER = `Next:
+  1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
+  2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
+     (the same id as before, seen within the last minute). If runner/ changed between the installed
+     runner's commit and this deploy's, install the runner again first (scripts/runner-service/install.sh)
+  3. scripts/factory resume
+  4. one rehearsal round (scripts/e2e/main.ts): its replay check runs on the new history`;
+const REFUSED = `Nothing was changed. Fix each line above, then run scripts/factory fresh-start again.`;
+const list = (lines) => lines.map((r) => `  - ${r}`).join("\n");
+
+// `call` gives { status, body }, or null when no answer came.
+async function freshStart(call) {
+  const plan = await call("GET", "factory/fresh-start");
+  if (plan?.status === 404) return console.error(BEFORE), 1;
+  if (plan?.status !== 200) return console.error(`no plan: ${plan === null ? "no answer" : `${plan.status} ${JSON.stringify(plan.body)}`}`), 1;
+  const p = plan.body;
+  console.log(`${p.factory}: ${p.events} events (seq 1 to ${p.last_seq}) and ${p.tickets} tickets.`);
+  if (p.refusals.length > 0) return console.error(`It is not halted and idle:\n${list(p.refusals)}\n${REFUSED}`), 1;
+  console.log(`The export is brought up to date and copied under archive/; then every table is made again,
+the runners kept, and ticket, job and fault ids go on from where they ended. To go on, type:\n  ${p.confirm}`);
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  const typed = await new Promise((resolve) => { rl.once("line", resolve); rl.once("close", () => resolve(null)); });
+  rl.close();
+  if (typed?.trim() !== p.confirm) return console.error("Not confirmed. Nothing was changed."), 1;
+  // What the log begins with now: after an earlier fresh start, already a HistoryStarted.
+  const first = async (signal) => {
+    const r = await call("GET", "events?after=0", undefined, signal);
+    return r?.status === 200 ? { event: r.body.events[0] ?? null } : null;
+  };
+  const before = await first();
+  if (before === null) return console.error("the event log could not be read: nothing was sent"), 1;
+  const archiveOf = (e) => (e?.kind === "HistoryStarted" ? e.payload.archive : null);
+  const done = await call("POST", "factory/fresh-start", { confirm: p.confirm });
+  if (done?.status === 200) {
+    console.log(`Done. The old history is archived under ${done.body.archive}; the new one exports under ${done.body.export_prefix}.\n${AFTER}`);
+    return 0;
+  }
+  if (done?.status === 409) return console.error(`Refused:\n${list(done.body.refused)}\n${REFUSED}`), 1;
+  // No answer, or the server failed. It may still be running (archiving), so an unchanged log
+  // proves nothing until the server says no fresh start is under way: then the log says which.
+  console.error(`The answer was lost (${done === null ? "no answer" : `${done.status} ${JSON.stringify(done.body)}`}). Waiting for it to end.`);
+  const was = archiveOf(before.event);
+  const wait = Number(process.env.FACTORY_WAIT_MS ?? 600_000);
+  const until = Date.now() + wait;
+  for (;;) {
+    // Each read ends at the deadline: a slow one is no answer, and the outcome stays unknown.
+    const left = () => Math.max(1, until - Date.now());
+    const now = await call("GET", "factory/fresh-start", undefined, AbortSignal.timeout(left()));
+    const after = await first(AbortSignal.timeout(left()));
+    const is = archiveOf(after?.event);
+    if (is !== null && is !== was) {
+      console.log(`It was done: the log begins with HistoryStarted, archive ${is}.\n${AFTER}`);
+      return 0;
+    }
+    if (now?.status === 200 && !now.body.running && after !== null) {
+      console.error("It was not done: no fresh start is running and the log begins as it did before. Nothing was changed; run fresh-start again.");
+      return 1;
+    }
+    if (Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10, left())));
+  }
+  console.error(`Unknown: it may still finish. Do not run fresh-start again. Later, read scripts/factory get factory/fresh-start
+(running: false) and then scripts/factory get "events?after=0": it was done only if the first event is HistoryStarted
+with an archive other than ${was ?? "none"}.`);
+  return 1;
+}
+
 const [name, ...args] = process.argv.slice(2);
-const command = Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
+const command = name === "fresh-start" ? () => [] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
   process.exit(2);
 }
-const [method, path, body] = command(...args);
 // fetch puts a header it refuses into its error, so a token that is not one is stopped here, unprinted.
 const token = readFileSync(tokenFile, "utf8").trim();
 if (!/^[\x21-\x7e]+$/.test(token)) {
   console.error("FACTORY_TOKEN_FILE: not a bearer token (printable ASCII, no spaces)");
   process.exit(2);
 }
-const headers = { authorization: `Bearer ${token}` };
-if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
-if (body !== undefined) headers["content-type"] = "application/json";
-const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
-let res, answer;
-try {
-  res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
-} catch (e) {
-  console.error(`no answer: ${e.message}.${again}`);
-  process.exit(1);
+if (name === "fresh-start") {
+  const call = async (method, path, body, signal) => {
+    try {
+      const res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, {
+        signal, method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { parsed = text; }
+      return { status: res.status, body: parsed };
+    } catch {
+      return null;
+    }
+  };
+  process.exitCode = await freshStart(call);
+} else {
+  const [method, path, body] = command(...args);
+  const headers = { authorization: `Bearer ${token}` };
+  if (method !== "GET") headers["idempotency-key"] = key ?? randomUUID();
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
+  let res, answer;
+  try {
+    res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
+  } catch (e) {
+    console.error(`no answer: ${e.message}.${again}`);
+    process.exit(1);
+  }
+  console.log(answer);
+  if (res.status >= 500) console.error(`the server failed.${again}`);
+  process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe
 }
-console.log(answer);
-if (res.status >= 500) console.error(`the server failed.${again}`);
-process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe

@@ -11,6 +11,7 @@ import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./a
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
+import { Refused } from "./fresh.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -161,6 +162,22 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   return json(404, { error: "no such read" });
 }
 
+// ------------------------------------------------------------------ a fresh start
+
+// GET: what a fresh start would discard, the phrase to type, and why it would refuse now.
+// POST {confirm}: the fresh start (server/fresh.ts). A refusal is a 409 that lists every reason.
+async function fresh(f: Factory, actor: Actor, req: Request): Promise<Response> {
+  if (req.method === "GET") return json(200, await f.freshPlan());
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  try {
+    return json(200, await f.freshStart(actor, body.confirm));
+  } catch (err) {
+    if (err instanceof Refused) return json(409, { refused: err.refusals });
+    throw err;
+  }
+}
+
 // ------------------------------------------------------------------ the door
 
 async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
@@ -188,6 +205,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
+  if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
   if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
   for (const c of COMMANDS) {
