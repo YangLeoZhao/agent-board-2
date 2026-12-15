@@ -218,7 +218,7 @@ describe("10 fingerprint", () => {
     const lag = o.observed.lag as { compare: string; reads: number; waited_ms: number; first_empty: unknown }[];
     expect(lag[0]).toEqual({
       compare: "by-sha", reads: 3, waited_ms: 6000,
-      first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 },
+      first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 }, missing_files: 0,
     });
     expect(o.observed.before).toBe(o.observed.after_update);
   });
@@ -235,6 +235,17 @@ describe("10 fingerprint", () => {
     } finally {
       await s.close();
     }
+  });
+  // An answer with no `files` array is not an empty diff: it is waited out and counted on its own.
+  test("records a comparison answered with no files array apart from an empty one", async () => {
+    let first = true;
+    const o = await run(10, {}, (req) => {
+      if (req.method !== "GET" || !req.path.includes("/compare/") || !first) return undefined;
+      first = false;
+      return { status: 200, body: { status: "ahead" } };
+    });
+    expect(o.status).toBe("pass");
+    expect((o.observed.lag as unknown[])[0]).toMatchObject({ compare: "by-sha", reads: 2, missing_files: 1, first_empty: null });
   });
   test("a comparison that never catches up is an error that says so", async () => {
     const s = await fakeSandbox({ compareLagReads: 1000 });

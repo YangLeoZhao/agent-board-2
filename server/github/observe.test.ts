@@ -421,6 +421,12 @@ describe("server/github/observe", () => {
 
     // Devin, round 2: an empty PR behind main must not stall at the owner gate. Main's tree has moved on,
     // but the head's tree is its merge base's: the diff is vouched for, and the branch update can follow.
+    // Review of 282c93b: a compare answer with no `files` array is no list of files, so it clears no owner lane.
+    test("an answer with no files array is unverified: no fingerprint, the owner gate held", async () => {
+      const r = await observer(emptyRoutes({ behind_by: 0 }), { t: 0 }).observePr(42);
+      expect(r).toMatchObject({ diff_fp: null, files: [], owner_lane: true, owner_review: null });
+    });
+
     test("is a real empty diff at once when the head's tree is its merge base's, though main moved on", async () => {
       const routes = emptyRoutes({ behind_by: 1, files: [], merge_base_commit: { sha: "base000" } });
       routes["GET /repos/o/r/git/commits/base000"] = { body: { tree: { sha: "tree-head" } } };

@@ -24,6 +24,7 @@ export const probe: Probe = {
     const compare = async (base = "main", head = b.name) => {
       const start = ctx.clock.now();
       let reads = 0;
+      let missing = 0; // answers with no `files` array: not an empty diff, recorded apart
       let empty: Json = null;
       const bound = 2 * ctx.time.minute;
       const r = await poll(
@@ -31,12 +32,13 @@ export const probe: Probe = {
         async () => {
           const body = must(await ctx.builder.compare(base, head), 200).body;
           reads++;
-          if ((body.files?.length ?? 0) === 0 && empty === null) {
+          if (!Array.isArray(body.files)) missing++;
+          else if (body.files.length === 0 && empty === null) {
             empty = { status: body.status ?? null, ahead_by: body.ahead_by ?? null, behind_by: body.behind_by ?? null, total_commits: body.total_commits ?? null };
           }
           return body;
         },
-        (body) => (body.files?.length ?? 0) > 0,
+        (body) => Array.isArray(body.files) && body.files.length > 0,
         bound,
         ctx.time.pollMs,
       );
@@ -44,7 +46,7 @@ export const probe: Probe = {
       if (!r.done) throw new Error(`compare ${base}...${head} still had no files after ${waited / 1000}s and ${reads} reads`);
       // poll judges an answer before its deadline: files that came only after the bound did not come within it.
       if (waited > bound) throw new Error(`compare ${base}...${head} caught up only after ${waited / 1000}s, past the ${bound / 1000}s bound`);
-      lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty });
+      lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty, missing_files: missing });
       return r.value;
     };
     // The factory compares main's SHA with the head's: whether that lags too, right after the push.

@@ -223,7 +223,8 @@ export class GitHubObserver {
     if (verdict === "wait") throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
     // Unverified: nothing proves the diff. No fingerprint, so no review or owner approval matches it, and
     // the owner lane held, so the owner gate stays shut until a reading can say what the PR changes.
-    const unverified = verdict === "unverified";
+    // An answer with no `files` array says nothing about the diff either: unverified too.
+    const unverified = verdict === "unverified" || !Array.isArray(compare.files);
     const diff_fp = unverified ? null : diffFingerprint(compare);
     // Include `previous_filename` on renames so moving a file out of an owner path still counts.
     const files = [
