@@ -383,6 +383,14 @@ export interface EventPayloads {
   EffectFailed: { effect: EffectId; kind: EffectKind; code: string };
   // from the server itself
   InvariantViolated: { invariant: string; ticket: TicketId | null; event: Seq };
+  // The first event of a history started afresh by the owner (server/fresh.ts): where the
+  // old history was archived, where each id count resumes, and the runners it keeps.
+  HistoryStarted: {
+    archive: string; export_prefix: string;
+    previous: { last_seq: Seq; tickets: number };
+    next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number };
+    runners: Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since">[];
+  };
 }
 
 export const EVENT_KINDS = [
@@ -392,7 +400,7 @@ export const EVENT_KINDS = [
   "LeaseExpired", "CiTimedOut", "FaultRaised", "FaultResolved",
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
-  "InvariantViolated",
+  "InvariantViolated", "HistoryStarted",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 

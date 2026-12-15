@@ -860,6 +860,20 @@ function apply(c: Ctx): void {
       c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
       return;
     }
+    case "HistoryStarted": {
+      // Only as the first event of a log. Ids resume past the old history's, so that no new
+      // ticket meets an old one's branch or PR; the runners keep their ids and credentials.
+      const { next, runners } = e.payload;
+      const pos = (n: unknown) => Number.isInteger(n) && (n as number) >= 1;
+      need(e.seq === 1 && Object.values(next).every(pos), "invalid");
+      need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) &&
+        runners.findIndex((q) => q.id === r.id || q.name === r.name || q.token_hash === r.token_hash) === i), "invalid");
+      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null };
+      c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token) };
+      // It starts halted: the owner resumes it once the new code is deployed.
+      if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));
+      return;
+    }
     case "RunnerDisabled":
     case "RunnerLimited":
     case "RunnerRecovered": {
