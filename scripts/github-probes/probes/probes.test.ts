@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Reply, Seen } from "../fake-github.ts";
 import { type Quirks, fakeSandbox } from "../fake-sandbox.ts";
 import { GitHubError } from "../github.ts";
-import type { Outcome, Probe } from "../sandbox.ts";
+import type { Clock, Outcome, Probe } from "../sandbox.ts";
 import { PROBES } from "./index.ts";
 
 const probe = (n: number) => PROBES[n - 1] as Probe;
@@ -221,6 +221,20 @@ describe("10 fingerprint", () => {
       first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 },
     });
     expect(o.observed.before).toBe(o.observed.after_update);
+  });
+  // Each compare takes 100 ms, so the first one with files ends at 121 s: past the bound, though poll saw it done.
+  test("a comparison that catches up only after the bound is an error that says so", async () => {
+    let clock: Clock | null = null;
+    const s = await fakeSandbox({ compareLagReads: 39 }, (req) => {
+      if (req.method === "GET" && req.path.includes("/compare/")) void clock?.sleep(100);
+      return undefined;
+    });
+    clock = s.ctx.clock;
+    try {
+      await expect(probe(10).run(s.ctx)).rejects.toThrow(/caught up only after 121s, past the 120s bound/);
+    } finally {
+      await s.close();
+    }
   });
   test("a comparison that never catches up is an error that says so", async () => {
     const s = await fakeSandbox({ compareLagReads: 1000 });

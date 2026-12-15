@@ -25,6 +25,7 @@ export const probe: Probe = {
       const start = ctx.clock.now();
       let reads = 0;
       let empty: Json = null;
+      const bound = 2 * ctx.time.minute;
       const r = await poll(
         ctx.clock,
         async () => {
@@ -36,11 +37,13 @@ export const probe: Probe = {
           return body;
         },
         (body) => (body.files?.length ?? 0) > 0,
-        2 * ctx.time.minute,
+        bound,
         ctx.time.pollMs,
       );
       const waited = ctx.clock.now() - start;
       if (!r.done) throw new Error(`compare ${base}...${head} still had no files after ${waited / 1000}s and ${reads} reads`);
+      // poll judges an answer before its deadline: files that came only after the bound did not come within it.
+      if (waited > bound) throw new Error(`compare ${base}...${head} caught up only after ${waited / 1000}s, past the ${bound / 1000}s bound`);
       lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty });
       return r.value;
     };
