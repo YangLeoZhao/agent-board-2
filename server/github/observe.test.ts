@@ -419,6 +419,20 @@ describe("server/github/observe", () => {
       }
     });
 
+    // Devin, round 2: an empty PR behind main must not stall at the owner gate. Main's tree has moved on,
+    // but the head's tree is its merge base's: the diff is vouched for, and the branch update can follow.
+    test("is a real empty diff at once when the head's tree is its merge base's, though main moved on", async () => {
+      const routes = emptyRoutes({ behind_by: 1, files: [], merge_base_commit: { sha: "base000" } });
+      routes["GET /repos/o/r/git/commits/base000"] = { body: { tree: { sha: "tree-head" } } };
+      const r = await observer(routes, { t: 0 }).observePr(42);
+      expect(r).toMatchObject({ diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false, behind_by: 1 });
+    });
+
+    test("a merge base that is the head itself vouches for nothing", async () => {
+      const obs = observer(emptyRoutes({ behind_by: 0, files: [], merge_base_commit: { sha: "head111" } }), { t: 0 });
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+    });
+
     test("is a real empty diff at once when the head's tree is main's", async () => {
       const r = await observer(emptyRoutes(undefined, "tree-main"), { t: 0 }).observePr(42);
       expect(r).toMatchObject({ diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false });

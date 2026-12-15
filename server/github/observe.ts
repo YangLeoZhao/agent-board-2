@@ -40,6 +40,7 @@ interface GitHubRef {
 
 interface GitHubCompare extends CompareResponse {
   readonly behind_by: number;
+  readonly merge_base_commit?: { readonly sha?: string };
   readonly files?: readonly CompareFile[];
 }
 
@@ -129,6 +130,14 @@ export class GitHubObserver {
     return empty;
   }
 
+  // A real empty diff, by trees (immutable, so they cannot lag): the head's is main's, or the merge base's
+  // the compare names. A merge base that is the head itself vouches for nothing.
+  private async vouchedEmpty(head: Sha, main: Sha, base: string | undefined): Promise<boolean> {
+    const tree = await this.treeOf(head);
+    if (tree === (await this.treeOf(main))) return true;
+    return typeof base === "string" && base !== "" && base !== head && tree === (await this.treeOf(base));
+  }
+
   // A commit's tree: immutable, so read once.
   private async treeOf(sha: Sha): Promise<string> {
     const cached = this.trees.get(sha);
@@ -209,7 +218,7 @@ export class GitHubObserver {
     // An empty compare is a diff only when vouched for (fingerprint.ts EmptyCompares, #195).
     const counted = Array.isArray(compare.files) ? compare.files.length : 1;
     const ambiguous = state === "open" && counted === 0 && head_sha !== main_sha;
-    const sameTree = ambiguous && (await this.treeOf(head_sha)) === (await this.treeOf(main_sha));
+    const sameTree = ambiguous && (await this.vouchedEmpty(head_sha, main_sha, compare.merge_base_commit?.sha));
     const verdict = this.empties.judge({ open: state === "open", main_sha, head_sha, files: counted, sameTree }, this.now());
     if (verdict === "wait") throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
     // Unverified: nothing proves the diff. No fingerprint, so no review or owner approval matches it, and

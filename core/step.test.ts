@@ -1075,6 +1075,21 @@ describe("an empty compare reported as a diff (#195)", () => {
     expect(answer(EMPTY)).toMatchObject({ actions: ["UpdateBranch"], ticket: { rev_ok: true, head_sha: sha("h2") } });
   });
 
+  // A real empty diff (vouched for by its tree) behind main is updated like any other: it does not wait on the owner.
+  test("a vouched empty diff behind main reaches the branch update", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: EMPTY });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    const r = run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1"), diff_fp: EMPTY, owner_lane: false }));
+    expect(r.effects.map((e) => e.kind)).toContain("UpdateBranch");
+    expect(run.ticket(t).phase).toBe("merge");
+  });
+
   // What the adapter reports instead past its window: no fingerprint, and the owner lane held.
   test("an unverified reading holds the owner gate after the review", () => {
     const run = new Run();

@@ -246,14 +246,14 @@ export class SimGitHub implements GitHubPort {
   }
 
   // A reading as the adapter makes it: while a head's compare lags it has no files, and the adapter's
-  // EmptyCompares judges an empty one. A real empty diff vouches for itself only while up to date (its
-  // tree is main's); otherwise, like a lag that outlasts the window, it ends unverified.
+  // EmptyCompares judges an empty one. A real empty diff vouches for itself by its tree; a lag that
+  // outlasts the window ends unverified.
   reading(pr: SimPr): Observation {
     const o = this.observationOf(pr);
     const now = this.clock.now();
     const lagging = now < (this.compareLag.get(pr.head_sha) ?? -Infinity);
     const files = lagging ? 0 : pr.files.length;
-    const sameTree = pr.files.length === 0 && pr.base_main_sha === this.mainSha;
+    const sameTree = pr.files.length === 0; // a real empty diff: the head's tree is its merge base's
     const verdict = this.empties.judge({ open: pr.state === "open", main_sha: this.mainSha, head_sha: pr.head_sha, files, sameTree }, now);
     const key = `${this.mainSha}...${pr.head_sha}`;
     if (verdict === "wait") {
