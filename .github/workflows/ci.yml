@@ -51,8 +51,9 @@ jobs:
           java-version: '21'
       - if: steps.pass-cache.outputs.cache-hit != 'true'
         run: scripts/fetch-tlc.sh
+      # In a tree of only the keyed files (issue #169); see scripts/keyed-run.sh.
       - if: steps.pass-cache.outputs.cache-hit != 'true'
-        run: scripts/tlc.sh
+        run: scripts/keyed-run.sh --head model-check scripts/tlc.sh
       - if: steps.pass-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p .ci-pass
@@ -134,14 +135,14 @@ jobs:
       - if: steps.pass-cache.outputs.cache-hit != 'true'
         run: npm ci
       - if: steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
-        run: scripts/tlc-graphs.sh
+        run: scripts/keyed-run.sh --head graph scripts/tlc-graphs.sh
       - if: steps.key.outputs.trust == 'true' && steps.pass-cache.outputs.cache-hit != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .tlc/graph
           key: tlc-graph-${{ steps.key.outputs.graph_hash }}
       - if: steps.pass-cache.outputs.cache-hit != 'true'
-        run: npx vitest run -c vitest.conformance.config.ts --reporter=verbose --silent=false
+        run: scripts/keyed-run.sh --head conformance scripts/conformance.sh
       - if: steps.pass-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p .ci-pass

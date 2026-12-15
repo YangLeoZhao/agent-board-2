@@ -67,9 +67,9 @@ async function world(runners = 2): Promise<World> {
   return w;
 }
 
-const pushed = (head: string, pr: number): BuildResult => ({ pushed: head, pr_number: pr, failed_step: null, note: "done", usage: null });
+const pushed = (head: string, pr: number): BuildResult => ({ pushed: head, pr_number: pr, failed_step: null, note: "done", usage: null, leak: false });
 const reviewed = (head: string, verdict: "approve" | "changes", findings: ReviewResult["findings"]): ReviewResult =>
-  ({ sha: head, verdict, findings, failed_step: null, note: null, usage: { input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 } });
+  ({ sha: head, verdict, findings, failed_step: null, note: null, usage: { input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 }, leak: false });
 
 // The ticket's build, leased to the runner, pushed and reported through the door: its review is queued.
 async function toReview(w: World, t: TicketId, runner = 1): Promise<void> {
@@ -380,7 +380,7 @@ describe("heartbeat", () => {
   });
 
   test.each([
-    ["reported", async (w: World, g: { job: number; token: number }) => void (await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }))],
+    ["reported", async (w: World, g: { job: number; token: number }) => void (await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false }))],
     ["expired", async (w: World) => { w.clock.advance(120_000); await w.alarm(); }],
     ["cancelled by the owner", async (w: World) => void (await w.send("Stopped", { ticket: 1 }))],
     ["lost to another runner after it expired", async (w: World) => { w.clock.advance(120_000); await w.alarm(); await lease(2); }],
@@ -479,7 +479,7 @@ describe("report", () => {
     const w = await world();
     await w.approve(await w.create());
     const g = await lease();
-    expect(await report(g.job, g.token, { ...r, note: null, usage: null })).toEqual(answer);
+    expect(await report(g.job, g.token, { ...r, note: null, usage: null, leak: false })).toEqual(answer);
     expect(w.github.count("observePr")).toBe(0);
   });
 
@@ -528,11 +528,11 @@ describe("report", () => {
     const w = await world();
     await w.approve(await w.create());
     const g = await lease(1);
-    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }, 2))
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false }, 2))
       .toEqual({ accepted: false, reason: "stale-token" });
     expect(w.events().at(-1)).toMatchObject({ actor: "runner:2", rejected: "stale-token" });
     expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", runner_id: 1 });
-    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null }, 1)).toEqual({ accepted: true });
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
   });
 
   test("a review's result on a build job reads no diff, and is invalid", async () => {
@@ -857,14 +857,14 @@ describe("a report with leak", () => {
     expect(faultAction(leaks(w)[0]!)).not.toBeNull();
   });
 
-  test("a result without leak raises none, and a leak on any step but model, or not true, is refused", async () => {
+  test("a result with leak: false raises none, and a missing leak, non-boolean leak, or leak: true on any step but model is refused", async () => {
     const w = await world();
     const { job, token } = await leased(w);
-    for (const bad of [{ ...leaked(), failed_step: "push" }, { ...leaked(), failed_step: null }, { ...leaked(), leak: false }, { ...leaked(), leak: "yes" }]) {
+    const { leak: _, ...missing } = leaked();
+    for (const bad of [{ ...leaked(), failed_step: "push" }, { ...leaked(), failed_step: null }, { ...leaked(), leak: "yes" }, { ...leaked(), leak: null }, missing]) {
       expect((await post("/runner/report", { job, token, result: bad })).status).toBe(400);
     }
-    const { leak: _, ...plain } = leaked();
-    expect(await report(job, token, plain)).toEqual({ accepted: true });
+    expect(await report(job, token, { ...leaked(), leak: false })).toEqual({ accepted: true });
     expect(leaks(w)).toEqual([]);
   });
 

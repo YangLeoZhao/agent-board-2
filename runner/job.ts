@@ -237,12 +237,12 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
         .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
       const verdict = text === null ? null : parseReview(text, lines);
       if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
-      return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage };
+      return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage, leak: false };
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
     if (e.step === "push") throw e; // a review pushes nothing
-    return { sha, verdict: null, findings: [], failed_step: e.step, note: e.outcome?.note ?? null, usage: e.outcome?.usage ?? null };
+    return { sha, verdict: null, findings: [], failed_step: e.step, note: e.outcome?.note ?? null, usage: e.outcome?.usage ?? null, leak: false };
   }
 }
 
@@ -398,7 +398,7 @@ function firstLine(s: string): string {
 }
 
 function buildResult(inputs: JobInputs, pushed: string | null, pr: number | null, o: Outcome | null): BuildResult {
-  return { pushed, pr_number: pr ?? inputs.pr_number, failed_step: null, note: o?.note ?? null, usage: o?.usage ?? null };
+  return { pushed, pr_number: pr ?? inputs.pr_number, failed_step: null, note: o?.note ?? null, usage: o?.usage ?? null, leak: false };
 }
 
 // ---------------------------------------------------------------- trees

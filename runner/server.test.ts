@@ -66,7 +66,7 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
 
   test("a report reply missing a field the runner reads is no answer", async () => {
     body = { accepted: false };
-    await expect(server().report({ job: 40, token: 91, result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null } }))
+    await expect(server().report({ job: 40, token: 91, result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false } }))
       .rejects.toThrow(/reason/);
   });
 
@@ -76,7 +76,7 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
     body = { live: true, github: { token: "ghs_y", expires: 1 } };
     expect(await server().heartbeat({ job: 40, token: 91 })).toEqual(body);
     body = { accepted: false, reason: "stale-token" };
-    expect(await server().report({ job: 40, token: 91, result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null } }))
+    expect(await server().report({ job: 40, token: 91, result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false } }))
       .toEqual(body);
   });
 });
@@ -100,7 +100,7 @@ describe("HttpServer's status codes", () => {
 
   test.each([500, 401, 404])("a %i is no answer, even with a body that reads as one", async (status) => {
     const s = await serving(status, { accepted: true, live: true, github: null });
-    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } }))
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false } }))
       .rejects.toThrow(`server report: ${status}`);
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(`server heartbeat: ${status}`);
   });
@@ -120,7 +120,7 @@ describe("HttpServer's status codes", () => {
     const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 400, heartbeat: 100, report: 100 });
     expect(await s.lease({ limited: false, config_hash: "c" })).toBeNull();
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
-    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false } })).rejects.toThrow(/timeout/);
   });
 
   test("a call the server never answers is given up", async () => {
@@ -134,7 +134,7 @@ describe("HttpServer's status codes", () => {
     const s = new HttpServer(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, "credential", CONFIG, { lease: 200, heartbeat: 200, report: 200 });
     await expect(s.lease({ limited: false, config_hash: "c" })).rejects.toThrow(/timeout/);
     await expect(s.heartbeat({ job: 1, token: 1 })).rejects.toThrow(/timeout/);
-    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null } })).rejects.toThrow(/timeout/);
+    await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false } })).rejects.toThrow(/timeout/);
   });
 });
 

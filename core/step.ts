@@ -860,6 +860,20 @@ function apply(c: Ctx): void {
       c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
       return;
     }
+    case "HistoryStarted": {
+      // Only as the first event of a log. Ids resume past the old history's, so that no new
+      // ticket meets an old one's branch or PR; the runners keep their ids and credentials.
+      const { next, runners } = e.payload;
+      const pos = (n: unknown) => Number.isInteger(n) && (n as number) >= 1;
+      need(e.seq === 1 && Object.values(next).every(pos), "invalid");
+      need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) &&
+        runners.findIndex((q) => q.id === r.id || q.name === r.name || q.token_hash === r.token_hash) === i), "invalid");
+      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null };
+      c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token) };
+      // It starts halted: the owner resumes it once the new code is deployed.
+      if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));
+      return;
+    }
     case "RunnerDisabled":
     case "RunnerLimited":
     case "RunnerRecovered": {
@@ -1027,7 +1041,8 @@ function apply(c: Ctx): void {
         o.head_sha !== e.payload.sha &&
         !prClosed(o, c.cfg.repo.main);
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
-      if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp === t.diff_fp) {
+      // A diff nobody could fingerprint (truncated, or unverified: #195) is never the same diff.
+      if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp !== null && o.diff_fp === t.diff_fp) {
         c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
           head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
