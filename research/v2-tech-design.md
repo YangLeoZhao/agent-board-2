@@ -552,7 +552,7 @@ Build:
 {"pushed": "<sha>" | null, "pr_number": 57 | null,
  "failed_step": "clone" | "model" | "account" | "push" | null,
  "note": "..." | null, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "turns": 0} | null,
- "leak": true}
+ "leak": true | false}
 ```
 
 Review:
@@ -561,15 +561,18 @@ Review:
 {"sha": "<sha reviewed>", "verdict": "approve" | "changes" | null,
  "findings": [{"path": "src/a.ts", "line": 40, "text": "..."}],
  "failed_step": "clone" | "model" | "account" | null, "note": "..." | null, "usage": {...} | null,
- "leak": true}
+ "leak": true | false}
 ```
 
-`leak` is present, and `true`, only when the runner found the model token in what
+`leak` is required, and `true` only when the runner found the model token in what
 the session produced: the tree (a file's contents, its name, a link's target), the
 `note` or the findings. The job then fails as `model` with a fixed note, nothing is
 committed, pushed or sent, and `step`, accepting the report from the runner
 holding the lease, raises a `token-leak` fault on the job with it, in the same
-transaction (§3.12). A result with `leak` and any other `failed_step` is refused.
+transaction (§3.12). A result with `leak: true` and any other `failed_step` is refused.
+Because the Worker refuses reports without `leak`, upgrading from a runner that omits it
+requires halting the factory, deploying the Worker and installing the runner from the
+same commit, and then resuming.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I
@@ -790,7 +793,7 @@ stack alerts.
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
 | `export-failed` | scheduled append-only export to object storage fails | the next scheduled export succeeds |
-| `token-leak` | the server accepts a report with `leak` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
+| `token-leak` | the server accepts a report with `leak: true` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or
@@ -1380,11 +1383,15 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
 
 The review can block, is required (`ReviewedMerge`) and is never sufficient:
 CI on the exact tree and the owner's approvals are required too. It is also
-the only defence against two things (Leo, Dec 8, 2026, issue #61). A build can
-loosen or delete a test until it passes: accepted until build issue 17 shows
-how often, when telling the reviewer which test files a diff removes or
+the only defence against three things. A build can loosen or delete a test
+until it passes (Leo, Dec 8, 2026, issue #61): accepted until build issue 17
+shows how often, when telling the reviewer which test files a diff removes or
 shrinks is revisited. A conflict build can drop main's side of a conflict: the
 runner refuses leftover markers (§12), and no mechanism can judge a resolution.
+`package.json`, `package-lock.json`, the vitest configs and `tsconfig.json` are
+accepted risk, not owner paths (Leo, Dec 14, 2026, issue #90 point 3): CI runs
+them, and the review catches an unwanted change to dependencies or test
+configuration, like a loosened test.
 
 ---
 

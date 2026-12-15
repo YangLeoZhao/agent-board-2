@@ -289,7 +289,7 @@ export class World {
     };
     this.github.prs.set(pr, o);
     await this.send("JobReported", {
-      job: j.id, token: j.token!, runner: j.runner_id!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null }, observation: o, diff: null,
+      job: j.id, token: j.token!, runner: j.runner_id!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null, leak: false }, observation: o, diff: null,
     }, `runner:${j.runner_id}`);
   }
 
@@ -302,7 +302,7 @@ export class World {
     const j = this.state.jobs[this.ticket(id).job_id!]!;
     await this.send("JobReported", {
       job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: [{ path: "a.ts", lines: [1] }],
-      result: { sha: j.head_at_lease!, verdict, findings: [{ path: "a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null },
+      result: { sha: j.head_at_lease!, verdict, findings: [{ path: "a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null, leak: false },
     }, `runner:${j.runner_id}`);
   }
 

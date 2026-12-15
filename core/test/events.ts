@@ -91,7 +91,7 @@ function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string
           };
     run.send("JobReported", {
       job: job.id, token, runner, observation: o, diff: null,
-      result: { pushed, pr_number: pr, failed_step: kind === "model" ? "model" : kind === "env" ? g.pick(["clone", "account", "push"] as const) : null, note: null, usage: null },
+      result: { pushed, pr_number: pr, failed_step: kind === "model" ? "model" : kind === "env" ? g.pick(["clone", "account", "push"] as const) : null, note: null, usage: null, leak: false },
     });
     return;
   }
@@ -103,7 +103,7 @@ function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string
       sha: kind === "wrong-sha" ? sha(fresh()) : job.head_at_lease!,
       verdict: kind === "approve" ? "approve" : kind === "changes" || kind === "empty" || kind === "outside" ? "changes" : null,
       findings: kind === "changes" || kind === "outside" ? [{ path: "a.ts", line: 1, text: "x" }] : [],
-      failed_step: kind === "failed" ? g.pick(["clone", "model", "account"] as const) : null, note: null, usage: null,
+      failed_step: kind === "failed" ? g.pick(["clone", "model", "account"] as const) : null, note: null, usage: null, leak: false,
     },
   });
 }

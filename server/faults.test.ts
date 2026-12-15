@@ -514,7 +514,7 @@ describe("faultEvents", () => {
     const note1 = "Usage limit reached. Your limit will reset at 7pm (UTC).";
     await w.send("JobReported", {
       job: w.ticket(t1).job_id!, token: tok1, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: note1, usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: note1, usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -527,7 +527,7 @@ describe("faultEvents", () => {
     // A second accepted account result from the SAME runner while its fault is open leaves one fault with detail unchanged.
     await w.send("JobReported", {
       job: w.ticket(t2).job_id!, token: tok2, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "second note from R1", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "second note from R1", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.alarm();
@@ -546,7 +546,7 @@ describe("faultEvents", () => {
     const longNote = "x".repeat(MODEL_ACCOUNT_NOTE_MAX + 123);
     await w.send("JobReported", {
       job: w.ticket(t3).job_id!, token: tok3, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: longNote, usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: longNote, usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -578,7 +578,7 @@ describe("faultEvents", () => {
     const tok1 = await w.lease(t1, 1);
     await w.send("JobReported", {
       job: w.ticket(t1).job_id!, token: tok1, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "resets Monday 7pm", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "resets Monday 7pm", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -605,7 +605,7 @@ describe("faultEvents", () => {
     const job2 = w.ticket(t2).job_id!;
     await w.send("JobReported", {
       job: job2, token: tok2 + 999, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "stale-token note", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "stale-token note", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -616,7 +616,7 @@ describe("faultEvents", () => {
     // Finish job2 cleanly, recover R1.
     await w.send("JobReported", {
       job: job2, token: tok2, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "model", note: "non-account error", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "model", note: "non-account error", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerRecovered", { runner: 1 }, "runner:1");
@@ -628,7 +628,7 @@ describe("faultEvents", () => {
     const tok3 = await w.lease(t3, 2);
     await w.send("JobReported", {
       job: w.ticket(t3).job_id!, token: tok3, runner: 2,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "runner 2 reset time", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "runner 2 reset time", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:2");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -645,13 +645,13 @@ describe("faultEvents", () => {
     const tok4 = await w.lease(t4, 1);
     await w.send("JobReported", {
       job: w.ticket(t4).job_id!, token: tok4, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "real episode 5 note", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "real episode 5 note", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     const tok5 = await w.lease(t4, 1);
     await w.send("JobReported", {
       job: w.ticket(t4).job_id!, token: tok5, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "model", note: "later non-account crash", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "model", note: "later non-account crash", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerLimited", { runner: 1 }, "runner:1");
@@ -668,7 +668,7 @@ describe("faultEvents", () => {
     const tok6 = await w.lease(t5, 1);
     await w.send("JobReported", {
       job: w.ticket(t5).job_id!, token: tok6, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past R2 recovery", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past R2 recovery", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     await w.send("RunnerRecovered", { runner: 2 }, "runner:2");
@@ -685,7 +685,7 @@ describe("faultEvents", () => {
     const tok7 = await w.lease(t6, 1);
     await w.send("JobReported", {
       job: w.ticket(t6).job_id!, token: tok7, runner: 1,
-      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past refused recovery", usage: null },
+      result: { pushed: null, pr_number: null, failed_step: "account", note: "kept past refused recovery", usage: null, leak: false },
       observation: null, diff: null,
     }, "runner:1");
     // R1 is not limited yet, so RunnerRecovered is rejected.

@@ -306,7 +306,7 @@ export interface BuildResult {
   failed_step: BuildFailedStep | null;
   note: string | null;
   usage: Usage | null;
-  leak?: true; // the runner found the model token in what the session produced (§3.7)
+  leak: boolean; // the runner found the model token in what the session produced (§3.7)
 }
 
 export interface ReviewResult {
@@ -316,7 +316,7 @@ export interface ReviewResult {
   failed_step: ReviewFailedStep | null;
   note: string | null;
   usage: Usage | null;
-  leak?: true;
+  leak: boolean;
 }
 
 // ---------------------------------------------------------------- observation (§3.8)

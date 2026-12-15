@@ -254,7 +254,7 @@ describe("GitHubAlerts (issue #24)", () => {
           job: j.id,
           token: j.token!,
           runner: j.runner_id!,
-          result: { pushed: null, pr_number: null, failed_step: "model", note: "nope", usage: null },
+          result: { pushed: null, pr_number: null, failed_step: "model", note: "nope", usage: null, leak: false },
           observation: null,
           diff: null,
         },
