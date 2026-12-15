@@ -3,7 +3,7 @@
 // resolved when its condition ends. Then the rules of server/faults.ts one by one.
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
-import { sha } from "../core/test/fixture.ts";
+import { fp, sha } from "../core/test/fixture.ts";
 import { FAULT_CLASSES, type FaultClass, type FaultRow, type TicketRow, type Ts } from "../core/types.ts";
 import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultAction, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
@@ -768,6 +768,30 @@ describe("a diff no reading could vouch for", () => {
     await w.alarm();
     expect(w.ticket(1).phase).toBe("owner");
     expect(Object.values(w.state.faults)[0]!.resolved_seq).not.toBeNull();
+  });
+
+  // Review of 422ce44: the observer logs only readings that change something. A lane held since the push sends
+  // the ticket to the owner with the review, and a vouched reading of a real owner path changes nothing in step:
+  // both are logged all the same, so the grace starts at the first unverified sweep and ends at the vouched one.
+  test("through the alarm: a lane held since the push is alerted, and a vouched reading of a real owner path ends it", async () => {
+    const w = await new World().start();
+    await w.create();
+    await w.approve(1);
+    await w.lease(1);
+    await w.push(1, sha("head-1"), { owner_lane: true, diff_fp: null, files: ["src/a.ts"] });
+    await w.ciPass(1);
+    await w.lease(1);
+    await w.review(1);
+    expect(w.ticket(1).phase).toBe("owner");
+    const sweeps = async (n: number) => {
+      for (let i = 0; i < n; i++) (w.clock.advance(timers.sweep_active_s * 1000), await w.alarm());
+    };
+    await sweeps(Math.ceil(timers.wait_unverified_s / timers.sweep_active_s) + 1);
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }]]);
+    w.sync(1, { owner_lane: true, diff_fp: fp(sha("head-1")), owner_review: null });
+    await sweeps(2);
+    expect(w.ticket(1).phase).toBe("owner");
+    expect(Object.values(w.state.faults).find((f) => f.class === "wait-owner")!.resolved_seq).not.toBeNull();
   });
 
   test("a truncated diff, which never verifies, waits the grace too and is then alerted with its reason", async () => {
