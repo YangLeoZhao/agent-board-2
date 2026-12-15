@@ -270,35 +270,43 @@ test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejec
     ["quoted paste", `"${pkcs8}"`, pkcs8, false, true],
     ["truncated value", pkcs8, pkcs8.slice(0, 200), true, false],
   ];
-  for (const [label, bPem, rPem, bOk, rOk] of cases) {
-    // In our own temporary directory, as start() does: miniflare removes its own without waiting on dispose.
-    const outer = process.env.TMPDIR;
-    process.env.TMPDIR = tmp;
-    const mf = new Miniflare({
-      modulesRoot: ROOT,
-      compatibilityDate: FACTORY.compatibility_date as string,
-      compatibilityFlags: FACTORY.compatibility_flags as string[],
-      modules: modules("scripts/deploy/key-check.ts"),
-      secretsStoreSecrets: {
-        BUILDER_APP_KEY: { store_id: "test-store", secret_name: "builder-app-key" },
-        REVIEWER_APP_KEY: { store_id: "test-store", secret_name: "reviewer-app-key" },
-      },
-    });
-    if (outer === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = outer;
-    try {
-      await (await mf.getSecretsStoreSecretAPI("BUILDER_APP_KEY"))().create(bPem);
-      await (await mf.getSecretsStoreSecretAPI("REVIEWER_APP_KEY"))().create(rPem);
-      const res = await mf.dispatchFetch("http://key-check/");
-      const text = await res.text();
-      expect(res.status, label).toBe(200);
-      expect(text, label).not.toContain("PRIVATE KEY");
-      const json = JSON.parse(text) as Record<string, { ok: boolean; problem: string | null }>;
-      expect(json["builder-app-key"]?.ok, label).toBe(bOk);
-      expect(json["reviewer-app-key"]?.ok, label).toBe(rOk);
-    } finally {
-      await mf.dispose();
+  const tmp = mkdtempSync(join(tmpdir(), "deploy-key-check-"));
+  try {
+    for (const [label, bPem, rPem, bOk, rOk] of cases) {
+      const outer = process.env.TMPDIR;
+      process.env.TMPDIR = tmp;
+      let mf: Miniflare;
+      try {
+        mf = new Miniflare({
+          modulesRoot: ROOT,
+          compatibilityDate: FACTORY.compatibility_date as string,
+          compatibilityFlags: FACTORY.compatibility_flags as string[],
+          modules: modules("scripts/deploy/key-check.ts"),
+          secretsStoreSecrets: {
+            BUILDER_APP_KEY: { store_id: "test-store", secret_name: "builder-app-key" },
+            REVIEWER_APP_KEY: { store_id: "test-store", secret_name: "reviewer-app-key" },
+          },
+        });
+      } finally {
+        if (outer === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = outer;
+      }
+      try {
+        await (await mf.getSecretsStoreSecretAPI("BUILDER_APP_KEY"))().create(bPem);
+        await (await mf.getSecretsStoreSecretAPI("REVIEWER_APP_KEY"))().create(rPem);
+        const res = await mf.dispatchFetch("http://key-check/");
+        const text = await res.text();
+        expect(res.status, label).toBe(200);
+        expect(text, label).not.toContain("PRIVATE KEY");
+        const json = JSON.parse(text) as Record<string, { ok: boolean; problem: string | null }>;
+        expect(json["builder-app-key"]?.ok, label).toBe(bOk);
+        expect(json["reviewer-app-key"]?.ok, label).toBe(rOk);
+      } finally {
+        await mf.dispose();
+      }
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 

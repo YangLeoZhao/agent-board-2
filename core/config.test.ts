@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { parseConfig } from "./config.ts";
+import { DEFAULT_WAIT_UNVERIFIED_S, parseConfig } from "./config.ts";
 
 const root = new URL("../", import.meta.url);
 const file = JSON.parse(readFileSync(new URL("factory.config.json", root), "utf8"));
@@ -19,8 +19,20 @@ describe("parseConfig", () => {
     expect(file).toEqual(JSON.parse(/```json\n([\s\S]*?)```/.exec(section)![1]!));
   });
 
-  test("accepts factory.config.json", () => {
-    expect(parseConfig(file)).toEqual({ ok: true, config: file });
+  // #201: wait_unverified_s is optional, so the files (and an installed runner's copy, and its hash) need not change.
+  test("accepts factory.config.json, with wait_unverified_s at its default", () => {
+    expect(file.timers.wait_unverified_s).toBeUndefined();
+    expect(parseConfig(file)).toEqual({ ok: true, config: { ...file, timers: { ...file.timers, wait_unverified_s: DEFAULT_WAIT_UNVERIFIED_S } } });
+    expect(DEFAULT_WAIT_UNVERIFIED_S).toBe(300);
+  });
+
+  test("takes wait_unverified_s when given, and checks it", () => {
+    const c = copy();
+    c.timers.wait_unverified_s = 120;
+    const r = parseConfig(c);
+    expect(r.ok && r.config.timers.wait_unverified_s).toBe(120);
+    c.timers.wait_unverified_s = 0;
+    rejects(c, /^config\.timers\.wait_unverified_s: /);
   });
 
   test("rejects a missing key", () => {
