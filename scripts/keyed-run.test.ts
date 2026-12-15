@@ -2,7 +2,7 @@
 // read of a file outside the key fails because the file is not there. Each plant below reads
 // server/ (outside the key) of a scratch repository that holds the conformance key: run in place
 // it passes, which shows the read works; run through keyed-run.sh it must fail.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -185,5 +185,16 @@ describe("scripts/keyed-run.sh conformance", () => {
     expect(r.stdout).toContain("started");
     expect(spawnSync("pgrep", ["-u", "keyed-run"]).status).toBe(1);
     expect(existsSync(marker)).toBe(false);
+  }, 60_000);
+
+  test.runIf(STRICT)("strict: a run refused before taking the lock leaves another run's processes alone", async () => {
+    const first = spawn("bash", ["scripts/keyed-run.sh", "--head", "model-check", "sleep", "6"], { cwd: repo, env: ENV, stdio: "ignore" });
+    const done = new Promise<number | null>((ok) => first.on("exit", (code) => ok(code)));
+    await new Promise((ok) => setTimeout(ok, 2500));
+    symlinkSync("/etc/hostname", join(repo, "spec/zz-link"));
+    const refused = spawnSync("bash", ["scripts/keyed-run.sh", "model-check", "true"], { cwd: repo, encoding: "utf8", env: ENV });
+    rmSync(join(repo, "spec/zz-link"));
+    expect(refused.status).not.toBe(0);
+    expect(await done).toBe(0);
   }, 60_000);
 });

@@ -38,11 +38,12 @@ while IFS= read -r f; do files+=("$f"); done < <(scripts/ci-key.sh "$mode" --fil
 [[ ${#files[@]} -gt 0 ]] || { echo "keyed-run: no files for $mode" >&2; exit 1; }
 tree=$(mktemp -d "/tmp/keyed-$mode.XXXXXX")
 repo_mode=
+locked=false
 as_root() { if [[ $strict == true ]]; then sudo -n "$@"; else "$@"; fi; }
 
 restore() {
   local d i
-  if [[ $strict == true ]] && id "$user" >/dev/null 2>&1; then
+  if [[ $locked == true ]]; then  # only the run holding the lock may kill $user's processes
     for i in 1 2 3 4 5 6 7 8 9 10; do
       sudo -n pkill -KILL -u "$user" || true
       pgrep -u "$user" >/dev/null || break
@@ -138,6 +139,7 @@ if [[ $strict == true ]]; then
   [[ -e /tmp/keyed-run.lock ]] || : > /tmp/keyed-run.lock
   exec 9< /tmp/keyed-run.lock  # read-only: whoever created the file, everyone can lock it
   flock 9
+  locked=true
   id "$user" >/dev/null 2>&1 || sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   sudo -n chown -R "$user:" "$tree"
   repo_mode=$(stat -c %a "$repo")
