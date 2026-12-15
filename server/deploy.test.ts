@@ -271,6 +271,9 @@ test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejec
     ["truncated value", pkcs8, pkcs8.slice(0, 200), true, false],
   ];
   for (const [label, bPem, rPem, bOk, rOk] of cases) {
+    // In our own temporary directory, as start() does: miniflare removes its own without waiting on dispose.
+    const outer = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
     const mf = new Miniflare({
       modulesRoot: ROOT,
       compatibilityDate: FACTORY.compatibility_date as string,
@@ -281,6 +284,8 @@ test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejec
         REVIEWER_APP_KEY: { store_id: "test-store", secret_name: "reviewer-app-key" },
       },
     });
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
     try {
       await (await mf.getSecretsStoreSecretAPI("BUILDER_APP_KEY"))().create(bPem);
       await (await mf.getSecretsStoreSecretAPI("REVIEWER_APP_KEY"))().create(rPem);
