@@ -676,6 +676,26 @@ describe("6.8 crashes and lost answers", () => {
   });
 });
 
+describe("an unverified diff (#195, #201)", () => {
+  test("holds the ticket at the owner, and a later reading that can vouch for the diff lets it go on", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"));
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    const held = run.send("PrObserved", run.read(t, { diff_fp: null, owner_lane: true, owner_review: null }));
+    expect(held.actions).toEqual(["OwnerLaneChange", "ToOwner"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", owner_lane: true });
+    const back = run.send("PrObserved", run.read(t, { owner_lane: false }));
+    // The 60 s re-read of a ticket at the owner (SWEEP_ACTIVE) once GitHub's compare has caught up.
+    expect(back.actions).toEqual(["OwnerLaneChange", "FromOwner", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", owner_lane: false, diff_fp: fp(sha("abc")) });
+  });
+});
+
 describe("6.9 someone else touches the PR", () => {
   test("a person pushes to a queued PR: it leaves the queue and is tested and reviewed again", () => {
     const run = new Run();
@@ -961,6 +981,24 @@ describe("owner lane change under unchanged head (#112)", () => {
     expect(r.actions).not.toContain("OtherPush");
     expect(r.actions).not.toContain("CIDone");
     expect(run.ticket(t)).toMatchObject({ phase: "merge", head_sha: h1 });
+  });
+
+  test("an update GitHub made, read past the compare's window with no fingerprint, spends no environment retry (#201)", () => {
+    const run = new Run();
+    const t = run.create();
+    const h1 = sha("h1");
+    const h2 = sha("h2");
+    run.toReview(t, h1);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
+    const envs = run.ticket(t).env_used;
+    const unverified = run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), diff_fp: null, owner_lane: true, owner_review: null });
+    const r = run.send("BranchAnswered", { ticket: t, outcome: "updated", sha: h2, observation: unverified });
+    expect(r.rejected).toBeNull();
+    expect(r.actions).not.toContain("UpdateError");
+    expect(r.actions[0]).toBe("OtherPush"); // a plain reading: the diff nobody could fingerprint is reviewed again
+    expect(run.ticket(t)).toMatchObject({ head_sha: h2, env_used: envs, diff_fp: null });
   });
 
   test("a lagging rework BuildPush during a red-main halt keeps ci_red, so a stale failure on a behind head updates (#190)", () => {

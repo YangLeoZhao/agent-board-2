@@ -130,6 +130,18 @@ export function tokenScopeForJob(repo: string, kind: JobKind): TokenScope {
   };
 }
 
+// A head that is GitHub's own merge of the update's head and main: the update was made and its answer
+// lost. It is `updated` even when the reading has no fingerprint, as after a compare lag longer than
+// EMPTY_SETTLE_MS (#201): step takes an unfingerprinted diff as a plain reading (OtherPush), never as
+// the same diff, so a lag costs a review but spends no environment retry on an update that worked.
+export function updateMade(
+  effect: { readonly head_sha: Sha; readonly main_sha: Sha },
+  _reading: Observation,
+  head: { readonly githubCreated: boolean; readonly parents: readonly Sha[] },
+): boolean {
+  return head.githubCreated && head.parents.length === 2 && head.parents.includes(effect.head_sha) && head.parents.includes(effect.main_sha);
+}
+
 export class GitHubAdapter implements GitHubPort {
   private readonly observer: GitHubObserver;
   private readonly builderAuth: AppAuth;
@@ -264,7 +276,7 @@ export class GitHubAdapter implements GitHubPort {
     }
     if (before.head_sha !== effect.head_sha) {
       // Distinguish a lost-response retry (HEAD is already the GitHub web-flow merge of
-      // effect.head_sha and effect.main_sha with a non-null diff_fp) from an outside push.
+      // effect.head_sha and effect.main_sha) from an outside push.
       const commit = await this.reviewerAuth.call<GitHubCommitDetail>(
         "GET",
         this.repoPath(`/commits/${encodeURIComponent(before.head_sha)}`),
@@ -273,13 +285,7 @@ export class GitHubAdapter implements GitHubPort {
       const githubCreated =
         commit.commit?.verification?.verified === true &&
         commit.committer?.login === "web-flow";
-      if (
-        before.diff_fp !== null &&
-        githubCreated &&
-        parents.length === 2 &&
-        parents.includes(effect.head_sha) &&
-        parents.includes(effect.main_sha)
-      ) {
+      if (updateMade(effect, before, { githubCreated, parents })) {
         return { outcome: "updated", sha: before.head_sha, observation: before };
       }
       return { outcome: "error", sha: null, observation: before };

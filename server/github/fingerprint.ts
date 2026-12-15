@@ -54,6 +54,12 @@ export function diffFingerprint(compare: CompareResponse): Hash | null {
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
 
+// A compare whose file list cannot be vouched for (#201): no `files` array, or one GitHub cut. An owner
+// path past the cut is unseen, and compare pages its commits, never its files: the owner lane is held.
+export function listUnverified(c: CompareResponse): boolean {
+  return !Array.isArray(c.files) || c.truncated === true || c.files.length >= COMPARE_FILE_LIMIT;
+}
+
 // The fingerprint of an empty diff: what a compare with no files gives.
 export const EMPTY_DIFF_FP: Hash = diffFingerprint({ files: [] })!;
 
