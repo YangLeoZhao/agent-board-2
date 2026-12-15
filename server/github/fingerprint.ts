@@ -59,24 +59,37 @@ export const EMPTY_DIFF_FP: Hash = diffFingerprint({ files: [] })!;
 
 // GitHub's compare can answer 200 with no files before it has caught up with a push (#195,
 // probe 10), and two such answers for different heads give the same EMPTY_DIFF_FP. An open PR
-// whose head is not main's has commits of its own, so its empty diff is that lag or a real one:
-// the change is already on main, or the branch reverts itself. An empty comparison is vouched for
-// only once the same `main...head` has stayed empty for EMPTY_SETTLE_MS; until then the reading is
-// incomplete and is read again. The window is shorter than a merge call's or branch update's
-// retries (effects.ts ANSWER_BACKOFF_S, 60 s), so a real empty diff still gets its answer.
+// whose head is not main's has commits of its own, so its empty compare is that lag or a real
+// empty diff. Only an independent fact vouches for a real one: the head's tree is main's (git
+// objects do not lag), so merging it changes nothing. Otherwise the reading is incomplete and read
+// again for EMPTY_SETTLE_MS; after that it is reported unverified: no fingerprint, and the owner
+// gate held (observe.ts), so no review is carried forward and no merge goes out on it.
 export const EMPTY_SETTLE_MS = 30_000;
 const EMPTY_KEPT = 1000;
+
+// "diff": the compare is the PR's diff. "empty": a real empty diff. "wait": read again.
+// "unverified": still empty past the window, with nothing to vouch for it.
+export type CompareVerdict = "diff" | "empty" | "wait" | "unverified";
+
+export interface CompareFacts {
+  readonly open: boolean;
+  readonly main_sha: string;
+  readonly head_sha: string;
+  readonly files: number;
+  readonly sameTree: boolean; // the head's tree is main's
+}
 
 export class EmptyCompares {
   private readonly first = new Map<string, number>();
 
-  caughtUp(c: { readonly open: boolean; readonly main_sha: string; readonly head_sha: string; readonly files: number }, now: number): boolean {
-    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return true;
+  judge(c: CompareFacts, now: number): CompareVerdict {
+    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";
+    if (c.sameTree) return "empty";
     const key = `${c.main_sha}...${c.head_sha}`;
     const seen = this.first.get(key);
-    if (seen !== undefined) return now - seen >= EMPTY_SETTLE_MS;
+    if (seen !== undefined) return now - seen >= EMPTY_SETTLE_MS ? "unverified" : "wait";
     if (this.first.size >= EMPTY_KEPT) this.first.delete(this.first.keys().next().value!);
     this.first.set(key, now);
-    return false;
+    return "wait";
   }
 }

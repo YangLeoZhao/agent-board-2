@@ -110,7 +110,7 @@ export class SimGitHub implements GitHubPort {
   private readonly lagging = new Set<number>(); // PRs whose compare lags after each new head
   private readonly empties = new EmptyCompares(); // the adapter's (server/github/observe.ts)
   // How often each fired, for the run's counts: a move that never fires tests nothing.
-  readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0 };
+  readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
   // ReadsBound: when each `main...head` was first refused. Past the settling window a refusal is a reading for ever.
   private readonly refusedSince = new Map<string, Ts>();
   readonly readsUnbounded: string[] = [];
@@ -246,22 +246,29 @@ export class SimGitHub implements GitHubPort {
   }
 
   // A reading as the adapter makes it: while a head's compare lags it has no files, and the adapter's
-  // EmptyCompares decides whether an empty compare is the PR's diff or the reading is incomplete.
+  // EmptyCompares judges an empty one. A real empty diff vouches for itself only while up to date (its
+  // tree is main's); otherwise, like a lag that outlasts the window, it ends unverified.
   reading(pr: SimPr): Observation {
     const o = this.observationOf(pr);
     const now = this.clock.now();
     const lagging = now < (this.compareLag.get(pr.head_sha) ?? -Infinity);
     const files = lagging ? 0 : pr.files.length;
-    if (!this.empties.caughtUp({ open: pr.state === "open", main_sha: this.mainSha, head_sha: pr.head_sha, files }, now)) {
+    const sameTree = pr.files.length === 0 && pr.base_main_sha === this.mainSha;
+    const verdict = this.empties.judge({ open: pr.state === "open", main_sha: this.mainSha, head_sha: pr.head_sha, files, sameTree }, now);
+    const key = `${this.mainSha}...${pr.head_sha}`;
+    if (verdict === "wait") {
       this.compareCounts.refused++;
-      const key = `${this.mainSha}...${pr.head_sha}`;
       const since = this.refusedSince.get(key) ?? now;
       this.refusedSince.set(key, since);
       if (now - since >= EMPTY_SETTLE_MS) this.readsUnbounded.push(`PR #${pr.pr_number} at ${key} refused ${now - since} ms after its first refusal`);
       this.injectedKeys.add(`observePr:${pr.pr_number}`);
       throw new SimFailure(`sim github: compare of PR ${pr.pr_number} not caught up`);
     }
-    if (files === 0 && pr.state === "open") this.compareCounts.vouched++;
+    if (verdict === "unverified") {
+      this.compareCounts.unverified++;
+      return { ...o, diff_fp: null, files: [], owner_lane: true, owner_review: null };
+    }
+    if (verdict === "empty") this.compareCounts.vouched++;
     return lagging ? { ...o, diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false, owner_review: null } : o;
   }
 
@@ -269,7 +276,9 @@ export class SimGitHub implements GitHubPort {
   // is what lets two lagging readings of different heads meet (core/step.test.ts, #195).
   private maybeLag(pr: SimPr, head: Sha): void {
     if (this.lagging.has(pr.pr_number)) {
-      this.compareLag.set(head, this.clock.now() + this.compareLagMs);
+      // Most lags end inside the adapter's window; one in four outlasts it by far (sweeps are a minute
+      // apart), so its readings end unverified.
+      this.compareLag.set(head, this.clock.now() + (this.rng.bool(0.25) ? 20 * EMPTY_SETTLE_MS : this.compareLagMs));
       this.compareCounts.lagged++;
     }
   }

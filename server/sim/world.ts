@@ -709,7 +709,7 @@ export async function runSeeds(
   let totalRestarts = 0;
   let totalMidEffectRestarts = 0;
   let totalMergedByFactory = 0;
-  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0 };
+  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
 
   for (let i = 0; i < count; i++) {
     const seed = startSeed + i;

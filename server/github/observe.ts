@@ -79,6 +79,7 @@ export class GitHubObserver {
   // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
   private readonly mainRerunTriggered = new Set<string>();
   private readonly empties = new EmptyCompares();
+  private readonly trees = new Map<Sha, string>();
   private readonly now: () => number;
 
   constructor(auth: AppAuth, config: GitHubObserverConfig) {
@@ -126,6 +127,19 @@ export class GitHubObserver {
     const empty: readonly CodeownersRule[] = [];
     this.codeownersCache.set(mainSha, empty);
     return empty;
+  }
+
+  // A commit's tree: immutable, so read once.
+  private async treeOf(sha: Sha): Promise<string> {
+    const cached = this.trees.get(sha);
+    if (cached !== undefined) return cached;
+    const path = this.repoPath(`/git/commits/${encodeURIComponent(sha)}`);
+    const commit = await this.auth.call<{ tree?: { sha?: string } }>("GET", path);
+    const tree = commit?.tree?.sha;
+    if (typeof tree !== "string" || tree === "") throw new GitHubApiError("GET", path, 200, "missing tree");
+    if (this.trees.size >= 1000) this.trees.delete(this.trees.keys().next().value!);
+    this.trees.set(sha, tree);
+    return tree;
   }
 
   private async readCheckRuns(ref: Sha, filter: "latest" | "all"): Promise<GitHubCheckRun[]> {
@@ -192,13 +206,16 @@ export class GitHubObserver {
     if (typeof compare?.behind_by !== "number") {
       throw new GitHubApiError("GET", comparePath, 200, "missing behind_by");
     }
-    // An empty diff not yet vouched for: the reading is incomplete, as GitHub may not have caught up (#195).
+    // An empty compare is a diff only when vouched for (fingerprint.ts EmptyCompares, #195).
     const counted = Array.isArray(compare.files) ? compare.files.length : 1;
-    if (!this.empties.caughtUp({ open: state === "open", main_sha, head_sha, files: counted }, this.now())) {
-      throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
-    }
-
-    const diff_fp = diffFingerprint(compare);
+    const ambiguous = state === "open" && counted === 0 && head_sha !== main_sha;
+    const sameTree = ambiguous && (await this.treeOf(head_sha)) === (await this.treeOf(main_sha));
+    const verdict = this.empties.judge({ open: state === "open", main_sha, head_sha, files: counted, sameTree }, this.now());
+    if (verdict === "wait") throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
+    // Unverified: nothing proves the diff. No fingerprint, so no review or owner approval matches it, and
+    // the owner lane held, so the owner gate stays shut until a reading can say what the PR changes.
+    const unverified = verdict === "unverified";
+    const diff_fp = unverified ? null : diffFingerprint(compare);
     // Include `previous_filename` on renames so moving a file out of an owner path still counts.
     const files = [
       ...new Set(
@@ -207,7 +224,7 @@ export class GitHubObserver {
         ),
       ),
     ].sort();
-    const owner_lane = isOwnerLane(codeowners, files);
+    const owner_lane = unverified || isOwnerLane(codeowners, files);
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
     const owner_review = evaluateOwnerReview(owner_lane, codeowners, files, reviews, head_sha, diff_fp);
 

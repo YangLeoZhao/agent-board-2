@@ -1027,7 +1027,8 @@ function apply(c: Ctx): void {
         o.head_sha !== e.payload.sha &&
         !prClosed(o, c.cfg.repo.main);
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
-      if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp === t.diff_fp) {
+      // A diff nobody could fingerprint (truncated, or unverified: #195) is never the same diff.
+      if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp !== null && o.diff_fp === t.diff_fp) {
         c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
           head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });

@@ -1075,6 +1075,40 @@ describe("an empty compare reported as a diff (#195)", () => {
     expect(answer(EMPTY)).toMatchObject({ actions: ["UpdateBranch"], ticket: { rev_ok: true, head_sha: sha("h2") } });
   });
 
+  // What the adapter reports instead past its window: no fingerprint, and the owner lane held.
+  test("an unverified reading holds the owner gate after the review", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: null, owner_lane: true });
+    run.ci(t, "pass", [1], { diff_fp: null, owner_lane: true });
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", rev_ok: true, diff_fp: null, owner_lane: true, owner_ok: false });
+  });
+
+  // Two readings with no fingerprint (a truncated compare, or an unverified one) are not the same diff.
+  test("readings with no fingerprint never match: the review is not kept across a branch update", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: null });
+    run.ci(t, "pass", [1], { diff_fp: null });
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, diff_fp: null });
+    run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1"), diff_fp: null }));
+    const h2 = sha("h2");
+    run.send("BranchAnswered", {
+      ticket: t, outcome: "updated", sha: h2,
+      observation: run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), diff_fp: null, ci: { sha: h2, state: "pending", runs: [] } }),
+    });
+    expect(run.last!.actions).not.toContain("UpdateBranch");
+    expect(run.ticket(t)).toMatchObject({ rev_ok: false, head_sha: h2 });
+  });
+
   test("a lagging reading has no files, so an owner-lane PR leaves the owner lane", () => {
     const run = new Run();
     const t = run.create();

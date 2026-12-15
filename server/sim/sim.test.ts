@@ -44,7 +44,7 @@ describe("simulation harness", () => {
   // about 70 s there; 150 s keeps the four within the test job's 10 minutes and names the slow range.
   const CHUNK = 250;
   const fired = new Map<string, number>();
-  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0 };
+  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
   let seeds = 0;
   for (let start = 1; start <= 1000; start += CHUNK) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
@@ -63,9 +63,10 @@ describe("simulation harness", () => {
     }
   });
 
-  // #195: the fake's compare lags with no files, the adapter's settling refuses those readings, and a
-  // real empty diff is vouched for in the end. A move that never fires tests nothing.
-  it("lags compares, refuses their readings, and vouches for real empty diffs across the 1,000 seeds", () => {
+  // #195: the fake's compare lags with no files, the adapter refuses those readings, vouches for a real
+  // empty diff by its tree, and reports one it cannot vouch for past the window as unverified. A move
+  // that never fires tests nothing.
+  it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
   });
@@ -155,7 +156,7 @@ const PLANTS: readonly Plant[] = [
     /ReviewedMerge/, 120, 1],
   // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
-    [["    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return true;", "    return true;"]],
+    [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
     /ReviewedMerge|OwnerMerge/, 70, 20],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],

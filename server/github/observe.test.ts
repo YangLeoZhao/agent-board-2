@@ -389,29 +389,45 @@ describe("server/github/observe", () => {
 
   // #195: GitHub's compare can answer 200 with no files before it has caught up with a push.
   describe("an empty compare on an open PR whose head is not main's", () => {
-    const emptyRoutes = (compare: Record<string, unknown> = { behind_by: 0, files: [] }) =>
-      basePrRoutes({ "GET /repos/o/r/compare/main000...head111": { body: compare } });
+    // The head's and main's trees: different unless the test says otherwise.
+    const emptyRoutes = (compare: Record<string, unknown> = { behind_by: 0, files: [] }, headTree = "tree-head") =>
+      basePrRoutes({
+        "GET /repos/o/r/compare/main000...head111": { body: compare },
+        "GET /repos/o/r/git/commits/head111": { body: { tree: { sha: headTree } } },
+        "GET /repos/o/r/git/commits/main000": { body: { tree: { sha: "tree-main" } } },
+        "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": { body: "/owned/ @YangLeoZhao\n" },
+      });
     type Routes = Parameters<typeof makeServer>[0];
     const observer = (routes: Routes, clock: { t: number }) =>
       new GitHubObserver(makeServer(routes).auth, { owner: "o", repo: "r", requiredChecks: ["ci"], now: () => clock.t });
 
-    test("is not a diff: the reading is incomplete until the same comparison has stayed empty for the window", async () => {
+    test("is read again while it may be lagging, and past the window is unverified: no fingerprint, the owner gate held", async () => {
       const clock = { t: 1_000_000 };
-      const obs = observer(emptyRoutes(), clock);
+      const routes = emptyRoutes();
+      // The owner approved this head: an approval must not match a diff nobody could read.
+      routes["GET /repos/o/r/pulls/42/reviews?per_page=100"] = { body: [{ id: 1, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111" }] };
+      const obs = observer(routes, clock);
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
       clock.t += EMPTY_SETTLE_MS - 1;
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
       clock.t += 1;
-      // A real empty diff (the change already on main, or a branch that reverts itself) is vouched for, once.
-      const r = await obs.observePr(42);
-      expect(r.diff_fp).toBe(EMPTY_DIFF_FP);
-      expect(r.files).toEqual([]);
+      // Still empty past the deadline, with nothing to vouch for it: not the empty diff, and not a reading for ever.
+      for (const later of [0, 60_000]) {
+        clock.t += later;
+        const r = await obs.observePr(42);
+        expect(r).toMatchObject({ diff_fp: null, files: [], owner_lane: true, owner_review: null, head_sha: "head111" });
+      }
+    });
+
+    test("is a real empty diff at once when the head's tree is main's", async () => {
+      const r = await observer(emptyRoutes(undefined, "tree-main"), { t: 0 }).observePr(42);
+      expect(r).toMatchObject({ diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false });
     });
 
     test("that catches up within the window is never read as empty", async () => {
       const clock = { t: 0 };
       let files: unknown[] = [];
-      const routes: Routes = { ...basePrRoutes(), "GET /repos/o/r/compare/main000...head111": () => ({ body: { behind_by: 0, files } }) };
+      const routes: Routes = { ...emptyRoutes(), "GET /repos/o/r/compare/main000...head111": () => ({ body: { behind_by: 0, files } }) };
       const obs = observer(routes, clock);
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
       clock.t += 10_000;
@@ -425,7 +441,7 @@ describe("server/github/observe", () => {
       const clock = { t: 0 };
       let head = "head111";
       const routes: Routes = {
-        ...basePrRoutes(),
+        ...emptyRoutes(),
         "GET /repos/o/r/pulls/42": () => ({
           body: { state: "open", merged: false, merge_commit_sha: null, base: { ref: "main" }, head: { sha: head, ref: "factory/T1-1" } },
         }),
@@ -435,6 +451,7 @@ describe("server/github/observe", () => {
       for (const sha of ["head111", "head222"]) {
         routes[`GET /repos/o/r/commits/${sha}/check-runs?filter=latest&per_page=100`] = { body: { check_runs: [] } };
         routes[`GET /repos/o/r/commits/${sha}/status`] = { body: { statuses: [] } };
+        routes[`GET /repos/o/r/git/commits/${sha}`] = { body: { tree: { sha: `tree-${sha}` } } };
       }
       const obs = observer(routes, clock);
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
