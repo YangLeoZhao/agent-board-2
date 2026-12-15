@@ -240,6 +240,15 @@ BuildEnvFail ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    cnt, mrec, breach>>
 
+\* GitHub refused the push because it changes a file under .github/workflows/
+\* and the builder App lacks the workflows permission: hand the ticket to the
+\* owner immediately without spending environment retries.
+BuildWorkflow ==
+    /\ job = "build" /\ pr # "closed"
+    /\ EndJob("parked")
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
+
 \* A verdict counts only for the diff the review job started on.
 ReviewApprove ==
     /\ job = "review" /\ pr = "open"
@@ -502,7 +511,7 @@ Wait == (phase \in Rest \/ halted) /\ UNCHANGED vars
 
 (* ------------------------------ spec ------------------------------------ *)
 
-BuildEnds  == BuildPush \/ BuildNoChange \/ BuildFail \/ BuildEnvFail
+BuildEnds  == BuildPush \/ BuildNoChange \/ BuildFail \/ BuildEnvFail \/ BuildWorkflow
 ReviewEnds == ReviewApprove \/ ReviewChanges \/ ReviewEnvFail
 Factory    == CiPass \/ CiRetry \/ CiBlame \/ Baseline \/ CiEnv \/ CiAgain
               \/ Unqueue \/ NeedReview \/ ToOwner \/ FromOwner \/ SlotGrant

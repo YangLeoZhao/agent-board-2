@@ -12,7 +12,7 @@ import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, type JobDeps } from "./job.ts";
+import { isWorkflowPushRefusal, LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, WORKFLOW_NOTE, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
 import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -1885,5 +1885,53 @@ describe("a copy-out archive from the Lima sandbox", () => {
     expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "reviewed" });
     // review.json is fetched under a bound near its own limit, not the whole-archive one.
     expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
+  }, T);
+});
+
+describe("workflow-file push refusal (#90, probe 17)", () => {
+  // Real recorded output from probe 17 on main (run 48788191511).
+  const PROBE_17_OUTPUT = [
+    "To https://github.com/YangLeoZhao/factory-sandbox.git",
+    " ! [remote rejected] HEAD -> probe/mxizy6fh/17-workflow-push (refusing to allow a GitHub App to create or update workflow `.github/workflows/probe-17.yml` without `workflows` permission)",
+    "error: failed to push some refs to 'https://github.com/YangLeoZhao/factory-sandbox.git'",
+  ].join("\n");
+
+  test("isWorkflowPushRefusal matches probe 17's recorded GitHub refusal and rejects other push errors", () => {
+    expect(isWorkflowPushRefusal(new Error(`git push: ${PROBE_17_OUTPUT}`))).toBe(true);
+    expect(isWorkflowPushRefusal(new Error("git push: ! [rejected] HEAD -> factory/T12-1 (stale info)"))).toBe(false);
+    expect(isWorkflowPushRefusal(new Error("git push: fatal: unable to access 'https://github.com/o/r.git/': 403"))).toBe(false);
+    expect(isWorkflowPushRefusal(new Error("git push: ! [remote rejected] HEAD -> workflow/branch (pre-receive hook declined)"))).toBe(false);
+  });
+
+  function installPreReceive(origin: string, script: string): void {
+    const hook = join(origin, "hooks", "pre-receive");
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, `#!/bin/sh\n${script}\n`);
+    chmodSync(hook, 0o755);
+  }
+
+  test("a build push refused by GitHub for .github/workflows/ reports failed_step: workflow with owner note [local]", async () => {
+    const w = await world();
+    installPreReceive(
+      w.origin,
+      "echo 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission' >&2; exit 1",
+    );
+    w.grant("build", { write: { ".github/workflows/ci.yml": "name: ci\n" }, result: "updated ci" });
+    const result = await runJob(jobDeps(w, w.grants.at(-1)!, local(w), new AbortController().signal));
+    expect(result).toMatchObject({
+      pushed: null,
+      pr_number: null,
+      failed_step: "workflow",
+      note: WORKFLOW_NOTE,
+    });
+    expect(w.head(BRANCH)).toBeNull();
+  }, T);
+
+  test("an ordinary remote push rejection still reports failed_step: push [local]", async () => {
+    const w = await world();
+    installPreReceive(w.origin, "echo 'temporary server error' >&2; exit 1");
+    w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "edited a" });
+    const result = await runJob(jobDeps(w, w.grants.at(-1)!, local(w), new AbortController().signal));
+    expect(result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
   }, T);
 });

@@ -102,6 +102,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
     plain("BuildNoChange", impl.BuildNoChange),
     plain("BuildFail", impl.BuildFail),
     plain("BuildEnvFail", impl.BuildEnvFail),
+    plain("BuildWorkflow", impl.BuildWorkflow),
     plain("ReviewApprove", impl.ReviewApprove),
     plain("ReviewChanges", impl.ReviewChanges),
     plain("ReviewEnvFail", impl.ReviewEnvFail),
@@ -223,8 +224,8 @@ describe("Ticket conformance", () => {
     const r = await runConfig(conf);
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
-    expect(ACTIONS).toHaveLength(37);
-    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 37 fire, and no Next
+    expect(ACTIONS).toHaveLength(38);
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 38 fire, and no Next
     expect(r.labels).not.toHaveProperty("Next");
   });
 

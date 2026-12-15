@@ -187,7 +187,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 |---|---|---|---|
 | `phase` | enum | Where the ticket is. See the phase table below | `phase` |
 | `phase_seq` | seq | The event that entered this phase. Wait-age clocks start here | |
-| `park_reason` | enum? | Why it parked: `budget-work`, `budget-env`, `pr-closed`, `merged-outside` | |
+| `park_reason` | enum? | Why it parked: `budget-work`, `budget-env`, `pr-closed`, `merged-outside`, `workflow-change` | |
 | `job_id` | int? | The job in flight | `job` is that job's kind, or `none` |
 | `job_fresh` | bool | The head has not moved since the job was started | `jobFresh` |
 | `slot` | bool | This ticket holds the merge slot | `slot` |
@@ -390,7 +390,7 @@ it requeues the same job (see the table below).
 | `expires_at` | ts? | The lease dies at this time unless a heartbeat moves it. A heartbeat's move is written outside `step`, not logged: `rebuild` copies it from the source database (`UNLOGGED` in `server/store.ts`) | the moment of `Expire` |
 | `head_at_lease` | sha? | The PR head when the lease was issued. The push must replace exactly this | |
 | `result` | json? | The accepted report (§3.7) | |
-| `outcome` | enum? | `pushed`, `no-change`, `model-failed`, `approve`, `changes` | which Ticket action it became |
+| `outcome` | enum? | `pushed`, `no-change`, `model-failed`, `workflow-refused`, `approve`, `changes` | which Ticket action it became |
 | `usage` | json? | Token counts and turns from Claude Code's own final report: `{input, output, cache_read, cache_write, turns}`. A metric. It limits nothing | |
 | `created_seq` | seq | | |
 | `settled_seq` | seq? | | |
@@ -460,6 +460,7 @@ Lease and Ticket. Each row is one event, and it is one action in each spec.
 | Report: pushed a commit, head had moved | `Deliver` ok | `BuildNoChange` | none |
 | Report: nothing to push | `Deliver` ok | `BuildNoChange` | `work` if there is no PR yet |
 | Report: build session failed | `Deliver` ok | `BuildFail` | `work` |
+| Report: push refused for `.github/workflows/` (`failed_step: "workflow"`) | `Deliver` ok | `BuildWorkflow` | none; ticket parks with `workflow-change` |
 | Report: verdict approve | `Deliver` ok | `ReviewApprove` | none |
 | Report: verdict changes | `Deliver` ok | `ReviewChanges` | `work` |
 | Report: failed before or after the session, or the review session failed | `Deliver` fail | `BuildEnvFail` or `ReviewEnvFail` | `envs` |
@@ -550,7 +551,7 @@ Build:
 
 ```json
 {"pushed": "<sha>" | null, "pr_number": 57 | null,
- "failed_step": "clone" | "model" | "account" | "push" | null,
+ "failed_step": "clone" | "model" | "account" | "push" | "workflow" | null,
  "note": "..." | null, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "turns": 0} | null,
  "leak": true}
 ```
@@ -583,6 +584,7 @@ that the runner then acted on.
 | `model` | the session: crash, wall-clock limit, turn limit, output the runner rejects, a diff over the size limit | the change, for a build. Environment, for a review |
 | `account` | the session failed, and a probe of the model account then failed as well: out of usage, rate limited, or the token refused (§9) | environment |
 | `push` | anything after the session: commit, the push losing its compare-and-swap, opening the PR | environment |
+| `workflow` | GitHub refused the push because it changes `.github/workflows/` and the builder App lacks `workflows` permission (probe 17) | owner work (`BuildWorkflow`, `park_reason: "workflow-change"`) |
 
 A failed review session is an environment failure because it produced no
 verdict about the change. Charging the change for it would trigger a rebuild

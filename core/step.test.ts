@@ -1135,6 +1135,27 @@ describe("an empty compare reported as a diff (#195)", () => {
     expect(r.actions).toContain("OwnerLaneChange");
     expect(run.ticket(t).owner_lane).toBe(false);
   });
+  test("workflow push refusal parks immediately as owner work without spending env or work budget (#90)", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    const token = run.lease(t);
+    const j = run.ticket(t).job_id!;
+    const note = "GitHub refused the push because it changes a file under .github/workflows/.";
+    const r = run.send("JobReported", {
+      job: j, token, runner: 1, observation: null, diff: null,
+      result: { pushed: null, pr_number: null, failed_step: "workflow", note, usage: null },
+    });
+    expect(r.actions).toEqual(["Deliver", "BuildWorkflow"]);
+    expect(run.ticket(t)).toMatchObject({
+      phase: "parked", park_reason: "workflow-change", env_used: 0, work_used: 0, job_id: null,
+    });
+    expect(run.job(j)).toMatchObject({ state: "succeeded", outcome: "workflow-refused", park_reason: null });
+    expect(run.job(j).result?.note).toBe(note);
+    expect(waitingOn(run.ticket(t), run.state.factory, null, [run.state.runners[1]!])).toEqual({
+      on: "owner:approve", detail: "workflow-change",
+    });
+  });
 });
 
 describe("waitingOn: every row of the design's table", () => {
@@ -1157,6 +1178,7 @@ describe("waitingOn: every row of the design's table", () => {
     ["hold, stopped", { phase: "hold", approved: false }, f, null, [r1], "owner:approve", "stopped"],
     ["hold, text edited", { phase: "hold", approved: true, approved_hash: null }, f, null, [r1], "owner:approve", "edited"],
     ["parked", { phase: "parked", park_reason: "pr-closed" }, f, null, [r1], "owner:approve", "pr-closed"],
+    ["parked, workflow change", { phase: "parked", park_reason: "workflow-change" }, f, null, [r1], "owner:approve", "workflow-change"],
     ["owner", { phase: "owner" }, f, null, [r1], "owner:github-review", null],
     ["halted, job not leased", { phase: "build" }, halted, job, [r1], "owner:resume", "owner"],
     ["halted, CI to rerun", { phase: "ci", ci: "fail", ci_retried: false }, halted, null, [r1], "owner:resume", "owner"],

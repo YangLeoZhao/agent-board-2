@@ -33,7 +33,7 @@ export const PHASES = [
 ] as const;
 export type Phase = (typeof PHASES)[number];
 
-export const TICKET_PARK_REASONS = ["budget-work", "budget-env", "pr-closed", "merged-outside"] as const;
+export const TICKET_PARK_REASONS = ["budget-work", "budget-env", "pr-closed", "merged-outside", "workflow-change"] as const;
 export type TicketParkReason = (typeof TICKET_PARK_REASONS)[number];
 
 export const PR_STATES = ["none", "open", "closed"] as const;
@@ -57,7 +57,7 @@ export type JobState = (typeof JOB_STATES)[number];
 export const JOB_PARK_REASONS = ["budget-env", "cancelled"] as const;
 export type JobParkReason = (typeof JOB_PARK_REASONS)[number];
 
-export const JOB_OUTCOMES = ["pushed", "no-change", "model-failed", "approve", "changes"] as const;
+export const JOB_OUTCOMES = ["pushed", "no-change", "model-failed", "workflow-refused", "approve", "changes"] as const;
 export type JobOutcome = (typeof JOB_OUTCOMES)[number];
 
 export const EFFECT_KINDS = ["MergePr", "UpdateBranch", "RerunCi", "ProbeMain", "Notify", "PostStatus"] as const;
@@ -102,7 +102,7 @@ export const REPORT_REFUSALS = ["stale-token", "invalid", "duplicate"] as const;
 export type ReportRefusal = (typeof REPORT_REFUSALS)[number];
 
 // §3.7
-export const BUILD_FAILED_STEPS = ["clone", "model", "account", "push"] as const;
+export const BUILD_FAILED_STEPS = ["clone", "model", "account", "push", "workflow"] as const;
 export type BuildFailedStep = (typeof BUILD_FAILED_STEPS)[number];
 
 export const REVIEW_FAILED_STEPS = ["clone", "model", "account"] as const;

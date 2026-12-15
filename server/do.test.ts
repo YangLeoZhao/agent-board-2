@@ -1026,4 +1026,36 @@ describe("a call that never settles, or work that throws, stops nothing else", (
     await w.alarm();
     expect(w.github.count("observePr")).toBe(before);
   });
+
+  test("workflow push refusal parks ticket as owner work with visible reason and fault (#90)", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    const token = await w.lease(t);
+    const jobId = w.ticket(t).job_id!;
+    const note = "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner.";
+    await w.send("JobReported", {
+      job: jobId,
+      token,
+      runner: 1,
+      observation: null,
+      diff: null,
+      result: { pushed: null, pr_number: null, failed_step: "workflow", note, usage: null },
+    }, "runner:1");
+    expect(w.ticket(t)).toMatchObject({
+      phase: "parked",
+      park_reason: "workflow-change",
+      env_used: 0,
+      work_used: 0,
+      job_id: null,
+    });
+    expect(w.state.jobs[jobId]).toMatchObject({
+      state: "succeeded",
+      outcome: "workflow-refused",
+      result: expect.objectContaining({ failed_step: "workflow", note }),
+    });
+    await w.alarm();
+    const faults = Object.values(w.state.faults).filter((f) => f.class === "parked" && f.subject === `T${t}` && f.resolved_seq === null);
+    expect(faults).toHaveLength(1);
+    expect(faults[0]!.detail).toEqual({ ticket: t, reason: "workflow-change" });
+  });
 });

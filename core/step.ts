@@ -69,7 +69,7 @@ export interface StepResult {
 
 export type TicketAction =
   | "Approve" | "Edit" | "Stop" | "Halt" | "Resume" | "OwnerApprove" | "OwnerRevoke"
-  | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail"
+  | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail" | "BuildWorkflow"
   | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "CIDone"
   | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
   | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "PrClosed"
@@ -247,6 +247,7 @@ const PARK_REASON: Partial<Record<TicketAction, TicketParkReason | "closed">> = 
   UpdateBranch: "budget-work",
   BuildEnvFail: "budget-env", ReviewEnvFail: "budget-env", CiEnv: "budget-env", UpdateError: "budget-env",
   MergeError: "budget-env",
+  BuildWorkflow: "workflow-change",
   PrClosed: "closed", MergeRefused: "closed",
 };
 
@@ -777,6 +778,7 @@ function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, dif
       return { out: "ok", action: t.job_fresh ? "BuildPush" : "BuildNoChange", outcome: "pushed" } as const;
     if (failed === null) return { out: "ok", action: "BuildNoChange", outcome: "no-change" } as const;
     if (failed === "model") return { out: "ok", action: "BuildFail", outcome: "model-failed" } as const;
+    if (failed === "workflow") return { out: "ok", action: "BuildWorkflow", outcome: "workflow-refused" } as const;
     return { out: "fail", action: "BuildEnvFail", outcome: null } as const;
   }
   const v = r as ReviewResult;

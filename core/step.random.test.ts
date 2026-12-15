@@ -188,7 +188,7 @@ function checkRows(r: StepResult): void {
 
 const TICKET_ACTIONS = [
   "Approve", "Edit", "Stop", "Halt", "Resume", "OwnerApprove", "OwnerRevoke", "BuildPush", "BuildNoChange", "BuildFail",
-  "BuildEnvFail", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
+  "BuildEnvFail", "BuildWorkflow", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
   "CiEnv", "CiAgain", "Unqueue", "NeedReview", "ToOwner", "FromOwner", "SlotGrant", "UpdateBranch", "UpdateError",
   "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
 ];

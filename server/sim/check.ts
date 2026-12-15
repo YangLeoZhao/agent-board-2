@@ -50,10 +50,10 @@ export function cachedSql(db: DatabaseSync): Sql {
   };
 }
 
-// All 37 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
+// All 38 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
 export const TICKET_ACTIONS = [
   "Approve", "Edit", "Stop", "Halt", "Resume", "OwnerApprove", "OwnerRevoke", "BuildPush", "BuildNoChange", "BuildFail",
-  "BuildEnvFail", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
+  "BuildEnvFail", "BuildWorkflow", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
   "CiEnv", "CiAgain", "Unqueue", "NeedReview", "ToOwner", "FromOwner", "SlotGrant", "UpdateBranch", "UpdateError",
   "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
 ] as const;

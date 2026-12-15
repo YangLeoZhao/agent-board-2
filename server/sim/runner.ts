@@ -243,6 +243,9 @@ export class SimRunner {
         const step = this.rng.pick(["clone", "push", "account"] as const);
         return { pushed: null, pr_number: null, failed_step: step, note: `sim ${step} env fail`, usage: null };
       }
+      if (r < 0.36) {
+        return { pushed: null, pr_number: null, failed_step: "workflow", note: "sim workflow push refused", usage: null };
+      }
     }
     const ownerLane = !forceSuccess && this.rng.bool(0.25);
     const { pr_number, head_sha } = this.github.runnerPush(grant.inputs.ticket.id, grant.inputs.branch, {
