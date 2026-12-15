@@ -522,6 +522,7 @@ export interface Config {
     sweep_active_s: number;
     sweep_job_s: number;
     wait_owner_s: number;
+    wait_unverified_s: number; // a ticket at the owner whose diff no reading can vouch for (#201)
     wait_approve_s: number;
     no_runner_s: number;
     stuck_s: number;

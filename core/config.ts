@@ -90,7 +90,7 @@ const configCheck = object({
   timers: object({
     heartbeat_s: positive, lease_ttl_s: positive, ci_timeout_s: positive,
     sweep_active_s: positive, sweep_job_s: positive,
-    wait_owner_s: positive, wait_approve_s: positive, no_runner_s: positive, stuck_s: positive,
+    wait_owner_s: positive, wait_unverified_s: positive, wait_approve_s: positive, no_runner_s: positive, stuck_s: positive,
   }),
   alerts: object({ repo: repoName, mention: text, repeat_s: list(positive, 1) }),
 });

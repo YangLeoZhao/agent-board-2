@@ -391,6 +391,25 @@ describe("a body that is not the command's is refused before any event", () => {
 });
 
 describe("reads", () => {
+  // #201: a ticket at the owner whose diff no reading could vouch for shows why, on its waiting line and its fault.
+  test("an owner wait on an unverified diff shows its reason and what to do", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t, "a".repeat(40));
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t);
+    await w.send("PrObserved", w.sync(t, { owner_lane: true, diff_fp: null, owner_review: null }), "github");
+    const waiting = async () => (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+    expect(await waiting()).toEqual({ on: "owner:github-review", detail: null });
+    await w.send("FaultRaised", { class: "wait-owner", subject: `T${t}`, detail: { ticket: t, reason: "diff-unverified" } }, "timer");
+    expect(await waiting()).toEqual({ on: "owner:github-review", detail: "diff-unverified" });
+    const f = (await call(w, "GET", "/faults")).body.faults[0];
+    expect(f.action).toMatch(/goes on by itself once GitHub catches up, or after a push/);
+  });
+
   test("a ticket with what it waits on and its events, refused ones too", async () => {
     const w = await world();
     const t = await w.create();
