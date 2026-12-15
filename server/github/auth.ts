@@ -65,7 +65,7 @@ export interface GitHubResponse<T = unknown> {
 export class AppAuth {
   private readonly creds: AppCredentials;
   private readonly api: string;
-  private readonly clock: Clock;
+  readonly clock: Clock; // also the observer's (observe.ts)
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
   private cached: { token: string; expiresAt: number } | null = null;

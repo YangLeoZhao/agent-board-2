@@ -53,3 +53,43 @@ export function diffFingerprint(compare: CompareResponse): Hash | null {
 
   return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
+
+// The fingerprint of an empty diff: what a compare with no files gives.
+export const EMPTY_DIFF_FP: Hash = diffFingerprint({ files: [] })!;
+
+// GitHub's compare can answer 200 with no files before it has caught up with a push (#195,
+// probe 10), and two such answers for different heads give the same EMPTY_DIFF_FP. An open PR
+// whose head is not main's has commits of its own, so its empty compare is that lag or a real
+// empty diff. Only an independent fact vouches for a real one: the head's tree is its merge base's
+// (git objects do not lag), so its own change is nothing. Otherwise the reading is incomplete and read
+// again for EMPTY_SETTLE_MS; after that it is reported unverified: no fingerprint, and the owner
+// gate held (observe.ts), so no review is carried forward and no merge goes out on it.
+export const EMPTY_SETTLE_MS = 30_000;
+const EMPTY_KEPT = 1000;
+
+// "diff": the compare is the PR's diff. "empty": a real empty diff. "wait": read again.
+// "unverified": still empty past the window, with nothing to vouch for it.
+export type CompareVerdict = "diff" | "empty" | "wait" | "unverified";
+
+export interface CompareFacts {
+  readonly open: boolean;
+  readonly main_sha: string;
+  readonly head_sha: string;
+  readonly files: number;
+  readonly sameTree: boolean; // the head's tree is its merge base's (observe.ts vouchedEmpty)
+}
+
+export class EmptyCompares {
+  private readonly first = new Map<string, number>();
+
+  judge(c: CompareFacts, now: number): CompareVerdict {
+    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";
+    if (c.sameTree) return "empty";
+    const key = `${c.main_sha}...${c.head_sha}`;
+    const seen = this.first.get(key);
+    if (seen !== undefined) return now - seen >= EMPTY_SETTLE_MS ? "unverified" : "wait";
+    if (this.first.size >= EMPTY_KEPT) this.first.delete(this.first.keys().next().value!);
+    this.first.set(key, now);
+    return "wait";
+  }
+}

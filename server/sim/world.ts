@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AlertPort, Clock } from "../../core/ports.ts";
 import { initial } from "../../core/test/fixture.ts";
 import type {
-  FactoryRow, FaultRow, JobRow, RunnerId, TicketRow, Ts,
+  FactoryRow, FaultRow, JobRow, Observation, RunnerId, TicketRow, Ts,
 } from "../../core/types.ts";
 import { ALARM_MS, Factory } from "../do.ts";
 import { owner, type OwnerAuth } from "../owner.ts";
@@ -127,6 +127,7 @@ export interface SeedResult {
   midEffectRestarts: number;
   mergedByFactory: number;
   actions: Record<TicketAction, number>;
+  compare: SimGitHub["compareCounts"];
 }
 
 export interface RunSummary {
@@ -138,6 +139,7 @@ export interface RunSummary {
   totalMergedByFactory: number;
   actions: Record<TicketAction, number>;
   missingActions: TicketAction[];
+  compare: SimGitHub["compareCounts"];
 }
 
 // An error the server threw that no check caught fails the seed as ServerError, at the step it reached.
@@ -273,7 +275,14 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const webhook = async (pr: SimPr): Promise<void> => {
     const t = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND pr = 'open' AND effect_id IS NULL", [pr.pr_number]);
     if (t.length === 0 || !rng.bool(0.5)) return;
-    await factory.submit({ ts: clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "PrObserved", payload: github.observationOf(pr) });
+    let payload: Observation;
+    try {
+      payload = github.reading(pr);
+    } catch (err) {
+      injected(err); // a reading the adapter refuses: its compare has not caught up
+      return;
+    }
+    await factory.submit({ ts: clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "PrObserved", payload });
   };
 
   // The alarm, and the work it started. Only an injected failure may surface from either.
@@ -686,6 +695,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     midEffectRestarts,
     mergedByFactory,
     actions,
+    compare: { ...github.compareCounts },
   };
 }
 
@@ -699,6 +709,7 @@ export async function runSeeds(
   let totalRestarts = 0;
   let totalMidEffectRestarts = 0;
   let totalMergedByFactory = 0;
+  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
 
   for (let i = 0; i < count; i++) {
     const seed = startSeed + i;
@@ -711,6 +722,7 @@ export async function runSeeds(
       for (const [k, v] of Object.entries(r.actions)) {
         actions[k as TicketAction] += v;
       }
+      for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += r.compare[k];
     } catch (err) {
       opts.onFail?.(seed, err);
       const msg = err instanceof Error ? err.message : String(err);
@@ -727,5 +739,6 @@ export async function runSeeds(
     totalMergedByFactory,
     actions,
     missingActions: missingTicketActions(actions),
+    compare,
   };
 }

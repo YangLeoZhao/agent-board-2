@@ -1041,6 +1041,102 @@ describe("owner lane change under unchanged head (#112)", () => {
   });
 });
 
+// #195: core trusts what a reading's diff says. GitHub's compare can answer 200 with no files before it
+// has caught up with a push, and every such answer has one fingerprint, the empty diff's. These show what
+// core does with readings that carry it: why the adapter refuses an empty compare it cannot vouch for
+// (server/github/fingerprint.ts EmptyCompares) instead of reporting it.
+describe("an empty compare reported as a diff (#195)", () => {
+  const EMPTY = fp("the empty diff");
+
+  test("two lagging readings of different diffs match: the review of one is kept for the other across a branch update", () => {
+    const answer = (diff: string) => {
+      const run = new Run();
+      const t = run.create();
+      run.approve(t);
+      run.lease(t);
+      // The build's push is read back with its head, but the compare has not caught up.
+      run.push(t, sha("h1"), { diff_fp: EMPTY });
+      run.ci(t, "pass", [1]);
+      run.lease(t);
+      run.review(t, "approve");
+      expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, diff_fp: EMPTY });
+      run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
+      // Main's edit near the change moves the diff (probe 10's near edit): h2's own diff is not h1's.
+      const h2 = sha("h2");
+      run.send("BranchAnswered", {
+        ticket: t, outcome: "updated", sha: h2,
+        observation: run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), diff_fp: diff, ci: { sha: h2, state: "pending", runs: [] } }),
+      });
+      return { actions: run.last!.actions, ticket: run.ticket(t) };
+    };
+    // Read when caught up, the update's new diff sends the ticket back to review.
+    expect(answer(fp("h2"))).toMatchObject({ actions: ["OtherPush", "Unqueue"], ticket: { rev_ok: false, head_sha: sha("h2") } });
+    // Read lagging, the empty fingerprint matches the one the push was read with: the review stands.
+    expect(answer(EMPTY)).toMatchObject({ actions: ["UpdateBranch"], ticket: { rev_ok: true, head_sha: sha("h2") } });
+  });
+
+  // A real empty diff (vouched for by its tree) behind main is updated like any other: it does not wait on the owner.
+  test("a vouched empty diff behind main reaches the branch update", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: EMPTY });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    const r = run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1"), diff_fp: EMPTY, owner_lane: false }));
+    expect(r.effects.map((e) => e.kind)).toContain("UpdateBranch");
+    expect(run.ticket(t).phase).toBe("merge");
+  });
+
+  // What the adapter reports instead past its window: no fingerprint, and the owner lane held.
+  test("an unverified reading holds the owner gate after the review", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: null, owner_lane: true });
+    run.ci(t, "pass", [1], { diff_fp: null, owner_lane: true });
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", rev_ok: true, diff_fp: null, owner_lane: true, owner_ok: false });
+  });
+
+  // Two readings with no fingerprint (a truncated compare, or an unverified one) are not the same diff.
+  test("readings with no fingerprint never match: the review is not kept across a branch update", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { diff_fp: null });
+    run.ci(t, "pass", [1], { diff_fp: null });
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, diff_fp: null });
+    run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1"), diff_fp: null }));
+    const h2 = sha("h2");
+    run.send("BranchAnswered", {
+      ticket: t, outcome: "updated", sha: h2,
+      observation: run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), diff_fp: null, ci: { sha: h2, state: "pending", runs: [] } }),
+    });
+    expect(run.last!.actions).not.toContain("UpdateBranch");
+    expect(run.ticket(t)).toMatchObject({ rev_ok: false, head_sha: h2 });
+  });
+
+  test("a lagging reading has no files, so an owner-lane PR leaves the owner lane", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("h1"), { owner_lane: true });
+    expect(run.ticket(t).owner_lane).toBe(true);
+    const r = run.send("PrObserved", run.read(t, { diff_fp: EMPTY, owner_lane: false, owner_review: null }));
+    expect(r.actions).toContain("OwnerLaneChange");
+    expect(run.ticket(t).owner_lane).toBe(false);
+  });
+});
+
 describe("waitingOn: every row of the design's table", () => {
   // A ticket with an open PR, and its build job; each case changes what it needs.
   const run = new Run();

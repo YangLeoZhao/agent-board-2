@@ -58,6 +58,13 @@ async function main(): Promise<void> {
   for (const a of TICKET_ACTIONS) {
     console.log(`  ${a.padEnd(16)} ${s.actions[a]}`);
   }
+  const c = s.compare;
+  console.log(`Compare (#195): lagged ${c.lagged}, readings refused ${c.refused}, empty diffs ${c.emptyDiffs}, empty diffs vouched ${c.vouched}, readings unverified ${c.unverified}`);
+  // A move that never fires tests nothing: the lagging compare, and the adapter refusing a reading for it.
+  if (c.lagged === 0 || c.refused === 0) {
+    console.error("sim: FAIL the lagging compare never fired, or no reading was refused for it");
+    process.exitCode = 1;
+  }
   if (s.missingActions.length > 0) {
     console.error(`sim: FAIL missing Ticket actions (${s.missingActions.length}): ${s.missingActions.join(", ")}`);
     process.exitCode = 1;

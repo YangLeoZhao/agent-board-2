@@ -111,6 +111,7 @@ export function checkStep(
   const effects = db.exec("SELECT id, kind, attempts, state, error, payload, ticket_id FROM effects");
 
   if (github.unexpected.length > 0) fail(seed, step, "UnexpectedCall", github.unexpected[0]!);
+  if (github.readsUnbounded.length > 0) fail(seed, step, "ReadsBound", github.readsUnbounded[0]!);
 
   // EffectErrors: the server catches every error of an effect's attempt (effects.ts carryOut), so a bug
   // there would only look like GitHub failing. An attempt may fail only on a call the fake failed on

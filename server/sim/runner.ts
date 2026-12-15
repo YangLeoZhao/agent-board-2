@@ -128,7 +128,8 @@ export class SimRunner {
     this.lastReport = body;
     this.active = null;
     const reply = await this.report(api, body);
-    if (reply !== null) this.ended.add(`${grant.job}:${grant.token}`);
+    // A report refused as invalid leaves the lease live on the server, until its TTL (core/step.ts JobReported).
+    if (reply !== null && (reply.accepted || reply.reason !== "invalid")) this.ended.add(`${grant.job}:${grant.token}`);
     return reply;
   }
 
