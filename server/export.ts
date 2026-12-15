@@ -59,6 +59,65 @@ export function r2Bucket(r2: R2Like): ObjectBucket {
   };
 }
 
+// The objects under `prefix`, with keys relative to it.
+export function under(bucket: ObjectBucket, prefix: string): ObjectBucket {
+  if (prefix === "") return bucket;
+  return {
+    get: (key) => bucket.get(prefix + key),
+    put: (key, body) => bucket.put(prefix + key, body),
+    list: async (p) => (await bucket.list(prefix + p)).map((k) => k.slice(prefix.length)),
+  };
+}
+
+// Where this history exports: the bucket's root, or, after a fresh start (server/fresh.ts),
+// the prefix its first event names, so that no object of an earlier history is read or overwritten.
+export function historyPrefix(db: Sql): string {
+  const r = db.exec("SELECT json_extract(payload, '$.export_prefix') AS p FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL")[0];
+  return typeof r?.p === "string" ? r.p : "";
+}
+
+// The objects an export is made of.
+export async function exportKeys(bucket: ObjectBucket): Promise<string[]> {
+  const files = (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k));
+  for (const k of [UNLOGGED_KEY, STATE_KEY]) if ((await bucket.get(k)) !== null) files.push(k);
+  return files.sort();
+}
+
+// The columns of an exported event, in the order a chunk's lines hold them.
+const EVENT_COLUMNS = "seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash";
+
+// Events `from` to `to` of `db` as one chunk: its key and body.
+export function eventChunk(db: Sql, from: Seq, to: Seq): [key: string, body: string] {
+  const rows = db.exec(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq BETWEEN ? AND ? ORDER BY seq`, [from, to]);
+  return [`${EVENTS_PREFIX}${padSeq(from)}-${padSeq(to)}.ndjson`, rows.map((r) => JSON.stringify(r)).join("\n") + "\n"];
+}
+
+// Events 1 to `last` of `db` that the export at `bucket` lacks, as runs [from, to]. An event it
+// holds that differs from the database's, or an `unlogged.json` not at `last`, throws.
+export async function missingEvents(bucket: ObjectBucket, db: Sql, last: Seq): Promise<[Seq, Seq][]> {
+  const held = new Map<Seq, string>();
+  for (const key of (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k))) {
+    for (const line of ((await bucket.get(key)) ?? "").split("\n")) {
+      if (line.trim() === "") continue;
+      const row = JSON.parse(line) as SqlRow;
+      held.set(row.seq as Seq, JSON.stringify(row));
+    }
+  }
+  const unlogged = await bucket.get(UNLOGGED_KEY);
+  if (unlogged === null || (JSON.parse(unlogged) as UnloggedFile).seq !== last) throw new Error(`the export's ${UNLOGGED_KEY} is not at seq ${last}`);
+  const runs: [Seq, Seq][] = [];
+  for (const r of db.iterate(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq <= ? ORDER BY seq`, [last])) {
+    const seq = r.seq as Seq;
+    const got = held.get(seq);
+    if (got === undefined) {
+      const run = runs.at(-1);
+      if (run !== undefined && run[1] === seq - 1) run[1] = seq;
+      else runs.push([seq, seq]);
+    } else if (got !== JSON.stringify(r)) throw new Error(`the export's event ${seq} differs from the database's`);
+  }
+  return runs;
+}
+
 // ------------------------------------------------------------------ export & restore
 
 const EVENTS_PREFIX = "events/";
@@ -119,10 +178,11 @@ async function lastExportedSeq(bucket: ObjectBucket): Promise<Seq> {
 // when `Wiring.export` is configured), outside the regular 60s alarm hot path.
 export async function exportIncremental(
   db: Sql,
-  bucket: ObjectBucket,
+  root: ObjectBucket,
   now: Ts,
   chunkSize = EXPORT_CHUNK_SIZE,
 ): Promise<ExportResult> {
+  const bucket = under(root, historyPrefix(db));
   const fromSeq = await lastExportedSeq(bucket);
   let cursor = fromSeq;
   let lastSeq = fromSeq;
@@ -137,7 +197,7 @@ export async function exportIncremental(
   for (;;) {
     const batch = db.transaction(() => {
       const page = db.exec(
-        "SELECT seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+        `SELECT ${EVENT_COLUMNS} FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
         [cursor, chunkSize],
       );
       if (page.length < chunkSize) {

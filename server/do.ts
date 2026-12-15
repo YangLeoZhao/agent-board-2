@@ -9,15 +9,18 @@
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  Actor, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
+
+const RUNNING = "a fresh start is running: wait for it to end";
 
 // The alarm runs at least this often.
 export const ALARM_MS = 15_000;
@@ -49,7 +52,7 @@ export class Factory {
   private readonly migrations: readonly Migration[];
   readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
-  private readonly observer: Observer;
+  private observer: Observer;
   private readonly out = new Set<Promise<void>>(); // work in the background
   private readonly failures: unknown[] = [];
   private readonly alerting = new Map<FaultId, Ts>(); // a repeat alert that is out (Infinity), or failed: when to try again
@@ -57,7 +60,8 @@ export class Factory {
   private ackCheckAt: Ts = -Infinity; // next scheduled sweep of open alert issues
   private readonly exportCfg: { readonly bucket: ObjectBucket; readonly intervalMs: number } | null;
   private exportAt: Ts = -Infinity;
-  private exporting = false;
+  private exporting = false; // an export, or a fresh start, is running
+  private resetting = false; // a fresh start is running
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
@@ -93,6 +97,44 @@ export class Factory {
     }
     db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
     await this.schedule();
+  }
+
+  // A fresh start of the history (server/fresh.ts). Nothing else exports while it runs, and the
+  // object's own memory of the old history (alerts out, readings due) is dropped after it.
+  private freshCtx(fail?: FreshCtx["fail"]): FreshCtx {
+    const { db, env, alerts } = this.x;
+    const out = this.out;
+    return {
+      db, env, alerts, schema: this.schema, migrations: this.migrations, bucket: this.exportCfg?.bucket ?? null,
+      busy: () => (out.size === 0 ? [] : [`${out.size} calls to GitHub or the alert channel are out: run it again in a minute`]),
+      ...(fail === undefined ? {} : { fail }),
+    };
+  }
+
+  // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
+  async freshPlan(): Promise<FreshPlan> {
+    const p = await plan(this.freshCtx());
+    return this.resetting ? { ...p, running: true, refusals: [RUNNING, ...p.refusals] } : p;
+  }
+
+  async freshStart(actor: Actor, confirm: unknown, fail?: FreshCtx["fail"]): Promise<FreshDone> {
+    if (this.resetting) throw new Refused([RUNNING]);
+    if (this.exporting) throw new Refused(["an export is running: run it again in a minute"]);
+    this.exporting = this.resetting = true;
+    try {
+      const done = await freshStart(this.freshCtx(fail), actor, confirm, this.now());
+      this.alerting.clear();
+      this.ackCheckAt = -Infinity;
+      this.observer = new Observer(this.x);
+      this.exportAt = -Infinity;
+      this.lastExportOkAt = null;
+      this.lastExportError = null;
+      return done;
+    } finally {
+      this.exporting = this.resetting = false;
+      this.wake();
+      await this.schedule();
+    }
   }
 
   // One event from outside: an owner command, a runner's message, a webhook's reading.
