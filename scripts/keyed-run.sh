@@ -65,6 +65,14 @@ restore() {
   rm -rf "$tree"
 }
 trap restore EXIT
+if [[ $strict == true ]]; then
+  # Strict runs share $user, whose processes restore() kills, and move the checkout's derived
+  # inputs: one at a time per machine, from before the first move until everything is restored.
+  [[ -e /tmp/keyed-run.lock ]] || : > /tmp/keyed-run.lock
+  exec 9< /tmp/keyed-run.lock  # read-only: whoever created the file, everyone can lock it
+  flock 9
+  locked=true
+fi
 
 if [[ $source == head ]]; then
   GIT_LITERAL_PATHSPECS=1 git -c core.quotePath=false ls-tree -r HEAD -- "${files[@]}" > "$tree/.keyed-ls-tree"
@@ -135,11 +143,6 @@ env=(env -i "PATH=$path" "HOME=$tree/.home" "TMPDIR=$tree/.tmp" LANG=C.UTF-8 "KE
   "CI=${CI:-}" "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "GITHUB_STEP_SUMMARY=$tree/.summary")
 cd "$tree"  # before the strict chown, after which only $user may enter it
 if [[ $strict == true ]]; then
-  # Strict runs share $user, whose processes restore() kills: one at a time per machine.
-  [[ -e /tmp/keyed-run.lock ]] || : > /tmp/keyed-run.lock
-  exec 9< /tmp/keyed-run.lock  # read-only: whoever created the file, everyone can lock it
-  flock 9
-  locked=true
   id "$user" >/dev/null 2>&1 || sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   sudo -n chown -R "$user:" "$tree"
   repo_mode=$(stat -c %a "$repo")

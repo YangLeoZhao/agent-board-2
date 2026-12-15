@@ -197,4 +197,18 @@ describe("scripts/keyed-run.sh conformance", () => {
     expect(refused.status).not.toBe(0);
     expect(await done).toBe(0);
   }, 60_000);
+
+  test.runIf(STRICT)("strict: two runs at once in one checkout both get the carried node_modules", async () => {
+    const cmd = ["scripts/keyed-run.sh", "--head", "conformance", "sh", "-c", "test -d node_modules/vitest && sleep 2"];
+    const start = () => {
+      const p = spawn("bash", cmd, { cwd: repo, env: ENV, stdio: ["ignore", "ignore", "pipe"] });
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      return new Promise<string>((ok) => p.on("exit", (code) => ok(`${code} ${err}`)));
+    };
+    const [a, b] = await Promise.all([start(), start()]);
+    expect(a.startsWith("0 "), a).toBe(true);
+    expect(b.startsWith("0 "), b).toBe(true);
+    expect(existsSync(join(repo, "node_modules/vitest"))).toBe(true);
+  }, 120_000);
 });
