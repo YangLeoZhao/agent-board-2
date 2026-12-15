@@ -90,7 +90,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
     const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
     const oldEventKindList =
-      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated')";
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
     const nextSchema = SCHEMA

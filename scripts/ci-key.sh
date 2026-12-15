@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Content-derived CI cache keys (issue #98).
-# Single source of truth for model-check, conformance, and .tlc/graph keys.
+# Single source of truth for model-check, conformance, and .tlc/graph keys, and for the
+# files of the keyed tree each runs in (scripts/keyed-run.sh, issue #169): the hash covers
+# exactly the files `--files` lists.
 # Bump EPOCH below to force a full uncached run of all jobs.
 set -euo pipefail
 
@@ -20,6 +22,7 @@ case "$mode" in
       scripts/fetch-tlc.sh
       scripts/tla2tools.lock
       scripts/ci-key.sh
+      scripts/keyed-run.sh
       .github/workflows/ci.yml
     )
     ;;
@@ -34,10 +37,14 @@ case "$mode" in
       scripts/fetch-tlc.sh
       scripts/tla2tools.lock
       scripts/ci-key.sh
+      scripts/keyed-run.sh
       package.json
       package-lock.json
       tsconfig.json
       vitest.conformance.config.ts
+      scripts/conformance.sh
+      scripts/mutants.ts
+      scripts/mutants.count
       .github/workflows/ci.yml
     )
     ;;
@@ -50,11 +57,10 @@ case "$mode" in
       scripts/fetch-tlc.sh
       scripts/tla2tools.lock
       scripts/ci-key.sh
+      scripts/keyed-run.sh
+      core/test
     )
-    list_tree() {
-      git ls-tree -r HEAD -- "${paths[@]}"
-      git ls-tree -r HEAD -- core/test | awk '$4 ~ /\.cfg$/'
-    }
+    keep='!($0 ~ /^core\/test\//) || /\.cfg$/'
     ;;
   trust-markers)
     base="${2:-}"
@@ -84,10 +90,21 @@ case "$mode" in
     ;;
 esac
 
-if ! declare -F list_tree >/dev/null; then
-  list_tree() {
-    git ls-tree -r HEAD -- "${paths[@]}"
-  }
+keep=${keep:-1}
+list_tree() {
+  git -c core.quotePath=false ls-tree -r HEAD -- "${paths[@]}" | awk -F'\t' "{ line = \$0; \$0 = \$2 } $keep { print line }"
+}
+
+# --files [head|worktree]: the files of the keyed tree, one per line. head lists exactly the
+# files list_tree hashes; worktree lists the tracked and untracked (not ignored) files a
+# developer has on disk under the same paths, so uncommitted changes are tested locally.
+if [ "$flag" = "--files" ]; then
+  case "${3:-head}" in
+    head) git -c core.quotePath=false ls-tree -r --name-only HEAD -- "${paths[@]}" ;;
+    worktree) git -c core.quotePath=false ls-files -co --exclude-standard -- "${paths[@]}" | while IFS= read -r f; do if [ -e "$f" ] || [ -L "$f" ]; then printf "%s\n" "$f"; fi; done ;;
+    *) echo "usage: $0 <mode> --files [head|worktree]" >&2; exit 2 ;;
+  esac | awk "$keep" | awk '/^"/ { print "ci-key: refusing a path git quotes (tab, newline, quote or backslash): " $0 > "/dev/stderr"; bad = 1 } { print } END { exit bad }'
+  exit 0
 fi
 
 if [ "$flag" = "--inputs" ]; then

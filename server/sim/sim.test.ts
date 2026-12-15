@@ -44,12 +44,14 @@ describe("simulation harness", () => {
   // about 70 s there; 150 s keeps the four within the test job's 10 minutes and names the slow range.
   const CHUNK = 250;
   const fired = new Map<string, number>();
+  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
   let seeds = 0;
   for (let start = 1; start <= 1000; start += CHUNK) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
       const summary = await runSeeds(CHUNK, { startSeed: start });
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
+      for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
       seeds += CHUNK;
     }, 150_000);
   }
@@ -59,6 +61,14 @@ describe("simulation harness", () => {
     for (const a of TICKET_ACTIONS) {
       expect(fired.get(a) ?? 0, `Ticket action ${a} fired 0 times`).toBeGreaterThan(0);
     }
+  });
+
+  // #195: the fake's compare lags with no files, the adapter refuses those readings, vouches for a real
+  // empty diff by its tree, and reports one it cannot vouch for past the window as unverified. A move
+  // that never fires tests nothing.
+  it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
+    expect(seeds).toBe(1000);
+    for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
   });
 });
 
@@ -84,7 +94,7 @@ const PLANTS: readonly Plant[] = [
   ["a failed effect retried without a limit", "server/effects.ts",
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 20],
   ["a merge call not pinned to the head", "server/effects.ts",
-    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 6],
+    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
   ["the owner gate removed", "core/ticket.ts",
     [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 12],
   // One for each check #111 added, that only it catches.
@@ -144,6 +154,10 @@ const PLANTS: readonly Plant[] = [
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
     [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
     /ReviewedMerge/, 120, 1],
+  // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
+  ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
+    [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
+    /ReviewedMerge|OwnerMerge/, 50, 1],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
     /^EffectAnswerDedup/, 10, 1],

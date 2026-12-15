@@ -7,7 +7,7 @@
   },
   "scripts": {
     "test": "tsc --noEmit && vitest run",
-    "conformance": "scripts/tlc-graphs.sh && vitest run -c vitest.conformance.config.ts",
+    "conformance": "scripts/keyed-run.sh graph scripts/tlc-graphs.sh && scripts/keyed-run.sh conformance scripts/conformance.sh",
     "sim": "node server/sim/cli.ts"
   },
   "devDependencies": {
