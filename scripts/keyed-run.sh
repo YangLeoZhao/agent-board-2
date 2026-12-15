@@ -135,7 +135,8 @@ env=(env -i "PATH=$path" "HOME=$tree/.home" "TMPDIR=$tree/.tmp" LANG=C.UTF-8 "KE
 cd "$tree"  # before the strict chown, after which only $user may enter it
 if [[ $strict == true ]]; then
   # Strict runs share $user, whose processes restore() kills: one at a time per machine.
-  exec 9> /tmp/keyed-run.lock
+  [[ -e /tmp/keyed-run.lock ]] || : > /tmp/keyed-run.lock
+  exec 9< /tmp/keyed-run.lock  # read-only: whoever created the file, everyone can lock it
   flock 9
   id "$user" >/dev/null 2>&1 || sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   sudo -n chown -R "$user:" "$tree"
