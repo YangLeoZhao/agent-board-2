@@ -54,6 +54,11 @@ for cfg in spec/*.cfg; do
   fi
   echo "| $name | $expect | $([[ $ok -eq 0 ]] && echo ok || echo FAIL): exit $code, ${states:-no state count} |" >> "$summary"
 done
+if [[ ${#ran[@]} -eq 0 ]]; then
+  echo "FAIL no spec/*.cfg ran"
+  [[ $gha == true ]] && echo "::error title=model-check::no spec/*.cfg ran"
+  fail=1
+fi
 if [[ -n ${KEYED_FILES:-} ]]; then
   keyed=$(grep -E '^spec/[^/]+\.cfg$' "$KEYED_FILES" | LC_ALL=C sort || true)
   if [[ $(printf '%s\n' "${ran[@]+"${ran[@]}"}" | LC_ALL=C sort) != "$keyed" ]]; then

@@ -6,14 +6,15 @@
 # tree by default (tracked and untracked files as they are on disk, so uncommitted edits are
 # tested), or with --head written from HEAD's blobs (git cat-file: no .gitattributes, filters, eol
 # or export-subst applied), the files the key hashes (CI). The tree's file list must equal the
-# key's, and with --head every file's hash must equal HEAD's. A symlink leading out of the tree is
-# refused. Derived inputs are moved in and back out afterwards:
+# key's, and with --head every file's hash must equal HEAD's. A keyed symlink is refused.
+# Derived inputs are moved in and back out afterwards:
 # .tools (its jar is checked against scripts/tla2tools.lock), .tlc/graph (made by the graph key,
 # whose files are a subset of the conformance key's) and node_modules (npm ci of the keyed
 # package-lock.json; no symlink in it may lead out of it).
 # Strict mode (KEYED_STRICT=true, the default under GitHub Actions; needs passwordless sudo) also
 # runs the command as an unprivileged user, without network, with the checkout unreadable and a
-# private /tmp, /var/tmp and /dev/shm; every process of that user is killed before it ends.
+# private /tmp, /var/tmp and /dev/shm; every process of that user is killed before it ends, and
+# strict runs on one machine wait for each other (flock).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
@@ -71,12 +72,14 @@ if [[ $source == head ]]; then
     mkdir -p "$(dirname "$tree/$f")"
     case $fmode in
       100644|100755) git cat-file blob "$sha" > "$tree/$f"; [[ $fmode == 100644 ]] || chmod +x "$tree/$f" ;;
-      120000) ln -s "$(git cat-file blob "$sha")" "$tree/$f" ;;
-      *) echo "keyed-run: $f has mode $fmode, which a keyed tree cannot hold" >&2; exit 1 ;;
+      *) echo "keyed-run: $f has mode $fmode (120000 is a symlink); a keyed tree holds only files" >&2; exit 1 ;;
     esac
   done < "$tree/.keyed-ls-tree"
   origin="HEAD $(git rev-parse --short HEAD)"
 else
+  for f in "${files[@]}"; do  # checked at the source: tar may rewrite a link on the way
+    if [[ -L $f ]]; then echo "keyed-run: $f is a symlink; a keyed tree holds none" >&2; exit 1; fi
+  done
   printf '%s\0' "${files[@]}" | tar -c --null -T - -f - | tar -x -C "$tree"
   origin="the working tree, $(git status --porcelain -- "${files[@]}" | wc -l) of them differing from HEAD"
 fi
@@ -89,26 +92,15 @@ fi
 if [[ $source == head ]]; then
   while IFS=$'\t' read -r meta f; do
     read -r _ _ sha <<< "$meta"
-    if [[ -L $tree/$f ]]; then got=$(readlink "$tree/$f" | tr -d '\n' | git hash-object --stdin); else got=$(git hash-object --no-filters "$tree/$f"); fi
+    got=$(git hash-object --no-filters "$tree/$f")
     [[ $got == "$sha" ]] || { echo "keyed-run: $f in the tree differs from HEAD's blob" >&2; exit 1; }
   done < "$tree/.keyed-ls-tree"
   rm "$tree/.keyed-ls-tree"
 fi
-inside() {  # is the symlink $1 (relative to the tree) resolved lexically inside the tree?
-  local to part parts out=()
-  to=$(readlink "$tree/$1")
-  [[ $to != /* ]] || return 1
-  IFS=/ read -ra parts <<< "$(dirname "$1")/$to"
-  for part in "${parts[@]}"; do
-    case $part in
-      ''|.) ;;
-      ..) [[ ${#out[@]} -gt 0 ]] || return 1; out=("${out[@]:0:${#out[@]}-1}") ;;
-      *) out+=("$part") ;;
-    esac
-  done
-}
+# No keyed file may be a symlink: a chain of links can lead out of the tree even when each one,
+# read alone, stays inside it, and the repository has none.
 for f in "${files[@]}"; do
-  if [[ -L $tree/$f ]] && ! inside "$f"; then echo "keyed-run: $f is a symlink leading out of the tree" >&2; exit 1; fi
+  if [[ -L $tree/$f ]]; then echo "keyed-run: $f is a symlink; a keyed tree holds none" >&2; exit 1; fi
 done
 for d in "${carry[@]}"; do
   [[ -e $repo/$d ]] || continue
@@ -142,6 +134,9 @@ env=(env -i "PATH=$path" "HOME=$tree/.home" "TMPDIR=$tree/.tmp" LANG=C.UTF-8 "KE
   "CI=${CI:-}" "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "GITHUB_STEP_SUMMARY=$tree/.summary")
 cd "$tree"  # before the strict chown, after which only $user may enter it
 if [[ $strict == true ]]; then
+  # Strict runs share $user, whose processes restore() kills: one at a time per machine.
+  exec 9> /tmp/keyed-run.lock
+  flock 9
   id "$user" >/dev/null 2>&1 || sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   sudo -n chown -R "$user:" "$tree"
   repo_mode=$(stat -c %a "$repo")
@@ -159,6 +154,6 @@ else
 fi
 echo "keyed-run: $mode tree of $(wc -l <<< "$built") files (equal to the key's) from $origin, made in $((SECONDS - start))s at $tree; runs $bound"
 status=0
-${run[@]+"${run[@]}"} "${env[@]}" "$@" || status=$?
+${run[@]+"${run[@]}"} "${env[@]}" "$@" 9>&- || status=$?
 cd "$repo"
 exit "$status"

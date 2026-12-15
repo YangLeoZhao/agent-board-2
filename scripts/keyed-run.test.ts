@@ -148,26 +148,34 @@ describe("scripts/keyed-run.sh conformance", () => {
     expect(deleted.status, deleted.stderr).toBe(0);
   }, 120_000);
 
-  test("a keyed symlink leading out of the tree is refused; one inside it is kept", () => {
+  test("every keyed symlink is refused, a chained pair and one pointing inside included, from HEAD and from the working tree", () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: ENV });
-    const run = () => spawnSync("bash", ["scripts/keyed-run.sh", "--head", "model-check", "true"], { cwd: repo, encoding: "utf8", env: ENV });
-    for (const to of ["/etc/hostname", "../../server/schema.sql", "../.."]) {
-      symlinkSync(to, join(repo, "spec/zz-link"));
-      git("add", "spec/zz-link");
-      git("commit", "-q", "-m", "link");
-      const r = run();
-      git("rm", "-q", "spec/zz-link");
+    const run = (...head: string[]) => spawnSync("bash", ["scripts/keyed-run.sh", ...head, "model-check", "true"], { cwd: repo, encoding: "utf8", env: ENV });
+    // Each link of the pair stays inside the tree read alone; together core/x resolves to /.
+    const cases: [string, string][][] = [
+      [["spec/zz-link", "/etc/hostname"]],
+      [["spec/zz-link", "../../server/schema.sql"]],
+      [["spec/zz-link", "Lease.cfg"]],
+      [["spec/a/b/l", "../../.."], ["core/x", "../spec/a/b/l/../.."]],
+    ];
+    for (const links of cases) {
+      for (const [at, to] of links) {
+        mkdirSync(dirname(join(repo, at)), { recursive: true });
+        symlinkSync(to, join(repo, at));
+      }
+      const worktree = run();
+      git("add", ...links.map(([at]) => at));
+      git("commit", "-q", "-m", "links");
+      const head = run("--head");
+      git("rm", "-q", ...links.map(([at]) => at));
       git("commit", "-q", "-m", "unlink");
-      expect(r.status, to).not.toBe(0);
-      expect(r.stderr, to).toContain("spec/zz-link is a symlink leading out of the tree");
+      const what = links.map(([at, to]) => `${at} -> ${to}`).join(", ");
+      expect(worktree.status, what).not.toBe(0);
+      expect(worktree.stderr, what).toMatch(/is a symlink; a keyed tree holds none/);
+      expect(head.status, what).not.toBe(0);
+      expect(head.stderr, what).toMatch(/has mode 120000 \(120000 is a symlink\); a keyed tree holds only files/);
     }
-    symlinkSync("Lease.cfg", join(repo, "spec/zz-link"));
-    git("add", "spec/zz-link");
-    git("commit", "-q", "-m", "inside link");
-    const r = run();
-    git("rm", "-q", "spec/zz-link");
-    git("commit", "-q", "-m", "unlink");
-    expect(r.status, r.stderr).toBe(0);
+    expect(run("--head").status).toBe(0);
   }, 120_000);
 
   test.runIf(STRICT)("strict: no process of the run survives it, and its /tmp is private", () => {
