@@ -7,5 +7,5 @@ out=${TMPDIR:-/tmp}/conformance.json
 node_modules/.bin/vitest run -c vitest.conformance.config.ts --reporter=verbose --reporter=json \
   --outputFile.json="$out" --silent=false
 status=$?
-node scripts/mutants.ts "$out" || status=1
+node --experimental-strip-types scripts/mutants.ts "$out" || status=1
 exit "$status"

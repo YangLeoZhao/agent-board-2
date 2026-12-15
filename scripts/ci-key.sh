@@ -44,6 +44,7 @@ case "$mode" in
       vitest.conformance.config.ts
       scripts/conformance.sh
       scripts/mutants.ts
+      scripts/mutants.count
       .github/workflows/ci.yml
     )
     ;;

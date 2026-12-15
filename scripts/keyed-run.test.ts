@@ -3,7 +3,7 @@
 // server/ (outside the key) of a scratch repository that holds the conformance key: run in place
 // it passes, which shows the read works; run through keyed-run.sh it must fail.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -96,6 +96,9 @@ beforeAll(() => {
   };
   names.forEach((n, i) => writeFileSync(join(repo, `core/test/zz-${i}.conformance.ts`), plantFile(...all[n]!)));
   writeFileSync(join(repo, "spec/zz-résumé.tla"), "a keyed name git would quote\n");
+  // git archive would drop or rewrite these (#169 review); the tree is written from blobs instead.
+  writeFileSync(join(repo, "spec/zz-subst.tla"), "$Format:%H$\n");
+  writeFileSync(join(repo, ".gitattributes"), "spec/Lease.cfg export-ignore\nspec/zz-subst.tla export-subst ident\ncore/test/zz-0.conformance.ts export-ignore\n* eol=crlf\n");
   writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
   cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true });
   for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "plants"]]) execFileSync("git", args, { cwd: repo, env: ENV });
@@ -111,7 +114,7 @@ describe("scripts/keyed-run.sh conformance", () => {
     spawnSync(join(repo, "node_modules/.bin/vitest"), vitestArgs(out), { cwd: repo, env: ENV });
     const inPlace = results(readFileSync(out, "utf8"));
     const { stdout, results: tree } = inTree();
-    expect(stdout).toMatch(/keyed-run: conformance tree of \d+ files from HEAD/);
+    expect(stdout).toMatch(/keyed-run: conformance tree of \d+ files \(equal to the key.s\) from HEAD/);
     const rows = names.map((n, i) => ({ plant: n, inPlace: inPlace.get(String(i))!, tree: tree.get(String(i))! }));
     console.log(rows.map((r) => `| ${r.plant} | ${r.inPlace.status} | ${r.tree.status} | ${r.tree.message.replace(/\|/g, "\\|")} |`).join("\n"));
     for (const r of rows) {
@@ -124,10 +127,13 @@ describe("scripts/keyed-run.sh conformance", () => {
   test("the tree holds exactly the files the key hashes, and nothing of the checkout's .git", () => {
     for (const mode of ["model-check", "graph", "conformance"]) {
       const keyed = execFileSync("bash", ["scripts/ci-key.sh", mode, "--inputs"], { cwd: repo, encoding: "utf8" }).trim().split("\n").slice(1).map((l) => l.split("\t")[1]).sort();
-      const listed = execFileSync("bash", ["scripts/keyed-run.sh", "--head", mode, "find", ".", "-path", "./node_modules", "-prune", "-o", "-type", "f", "-print"], { cwd: repo, encoding: "utf8", env: ENV })
+      const listed = execFileSync("bash", ["scripts/keyed-run.sh", "--head", mode, "find", ".", "(", "-path", "./node_modules", "-o", "-path", "./.home", ")", "-prune", "-o", "-type", "f", "-print"], { cwd: repo, encoding: "utf8", env: ENV })
         .trim().split("\n").filter((l) => l.startsWith("./")).map((l) => l.slice(2)).sort();
       expect(listed, mode).toEqual(keyed);
     }
+    // Content is HEAD's blob, not what export-subst, ident or eol would make of it.
+    const subst = execFileSync("bash", ["scripts/keyed-run.sh", "--head", "model-check", "cat", "spec/zz-subst.tla"], { cwd: repo, encoding: "utf8", env: ENV });
+    expect(subst.split("\n").slice(1).join("\n")).toBe("$Format:%H$\n");
     // Without --head (a developer's run), uncommitted and untracked keyed files are in the tree.
     writeFileSync(join(repo, "spec/zz-local.tla"), "local edit\n");
     const local = execFileSync("bash", ["scripts/keyed-run.sh", "model-check", "cat", "spec/zz-local.tla"], { cwd: repo, encoding: "utf8", env: ENV });
@@ -141,4 +147,35 @@ describe("scripts/keyed-run.sh conformance", () => {
     execFileSync("git", ["checkout", "--", last], { cwd: repo });
     expect(deleted.status, deleted.stderr).toBe(0);
   }, 120_000);
+
+  test("a keyed symlink leading out of the tree is refused; one inside it is kept", () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: ENV });
+    const run = () => spawnSync("bash", ["scripts/keyed-run.sh", "--head", "model-check", "true"], { cwd: repo, encoding: "utf8", env: ENV });
+    for (const to of ["/etc/hostname", "../../server/schema.sql", "../.."]) {
+      symlinkSync(to, join(repo, "spec/zz-link"));
+      git("add", "spec/zz-link");
+      git("commit", "-q", "-m", "link");
+      const r = run();
+      git("rm", "-q", "spec/zz-link");
+      git("commit", "-q", "-m", "unlink");
+      expect(r.status, to).not.toBe(0);
+      expect(r.stderr, to).toContain("spec/zz-link is a symlink leading out of the tree");
+    }
+    symlinkSync("Lease.cfg", join(repo, "spec/zz-link"));
+    git("add", "spec/zz-link");
+    git("commit", "-q", "-m", "inside link");
+    const r = run();
+    git("rm", "-q", "spec/zz-link");
+    git("commit", "-q", "-m", "unlink");
+    expect(r.status, r.stderr).toBe(0);
+  }, 120_000);
+
+  test.runIf(STRICT)("strict: no process of the run survives it, and its /tmp is private", () => {
+    const marker = `/tmp/keyed-run-test-${process.pid}`;
+    const r = spawnSync("bash", ["scripts/keyed-run.sh", "--head", "model-check", "sh", "-c", `echo leak > ${marker}; setsid sleep 300 </dev/null >/dev/null 2>&1 & echo started`], { cwd: repo, encoding: "utf8", env: ENV });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("started");
+    expect(spawnSync("pgrep", ["-u", "keyed-run"]).status).toBe(1);
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
 });

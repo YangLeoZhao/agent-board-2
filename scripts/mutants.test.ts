@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { declaredMutants, expectedMutants, mutantProblems } from "./mutants.ts";
@@ -18,12 +19,22 @@ describe("scripts/mutants.ts", () => {
     expect(() => declaredMutants("const MUTANTS = [{ name: n }];")).toThrow(/literal name/);
   });
 
-  test("fails when a declared mutant is not collected, not passed, or an undeclared one appears", () => {
+  test("the pinned count in scripts/mutants.count equals the declared mutants", () => {
+    expect(expectedMutants(ROOT)).toHaveLength(Number(readFileSync(resolve(ROOT, "scripts/mutants.count"), "utf8").trim()));
+  });
+
+  test("fails when a declared mutant is missing, any test is skipped, todo or failed, an undeclared one appears, or the count moves", () => {
     const pass = (n: string) => ({ title: P + n, status: "passed" });
-    expect(mutantProblems(["a", "b"], [pass("a"), pass("b"), { title: "other", status: "passed" }])).toEqual([]);
-    expect(mutantProblems(["a", "b"], [pass("a")])).toEqual(["not collected: b"]);
-    expect(mutantProblems(["a", "b"], [pass("a"), { title: P + "b", status: "skipped" }])).toEqual(["not passed: b"]);
-    expect(mutantProblems(["a"], [pass("a"), pass("c")])).toEqual([`not declared: ${P}c`]);
-    expect(mutantProblems([], [])).toEqual(["no mutants declared"]);
+    const other = { title: "other", status: "passed" };
+    expect(mutantProblems(["a", "b"], [pass("a"), pass("b"), other], 2)).toEqual([]);
+    expect(mutantProblems(["a", "b"], [pass("a")], 2)).toEqual(["not collected: b"]);
+    expect(mutantProblems(["a", "b"], [pass("a"), { title: P + "b", status: "skipped" }], 2)).toEqual([`skipped: ${P}b`]);
+    expect(mutantProblems(["a"], [pass("a"), { title: "other", status: "skipped" }], 1)).toEqual(["skipped: other"]);
+    expect(mutantProblems(["a"], [pass("a"), { title: "other", status: "todo" }], 1)).toEqual(["todo: other"]);
+    expect(mutantProblems(["a"], [pass("a"), { title: "other", status: "failed" }], 1)).toEqual(["failed: other"]);
+    expect(mutantProblems(["a"], [pass("a"), pass("c")], 1)).toEqual([`not declared: ${P}c`]);
+    // A mutant removed together with its test: the declared set shrinks, the pin does not.
+    expect(mutantProblems(["a"], [pass("a")], 2)).toEqual(["1 mutants declared, scripts/mutants.count says 2"]);
+    expect(mutantProblems([], [], 0)).toEqual(["no mutants declared"]);
   });
 });
