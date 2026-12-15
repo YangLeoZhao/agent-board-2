@@ -1,10 +1,11 @@
 // The real world's outside commands, checked without running them: each one the scenarios
 // would make on the Mac, against GitHub and launchd, is recorded and compared here.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
-import { parseArgs } from "./main.ts";
+import { checkDependencies, parseArgs } from "./main.ts";
 import { LABEL as INSTALLED } from "../../runner/launchd.ts";
 import { LABEL, PLIST, RealWorld } from "./real.ts";
 
@@ -62,4 +63,20 @@ test("the command line picks scenarios and rounds", () => {
   expect(parseArgs(["6.1", "6.8"])).toEqual({ ids: ["6.1", "6.8"], times: 1 });
   expect(() => parseArgs(["6.10"])).toThrow("unknown: 6.10");
   expect(() => parseArgs(["all", "bogus"])).toThrow("unknown: bogus");
+});
+
+test("main.ts stops with one clear line when node_modules is missing (#188)", () => {
+  const bare = mkdtempSync(join(tmpdir(), "e2e-bare-"));
+  try {
+    expect(checkDependencies(bare)).toBe("e2e: node_modules is missing; run `npm ci` first");
+    mkdirSync(join(bare, "scripts"), { recursive: true });
+    cpSync(new URL(".", import.meta.url).pathname, join(bare, "scripts", "e2e"), { recursive: true });
+    const r = spawnSync(process.execPath, [join(bare, "scripts", "e2e", "main.ts")], { encoding: "utf8" });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    const lines = r.stderr.trim().split("\n");
+    expect(lines).toEqual(["e2e: node_modules is missing; run `npm ci` first"]);
+  } finally {
+    rmSync(bare, { recursive: true, force: true });
+  }
 });

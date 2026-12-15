@@ -1,4 +1,5 @@
 .tools/
 .tlc/
+.wrangler/
 node_modules/
 *_TTrace_*
