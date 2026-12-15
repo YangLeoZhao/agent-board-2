@@ -433,9 +433,16 @@ describe("server/github/observe", () => {
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
     });
 
-    test("is a real empty diff at once when the head's tree is main's", async () => {
-      const r = await observer(emptyRoutes(undefined, "tree-main"), { t: 0 }).observePr(42);
-      expect(r).toMatchObject({ diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false });
+    // Leo, round 3: main's tree is not the PR's base. Head and main may reach one tree from an older merge
+    // base whose tree differs: the PR's own diff is then not empty, and nothing vouches for an empty answer.
+    test("a head tree equal to main's but not to the merge base's vouches for nothing: past the window, unverified", async () => {
+      const clock = { t: 0 };
+      const routes = emptyRoutes({ behind_by: 0, files: [], merge_base_commit: { sha: "base000" } }, "tree-main");
+      routes["GET /repos/o/r/git/commits/base000"] = { body: { tree: { sha: "tree-base" } } };
+      const obs = observer(routes, clock);
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += EMPTY_SETTLE_MS;
+      expect(await obs.observePr(42)).toMatchObject({ diff_fp: null, owner_lane: true, owner_review: null });
     });
 
     test("that catches up within the window is never read as empty", async () => {

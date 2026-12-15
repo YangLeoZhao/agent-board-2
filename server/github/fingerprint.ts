@@ -60,8 +60,8 @@ export const EMPTY_DIFF_FP: Hash = diffFingerprint({ files: [] })!;
 // GitHub's compare can answer 200 with no files before it has caught up with a push (#195,
 // probe 10), and two such answers for different heads give the same EMPTY_DIFF_FP. An open PR
 // whose head is not main's has commits of its own, so its empty compare is that lag or a real
-// empty diff. Only an independent fact vouches for a real one: the head's tree is main's or its
-// merge base's (git objects do not lag), so its own change is nothing. Otherwise the reading is incomplete and read
+// empty diff. Only an independent fact vouches for a real one: the head's tree is its merge base's
+// (git objects do not lag), so its own change is nothing. Otherwise the reading is incomplete and read
 // again for EMPTY_SETTLE_MS; after that it is reported unverified: no fingerprint, and the owner
 // gate held (observe.ts), so no review is carried forward and no merge goes out on it.
 export const EMPTY_SETTLE_MS = 30_000;
@@ -76,7 +76,7 @@ export interface CompareFacts {
   readonly main_sha: string;
   readonly head_sha: string;
   readonly files: number;
-  readonly sameTree: boolean; // the head's tree is main's, or its merge base's (observe.ts vouchedEmpty)
+  readonly sameTree: boolean; // the head's tree is its merge base's (observe.ts vouchedEmpty)
 }
 
 export class EmptyCompares {
