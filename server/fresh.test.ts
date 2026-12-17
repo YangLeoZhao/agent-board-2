@@ -317,6 +317,19 @@ describe("nothing is lost, and nothing is half done", () => {
     }
   });
 
+  test("an archive manifest read back without a table's chunk: refused, and nothing changed", async () => {
+    const [w, b] = await history();
+    const before = dump(w.db);
+    const put = b.put.bind(b);
+    b.put = async (k, v) => {
+      if (!(k.startsWith("archive/") && k.endsWith(MANIFEST_KEY))) return put(k, v);
+      const m = JSON.parse(v) as Manifest;
+      return put(k, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "tickets") }));
+    };
+    expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: its manifest is not the one written; nothing was changed/);
+    expect(dump(w.db)).toBe(before);
+  });
+
   test("the history's own export lost a chunk: the archive, written from the database, restores whole", async () => {
     const [w, b] = await history();
     await exportSnapshot(w.db, b, w.clock.now(), 5);

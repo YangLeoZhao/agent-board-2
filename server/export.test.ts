@@ -139,6 +139,9 @@ describe("export and restore (issues #24, #192)", () => {
     later.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, migration: LATEST_MIGRATION - 1 }));
     await refused(later, new RegExp(`at migration ${LATEST_MIGRATION - 1} and this code at ${LATEST_MIGRATION}: restore it with a commit`));
     await refused(new MemoryBucket(), /no manifest.json/);
+    const headless = bucket.copy();
+    headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory") }));
+    await refused(headless, /the export has no factory row/);
     await expect(restoreSnapshot(bucket, w.db, SCHEMA)).rejects.toThrow(/not empty/);
   });
 

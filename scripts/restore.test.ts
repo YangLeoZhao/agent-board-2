@@ -2,7 +2,7 @@
 // the factory wrote to a bucket (here a directory holding a copy of it). And what it must not
 // reach: core/step.ts, so that it runs no rules.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -54,6 +54,7 @@ test("the drill: an export restores into a new SQLite file with every table, che
   expect(r.out).toContain(`restored seq ${m.seq} at migration ${m.migration}`);
   expect(r.out).toMatch(/factory: running\ntickets: 1 /);
   expect(r.out).toContain("must first log Halted");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
   const db = nodeSql(new DatabaseSync(file));
   expect(dumpAll(db)).toBe(dumpAll(w.db));
   verifySchema(db, SCHEMA);

@@ -130,9 +130,10 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   if (done.seq !== count.last_seq) throw new Refused([`the archive reached seq ${done.seq}, not ${count.last_seq}: the history moved, run it again`]);
   c.fail?.("exported");
 
-  // 2. Read back: a chunk lost or changed refuses.
+  // 2. Read back: the manifest as written, and each chunk it names; one lost or changed refuses.
   try {
-    await readSnapshot(under(bucket, archive), c.migrations.at(-1)?.version ?? 0);
+    const back = await readSnapshot(under(bucket, archive), c.migrations.at(-1)?.version ?? 0);
+    if (JSON.stringify(back.manifest) !== JSON.stringify(done.manifest)) throw new Error("its manifest is not the one written");
   } catch (err) {
     throw new Refused([`the archive cannot be trusted: ${(err as Error).message}; nothing was changed`]);
   }

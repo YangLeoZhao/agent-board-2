@@ -25,7 +25,8 @@ export function envFor(configText: string): Env {
 }
 
 // Written by `step` and also, outside it, by the webhook (server/github/webhook.ts), so not
-// implied by the log; copied from the factory like the UNLOGGED columns.
+// implied by the log: copied from the factory like the UNLOGGED columns, and left out of the
+// copies of the ticket that the run's events carry (`ticket_after`).
 const WEBHOOK = "observe_due";
 
 export interface Taken {
@@ -37,10 +38,18 @@ export interface Taken {
 // while it was read. Only `step` adds an event and changes a logged column, so the rows are as
 // they stood at `seq`; the columns written outside it are only ever copied (store.ts UNLOGGED).
 export async function snapshotOf(o: Owner, page = 100, tries = 5): Promise<Taken> {
-  const q = async (sql: string, params: number[] = []) => {
+  // A page cut short by the query's byte cap goes on from its last row.
+  const page_ = async (sql: string, params: number[] = []) => {
     const res = await o.call("POST", "/factory/sql", { sql, params });
-    if (res.status !== 200 || res.body.truncated) throw new Error(`the factory could not be read: ${res.status}`);
-    return res.body.rows as SqlRow[];
+    if (res.status !== 200) throw new Error(`the factory could not be read: ${res.status}`);
+    const rows = res.body.rows as SqlRow[];
+    if (res.body.truncated && rows.length === 0) throw new Error("a row is larger than the query's byte cap: read it another way");
+    return { rows, truncated: res.body.truncated as boolean };
+  };
+  const q = async (sql: string, params: number[] = []) => {
+    const got = await page_(sql, params);
+    if (got.truncated) throw new Error("the factory's list of tables was cut short");
+    return got.rows;
   };
   const last = async () => (await q("SELECT COALESCE(MAX(seq), 0) AS n FROM events"))[0]!.n as number;
   for (let i = 0; i < tries; i++) {
@@ -50,9 +59,9 @@ export async function snapshotOf(o: Owner, page = 100, tries = 5): Promise<Taken
     for (const t of names) {
       const rows: SqlRow[] = [];
       for (let after = 0; ; ) {
-        const got = await q(`SELECT rowid AS rowid_, * FROM ${t} WHERE rowid > ? ORDER BY rowid LIMIT ${page}`, [after]);
-        for (const { rowid_, ...r } of got) rows.push(r), (after = rowid_ as number);
-        if (got.length < page) break;
+        const got = await page_(`SELECT rowid AS rowid_, * FROM ${t} WHERE rowid > ? ORDER BY rowid LIMIT ${page}`, [after]);
+        for (const { rowid_, ...r } of got.rows) rows.push(r), (after = rowid_ as number);
+        if (got.rows.length < page && !got.truncated) break;
       }
       tables.push([t, rows]);
     }
@@ -73,6 +82,10 @@ export function replays(env: Env, start: Taken, end: Taken): { events: number; t
   loadSnapshot(live, SCHEMA, end);
   applyUnlogged(db, readUnlogged(live));
   for (const r of live.exec(`SELECT id, ${WEBHOOK} FROM tickets`)) db.exec(`UPDATE tickets SET ${WEBHOOK} = ? WHERE id = ?`, [r[WEBHOOK]!, r.id!]);
+  for (const d of [db, live]) {
+    d.exec("DROP TRIGGER events_no_update");
+    d.exec(`UPDATE events SET ticket_after = json_remove(ticket_after, '$.${WEBHOOK}') WHERE seq > ? AND ticket_after IS NOT NULL`, [start.seq]);
+  }
   if (dumpAll(db) !== dumpAll(live)) {
     for (const t of tablesOf(live)) {
       const mine = db.exec(`SELECT * FROM ${t} ORDER BY rowid`);

@@ -56,3 +56,35 @@ test("replays only the run's events: older answers are not decided again; a hand
   expect(() => replays(ENV, start, other)).toThrow(`event ${end.seq} was logged as`);
   expect(() => replays(ENV, end, end)).toThrow(`no event since seq ${end.seq}`);
 });
+
+test("a webhook's observe_due, written outside step, neither fails the check nor hides another difference", async () => {
+  const w = await new World().start();
+  const o = await door(w);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  const start = await snapshotOf(o);
+  await w.ciPass(t);
+  w.db.exec("UPDATE tickets SET observe_due = 7 WHERE id = ?", [t]); // as server/github/webhook.ts does
+  await w.lease(t);
+  await w.review(t, "changes"); // keeps the deadline, so the event's ticket_after carries it
+  const end = await snapshotOf(o);
+  expect(replays(ENV, start, end).events).toBe(end.seq - start.seq);
+  const handEdit = edit(end, "tickets", (rows) => rows.map((r) => ({ ...r, work_used: 2 })));
+  expect(() => replays(ENV, start, handEdit)).toThrow(`tickets ${t}: the replay has {"work_used":1}, the factory {"work_used":2}`);
+});
+
+test("a page the query's byte cap cuts short goes on from its last row", async () => {
+  const w = await new World().start();
+  for (let i = 0; i < 5; i++) await w.create();
+  const o = await door(w);
+  const capped = {
+    call: async (method: string, path: string, body?: unknown) => {
+      const res = await (o as unknown as { call: (m: string, p: string, b?: unknown) => Promise<{ status: number; body: any }> }).call(method, path, body);
+      const cut = String((body as { sql: string }).sql).includes("rowid_") && res.body.rows.length > 2;
+      return cut ? { status: 200, body: { rows: res.body.rows.slice(0, 2), truncated: true } } : res;
+    },
+  } as unknown as Owner;
+  expect(await snapshotOf(capped)).toEqual(await snapshotOf(o));
+});

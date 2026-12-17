@@ -9,7 +9,7 @@
 // r2:<bucket>/<prefix>, e.g. r2:agent-board-2-exports/history/2026-12-15T21-47-23Z/
 // Exit 0 only if the file holds the whole snapshot the manifest names.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -64,6 +64,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (argv.length !== 2) return (console.error(USAGE), 2);
   const [from, file] = argv as [string, string];
   if (existsSync(file)) return (console.error(`${file} exists: name a new file; nothing is overwritten`), 1);
+  writeFileSync(file, "", { flag: "wx", mode: 0o600 }); // the factory's whole history: readable by the owner only
   const raw = new DatabaseSync(file);
   try {
     const db = nodeSql(raw);

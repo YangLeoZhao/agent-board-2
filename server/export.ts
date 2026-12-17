@@ -111,6 +111,7 @@ export interface ExportResult {
   readonly written: number; // chunks this export wrote
   readonly bytes: number;
   readonly deleted: number;
+  readonly manifest: Manifest;
 }
 
 const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;
@@ -195,7 +196,7 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
       await bucket.delete(k);
       deleted++;
     }
-    return { seq: manifest.seq, chunks: refs.length, written, bytes, deleted };
+    return { seq: manifest.seq, chunks: refs.length, written, bytes, deleted, manifest };
   }
 }
 
@@ -253,6 +254,7 @@ export function loadSnapshot(into: Sql, schema: string, s: Pick<Snapshot, "table
       }
     }
     for (const [index] of refs) into.exec(`DROP INDEX ${index}`);
+    if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
   });
   verifySchema(into, schema);
 }
