@@ -79,7 +79,7 @@ function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string
   const token = g.chance(0.95) ? job.token! : job.token! - 1;
   const runner = g.chance(0.95) ? job.runner_id! : 1 + (job.runner_id! % 3); // another runner's report on a live token
   if (job.kind === "build") {
-    const kind = g.weighted([[6, "push"], [1, "none"], [1, "model"], [1.5, "env"], [0.3, "bad"]] as const);
+    const kind = g.weighted([[6, "push"], [1, "none"], [1, "model"], [0.5, "workflow"], [1.5, "env"], [0.3, "bad"]] as const);
     const pushed = kind === "push" ? sha(fresh()) : kind === "bad" ? "not-a-sha" : null;
     const pr = t.pr_number ?? 1000 * t.id + t.pr_gen;
     const o: Observation | null =
@@ -91,7 +91,7 @@ function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string
           };
     run.send("JobReported", {
       job: job.id, token, runner, observation: o, diff: null,
-      result: { pushed, pr_number: pr, failed_step: kind === "model" ? "model" : kind === "env" ? g.pick(["clone", "account", "push"] as const) : null, note: null, usage: null, leak: false },
+      result: { pushed, pr_number: pr, failed_step: kind === "model" ? "model" : kind === "workflow" ? "workflow" : kind === "env" ? g.pick(["clone", "account", "push"] as const) : null, note: null, usage: null, leak: false },
     });
     return;
   }

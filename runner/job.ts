@@ -10,9 +10,11 @@
 //
 // failed_step: `clone` is anything before the session (clone, sandbox, inputs),
 // `model` the session and what it produced, `push` the commit, the push and
-// the pull request. A failed session is `model` if the probe then passes and
-// `account` if it fails (account.ts). The token in the tree, the note or the
-// findings fails the job as `model` with `leak`, before anything is committed or sent.
+// the pull request, `workflow` a push GitHub refused because it touches
+// `.github/workflows/` and the builder App lacks `workflows` permission.
+// A failed session is `model` if the probe then passes and `account` if it
+// fails (account.ts). The token in the tree, the note or the findings fails
+// the job as `model` with `leak`, before anything is committed or sent.
 
 import { createHash } from "node:crypto";
 import { constants as C } from "node:fs";
@@ -44,6 +46,19 @@ export interface JobDeps {
 }
 
 export class LeaseLost extends Error {}
+
+// Probe 17 (scripts/github-probes/probes/17-git-push-workflow.ts) records GitHub's
+// real refusal when the builder App pushes a change under .github/workflows/.
+const WORKFLOW_PUSH_REFUSAL =
+  /refusing to allow a GitHub App to create or update workflow\b[\s\S]*without `workflows` permission/i;
+
+export const WORKFLOW_NOTE =
+  "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner.";
+
+export function isWorkflowPushRefusal(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return WORKFLOW_PUSH_REFUSAL.test(msg);
+}
 
 class StepFailed extends Error {
   readonly step: BuildFailedStep;
@@ -198,7 +213,12 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const sha = (await git.run(["rev-parse", "HEAD"])).trim();
       // A ticket with no PR yet has nothing to protect: the branch is the
       // factory's own, and an earlier lease may have pushed to it and died.
-      await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
+      try {
+        await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
+      } catch (e) {
+        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, { ...outcome, note: WORKFLOW_NOTE });
+        throw e;
+      }
       const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
       return buildResult(inputs, sha, pr, outcome);
     });
@@ -241,7 +261,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    if (e.step === "push") throw e; // a review pushes nothing
+    if (e.step === "push" || e.step === "workflow") throw e; // a review pushes nothing
     return { sha, verdict: null, findings: [], failed_step: e.step, note: e.outcome?.note ?? null, usage: e.outcome?.usage ?? null, leak: false };
   }
 }

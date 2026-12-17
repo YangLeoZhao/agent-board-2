@@ -87,8 +87,8 @@ describe("schema migrations (#136, #165, #166)", () => {
       ]),
     ).toThrow(ConstraintError);
 
-    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
-    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
+    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'superseded')";
+    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')";
     const oldEventKindList =
       "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
@@ -335,5 +335,80 @@ describe("schema migrations (#136, #165, #166)", () => {
     // A table like scf_cache must NOT be hidden by SQLite LIKE '_' wildcarding.
     db.exec("CREATE TABLE scf_cache (id INTEGER PRIMARY KEY)");
     await expect(makeFactory(db).start()).rejects.toThrow(/unexpected table scf_cache/);
+  });
+
+  test("migration 2 upgrades a version-1 database with existing rows and accepts workflow-change and workflow-refused (#90)", async () => {
+    const v1Schema = SCHEMA
+      .replaceAll(
+        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
+        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')",
+      )
+      .replaceAll(
+        "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')",
+        "('pushed', 'no-change', 'model-failed', 'approve', 'changes')",
+      );
+    expect(v1Schema).not.toBe(SCHEMA);
+    const db = memory();
+    const v1Migrations = MIGRATIONS.filter((m) => m.version <= 1);
+    await makeFactory(db, v1Schema, v1Migrations).start();
+    expect(currentVersion(db)).toBe(1);
+
+    // Seed existing v1 rows (ticket, job referencing ticket, and event) before migrating.
+    db.exec(
+      "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)",
+      ["a".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq) VALUES ('T1', 'b', ?, 1, 'idle', 1)",
+      ["s".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'queued', 3, 1)",
+    );
+    db.exec("UPDATE tickets SET phase = 'build', job_id = 1, approved = 1, approved_hash = spec_hash WHERE id = 1");
+
+    // Before migration 2, the v1 triggers reject the new enum values.
+    expect(() =>
+      db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'workflow-change', job_id = NULL WHERE id = 1"),
+    ).toThrow(ConstraintError);
+    expect(() =>
+      db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'workflow-refused' WHERE id = 1"),
+    ).toThrow(ConstraintError);
+
+    const beforeTickets = db.exec("SELECT id, title, body, spec_hash, created_seq FROM tickets ORDER BY id");
+    const beforeJobs = db.exec("SELECT id, ticket_id, kind, approval_no, cause FROM jobs ORDER BY id");
+    const beforeEvents = db.exec("SELECT * FROM events ORDER BY seq");
+
+    // Apply actual MIGRATIONS (running migration 2) and verify schema matches SCHEMA.
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
+    expect(db.exec("SELECT id, title, body, spec_hash, created_seq FROM tickets ORDER BY id")).toEqual(beforeTickets);
+    expect(db.exec("SELECT id, ticket_id, kind, approval_no, cause FROM jobs ORDER BY id")).toEqual(beforeJobs);
+    expect(db.exec("SELECT * FROM events ORDER BY seq")).toEqual(beforeEvents);
+
+    // After migration 2, both existing-row UPDATE and new-row INSERT accept the new values, while invalid values still fail.
+    expect(() =>
+      db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'workflow-change', job_id = NULL WHERE id = 1"),
+    ).not.toThrow();
+    expect(() =>
+      db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'workflow-refused' WHERE id = 1"),
+    ).not.toThrow();
+    expect(() =>
+      db.exec(
+        "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq, park_reason) VALUES ('T2', 'b', ?, 1, 'parked', 1, 'workflow-change')",
+        ["t".repeat(64)],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      db.exec(
+        "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, outcome, max_gen, created_seq) VALUES (2, 'build', 1, 'approve', '{}', 'succeeded', 'workflow-refused', 3, 1)",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      db.exec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1"),
+    ).toThrow(ConstraintError);
+    expect(() =>
+      db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1"),
+    ).toThrow(ConstraintError);
   });
 });

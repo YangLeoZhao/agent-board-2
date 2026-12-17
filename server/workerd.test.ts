@@ -13,8 +13,8 @@ import { ENV } from "./test/world.ts";
 import { SCHEMA } from "./test/harness.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
-const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')";
-const NEW_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'superseded')";
+const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')";
+const NEW_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'superseded')";
 const OLD_EVENT_KIND =
   "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
 const NEW_EVENT_KIND = OLD_EVENT_KIND.replace(")", ", 'TicketSuperseded')");

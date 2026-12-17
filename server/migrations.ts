@@ -21,6 +21,20 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
     ],
   },
+  {
+    version: 2,
+    description: "tickets.park_reason gains workflow-change and jobs.outcome gains workflow-refused (#90)",
+    statements: [
+      "DROP TRIGGER tickets_park_reason_insert",
+      "CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change') BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER tickets_park_reason_update",
+      "CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change') BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER jobs_outcome_insert",
+      "CREATE TRIGGER jobs_outcome_insert BEFORE INSERT ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
+      "DROP TRIGGER jobs_outcome_update",
+      "CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
