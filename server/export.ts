@@ -87,14 +87,15 @@ export function historyPrefix(db: Sql): string {
 // must hold its events (to its seq, the first and the last chunk of them the same), or the export
 // refuses (`ForeignHistory`) and writes and deletes nothing. A database whose storage was lost, or
 // that was restored from an older export, so never overwrites the backup. Every chunk this export
-// writes, and a rotating share of those it keeps, is read back before the manifest: one that does
-// not match its name is deleted and the export fails, so the next writes it again. After a new
+// writes is read back before the manifest, and with `verifyAll` every chunk it keeps too (server/do.ts:
+// at the first export after a start, then daily): one that does not match its name is deleted and
+// the export fails, so the next writes it again. A published export is so not a verified one until
+// such a full read-back passes (`verified_at` in the owner's GET /factory). After a new
 // manifest, every chunk neither it nor the one before names is deleted (none when there was no
 // manifest before): a restore still reading an older one then refuses, and is run again.
 export const MANIFEST_KEY = "manifest.json";
 const CHUNKS = "chunks/";
 export const EXPORT_CHUNK_SIZE = 200;
-const READ_BACK = 32; // kept chunks read back per export
 export const SQL_MAX_ROWS = 10_000;
 export const SQL_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -128,6 +129,7 @@ export interface ExportResult {
   readonly bytes: number;
   readonly deleted: number;
   readonly manifest: Manifest;
+  readonly verified: boolean; // every chunk it names was read back and matched
 }
 
 const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;
@@ -174,14 +176,42 @@ class ExportRefused extends Error {
   }
 }
 
+// The manifest, or null only when there is none. One that is there must be whole: its fields of
+// the right kinds, every chunk named by a SHA-256, and its events chunks 1..seq without a gap.
 export async function readManifest(bucket: Pick<ObjectBucket, "get">): Promise<Manifest | null> {
   const raw = await bucket.get(MANIFEST_KEY);
   if (raw === null) return null;
+  let m: Manifest;
   try {
-    return JSON.parse(raw) as Manifest;
+    m = JSON.parse(raw) as Manifest;
   } catch {
     throw new ExportRefused("BadManifest", `${MANIFEST_KEY} is not JSON`);
   }
+  const bad = manifestFault(m);
+  if (bad !== null) throw new ExportRefused("BadManifest", `${MANIFEST_KEY} ${bad}`);
+  return m;
+}
+
+const whole = (n: unknown, min = 0): boolean => Number.isSafeInteger(n) && (n as number) >= min;
+
+function manifestFault(m: Manifest): string | null {
+  if (typeof m !== "object" || m === null || Array.isArray(m)) return "is not an object";
+  if (m.format !== 2) return `has format ${String(m.format)}, not 2`;
+  if (!whole(m.seq) || !whole(m.exported_at) || !whole(m.migration) || !whole(m.chunk_size, 1)) return "lacks its seq, time, migration or chunk size";
+  if (typeof m.rows !== "object" || m.rows === null || Array.isArray(m.rows) || !Object.values(m.rows).every((n) => whole(n))) return "does not say how many rows each table has";
+  if (!Array.isArray(m.sequence) || !m.sequence.every((q) => typeof q === "object" && q !== null && typeof q.name === "string" && whole(q.seq))) return "does not hold the id counters";
+  if (!Array.isArray(m.chunks)) return "names no chunks";
+  let next = 1;
+  for (const c of m.chunks) {
+    if (typeof c !== "object" || c === null || typeof c.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(c.sha256) || typeof c.table !== "string" || !IDENT.test(c.table) || !whole(c.first, 1) || !whole(c.rows, 1)) {
+      return "has a chunk entry that is not one";
+    }
+    if (c.table !== "events") continue;
+    if (c.first !== next) return `names events from ${c.first}, after events to ${next - 1}`;
+    next += c.rows;
+  }
+  if (next - 1 !== m.seq) return `names events to ${next - 1}, its seq is ${m.seq}`;
+  return null;
 }
 
 // Where `db`'s history exports in the bucket.
@@ -191,7 +221,7 @@ export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => unde
 // and the bucket holds are kept unread. The events after them are read a chunk per transaction,
 // until one reaches the last event; that transaction reads every other table too, so the rows
 // are as they stood just after it. Only the bodies of chunks the bucket lacks are kept in memory.
-export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE): Promise<ExportResult> {
+export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false): Promise<ExportResult> {
   const prev = await readManifest(bucket);
   if (prev !== null) {
     const ev = prev.chunks.filter((c) => c.table === "events");
@@ -245,12 +275,9 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
     await put(got.events);
     if (got.last === null) continue;
     for (const c of got.last.rest) await put(c);
-    // Read back what this export wrote, and of what it kept a share that turns with the hour, so
-    // every kept chunk is read within a day or so: at most READ_BACK, 8 at a time.
-    const kept = refs.filter((c) => !fresh.has(chunkKey(c)));
-    const turns = Math.max(1, Math.ceil(kept.length / READ_BACK));
-    const turn = Math.floor(now / 3_600_000) % turns;
-    const check = [...refs.filter((c) => fresh.has(chunkKey(c))), ...kept.filter((_, i) => i % turns === turn)];
+    // Read back what this export wrote; with `verifyAll`, every chunk the manifest will name, so
+    // that the backup is known restorable, not only published. 8 at a time.
+    const check = verifyAll ? refs : refs.filter((c) => fresh.has(chunkKey(c)));
     for (let i = 0; i < check.length; i += 8) {
       await Promise.all(check.slice(i, i + 8).map(async (c) => {
         const body = await bucket.get(chunkKey(c));
@@ -269,7 +296,7 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
       await bucket.delete(k);
       deleted++;
     }
-    return { seq: manifest.seq, chunks: refs.length, written, bytes, deleted, manifest };
+    return { seq: manifest.seq, chunks: refs.length, written, bytes, deleted, manifest, verified: verifyAll };
   }
 }
 
@@ -289,18 +316,12 @@ export interface Snapshot extends Rows {
 export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = LATEST_MIGRATION): Promise<Snapshot> {
   const m = await readManifest(bucket);
   if (m === null) throw new Error(`no ${MANIFEST_KEY}: not an export, or one written before exports were snapshots (issue #192), which the commit before them restores`);
-  if (m.format !== 2) throw new Error(`${MANIFEST_KEY} has format ${String(m.format)}, not 2`);
-  if (typeof m.rows !== "object" || m.rows === null || Object.values(m.rows).some((n) => !Number.isInteger(n))) throw new Error(`${MANIFEST_KEY} does not say how many rows each table has`);
-  if (!Array.isArray(m.sequence)) throw new Error(`${MANIFEST_KEY} does not hold the id counters`);
   if (m.migration !== latest) {
     throw new Error(`the export is at migration ${m.migration} and this code at ${latest}: restore it with a commit whose last migration in server/migrations.ts is ${m.migration}; the factory's next start migrates it`);
   }
   const tables: [string, SqlRow[]][] = [];
   let seq = 0;
   for (const c of m.chunks) {
-    // Every name the manifest gives is checked before it is used.
-    if (typeof c.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(c.sha256)) throw new Error(`${MANIFEST_KEY} names a chunk by something that is not a SHA-256`);
-    if (typeof c.table !== "string" || !IDENT.test(c.table) || !Number.isInteger(c.first) || !Number.isInteger(c.rows)) throw new Error(`${MANIFEST_KEY} has a chunk entry that is not one`);
     const body = await bucket.get(chunkKey(c));
     const at = `chunk ${c.sha256} (${c.table} from ${c.first})`;
     if (body === null) throw new Error(`${at} is missing: the export moved on while it was read (read it again), or lost it`);

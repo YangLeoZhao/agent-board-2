@@ -30,6 +30,9 @@ export const HARD_LIMIT_GRACE_MS = 300_000;
 export const ALERT_RETRY_MS = 60_000;
 // Default cadence for scheduled append-only event exports (1 hour).
 export const EXPORT_INTERVAL_MS = 3_600_000;
+// How often an export reads back every chunk it names, not only those it wrote (export.ts): also
+// at the first export after a start.
+export const EXPORT_VERIFY_MS = 86_400_000;
 
 export interface Wiring {
   readonly github: GitHubPort;
@@ -64,6 +67,7 @@ export class Factory {
   private resetting = false; // a fresh start is running
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
+  private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
@@ -127,6 +131,7 @@ export class Factory {
       this.ackCheckAt = -Infinity;
       this.observer = new Observer(this.x);
       this.exportAt = -Infinity;
+      this.verifiedAt = null;
       this.lastExportOkAt = null;
       this.lastExportError = null;
       return done;
@@ -279,9 +284,10 @@ export class Factory {
   }
 
   // Returns export status when scheduled export is configured, or null otherwise.
-  exportStatus(): { readonly last_ok_at: Ts | null; readonly last_error: string | null } | null {
+  // last_ok_at: the last export published; verified_at: the last one known restorable, every chunk read back.
+  exportStatus(): { readonly last_ok_at: Ts | null; readonly last_error: string | null; readonly verified_at: Ts | null } | null {
     if (this.exportCfg === null) return null;
-    return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError };
+    return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError, verified_at: this.verifiedAt };
   }
 
   // A webhook set a ticket's observe_due, or moved main's reading: the alarm comes for it now.
@@ -356,7 +362,9 @@ export class Factory {
     this.exportAt = now + cfg.intervalMs;
     this.spawn(async () => {
       try {
-        await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now());
+        const all = this.verifiedAt === null || now - this.verifiedAt >= EXPORT_VERIFY_MS;
+        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all);
+        if (done.verified) this.verifiedAt = this.now();
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
         for (const r of this.x.db.exec(

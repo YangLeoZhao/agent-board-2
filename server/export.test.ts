@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "./auth.ts";
-import { Factory } from "./do.ts";
+import { EXPORT_VERIFY_MS, Factory } from "./do.ts";
 import {
   ReadOnlySqlError,
   SQL_MAX_ROWS,
@@ -84,19 +84,23 @@ describe("export and restore (issues #24, #192)", () => {
     expect(into.exec("SELECT seq FROM sqlite_sequence WHERE name = 'tickets'")[0]!.seq).toBe(w.db.exec("SELECT MAX(id) AS n FROM tickets")[0]!.n as number + 5);
   });
 
-  test("a chunk kept from the bucket that no longer matches its name: the export fails and deletes it, the next writes it again", async () => {
+  test("a chunk kept from the bucket that no longer matches its name: published but not verified, until a full read-back fails, deletes it, and the next export writes it again", async () => {
     const w = await busy();
     const bucket = new MemoryBucket();
-    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    expect((await exportSnapshot(w.db, bucket, w.clock.now(), 2, true)).verified).toBe(true);
     const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;
     for (const table of ["tickets", "events"]) {
       const key = `chunks/${m.chunks.find((c) => c.table === table)!.sha256}.ndjson`;
       bucket.objects.set(key, bucket.objects.get(key)!.replace("owner:leo", "owner:eve").replace('"t1"', '"t9"'));
+      // The hourly export reads back only what it wrote: it publishes, but says it did not verify,
+      // and the backup does not restore until a full read-back has found the chunk.
+      expect(await exportSnapshot(w.db, bucket, w.clock.now(), 2)).toMatchObject({ written: 0, verified: false });
+      await expect(restoreSnapshot(bucket, memory(), SCHEMA)).rejects.toThrow(/does not match its hash/);
       const before = bucket.objects.get(MANIFEST_KEY);
-      await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2)).rejects.toThrow(/did not match its hash\. A chunk in the bucket did not match its name: it was deleted/);
+      await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2, true)).rejects.toThrow(/did not match its hash\. A chunk in the bucket did not match its name: it was deleted/);
       expect(bucket.objects.get(MANIFEST_KEY)).toBe(before); // no manifest published over it
       expect(bucket.objects.has(key)).toBe(false);
-      await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+      expect((await exportSnapshot(w.db, bucket, w.clock.now(), 2, true)).verified).toBe(true);
       const into = memory();
       await restoreSnapshot(bucket, into, SCHEMA);
       expect(dumpAll(into)).toBe(dumpAll(w.db));
@@ -188,6 +192,44 @@ describe("export and restore (issues #24, #192)", () => {
     }
   });
 
+  test("a manifest that is there must be whole: JSON null, an empty object, a cut string or a gap in its events refuses the export and the restore, changing nothing", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;
+    const gap = { ...m, chunks: m.chunks.filter((c) => !(c.table === "events" && c.first === 3)) };
+    for (const [raw, why] of [["null", /is not an object/], ["{}", /has format undefined, not 2/], ["{ cut", /is not JSON/], [JSON.stringify(gap), /names events from 5, after events to 2/], [JSON.stringify({ ...m, seq: m.seq + 1 }), /its seq is/]] as const) {
+      const b = bucket.copy();
+      b.objects.set(MANIFEST_KEY, raw);
+      const before = JSON.stringify([...b.objects]);
+      await expect(exportSnapshot(w.db, b, w.clock.now(), 2)).rejects.toMatchObject({ name: "BadManifest", message: expect.stringMatching(why) });
+      expect(JSON.stringify([...b.objects])).toBe(before);
+      await expect(restoreSnapshot(b, memory(), SCHEMA)).rejects.toThrow(why);
+    }
+  });
+
+  test("the object reads every chunk back at its first export after a start and then daily: verified_at apart from last_ok_at", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    const f = new Factory(w.db, {
+      github: w.github, alerts: w.alerts, clock: w.clock, env: w.factory.x.env, schema: SCHEMA, config_hash: w.factory.config_hash,
+      export: { bucket },
+    }, async () => {});
+    await f.start();
+    const run = async (ms: number) => {
+      w.clock.advance(ms);
+      await f.alarm();
+      await f.settled();
+      return f.exportStatus()!;
+    };
+    const first = await run(0);
+    expect(first).toEqual({ last_ok_at: w.clock.now(), last_error: null, verified_at: w.clock.now() });
+    const hour = await run(3_600_000);
+    expect(hour).toEqual({ last_ok_at: w.clock.now(), last_error: null, verified_at: first.verified_at });
+    const day = await run(EXPORT_VERIFY_MS);
+    expect(day.verified_at).toBe(w.clock.now());
+  });
+
   test("a manifest's names are checked before they are used", async () => {
     const w = await busy();
     const bucket = new MemoryBucket();
@@ -196,7 +238,7 @@ describe("export and restore (issues #24, #192)", () => {
     const asked: string[] = [];
     const spy = { get: async (k: string) => (asked.push(k), bucket.get(k)) };
     bucket.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: [{ ...m.chunks[0]!, sha256: "../../../etc/passwd" }] }));
-    await expect(restoreSnapshot(spy, memory(), SCHEMA)).rejects.toThrow(/names a chunk by something that is not a SHA-256/);
+    await expect(restoreSnapshot(spy, memory(), SCHEMA)).rejects.toThrow(/manifest\.json has a chunk entry that is not one/);
     expect(asked).toEqual([MANIFEST_KEY]);
   });
 
@@ -264,7 +306,7 @@ describe("export and restore (issues #24, #192)", () => {
     await refused(changed, /does not match its hash/);
     const short = bucket.copy();
     short.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => !(c.table === "events" && c.first === 3)) }));
-    await refused(short, /the export lacks event 3/);
+    await refused(short, /manifest\.json names events from 5, after events to 2/);
     const later = bucket.copy();
     later.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, migration: LATEST_MIGRATION - 1 }));
     await refused(later, new RegExp(`at migration ${LATEST_MIGRATION - 1} and this code at ${LATEST_MIGRATION}: restore it with a commit`));
@@ -523,7 +565,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     await f.settled();
     const healthRaw = (await (await owner(f, ownerAuth, new Request("http://factory/healthz"))).json()) as Record<string, unknown>;
     expect(healthRaw).not.toHaveProperty("export");
-    expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "Error" });
+    expect((await getFactory()).export).toEqual({ last_ok_at: null, last_error: "Error", verified_at: null });
     const openExportFaults = () =>
       Object.values(w.state.faults).filter((x) => x.class === "export-failed" && x.resolved_seq === null);
     expect(openExportFaults()).toHaveLength(1);
