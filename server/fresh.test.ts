@@ -3,14 +3,14 @@
 // restoring to the same tables.
 import { beforeEach, describe, expect, test } from "vitest";
 import { Factory } from "./do.ts";
-import { exportIncremental, restoreFromExport, under, type ObjectBucket } from "./export.ts";
+import { MANIFEST_KEY, dumpAll, exportSnapshot, historyBucket, restoreSnapshot, under, type Manifest, type ObjectBucket } from "./export.ts";
 import { stamp } from "./fresh.ts";
 import { LATEST_MIGRATION, MIGRATIONS, verifySchema } from "./migrations.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
-import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
+import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, credentialHash, gate } from "./test/world.ts";
-import { replays } from "../scripts/e2e/replay.ts";
+import { replays, snapshotOf } from "../scripts/e2e/replay.ts";
 import type { Owner } from "../scripts/e2e/owner.ts";
 
 class Bucket implements ObjectBucket {
@@ -26,6 +26,9 @@ class Bucket implements ObjectBucket {
     await this.hold;
     if (this.failPut?.(key)) throw new Error(`put ${key} failed`);
     this.objects.set(key, body);
+  }
+  async delete(key: string) {
+    this.objects.delete(key);
   }
   async list(prefix: string) {
     return [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
@@ -167,6 +170,8 @@ describe("a fresh start", () => {
     const runner = w.db.exec("SELECT * FROM runners")[0]!;
     const factory = w.db.exec("SELECT tick_at, config_hash, next_token FROM factory")[0]!;
     const last = w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n as number;
+    const whole = dumpAll(w.db);
+    const rootBefore = b.root();
     w.clock.t = Date.UTC(2026, 11, 14, 2, 3, 4);
     const r = await http(w, "POST", { confirm: await confirm(w) });
     expect(r).toEqual({
@@ -174,10 +179,11 @@ describe("a fresh start", () => {
       body: { seq: 1, discarded: { last_seq: last, events: last, tickets: 2 }, archive: `archive/2026-12-14T02-03-04Z-seq${last}/`, export_prefix: "history/2026-12-14T02-03-04Z/" },
     });
 
-    // The archive: the whole old export, as it was, and the original objects left where they were.
-    const root = b.root();
-    expect(JSON.parse(root["state.json"]!).last_seq).toBe(last);
-    expect(b.under(r.body.archive)).toEqual(root);
+    // The archive: the whole old history, restoring to every row as it was; the old export left where it was.
+    const archived = memory();
+    expect(await restoreSnapshot(under(b, r.body.archive), archived, SCHEMA)).toMatchObject({ seq: last });
+    expect(dumpAll(archived)).toBe(whole);
+    expect(b.root()).toEqual(rootBefore);
     expect(b.under(r.body.export_prefix)).toEqual({});
 
     // The new log: one event, by the owner, naming the archive and where each count goes on.
@@ -209,9 +215,19 @@ describe("a fresh start", () => {
     await fresh(w);
     const done = w.events()[0]!.payload;
 
-    // A restart, as the deploy that follows gives: the stamped database starts.
+    // A restart, as the deploy that follows gives: the stamped database starts. The rehearsal's
+    // replay check takes its snapshot through the owner's door.
     wired(w, b);
     await w.factory.start();
+    const o = {
+      call: async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+        const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
+          method, headers: { authorization: `Bearer ${OWNER_TOKEN}` }, body: body === undefined ? null : JSON.stringify(body),
+        }));
+        return { status: res.status, body: await res.json() };
+      },
+    } as unknown as Owner;
+    const start = await snapshotOf(o);
     w.factory.seen(1);
     await w.send("Resumed", {});
     const t = await w.create();
@@ -229,27 +245,18 @@ describe("a fresh start", () => {
 
     // The export goes to the new place; the old objects are not touched.
     const rootBefore = JSON.stringify(b.root());
-    await exportIncremental(w.db, b, w.clock.now());
+    await exportSnapshot(w.db, historyBucket(b, w.db), w.clock.now());
     expect(JSON.stringify(b.root())).toBe(rootBefore);
     const at = under(b, done.export_prefix);
-    expect(JSON.parse((await at.get("state.json"))!).last_seq).toBe(w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n);
+    expect((JSON.parse((await at.get(MANIFEST_KEY))!) as Manifest).seq).toBe(w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n);
 
     // A restore from the new export gives every table.
     const into = memory();
-    await restoreFromExport(at, into, SCHEMA, ENV);
-    expect(dump(into, TABLES)).toBe(dump(w.db, TABLES));
+    await restoreSnapshot(at, into, SCHEMA);
+    expect(dumpAll(into)).toBe(dumpAll(w.db));
 
-    // scripts/e2e/replay.ts on the new history, through the owner's door.
-    const o = {
-      call: async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
-        const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
-          method, headers: { authorization: `Bearer ${OWNER_TOKEN}` }, body: body === undefined ? null : JSON.stringify(body),
-        }));
-        return { status: res.status, body: await res.json() };
-      },
-      ticket: async (id: number) => (await o.call("GET", `/tickets/${id}`)).body.ticket,
-    };
-    expect(await replays(o as unknown as Owner, ENV)).toEqual({ events: w.events().length, tickets: 1 });
+    // scripts/e2e/replay.ts on the new history: its events since the snapshot after the restart.
+    expect(replays(ENV, start, await snapshotOf(o))).toEqual({ events: w.events().length - 1, tickets: 1 });
   });
 
   test("a second fresh start archives the first one's history from its own place", async () => {
@@ -260,7 +267,9 @@ describe("a fresh start", () => {
     const again = w.events()[0]!.payload;
     expect(again.previous).toEqual({ last_seq: 1, tickets: 0 });
     expect(again.next.ticket).toBe(3);
-    expect(Object.keys(b.under(again.archive))).toEqual(["events/000000000001-000000000001.ndjson", "state.json", "unlogged.json"]);
+    const archived = memory();
+    expect(await restoreSnapshot(under(b, again.archive), archived, SCHEMA)).toMatchObject({ seq: 1 });
+    expect(archived.exec("SELECT kind FROM events")).toEqual([{ kind: "HistoryStarted" }]);
   });
 
   test("HistoryStarted is refused anywhere but as the first event", async () => {
@@ -277,8 +286,8 @@ describe("a fresh start", () => {
 });
 
 describe("nothing is lost, and nothing is half done", () => {
-  test("a failed final export, or a failed archive copy, changes no row", async () => {
-    for (const bad of [(k: string) => k === "state.json", (k: string) => k.startsWith("archive/") && k.endsWith("unlogged.json")]) {
+  test("a failed write of the archive, a chunk or its manifest, changes no row", async () => {
+    for (const bad of [(k: string) => k.startsWith("archive/") && k.includes("/chunks/"), (k: string) => k.startsWith("archive/") && k.endsWith(MANIFEST_KEY)]) {
       const [w, b] = await history();
       const before = dump(w.db);
       b.failPut = bad;
@@ -291,38 +300,34 @@ describe("nothing is lost, and nothing is half done", () => {
     }
   });
 
-  test("an archive copy that does not read back the same changes no row", async () => {
-    const [w, b] = await history();
-    const before = dump(w.db);
-    const put = b.put.bind(b);
-    b.put = async (k, v) => put(k, k.startsWith("archive/") && k.endsWith("state.json") ? v.slice(1) : v);
-    expect((await refusals(w)).join()).toMatch(/archive copy of state.json does not match/);
-    expect(dump(w.db)).toBe(before);
+  test("an archive chunk lost, or changed, once written: refused, and nothing changed", async () => {
+    for (const change of [() => undefined, (v: string) => v.replace('"owner:leo"', '"owner:mallory"')]) {
+      const [w, b] = await history();
+      const before = dump(w.db);
+      const put = b.put.bind(b);
+      let first = true;
+      b.put = async (k, v) => {
+        if (!(k.startsWith("archive/") && k.includes("/chunks/") && v.includes('"owner:leo"') && first)) return put(k, v);
+        first = false;
+        const now = change(v);
+        if (now !== undefined) await put(k, now);
+      };
+      expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: chunk [0-9a-f]{64} \(\w+ from \d+\) (is missing|does not match its hash).*; nothing was changed$/);
+      expect(dump(w.db)).toBe(before);
+    }
   });
 
-  test("an export that lost a chunk: the archive gets those events from the database, and restores whole", async () => {
+  test("the history's own export lost a chunk: the archive, written from the database, restores whole", async () => {
     const [w, b] = await history();
-    b.objects.clear();
-    await exportIncremental(w.db, b, w.clock.now(), 5); // chunks of 5 events
-    const lost = "events/000000000006-000000000010.ndjson";
-    expect(b.objects.delete(lost)).toBe(true);
-    await expect(restoreFromExport(b, memory(), SCHEMA, ENV)).rejects.toThrow("missing event seq 6");
-    const old = dump(w.db, TABLES);
+    await exportSnapshot(w.db, b, w.clock.now(), 5);
+    const lost = (JSON.parse(b.objects.get(MANIFEST_KEY)!) as Manifest).chunks.find((c) => c.table === "events" && c.first === 6)!;
+    expect(b.objects.delete(`chunks/${lost.sha256}.ndjson`)).toBe(true);
+    await expect(restoreSnapshot(b, memory(), SCHEMA)).rejects.toThrow("is missing");
+    const old = dumpAll(w.db);
     const done = await fresh(w);
-    expect(Object.keys(b.root())).not.toContain(lost); // the original is not repaired, only the archive
     const into = memory();
-    await restoreFromExport(under(b, done.archive), into, SCHEMA, ENV);
-    expect(dump(into, TABLES)).toBe(old);
-  });
-
-  test("an exported event that differs from the database's: refused, and nothing changed", async () => {
-    const [w, b] = await history();
-    await exportIncremental(w.db, b, w.clock.now());
-    const key = [...b.objects.keys()].find((k) => k.startsWith("events/"))!;
-    b.objects.set(key, b.objects.get(key)!.replace('"owner:leo"', '"owner:mallory"'));
-    const before = dump(w.db);
-    expect((await refusals(w)).join()).toMatch(/archive cannot be trusted: the export's event \d+ differs/);
-    expect(dump(w.db)).toBe(before);
+    await restoreSnapshot(under(b, done.archive), into, SCHEMA);
+    expect(dumpAll(into)).toBe(old);
   });
 
   test("while one runs, its plan says so and a second is refused; after it ends, running is false again", async () => {
@@ -358,7 +363,7 @@ describe("nothing is lost, and nothing is half done", () => {
     b.reached = () => reached.open();
     const going = refusalsOf(fresh(w));
     await reached.promise;
-    issue.open = true; // reopened during the final export
+    issue.open = true; // reopened while the archive is written
     b.hold = null;
     const before = dump(w.db);
     hold.open();
@@ -373,12 +378,12 @@ describe("nothing is lost, and nothing is half done", () => {
     b.hold = hold.promise;
     b.reached = () => reached.open();
     const going = refusalsOf(fresh(w));
-    await reached.promise; // the final export is being written
+    await reached.promise; // the archive is being written
     b.hold = null;
     await w.send("TicketCreated", { title: "late", body: "b" });
     const before = dump(w.db);
     hold.open();
-    expect((await going).join()).toMatch(/history moved|final export reached/);
+    expect((await going).join()).toMatch(/history moved/);
     expect(dump(w.db)).toBe(before);
     expect(w.ticket(3).title).toBe("late");
   });

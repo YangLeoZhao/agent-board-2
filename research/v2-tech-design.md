@@ -719,9 +719,13 @@ Three properties follow.
 - **Every change is in the history.** The row change and its event are written
   in one transaction, so they cannot disagree. "Why is it in this state" is the
   list of events for that ticket, each naming the spec actions it caused.
-- **The state can be rebuilt.** Feeding every event's `kind`, `actor` and
-  `payload` through `step` from an empty database must reproduce the tables. A
-  CI test does this on every recorded run of the simulation tests (§13.3).
+- **The log implies the state, within one version.** Under one version of the
+  code, the config and the prompts, feeding every event's `kind`, `actor` and
+  `payload` through `step` from an empty database reproduces the tables: the
+  simulation checks it at every restart and at the end of every seed (§13.3).
+  Across versions it need not: a deploy may answer an old event differently. So
+  nothing restores by replaying: a restore loads the export, a snapshot of
+  every table, as data (§8).
 
 ### 3.11 Effect
 
@@ -794,7 +798,7 @@ stack alerts.
 | `merged-outside` | a PR was merged by someone other than the factory | the owner acknowledges it |
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
-| `export-failed` | scheduled append-only export to object storage fails | the next scheduled export succeeds |
+| `export-failed` | the scheduled export to object storage fails (§8) | the next scheduled export succeeds |
 | `token-leak` | the server accepts a report with `leak: true` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
@@ -1158,7 +1162,9 @@ per-call metering returns with an API key (§16).
 
 The schema is `server/schema.sql`. One transaction around `step` is `server/store.ts`.
 
-Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Text enumerations live in `BEFORE INSERT` / `BEFORE UPDATE` triggers (`BEFORE INSERT` only on append-only `events`), so a migration extends an enumeration by dropping and recreating triggers without rebuilding any foreign-key parent or rewriting `events`. Migrations never rewrite `events`; `rebuild` stays a recovery and log-agreement check, not the upgrade path.
+Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Text enumerations live in `BEFORE INSERT` / `BEFORE UPDATE` triggers (`BEFORE INSERT` only on append-only `events`), so a migration extends an enumeration by dropping and recreating triggers without rebuilding any foreign-key parent or rewriting `events`. Migrations never rewrite `events`; `rebuild` is the simulation's log-agreement check, not a recovery or the upgrade path.
+
+The export (`server/export.ts`) is a snapshot of the whole database at one seq, at the object's first alarm after a start and then hourly: every table's rows in chunks stored under their SHA-256, and a manifest, written last, that names them. An export cut short leaves the last manifest whole; a chunk the bucket holds is not written again. A restore (`scripts/restore.ts`) reads only what a manifest names, checks every hash, and loads the rows as data: no `step`, no config, no prompts, so no deploy changes what it gives back. An export at another migration number is refused: the commit at that number restores it, and the next start migrates it. Whatever puts a restored database into a factory must first log `Halted` (reason `owner`, a note naming the restore), so no merge call, branch update or CI rerun starts on an hour-old belief; the owner resumes once its pull requests were read again. That step is not built yet (issue #192). The rehearsal's replay check (`scripts/e2e/replay.ts`) starts from a snapshot read at the start of its run and decides again only that run's events.
 
 ---
 
@@ -1348,7 +1354,7 @@ run it asserts that each ticket is at rest or the factory is halted. The fake
 GitHub keeps its own record of what each merged tree was tested against, so
 `MainGreen` is checked against ground truth and not against the factory's own
 belief. Every run's event log is then replayed from an empty database and must
-rebuild the same tables.
+rebuild the same tables, and the run's exports must restore to them (§8).
 
 Thousands of seeds run in CI. A failing seed is a reproducible bug.
 
@@ -1421,7 +1427,7 @@ pull request adds a file and deletes the section it replaces.
 | `core/step.ts` | `step`: events to actions, settle, grant, `waitingOn`, the event and effect types | §4.1, §4.2 |
 | `server/schema.sql` | the tables and constraints | §8 |
 | `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
-| `server/export.ts` | the export of `events`, and the read-only query | §8.1 |
+| `server/export.ts` | the export and its restore, and the read-only query | §8 |
 | `server/effects.ts` | the effect executor | the catalogue and rules of §4.3, which issue 07 deleted |
 | `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4, which issue 07 deleted |
 | `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 (deleted) |

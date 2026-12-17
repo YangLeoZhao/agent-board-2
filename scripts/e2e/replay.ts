@@ -1,19 +1,21 @@
-// Each run's event log replays to the same end state (issue 17): the factory's `events`,
-// read through the owner's read-only query, applied one by one through today's `step` into
-// an empty database (server/store.ts replayLoggedEvents, which also checks that each event
-// gives the answer the log holds), then every ticket compared with the factory's own.
+// A run's events replay to the same end state (issue 17, issue #192). At the start of a run the
+// factory is read whole through the owner's read-only query (a snapshot: every row of every table,
+// the same last seq before and after); after each round it is read again. The first snapshot is
+// loaded as data into an empty database (server/export.ts), only the events after it are applied
+// through today's `step` (server/store.ts replayLoggedEvents, which checks that each gives the
+// answer the log holds), the columns written outside `step` are copied from the second, and
+// then every row of every table must be the factory's. Events from before the run, answered by
+// older code, are not decided again.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../../core/config.ts";
-import { init, replayLoggedEvents, type Env, type LoggedEventRow } from "../../server/store.ts";
+import { dumpAll, loadSnapshot, tablesOf } from "../../server/export.ts";
+import type { SqlRow } from "../../server/sql.ts";
+import { applyUnlogged, readUnlogged, replayLoggedEvents, type Env, type LoggedEventRow } from "../../server/store.ts";
 import { SCHEMA, memory } from "../../server/test/harness.ts";
 import { ROOT } from "../../server/test/workerd.ts";
 import type { Owner } from "./owner.ts";
-
-// The fields of a ticket the log decides. observe_due and observed_at are the webhook's and the
-// observer's timing, written outside `step`.
-const DECIDED = ["id", "phase", "park_reason", "approval_no", "work_used", "env_used", "pr", "pr_number", "branch", "head_sha", "slot", "merge_rec", "owner_lane", "owner_ok"] as const;
 
 export function envFor(configText: string): Env {
   const parsed = parseConfig(JSON.parse(configText));
@@ -22,49 +24,67 @@ export function envFor(configText: string): Env {
   return { config: parsed.config, prompts: { build: { file: "prompts/build.md", hash: hash("prompts/build.md") }, review: { file: "prompts/review.md", hash: hash("prompts/review.md") } } };
 }
 
-// The event log as `replayLoggedEvents` reads it, through the owner's read-only query: in pages
-// under its row cap, up to the last event when the read began, so a long history is read whole.
-export async function logRows(o: Owner, page = 5000): Promise<LoggedEventRow[]> {
-  const q = async (sql: string, params: number[]) => {
-    const res = await o.call("POST", "/factory/sql", { sql, params });
-    if (res.status !== 200 || res.body.truncated) throw new Error(`the event log could not be read: ${res.status}`);
-    return res.body.rows as Record<string, unknown>[];
-  };
-  const last = ((await q("SELECT COALESCE(MAX(seq), 0) AS last FROM events", []))[0]!.last as number);
-  const rows: LoggedEventRow[] = [];
-  while ((rows.at(-1)?.seq ?? 0) < last) {
-    const got = (await q(
-      `SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ${page}`,
-      [rows.at(-1)?.seq ?? 0, last],
-    )) as unknown as LoggedEventRow[];
-    if (got.length === 0) break;
-    rows.push(...got);
-  }
-  return rows;
+// Written by `step` and also, outside it, by the webhook (server/github/webhook.ts), so not
+// implied by the log; copied from the factory like the UNLOGGED columns.
+const WEBHOOK = "observe_due";
+
+export interface Taken {
+  readonly seq: number;
+  readonly tables: readonly (readonly [table: string, rows: readonly SqlRow[]])[];
 }
 
-export async function replays(o: Owner, env: Env, given?: readonly LoggedEventRow[]): Promise<{ events: number; tickets: number }> {
-  const rows = given ?? (await logRows(o));
-  const db = memory();
-  init(db, SCHEMA, {
-    id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
-    baseline: "unknown", next_token: 1, config_hash: rows[0]?.config_hash ?? "", tick_at: 0,
-  });
-  if (rows.length === 0) throw new Error("the event log is empty: nothing was replayed");
-  replayLoggedEvents(db, env, rows);
-  // Every ticket the factory has, not only those the replay made: a ticket missing from the log fails here.
-  const ids = db.exec("SELECT id FROM tickets ORDER BY id").map((r) => r.id as number);
-  const live = await o.call("POST", "/factory/sql", { sql: "SELECT id FROM tickets WHERE id <= (SELECT COALESCE(MAX(ticket_id), 0) FROM events WHERE seq <= ?) ORDER BY id", params: [rows.at(-1)!.seq] });
-  if (live.status !== 200 || live.body.truncated) throw new Error(`the factory's tickets could not be read: ${live.status}`);
-  const liveIds = (live.body.rows as { id: number }[]).map((r) => r.id);
-  if (JSON.stringify(liveIds) !== JSON.stringify(ids)) throw new Error(`the replay has tickets ${JSON.stringify(ids)}, the factory ${JSON.stringify(liveIds)}`);
-  for (const id of ids) {
-    const live = await o.ticket(id);
-    const again = db.exec(`SELECT ${DECIDED.join(", ")} FROM tickets WHERE id = ?`, [id])[0]!;
-    for (const k of DECIDED) {
-      const want = typeof live[k] === "boolean" ? Number(live[k]) : k === "merge_rec" ? (live[k] === null ? null : JSON.stringify(live[k])) : live[k];
-      if (JSON.stringify(again[k]) !== JSON.stringify(want)) throw new Error(`T${id}: ${k} replays as ${JSON.stringify(again[k])}, the factory has ${JSON.stringify(want)}`);
+// Every row of every table, in pages under the query's caps, taken again until no event came
+// while it was read. Only `step` adds an event and changes a logged column, so the rows are as
+// they stood at `seq`; the columns written outside it are only ever copied (store.ts UNLOGGED).
+export async function snapshotOf(o: Owner, page = 100, tries = 5): Promise<Taken> {
+  const q = async (sql: string, params: number[] = []) => {
+    const res = await o.call("POST", "/factory/sql", { sql, params });
+    if (res.status !== 200 || res.body.truncated) throw new Error(`the factory could not be read: ${res.status}`);
+    return res.body.rows as SqlRow[];
+  };
+  const last = async () => (await q("SELECT COALESCE(MAX(seq), 0) AS n FROM events"))[0]!.n as number;
+  for (let i = 0; i < tries; i++) {
+    const seq = await last();
+    const names = (await q("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY name")).map((r) => r.name as string);
+    const tables: [string, SqlRow[]][] = [];
+    for (const t of names) {
+      const rows: SqlRow[] = [];
+      for (let after = 0; ; ) {
+        const got = await q(`SELECT rowid AS rowid_, * FROM ${t} WHERE rowid > ? ORDER BY rowid LIMIT ${page}`, [after]);
+        for (const { rowid_, ...r } of got) rows.push(r), (after = rowid_ as number);
+        if (got.length < page) break;
+      }
+      tables.push([t, rows]);
     }
+    if ((await last()) === seq) return { seq, tables };
   }
-  return { events: rows.length, tickets: ids.length };
+  throw new Error(`the factory took ${tries} events while it was read: read it again when it is quieter`);
+}
+
+// The events of `end` after `start`, replayed onto `start`, give `end`: each its logged answer,
+// and every row of every table the same. Throws at the first difference.
+export function replays(env: Env, start: Taken, end: Taken): { events: number; tickets: number } {
+  const db = memory();
+  loadSnapshot(db, SCHEMA, start);
+  const tail = (end.tables.find(([t]) => t === "events")?.[1] ?? []).filter((e) => (e.seq as number) > start.seq) as unknown as LoggedEventRow[];
+  if (tail.length === 0) throw new Error(`no event since seq ${start.seq}: nothing was replayed`);
+  replayLoggedEvents(db, env, tail);
+  const live = memory();
+  loadSnapshot(live, SCHEMA, end);
+  applyUnlogged(db, readUnlogged(live));
+  for (const r of live.exec(`SELECT id, ${WEBHOOK} FROM tickets`)) db.exec(`UPDATE tickets SET ${WEBHOOK} = ? WHERE id = ?`, [r[WEBHOOK]!, r.id!]);
+  if (dumpAll(db) !== dumpAll(live)) {
+    for (const t of tablesOf(live)) {
+      const mine = db.exec(`SELECT * FROM ${t} ORDER BY rowid`);
+      const theirs = live.exec(`SELECT * FROM ${t} ORDER BY rowid`);
+      for (let i = 0; i < Math.max(mine.length, theirs.length); i++) {
+        const [a, b] = [mine[i] ?? {}, theirs[i] ?? {}];
+        const cols = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((c) => JSON.stringify(a[c]) !== JSON.stringify(b[c]));
+        const say = (r: SqlRow) => JSON.stringify(Object.fromEntries(cols.map((c) => [c, r[c]]))).slice(0, 600);
+        if (cols.length > 0) throw new Error(`${t} ${String(b.id ?? b.seq ?? a.id ?? a.seq)}: the replay has ${say(a)}, the factory ${say(b)}`);
+      }
+    }
+    throw new Error("the replay's id counters differ from the factory's");
+  }
+  return { events: tail.length, tickets: live.exec("SELECT COUNT(*) AS n FROM tickets")[0]!.n as number };
 }

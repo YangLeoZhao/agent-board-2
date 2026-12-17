@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { ENV } from "./test/world.ts";
+import { ENV, World } from "./test/world.ts";
+import { dumpAll, exportSnapshot } from "./export.ts";
+import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA } from "./test/harness.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
@@ -47,6 +49,7 @@ import { Factory, factoryObject } from "./server/do.ts";
 import { LATEST_MIGRATION, MIGRATIONS, currentVersion } from "./server/migrations.ts";
 import { ConstraintError, durableSql } from "./server/sql.ts";
 import { init } from "./server/store.ts";
+import { dumpAll, restoreSnapshot } from "./server/export.ts";
 const sent = [];
 let now = ${NOW};
 const unused = () => Promise.reject(new Error("GitHub is not called here"));
@@ -179,7 +182,7 @@ export class BrokenFactory extends factoryObject((env) => ({ ...wire(env), migra
 // A fresh start (server/fresh.ts) on the real storage, its R2 export a map. "restart" is a
 // new Factory on the same storage, as a restart of the object gives.
 const objects = new Map();
-const bucket = { get: async (k) => objects.get(k) ?? null, put: async (k, v) => void objects.set(k, v), list: async (p) => [...objects.keys()].filter((k) => k.startsWith(p)).sort() };
+const bucket = { get: async (k) => objects.get(k) ?? null, put: async (k, v) => void objects.set(k, v), delete: async (k) => void objects.delete(k), list: async (p) => [...objects.keys()].filter((k) => k.startsWith(p)).sort() };
 const freshWire = (env) => ({ ...wire(env), alerts: { notify: unused, isClosed: async () => true }, export: { bucket } });
 export class FreshFactory extends factoryObject(freshWire) {
   constructor(ctx, env) { super(ctx, env); this.ctx = ctx; this.env = env; }
@@ -211,14 +214,31 @@ export class FreshFactory extends factoryObject(freshWire) {
           runners: db.exec("SELECT id, name FROM runners"),
           version: currentVersion(db),
           tables: db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' ORDER BY name").map((r) => r.name),
-          archives: [...objects.keys()].filter((k) => k.startsWith("archive/") && k.endsWith("state.json")).length,
+          archives: [...objects.keys()].filter((k) => k.startsWith("archive/") && k.endsWith("manifest.json")).length,
         });
     }
+  }
+}
+// A restore (server/export.ts) into a new object's storage: an export made elsewhere, loaded as
+// data, then the factory started on it, as a start after the restore would.
+export class RestoredFactory {
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; }
+  async alarm() {}
+  async fetch(request) {
+    const objects = new Map(Object.entries(await request.json()));
+    const db = durableSql(this.ctx.storage);
+    try {
+      const m = await restoreSnapshot({ get: async (k) => objects.get(k) ?? null }, db, this.env.SCHEMA);
+      const tables = dumpAll(db);
+      await new Factory(db, wire(this.env), (at) => this.ctx.storage.setAlarm(at)).start();
+      return Response.json({ seq: m.seq, tables });
+    } catch (e) { return Response.json({ error: e.message }); }
   }
 }
 export default {
   fetch: (request, env) => {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/restore/")) return env.RESTORED_FACTORY.get(env.RESTORED_FACTORY.idFromName(path)).fetch(request);
     if (path === "/fresh") return env.FRESH_FACTORY.get(env.FRESH_FACTORY.idFromName("fresh")).fetch(request);
     if (path === "/enum-upgrade") return env.ENUM_UPGRADE_FACTORY.get(env.ENUM_UPGRADE_FACTORY.idFromName("enum-upgrade")).fetch(request);
     if (path === "/broken") return env.BROKEN_FACTORY.get(env.BROKEN_FACTORY.idFromName("broken")).fetch(request);
@@ -252,6 +272,7 @@ beforeAll(async () => {
         ENUM_UPGRADE_FACTORY: { className: "EnumUpgradeFactory", useSQLite: true },
         BROKEN_FACTORY: { className: "BrokenFactory", useSQLite: true },
         FRESH_FACTORY: { className: "FreshFactory", useSQLite: true },
+        RESTORED_FACTORY: { className: "RestoredFactory", useSQLite: true },
       },
       bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, NEXT_SCHEMA },
     });
@@ -412,7 +433,25 @@ describe("a fresh start in workerd (#192)", () => {
     expect((await fresh({ op: "fresh" })).done).toMatchObject({ seq: 1, discarded: { tickets: 2, events: 4 } });
     expect(await fresh({ op: "restart" })).toEqual({ ok: true });
     expect(await fresh({ op: "state" })).toEqual({
-      ...before, events: [{ seq: 1, kind: "HistoryStarted" }], tickets: [], archives: 6, // one from each run cut off after its archive, and the one that completed
+      ...before, events: [{ seq: 1, kind: "HistoryStarted" }], tickets: [], archives: 7, // one from each run cut off (each after its archive was written), and the one that completed
     });
+  });
+});
+
+describe("a restore in workerd (#192)", () => {
+  test("an export loads as data into a new object's storage, foreign keys deferred, every table and the id counters as they were; it starts", async () => {
+    const w = await new World().start();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.alarm();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 3);
+    const restore = async (objects: Map<string, string>, name: string) =>
+      (await mf.dispatchFetch(`http://factory/restore/${name}`, { method: "POST", body: JSON.stringify(Object.fromEntries(objects)) })).json() as Promise<any>;
+    expect(await restore(bucket.objects, "one")).toEqual({ seq: w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n, tables: dumpAll(w.db) });
+    // Into a database that is not empty, it refuses.
+    expect(await restore(bucket.objects, "one")).toEqual({ error: "the database to restore into is not empty" });
   });
 });

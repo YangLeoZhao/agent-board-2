@@ -12,7 +12,7 @@ import type {
   Actor, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.ts";
+import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
@@ -348,7 +348,7 @@ export class Factory {
     }
   }
 
-  // Scheduled append-only export of events + unlogged columns to object storage.
+  // The scheduled export (export.ts): the first alarm after a start, then hourly.
   private scheduledExport(now: Ts): void {
     if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
     const cfg = this.exportCfg;
@@ -356,7 +356,7 @@ export class Factory {
     this.exportAt = now + cfg.intervalMs;
     this.spawn(async () => {
       try {
-        await exportIncremental(this.x.db, cfg.bucket, this.now());
+        await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now());
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
         for (const r of this.x.db.exec(
