@@ -312,7 +312,7 @@ describe("nothing is lost, and nothing is half done", () => {
         const now = change(v);
         if (now !== undefined) await put(k, now);
       };
-      expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: chunk [0-9a-f]{64} \(\w+ from \d+\) (is missing|does not match its hash).*; nothing was changed$/);
+      expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: chunk [0-9a-f]{64} \(\w+ from \d+\) (is missing|does not match its hash).*; nothing was changed$|^the archive could not be written whole \(a chunk did not read back as written\): run it again; nothing was changed$/);
       expect(dump(w.db)).toBe(before);
     }
   });

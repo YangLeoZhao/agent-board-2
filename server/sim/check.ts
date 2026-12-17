@@ -628,6 +628,13 @@ export class SnapshotChecker {
 
   async end(seed: number, db: Sql, now: number): Promise<void> {
     await this.verify(seed, -1, db, now);
+    // The object's storage lost: an export from an empty database refuses, and the backup stays whole.
+    const wiped = cachedSql(new DatabaseSync(":memory:"));
+    init(wiped, this.schema, factoryRow(db));
+    const kept = JSON.stringify([...this.bucket.objects]);
+    const refused = await exportSnapshot(wiped, this.bucket, now, this.size).then(() => null, (err: Error) => err.name);
+    if (refused !== "ForeignHistory" || JSON.stringify([...this.bucket.objects]) !== kept) fail(seed, -1, "SnapshotForeign", `an export from an empty database was not refused (${String(refused)}), or changed the bucket`);
+    if (dumpAll((await this.restored(seed, -1)).db) !== this.published) fail(seed, -1, "SnapshotForeign", "the backup does not restore whole after an export from an empty database");
     const { db: from, seq } = this.first!;
     const tail = db.exec("SELECT * FROM events WHERE seq > ? ORDER BY seq", [seq]) as unknown as LoggedEventRow[];
     replayLoggedEvents(from, this.env, tail);

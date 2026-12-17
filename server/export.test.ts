@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "./auth.ts";
 import { Factory } from "./do.ts";
@@ -12,11 +13,13 @@ import {
   r2Bucket,
   restoreSnapshot,
   tablesOf,
+  EXPORT_REFUSALS,
   type Manifest,
   runReadOnlySql,
   type ObjectBucket,
   type R2Like,
 } from "./export.ts";
+import { faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
@@ -90,7 +93,7 @@ describe("export and restore (issues #24, #192)", () => {
       const key = `chunks/${m.chunks.find((c) => c.table === table)!.sha256}.ndjson`;
       bucket.objects.set(key, bucket.objects.get(key)!.replace("owner:leo", "owner:eve").replace('"t1"', '"t9"'));
       const before = bucket.objects.get(MANIFEST_KEY);
-      await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2)).rejects.toThrow(/does not match its hash: deleted; the next export writes it again/);
+      await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2)).rejects.toThrow(/did not match its hash\. A chunk in the bucket did not match its name: it was deleted/);
       expect(bucket.objects.get(MANIFEST_KEY)).toBe(before); // no manifest published over it
       expect(bucket.objects.has(key)).toBe(false);
       await exportSnapshot(w.db, bucket, w.clock.now(), 2);
@@ -98,6 +101,103 @@ describe("export and restore (issues #24, #192)", () => {
       await restoreSnapshot(bucket, into, SCHEMA);
       expect(dumpAll(into)).toBe(dumpAll(w.db));
     }
+  });
+
+  test("an export only extends the history the bucket holds: from a database whose storage was lost it refuses, writing and deleting nothing", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const backup = dumpAll(w.db);
+    const before = JSON.stringify([...bucket.objects]);
+    // The object's storage lost: the factory starts on an empty database, with the same bucket.
+    const lost = await new World().start(0);
+    for (let i = 0; i < 2; i++) {
+      await expect(exportSnapshot(lost.db, bucket, lost.clock.now(), 2)).rejects.toMatchObject({ name: "ForeignHistory", message: expect.stringMatching(/^it holds events to seq \d, the backup to seq \d+\. This database is not the one that wrote the backup/) });
+      await lost.create(); // and it goes on making events
+    }
+    for (let i = 0; i < 12; i++) await lost.create(); // past the backup's seq: its events differ
+    await expect(exportSnapshot(lost.db, bucket, lost.clock.now(), 2)).rejects.toThrow(/its events 1 to 2 differ from the backup's/);
+    expect(JSON.stringify([...bucket.objects])).toBe(before);
+    const into = memory();
+    await restoreSnapshot(bucket, into, SCHEMA);
+    expect(dumpAll(into)).toBe(backup);
+    expect(faultAction({ class: "export-failed", detail: { error: "ForeignHistory" } })).toBe(EXPORT_REFUSALS.ForeignHistory);
+  });
+
+  test("a database restored from the latest export goes on exporting to it; one restored from an older export refuses", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const older = bucket.copy();
+    await w.create();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    // From the latest: the same history, so it continues, and its next export restores to it.
+    const latest = memory();
+    await restoreSnapshot(bucket, latest, SCHEMA);
+    const go = new World(latest);
+    go.restart();
+    await go.factory.start();
+    await go.create();
+    await exportSnapshot(latest, bucket, go.clock.now(), 2);
+    const back = memory();
+    await restoreSnapshot(bucket, back, SCHEMA);
+    expect(dumpAll(back)).toBe(dumpAll(latest));
+    // From the older one: refused while behind, and refused once it has gone past with other events.
+    const old = memory();
+    await restoreSnapshot(older, old, SCHEMA);
+    const stale = new World(old);
+    await stale.factory.start();
+    const kept = JSON.stringify([...bucket.objects]);
+    await expect(exportSnapshot(old, bucket, stale.clock.now(), 2)).rejects.toThrow(/holds events to seq \d+, the backup to seq/);
+    for (let i = 0; i < 3; i++) await stale.create();
+    await expect(exportSnapshot(old, bucket, stale.clock.now(), 2)).rejects.toThrow(/differ from the backup's/);
+    expect(JSON.stringify([...bucket.objects])).toBe(kept);
+  });
+
+  test("with no manifest before it, an export deletes nothing; an unreadable manifest refuses and says what to do", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    bucket.objects.set(`chunks/${"0".repeat(64)}.ndjson`, "a chunk no manifest names\n");
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    expect(bucket.objects.has(`chunks/${"0".repeat(64)}.ndjson`)).toBe(true);
+    expect(bucket.deletes).toEqual([]);
+    bucket.objects.set(MANIFEST_KEY, "{ cut");
+    const before = JSON.stringify([...bucket.objects]);
+    await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2)).rejects.toMatchObject({ name: "BadManifest" });
+    expect(JSON.stringify([...bucket.objects])).toBe(before);
+    expect(faultAction({ class: "export-failed", detail: { error: "BadManifest" } })).toMatch(/delete its manifest\.json: the next export writes a whole new snapshot and deletes no chunk/);
+  });
+
+  test("a row that lacks a column, or has one more, refuses, even in a chunk whose hash was made to match", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    for (const change of [(r: Record<string, unknown>) => { delete r.approval_no; }, (r: Record<string, unknown>) => { r.extra = 1; }]) {
+      const b = bucket.copy();
+      const m = JSON.parse(b.objects.get(MANIFEST_KEY)!) as Manifest;
+      const c = m.chunks.find((x) => x.table === "tickets")!;
+      const rows = b.objects.get(`chunks/${c.sha256}.ndjson`)!.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l));
+      for (const r of rows) change(r);
+      const body = rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+      const sha = createHash("sha256").update(body).digest("hex");
+      b.objects.set(`chunks/${sha}.ndjson`, body);
+      b.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.map((x) => (x === c ? { ...x, sha256: sha } : x)) }));
+      const into = memory();
+      await expect(restoreSnapshot(b, into, SCHEMA)).rejects.toThrow(/a row of tickets has the columns .*, the schema /);
+      expect(tablesOf(into)).toEqual([]);
+    }
+  });
+
+  test("a manifest's names are checked before they are used", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;
+    const asked: string[] = [];
+    const spy = { get: async (k: string) => (asked.push(k), bucket.get(k)) };
+    bucket.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: [{ ...m.chunks[0]!, sha256: "../../../etc/passwd" }] }));
+    await expect(restoreSnapshot(spy, memory(), SCHEMA)).rejects.toThrow(/names a chunk by something that is not a SHA-256/);
+    expect(asked).toEqual([MANIFEST_KEY]);
   });
 
   test("an export cut short at any write leaves the snapshot before it restorable, whole", async () => {
@@ -620,7 +720,11 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
     await w.create();
     const now = w.db.exec("SELECT COUNT(*) AS n FROM events")[0]!.n as number;
     await exportSnapshot(spyingDb, bucket, w.clock.now(), 4);
-    expect(eventReads).toEqual([now - Math.floor(events / 4) * 4]);
+    // The first and the last events chunk the manifest names, read to prove this database holds them, then the new ones.
+    const named = (JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest).chunks.filter((c) => c.table === "events");
+    expect(eventReads.slice(0, 2)).toEqual([4, (events % 4) || 4]);
+    expect(eventReads.slice(2)).toEqual([now - Math.floor(events / 4) * 4]);
+    expect(named.length).toBeGreaterThan(1);
   });
 
   test("runReadOnlySql streams durableSql.iterate lazily without materializing all rows (#168)", async () => {
