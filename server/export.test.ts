@@ -172,6 +172,12 @@ describe("export and restore (issues #24, #192)", () => {
     const headless = bucket.copy();
     headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory"), rows: { ...m.rows, factory: 0 } }));
     await refused(headless, /the export has no factory row/);
+    // A manifest without its row counts or its id counters.
+    for (const field of ["rows", "sequence"]) {
+      const bare = bucket.copy();
+      bare.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, [field]: undefined }));
+      await refused(bare, field === "rows" ? /does not say how many rows each table has/ : /does not hold the id counters/);
+    }
     // A manifest that lost an id counter, or holds one below the rows' largest id.
     const uncounted = bucket.copy();
     uncounted.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, sequence: m.sequence.filter((q) => q.name !== "runners") }));

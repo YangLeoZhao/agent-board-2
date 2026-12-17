@@ -200,12 +200,15 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
     await put(got.events);
     if (got.last === null) continue;
     for (const c of got.last.rest) await put(c);
-    for (const c of refs) {
-      if (fresh.has(chunkKey(c))) continue;
-      const body = await bucket.get(chunkKey(c));
-      if (body !== null && sha256(body) === c.sha256) continue;
-      if (body !== null) await bucket.delete(chunkKey(c));
-      throw new Error(`chunk ${c.sha256} (${c.table} from ${c.first}) in the bucket ${body === null ? "is gone" : "does not match its hash: deleted"}; the next export writes it again`);
+    // Read back 8 at a time: a chunk's worth of memory each, and the round trips overlapped.
+    const kept = refs.filter((c) => !fresh.has(chunkKey(c)));
+    for (let i = 0; i < kept.length; i += 8) {
+      await Promise.all(kept.slice(i, i + 8).map(async (c) => {
+        const body = await bucket.get(chunkKey(c));
+        if (body !== null && sha256(body) === c.sha256) return;
+        if (body !== null) await bucket.delete(chunkKey(c));
+        throw new Error(`chunk ${c.sha256} (${c.table} from ${c.first}) in the bucket ${body === null ? "is gone" : "does not match its hash: deleted"}; the next export writes it again`);
+      }));
     }
     const { seq, migration, rows, sequence } = got.last;
     const manifest: Manifest = { format: 2, seq, exported_at: now, migration, chunk_size: size, chunks: refs, rows, sequence };
@@ -238,6 +241,8 @@ export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = L
   const m = await readManifest(bucket);
   if (m === null) throw new Error(`no ${MANIFEST_KEY}: not an export, or one written before exports were snapshots (issue #192), which the commit before them restores`);
   if (m.format !== 2) throw new Error(`${MANIFEST_KEY} has format ${String(m.format)}, not 2`);
+  if (typeof m.rows !== "object" || m.rows === null || Object.values(m.rows).some((n) => !Number.isInteger(n))) throw new Error(`${MANIFEST_KEY} does not say how many rows each table has`);
+  if (!Array.isArray(m.sequence)) throw new Error(`${MANIFEST_KEY} does not hold the id counters`);
   if (m.migration !== latest) {
     throw new Error(`the export is at migration ${m.migration} and this code at ${latest}: restore it with a commit whose last migration in server/migrations.ts is ${m.migration}; the factory's next start migrates it`);
   }
@@ -293,7 +298,7 @@ export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
       if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
       into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
     }
-    if (s.counts !== undefined) {
+    if (s.counts !== undefined) { // a manifest's (readSnapshot requires them); a snapshot read whole has none
       for (const t of known) {
         const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
         if (n !== s.counts[t]) throw new Error(`${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}: a chunk is missing from it`);
