@@ -334,6 +334,11 @@ describe("export and restore (issues #24, #192)", () => {
     const forgot = bucket.copy();
     forgot.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs") }));
     await refused(forgot, /manifest\.json counts 1 rows of jobs, its chunks hold 0/);
+    // One that leaves a table out entirely, its chunks and its count.
+    const { jobs: _, ...rest } = m.rows;
+    const without = bucket.copy();
+    without.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs"), rows: rest }));
+    await refused(without, /the manifest does not count jobs/);
     await expect(restoreSnapshot(bucket, w.db, SCHEMA)).rejects.toThrow(/not empty/);
   });
 

@@ -378,10 +378,12 @@ export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
       if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
       into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
     }
-    if (s.counts !== undefined) { // a manifest's (readSnapshot requires them); a snapshot read whole has none
+    // A manifest counts every table of the schema (an empty one as 0): one it leaves out entirely
+    // would otherwise restore empty. A snapshot read whole (scripts/e2e/replay.ts) has no counts.
+    if (s.counts !== undefined) {
       for (const t of known) {
         const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
-        if (n !== s.counts[t]) throw new Error(`${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}: a chunk is missing from it`);
+        if (n !== s.counts[t]) throw new Error(s.counts[t] === undefined ? `the manifest does not count ${t}` : `${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}`);
       }
     }
     if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
