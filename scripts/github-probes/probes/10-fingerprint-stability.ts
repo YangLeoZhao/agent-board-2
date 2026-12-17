@@ -1,8 +1,13 @@
-import { diffFingerprint } from "../../../server/github/fingerprint.ts";
+import { diffFingerprint, EMPTY_SETTLE_MS } from "../../../server/github/fingerprint.ts";
 import { type Json, must } from "../github.ts";
 import { type Probe, branch, land, mainSha, poll, readText, verdict, write } from "../sandbox.ts";
 
 const PATH = "probes/probe-10.txt";
+
+const mergeBase = (body: Json): string | null => {
+  const sha = (body as { merge_base_commit?: { sha?: unknown } }).merge_base_commit?.sha;
+  return typeof sha === "string" ? sha : null;
+};
 
 const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i + 1));
 
@@ -20,12 +25,15 @@ export const probe: Probe = {
     // Every comparison here holds the branch's change, so an empty one is read again, for up to two minutes.
     // How long each took, and what the first empty answer said besides its files, is recorded: the factory's
     // adapter refuses an empty compare until it has stayed empty for EMPTY_SETTLE_MS (server/github/fingerprint.ts).
+    // #201: a lag that reaches that window fails the run, as does an empty answer naming a merge base other than
+    // the one the caught-up answer names: the adapter vouches for an empty diff by that merge base's tree.
     const lag: Json[] = [];
     const compare = async (base = "main", head = b.name) => {
       const start = ctx.clock.now();
       let reads = 0;
       let missing = 0; // answers with no `files` array: not an empty diff, recorded apart
       let empty: Json = null;
+      const emptyBases: (string | null)[] = []; // the merge base each empty answer names
       const bound = 2 * ctx.time.minute;
       const r = await poll(
         ctx.clock,
@@ -33,7 +41,8 @@ export const probe: Probe = {
           const body = must(await ctx.builder.compare(base, head), 200).body;
           reads++;
           if (!Array.isArray(body.files)) missing++;
-          else if (body.files.length === 0 && empty === null) {
+          else if (body.files.length === 0) emptyBases.push(mergeBase(body));
+          if (Array.isArray(body.files) && body.files.length === 0 && empty === null) {
             empty = { status: body.status ?? null, ahead_by: body.ahead_by ?? null, behind_by: body.behind_by ?? null, total_commits: body.total_commits ?? null };
           }
           return body;
@@ -46,7 +55,9 @@ export const probe: Probe = {
       if (!r.done) throw new Error(`compare ${base}...${head} still had no files after ${waited / 1000}s and ${reads} reads`);
       // poll judges an answer before its deadline: files that came only after the bound did not come within it.
       if (waited > bound) throw new Error(`compare ${base}...${head} caught up only after ${waited / 1000}s, past the ${bound / 1000}s bound`);
-      lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty, missing_files: missing });
+      const truth = mergeBase(r.value);
+      const wrong = emptyBases.filter((m) => m !== null && m !== truth).length;
+      lag.push({ compare: base === "main" ? "by-name" : "by-sha", reads, waited_ms: waited, first_empty: empty, missing_files: missing, wrong_merge_base: wrong });
       return r.value;
     };
     // The factory compares main's SHA with the head's: whether that lags too, right after the push.
@@ -69,7 +80,9 @@ export const probe: Probe = {
     await write(ctx, b.name, PATH, edited);
     const changed = await compare();
     const fp = [before, after, changed].map(diffFingerprint);
-    return verdict(fp[0] !== null && fp[0] === fp[1] && fp[1] !== fp[2], {
+    const within = lag.every((l) => (l as { waited_ms: number }).waited_ms < EMPTY_SETTLE_MS);
+    const wrongBase = lag.some((l) => (l as { wrong_merge_base: number }).wrong_merge_base > 0);
+    return verdict(fp[0] !== null && fp[0] === fp[1] && fp[1] !== fp[2] && within && !wrongBase, {
       updated_head: update.body.sha,
       before: fp[0],
       after_update: fp[1],
@@ -78,6 +91,10 @@ export const probe: Probe = {
       near_edit_head: nearUpdate.body.sha,
       after_change: fp[2],
       compare_lagged: lag.some((l) => l.reads !== 1),
+      settle_window_ms: EMPTY_SETTLE_MS,
+      lag_within_window: within,
+      wrong_merge_base_seen: wrongBase,
+      files_missing_seen: lag.some((l) => (l as { missing_files: number }).missing_files > 0),
       lag,
     });
   },

@@ -420,7 +420,7 @@ describe("GitHubAdapter.updateBranch", () => {
     expect(ans.observation.head_sha).toBe(HEAD_SHA);
   });
 
-  test("retry after lost response answers updated only when HEAD is web-flow merge of (head_sha, main_sha) with non-null diff_fp", async () => {
+  test("retry after lost response answers updated only when HEAD is web-flow merge of (head_sha, main_sha), fingerprinted or not (#201)", async () => {
     const { adapter, mock } = await setup();
     mock.pr.head_sha = UPDATED_SHA;
     mock.pr.behind_by = 0;
@@ -438,11 +438,13 @@ describe("GitHubAdapter.updateBranch", () => {
     const wrongParent = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
     expect(wrongParent.outcome).toBe("error");
 
-    // Web-flow commit with null diff_fp (binary/truncated file with no patch) -> rejected as error
+    // #201: web-flow commit whose reading has no fingerprint (a truncated file, or a compare lagging past the
+    // window) -> still updated: step reads an unfingerprinted diff as a plain reading, and no retry is spent.
     mock.pr.head_sha = UPDATED_SHA;
     mock.compareFiles = [{ filename: "bin.dat", status: "modified" }];
     const nullFp = await adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA });
-    expect(nullFp.outcome).toBe("error");
+    expect(nullFp.outcome).toBe("updated");
+    expect(nullFp.sha).toBe(UPDATED_SHA);
     expect(nullFp.observation.diff_fp).toBe(null);
 
     expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);

@@ -522,6 +522,7 @@ export interface Config {
     sweep_active_s: number;
     sweep_job_s: number;
     wait_owner_s: number;
+    wait_unverified_s: number; // optional in the file, default 300 (core/config.ts); #201
     wait_approve_s: number;
     no_runner_s: number;
     stuck_s: number;

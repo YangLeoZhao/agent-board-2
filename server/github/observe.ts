@@ -13,7 +13,7 @@ import {
   parseCodeowners,
   type CodeownersRule,
 } from "./codeowners.ts";
-import { diffFingerprint, EmptyCompares, type CompareFile, type CompareResponse } from "./fingerprint.ts";
+import { diffFingerprint, listUnverified, EmptyCompares, type CompareFile, type CompareResponse } from "./fingerprint.ts";
 
 export interface GitHubObserverConfig {
   readonly owner: string;
@@ -133,9 +133,14 @@ export class GitHubObserver {
   // A real empty diff, by trees (immutable, so they cannot lag): the head's is the tree of the merge base
   // the compare names for exactly main_sha...head_sha. Main's tree alone proves nothing: equal trees reached
   // from an older merge base leave the PR's own diff non-empty. A merge base that is the head vouches for nothing.
+  // Nor does a lookup that fails (#201): the window runs, so one that keeps failing ends unverified, not refused for ever.
   private async vouchedEmpty(head: Sha, base: string | undefined): Promise<boolean> {
     if (typeof base !== "string" || base === "" || base === head) return false;
-    return (await this.treeOf(head)) === (await this.treeOf(base));
+    try {
+      return (await this.treeOf(head)) === (await this.treeOf(base));
+    } catch {
+      return false;
+    }
   }
 
   // A commit's tree: immutable, so read once.
@@ -223,8 +228,8 @@ export class GitHubObserver {
     if (verdict === "wait") throw new GitHubApiError("GET", comparePath, 200, "compare not caught up: no files");
     // Unverified: nothing proves the diff. No fingerprint, so no review or owner approval matches it, and
     // the owner lane held, so the owner gate stays shut until a reading can say what the PR changes.
-    // An answer with no `files` array says nothing about the diff either: unverified too.
-    const unverified = verdict === "unverified" || !Array.isArray(compare.files);
+    // So is an answer whose file list is missing or cut (fingerprint.ts listUnverified).
+    const unverified = verdict === "unverified" || listUnverified(compare);
     const diff_fp = unverified ? null : diffFingerprint(compare);
     // Include `previous_filename` on renames so moving a file out of an owner path still counts.
     const files = [

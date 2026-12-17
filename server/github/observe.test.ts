@@ -387,6 +387,23 @@ describe("server/github/observe", () => {
     expect(r.owner_review).toBeNull();
   });
 
+  // #201: an owner path past the cut is unseen, so a cut list holds the owner lane, flagged or at the cap.
+  test.each([
+    ["flagged truncated", { truncated: true, files: [{ status: "modified", filename: "src/a.ts", patch: "@@ -1 +1 @@\n-a\n+b" }] }],
+    ["at 300 files", { files: Array.from({ length: 300 }, (_, i) => ({ status: "modified", filename: `src/f${i}.ts`, patch: "@@ -1 +1 @@\n-a\n+b" })) }],
+  ])("a compare %s with no owner path seen holds the owner lane", async (_, compare) => {
+    const { auth } = makeServer(
+      basePrRoutes({
+        "GET /repos/o/r/compare/main000...head111": { body: { behind_by: 0, ...compare } },
+        "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": { body: "/owned/ @YangLeoZhao\n" },
+      }),
+    );
+    const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
+    expect(r.diff_fp).toBeNull();
+    expect(r.owner_lane).toBe(true);
+    expect(r.owner_review).toBeNull();
+  });
+
   // #195: GitHub's compare can answer 200 with no files before it has caught up with a push.
   describe("an empty compare on an open PR whose head is not main's", () => {
     // The head's and main's trees: different unless the test says otherwise.
@@ -437,6 +454,21 @@ describe("server/github/observe", () => {
     test("a merge base that is the head itself vouches for nothing", async () => {
       const obs = observer(emptyRoutes({ behind_by: 0, files: [], merge_base_commit: { sha: "head111" } }), { t: 0 });
       await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+    });
+
+    // #201: a tree lookup that keeps failing vouches for nothing, so the window runs and ends unverified,
+    // never refused for ever (a merge call or branch update waits on its reading); one that recovers vouches.
+    test("a tree lookup that keeps failing ends unverified past the window, and vouches once it answers", async () => {
+      const clock = { t: 0 };
+      const routes: Routes = emptyRoutes({ behind_by: 0, files: [], merge_base_commit: { sha: "base000" } });
+      let failing = true;
+      routes["GET /repos/o/r/git/commits/base000"] = () => (failing ? { status: 404, body: { message: "Not Found" } } : { body: { tree: { sha: "tree-head" } } });
+      const obs = observer(routes, clock);
+      await expect(obs.observePr(42)).rejects.toThrow(/compare not caught up/);
+      clock.t += EMPTY_SETTLE_MS;
+      expect(await obs.observePr(42)).toMatchObject({ diff_fp: null, owner_lane: true, owner_review: null });
+      failing = false;
+      expect(await obs.observePr(42)).toMatchObject({ diff_fp: EMPTY_DIFF_FP, owner_lane: false });
     });
 
     // Leo, round 3: main's tree is not the PR's base. Head and main may reach one tree from an older merge

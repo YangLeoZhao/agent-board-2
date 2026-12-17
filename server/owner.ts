@@ -104,7 +104,13 @@ function seenRunners(db: Sql, now: Ts): RunnerRow[] {
 
 function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly RunnerRow[]) {
   const job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
-  return { ...t, waiting: waitingOn(t, f, job, seen) };
+  const w = waitingOn(t, f, job, seen);
+  // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
+  const unverified = t.phase === "owner" && db.exec(
+    "SELECT 1 FROM faults WHERE class = 'wait-owner' AND subject = ? AND resolved_seq IS NULL AND json_extract(detail, '$.reason') = 'diff-unverified'",
+    [`T${t.id}`],
+  ).length > 0;
+  return { ...t, waiting: unverified ? { ...w, detail: "diff-unverified" } : w };
 }
 
 function events(db: Sql, where: string, params: readonly (number | string)[]) {

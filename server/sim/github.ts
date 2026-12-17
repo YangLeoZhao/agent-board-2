@@ -9,7 +9,8 @@ import type {
   ChangedFile, EffectPayloads, EventPayloads, GitHubGrant, Hash, JobKind,
   Observation, ObservedCiState, Sha, TicketId, Ts,
 } from "../../core/types.ts";
-import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS, EmptyCompares } from "../github/fingerprint.ts";
+import { updateMade } from "../github/calls.ts";
+import { EMPTY_DIFF_FP, EMPTY_SETTLE_MS, EmptyCompares, listUnverified } from "../github/fingerprint.ts";
 import type { Rng } from "./rng.ts";
 
 // A failure the simulation injects: GitHub failing, an outage, a lost answer, a restart. Any
@@ -39,6 +40,7 @@ export interface SimPr {
   owner_lane: boolean;
   owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
+  truncated?: boolean; // #201: GitHub cuts its compare file list before the owner path
 }
 
 export interface MergedTreeRecord {
@@ -105,12 +107,16 @@ export class SimGitHub implements GitHubPort {
   // Both, and the near edit of a branch update, also come in the drain: each is bounded, so it still settles.
   compareLagRate = 0.4;
   emptyDiffRate = 0.04;
+  // #201: an owner-lane push whose compare GitHub cuts (300 files or more) before the owner path.
+  truncatedRate = 0.25;
   readonly compareLagMs = EMPTY_SETTLE_MS / 2;
   private readonly compareLag = new Map<Sha, Ts>(); // by head: until when its compare answers with no files
   private readonly lagging = new Set<number>(); // PRs whose compare lags after each new head
   private readonly empties = new EmptyCompares(); // the adapter's (server/github/observe.ts)
   // How often each fired, for the run's counts: a move that never fires tests nothing.
-  readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
+  readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
+  // UpdateKept (#201): branch updates GitHub made that the adapter's decision answered `error`.
+  readonly updatesAnsweredError: string[] = [];
   // ReadsBound: when each `main...head` was first refused. Past the settling window a refusal is a reading for ever.
   private readonly refusedSince = new Map<string, Ts>();
   readonly readsUnbounded: string[] = [];
@@ -269,6 +275,12 @@ export class SimGitHub implements GitHubPort {
       return { ...o, diff_fp: null, files: [], owner_lane: true, owner_review: null };
     }
     if (verdict === "empty") this.compareCounts.vouched++;
+    if (pr.truncated === true && !lagging) {
+      // The cut list shows only the files before the owner path; the adapter's rule decides the lane.
+      const seen = pr.files.filter((f) => f.startsWith("src/"));
+      this.compareCounts.truncated++;
+      return { ...o, diff_fp: null, files: seen, owner_lane: listUnverified({ truncated: true, files: [] }), owner_review: null };
+    }
     return lagging ? { ...o, diff_fp: EMPTY_DIFF_FP, files: [], owner_lane: false, owner_review: null } : o;
   }
 
@@ -387,7 +399,15 @@ export class SimGitHub implements GitHubPort {
     this.writeFails(key, pr.pr_number);
     const done = this.updatedFrom.get(pr.head_sha);
     if (pr.state === "open" && !pr.merged && done?.head === effect.head_sha && done.main === effect.main_sha) {
-      return { outcome: "updated", sha: pr.head_sha, observation: this.reading(pr) };
+      // A retry finds the update made: the adapter's own decision (calls.ts updateMade), on a reading that a
+      // compare lag past the window leaves unverified.
+      const reading = this.reading(pr);
+      if (updateMade(effect, reading, { githubCreated: true, parents: [done.head, done.main] })) {
+        if (reading.diff_fp === null) this.compareCounts.updateKeptUnverified++;
+        return { outcome: "updated", sha: pr.head_sha, observation: reading };
+      }
+      this.updatesAnsweredError.push(`PR #${pr.pr_number}: the update to ${pr.head_sha} was made, and answered error`);
+      return { outcome: "error", sha: null, observation: reading };
     }
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
       return { outcome: "error", sha: null, observation: this.reading(pr) };
@@ -470,8 +490,12 @@ export class SimGitHub implements GitHubPort {
     this.fpOfHead.set(headSha, diffFp);
     const ownerLane = !empty && (opts.ownerLane ?? false);
     const files = empty ? [] : ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
+    const truncated = ownerLane && this.chaos && this.rng.bool(this.truncatedRate);
     const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
 
+    // The real runner (runner/job.ts) pushes the branch and reports the PR it was given, open or not; it opens
+    // one only when given none. A closed PR does not follow its branch (#201: seed 9608 at b7c03a0 opened one).
+    if (existing !== undefined && existing.state !== "open") return { pr_number: existing.pr_number, head_sha: headSha };
     let pr: SimPr;
     if (existing !== undefined && existing.state === "open") {
       pr = existing;
@@ -480,6 +504,7 @@ export class SimGitHub implements GitHubPort {
       pr.diff_fp = diffFp;
       pr.files = files;
       pr.owner_lane = ownerLane;
+      pr.truncated = truncated;
       pr.owner_review = null; // §10.1: approvals dismissed on new commits
       pr.ci = { sha: headSha, state: "pending", runs: [++this.runSeq] };
     } else {
@@ -498,6 +523,7 @@ export class SimGitHub implements GitHubPort {
         owner_lane: ownerLane,
         owner_review: null,
         ci: { sha: headSha, state: "pending", runs: [++this.runSeq] },
+        truncated,
       };
       this.prs.set(prNum, pr);
       this.prByTicket.set(ticketId, prNum);

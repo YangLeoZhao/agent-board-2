@@ -784,7 +784,7 @@ stack alerts.
 | `parked` | a ticket parks | it is approved again or archived |
 | `halted` | the factory halts for any reason but `owner` or `invariant` (an invariant halt raises `invariant` alone: one cause, one alert) | the owner resumes |
 | `invariant` | a spec invariant was false after `step` | the owner resumes |
-| `wait-owner` | a ticket has been in `owner` for 4 hours | it leaves `owner` |
+| `wait-owner` | a ticket has been in `owner` for 4 hours, or for `wait_unverified_s` (optional, default 300 s) with no reading able to vouch for its diff (reason `diff-unverified`, #201) | it leaves `owner`, or that diff is vouched for |
 | `wait-approve` | a ticket has been in `hold` for 24 hours | it leaves `hold` |
 | `no-runner` | a job has been queued for 10 minutes with no runner seen | a runner asks for work |
 | `model-account` | a runner reports itself limited | that runner asks for work without `limited` |
