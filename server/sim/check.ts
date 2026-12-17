@@ -619,7 +619,7 @@ export class SnapshotChecker {
       const live = this.bucket.puts.slice(from).includes(MANIFEST_KEY) ? dumpAll(db) : this.published;
       if (dumpAll((await this.restored(seed, step)).db) !== live) fail(seed, step, "SnapshotRestore", "an export cut short left no whole snapshot to restore");
     }
-    await exportSnapshot(db, this.bucket, now, this.size);
+    await exportSnapshot(db, this.bucket, now, this.size).catch((err: Error) => fail(seed, step, "SnapshotExport", `the export failed: ${err.message}`));
     const back = await this.restored(seed, step);
     this.published = dumpAll(db);
     if (dumpAll(back.db) !== this.published) fail(seed, step, "SnapshotRestore", `the restore differs from the live tables at seq ${back.seq}`);

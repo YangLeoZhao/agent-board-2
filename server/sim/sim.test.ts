@@ -173,10 +173,10 @@ const PLANTS: readonly Plant[] = [
   ["an export leaving out a column (an effect that ran restored as pending)", "server/export.ts",
     [["const body = rows.map((r) => `${JSON.stringify(r)}\\n`).join(\"\");", "const body = rows.map((r) => `${JSON.stringify(table === \"effects\" ? { ...r, state: undefined } : r)}\\n`).join(\"\");"]],
     /^SnapshotRestore: the restore differs/, 5, 1],
-  ["an export chunk stored by its place, so written over in place", "server/export.ts",
+  ["an export chunk stored by its place, so written over in place (the export's read-back refuses it)", "server/export.ts",
     [["const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;",
       "const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${(c as ChunkRef).table}-${(c as ChunkRef).first}.ndjson`;"]],
-    /^SnapshotRestore/, 5, 1],
+    /^Snapshot(Restore|Export)/, 5, 1],
 ];
 
 function sim(dir: string, ...args: string[]): string {
