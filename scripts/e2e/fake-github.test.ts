@@ -182,5 +182,7 @@ test("a merge through the API of a head that conflicts with main is answered wit
   expect(r.status).toBe(405);
   expect(gh.branchSha("main")).toBe(main);
   expect(() => gh.mergeOutside(p.number)).toThrow(/conflicts with main/);
+  // Leo's own merge is held to the rules: behind main, it is refused before any merge is tried (#207).
+  expect(() => gh.mergeAsPerson(p.number)).toThrow(/GitHub refuses the person's merge: 405/);
   expect((await api(REVIEWER, "GET", `/pulls/${p.number}`)).status).toBe(200);
 });

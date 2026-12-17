@@ -18,6 +18,7 @@ export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
 const WRANGLER = "wrangler@4.116.0";
 const PROBES_REPO = "YangLeoZhao/agent-board-2";
+export const PROBES_STALE_MS = 3 * 60 * 60 * 1000;
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -94,11 +95,25 @@ export class RealWorld implements World {
   // rehearsal moves the main they merge into (#207). A run of that workflow not completed, or a probe's
   // branch (`probe/<run>/...`) with a pull request open, is the probes running: the rehearsal does not
   // start. scripts/github-probes/run.ts refuses the other way round.
-  probesRunning(): string | null {
-    const runs = Number(this.gh([`repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq", '[.workflow_runs[] | select(.status != "completed")] | length']));
-    const prs = Number(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq", '[.[] | select(.head.ref | startswith("probe/"))] | length']));
-    return runs + prs === 0 ? null
-      : `e2e: the probes are running against the sandbox (${runs} probes workflow runs not completed, ${prs} probe pull requests open); start the rehearsal once they end`;
+  // A run or pull request older than PROBES_STALE_MS (the workflow's own timeout is 150 minutes) is left over
+  // from a cancelled or stuck run: reported, with the command that clears it, but it does not block.
+  probesRunning(now = Date.now()): { refuse: string | null; stale: string | null } {
+    const runs: { id: number; status: string; created_at: string }[] = JSON.parse(this.gh([`repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq",
+      '[.workflow_runs[] | select(.status != "completed") | {id, status, created_at}]']) || "[]");
+    const prs: { number: number; ref: string; updated_at: string }[] = JSON.parse(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq",
+      '[.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]']) || "[]");
+    const fresh = (at: string) => now - Date.parse(at) < PROBES_STALE_MS;
+    const run = (r: (typeof runs)[number]) => `run ${r.id} (${r.status} since ${r.created_at}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
+    const pr = (p: (typeof prs)[number]) => `#${p.number} ${p.ref} (updated ${p.updated_at}; clear: gh api -X PATCH repos/${this.o.repo}/pulls/${p.number} -f state=closed)`;
+    const [liveRuns, livePrs] = [runs.filter((r) => fresh(r.created_at)), prs.filter((p) => fresh(p.updated_at))];
+    const [oldRuns, oldPrs] = [runs.filter((r) => !fresh(r.created_at)), prs.filter((p) => !fresh(p.updated_at))];
+    const list = (rs: typeof runs, ps: typeof prs) => [...rs.map(run), ...ps.map(pr)].join("; ");
+    return {
+      refuse: liveRuns.length + livePrs.length === 0 ? null
+        : `e2e: the probes are running against the sandbox: ${list(liveRuns, livePrs)}. Start the rehearsal once they end.`,
+      stale: oldRuns.length + oldPrs.length === 0 ? null
+        : `e2e: left over from probes runs over ${PROBES_STALE_MS / 3_600_000} hours old, not counted as running: ${list(oldRuns, oldPrs)}`,
+    };
   }
 
   // Main's review rules, read as Leo (an admin): whether GitHub keeps an approval across a branch update
@@ -120,6 +135,9 @@ export class RealWorld implements World {
 
   async approvePr(pr: number, sha: string): Promise<void> {
     this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${sha}`]);
+  }
+  async updatePr(pr: number): Promise<void> {
+    this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/update-branch`]);
   }
   async closePr(pr: number): Promise<void> {
     this.gh(["-X", "PATCH", `repos/${this.o.repo}/pulls/${pr}`, "-f", "state=closed"]);

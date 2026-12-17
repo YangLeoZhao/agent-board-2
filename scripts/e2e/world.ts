@@ -27,6 +27,8 @@ export interface World {
   // which the factory does not count for the new head.
   approvePr(pr: number, sha: string): Promise<void>;
   closePr(pr: number): Promise<void>;
+  // GitHub's "update branch" on the PR, as Leo: main merged into its branch.
+  updatePr(pr: number): Promise<void>;
   mergePr(pr: number): Promise<string>;
   mainSha(): Promise<string>;
 

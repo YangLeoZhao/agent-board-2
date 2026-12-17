@@ -44,9 +44,9 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ];
   const kept = ownerAsks(log(true), "h2");
-  expect(kept).toEqual({ updates: ["kept"], toOwner: 2, ownerApprove: 2, unexplained: 1, dismissed: 0, pushed: 0, approvedAtMerge: true });
+  expect(kept).toMatchObject({ updates: ["kept"], toOwner: 2, ownerApprove: 2, unexplained: 1, endings: 0, approvalOnMergedHead: true });
   const dismissed = ownerAsks(log(false), "h2");
-  expect(dismissed).toMatchObject({ updates: ["dismissed"], toOwner: 2, unexplained: 0, dismissed: 1, approvedAtMerge: true });
+  expect(dismissed).toMatchObject({ updates: ["dismissed"], toOwner: 2, unexplained: 0, endings: 1, ended: { dismissedUpdate: 1 }, approvalOnMergedHead: true });
   // Muse's counterexample: an update before any approval dismissed nothing, so it explains no ask. The second ask
   // follows a person's push; the third follows nothing and is unexplained.
   const early = ownerAsks([
@@ -55,7 +55,7 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("PrObserved", ["OwnerApprove"], read("h3", true)), e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h3", true)),
     e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ], "h3");
-  expect(early).toMatchObject({ updates: ["no-approval"], toOwner: 3, dismissed: 0, pushed: 1, unexplained: 1 });
+  expect(early).toMatchObject({ updates: ["no-approval"], toOwner: 3, endings: 1, ended: { otherPush: 1 }, unexplained: 1 });
   // A refused merge that found the approval dismissed (core/step.test.ts) and a revoke on a plain reading are
   // dismissals too, and an update after one, with no approval standing, dismisses nothing more.
   const refused = ownerAsks([
@@ -63,15 +63,26 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("MergeAnswered", ["MergeError", "OwnerRevoke", "ToOwner"], { outcome: "refused", observation: read("h1", false) }),
     e("PrObserved", ["OwnerApprove"], read("h1", true)), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ], "h1");
-  expect(refused).toMatchObject({ toOwner: 2, ownerApprove: 2, dismissed: 1, unexplained: 0, approvedAtMerge: true });
+  expect(refused).toMatchObject({ toOwner: 2, ownerApprove: 2, ended: { revoked: 1 }, unexplained: 0, approvalOnMergedHead: true });
   const revoked = ownerAsks([
     e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h1", true)), e("PrObserved", ["OwnerRevoke"], read("h1", false)),
     e("BranchAnswered", ["UpdateBranch"], { observation: read("h2", false) }), e("PrObserved", ["ToOwner"]),
     e("PrObserved", ["OwnerApprove"], read("h2", true)), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ], "h2");
   expect(revoked).toMatchObject({ updates: ["no-approval"], toOwner: 2, dismissed: 1, unexplained: 0 });
+  // Each other way core clears owner_ok (core/ticket.ts) explains the next ask: a person's push, a lane
+  // change, and a conflicting update whose rework pushes a new head (the update itself ends nothing).
+  const after = (...between: any[]) => ownerAsks([
+    e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h1", true)), ...between,
+    e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h9", true)), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
+  ], "h9");
+  expect(after(e("PrObserved", ["OtherPush"], read("h2", false)))).toMatchObject({ ended: { otherPush: 1 }, unexplained: 0 });
+  expect(after(e("PrObserved", ["OwnerLaneChange"]))).toMatchObject({ ended: { laneChange: 1 }, unexplained: 0 });
+  expect(after(e("BranchAnswered", ["UpdateBranch"], { outcome: "conflict", observation: read("h1", true) }), e("JobReported", ["BuildPush"])))
+    .toMatchObject({ updates: ["conflict"], ended: { rebuilt: 1 }, unexplained: 0 });
+  expect(after(e("BranchAnswered", ["UpdateBranch"], { outcome: "conflict", observation: read("h1", true) }))).toMatchObject({ endings: 0, unexplained: 1 });
   // Merged while the only reading of the merged head showed no approval.
-  expect(ownerAsks(log(false).slice(0, 3).concat(log(false).slice(5)), "h2").approvedAtMerge).toBe(false);
+  expect(ownerAsks(log(false).slice(0, 3).concat(log(false).slice(5)), "h2").approvalOnMergedHead).toBe(false);
 });
 
 test("the owner about to act waits; a ticket the factory is moving waits its patience out", async () => {

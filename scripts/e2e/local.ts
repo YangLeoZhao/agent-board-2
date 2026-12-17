@@ -165,11 +165,14 @@ export class LocalStack implements World {
   async approvePr(pr: number, sha: string): Promise<void> {
     this.gh.approveAsOwner(pr, sha);
   }
+  async updatePr(pr: number): Promise<void> {
+    this.gh.updateFromMain(pr);
+  }
   async closePr(pr: number): Promise<void> {
     this.gh.closePr(pr);
   }
   async mergePr(pr: number): Promise<string> {
-    return this.gh.mergeOutside(pr);
+    return this.gh.mergeAsPerson(pr);
   }
   async mainSha(): Promise<string> {
     return this.gh.branchSha("main")!;

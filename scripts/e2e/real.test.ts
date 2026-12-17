@@ -23,6 +23,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("a\n");
   await w.approvePr(7, "c0ffee");
   await w.closePr(7);
+  await w.updatePr(7);
   await w.mergePr(7);
   expect(calls).toEqual([
     `git -C ${clone} fetch -q origin +refs/heads/factory/T3-1:refs/remotes/origin/factory/T3-1`,
@@ -33,23 +34,30 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
     `git -C ${clone} rev-parse HEAD`,
     "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE -f commit_id=c0ffee",
     "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/update-branch",
     "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash --jq .sha",
   ]);
 });
 
-test("the rehearsal does not start while the probes run in the same sandbox (#207)", () => {
-  const answers = (runs: string, prs: string) => new RealWorld({
+test("the rehearsal does not start while the probes run in the same sandbox, and names what is stale (#207)", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const answers = (runs: unknown[], prs: unknown[]) => new RealWorld({
     url: "u", token: "t", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}", log: () => {},
-    exec: (_cmd, args) => (calls.push(args.join(" ")), args.some((a) => a.includes("workflow_runs")) ? runs : prs),
+    exec: (_cmd, args) => (calls.push(args.join(" ")), JSON.stringify(args.some((a) => a.includes("workflow_runs")) ? runs : prs)),
   });
   calls.length = 0;
-  expect(answers("0", "0").probesRunning()).toBeNull();
+  expect(answers([], []).probesRunning(now)).toEqual({ refuse: null, stale: null });
   expect(calls).toEqual([
-    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed")] | length',
-    'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/"))] | length',
+    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed") | {id, status, created_at}]',
+    'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]',
   ]);
-  expect(answers("1", "0").probesRunning()).toMatch(/^e2e: the probes are running against the sandbox \(1 probes workflow runs/);
-  expect(answers("0", "2").probesRunning()).toMatch(/2 probe pull requests open/);
+  const live = answers([{ id: 51, status: "in_progress", created_at: "2026-12-17T11:30:00Z" }], [{ number: 9, ref: "probe/x/04", updated_at: "2026-12-17T11:50:00Z" }]).probesRunning(now);
+  expect(live.refuse).toBe("e2e: the probes are running against the sandbox: run 51 (in_progress since 2026-12-17T11:30:00Z; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); "
+    + "#9 probe/x/04 (updated 2026-12-17T11:50:00Z; clear: gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/9 -f state=closed). Start the rehearsal once they end.");
+  // A queued run and a pull request a cancelled run left open, both over 3 hours old: stale, not running.
+  const old = answers([{ id: 50, status: "queued", created_at: "2026-12-17T08:00:00Z" }], [{ number: 8, ref: "probe/y/06", updated_at: "2026-12-16T20:00:00Z" }]).probesRunning(now);
+  expect(old.refuse).toBeNull();
+  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(queued .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
 });
 
 test("main's review rules are read as Leo, for the run's log (#207)", () => {

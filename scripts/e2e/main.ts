@@ -50,8 +50,9 @@ async function main(): Promise<number> {
     log: (l) => (console.log(l), appendFileSync(logFile, `${l}\n`)),
   });
   const probes = w.probesRunning();
-  if (probes !== null) {
-    w.log(probes);
+  if (probes.stale !== null) w.log(probes.stale);
+  if (probes.refuse !== null) {
+    w.log(probes.refuse);
     return 1;
   }
   const rules = w.reviewRules();

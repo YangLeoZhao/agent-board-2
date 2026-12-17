@@ -142,18 +142,18 @@ describe("06 a branch update and an approval", () => {
     expect(a.submitted_at).toMatch(/^2026-/);
     expect(a.commit_id).not.toBe(o.observed.approved_at);
   });
-  test("a review decision GraphQL could not read stops the probe; a null decision is recorded as one", async () => {
+  test("a review decision GraphQL could not read is recorded in its case, apart from a null decision", async () => {
     const gql = (body: unknown) => (req: { method: string; path: string }) => (req.method === "POST" && req.path === "/graphql" ? { status: 200, body } : undefined);
     for (const body of [{ errors: [{ message: "Something went wrong" }] }, { data: { repository: { pullRequest: null } } }]) {
-      const s = await fakeSandbox({}, gql(body));
-      try {
-        await expect(probe(6).run(s.ctx)).rejects.toThrow(/the review decision of #\d+ was not read/);
-      } finally {
-        await s.close();
+      const o = await run(6, {}, gql(body));
+      expect(o.status).toBe("answered");
+      for (const c of ["api_update", "api_update_near", "git_merge", "content_push"]) {
+        expect(o.observed[c]).toMatchObject({ review_decision: null, review_decision_error: expect.stringMatching(/^not read: /) });
       }
+      expect(o.observed.api_update).toMatchObject({ state: "APPROVED", on_head: true }); // the rest of the case stands
     }
     const o = await run(6, {}, gql({ data: { repository: { pullRequest: { reviewDecision: null } } } }));
-    expect(o.observed).toMatchObject({ api_update: { review_decision: null }, content_push: { review_decision: null } });
+    expect(o.observed).toMatchObject({ api_update: { review_decision: null, review_decision_error: null } });
   });
   test("records that the approval was dismissed", async () =>
     expect(await run(6, { updateDismisses: true })).toMatchObject({

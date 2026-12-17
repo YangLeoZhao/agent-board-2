@@ -280,6 +280,13 @@ export class FakeGitHub {
     this.emit("pull_request_review", { action: "submitted", pull_request: this.pullJson(p) });
   }
 
+  // "Update branch" on a PR: main merged into its branch by GitHub, as POST /merges does.
+  updateFromMain(pr: number): void {
+    const p = this.pulls.get(pr)!;
+    const r = this.mergeInto(p.head, this.branchSha("main")!);
+    if (r.status !== 201 && r.status !== 204) throw new Error(`#${pr} cannot be updated from main: ${r.status}`);
+  }
+
   closePr(pr: number): void {
     const p = this.pulls.get(pr)!;
     p.state = "closed";
@@ -289,6 +296,15 @@ export class FakeGitHub {
   // A merge on GitHub by a person, around the factory: no rules are checked.
   mergeOutside(pr: number): string {
     return this.squash(this.pulls.get(pr)!, this.opts.owner);
+  }
+
+  // Leo's merge as the real world makes it: branch protection binds him too (setup record 1.5), so it is
+  // refused, as an API merge would be, unless the PR meets the rules.
+  mergeAsPerson(pr: number): string {
+    const p = this.pulls.get(pr)!;
+    const refused = this.mergeRefusal(p, p.sha);
+    if (refused !== null) throw new Error(`#${pr}: GitHub refuses the person's merge: ${refused.status} ${refused.message}`);
+    return this.squash(p, this.opts.owner);
   }
 
   // For a fixture that must name a run: the latest `ci` run on `sha` ends as `conclusion`, and takes the id `id`.

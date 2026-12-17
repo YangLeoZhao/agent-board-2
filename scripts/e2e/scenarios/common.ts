@@ -65,42 +65,50 @@ export async function answerAsks(w: World, id: number, asked: string, pr: number
   }
 }
 
-// The reading an event carries, and whether it shows the owner's approval of the head's own diff.
+// The reading an event carries, and whether it shows the owner's approval on its head. The fingerprint check is
+// as the factory makes it, and proves little: the adapter gives any review on the head the head's own
+// fingerprint, so an approval GitHub moved onto a changed diff passes it. #180 makes the factory bind the
+// approval to the diff it was given for; then this can compare against that.
 const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
 const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
 
 // What a merged ticket's log says about asking the owner, read in order. An approval stands from `OwnerApprove`
-// until it is dismissed (`OwnerRevoke`, as on a refused merge, or a branch update whose reading shows no
-// approval) or a person pushes (`OtherPush`); only the first of those after an approval counts. A branch update
-// with no approval standing dismissed nothing. Each ask after the first must follow, since the last approval, a
-// dismissal or a push; any other is `unexplained`. And whether the last reading of the merged head before the
-// merge showed the owner's approval of that diff.
+// until one of the ways core clears `owner_ok` ends it (core/ticket.ts): `OwnerRevoke` (a reading or a refused
+// merge without it), a branch update whose reading shows none (`clean-dismissed`), the factory's own new head
+// (`BuildPush`: a rework after review changes, CI's blame or a conflicting update), a person's `OtherPush`, or
+// `OwnerLaneChange`. Only the first of those after an approval ends it. An update with no approval standing ends
+// nothing; a conflicting one ends nothing by itself (its rework's `BuildPush` does). Each ask after the first must
+// follow such an ending since the last approval; any other is `unexplained`.
 export function ownerAsks(log: readonly Logged[], mergedHead: string) {
   const ev = log.filter((e) => e.rejected === null);
-  const updates: ("no-approval" | "kept" | "dismissed")[] = [];
-  let [toOwner, ownerApprove, unexplained, dismissed, pushed, standing, cause] = [0, 0, 0, 0, 0, false, false];
-  const end = (by: "dismissed" | "pushed") => {
+  const updates: ("no-approval" | "kept" | "dismissed" | "conflict")[] = [];
+  const ended = { revoked: 0, dismissedUpdate: 0, rebuilt: 0, otherPush: 0, laneChange: 0 };
+  let [toOwner, ownerApprove, unexplained, standing, cause] = [0, 0, 0, false, false];
+  const end = (by: keyof typeof ended) => {
     if (!standing) return;
-    if (by === "dismissed") dismissed++;
-    else pushed++;
+    ended[by]++;
     [standing, cause] = [false, true];
   };
   for (const e of ev) {
     for (const a of e.actions) {
       if (a === "OwnerApprove") [ownerApprove, standing, cause] = [ownerApprove + 1, true, false];
-      else if (a === "OtherPush") end("pushed");
-      else if (a === "OwnerRevoke") end("dismissed");
+      else if (a === "OwnerRevoke") end("revoked");
+      else if (a === "BuildPush") end("rebuilt");
+      else if (a === "OtherPush") end("otherPush");
+      else if (a === "OwnerLaneChange") end("laneChange");
       else if (a === "UpdateBranch" && e.kind === "BranchAnswered") {
-        const u = !standing ? "no-approval" : approves(reading(e)) ? "kept" : "dismissed";
+        const u = e.payload?.outcome === "conflict" ? "conflict" : !standing ? "no-approval" : approves(reading(e)) ? "kept" : "dismissed";
         updates.push(u);
-        if (u === "dismissed") end("dismissed");
+        if (u === "dismissed") end("dismissedUpdate");
       } else if (a === "ToOwner" && ++toOwner > 1 && !cause) unexplained++;
     }
   }
   const merge = ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged");
   return {
-    updates, toOwner, ownerApprove, unexplained, dismissed, pushed,
-    approvedAtMerge: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
+    updates, toOwner, ownerApprove, unexplained, ended,
+    endings: Object.values(ended).reduce((x, y) => x + y, 0),
+    dismissed: ended.revoked + ended.dismissedUpdate,
+    approvalOnMergedHead: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
   };
 }
 

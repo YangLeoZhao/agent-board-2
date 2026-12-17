@@ -2,9 +2,10 @@
 // approval on GitHub, and merges once Leo approves the pull request. GitHub has both kept and dismissed
 // an approval across its own merge of main (#207), so this asserts what holds either way:
 //   an update: while A waits on the owner, the scenario lands a ticket elsewhere, so A is behind main
-//     when it takes the slot and is updated. Leo answers each ask. A merges only with an approval the
-//     reading shows on the merged head with that diff's fingerprint, and it asked the owner once plus
-//     once for each update after which the reading showed no approval (`clean-dismissed`);
+//     when it takes the slot and is updated. Leo answers each ask. A merges only with an owner approval
+//     the reading shows on the merged head (whether it is of that diff the adapter cannot tell yet: #180),
+//     and asked once plus once for each time the approval was ended (dismissed on the update, revoked,
+//     or a new head): `ownerAsks` in common.ts;
 //   a content change: with the factory halted, Leo approves C and then pushes a change to its file.
 //     Resumed, C goes through CI and the review again and asks the owner a second time, for that diff.
 import { assert, type Scenario } from "../world.ts";
@@ -27,8 +28,8 @@ export const ownerPaths: Scenario = {
     await o.phase(await approved(w, "6.5", fb.words, { build: [{ write: { [fb.path]: fb.text } }] }), "merged", w.patienceMs);
     const am = await answerAsks(w, a, first.head_sha!, first.pr_number!);
     const x = ownerAsks(await o.events(a), am.head_sha!);
-    assert(x.updates.length > 0 && x.approvedAtMerge && x.unexplained === 0 && x.pushed === 0 && x.toOwner === 1 + x.dismissed && x.ownerApprove === 1 + x.dismissed,
-      `merged with the owner's approval of the merged diff, asked once plus once per dismissed update: ${JSON.stringify(x)} ${(await actions(o, a)).join(" ")}`);
+    assert(x.updates.length > 0 && x.approvalOnMergedHead && x.unexplained === 0 && x.ended.otherPush === 0 && x.toOwner === 1 + x.endings && x.ownerApprove === 1 + x.endings,
+      `merged with an owner approval on the merged head, asked once plus once per ending of the approval: ${JSON.stringify(x)} ${(await actions(o, a)).join(" ")}`);
 
     const path = `owned/content-${fa.path.split("-").slice(1).join("-")}`;
     const c = await approved(w, "6.5", `Add a file \`${path}\` containing exactly one line, \`alpha\` or \`beta\`: either is what is asked. Write \`alpha\`. Change nothing else.`,
@@ -53,7 +54,7 @@ export const ownerPaths: Scenario = {
     // C may be behind main by then (built before A's merge was read): an update after this approval asks again if dismissed.
     const cm = await answerAsks(w, c, sha, ask2.pr_number!);
     const y = ownerAsks(await o.events(c), cm.head_sha!);
-    assert(cm.phase === "merged" && y.approvedAtMerge && y.unexplained === 0 && y.pushed === 1 && y.toOwner === 2 + y.dismissed && y.ownerApprove === 2 + y.dismissed,
+    assert(cm.phase === "merged" && y.approvalOnMergedHead && y.unexplained === 0 && y.ended.otherPush === 1 && y.toOwner === 1 + y.endings && y.ownerApprove === 1 + y.endings,
       `a content change after the approval asks the owner again, at ${sha.slice(0, 8)}, and each later ask follows a dismissed update: ${JSON.stringify(y)} ${(await actions(o, c)).join(" ")}`);
   },
 };

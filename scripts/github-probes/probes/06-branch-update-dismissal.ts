@@ -7,8 +7,9 @@ const LINES = ["one", "two", "three", "four", "five", "six", "seven"];
 const review = async (ctx: Ctx, p: Pr, id: number): Promise<Json> =>
   (must(await ctx.reviewer.reviews(p.number), 200).body as Json[]).find((r) => r.id === id) ?? null;
 
-// The review rules on main in effect now, as far as the probe can read them. Classic protection needs the
-// Administration permission, which neither App has, so its answer is recorded as GitHub gives it.
+// What an App can read of main's review rules. The sandbox uses classic protection, which needs the
+// Administration permission neither App has: expect 403 there and no rulesets. The rules themselves are seen
+// in the rehearsal's read as Leo (scripts/e2e/real.ts reviewRules); this records only what the probe was told.
 async function rules(ctx: Ctx) {
   const classic = await ctx.reviewer.protection("main");
   const reviews = classic.body?.required_pull_request_reviews ?? null;
@@ -25,14 +26,15 @@ async function rules(ctx: Ctx) {
 
 // What became of the approval `id` once the head moved from `from` to `to`, as the reviews API and the
 // pull request's review decision report it: moved (`on_head`), left (`on_old_head`) or dismissed. With
-// the review as it stood before, who wrote it and the new head, and main's review rules at that moment.
+// the review as it stood before, who wrote it and the new head, and what the App could read of main's rules.
 async function fate(ctx: Ctx, p: Pr, id: number, from: string, to: string, before: Json, rulesNow: Json) {
   const r = (await poll(ctx.clock, () => review(ctx, p, id), (v) => v === null || v.state === "DISMISSED" || v.commit_id === to, ctx.time.minute, ctx.time.pollMs)).value;
-  // GraphQL answers 200 with `errors` when it fails: a failed read stops the probe; a null decision is an answer.
+  // GraphQL answers 200 with `errors` when it fails: a failed read is recorded in this case as
+  // `review_decision_error` (the decision then null and not an answer); a null decision with no error is one.
   const g = must(await ctx.reviewer.reviewDecision(p.number), 200).body;
   const pull = g?.data?.repository?.pullRequest;
-  if ((g?.errors?.length ?? 0) > 0 || pull == null) throw new Error(`the review decision of #${p.number} was not read: ${JSON.stringify(g).slice(0, 1000)}`);
-  const decision = pull.reviewDecision ?? null;
+  const failed = (g?.errors?.length ?? 0) > 0 || pull == null;
+  const decision = failed ? null : (pull.reviewDecision ?? null);
   const made = must(await ctx.reviewer.repoCommit(to), 200).body;
   return {
     rules: rulesNow,
@@ -46,6 +48,7 @@ async function fate(ctx: Ctx, p: Pr, id: number, from: string, to: string, befor
     on_head: r?.commit_id === to,
     on_old_head: r?.commit_id === from,
     review_decision: decision,
+    review_decision_error: failed ? `not read: ${JSON.stringify(g).slice(0, 500)}` : null,
   };
 }
 
@@ -56,7 +59,7 @@ export const probe: Probe = {
   // answers one row of REVIEW_ACROSS (server/sim/github.ts), which the three fakes follow.
   // With "dismiss stale approvals" on (design §10.1, D5), GitHub dismissed on a content push, and on its
   // own merge of main both kept the approval (Dec 10, Dec 15) and dismissed it (Dec 17): each case records
-  // main's review rules and who made the move, to explain which.
+  // who made the move and what the App could read of the rules; the rehearsal logs the rules themselves.
   assumption:
     "With stale approvals dismissed on new commits, which head GitHub reports an approval on after the branch moves (GitHub's merge of main, the same with the diff's context moved, a merge of main pushed with git, a content push) sets how often design §6.5 asks the owner twice.",
   async run(ctx) {
