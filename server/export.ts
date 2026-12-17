@@ -283,6 +283,11 @@ export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
       }
     }
     for (const [index] of refs) into.exec(`DROP INDEX ${index}`);
+    // Every counter the rows made must come back, as high as they made it or higher.
+    for (const g of into.exec("SELECT name, seq FROM sqlite_sequence")) {
+      const q = s.sequence.find((x) => x.name === g.name);
+      if (q === undefined || !(q.seq >= (g.seq as number))) throw new Error(`the export's id counter of ${String(g.name)} is ${q === undefined ? "missing" : `${q.seq}, below its largest id ${String(g.seq)}`}`);
+    }
     into.exec("DELETE FROM sqlite_sequence");
     for (const q of s.sequence) {
       if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);

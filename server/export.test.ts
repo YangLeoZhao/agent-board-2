@@ -172,6 +172,13 @@ describe("export and restore (issues #24, #192)", () => {
     const headless = bucket.copy();
     headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory"), rows: { ...m.rows, factory: 0 } }));
     await refused(headless, /the export has no factory row/);
+    // A manifest that lost an id counter, or holds one below the rows' largest id.
+    const uncounted = bucket.copy();
+    uncounted.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, sequence: m.sequence.filter((q) => q.name !== "runners") }));
+    await refused(uncounted, /the export's id counter of runners is missing/);
+    const low = bucket.copy();
+    low.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, sequence: m.sequence.map((q) => (q.name === "events" ? { ...q, seq: 1 } : q)) }));
+    await refused(low, /the export's id counter of events is 1, below its largest id \d+/);
     // A manifest that lost a chunk of another table, its counts kept.
     const forgot = bucket.copy();
     forgot.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs") }));
