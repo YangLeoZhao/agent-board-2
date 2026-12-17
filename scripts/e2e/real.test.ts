@@ -54,10 +54,20 @@ test("the rehearsal does not start while the probes run in the same sandbox (#20
 
 test("main's review rules are read as Leo, for the run's log (#207)", () => {
   calls.length = 0;
-  w.reviewRules();
+  expect(w.reviewRules()).toBe("classic abc; ruleset abc");
   expect(calls).toEqual([
     "gh api repos/YangLeoZhao/factory-sandbox/branches/main/protection/required_pull_request_reviews --jq {dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}",
+    'gh api repos/YangLeoZhao/factory-sandbox/rules/branches/main --jq [.[] | select(.type == "pull_request") | .parameters]',
   ]);
+  // Protected by a ruleset alone: classic review protection answers 404, and the rehearsal still starts.
+  const rulesetOnly = new RealWorld({
+    url: "u", token: "t", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (_cmd, args) => {
+      if (args.some((a) => a.includes("/protection/"))) throw new Error("Command failed: gh api (HTTP 404: Not Found)");
+      return '[{"dismiss_stale_reviews_on_push":true}]';
+    },
+  });
+  expect(rulesetOnly.reviewRules()).toBe('classic unread (Command failed: gh api (HTTP 404: Not Found)); ruleset [{"dismiss_stale_reviews_on_push":true}]');
 });
 
 test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {

@@ -102,10 +102,20 @@ export class RealWorld implements World {
   }
 
   // Main's review rules, read as Leo (an admin): whether GitHub keeps an approval across a branch update
-  // may turn on them (#207), so a run records them before and after.
+  // may turn on them (#207), so a run records them before and after. Classic protection and a ruleset's
+  // pull-request rule are read apart; one that is absent (classic answers 404) or unreadable is recorded so.
   reviewRules(): string {
-    return this.gh([`repos/${this.o.repo}/branches/main/protection/required_pull_request_reviews`, "--jq",
+    const read = (args: readonly string[]) => {
+      try {
+        return this.gh(args);
+      } catch (e) {
+        return `unread (${String((e as Error).message).split("\n")[0]})`;
+      }
+    };
+    const classic = read([`repos/${this.o.repo}/branches/main/protection/required_pull_request_reviews`, "--jq",
       "{dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}"]);
+    const ruleset = read([`repos/${this.o.repo}/rules/branches/main`, "--jq", '[.[] | select(.type == "pull_request") | .parameters]']);
+    return `classic ${classic}; ruleset ${ruleset}`;
   }
 
   async approvePr(pr: number): Promise<void> {
