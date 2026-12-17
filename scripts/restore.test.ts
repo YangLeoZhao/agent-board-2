@@ -19,9 +19,9 @@ const ROOT = new URL("..", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "restore-drill-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const restore = (from: string, file: string): { status: number; out: string } => {
+const restore = (from: string, file: string, cwd = dir): { status: number; out: string } => {
   try {
-    return { status: 0, out: execFileSync(process.execPath, [join(ROOT, "scripts/restore.ts"), from, file], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+    return { status: 0, out: execFileSync(process.execPath, [join(ROOT, "scripts/restore.ts"), from, file], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
   } catch (err) {
     const e = err as { status: number; stdout: string; stderr: string };
     return { status: e.status, out: e.stdout + e.stderr };
@@ -58,6 +58,11 @@ test("the drill: an export restores into a new SQLite file with every table, che
   const db = nodeSql(new DatabaseSync(file));
   expect(dumpAll(db)).toBe(dumpAll(w.db));
   verifySchema(db, SCHEMA);
+
+  // A name SQLite would read as a URI is a file name like any other.
+  expect(restore(from, "file:named.sqlite").status).toBe(0);
+  expect(dumpAll(nodeSql(new DatabaseSync(join(dir, "file:named.sqlite"))))).toBe(dumpAll(w.db));
+  expect(existsSync(join(dir, "named.sqlite"))).toBe(false);
 
   // Nothing is overwritten; a bad export writes no file.
   expect(restore(from, file)).toMatchObject({ status: 1, out: expect.stringContaining("exists: name a new file") });

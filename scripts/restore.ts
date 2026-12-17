@@ -10,7 +10,7 @@
 // Exit 0 only if the file holds the whole snapshot the manifest names.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { restoreSnapshot, type Manifest } from "../server/export.ts";
@@ -62,7 +62,8 @@ were read again. Loading it into a Durable Object is not built yet (issue #192).
 
 export async function main(argv: readonly string[]): Promise<number> {
   if (argv.length !== 2) return (console.error(USAGE), 2);
-  const [from, file] = argv as [string, string];
+  const [from, given] = argv as [string, string];
+  const file = resolve(given); // a path, never a name SQLite reads as a URI ("file:…") or as ":memory:"
   if (existsSync(file)) return (console.error(`${file} exists: name a new file; nothing is overwritten`), 1);
   writeFileSync(file, "", { flag: "wx", mode: 0o600 }); // the factory's whole history: readable by the owner only
   const raw = new DatabaseSync(file);
