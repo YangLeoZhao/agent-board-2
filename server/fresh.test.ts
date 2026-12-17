@@ -326,7 +326,7 @@ describe("nothing is lost, and nothing is half done", () => {
       const m = JSON.parse(v) as Manifest;
       return put(k, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "tickets") }));
     };
-    expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: its manifest is not the one written; nothing was changed/);
+    expect((await refusals(w)).join()).toMatch(/the archive cannot be trusted: (its manifest is not the one written|manifest\.json counts \d+ rows of tickets, its chunks hold 0)/);
     expect(dump(w.db)).toBe(before);
   });
 

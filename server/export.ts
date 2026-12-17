@@ -211,6 +211,13 @@ function manifestFault(m: Manifest): string | null {
     next += c.rows;
   }
   if (next - 1 !== m.seq) return `names events to ${next - 1}, its seq is ${m.seq}`;
+  // Its chunks hold the rows it counts, and a factory row: an export always has one.
+  const held: Record<string, number> = {};
+  for (const c of m.chunks) held[c.table] = (held[c.table] ?? 0) + c.rows;
+  for (const t of new Set([...Object.keys(m.rows), ...Object.keys(held)])) {
+    if ((held[t] ?? 0) !== m.rows[t]) return `counts ${String(m.rows[t])} rows of ${t}, its chunks hold ${held[t] ?? 0}`;
+  }
+  if (m.rows.factory !== 1) return "has no factory row";
   return null;
 }
 

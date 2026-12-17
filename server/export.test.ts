@@ -198,7 +198,10 @@ describe("export and restore (issues #24, #192)", () => {
     await exportSnapshot(w.db, bucket, w.clock.now(), 2);
     const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;
     const gap = { ...m, chunks: m.chunks.filter((c) => !(c.table === "events" && c.first === 3)) };
-    for (const [raw, why] of [["null", /is not an object/], ["{}", /has format undefined, not 2/], ["{ cut", /is not JSON/], [JSON.stringify(gap), /names events from 5, after events to 2/], [JSON.stringify({ ...m, seq: m.seq + 1 }), /its seq is/]] as const) {
+    for (const [raw, why] of [["null", /is not an object/], ["{}", /has format undefined, not 2/], ["{ cut", /is not JSON/], [JSON.stringify(gap), /names events from 5, after events to 2/], [JSON.stringify({ ...m, seq: m.seq + 1 }), /its seq is/],
+      ["123", /is not an object/], ["[]", /is not an object/], ["true", /is not an object/], ['"x"', /is not an object/],
+      [JSON.stringify({ ...m, seq: 0, chunks: [], rows: {}, sequence: [] }), /has no factory row/],
+      [JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs") }), /counts 1 rows of jobs, its chunks hold 0/]] as const) {
       const b = bucket.copy();
       b.objects.set(MANIFEST_KEY, raw);
       const before = JSON.stringify([...b.objects]);
@@ -313,7 +316,7 @@ describe("export and restore (issues #24, #192)", () => {
     await refused(new MemoryBucket(), /no manifest.json/);
     const headless = bucket.copy();
     headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory"), rows: { ...m.rows, factory: 0 } }));
-    await refused(headless, /the export has no factory row/);
+    await refused(headless, /has no factory row/);
     // A manifest without its row counts or its id counters.
     for (const field of ["rows", "sequence"]) {
       const bare = bucket.copy();
@@ -330,7 +333,7 @@ describe("export and restore (issues #24, #192)", () => {
     // A manifest that lost a chunk of another table, its counts kept.
     const forgot = bucket.copy();
     forgot.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs") }));
-    await refused(forgot, /jobs has 0 rows, the manifest says 1: a chunk is missing from it/);
+    await refused(forgot, /manifest\.json counts 1 rows of jobs, its chunks hold 0/);
     await expect(restoreSnapshot(bucket, w.db, SCHEMA)).rejects.toThrow(/not empty/);
   });
 
