@@ -49,6 +49,11 @@ async function main(): Promise<number> {
     repo: JSON.parse(configText).repo.name, clone: need("E2E_SANDBOX_CLONE"), checkout: root, configText,
     log: (l) => (console.log(l), appendFileSync(logFile, `${l}\n`)),
   });
+  const probes = w.probesRunning();
+  if (probes !== null) {
+    w.log(probes);
+    return 1;
+  }
   let failed = 0;
   for (let round = 1; round <= times; round++) {
     for (const s of SCENARIOS.filter((x) => ids.includes(x.id))) {

@@ -17,6 +17,7 @@ export const run: Exec = (cmd, args, opts = {}) =>
 export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
 const WRANGLER = "wrangler@4.116.0";
+const PROBES_REPO = "YangLeoZhao/agent-board-2";
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -51,12 +52,18 @@ export class RealWorld implements World {
 
   // The real model gets the words, which say exactly what is wanted; a reviewer reads them as the
   // requirement, so nothing of the scripted plan is added but the CI rule, which names the file
-  // the sandbox's workflow reads for this ticket (as scripts/e2e/agent.ts writes it locally).
+  // the sandbox's workflow reads for this ticket (as scripts/e2e/agent.ts writes it locally). The
+  // rule asked for is the last build's, the one the review sees; a first build that writes another
+  // is told so by the cause of its job (prompts/build.md).
   body(words: string, plan: Plan): string {
-    const first = plan.build?.[0];
+    const rules = (plan.build ?? []).map((b) => b.ci).filter((c) => c !== undefined);
+    const [first, last] = [rules[0], rules.at(-1)];
     const lines = [words, ""];
-    if (typeof first?.ci === "string") {
-      lines.push(`- Create \`.e2e/ci/T<n>\`, where <n> is this ticket's number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line \`${first.ci}\`.`);
+    if (typeof last === "string") {
+      lines.push(`- Create \`.e2e/ci/T<n>\`, where <n> is this ticket's number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line \`${last}\`.`);
+      if (typeof first === "string" && first !== last) {
+        lines.push(`- Builder: when the \`cause\` in ../job/context.json is \`approve\`, write \`${first}\` in it instead. CI is expected to fail on that; the build after it, with cause \`ci-failed\`, writes \`${last}\`.`);
+      }
     }
     return `${lines.join("\n")}\n`;
   }
@@ -81,6 +88,17 @@ export class RealWorld implements World {
     this.exec("git", ["-C", c, "commit", "-q", "-m", message]);
     this.exec("git", ["-C", c, "push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
     return this.exec("git", ["-C", c, "rev-parse", "HEAD"]);
+  }
+
+  // The probes (.github/workflows/probes.yml) use the same sandbox and merge into its main, and the
+  // rehearsal moves the main they merge into (#207). A run of that workflow not completed, or a probe's
+  // branch (`probe/<run>/...`) with a pull request open, is the probes running: the rehearsal does not
+  // start. scripts/github-probes/run.ts refuses the other way round.
+  probesRunning(): string | null {
+    const runs = Number(this.gh([`repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq", '[.workflow_runs[] | select(.status != "completed")] | length']));
+    const prs = Number(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq", '[.[] | select(.head.ref | startswith("probe/"))] | length']));
+    return runs + prs === 0 ? null
+      : `e2e: the probes are running against the sandbox (${runs} probes workflow runs not completed, ${prs} probe pull requests open); start the rehearsal once they end`;
   }
 
   async approvePr(pr: number): Promise<void> {

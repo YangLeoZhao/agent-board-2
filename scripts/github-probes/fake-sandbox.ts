@@ -3,6 +3,7 @@
 // answer otherwise in one way, and `answer` replaces any one answer outright.
 import { createHash } from "node:crypto";
 import { normalizeOwner, ownersForFile, parseCodeowners } from "../../server/github/codeowners.ts";
+import { REVIEW_ACROSS } from "../../server/sim/github.ts";
 import { type Reply, type Seen, fakeGitHub } from "./fake-github.ts";
 import { client } from "./github.ts";
 import { type Clock, type Ctx, rest } from "./sandbox.ts";
@@ -15,7 +16,7 @@ export interface Quirks {
   authorCanApprove: boolean; // 04
   appApprovalIgnored: boolean; // 04
   pushKeepsApproval: boolean; // 05
-  updateDismisses: boolean; // 06
+  updateDismisses: boolean; // 06: GitHub's merge of main dismisses an approval (REVIEW_ACROSS otherwise)
   conflictAnswer: number; // 07
   emptyHeadAnswer: number; // 07: a merge with an empty head
   mergeCommitLate: boolean; // 07
@@ -132,7 +133,7 @@ interface Pull {
   branch: string;
   state: string;
   merged: boolean;
-  reviews: { id: number; app: string; state: string; commit_id: string; hiddenReads: number }[];
+  reviews: { id: number; app: string; state: string; commit_id: string; submitted_at: string; hiddenReads: number }[];
   threads: Set<number>;
   comments: number;
   owners: string[];
@@ -321,13 +322,44 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     ].filter(Boolean);
     return { upToDate, blockedBy };
   };
-  const changed = (branch: string, by: "push" | "update") => {
+  // The PR's diff, as its comparison with main shows it.
+  const diffOf = (c: Commit) => {
+    const base = commits.get(c.mainBase)!.files;
+    return [...new Set([...Object.keys(base), ...Object.keys(c.files)])].filter((n) => base[n] !== c.files[n]).sort().map((n) => `${n}\n${patch(lines(base[n]), lines(c.files[n]))}`).join("\n");
+  };
+  // A branch moved from `from`: by a content push, GitHub's merge of main, or a merge of main pushed with git.
+  const changed = (branch: string, by: "push" | "update" | "gitMerge", from: Commit) => {
     const p = prOf(branch);
     if (!p) return;
-    startCi(tip(branch).sha);
+    const to = tip(branch);
+    startCi(to.sha);
     p.unknownReads = 1;
-    const dismiss = by === "push" ? !q.pushKeepsApproval : q.updateDismisses;
-    if (dismiss) for (const r of p.reviews) if (r.state === "APPROVED") Object.assign(r, { state: "DISMISSED", hiddenReads: 1 });
+    const fate =
+      by === "push" ? (q.pushKeepsApproval ? "left" : REVIEW_ACROSS.contentPush)
+      : by === "gitMerge" ? REVIEW_ACROSS.gitMerge
+      : q.updateDismisses ? "dismissed"
+      : diffOf(from) === diffOf(to) ? REVIEW_ACROSS.apiUpdate : REVIEW_ACROSS.apiUpdateNear;
+    for (const r of p.reviews) {
+      if (r.state !== "APPROVED") continue;
+      if (fate === "dismissed") Object.assign(r, { state: "DISMISSED", hiddenReads: 1 });
+      else if (fate === "moved" && r.commit_id === from.sha) r.commit_id = to.sha;
+    }
+  };
+  // Main merged into a branch, three ways, as GitHub's merge or git's makes it; null on a conflict.
+  const mergeMain = (branch: string): Commit | null => {
+    const ours = tip(branch);
+    const main = tip("main");
+    const base = commits.get(ours.mainBase)!.files;
+    const files: Files = {};
+    for (const n of new Set([...Object.keys(base), ...Object.keys(ours.files), ...Object.keys(main.files)])) {
+      const merged = merge3(base[n], ours.files[n], main.files[n]);
+      if (merged === "conflict") return null;
+      if (merged !== undefined) files[n] = merged;
+    }
+    const parents = [q.mergeCommitLacksBranch ? null : ours.sha, q.mergeCommitLacksMain ? null : main.sha].filter((x) => x !== null);
+    const c = commit(files, parents, main.sha, ours.forkBase);
+    refs.set(branch, c.sha);
+    return c;
   };
 
   const handle = (req: Seen): Reply => {
@@ -348,6 +380,12 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     }
     if (!auth) return { status: 401, body: { message: "Bad credentials" } };
     if (req.method === "DELETE" && path === "/installation/token") return { status: 204 };
+    // GraphQL's reviewDecision, the one query the probes make: approved while an approval stands.
+    if (req.method === "POST" && path === "/graphql") {
+      const p = pulls.get(Number(body.variables?.n));
+      const reviewDecision = p?.reviews.some((v) => v.state === "APPROVED") ? "APPROVED" : "REVIEW_REQUIRED";
+      return { status: 200, body: { data: { repository: { pullRequest: p === undefined ? null : { reviewDecision } } } } };
+    }
     if (!path.startsWith("/repos/o/r")) return { status: 404, body: { message: "Not Found" } };
     const r = path.slice("/repos/o/r".length);
 
@@ -387,7 +425,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         const isMain = body.branch === "main";
         const c = commit(nextFiles, [head.sha], isMain ? null : head.mainBase, isMain ? null : head.forkBase);
         refs.set(body.branch, c.sha);
-        changed(body.branch, "push");
+        changed(body.branch, "push", head);
         return { status: 200, body: { commit: { sha: c.sha } } };
       }
       const head = tip(body.branch);
@@ -397,7 +435,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const isMain = body.branch === "main";
       const c = commit({ ...head.files, [file]: text }, [head.sha], isMain ? null : head.mainBase, isMain ? null : head.forkBase);
       refs.set(body.branch, c.sha);
-      changed(body.branch, "push");
+      changed(body.branch, "push", head);
       return { status: 201, body: { commit: { sha: c.sha } } };
     }
     if (req.method === "GET" && (x = /^\/git\/trees\/(\w+)$/.exec(r)))
@@ -448,19 +486,10 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       if (!body.head) return { status: q.emptyHeadAnswer, body: { message: "Head does not exist" } };
       if (!body.base) return { status: 422, body: { message: "Validation Failed" } };
       const ours = tip(body.base);
-      const main = tip("main");
-      if (ours.mainBase === main.sha) return { status: 204 };
-      const base = commits.get(ours.mainBase)!.files;
-      const files: Files = {};
-      for (const n of new Set([...Object.keys(base), ...Object.keys(ours.files), ...Object.keys(main.files)])) {
-        const merged = merge3(base[n], ours.files[n], main.files[n]);
-        if (merged === "conflict") return { status: q.conflictAnswer, body: { message: "Merge conflict" } };
-        if (merged !== undefined) files[n] = merged;
-      }
-      const parents = [q.mergeCommitLacksBranch ? null : ours.sha, q.mergeCommitLacksMain ? null : main.sha].filter((x) => x !== null);
-      const c = commit(files, parents, main.sha, ours.forkBase);
-      refs.set(body.base, c.sha);
-      changed(body.base, "update");
+      if (ours.mainBase === tip("main").sha) return { status: 204 };
+      const c = mergeMain(body.base);
+      if (c === null) return { status: q.conflictAnswer, body: { message: "Merge conflict" } };
+      changed(body.base, "update", ours);
       if (q.mergeCommitLate) late.add(c.sha);
       return { status: 201, body: { sha: c.sha } };
     }
@@ -517,7 +546,8 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       if (req.method === "POST" && rest === "/reviews") {
         if (auth.app === "builder" && !q.authorCanApprove)
           return { status: 422, body: { message: "Can not approve your own pull request" } };
-        const review = { id: ids++, app: auth.app, state: "APPROVED", commit_id: body.commit_id, hiddenReads: 0 };
+        const submitted_at = new Date(Date.UTC(2026, 11, 10) + ids * 1000).toISOString();
+        const review = { id: ids++, app: auth.app, state: "APPROVED", commit_id: body.commit_id, submitted_at, hiddenReads: 0 };
         p.reviews.push(review);
         p.unknownReads = 1;
         return { status: 200, body: { id: review.id } };
@@ -528,6 +558,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
           body: p.reviews.map((v) => ({
             id: v.id,
             commit_id: v.commit_id,
+            submitted_at: v.submitted_at,
             state: v.state === "DISMISSED" && v.hiddenReads-- > 0 ? "APPROVED" : v.state,
           })),
         };
@@ -635,7 +666,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       const { token, ...grant } = res.body;
       return { rest: rest(client(gh.url, app, token, []), "o/r"), grant };
     },
-    gitPush: async (_branch, files) => {
+    gitPush: async (branch, files, opts) => {
       const touchesWorkflow = Object.keys(files).some((p) => p.startsWith(".github/workflows/"));
       if (touchesWorkflow && !q.gitPushWorkflowAllowed) {
         return {
@@ -643,11 +674,19 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
           output: "remote: refusing to allow a GitHub App to create or update workflow without `workflows` permission",
         };
       }
-      return { exitCode: 0, output: "Everything up-to-date" };
+      if (!opts?.mergeMain) return { exitCode: 0, output: "Everything up-to-date" };
+      const from = tip(branch);
+      if (mergeMain(branch) === null) return { exitCode: 1, output: "CONFLICT: Automatic merge failed" };
+      changed(branch, "gitMerge", from);
+      return { exitCode: 0, output: `${from.sha.slice(0, 7)}..${tip(branch).sha.slice(0, 7)}  HEAD -> ${branch}` };
     },
   };
   const cleanup = async () => {
     for (const s of steps.reverse()) await s();
   };
-  return { ctx, gh, refs, pulls, runs, tip, cleanup, close: gh.close };
+  // Main moved by someone else, as a rehearsal moves it in the same sandbox.
+  const advanceMain = (files: Files) => {
+    refs.set("main", commit({ ...tip("main").files, ...files }, [tip("main").sha], null, null).sha);
+  };
+  return { ctx, gh, refs, pulls, runs, tip, advanceMain, cleanup, close: gh.close };
 }

@@ -1,6 +1,6 @@
 // What the scenarios share: a ticket created and approved, and the spec actions its log holds.
 import type { Owner, Ticket } from "../owner.ts";
-import type { Plan, World } from "../world.ts";
+import type { CiRule, Plan, World } from "../world.ts";
 
 let n = 0;
 const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
@@ -38,5 +38,21 @@ export async function eventually(what: string, holds: () => Promise<boolean>, ms
   }
 }
 
-// A branch's CI rule file, as the agent writes it (scripts/e2e/agent.ts).
+// A branch's CI rule file (scripts/e2e/fake-github.ts; the sandbox's `ci` job reads the same file).
+// No scenario leaves a rule to a reviewer's reading of the ticket (#207): a rule the ticket asks for is
+// in its final diff exactly as asked, and one that only holds CI is pushed by the scenario (`holdCi`)
+// and taken out again before a review sees it.
 export const ciRuleFile = (ticket: number) => `.e2e/ci/T${ticket}`;
+
+// Once the build has opened its PR, the scenario pushes a rule to the branch (an OtherPush) and
+// returns the ticket in `ci` at that push, where the rule holds it.
+export async function holdCi(w: World, id: number, rule: CiRule): Promise<Ticket> {
+  const t = await w.owner.until(id, "with a PR", (x) => x.pr_number !== null && x.branch !== null, w.patienceMs);
+  const sha = await w.push(t.branch!, { [ciRuleFile(id)]: `${rule}\n` }, "the scenario holds CI");
+  return w.owner.until(id, "in ci at the scenario's push", (x) => x.phase === "ci" && x.head_sha === sha, w.patienceMs);
+}
+
+// Whether the ticket's log took a person's push to `sha` as OtherPush.
+export async function otherPushAt(o: Owner, id: number, sha: string): Promise<boolean> {
+  return (await o.events(id)).some((e) => e.rejected === null && e.actions.includes("OtherPush") && (e.payload?.head_sha ?? e.payload?.observation?.head_sha) === sha);
+}

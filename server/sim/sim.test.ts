@@ -45,6 +45,7 @@ describe("simulation harness", () => {
   const CHUNK = 250;
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
+  const reviews = { moved: 0, dismissed: 0, left: 0 };
   let seeds = 0;
   for (let start = 1; start <= 1000; start += CHUNK) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
@@ -52,6 +53,7 @@ describe("simulation harness", () => {
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
+      for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += summary.reviews[k];
       seeds += CHUNK;
     }, 150_000);
   }
@@ -69,6 +71,14 @@ describe("simulation harness", () => {
   it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
+  });
+
+  // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is left on
+  // the old one when the diff moved (unconfirmed), or an adversary dismisses it (clean-dismissed).
+  it("moves, leaves and dismisses the owner's approval across branch updates in the 1,000 seeds", () => {
+    expect(seeds).toBe(1000);
+    for (const [k, n] of Object.entries(reviews)) expect(n, `the approval ${k} 0 times`).toBeGreaterThan(0);
+    expect(reviews.moved, "clean-kept is the common path").toBeGreaterThan(reviews.dismissed);
   });
 });
 
@@ -96,7 +106,7 @@ const PLANTS: readonly Plant[] = [
   ["a merge call not pinned to the head", "server/effects.ts",
     [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
   ["the owner gate removed", "core/ticket.ts",
-    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 12],
+    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 18],
   // One for each check #111 added, that only it catches.
   ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
     [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 6],

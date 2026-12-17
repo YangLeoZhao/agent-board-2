@@ -4,7 +4,7 @@
 import type { Owner } from "./owner.ts";
 
 // A ticket's CI outcome (scripts/e2e/fake-github.ts; the sandbox's workflow for the real runs).
-export type CiRule = "fail" | "flaky" | "error" | "hang";
+export type CiRule = "pass" | "fail" | "flaky" | "error" | "hang";
 
 // What the agent should do, for the scripted agent of the local runs (scripts/e2e/agent.ts).
 // The real runs use the real model and give it the ticket's words instead.

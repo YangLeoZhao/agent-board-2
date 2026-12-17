@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GitHttp } from "../../runner/test/git-http.ts";
 import { normalizeOwner, ownersForFile, parseCodeowners } from "../../server/github/codeowners.ts";
+import { REVIEW_ACROSS } from "../../server/sim/github.ts";
 
 export type Webhook = (event: string, payload: Record<string, unknown>) => void;
 
@@ -183,8 +184,8 @@ export class FakeGitHub {
 
   // ------------------------------------------------------------------ what GitHub notices
 
-  // Reads the branches, and acts on what moved: a PR's new head dismisses its approvals
-  // (unless GitHub made the commit: a branch update), starts CI, and is announced.
+  // Reads the branches, and acts on what moved: a PR's new head moves, leaves or dismisses its
+  // approvals as REVIEW_ACROSS says for how the head was made, starts CI, and is announced.
   sync(): void {
     const now = new Map<string, string>();
     for (const line of this.git(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"]).split("\n")) {
@@ -201,12 +202,25 @@ export class FakeGitHub {
       }
       for (const p of this.pulls.values()) {
         if (p.head !== b || p.state !== "open") continue;
-        if (!this.webFlow.has(sha)) for (const r of this.reviews) if (r.pr === p.number && r.state === "APPROVED") r.state = "DISMISSED";
+        const fate = this.reviewFate(p.sha, sha);
+        for (const r of this.reviews) {
+          if (r.pr !== p.number || r.state !== "APPROVED") continue;
+          if (fate === "dismissed") r.state = "DISMISSED";
+          else if (fate === "moved" && r.commit_id === p.sha) r.commit_id = sha;
+        }
         p.sha = sha;
         this.emit("pull_request", { action: "synchronize", pull_request: this.pullJson(p) });
       }
     }
     this.refs = now;
+  }
+
+  // GitHub's merge of main (the diff the same or not), a merge of main pushed with git, or a content push.
+  private reviewFate(from: string, to: string): "moved" | "dismissed" | "left" {
+    const diff = (sha: string) => this.git(["diff", "--no-renames", this.git(["merge-base", "refs/heads/main", sha]), sha]);
+    if (this.webFlow.has(to)) return diff(from) === diff(to) ? REVIEW_ACROSS.apiUpdate : REVIEW_ACROSS.apiUpdateNear;
+    const parents = this.git(["rev-list", "--parents", "-n", "1", to]).split(" ").slice(1);
+    return parents.length === 2 && parents.includes(from) ? REVIEW_ACROSS.gitMerge : REVIEW_ACROSS.contentPush;
   }
 
   private ciRule(sha: string, branch: string | null): string {

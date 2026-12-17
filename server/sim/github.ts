@@ -23,6 +23,22 @@ export function injected(err: unknown): void {
   else if (!(err instanceof SimFailure)) throw err;
 }
 
+// What GitHub does with an approval when a pull request's head moves, for the three fakes: this one,
+// scripts/e2e/fake-github.ts and scripts/github-probes/fake-sandbox.ts. "moved": reported on the new
+// head, still approved; "dismissed"; "left": kept on the old commit, so it counts for no head. Probe 06
+// records each case (its observed `api_update`, `api_update_near`, `git_merge`, `content_push`): a case
+// marked unconfirmed is corrected here once its answer is in.
+export const REVIEW_ACROSS = {
+  // GitHub's own merge of main (POST /merges), the diff unchanged: moved (#207, from the deployed log).
+  apiUpdate: "moved",
+  // The same, where main's edit sits next to the change and the diff's fingerprint moves: unconfirmed.
+  apiUpdateNear: "left",
+  // A merge of main made with git and pushed: unconfirmed.
+  gitMerge: "dismissed",
+  // A commit that changes the diff: dismissed (probe 05).
+  contentPush: "dismissed",
+} as const satisfies Record<string, "moved" | "dismissed" | "left">;
+
 export const simSha = (tag: string): Sha => createHash("sha1").update(tag).digest("hex");
 export const simFp = (tag: string): Hash => createHash("sha256").update(tag).digest("hex");
 
@@ -38,6 +54,9 @@ export interface SimPr {
   diff_fp: Hash;
   files: string[];
   owner_lane: boolean;
+  // GitHub's record of the code owner's approval: the head it is on, and the diff the owner approved
+  // (set only by the owner). A reading reports it, as the adapter does, only on the head, with the
+  // head's own diff; the merge record judges it by `fp`.
   owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
   truncated?: boolean; // #201: GitHub cuts its compare file list before the owner path
@@ -99,7 +118,11 @@ export class SimGitHub implements GitHubPort {
   loseMergeResponseRate = 0.12;
   updateConflictRate = 0.15;
   updateErrorRate = 0.10;
-  updateDismissOwnerRate = 0.5;
+  // An adversary GitHub that dismisses the owner's approval on a clean update (REVIEW_ACROSS.apiUpdate
+  // says it moves): it keeps clean-dismissed exercised.
+  updateDismissOwnerRate = 0.2;
+  // How often each fate of an owner's approval across a branch update fired, for the run's counts.
+  readonly reviewCounts = { moved: 0, dismissed: 0, left: 0 };
   mergeRefuseRaceRate = 0.50;
   mergeErrorRate = 0.25;
   // #195: on some PRs GitHub's compare answers with no files for a while after each new head, shorter than
@@ -246,7 +269,7 @@ export class SimGitHub implements GitHubPort {
       diff_fp: pr.diff_fp,
       files: [...pr.files],
       owner_lane: pr.owner_lane,
-      owner_review: pr.owner_review === null ? null : { ...pr.owner_review },
+      owner_review: pr.owner_review?.sha === pr.head_sha ? { state: "approved", sha: pr.head_sha, fp: pr.diff_fp } : null,
       ci: { sha: pr.ci.sha, state: pr.ci.state, runs: [...pr.ci.runs] },
     };
   }
@@ -339,7 +362,8 @@ export class SimGitHub implements GitHubPort {
     const upToDate = pr.base_main_sha === this.mainSha;
     const github = this.rules === "github";
     const checksOk = !github || (pr.ci.sha === pr.head_sha && pr.ci.state === "pass");
-    const ownerOk = !github || !pr.owner_lane || (pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp);
+    // GitHub counts the code owner's approval on the head; it knows nothing of fingerprints.
+    const ownerOk = !github || !pr.owner_lane || pr.owner_review?.sha === pr.head_sha;
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.sha || !upToDate || !checksOk || !ownerOk) {
       return { outcome: "refused", merge_sha: null, observation: this.reading(pr) };
     }
@@ -369,7 +393,7 @@ export class SimGitHub implements GitHubPort {
       diff_fp: pr.diff_fp,
       ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
+      owner_approved: pr.owner_review?.sha === pr.head_sha && pr.owner_review.fp === pr.diff_fp,
       by: "factory",
     });
 
@@ -426,18 +450,18 @@ export class SimGitHub implements GitHubPort {
     this.updatedFrom.set(newHead, { head: pr.head_sha, main: this.mainSha });
     pr.head_sha = newHead;
     // Main's edit near the change shows in the patch's context: the update is clean, but its diff moves (probe 10).
-    if (pr.files.length > 0 && this.rng.bool(0.5)) pr.diff_fp = simFp(`near-${this.headSeq}-T${pr.ticket_id}`);
+    const near = pr.files.length > 0 && this.rng.bool(0.5);
+    if (near) pr.diff_fp = simFp(`near-${this.headSeq}-T${pr.ticket_id}`);
     this.fpOfHead.set(newHead, pr.diff_fp);
     this.maybeLag(pr, newHead);
     pr.base_main_sha = this.mainSha;
     pr.ci = { sha: newHead, state: "pending", runs: [++this.runSeq] };
-    // Clean merge of main into branch: may keep or dismiss owner approval (probe 6).
+    // The owner's approval across GitHub's merge of main (REVIEW_ACROSS), or an adversary dismissing it.
     if (pr.owner_review !== null) {
-      if (this.chaos && this.rng.bool(this.updateDismissOwnerRate)) {
-        pr.owner_review = null;
-      } else {
-        pr.owner_review = { state: "approved", sha: newHead, fp: pr.diff_fp };
-      }
+      const fate = this.chaos && this.rng.bool(this.updateDismissOwnerRate) ? "dismissed" : near ? REVIEW_ACROSS.apiUpdateNear : REVIEW_ACROSS.apiUpdate;
+      this.reviewCounts[fate]++;
+      if (fate === "dismissed") pr.owner_review = null;
+      else if (fate === "moved") pr.owner_review = { ...pr.owner_review, sha: newHead };
     }
     this.diffs.set(`${this.mainSha}..${newHead}`, DEFAULT_FILES);
     return { outcome: "updated", sha: newHead, observation: this.reading(pr) };
@@ -505,7 +529,7 @@ export class SimGitHub implements GitHubPort {
       pr.files = files;
       pr.owner_lane = ownerLane;
       pr.truncated = truncated;
-      pr.owner_review = null; // §10.1: approvals dismissed on new commits
+      pr.owner_review = null; // REVIEW_ACROSS.contentPush
       pr.ci = { sha: headSha, state: "pending", runs: [++this.runSeq] };
     } else {
       const prNum = ++this.prSeq;
@@ -617,7 +641,7 @@ export class SimGitHub implements GitHubPort {
       diff_fp: pr.diff_fp,
       ci_passed: this.passedHeads.has(pr.head_sha),
       owner_lane: pr.owner_lane,
-      owner_approved: pr.owner_review !== null && pr.owner_review.fp === pr.diff_fp,
+      owner_approved: pr.owner_review?.sha === pr.head_sha && pr.owner_review.fp === pr.diff_fp,
       by: "other",
     });
     return true;

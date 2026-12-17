@@ -37,6 +37,21 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   ]);
 });
 
+test("the rehearsal does not start while the probes run in the same sandbox (#207)", () => {
+  const answers = (runs: string, prs: string) => new RealWorld({
+    url: "u", token: "t", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (_cmd, args) => (calls.push(args.join(" ")), args.some((a) => a.includes("workflow_runs")) ? runs : prs),
+  });
+  calls.length = 0;
+  expect(answers("0", "0").probesRunning()).toBeNull();
+  expect(calls).toEqual([
+    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed")] | length',
+    'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/"))] | length',
+  ]);
+  expect(answers("1", "0").probesRunning()).toMatch(/^e2e: the probes are running against the sandbox \(1 probes workflow runs/);
+  expect(answers("0", "2").probesRunning()).toMatch(/2 probe pull requests open/);
+});
+
 test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {
   calls.length = 0;
   await w.killRunner();
@@ -56,6 +71,11 @@ test("the real model is given the words, and where its CI rule goes; nothing els
     'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `fail`.\n',
   );
   expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" } }] })).toBe("Add a file.\n\n");
+  // A first build told to write another rule than the one asked for, which the last build writes (§6.6, #207).
+  expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" }, ci: "fail" }, { ci: "pass" }] })).toBe(
+    'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `pass`.\n' +
+      "- Builder: when the `cause` in ../job/context.json is `approve`, write `fail` in it instead. CI is expected to fail on that; the build after it, with cause `ci-failed`, writes `pass`.\n",
+  );
 });
 
 test("the command line picks scenarios and rounds", () => {

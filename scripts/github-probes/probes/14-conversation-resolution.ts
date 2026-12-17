@@ -1,5 +1,5 @@
 import { must } from "../github.ts";
-import { type Probe, answer, green, judge, mergeableNow, pr, settled, verdict } from "../sandbox.ts";
+import { type Probe, answer, caughtUp, green, judge, mergeableNow, pr, settled, verdict } from "../sandbox.ts";
 
 export const probe: Probe = {
   name: "14-conversation-resolution",
@@ -18,7 +18,8 @@ export const probe: Probe = {
     const threadBlocks = judge(blocked, "mergeBlocked") === "refused";
     if (threadBlocks) must(await ctx.reviewer.deleteReviewComment(thread), 204);
     const withComment = (await mergeableNow(ctx, p.number)).mergeable_state;
-    const open = threadBlocks ? await ctx.reviewer.merge(p.number, p.head) : blocked;
+    const q = threadBlocks ? await caughtUp(ctx, p) : p;
+    const open = threadBlocks ? await ctx.reviewer.merge(q.number, q.head) : blocked;
     return verdict(threadBlocks && judge(open, "mergeBlocked") === "accepted", {
       with_thread: { mergeable_state: withThread, merge: answer(blocked) },
       with_comment_only: { mergeable_state: withComment, merge: answer(open) },

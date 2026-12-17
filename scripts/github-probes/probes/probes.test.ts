@@ -83,6 +83,22 @@ describe("03 merge needs approval", () => {
 });
 
 describe("04 author cannot approve", () => {
+  test("main moving before the merge (a rehearsal in the same sandbox, #207) still passes: the branch is brought up to date", async () => {
+    let moved = false;
+    const s: Awaited<ReturnType<typeof fakeSandbox>> = await fakeSandbox({}, (req) => {
+      if (!moved && req.method === "POST" && req.path.endsWith("/reviews") && req.authorization === "Bearer tr") {
+        moved = true;
+        s.advanceMain({ "elsewhere.txt": "a rehearsal's merge\n" });
+      }
+      return undefined;
+    });
+    try {
+      expect((await probe(4).run(s.ctx)).status).toBe("pass");
+      expect(moved).toBe(true);
+    } finally {
+      await s.close();
+    }
+  });
   test("the author refused and the other App's approval counting passes", async () => {
     const o = await run(4);
     expect(o.status).toBe("pass");
@@ -107,12 +123,25 @@ describe("05 a commit dismisses approvals", () => {
 });
 
 describe("06 a branch update and an approval", () => {
-  test("records that the approval stands", async () =>
-    expect(await run(6)).toMatchObject({ status: "answered", observed: { dismissed: false, review_state: "APPROVED" } }));
+  // The fake follows REVIEW_ACROSS (server/sim/github.ts): each case's answer is recorded as GitHub gives it.
+  test("records, for each way the head moves, where the approval is and the review decision", async () => {
+    const o = await run(6);
+    expect(o.status).toBe("answered");
+    expect(o.observed).toMatchObject({
+      api_update: { state: "APPROVED", on_head: true, review_decision: "APPROVED" },
+      api_update_near: { state: "APPROVED", on_head: false, on_old_head: true },
+      git_merge: { state: "DISMISSED", on_head: false },
+      git_push: { exit_code: 0 },
+      content_push: { state: "DISMISSED", on_head: false },
+    });
+    const a = o.observed.api_update as { submitted_at: string; commit_id: string };
+    expect(a.submitted_at).toMatch(/^2026-/);
+    expect(a.commit_id).not.toBe(o.observed.approved_at);
+  });
   test("records that the approval was dismissed", async () =>
     expect(await run(6, { updateDismisses: true })).toMatchObject({
       status: "answered",
-      observed: { dismissed: true, review_state: "DISMISSED" },
+      observed: { api_update: { state: "DISMISSED", on_head: false, review_decision: "REVIEW_REQUIRED" } },
     }));
 });
 
