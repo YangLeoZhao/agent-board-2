@@ -172,7 +172,7 @@ const PLANTS: readonly Plant[] = [
   // #192: the export and its restore.
   ["an export leaving out a column (an effect that ran restored as pending)", "server/export.ts",
     [["const body = rows.map((r) => `${JSON.stringify(r)}\\n`).join(\"\");", "const body = rows.map((r) => `${JSON.stringify(table === \"effects\" ? { ...r, state: undefined } : r)}\\n`).join(\"\");"]],
-    /^SnapshotRestore: the restore differs/, 5, 1],
+    /^SnapshotRestore: the restore (differs|refused: a row of effects has the columns)/, 5, 1],
   ["an export chunk stored by its place, so written over in place (the export's read-back refuses it)", "server/export.ts",
     [["const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;",
       "const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${(c as ChunkRef).table}-${(c as ChunkRef).first}.ndjson`;"]],
