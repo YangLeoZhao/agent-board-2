@@ -27,8 +27,7 @@ export const ownerPaths: Scenario = {
     await o.phase(await approved(w, "6.5", fb.words, { build: [{ write: { [fb.path]: fb.text } }] }), "merged", w.patienceMs);
     const am = await answerAsks(w, a, first.head_sha!, first.pr_number!);
     const x = ownerAsks(await o.events(a), am.head_sha!);
-    const xd = x.updates.filter((u) => u === "dismissed").length;
-    assert(x.updates.length > 0 && x.approvedAtMerge && x.toOwner === 1 + xd && x.ownerApprove === 1 + xd,
+    assert(x.updates.length > 0 && x.approvedAtMerge && x.unexplained === 0 && x.toOwner === 1 + x.dismissed && x.ownerApprove === 1 + x.dismissed,
       `merged with the owner's approval of the merged diff, asked once plus once per dismissed update: ${JSON.stringify(x)} ${(await actions(o, a)).join(" ")}`);
 
     const path = `owned/content-${fa.path.split("-").slice(1).join("-")}`;
@@ -54,8 +53,7 @@ export const ownerPaths: Scenario = {
     // C may be behind main by then (built before A's merge was read): an update after this approval asks again if dismissed.
     const cm = await answerAsks(w, c, sha, ask2.pr_number!);
     const y = ownerAsks(await o.events(c), cm.head_sha!);
-    const yd = y.updates.filter((u) => u === "dismissed").length;
-    assert(cm.phase === "merged" && y.approvedAtMerge && y.toOwner === 2 + yd && y.ownerApprove === 2 + yd,
+    assert(cm.phase === "merged" && y.approvedAtMerge && y.unexplained === 0 && y.toOwner === 2 + y.dismissed && y.ownerApprove === 2 + y.dismissed,
       `a content change after the approval asks the owner again, at ${sha.slice(0, 8)}, and each later ask follows a dismissed update: ${JSON.stringify(y)} ${(await actions(o, c)).join(" ")}`);
   },
 };

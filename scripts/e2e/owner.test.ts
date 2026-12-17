@@ -44,10 +44,18 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ];
   const kept = ownerAsks(log(true), "h2");
-  expect(kept).toEqual({ updates: ["kept"], toOwner: 2, ownerApprove: 2, approvedAtMerge: true });
-  expect(kept.toOwner === 1 + kept.updates.filter((u) => u === "dismissed").length).toBe(false);
+  expect(kept).toEqual({ updates: ["kept"], toOwner: 2, ownerApprove: 2, unexplained: 1, dismissed: 0, approvedAtMerge: true });
   const dismissed = ownerAsks(log(false), "h2");
-  expect(dismissed.toOwner === 1 + dismissed.updates.filter((u) => u === "dismissed").length && dismissed.approvedAtMerge).toBe(true);
+  expect(dismissed).toMatchObject({ updates: ["dismissed"], toOwner: 2, unexplained: 0, dismissed: 1, approvedAtMerge: true });
+  // Muse's counterexample: an update before any approval dismissed nothing, so it explains no ask. The second ask
+  // follows a person's push; the third follows nothing and is unexplained.
+  const early = ownerAsks([
+    e("BranchAnswered", ["UpdateBranch"], { observation: read("h1", false) }), e("PrObserved", ["ToOwner"]),
+    e("PrObserved", ["OwnerApprove"], read("h1", true)), e("PrObserved", ["OtherPush"]), e("PrObserved", ["ToOwner"]),
+    e("PrObserved", ["OwnerApprove"], read("h3", true)), e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h3", true)),
+    e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
+  ], "h3");
+  expect(early).toMatchObject({ updates: ["before-approval"], toOwner: 3, dismissed: 0, unexplained: 1 });
   // Merged while the only reading of the merged head showed no approval.
   expect(ownerAsks(log(false).slice(0, 3).concat(log(false).slice(5)), "h2").approvedAtMerge).toBe(false);
 });
