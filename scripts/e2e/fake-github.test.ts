@@ -162,6 +162,17 @@ test("15: a pull request on the owner's paths waits on the code owner", async ()
   expect((await merge(p, p.head)).status).toBe(200);
 });
 
+// #207: the scenario approves the head it checked. If the PR moved since, the review is on that commit, and
+// the reading the factory takes (a review counts only on the head) has no approval for the new head.
+test("the owner's approval names the head it checked; a head that moved since is not approved", async () => {
+  const p = await pr({ "owned/pinned.txt": "checked\n" });
+  const moved = gh.commit(p.branch, { "owned/pinned.txt": "changed after the check\n" }, BUILDER);
+  gh.approveAsOwner(p.number, p.head);
+  const owner = (await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body.filter((r: any) => r.state === "APPROVED");
+  expect(owner.map((r: any) => r.commit_id)).toEqual([p.head]);
+  expect(owner.some((r: any) => r.commit_id === moved)).toBe(false);
+});
+
 test("a merge through the API of a head that conflicts with main is answered with a refusal, and main is unchanged", async () => {
   const p = await pr({ [`src/c${n}.py`]: "x = 1\n" });
   await ciDone(p.head);

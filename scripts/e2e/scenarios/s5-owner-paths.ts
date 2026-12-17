@@ -38,7 +38,7 @@ export const ownerPaths: Scenario = {
     await o.halt("e2e 6.5: a person changes an approved diff");
     let sha: string;
     try {
-      await w.approvePr(ask1.pr_number!);
+      await w.approvePr(ask1.pr_number!, ask1.head_sha!);
       await o.until(c, "the approval read", (t) => t.owner_ok, w.patienceMs, true);
       sha = await w.push(ask1.branch!, { [path]: "beta\n" }, "a person changes the owned file after the owner's approval");
       await o.until(c, "the person's push read", (t) => t.head_sha === sha, w.patienceMs, true);

@@ -118,8 +118,8 @@ export class RealWorld implements World {
     return `classic ${classic}; ruleset ${ruleset}`;
   }
 
-  async approvePr(pr: number): Promise<void> {
-    this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE"]);
+  async approvePr(pr: number, sha: string): Promise<void> {
+    this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${sha}`]);
   }
   async closePr(pr: number): Promise<void> {
     this.gh(["-X", "PATCH", `repos/${this.o.repo}/pulls/${pr}`, "-f", "state=closed"]);

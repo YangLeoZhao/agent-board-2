@@ -57,7 +57,7 @@ export async function holdCi(w: World, id: number, rule: CiRule): Promise<Ticket
 export async function answerAsks(w: World, id: number, asked: string, pr: number, max = 3): Promise<Ticket> {
   for (let asks = 1; ; asks++) {
     w.log(`the owner approves T${id} at ${asked.slice(0, 8)} (ask ${asks})`);
-    await w.approvePr(pr);
+    await w.approvePr(pr, asked);
     const t = await w.owner.until(id, "merged, or asking the owner again", (x) => x.phase === "merged" || (x.waiting.on === "owner:github-review" && x.head_sha !== asked), w.patienceMs, true);
     if (t.phase === "merged") return t;
     if (asks >= max) throw new Error(`T${id}: asked the owner ${asks + 1} times`);

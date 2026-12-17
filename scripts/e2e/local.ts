@@ -162,8 +162,8 @@ export class LocalStack implements World {
   async push(branch: string, files: Record<string, string | null>, message: string): Promise<string> {
     return this.gh.commit(branch, files, this.gh.opts.owner, message);
   }
-  async approvePr(pr: number): Promise<void> {
-    this.gh.approveAsOwner(pr);
+  async approvePr(pr: number, sha: string): Promise<void> {
+    this.gh.approveAsOwner(pr, sha);
   }
   async closePr(pr: number): Promise<void> {
     this.gh.closePr(pr);

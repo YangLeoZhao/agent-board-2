@@ -23,7 +23,9 @@ export interface World {
 
   // GitHub, as a person: commits by Leo, and his actions on pull requests.
   push(branch: string, files: Record<string, string | null>, message: string): Promise<string>;
-  approvePr(pr: number): Promise<void>;
+  // An approval of `sha`, the head the scenario checked: if the PR has moved on, it approves that commit,
+  // which the factory does not count for the new head.
+  approvePr(pr: number, sha: string): Promise<void>;
   closePr(pr: number): Promise<void>;
   mergePr(pr: number): Promise<string>;
   mainSha(): Promise<string>;

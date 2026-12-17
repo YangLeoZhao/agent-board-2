@@ -21,7 +21,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   calls.length = 0;
   await w.push("factory/T3-1", { "a.txt": "a\n", "b.txt": null }, "a person's commit");
   expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("a\n");
-  await w.approvePr(7);
+  await w.approvePr(7, "c0ffee");
   await w.closePr(7);
   await w.mergePr(7);
   expect(calls).toEqual([
@@ -31,7 +31,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
     `git -C ${clone} commit -q -m a person's commit`,
     `git -C ${clone} push -q origin HEAD:refs/heads/factory/T3-1`,
     `git -C ${clone} rev-parse HEAD`,
-    "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE",
+    "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE -f commit_id=c0ffee",
     "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
     "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash --jq .sha",
   ]);

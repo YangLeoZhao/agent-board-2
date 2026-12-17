@@ -273,9 +273,10 @@ export class FakeGitHub {
 
   // ------------------------------------------------------------------ outside actions (the World's)
 
-  approveAsOwner(pr: number): void {
+  // As GitHub records a review naming `commit_id`: on that commit, even if the head has moved since.
+  approveAsOwner(pr: number, sha?: string): void {
     const p = this.pulls.get(pr)!;
-    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: p.sha });
+    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: sha ?? p.sha });
     this.emit("pull_request_review", { action: "submitted", pull_request: this.pullJson(p) });
   }
 
