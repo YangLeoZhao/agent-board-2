@@ -54,6 +54,8 @@ async function main(): Promise<number> {
     w.log(probes);
     return 1;
   }
+  const rules = w.reviewRules();
+  w.log(`main's review rules: ${rules}`);
   let failed = 0;
   for (let round = 1; round <= times; round++) {
     for (const s of SCENARIOS.filter((x) => ids.includes(x.id))) {
@@ -78,6 +80,11 @@ async function main(): Promise<number> {
       failed++;
       w.log(`REPLAY FAILED (round ${round}): ${(e as Error).message}`);
     }
+  }
+  const after = w.reviewRules();
+  if (after !== rules) {
+    failed++;
+    w.log(`MAIN'S REVIEW RULES CHANGED during the run: ${rules} before, ${after} after`);
   }
   w.log(`${failed === 0 ? "all passed" : `${failed} failed`}; logs in ${dir}`);
   return failed === 0 ? 0 : 1;

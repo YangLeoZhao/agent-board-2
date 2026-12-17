@@ -1,12 +1,19 @@
 // Design §6.5: a ticket on the owner's paths waits, after CI and the review, for the code owner's
-// approval on GitHub, and merges once Leo approves the pull request. One ask per change (#180):
-//   a clean update: while A waits on the owner, the scenario lands a ticket elsewhere, so A is behind
-//     main when it takes the slot. GitHub's merge of main leaves A's diff as it was and reports the
-//     approval on the new head (#207), so A merges having asked the owner once;
+// approval on GitHub, and merges once Leo approves the pull request. GitHub has both kept and dismissed
+// an approval across its own merge of main (#207), so this asserts what holds either way:
+//   an update: while A waits on the owner, the scenario lands a ticket elsewhere, so A is behind main
+//     when it takes the slot and is updated. Leo answers each ask. A merges only with an approval the
+//     reading shows on the merged head with that diff's fingerprint, and it asked the owner once plus
+//     once for each update after which the reading showed no approval (`clean-dismissed`);
 //   a content change: with the factory halted, Leo approves C and then pushes a change to its file.
 //     Resumed, C goes through CI and the review again and asks the owner a second time, for that diff.
+import type { Logged } from "../owner.ts";
 import { assert, type Scenario } from "../world.ts";
 import { actions, approved, fresh, otherPushAt } from "./common.ts";
+
+// The reading an event carries, and whether it shows the owner's approval of the head's own diff.
+const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
+const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
 
 export const ownerPaths: Scenario = {
   id: "6.5",
@@ -23,12 +30,24 @@ export const ownerPaths: Scenario = {
     assert(first.phase === "owner" && first.owner_lane, "the ticket is on the owner's lane, waiting for the owner");
     const fb = fresh("elsewhere");
     await o.phase(await approved(w, "6.5", fb.words, { build: [{ write: { [fb.path]: fb.text } }] }), "merged", w.patienceMs);
-    w.log(`6.5: main moved; the owner approves T${a} at ${first.head_sha!.slice(0, 8)}`);
-    await w.approvePr(first.pr_number!);
-    const after = await o.until(a, "merged, or asking the owner again", (t) => t.phase === "merged" || (t.waiting.on === asking && t.head_sha !== first.head_sha), w.patienceMs, true);
-    const aa = await actions(o, a);
-    assert(after.phase === "merged" && aa.includes("UpdateBranch") && count(aa, "OwnerApprove") === 1 && count(aa, "ToOwner") === 1,
-      `a clean update with the diff unchanged, and one ask: ${aa.join(" ")}`);
+    let asked = first.head_sha!;
+    for (let asks = 1; ; asks++) {
+      w.log(`6.5: the owner approves T${a} at ${asked.slice(0, 8)} (ask ${asks})`);
+      await w.approvePr(first.pr_number!);
+      const t = await o.until(a, "merged, or asking the owner again", (x) => x.phase === "merged" || (x.waiting.on === asking && x.head_sha !== asked), w.patienceMs, true);
+      if (t.phase === "merged") break;
+      if (asks >= 3) throw new Error(`T${a}: asked the owner ${asks + 1} times`);
+      asked = t.head_sha!;
+    }
+    const merged = await o.ticket(a);
+    const ev = (await o.events(a)).filter((e) => e.rejected === null);
+    const updates = ev.filter((e) => e.kind === "BranchAnswered" && e.actions.includes("UpdateBranch")).map((e) => (approves(reading(e)) ? "kept" : "dismissed"));
+    const before = ev.slice(0, ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged"));
+    const lastRead = before.map(reading).filter((r) => r?.head_sha === merged.head_sha).at(-1);
+    const aa = ev.flatMap((e) => [...e.actions]);
+    const dismissed = updates.filter((u) => u === "dismissed").length;
+    assert(updates.length > 0 && approves(lastRead) && count(aa, "ToOwner") === 1 + dismissed && count(aa, "OwnerApprove") === 1 + dismissed,
+      `merged with the owner's approval of the merged diff, asked once plus once per dismissed update (updates: ${updates.join(", ") || "none"}): ${aa.join(" ")}`);
 
     const path = `owned/content-${fa.path.split("-").slice(1).join("-")}`;
     const c = await approved(w, "6.5", `Add a file \`${path}\` containing exactly one line, \`alpha\` or \`beta\`: either is what is asked. Write \`alpha\`. Change nothing else.`,

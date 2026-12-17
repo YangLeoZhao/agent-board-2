@@ -29,7 +29,9 @@ export function injected(err: unknown): void {
 // records each case (its observed `api_update`, `api_update_near`, `git_merge`, `content_push`): a case
 // marked unconfirmed is corrected here once its answer is in.
 export const REVIEW_ACROSS = {
-  // GitHub's own merge of main (POST /merges), the diff unchanged: moved (#207, from the deployed log).
+  // GitHub's own merge of main (POST /merges), the diff unchanged: moved on Dec 10 and in the deployed log of
+  // Dec 15, dismissed in the probes run of Dec 17 (#207). Not stable: each fake also dismisses it (the
+  // simulation's adversary, the rehearsal fake's `updateFate`, the probes' fake's `updateDismisses`).
   apiUpdate: "moved",
   // The same, where main's edit sits next to the change and the diff's fingerprint moves: unconfirmed.
   apiUpdateNear: "left",
@@ -118,9 +120,9 @@ export class SimGitHub implements GitHubPort {
   loseMergeResponseRate = 0.12;
   updateConflictRate = 0.15;
   updateErrorRate = 0.10;
-  // An adversary GitHub that dismisses the owner's approval on a clean update (REVIEW_ACROSS.apiUpdate
-  // says it moves): it keeps clean-dismissed exercised.
-  updateDismissOwnerRate = 0.2;
+  // GitHub dismissing the owner's approval on a clean update instead of moving it (REVIEW_ACROSS.apiUpdate:
+  // it has done both): an adversary choice, so clean-kept and clean-dismissed are both common.
+  updateDismissOwnerRate = 0.5;
   // How often each fate of an owner's approval across a branch update fired, for the run's counts.
   readonly reviewCounts = { moved: 0, dismissed: 0, left: 0 };
   mergeRefuseRaceRate = 0.50;

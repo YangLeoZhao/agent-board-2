@@ -12,6 +12,9 @@ export function rest(c: Client, repo: string) {
     as: c.as,
     getRepo: () => c.call("GET", r),
     getRef: (branch: string) => c.call("GET", `${r}/git/ref/heads/${branch}`),
+    // Classic protection needs the Administration permission, which neither App has: the answer is recorded as given.
+    protection: (branch: string) => c.call("GET", `${r}/branches/${branch}/protection`),
+    rules: (branch: string) => c.call("GET", `${r}/rules/branches/${branch}`),
     createBranch: (branch: string, sha: string) => c.call("POST", `${r}/git/refs`, { ref: `refs/heads/${branch}`, sha }),
     deleteBranch: (branch: string) => c.call("DELETE", `${r}/git/refs/heads/${branch}`),
     getFile: (path: string, ref: string) => c.call("GET", `${r}/contents/${path}?ref=${enc(ref)}`),

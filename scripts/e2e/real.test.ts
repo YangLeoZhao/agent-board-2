@@ -52,6 +52,14 @@ test("the rehearsal does not start while the probes run in the same sandbox (#20
   expect(answers("0", "2").probesRunning()).toMatch(/2 probe pull requests open/);
 });
 
+test("main's review rules are read as Leo, for the run's log (#207)", () => {
+  calls.length = 0;
+  w.reviewRules();
+  expect(calls).toEqual([
+    "gh api repos/YangLeoZhao/factory-sandbox/branches/main/protection/required_pull_request_reviews --jq {dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}",
+  ]);
+});
+
 test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {
   calls.length = 0;
   await w.killRunner();

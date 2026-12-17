@@ -390,6 +390,9 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
     const r = path.slice("/repos/o/r".length);
 
     if (req.method === "GET" && r === "") return { status: 200, body: { full_name: "o/r" } };
+    // Classic protection is refused to an App without the Administration permission; no rulesets.
+    if (req.method === "GET" && r === "/branches/main/protection") return { status: 403, body: { message: "Resource not accessible by integration" } };
+    if (req.method === "GET" && r === "/rules/branches/main") return { status: 200, body: [] };
     if (req.method === "GET" && (x = /^\/git\/ref\/heads\/(.+)$/.exec(r))) {
       const sha = refs.get(x[1]!);
       return sha ? { status: 200, body: { object: { sha } } } : { status: 404, body: { message: "Not Found" } };
@@ -451,6 +454,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         status: 200,
         body: {
           sha: c.sha,
+          author: { login: "factory-builder[bot]" },
           committer: { login: q.mergeCommitCommitter },
           commit: { verification: { verified: q.mergeCommitVerified } },
           parents: c.parents.map((sha) => ({ sha })),
@@ -557,6 +561,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
           status: 200,
           body: p.reviews.map((v) => ({
             id: v.id,
+            user: { login: `factory-${v.app}[bot]` },
             commit_id: v.commit_id,
             submitted_at: v.submitted_at,
             state: v.state === "DISMISSED" && v.hiddenReads-- > 0 ? "APPROVED" : v.state,

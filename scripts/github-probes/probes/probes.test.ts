@@ -128,7 +128,11 @@ describe("06 a branch update and an approval", () => {
     const o = await run(6);
     expect(o.status).toBe("answered");
     expect(o.observed).toMatchObject({
-      api_update: { state: "APPROVED", on_head: true, review_decision: "APPROVED" },
+      api_update: {
+        state: "APPROVED", on_head: true, review_decision: "APPROVED",
+        before: { state: "APPROVED", commit_id: o.observed.approved_at }, review_by: "factory-reviewer[bot]",
+        rules: { protection: { status: 403 }, dismiss_stale_reviews: null, rulesets: { status: 200, rules: [] } },
+      },
       api_update_near: { state: "APPROVED", on_head: false, on_old_head: true },
       git_merge: { state: "DISMISSED", on_head: false },
       git_push: { exit_code: 0 },

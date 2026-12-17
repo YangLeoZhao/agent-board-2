@@ -73,12 +73,11 @@ describe("simulation harness", () => {
     for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
   });
 
-  // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is left on
-  // the old one when the diff moved (unconfirmed), or an adversary dismisses it (clean-dismissed).
+  // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is
+  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one when the diff moved.
   it("moves, leaves and dismisses the owner's approval across branch updates in the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(reviews)) expect(n, `the approval ${k} 0 times`).toBeGreaterThan(0);
-    expect(reviews.moved, "clean-kept is the common path").toBeGreaterThan(reviews.dismissed);
   });
 });
 

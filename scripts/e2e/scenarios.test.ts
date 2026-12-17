@@ -7,6 +7,7 @@ import { LocalStack } from "./local.ts";
 import { envFor, logRows, replays } from "./replay.ts";
 import { made } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
+import { ownerPaths } from "./scenarios/s5-owner-paths.ts";
 import { counted } from "./world.ts";
 
 let stack: LocalStack;
@@ -16,6 +17,19 @@ beforeAll(async () => {
 afterAll(async () => {
   await stack?.close();
 });
+
+// #207: GitHub has also dismissed the approval across its merge of main; §6.5 holds either way. It runs
+// first: the last test before the replay must leave the factory settled, as §6.9's last wait does.
+test("§6.5 with GitHub dismissing the owner's approval on a branch update", async () => {
+  counted.asserts = 0;
+  stack.gh.updateFate = "dismissed";
+  try {
+    await ownerPaths.run(stack);
+  } finally {
+    stack.gh.updateFate = "moved";
+  }
+  expect(counted.asserts).toBe(ownerPaths.asserts);
+}, 120_000);
 
 for (const s of SCENARIOS) {
   test(`§${s.id} ${s.title}`, async () => {

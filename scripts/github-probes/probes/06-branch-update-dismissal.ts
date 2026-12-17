@@ -4,13 +4,37 @@ import { type Ctx, type Pr, type Probe, land, poll, pr, write } from "../sandbox
 const PATH = "probes/probe-06.txt";
 const LINES = ["one", "two", "three", "four", "five", "six", "seven"];
 
-// What became of the approval `id` once the head moved from `from` to `to`, as the reviews API and the
-// pull request's review decision report it: moved (`on_head`), left (`on_old_head`) or dismissed.
-async function fate(ctx: Ctx, p: Pr, id: number, from: string, to: string) {
-  const read = async (): Promise<Json> => (must(await ctx.reviewer.reviews(p.number), 200).body as Json[]).find((r) => r.id === id) ?? null;
-  const r = (await poll(ctx.clock, read, (v) => v === null || v.state === "DISMISSED" || v.commit_id === to, ctx.time.minute, ctx.time.pollMs)).value;
-  const decision = must(await ctx.reviewer.reviewDecision(p.number), 200).body?.data?.repository?.pullRequest?.reviewDecision ?? null;
+const review = async (ctx: Ctx, p: Pr, id: number): Promise<Json> =>
+  (must(await ctx.reviewer.reviews(p.number), 200).body as Json[]).find((r) => r.id === id) ?? null;
+
+// The review rules on main in effect now, as far as the probe can read them. Classic protection needs the
+// Administration permission, which neither App has, so its answer is recorded as GitHub gives it.
+async function rules(ctx: Ctx) {
+  const classic = await ctx.reviewer.protection("main");
+  const reviews = classic.body?.required_pull_request_reviews ?? null;
+  const rulesets = await ctx.reviewer.rules("main");
   return {
+    protection: { status: classic.status, message: classic.body?.message ?? null },
+    dismiss_stale_reviews: reviews?.dismiss_stale_reviews ?? null,
+    require_code_owner_reviews: reviews?.require_code_owner_reviews ?? null,
+    require_last_push_approval: reviews?.require_last_push_approval ?? null,
+    required_approving_review_count: reviews?.required_approving_review_count ?? null,
+    rulesets: { status: rulesets.status, rules: Array.isArray(rulesets.body) ? rulesets.body.map((x: Json) => ({ type: x.type, parameters: x.parameters ?? null })) : null },
+  };
+}
+
+// What became of the approval `id` once the head moved from `from` to `to`, as the reviews API and the
+// pull request's review decision report it: moved (`on_head`), left (`on_old_head`) or dismissed. With
+// the review as it stood before, who wrote it and the new head, and main's review rules at that moment.
+async function fate(ctx: Ctx, p: Pr, id: number, from: string, to: string, before: Json, rulesNow: Json) {
+  const r = (await poll(ctx.clock, () => review(ctx, p, id), (v) => v === null || v.state === "DISMISSED" || v.commit_id === to, ctx.time.minute, ctx.time.pollMs)).value;
+  const decision = must(await ctx.reviewer.reviewDecision(p.number), 200).body?.data?.repository?.pullRequest?.reviewDecision ?? null;
+  const made = must(await ctx.reviewer.repoCommit(to), 200).body;
+  return {
+    rules: rulesNow,
+    before: { state: before?.state ?? null, commit_id: before?.commit_id ?? null },
+    review_by: before?.user?.login ?? null,
+    head_by: { author: made.author?.login ?? null, committer: made.committer?.login ?? null },
     head: to,
     commit_id: r?.commit_id ?? null,
     state: r?.state ?? null,
@@ -38,8 +62,11 @@ export const probe: Probe = {
     const again = async (o: { state: string | null; on_head: boolean }) => {
       if (!(o.state === "APPROVED" && o.on_head)) id = must(await ctx.reviewer.review(p.number, head, "APPROVE"), 200).body.id;
     };
+    // Read just before each move: the review as it stands, and main's review rules.
+    let pre: [Json, Json] = [null, null];
+    const ahead = async () => (pre = [await review(ctx, p, id), await rules(ctx)]);
     const moved = async (to: string) => {
-      const o = await fate(ctx, p, id, head, to);
+      const o = await fate(ctx, p, id, head, to, ...pre);
       head = to;
       await again(o);
       return o;
@@ -47,15 +74,19 @@ export const probe: Probe = {
 
     // (a) GitHub's merge of main, as the factory updates a branch; main's change is in another file.
     await land(ctx, "06-main", { "probes/probe-06-main.txt": `${ctx.run}\n` });
+    await ahead();
     const api_update = await moved(must(await ctx.builder.mergeBranch(p.name, "main"), 201).body.sha);
     // (a') The same, where main's edit sits two lines from the change: the diff's context moves (probe 10).
     await land(ctx, "06-near", { [PATH]: `${[...LINES.slice(0, 4), "five on main", ...LINES.slice(5)].join("\n")}\n` });
+    await ahead();
     const api_update_near = await moved(must(await ctx.builder.mergeBranch(p.name, "main"), 201).body.sha);
     // (c) A merge of main made with git and pushed, as a person or a runner would make it.
     await land(ctx, "06-git", { "probes/probe-06-git.txt": `${ctx.run}\n` });
+    await ahead();
     const push = await ctx.gitPush(p.name, {}, { mergeMain: true });
     const git_merge = push.exitCode === 0 ? await moved(must(await ctx.builder.getRef(p.name), 200).body.object.sha) : null;
     // (b) A commit that changes the diff.
+    await ahead();
     const content_push = await moved(await write(ctx, p.name, "probes/probe-06-more.txt", `${ctx.run}\n`));
     return {
       status: "answered",

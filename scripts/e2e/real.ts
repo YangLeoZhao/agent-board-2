@@ -101,6 +101,13 @@ export class RealWorld implements World {
       : `e2e: the probes are running against the sandbox (${runs} probes workflow runs not completed, ${prs} probe pull requests open); start the rehearsal once they end`;
   }
 
+  // Main's review rules, read as Leo (an admin): whether GitHub keeps an approval across a branch update
+  // may turn on them (#207), so a run records them before and after.
+  reviewRules(): string {
+    return this.gh([`repos/${this.o.repo}/branches/main/protection/required_pull_request_reviews`, "--jq",
+      "{dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}"]);
+  }
+
   async approvePr(pr: number): Promise<void> {
     this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE"]);
   }

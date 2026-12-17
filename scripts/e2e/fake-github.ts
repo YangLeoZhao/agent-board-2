@@ -74,6 +74,8 @@ export class FakeGitHub {
   now: () => number = () => Date.now();
   // How long a check run takes from now on; a fixture may stretch it so a re-run stays pending.
   ciMs: number;
+  // What GitHub's merge of main does with an approval when the diff is unchanged: it has done both (#207).
+  updateFate: "moved" | "dismissed" = REVIEW_ACROSS.apiUpdate;
   // What the tests read: every API request, method and path.
   readonly requests: { method: string; path: string; who: string }[] = [];
 
@@ -218,7 +220,7 @@ export class FakeGitHub {
   // GitHub's merge of main (the diff the same or not), a merge of main pushed with git, or a content push.
   private reviewFate(from: string, to: string): "moved" | "dismissed" | "left" {
     const diff = (sha: string) => this.git(["diff", "--no-renames", this.git(["merge-base", "refs/heads/main", sha]), sha]);
-    if (this.webFlow.has(to)) return diff(from) === diff(to) ? REVIEW_ACROSS.apiUpdate : REVIEW_ACROSS.apiUpdateNear;
+    if (this.webFlow.has(to)) return diff(from) === diff(to) ? this.updateFate : REVIEW_ACROSS.apiUpdateNear;
     const parents = this.git(["rev-list", "--parents", "-n", "1", to]).split(" ").slice(1);
     return parents.length === 2 && parents.includes(from) ? REVIEW_ACROSS.gitMerge : REVIEW_ACROSS.contentPush;
   }
