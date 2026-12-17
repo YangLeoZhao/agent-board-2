@@ -43,7 +43,7 @@ export const outside: Scenario = {
         t = await o.until(merged.id, "CI green on the updated branch", (x) => x.head_sha !== freed && x.up_to_date && x.ci === "pass", w.patienceMs, true);
       }
       await w.approvePr(merged.pr_number!, t.head_sha!);
-      await w.mergePr(merged.pr_number!);
+      await w.mergePr(merged.pr_number!, t.head_sha!);
     } finally {
       await o.resume();
     }

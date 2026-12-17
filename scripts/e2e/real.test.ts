@@ -24,7 +24,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   await w.approvePr(7, "c0ffee");
   await w.closePr(7);
   await w.updatePr(7);
-  await w.mergePr(7);
+  await w.mergePr(7, "c0ffee");
   expect(calls).toEqual([
     `git -C ${clone} fetch -q origin +refs/heads/factory/T3-1:refs/remotes/origin/factory/T3-1`,
     `git -C ${clone} checkout -q -B factory/T3-1 origin/factory/T3-1`,
@@ -35,7 +35,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
     "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE -f commit_id=c0ffee",
     "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
     "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/update-branch",
-    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash --jq .sha",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash -f sha=c0ffee --jq .sha",
   ]);
 });
 

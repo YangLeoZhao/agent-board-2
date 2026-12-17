@@ -300,9 +300,10 @@ export class FakeGitHub {
 
   // Leo's merge as the real world makes it: branch protection binds him too (setup record 1.5), so it is
   // refused, as an API merge would be, unless the PR meets the rules.
-  mergeAsPerson(pr: number): string {
+  // `sha` is the head the person checked; another head is refused as stale, as the API refuses it.
+  mergeAsPerson(pr: number, sha?: string): string {
     const p = this.pulls.get(pr)!;
-    const refused = this.mergeRefusal(p, p.sha);
+    const refused = this.mergeRefusal(p, sha ?? p.sha);
     if (refused !== null) throw new Error(`#${pr}: GitHub refuses the person's merge: ${refused.status} ${refused.message}`);
     return this.squash(p, this.opts.owner);
   }

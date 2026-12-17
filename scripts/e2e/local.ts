@@ -171,8 +171,8 @@ export class LocalStack implements World {
   async closePr(pr: number): Promise<void> {
     this.gh.closePr(pr);
   }
-  async mergePr(pr: number): Promise<string> {
-    return this.gh.mergeAsPerson(pr);
+  async mergePr(pr: number, sha: string): Promise<string> {
+    return this.gh.mergeAsPerson(pr, sha);
   }
   async mainSha(): Promise<string> {
     return this.gh.branchSha("main")!;

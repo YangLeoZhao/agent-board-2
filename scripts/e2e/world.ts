@@ -29,7 +29,8 @@ export interface World {
   closePr(pr: number): Promise<void>;
   // GitHub's "update branch" on the PR, as Leo: main merged into its branch.
   updatePr(pr: number): Promise<void>;
-  mergePr(pr: number): Promise<string>;
+  // A merge of `sha`, the head the scenario checked: GitHub refuses it (409) if the PR's head has moved.
+  mergePr(pr: number, sha: string): Promise<string>;
   mainSha(): Promise<string>;
 
   // The runner and the server.

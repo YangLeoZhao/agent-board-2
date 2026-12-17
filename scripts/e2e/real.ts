@@ -146,9 +146,10 @@ export class RealWorld implements World {
     this.gh(["-X", "PATCH", `repos/${this.o.repo}/pulls/${pr}`, "-f", "state=closed"]);
   }
   // As Leo, around the factory. Branch protection binds admins too (setup record 1.5): this
-  // merge is refused unless the PR meets the rules, which a factory PR in `ci` does not.
-  async mergePr(pr: number): Promise<string> {
-    return this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/merge`, "-f", "merge_method=squash", "--jq", ".sha"]);
+  // merge is refused unless the PR meets the rules, which a factory PR in `ci` does not, and unless its
+  // head is still `sha`.
+  async mergePr(pr: number, sha: string): Promise<string> {
+    return this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/merge`, "-f", "merge_method=squash", "-f", `sha=${sha}`, "--jq", ".sha"]);
   }
   async mainSha(): Promise<string> {
     return this.gh([`repos/${this.o.repo}/git/ref/heads/main`, "--jq", ".object.sha"]);

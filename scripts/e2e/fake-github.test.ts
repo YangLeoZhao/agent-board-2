@@ -164,6 +164,14 @@ test("15: a pull request on the owner's paths waits on the code owner", async ()
 
 // #207: the scenario approves the head it checked. If the PR moved since, the review is on that commit, and
 // the reading the factory takes (a review counts only on the head) has no approval for the new head.
+test("Leo's merge names the head he checked; a head that moved since is refused as stale", async () => {
+  const p = await pr();
+  await ciDone(p.head);
+  await approve(REVIEWER, p);
+  expect(() => gh.mergeAsPerson(p.number, gh.branchSha("main")!)).toThrow(/409 Head branch was modified/);
+  expect(gh.mergeAsPerson(p.number, p.head)).toMatch(/^[0-9a-f]{40}$/);
+});
+
 test("the owner's approval names the head it checked; a head that moved since is not approved", async () => {
   const p = await pr({ "owned/pinned.txt": "checked\n" });
   const moved = gh.commit(p.branch, { "owned/pinned.txt": "changed after the check\n" }, BUILDER);
