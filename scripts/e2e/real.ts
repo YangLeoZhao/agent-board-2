@@ -96,17 +96,20 @@ export class RealWorld implements World {
   // branch (`probe/<run>/...`) with a pull request open, is the probes running: the rehearsal does not
   // start. scripts/github-probes/run.ts refuses the other way round.
   // A run or pull request older than PROBES_STALE_MS (the workflow's own timeout is 150 minutes) is left over
-  // from a cancelled or stuck run: reported, with the command that clears it, but it does not block.
+  // from a cancelled or stuck run: reported, with the command that clears it, but it does not block. A run's
+  // age is its latest attempt's: a re-run keeps `created_at` but sets `run_started_at` and `updated_at`.
   probesRunning(now = Date.now()): { refuse: string | null; stale: string | null } {
-    const runs: { id: number; status: string; created_at: string }[] = JSON.parse(this.gh([`repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq",
-      '[.workflow_runs[] | select(.status != "completed") | {id, status, created_at}]']) || "[]");
+    const runs: { id: number; status: string; created_at: string; run_started_at?: string; updated_at?: string }[] = JSON.parse(this.gh([
+      `repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq",
+      '[.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]']) || "[]");
+    const latest = (r: (typeof runs)[number]) => [r.created_at, r.run_started_at, r.updated_at].filter((x): x is string => !!x).sort().at(-1)!;
     const prs: { number: number; ref: string; updated_at: string }[] = JSON.parse(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq",
       '[.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]']) || "[]");
     const fresh = (at: string) => now - Date.parse(at) < PROBES_STALE_MS;
-    const run = (r: (typeof runs)[number]) => `run ${r.id} (${r.status} since ${r.created_at}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
+    const run = (r: (typeof runs)[number]) => `run ${r.id} (${r.status}, last active ${latest(r)}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
     const pr = (p: (typeof prs)[number]) => `#${p.number} ${p.ref} (updated ${p.updated_at}; clear: gh api -X PATCH repos/${this.o.repo}/pulls/${p.number} -f state=closed)`;
-    const [liveRuns, livePrs] = [runs.filter((r) => fresh(r.created_at)), prs.filter((p) => fresh(p.updated_at))];
-    const [oldRuns, oldPrs] = [runs.filter((r) => !fresh(r.created_at)), prs.filter((p) => !fresh(p.updated_at))];
+    const [liveRuns, livePrs] = [runs.filter((r) => fresh(latest(r))), prs.filter((p) => fresh(p.updated_at))];
+    const [oldRuns, oldPrs] = [runs.filter((r) => !fresh(latest(r))), prs.filter((p) => !fresh(p.updated_at))];
     const list = (rs: typeof runs, ps: typeof prs) => [...rs.map(run), ...ps.map(pr)].join("; ");
     return {
       refuse: liveRuns.length + livePrs.length === 0 ? null

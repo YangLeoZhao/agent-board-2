@@ -48,16 +48,19 @@ test("the rehearsal does not start while the probes run in the same sandbox, and
   calls.length = 0;
   expect(answers([], []).probesRunning(now)).toEqual({ refuse: null, stale: null });
   expect(calls).toEqual([
-    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed") | {id, status, created_at}]',
+    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]',
     'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]',
   ]);
   const live = answers([{ id: 51, status: "in_progress", created_at: "2026-12-17T11:30:00Z" }], [{ number: 9, ref: "probe/x/04", updated_at: "2026-12-17T11:50:00Z" }]).probesRunning(now);
-  expect(live.refuse).toBe("e2e: the probes are running against the sandbox: run 51 (in_progress since 2026-12-17T11:30:00Z; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); "
+  expect(live.refuse).toBe("e2e: the probes are running against the sandbox: run 51 (in_progress, last active 2026-12-17T11:30:00Z; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); "
     + "#9 probe/x/04 (updated 2026-12-17T11:50:00Z; clear: gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/9 -f state=closed). Start the rehearsal once they end.");
   // A queued run and a pull request a cancelled run left open, both over 3 hours old: stale, not running.
   const old = answers([{ id: 50, status: "queued", created_at: "2026-12-17T08:00:00Z" }], [{ number: 8, ref: "probe/y/06", updated_at: "2026-12-16T20:00:00Z" }]).probesRunning(now);
   expect(old.refuse).toBeNull();
-  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(queued .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
+  // Yesterday's run re-run now: its created_at is old, its attempt is fresh, and no probe PR is open yet.
+  const rerun = answers([{ id: 49, status: "in_progress", created_at: "2026-12-16T09:00:00Z", run_started_at: "2026-12-17T11:58:00Z", updated_at: "2026-12-17T11:59:00Z" }], []).probesRunning(now);
+  expect(rerun.refuse).toMatch(/^e2e: the probes are running against the sandbox: run 49 \(in_progress, last active 2026-12-17T11:59:00Z;/);
+  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(queued, .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
 });
 
 test("main's review rules are read as Leo, for the run's log (#207)", () => {
