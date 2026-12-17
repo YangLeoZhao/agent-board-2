@@ -1062,17 +1062,16 @@ T14 changes a file CODEOWNERS assigns to the owner.
 | 2 | CI passes, the review approves | `ReviewApprove`, `ToOwner` | `owner`. `waitingOn` is `owner:github-review` |
 | 3 | 4 hours pass | `FaultRaised` `wait-owner` | an alert |
 | 4 | The owner approves PR on GitHub. `PrObserved` | `OwnerApprove`, `FromOwner`, `SlotGrant` | `merge` |
-| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was, and its reading shows the owner's approval on the new head | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot |
-| 6 | CI passes | `CiPass` | `merge`, then merged: the owner was asked once |
+| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was. If its reading shows the owner's approval on the new head | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot; `CiPass`, merged: asked once |
+| 6 | If it shows none (dismissed) | `UpdateBranch` with `owner_ok := false` (`clean-dismissed`), then `CiPass`, `ToOwner` | `owner`; the owner approves again |
 
-GitHub reports an approval on the new head after its own merge of main (the
-deployed log of Dec 15 and probe 6's fixture, #207), so the owner is asked
-once per change, as Leo ruled on #180. Where it does not (the approval
-dismissed, or left on the old head because main's edit moved the diff), the
-reading has no approval for the head: `UpdateBranch` with `clean-dismissed`,
-CI, `ToOwner`, and the owner approves again. A person's push that changes the
-diff after the approval (`OtherPush`) always asks again. Probe 6 records each
-case; the fakes follow `REVIEW_ACROSS` in `server/sim/github.ts`.
+GitHub has done both across its own merge of main: kept the approval and
+reported it on the new head (Dec 10, and the deployed log of Dec 15), and
+dismissed it (the probes run of Dec 17, #207). The factory follows the
+reading, and GitHub refuses a merge without the approval, so "one ask per
+change" (#180) holds wherever GitHub keeps it. A person's push that changes
+the diff after the approval (`OtherPush`) always asks again. Probe 6 records
+each case with main's review rules; the fakes do both (`REVIEW_ACROSS`).
 
 ### 6.6 CI fails: four different causes
 
@@ -1462,7 +1461,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. Probe 6 (Dec 10, 2026, run 48451353472) showed a clean merge of main into the branch does **not** dismiss an approval (`dismissed: false`, state `APPROVED`, measured on the reviewer App), so a branch update alone does not ask for a second approval. GitHub then reports the approval on the update's head (the fixture of that run; the deployed log of Dec 15, #207) |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. Probe 6 (Dec 10, 2026, run 48451353472) showed a clean merge of main into the branch does **not** dismiss an approval (`dismissed: false`, state `APPROVED`, measured on the reviewer App), so a branch update alone does not ask for a second approval. GitHub then reported the approval on the update's head (the fixture of that run; the deployed log of Dec 15), but dismissed it in the probes run of Dec 17 (#207): not stable |
 | D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
 | D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |

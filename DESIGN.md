@@ -55,7 +55,7 @@ approve -> build -> ci -> review -> queued -> merge -> merged
   head it started on (`jobFresh`). A closed PR parks the ticket.
 - **What is pinned.** A review approves the PR's own diff, and CI tests the
   exact tree. Updating the branch from main keeps the diff, so the review
-  and the owner's approval stand (GitHub moves it, #207). CI runs again.
+  stands, and the owner's approval where GitHub keeps it (#207). CI runs again.
 
 ## What TLC proves
 
