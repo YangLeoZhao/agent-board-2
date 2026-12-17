@@ -48,11 +48,14 @@ export const ownerPaths: Scenario = {
     assert(await otherPushAt(o, c, sha), "the person's push was seen as OtherPush");
     const ask2 = await o.until(c, "asking the owner again, or merged", (t) => t.waiting.on === asking || t.phase === "merged", w.patienceMs);
     const asked2 = ask2.phase === "owner" && ask2.head_sha === sha && count(await actions(o, c), "ToOwner") === 2;
+    // Not asked again at the person's head (merged without asking, or another head after a rework): fail before
+    // Leo approves anything, so no unexpected revision merges under his approval.
+    if (!asked2) throw new Error(`T${c}: after the person's push at ${sha.slice(0, 8)}, expected an ask there, saw phase ${ask2.phase} at ${ask2.head_sha?.slice(0, 8)}: ${(await actions(o, c)).join(" ")}`);
     // C may be behind main by then (built before A's merge was read): an update after this approval asks again if dismissed.
-    const cm = ask2.phase === "owner" ? await answerAsks(w, c, sha, ask2.pr_number!) : ask2;
+    const cm = await answerAsks(w, c, sha, ask2.pr_number!);
     const y = ownerAsks(await o.events(c), cm.head_sha!);
     const yd = y.updates.filter((u) => u === "dismissed").length;
-    assert(asked2 && cm.phase === "merged" && y.approvedAtMerge && y.toOwner === 2 + yd && y.ownerApprove === 2 + yd,
+    assert(cm.phase === "merged" && y.approvedAtMerge && y.toOwner === 2 + yd && y.ownerApprove === 2 + yd,
       `a content change after the approval asks the owner again, at ${sha.slice(0, 8)}, and each later ask follows a dismissed update: ${JSON.stringify(y)} ${(await actions(o, c)).join(" ")}`);
   },
 };
