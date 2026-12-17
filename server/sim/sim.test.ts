@@ -167,6 +167,11 @@ const PLANTS: readonly Plant[] = [
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
     /ReviewedMerge|OwnerMerge/, 50, 1],
+  // #207, #180: GitHub moving the owner's approval onto a head whose diff changed. The factory trusts any approval
+  // on the head (the adapter gives it the head's fingerprint); only the record of what the owner approved sees it.
+  // #180 closes this; the default run never makes the move.
+  ["the owner's approval moved onto a changed diff", "server/sim/github.ts",
+    [['  apiUpdateNear: "left",', '  apiUpdateNear: "moved",']], /^OwnerMerge: owner-lane PR/, 260, 18],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],

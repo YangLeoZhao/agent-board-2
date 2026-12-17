@@ -28,7 +28,11 @@ async function rules(ctx: Ctx) {
 // the review as it stood before, who wrote it and the new head, and main's review rules at that moment.
 async function fate(ctx: Ctx, p: Pr, id: number, from: string, to: string, before: Json, rulesNow: Json) {
   const r = (await poll(ctx.clock, () => review(ctx, p, id), (v) => v === null || v.state === "DISMISSED" || v.commit_id === to, ctx.time.minute, ctx.time.pollMs)).value;
-  const decision = must(await ctx.reviewer.reviewDecision(p.number), 200).body?.data?.repository?.pullRequest?.reviewDecision ?? null;
+  // GraphQL answers 200 with `errors` when it fails: a failed read stops the probe; a null decision is an answer.
+  const g = must(await ctx.reviewer.reviewDecision(p.number), 200).body;
+  const pull = g?.data?.repository?.pullRequest;
+  if ((g?.errors?.length ?? 0) > 0 || pull == null) throw new Error(`the review decision of #${p.number} was not read: ${JSON.stringify(g).slice(0, 1000)}`);
+  const decision = pull.reviewDecision ?? null;
   const made = must(await ctx.reviewer.repoCommit(to), 200).body;
   return {
     rules: rulesNow,
@@ -50,8 +54,11 @@ export const probe: Probe = {
   // No expected answer: the design works either way. An App cannot be a code owner and the
   // probes cannot act as the owner, so the approval measured is the reviewer App's. Each case
   // answers one row of REVIEW_ACROSS (server/sim/github.ts), which the three fakes follow.
+  // With "dismiss stale approvals" on (design §10.1, D5), GitHub dismissed on a content push, and on its
+  // own merge of main both kept the approval (Dec 10, Dec 15) and dismissed it (Dec 17): each case records
+  // main's review rules and who made the move, to explain which.
   assumption:
-    "Which head GitHub reports an approval on after the branch moves (GitHub's merge of main, the same with the diff's context moved, a merge of main pushed with git, a content push) sets how often design §6.5 asks the owner twice.",
+    "With stale approvals dismissed on new commits, which head GitHub reports an approval on after the branch moves (GitHub's merge of main, the same with the diff's context moved, a merge of main pushed with git, a content push) sets how often design §6.5 asks the owner twice.",
   async run(ctx) {
     await land(ctx, "06-base", { [PATH]: `${LINES.join("\n")}\n` });
     const p = await pr(ctx, "06", { [PATH]: `${[...LINES.slice(0, 6), `seven ${ctx.run}`].join("\n")}\n` });

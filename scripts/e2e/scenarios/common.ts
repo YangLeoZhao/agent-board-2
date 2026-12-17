@@ -1,5 +1,5 @@
 // What the scenarios share: a ticket created and approved, and the spec actions its log holds.
-import type { Owner, Ticket } from "../owner.ts";
+import type { Logged, Owner, Ticket } from "../owner.ts";
 import type { CiRule, Plan, World } from "../world.ts";
 
 let n = 0;
@@ -50,6 +50,38 @@ export async function holdCi(w: World, id: number, rule: CiRule): Promise<Ticket
   const t = await w.owner.until(id, "with a PR", (x) => x.pr_number !== null && x.branch !== null, w.patienceMs);
   const sha = await w.push(t.branch!, { [ciRuleFile(id)]: `${rule}\n` }, "the scenario holds CI");
   return w.owner.until(id, "in ci at the scenario's push", (x) => x.phase === "ci" && x.head_sha === sha, w.patienceMs);
+}
+
+// Leo approves the PR each time the ticket asks, from the ask at `asked`, until it merges. Returns the merged
+// ticket; a fourth ask fails. Whether each ask was due is `ownerAsks`'s to judge.
+export async function answerAsks(w: World, id: number, asked: string, pr: number, max = 3): Promise<Ticket> {
+  for (let asks = 1; ; asks++) {
+    w.log(`the owner approves T${id} at ${asked.slice(0, 8)} (ask ${asks})`);
+    await w.approvePr(pr);
+    const t = await w.owner.until(id, "merged, or asking the owner again", (x) => x.phase === "merged" || (x.waiting.on === "owner:github-review" && x.head_sha !== asked), w.patienceMs, true);
+    if (t.phase === "merged") return t;
+    if (asks >= max) throw new Error(`T${id}: asked the owner ${asks + 1} times`);
+    asked = t.head_sha!;
+  }
+}
+
+// The reading an event carries, and whether it shows the owner's approval of the head's own diff.
+const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
+const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
+
+// What a merged ticket's log says about asking the owner: whether each branch update kept the approval or not
+// (by the reading it answered with), how often the ticket went to the owner and was approved, and whether the
+// last reading of the merged head before the merge showed the owner's approval of that diff.
+export function ownerAsks(log: readonly Logged[], mergedHead: string) {
+  const ev = log.filter((e) => e.rejected === null);
+  const all = ev.flatMap((e) => [...e.actions]);
+  const merge = ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged");
+  return {
+    updates: ev.filter((e) => e.kind === "BranchAnswered" && e.actions.includes("UpdateBranch")).map((e) => (approves(reading(e)) ? "kept" : "dismissed")),
+    toOwner: all.filter((a) => a === "ToOwner").length,
+    ownerApprove: all.filter((a) => a === "OwnerApprove").length,
+    approvedAtMerge: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
+  };
 }
 
 // Whether the ticket's log took a person's push to `sha` as OtherPush.

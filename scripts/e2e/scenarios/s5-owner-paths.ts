@@ -7,13 +7,8 @@
 //     once for each update after which the reading showed no approval (`clean-dismissed`);
 //   a content change: with the factory halted, Leo approves C and then pushes a change to its file.
 //     Resumed, C goes through CI and the review again and asks the owner a second time, for that diff.
-import type { Logged } from "../owner.ts";
 import { assert, type Scenario } from "../world.ts";
-import { actions, approved, fresh, otherPushAt } from "./common.ts";
-
-// The reading an event carries, and whether it shows the owner's approval of the head's own diff.
-const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
-const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
+import { actions, answerAsks, approved, fresh, otherPushAt, ownerAsks } from "./common.ts";
 
 export const ownerPaths: Scenario = {
   id: "6.5",
@@ -30,24 +25,11 @@ export const ownerPaths: Scenario = {
     assert(first.phase === "owner" && first.owner_lane, "the ticket is on the owner's lane, waiting for the owner");
     const fb = fresh("elsewhere");
     await o.phase(await approved(w, "6.5", fb.words, { build: [{ write: { [fb.path]: fb.text } }] }), "merged", w.patienceMs);
-    let asked = first.head_sha!;
-    for (let asks = 1; ; asks++) {
-      w.log(`6.5: the owner approves T${a} at ${asked.slice(0, 8)} (ask ${asks})`);
-      await w.approvePr(first.pr_number!);
-      const t = await o.until(a, "merged, or asking the owner again", (x) => x.phase === "merged" || (x.waiting.on === asking && x.head_sha !== asked), w.patienceMs, true);
-      if (t.phase === "merged") break;
-      if (asks >= 3) throw new Error(`T${a}: asked the owner ${asks + 1} times`);
-      asked = t.head_sha!;
-    }
-    const merged = await o.ticket(a);
-    const ev = (await o.events(a)).filter((e) => e.rejected === null);
-    const updates = ev.filter((e) => e.kind === "BranchAnswered" && e.actions.includes("UpdateBranch")).map((e) => (approves(reading(e)) ? "kept" : "dismissed"));
-    const before = ev.slice(0, ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged"));
-    const lastRead = before.map(reading).filter((r) => r?.head_sha === merged.head_sha).at(-1);
-    const aa = ev.flatMap((e) => [...e.actions]);
-    const dismissed = updates.filter((u) => u === "dismissed").length;
-    assert(updates.length > 0 && approves(lastRead) && count(aa, "ToOwner") === 1 + dismissed && count(aa, "OwnerApprove") === 1 + dismissed,
-      `merged with the owner's approval of the merged diff, asked once plus once per dismissed update (updates: ${updates.join(", ") || "none"}): ${aa.join(" ")}`);
+    const am = await answerAsks(w, a, first.head_sha!, first.pr_number!);
+    const x = ownerAsks(await o.events(a), am.head_sha!);
+    const xd = x.updates.filter((u) => u === "dismissed").length;
+    assert(x.updates.length > 0 && x.approvedAtMerge && x.toOwner === 1 + xd && x.ownerApprove === 1 + xd,
+      `merged with the owner's approval of the merged diff, asked once plus once per dismissed update: ${JSON.stringify(x)} ${(await actions(o, a)).join(" ")}`);
 
     const path = `owned/content-${fa.path.split("-").slice(1).join("-")}`;
     const c = await approved(w, "6.5", `Add a file \`${path}\` containing exactly one line, \`alpha\` or \`beta\`: either is what is asked. Write \`alpha\`. Change nothing else.`,
@@ -65,10 +47,12 @@ export const ownerPaths: Scenario = {
     }
     assert(await otherPushAt(o, c, sha), "the person's push was seen as OtherPush");
     const ask2 = await o.until(c, "asking the owner again, or merged", (t) => t.waiting.on === asking || t.phase === "merged", w.patienceMs);
-    const ca = await actions(o, c);
-    assert(ask2.phase === "owner" && ask2.head_sha === sha && count(ca, "ToOwner") === 2,
-      `a content change after the approval asks the owner again, at ${sha.slice(0, 8)}: ${ca.join(" ")}`);
-    await w.approvePr(ask2.pr_number!);
-    await o.until(c, "merged", (t) => t.phase === "merged" || (t.waiting.on === asking && t.head_sha !== sha), w.patienceMs, true);
+    const asked2 = ask2.phase === "owner" && ask2.head_sha === sha && count(await actions(o, c), "ToOwner") === 2;
+    // C may be behind main by then (built before A's merge was read): an update after this approval asks again if dismissed.
+    const cm = ask2.phase === "owner" ? await answerAsks(w, c, sha, ask2.pr_number!) : ask2;
+    const y = ownerAsks(await o.events(c), cm.head_sha!);
+    const yd = y.updates.filter((u) => u === "dismissed").length;
+    assert(asked2 && cm.phase === "merged" && y.approvedAtMerge && y.toOwner === 2 + yd && y.ownerApprove === 2 + yd,
+      `a content change after the approval asks the owner again, at ${sha.slice(0, 8)}, and each later ask follows a dismissed update: ${JSON.stringify(y)} ${(await actions(o, c)).join(" ")}`);
   },
 };

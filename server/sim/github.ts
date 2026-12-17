@@ -23,17 +23,20 @@ export function injected(err: unknown): void {
   else if (!(err instanceof SimFailure)) throw err;
 }
 
-// What GitHub does with an approval when a pull request's head moves, for the three fakes: this one,
+// What GitHub does with an approval when a pull request's head moves, with "dismiss stale pull request
+// approvals when new commits are pushed" on, as design §10.1 and D5 require, for the three fakes: this one,
 // scripts/e2e/fake-github.ts and scripts/github-probes/fake-sandbox.ts. "moved": reported on the new
 // head, still approved; "dismissed"; "left": kept on the old commit, so it counts for no head. Probe 06
 // records each case (its observed `api_update`, `api_update_near`, `git_merge`, `content_push`): a case
 // marked unconfirmed is corrected here once its answer is in.
 export const REVIEW_ACROSS = {
-  // GitHub's own merge of main (POST /merges), the diff unchanged: moved on Dec 10 and in the deployed log of
-  // Dec 15, dismissed in the probes run of Dec 17 (#207). Not stable: each fake also dismisses it (the
-  // simulation's adversary, the rehearsal fake's `updateFate`, the probes' fake's `updateDismisses`).
+  // GitHub's own merge of main (POST /merges), the diff unchanged: kept and moved to the new head on Dec 10
+  // and in the deployed log of Dec 15, dismissed in the probes run of Dec 17 (#207). Not stable: each fake
+  // also dismisses it (the simulation's adversary, the rehearsal fake's `updateFate`, the probes' fake's
+  // `updateDismisses`).
   apiUpdate: "moved",
-  // The same, where main's edit sits next to the change and the diff's fingerprint moves: unconfirmed.
+  // The same, where main's edit sits next to the change and the diff's fingerprint moves: unconfirmed. Never
+  // "moved" by default: the factory would take an approval of another diff (a planted bug, until #180).
   apiUpdateNear: "left",
   // A merge of main made with git and pushed: unconfirmed.
   gitMerge: "dismissed",
