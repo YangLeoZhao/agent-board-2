@@ -44,7 +44,7 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ];
   const kept = ownerAsks(log(true), "h2");
-  expect(kept).toEqual({ updates: ["kept"], toOwner: 2, ownerApprove: 2, unexplained: 1, dismissed: 0, approvedAtMerge: true });
+  expect(kept).toEqual({ updates: ["kept"], toOwner: 2, ownerApprove: 2, unexplained: 1, dismissed: 0, pushed: 0, approvedAtMerge: true });
   const dismissed = ownerAsks(log(false), "h2");
   expect(dismissed).toMatchObject({ updates: ["dismissed"], toOwner: 2, unexplained: 0, dismissed: 1, approvedAtMerge: true });
   // Muse's counterexample: an update before any approval dismissed nothing, so it explains no ask. The second ask
@@ -55,7 +55,21 @@ test("an ask after an update that kept the approval is one too many; one after a
     e("PrObserved", ["OwnerApprove"], read("h3", true)), e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h3", true)),
     e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
   ], "h3");
-  expect(early).toMatchObject({ updates: ["before-approval"], toOwner: 3, dismissed: 0, unexplained: 1 });
+  expect(early).toMatchObject({ updates: ["no-approval"], toOwner: 3, dismissed: 0, pushed: 1, unexplained: 1 });
+  // A refused merge that found the approval dismissed (core/step.test.ts) and a revoke on a plain reading are
+  // dismissals too, and an update after one, with no approval standing, dismisses nothing more.
+  const refused = ownerAsks([
+    e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h1", true)),
+    e("MergeAnswered", ["MergeError", "OwnerRevoke", "ToOwner"], { outcome: "refused", observation: read("h1", false) }),
+    e("PrObserved", ["OwnerApprove"], read("h1", true)), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
+  ], "h1");
+  expect(refused).toMatchObject({ toOwner: 2, ownerApprove: 2, dismissed: 1, unexplained: 0, approvedAtMerge: true });
+  const revoked = ownerAsks([
+    e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h1", true)), e("PrObserved", ["OwnerRevoke"], read("h1", false)),
+    e("BranchAnswered", ["UpdateBranch"], { observation: read("h2", false) }), e("PrObserved", ["ToOwner"]),
+    e("PrObserved", ["OwnerApprove"], read("h2", true)), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
+  ], "h2");
+  expect(revoked).toMatchObject({ updates: ["no-approval"], toOwner: 2, dismissed: 1, unexplained: 0 });
   // Merged while the only reading of the merged head showed no approval.
   expect(ownerAsks(log(false).slice(0, 3).concat(log(false).slice(5)), "h2").approvedAtMerge).toBe(false);
 });

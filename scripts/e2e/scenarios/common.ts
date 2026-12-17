@@ -69,29 +69,37 @@ export async function answerAsks(w: World, id: number, asked: string, pr: number
 const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
 const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
 
-// What a merged ticket's log says about asking the owner, read in order. Each branch update kept the owner's
-// approval or dismissed it (by the reading it answered with); one before any approval dismissed nothing. Each
-// ask after the first must follow, since the last approval, a dismissed update or a person's push; any other is
-// `unexplained`. And whether the last reading of the merged head before the merge showed the owner's approval.
+// What a merged ticket's log says about asking the owner, read in order. An approval stands from `OwnerApprove`
+// until it is dismissed (`OwnerRevoke`, as on a refused merge, or a branch update whose reading shows no
+// approval) or a person pushes (`OtherPush`); only the first of those after an approval counts. A branch update
+// with no approval standing dismissed nothing. Each ask after the first must follow, since the last approval, a
+// dismissal or a push; any other is `unexplained`. And whether the last reading of the merged head before the
+// merge showed the owner's approval of that diff.
 export function ownerAsks(log: readonly Logged[], mergedHead: string) {
   const ev = log.filter((e) => e.rejected === null);
-  const updates: ("before-approval" | "kept" | "dismissed")[] = [];
-  let [toOwner, ownerApprove, unexplained, approvedYet, cause] = [0, 0, 0, false, false];
+  const updates: ("no-approval" | "kept" | "dismissed")[] = [];
+  let [toOwner, ownerApprove, unexplained, dismissed, pushed, standing, cause] = [0, 0, 0, 0, 0, false, false];
+  const end = (by: "dismissed" | "pushed") => {
+    if (!standing) return;
+    if (by === "dismissed") dismissed++;
+    else pushed++;
+    [standing, cause] = [false, true];
+  };
   for (const e of ev) {
     for (const a of e.actions) {
-      if (a === "OwnerApprove") [ownerApprove, approvedYet, cause] = [ownerApprove + 1, true, false];
-      else if (a === "OtherPush") cause = true;
+      if (a === "OwnerApprove") [ownerApprove, standing, cause] = [ownerApprove + 1, true, false];
+      else if (a === "OtherPush") end("pushed");
+      else if (a === "OwnerRevoke") end("dismissed");
       else if (a === "UpdateBranch" && e.kind === "BranchAnswered") {
-        const u = !approvedYet ? "before-approval" : approves(reading(e)) ? "kept" : "dismissed";
+        const u = !standing ? "no-approval" : approves(reading(e)) ? "kept" : "dismissed";
         updates.push(u);
-        if (u === "dismissed") cause = true;
+        if (u === "dismissed") end("dismissed");
       } else if (a === "ToOwner" && ++toOwner > 1 && !cause) unexplained++;
     }
   }
   const merge = ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged");
   return {
-    updates, toOwner, ownerApprove, unexplained,
-    dismissed: updates.filter((u) => u === "dismissed").length,
+    updates, toOwner, ownerApprove, unexplained, dismissed, pushed,
     approvedAtMerge: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
   };
 }
