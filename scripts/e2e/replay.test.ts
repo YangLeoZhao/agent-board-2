@@ -22,7 +22,7 @@ const door = async (w: World): Promise<Owner> => {
 };
 
 const edit = (s: Taken, table: string, change: (rows: Record<string, unknown>[]) => Record<string, unknown>[]): Taken =>
-  ({ seq: s.seq, tables: s.tables.map(([t, rows]) => [t, t === table ? change(structuredClone(rows) as Record<string, unknown>[]) : rows]) }) as Taken;
+  ({ ...s, tables: s.tables.map(([t, rows]) => [t, t === table ? change(structuredClone(rows) as Record<string, unknown>[]) : rows]) }) as Taken;
 
 test("replays only the run's events: older answers are not decided again; a hand edit, a lost event or another answer fails it", async () => {
   const w = await new World().start();

@@ -70,6 +70,36 @@ describe("export and restore (issues #24, #192)", () => {
     expect(into.exec("SELECT phase FROM tickets WHERE id = 1")[0]!.phase).toBe(w.state.tickets[1]!.phase);
   });
 
+  test("the id counters are saved as data: a counter above the largest id left comes back as it was", async () => {
+    const w = await busy();
+    w.db.exec("UPDATE sqlite_sequence SET seq = seq + 5 WHERE name IN ('tickets', 'effects')");
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const into = memory();
+    await restoreSnapshot(bucket, into, SCHEMA);
+    expect(into.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name")).toEqual(w.db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name"));
+    expect(into.exec("SELECT seq FROM sqlite_sequence WHERE name = 'tickets'")[0]!.seq).toBe(w.db.exec("SELECT MAX(id) AS n FROM tickets")[0]!.n as number + 5);
+  });
+
+  test("a chunk kept from the bucket that no longer matches its name: the export fails and deletes it, the next writes it again", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+    const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;
+    for (const table of ["tickets", "events"]) {
+      const key = `chunks/${m.chunks.find((c) => c.table === table)!.sha256}.ndjson`;
+      bucket.objects.set(key, bucket.objects.get(key)!.replace("owner:leo", "owner:eve").replace('"t1"', '"t9"'));
+      const before = bucket.objects.get(MANIFEST_KEY);
+      await expect(exportSnapshot(w.db, bucket, w.clock.now(), 2)).rejects.toThrow(/does not match its hash: deleted; the next export writes it again/);
+      expect(bucket.objects.get(MANIFEST_KEY)).toBe(before); // no manifest published over it
+      expect(bucket.objects.has(key)).toBe(false);
+      await exportSnapshot(w.db, bucket, w.clock.now(), 2);
+      const into = memory();
+      await restoreSnapshot(bucket, into, SCHEMA);
+      expect(dumpAll(into)).toBe(dumpAll(w.db));
+    }
+  });
+
   test("an export cut short at any write leaves the snapshot before it restorable, whole", async () => {
     const w = await busy();
     const bucket = new MemoryBucket();
@@ -140,8 +170,12 @@ describe("export and restore (issues #24, #192)", () => {
     await refused(later, new RegExp(`at migration ${LATEST_MIGRATION - 1} and this code at ${LATEST_MIGRATION}: restore it with a commit`));
     await refused(new MemoryBucket(), /no manifest.json/);
     const headless = bucket.copy();
-    headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory") }));
+    headless.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "factory"), rows: { ...m.rows, factory: 0 } }));
     await refused(headless, /the export has no factory row/);
+    // A manifest that lost a chunk of another table, its counts kept.
+    const forgot = bucket.copy();
+    forgot.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs") }));
+    await refused(forgot, /jobs has 0 rows, the manifest says 1: a chunk is missing from it/);
     await expect(restoreSnapshot(bucket, w.db, SCHEMA)).rejects.toThrow(/not empty/);
   });
 

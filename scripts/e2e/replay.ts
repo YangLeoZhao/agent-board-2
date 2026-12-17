@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../../core/config.ts";
-import { dumpAll, loadSnapshot, tablesOf } from "../../server/export.ts";
+import { dumpAll, loadSnapshot, tablesOf, type Rows, type Sequence } from "../../server/export.ts";
 import type { SqlRow } from "../../server/sql.ts";
 import { applyUnlogged, readUnlogged, replayLoggedEvents, type Env, type LoggedEventRow } from "../../server/store.ts";
 import { SCHEMA, memory } from "../../server/test/harness.ts";
@@ -29,9 +29,8 @@ export function envFor(configText: string): Env {
 // copies of the ticket that the run's events carry (`ticket_after`).
 const WEBHOOK = "observe_due";
 
-export interface Taken {
+export interface Taken extends Rows {
   readonly seq: number;
-  readonly tables: readonly (readonly [table: string, rows: readonly SqlRow[]])[];
 }
 
 // Every row of every table, in pages under the query's caps, taken again until no event came
@@ -65,7 +64,8 @@ export async function snapshotOf(o: Owner, page = 100, tries = 5): Promise<Taken
       }
       tables.push([t, rows]);
     }
-    if ((await last()) === seq) return { seq, tables };
+    const sequence = (await q("SELECT name, seq FROM sqlite_sequence ORDER BY name")) as unknown as Sequence[];
+    if ((await last()) === seq) return { seq, tables, sequence };
   }
   throw new Error(`the factory took ${tries} events while it was read: read it again when it is quieter`);
 }

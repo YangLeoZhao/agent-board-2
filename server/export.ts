@@ -81,8 +81,10 @@ export function historyPrefix(db: Sql): string {
 // A restore reads only what a manifest names and loads it as data: no `step`, no config, no
 // prompts, so nothing a deploy changes can alter what it gives back. A chunk already in the
 // bucket is not written again, so an export writes what changed; one cut short anywhere leaves
-// the last manifest and its chunks whole. After a new manifest, every chunk neither it nor the one
-// before names is deleted: a restore still reading an older one then refuses, and is run again.
+// the last manifest and its chunks whole. Each chunk kept from the bucket is read back first: one
+// that no longer matches its name is deleted and the export fails, so the next writes it again.
+// After a new manifest, every chunk neither it nor the one before names is deleted: a restore
+// still reading an older one then refuses, and is run again.
 export const MANIFEST_KEY = "manifest.json";
 const CHUNKS = "chunks/";
 export const EXPORT_CHUNK_SIZE = 200;
@@ -103,6 +105,13 @@ export interface Manifest {
   readonly migration: number; // the latest version in schema_migrations
   readonly chunk_size: number;
   readonly chunks: readonly ChunkRef[];
+  readonly rows: Readonly<Record<string, number>>; // every table's row count: a chunk left out of `chunks` is seen
+  readonly sequence: readonly Sequence[]; // the id counters, as sqlite_sequence holds them
+}
+
+export interface Sequence {
+  readonly name: string;
+  readonly seq: number;
 }
 
 export interface ExportResult {
@@ -160,12 +169,14 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
   }
   let written = 0;
   let bytes = 0;
+  const fresh = new Set<string>(); // the chunks this export wrote
   const put = async (c: Chunk): Promise<void> => {
     if (c.rows === 0) return;
     refs.push({ table: c.table, first: c.first, rows: c.rows, sha256: c.sha256 });
     if (held.has(chunkKey(c))) return;
     await bucket.put(chunkKey(c), c.body);
     held.add(chunkKey(c));
+    fresh.add(chunkKey(c));
     written++;
     bytes += c.body.length;
   };
@@ -182,12 +193,22 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
         }
       }
       const seq = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
-      return { events, last: { seq, migration: currentVersion(db), rest } };
+      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, db.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
+      const sequence = db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name") as unknown as Sequence[];
+      return { events, last: { seq, migration: currentVersion(db), rest, rows, sequence } };
     });
     await put(got.events);
     if (got.last === null) continue;
     for (const c of got.last.rest) await put(c);
-    const manifest: Manifest = { format: 2, seq: got.last.seq, exported_at: now, migration: got.last.migration, chunk_size: size, chunks: refs };
+    for (const c of refs) {
+      if (fresh.has(chunkKey(c))) continue;
+      const body = await bucket.get(chunkKey(c));
+      if (body !== null && sha256(body) === c.sha256) continue;
+      if (body !== null) await bucket.delete(chunkKey(c));
+      throw new Error(`chunk ${c.sha256} (${c.table} from ${c.first}) in the bucket ${body === null ? "is gone" : "does not match its hash: deleted"}; the next export writes it again`);
+    }
+    const { seq, migration, rows, sequence } = got.last;
+    const manifest: Manifest = { format: 2, seq, exported_at: now, migration, chunk_size: size, chunks: refs, rows, sequence };
     await bucket.put(MANIFEST_KEY, JSON.stringify(manifest));
     const named = new Set([...refs, ...(prev?.chunks ?? [])].map(chunkKey));
     let deleted = 0;
@@ -200,9 +221,15 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
   }
 }
 
-export interface Snapshot {
-  readonly manifest: Manifest;
+// Rows to load: every table's, the id counters, and, from a manifest, how many rows each table has.
+export interface Rows {
   readonly tables: readonly (readonly [table: string, rows: readonly SqlRow[]])[];
+  readonly sequence: readonly Sequence[];
+  readonly counts?: Readonly<Record<string, number>>;
+}
+
+export interface Snapshot extends Rows {
+  readonly manifest: Manifest;
 }
 
 // The snapshot a bucket's manifest names: every chunk read and checked against its hash, and
@@ -224,19 +251,21 @@ export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = L
     if (sha256(body) !== c.sha256) throw new Error(`${at} does not match its hash`);
     if (!IDENT.test(c.table)) throw new Error(`${at} names no table`);
     const rows = body.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as SqlRow);
+    if (rows.length !== c.rows) throw new Error(`${at} holds ${rows.length} rows, its manifest says ${c.rows}`);
     if (c.table === "events") for (const r of rows) if (r.seq !== ++seq) throw new Error(`the export lacks event ${seq}`);
     tables.push([c.table, rows]);
   }
   if (seq !== m.seq) throw new Error(`the export's events end at ${seq}, its manifest says ${m.seq}`);
-  return { manifest: m, tables };
+  return { manifest: m, tables, sequence: m.sequence, counts: m.rows };
 }
 
 // A snapshot loaded as data into `into`, an empty database, in one transaction: the schema, then
 // every row as it was. Tickets, jobs and effects point at each other, so foreign keys are checked
 // at the end of the transaction. Until then SQLite looks up the referencing rows of each row
 // inserted: an index on every referencing column while the rows load, dropped before the end,
-// keeps that a lookup and not a scan. The id counters (sqlite_sequence) follow the rows.
-export function loadSnapshot(into: Sql, schema: string, s: Pick<Snapshot, "tables">): void {
+// keeps that a lookup and not a scan. Then the id counters, as they were (not only the largest id
+// left), and, from a manifest, every table's row count, so that a chunk the manifest lost refuses.
+export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
   if (tablesOf(into).length > 0) throw new Error("the database to restore into is not empty");
   const refs = [...schema.matchAll(/^CREATE TABLE (\w+) \(([\s\S]*?)\n\);/gm)]
     .flatMap(([, t, body]) => [...body!.matchAll(/^\s*(\w+)\s[^\n]*REFERENCES /gm)].map(([, c]) => [`restore_${t}_${c}`, t!, c!] as const));
@@ -254,6 +283,17 @@ export function loadSnapshot(into: Sql, schema: string, s: Pick<Snapshot, "table
       }
     }
     for (const [index] of refs) into.exec(`DROP INDEX ${index}`);
+    into.exec("DELETE FROM sqlite_sequence");
+    for (const q of s.sequence) {
+      if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
+      into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
+    }
+    if (s.counts !== undefined) {
+      for (const t of known) {
+        const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
+        if (n !== s.counts[t]) throw new Error(`${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}: a chunk is missing from it`);
+      }
+    }
     if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
   });
   verifySchema(into, schema);

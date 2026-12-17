@@ -446,6 +446,7 @@ describe("a restore in workerd (#192)", () => {
     await w.lease(t);
     await w.push(t);
     await w.alarm();
+    w.db.exec("UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'tickets'"); // a counter above the largest id left
     const bucket = new MemoryBucket();
     await exportSnapshot(w.db, bucket, w.clock.now(), 3);
     const restore = async (objects: Map<string, string>, name: string) =>
