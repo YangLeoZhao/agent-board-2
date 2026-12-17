@@ -6,9 +6,29 @@
 // A reading is complete or it is discarded: if the port's promise rejects, no
 // event is produced, and the PR is read again at its next sweep.
 import { sweepSeconds, type StepResult } from "../core/step.ts";
-import type { FactoryRow, TicketId, TicketRow, Ts } from "../core/types.ts";
+import type { FactoryRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
+import type { Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, preview, row, type Incoming } from "./store.ts";
+
+// Since when the ticket's logged readings from `since` on have had no fingerprint; null if the latest has one,
+// or there is none (faults.ts wait-owner, #201). Readings are PrObserved payloads and the observations of
+// branch and merge answers.
+export function unverifiedSince(db: Sql, ticket: TicketId, since: Seq): Ts | null {
+  const rows = db.exec(
+    `SELECT ts, CASE kind WHEN 'PrObserved' THEN json_type(payload, '$.diff_fp') ELSE json_type(payload, '$.observation.diff_fp') END AS fp
+     FROM events WHERE ticket_id = ? AND seq >= ? AND rejected IS NULL AND kind IN ('PrObserved', 'BranchAnswered', 'MergeAnswered')
+     ORDER BY seq DESC`,
+    [ticket, since],
+  );
+  let first: Ts | null = null;
+  for (const r of rows) {
+    if (r.fp === null) continue; // a merge answer with no reading
+    if (r.fp !== "null") break;
+    first = r.ts as Ts;
+  }
+  return first;
+}
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
@@ -70,10 +90,13 @@ export class Observer {
     if ((this.mainDueAt() ?? Infinity) <= now) spawn(() => this.readMain());
   }
 
-  // Applies the event if it changes something.
+  // Applies the event if it changes something. At the owner, a reading that starts or ends an unverified
+  // diff is kept too, though `step` takes no action on it: the wait-owner fault is timed by it (#201).
   private offer(e: Incoming, beforeTicket?: TicketRow): void {
     const { db, env } = this.x;
-    if (changes(factoryRow(db), preview(db, env, e), beforeTicket)) apply(db, env, e);
+    const unverified = e.kind === "PrObserved" && beforeTicket?.phase === "owner" &&
+      (e.payload.diff_fp === null) !== (unverifiedSince(db, beforeTicket.id, beforeTicket.phase_seq) !== null);
+    if (unverified || changes(factoryRow(db), preview(db, env, e), beforeTicket)) apply(db, env, e);
   }
 
   // Reads the ticket's PR now. False if the call failed. A reading that `step` throws on

@@ -2,7 +2,7 @@
 // (`bindings`) and when the object starts (`readSecrets`). A binding that is missing or malformed throws a
 // BindingError that names it, and never quotes its value. A Secrets Store binding is an
 // object whose `get()` resolves to the secret: reading it as a string is an error here.
-import { createPrivateKey } from "node:crypto";
+import { createPrivateKey, sign } from "node:crypto";
 import { accessKeys } from "../auth.ts";
 import type { R2Like } from "../export.ts";
 import type { OwnerAuth } from "../owner.ts";
@@ -78,7 +78,8 @@ export function cached(secret: StoreSecret, name: string, check: (value: string)
 
 export function isPrivateKey(pem: string): boolean {
   try {
-    return createPrivateKey(pem).type === "private";
+    const key = createPrivateKey(pem);
+    return key.type === "private" && key.asymmetricKeyType === "rsa" && sign("sha256", Buffer.from("check"), key).length > 0;
   } catch {
     return false;
   }

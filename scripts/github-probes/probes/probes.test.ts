@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { EMPTY_SETTLE_MS } from "../../../server/github/fingerprint.ts";
 import type { Reply, Seen } from "../fake-github.ts";
 import { type Quirks, fakeSandbox } from "../fake-sandbox.ts";
 import { GitHubError } from "../github.ts";
@@ -218,9 +219,26 @@ describe("10 fingerprint", () => {
     const lag = o.observed.lag as { compare: string; reads: number; waited_ms: number; first_empty: unknown }[];
     expect(lag[0]).toEqual({
       compare: "by-sha", reads: 3, waited_ms: 6000,
-      first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 }, missing_files: 0,
+      first_empty: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1 }, missing_files: 0, wrong_merge_base: 0,
     });
     expect(o.observed.before).toBe(o.observed.after_update);
+    expect(o.observed).toMatchObject({ lag_within_window: true, wrong_merge_base_seen: false, files_missing_seen: false, settle_window_ms: EMPTY_SETTLE_MS });
+  });
+  // #201: a lag the adapter would have reported unverified (EMPTY_SETTLE_MS) fails the run; 3 s polls, so 10 empty reads wait 30 s.
+  test("a comparison lagging as long as the adapter's window fails the run and says so", async () => {
+    const o = await run(10, { compareLagReads: 10 });
+    expect(o.status).toBe("fail");
+    expect(o.observed).toMatchObject({ lag_within_window: false });
+    expect((o.observed.lag as { waited_ms: number }[])[0]!.waited_ms).toBe(EMPTY_SETTLE_MS);
+    expect((await run(10, { compareLagReads: 9 })).observed).toMatchObject({ lag_within_window: true });
+  });
+  // #201: the adapter vouches for an empty diff by the tree of the merge base an answer names; a lagging
+  // answer naming another one (here, the head's fork point after the update) fails the run.
+  test("a lagging comparison that names a wrong merge base fails the run and says so", async () => {
+    const o = await run(10, { compareLagReads: 1, compareLagWrongBase: true });
+    expect(o.status).toBe("fail");
+    expect(o.observed).toMatchObject({ wrong_merge_base_seen: true });
+    expect((await run(10, { compareLagReads: 1 })).observed).toMatchObject({ wrong_merge_base_seen: false });
   });
   // Each compare takes 100 ms, so the first one with files ends at 121 s: past the bound, though poll saw it done.
   test("a comparison that catches up only after the bound is an error that says so", async () => {
@@ -246,6 +264,7 @@ describe("10 fingerprint", () => {
     });
     expect(o.status).toBe("pass");
     expect((o.observed.lag as unknown[])[0]).toMatchObject({ compare: "by-sha", reads: 2, missing_files: 1, first_empty: null });
+    expect(o.observed).toMatchObject({ files_missing_seen: true });
   });
   test("a comparison that never catches up is an error that says so", async () => {
     const s = await fakeSandbox({ compareLagReads: 1000 });

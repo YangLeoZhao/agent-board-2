@@ -30,6 +30,7 @@ export interface Quirks {
   compareKeepsForkPoint: boolean; // 10
   compareStale: boolean; // 10
   compareLagReads: number; // 10: the first reads of each new head's comparison answer 200 with no files
+  compareLagWrongBase: boolean; // 10: those lagging answers name the head's fork point as its merge base
   ownersHiddenReads: number; // 11
   tokenScopeIgnored: boolean; // 12
   tokenRepositories: string[]; // 12
@@ -91,6 +92,7 @@ export const DOCUMENTED: Quirks = {
   compareKeepsForkPoint: false,
   compareStale: false,
   compareLagReads: 0,
+  compareLagWrongBase: false,
   ownersHiddenReads: 1,
   tokenScopeIgnored: false,
   tokenRepositories: ["o/r"],
@@ -424,7 +426,10 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
       if (head === undefined) return { status: 404, body: { message: "Not Found" } };
       const reads = (compareReads.get(head.sha) ?? 0) + 1;
       compareReads.set(head.sha, reads);
-      if (reads <= q.compareLagReads) return { status: 200, body: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, files: [] } };
+      if (reads <= q.compareLagReads) {
+        const named = q.compareLagWrongBase ? head.forkBase : head.mainBase;
+        return { status: 200, body: { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, merge_base_commit: { sha: named }, files: [] } };
+      }
       const cached = compared.get(x[2]!);
       if (q.compareStale && cached) return cached;
       const base = commits.get(q.compareKeepsForkPoint ? head.forkBase : head.mainBase)!.files;
@@ -435,8 +440,9 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         sha: blob(head.files[n] ?? ""),
         patch: patch(lines(base[n]), lines(head.files[n])),
       }));
-      compared.set(x[2]!, { status: 200, body: { files } });
-      return { status: 200, body: { files } };
+      const merge_base_commit = { sha: head.mainBase };
+      compared.set(x[2]!, { status: 200, body: { merge_base_commit, files } });
+      return { status: 200, body: { merge_base_commit, files } };
     }
     if (req.method === "POST" && r === "/merges") {
       if (!body.head) return { status: q.emptyHeadAnswer, body: { message: "Head does not exist" } };

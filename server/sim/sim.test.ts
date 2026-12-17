@@ -158,6 +158,14 @@ const PLANTS: readonly Plant[] = [
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
     /ReviewedMerge|OwnerMerge/, 50, 1],
+  // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
+  ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
+    [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
+    /^OwnerMerge/, 2000, 296],
+  // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
+  ["a successful update answered as an error after a long lag", "server/github/calls.ts",
+    [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
+    /^UpdateKept/, 120, 17],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
     /^EffectAnswerDedup/, 10, 1],

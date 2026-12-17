@@ -16,7 +16,7 @@ import { exportErrorCode, exportIncremental, type ObjectBucket } from "./export.
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
-import { Observer } from "./observer.ts";
+import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
@@ -466,6 +466,7 @@ export class Factory {
         const r = db.exec("SELECT payload FROM events WHERE kind = 'InvariantViolated' ORDER BY seq DESC LIMIT 1")[0]!;
         return JSON.parse(r.payload as string);
       },
+      unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",

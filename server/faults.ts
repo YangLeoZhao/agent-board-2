@@ -28,6 +28,8 @@ export interface Tables {
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
+  // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
+  readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
 }
 
 interface Candidate {
@@ -86,7 +88,23 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.factory.halt_reason === "invariant" ? factory({ ...v.invariant() }) : [],
     ended: (_, v) => !v.factory.halted,
   },
-  "wait-owner": waiting("owner", (t) => t.wait_owner_s),
+  // At the owner for 4 hours; or sooner, with its reason, when no reading since it came there could
+  // vouch for its diff (#201), so no approval can match it. The grace lets an ordinary lag clear first.
+  "wait-owner": {
+    raise: (v, now, timers) =>
+      v.tickets.filter((t) => t.phase === "owner").flatMap((t) => {
+        const since = v.unverifiedSince(t.id, t.phase_seq);
+        if (since !== null && now - since >= timers.wait_unverified_s * 1000) {
+          return [{ subject: T(t.id), detail: { ticket: t.id, reason: "diff-unverified" } }];
+        }
+        return now - v.ts(t.phase_seq) >= timers.wait_owner_s * 1000 ? [{ subject: T(t.id), detail: { ticket: t.id } }] : [];
+      }),
+    ended: (f, v) => {
+      const t = ticketOf(f, v);
+      if (t?.phase !== "owner" || t.phase_seq > f.raised_seq) return true;
+      return f.detail.reason === "diff-unverified" && v.unverifiedSince(t.id, t.phase_seq) === null;
+    },
+  },
   "wait-approve": waiting("hold", (t) => t.wait_approve_s),
   "no-runner": {
     raise: (v, now, timers) => {
@@ -168,6 +186,11 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
 // from its ids alone; null where its class and subject say enough.
 export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | null {
+  if (f.class === "wait-owner" && f.detail.reason === "diff-unverified") {
+    return "GitHub's compare has not said what this PR changes (it lags, or lists 300 files or more), so no approval can match it. " +
+      "It is read again every minute and goes on by itself once GitHub catches up, or after a push. " +
+      "If it never does, merge it by hand on GitHub or stop the ticket.";
+  }
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
   return `Runner R${id("runner")} found the model token in what job J${id("job")} produced for ticket T${id("ticket")}. ` +

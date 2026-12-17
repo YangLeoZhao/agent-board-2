@@ -3,9 +3,9 @@
 // resolved when its condition ends. Then the rules of server/faults.ts one by one.
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
-import { sha } from "../core/test/fixture.ts";
+import { fp, sha } from "../core/test/fixture.ts";
 import { FAULT_CLASSES, type FaultClass, type FaultRow, type TicketRow, type Ts } from "../core/types.ts";
-import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultEvents, type Tables } from "./faults.ts";
+import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultAction, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
@@ -366,7 +366,7 @@ describe("faultEvents", () => {
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
     factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], runners: Object.values(w.state.runners),
-    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, ...over,
+    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, unverifiedSince: () => null, ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
     id: 1, class: "parked", subject: "T1", detail: {}, raised_seq: 5, acked_seq: null, resolved_seq: null,
@@ -715,4 +715,97 @@ describe("faultEvents", () => {
     expect(docClasses).toEqual([...FAULT_CLASSES]);
   });
 
+});
+
+// #201: a ticket at the owner whose diff no reading could vouch for. Its readings are unverified (no fingerprint,
+// the owner lane held), so no approval can match them: the owner is told, with the reason, once a grace has passed.
+describe("a diff no reading could vouch for", () => {
+  // T1 reviewed off the owner's paths, then read with no fingerprint: held at the owner.
+  async function unverified(w: World, files: string[] = []): Promise<void> {
+    await w.approve(1);
+    await w.lease(1);
+    await w.push(1, sha("head-1"));
+    await w.ciPass(1);
+    await w.lease(1);
+    await w.review(1);
+    await read(w, false, files);
+    expect(w.ticket(1).phase).toBe("owner");
+  }
+  const read = (w: World, vouched: boolean, files: string[] = []) => {
+    const t = w.ticket(1);
+    return w.send("PrObserved", w.sync(1, vouched ? { owner_lane: false, diff_fp: t.diff_fp } : { owner_lane: true, diff_fp: null, owner_review: null, files }), "github");
+  };
+  const raised = (w: World) => w.events("FaultRaised").map((e) => [e.payload.class, e.payload.subject, e.payload.detail]);
+  const grace = timers.wait_unverified_s * 1000; // each event in this world also moves the clock a second
+
+  test("is not alerted when a reading vouches for the diff within the grace", async () => {
+    const w = await new World().start();
+    await w.create();
+    await unverified(w);
+    w.clock.advance(grace - 10_000);
+    await read(w, false);
+    await w.alarm();
+    await read(w, true);
+    expect(w.ticket(1).phase).not.toBe("owner");
+    w.clock.advance(timers.wait_owner_s * 1000);
+    await w.alarm();
+    expect(raised(w).filter(([c]) => c === "wait-owner")).toEqual([]);
+  });
+
+  test("is alerted with its reason after the grace, and the alert ends when a reading vouches for the diff", async () => {
+    const w = await new World().start();
+    await w.create();
+    await unverified(w);
+    w.clock.advance(grace);
+    await read(w, false);
+    await w.alarm();
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }]]);
+    const f = Object.values(w.state.faults)[0]!;
+    expect(faultAction(f)).toMatch(/merge it by hand on GitHub or stop the ticket/);
+    expect(w.alerts.sent).toHaveLength(1);
+    // Still at the owner, now on a real owner path: the reason ends; the 4-hour rule applies from here.
+    await w.send("PrObserved", w.sync(1, { owner_lane: true, diff_fp: w.ticket(1).diff_fp, owner_review: null }), "github");
+    await w.alarm();
+    expect(w.ticket(1).phase).toBe("owner");
+    expect(Object.values(w.state.faults)[0]!.resolved_seq).not.toBeNull();
+  });
+
+  // Review of 422ce44: the observer logs only readings that change something. A lane held since the push sends
+  // the ticket to the owner with the review, and a vouched reading of a real owner path changes nothing in step:
+  // both are logged all the same, so the grace starts at the first unverified sweep and ends at the vouched one.
+  test("through the alarm: a lane held since the push is alerted, and a vouched reading of a real owner path ends it", async () => {
+    const w = await new World().start();
+    await w.create();
+    await w.approve(1);
+    await w.lease(1);
+    await w.push(1, sha("head-1"), { owner_lane: true, diff_fp: null, files: ["src/a.ts"] });
+    await w.ciPass(1);
+    await w.lease(1);
+    await w.review(1);
+    expect(w.ticket(1).phase).toBe("owner");
+    const sweeps = async (n: number) => {
+      for (let i = 0; i < n; i++) (w.clock.advance(timers.sweep_active_s * 1000), await w.alarm());
+    };
+    await sweeps(Math.ceil(timers.wait_unverified_s / timers.sweep_active_s) + 1);
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }]]);
+    w.sync(1, { owner_lane: true, diff_fp: fp(sha("head-1")), owner_review: null });
+    await sweeps(2);
+    expect(w.ticket(1).phase).toBe("owner");
+    expect(Object.values(w.state.faults).find((f) => f.class === "wait-owner")!.resolved_seq).not.toBeNull();
+  });
+
+  test("a truncated diff, which never verifies, waits the grace too and is then alerted with its reason", async () => {
+    const w = await new World().start();
+    await w.create();
+    const cut = Array.from({ length: 300 }, (_, i) => `src/f${i}.ts`);
+    await unverified(w, cut);
+    w.clock.advance(grace - 10_000);
+    await w.alarm();
+    expect(raised(w)).toEqual([]);
+    w.clock.advance(10_000);
+    await read(w, false, cut);
+    await w.alarm();
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }]]);
+    expect(w.ticket(1).phase).toBe("owner");
+  });
 });
