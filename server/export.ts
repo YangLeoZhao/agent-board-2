@@ -365,7 +365,9 @@ export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
 // (not built yet: issue #192) must, before the object's first alarm, submit through `step` the
 // event Halted { reason: "owner", note: "restored from <prefix> at seq <seq>, exported <time>" },
 // so that no merge call, branch update or CI rerun starts on a belief up to an hour old; the owner
-// resumes once the open pull requests were read again.
+// resumes once the open pull requests were read again. An effect `running` at the snapshot is made
+// `pending` by the object's start (server/do.ts), and the halt holds those three kinds; a Notify or
+// PostStatus effect runs again, so an alert comment or a status may be posted twice.
 export async function restoreSnapshot(bucket: Pick<ObjectBucket, "get">, into: Sql, schema: string, latest = LATEST_MIGRATION): Promise<Manifest> {
   const s = await readSnapshot(bucket, latest);
   loadSnapshot(into, schema, s);
