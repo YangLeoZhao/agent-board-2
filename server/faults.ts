@@ -5,6 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
+import { EXPORT_REFUSALS } from "./export.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
 
@@ -190,6 +191,9 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | nul
     return "GitHub's compare has not said what this PR changes (it lags, or lists 300 files or more), so no approval can match it. " +
       "It is read again every minute and goes on by itself once GitHub catches up, or after a push. " +
       "If it never does, merge it by hand on GitHub or stop the ticket.";
+  }
+  if (f.class === "export-failed" && typeof f.detail.error === "string" && Object.hasOwn(EXPORT_REFUSALS, f.detail.error)) {
+    return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");

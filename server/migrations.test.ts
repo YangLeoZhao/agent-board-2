@@ -1,7 +1,8 @@
 // Schema migrations (issue #136, #165, #166, design §8).
 import { describe, expect, test } from "vitest";
 import { Factory } from "./do.ts";
-import { exportIncremental, restoreFromExport, type ObjectBucket } from "./export.ts";
+import { exportSnapshot, restoreSnapshot } from "./export.ts";
+import { MemoryBucket } from "./test/bucket.ts";
 import {
   LATEST_MIGRATION,
   MIGRATIONS,
@@ -31,15 +32,6 @@ function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations:
     },
     () => Promise.resolve(),
   );
-}
-
-function fakeBucket(): ObjectBucket {
-  const store = new Map<string, string>();
-  return {
-    get: async (key) => store.get(key) ?? null,
-    put: async (key, body) => { store.set(key, body); },
-    list: async (prefix) => [...store.keys()].filter((k) => k.startsWith(prefix)).sort(),
-  };
 }
 
 describe("schema migrations (#136, #165, #166)", () => {
@@ -219,7 +211,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => verifySchema(db, SCHEMA)).not.toThrow();
   });
 
-  test("restoring an export stamps schema_migrations so a non-idempotent migration does not re-run (#165)", async () => {
+  test("a restored export keeps schema_migrations as it was: a non-idempotent migration does not re-run, and code at a later migration refuses it (#165, #192)", async () => {
     const src = memory();
     const srcFactory = makeFactory(src);
     await srcFactory.start();
@@ -232,18 +224,18 @@ describe("schema migrations (#136, #165, #166)", () => {
       payload: { name: "r1", token_hash: "b".repeat(64) },
     });
 
-    const bucket = fakeBucket();
-    await exportIncremental(src, bucket, 2_000);
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src, bucket, 2_000);
 
-    // Default schema restore + factory start.
+    // Restore + factory start.
     const restored = memory();
-    await restoreFromExport(bucket, restored, SCHEMA, ENV);
-    expect(currentVersion(restored)).toBe(LATEST_MIGRATION);
+    await restoreSnapshot(bucket, restored, SCHEMA);
+    expect(restored.exec("SELECT * FROM schema_migrations ORDER BY version")).toEqual(src.exec("SELECT * FROM schema_migrations ORDER BY version"));
     await makeFactory(restored).start();
     expect(currentVersion(restored)).toBe(LATEST_MIGRATION);
 
-    // With a hypothetical migration that cannot run twice (ADD COLUMN), restoring into an empty DB
-    // built from the matching schema must already be stamped so starting the factory does not re-run it.
+    // Code with a migration that cannot run twice (ADD COLUMN) refuses the export, naming the
+    // migration to restore it at; restored at that one, the newer code's start migrates it once.
     const schemaWithZz = SCHEMA.replace(
       "  version       TEXT\n);",
       "  version       TEXT,\n  zz            TEXT\n);",
@@ -257,12 +249,14 @@ describe("schema migrations (#136, #165, #166)", () => {
         statements: ["ALTER TABLE runners ADD COLUMN zz TEXT"],
       },
     ];
-
-    const restoredZz = memory();
-    await restoreFromExport(bucket, restoredZz, schemaWithZz, ENV, migrationsWithZz);
-    expect(currentVersion(restoredZz)).toBe(LATEST_MIGRATION + 1);
-    await expect(makeFactory(restoredZz, schemaWithZz, migrationsWithZz).start()).resolves.toBeUndefined();
-    expect(currentVersion(restoredZz)).toBe(LATEST_MIGRATION + 1);
+    await expect(restoreSnapshot(bucket, memory(), schemaWithZz, LATEST_MIGRATION + 1)).rejects.toThrow(
+      `the export is at migration ${LATEST_MIGRATION} and this code at ${LATEST_MIGRATION + 1}: restore it with a commit whose last migration in server/migrations.ts is ${LATEST_MIGRATION}`,
+    );
+    const older = memory();
+    await restoreSnapshot(bucket, older, SCHEMA);
+    await expect(makeFactory(older, schemaWithZz, migrationsWithZz).start()).resolves.toBeUndefined();
+    expect(currentVersion(older)).toBe(LATEST_MIGRATION + 1);
+    await expect(makeFactory(older, schemaWithZz, migrationsWithZz).start()).resolves.toBeUndefined();
   });
 
   test("refuses every events-rewrite bypass through migrate() using an allowlist (#165)", async () => {

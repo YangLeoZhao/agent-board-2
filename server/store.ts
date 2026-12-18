@@ -440,7 +440,7 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
   }
 }
 
-// Read the UNLOGGED columns from `db` for an hourly export or rebuild, keyed by table name.
+// Read the UNLOGGED columns from `db` for a rebuild, keyed by table name.
 export function readUnlogged(db: Sql): UnloggedSnapshot {
   const out: Partial<Record<Table, SqlRow[]>> = {};
   for (const [table, cols] of Object.entries(UNLOGGED) as [Table, readonly string[]][]) {
