@@ -208,6 +208,21 @@ describe("what GitHub holds that the backup does not know (the ids go on from th
     });
   }
 
+  test("an open alert issue a fault of the backup holds is no collision", async () => {
+    const w0 = await new World().start();
+    await w0.send("FaultRaised", { class: "export-failed", subject: "factory", detail: { error: "Error" } }, "timer");
+    await w0.alarm(); // its alert issue opened
+    const issue = w0.db.exec("SELECT issue_number AS n FROM faults")[0]!.n as number;
+    expect(issue).toBeGreaterThan(0);
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w0.db, bucket, w0.clock.now(), 3);
+    const w = await empty(bucket);
+    w.found.alerts = [{ number: issue, title: "ALERT: export-failed factory" }];
+    expect((await w.factory.importPlan("")).refusals).toEqual([]);
+    w.found.alerts.push({ number: issue + 1, title: "ALERT: stuck T1" });
+    expect((await w.factory.importPlan("")).refusals).toEqual([expect.stringMatching(new RegExp(`^alert issue #${issue + 1} `))]);
+  });
+
   test("checked again just before the rows go in", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);

@@ -87,8 +87,6 @@ const importAfter = (seq, exportsTo) => `Next, before anything acts on it:
   1. scripts/factory get "events?after=${seq - 1}"   Halted, by owner, naming this import
   2. scripts/factory get tickets, get faults        what it believed, up to an hour before the loss
   3. the runner: its registration was restored, so it reconnects with its credential (seen in GET factory/sql runners)
-     GitHub: a pull request or factory/T<n>-* branch for a ticket above the restored ones was made after the backup;
-     close and delete it before creating tickets, or a new ticket with that id would push to its branch
   4. scripts/factory resume                          every open pull request is read again before any merge, branch update or CI rerun
   5. within the hour, scripts/factory get factory   export.last_ok_at moves: it exports under ${exportsTo === "" ? "the bucket's root" : exportsTo ?? "the restored history's prefix"}.
      export.last_error ForeignHistory: a newer backup is there, and is kept untouched; scripts/factory fresh-start keeps this one under a new prefix`;
