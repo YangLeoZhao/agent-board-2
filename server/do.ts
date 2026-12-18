@@ -393,7 +393,10 @@ export class Factory {
   // The scheduled export (export.ts): the first alarm after a start, then hourly.
   private scheduledExport(now: Ts): void {
     if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
-    if (this.x.db.exec("SELECT 1 FROM events LIMIT 1").length === 0) return; // nothing to back up: an empty factory's export could only write a seq-0 manifest
+    if (this.x.db.exec("SELECT 1 FROM events LIMIT 1").length === 0) {
+      this.exportAt = now + ALARM_MS; // nothing to back up yet: an empty factory's export could only write a seq-0 manifest
+      return;
+    }
     const cfg = this.exportCfg;
     this.exporting = true;
     this.exportAt = now + cfg.intervalMs;

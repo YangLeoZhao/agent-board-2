@@ -10,9 +10,9 @@
 //      counters and every table's count checked, an effect `running` made `pending` (as a start
 //      does), and Halted { reason: "owner", note: "restored from <prefix> at seq <seq>, exported
 //      <time>" } through `step`.
-// The object accepts no event and does no alarm work until 2 ends (server/do.ts). A restart before
-// 2 commits leaves the factory empty by the same test: its start drops the copies, and the import
-// can be run again. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
+// The object accepts no event and does no alarm work until 2 ends (server/do.ts). A failure before
+// 2 commits drops the copies; a restart leaves the factory empty by the same test, its start drops
+// them, and the import can be run again. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
 // until the owner resumes, and the resume reads every open pull request again first; a Notify or
 // PostStatus effect pending at the snapshot runs, so an alert comment or a status may be posted
 // twice. The export then goes on where the restored history exported (export.ts `historyPrefix`):
@@ -90,6 +90,7 @@ async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; m
     try {
       m = await readManifest(under(c.bucket, prefix));
       if (m === null) refusals.push(`there is no ${MANIFEST_KEY} under ${where(prefix)}: name a history's prefix (its first event's export_prefix) or an archive's`);
+      else if (m.seq === 0) refusals.push(`the export under ${where(prefix)} holds no event: there is nothing to import`);
     } catch (err) {
       refusals.push(`${MANIFEST_KEY} under ${where(prefix)} cannot be read: ${(err as { detail?: string }).detail ?? (err as Error).message}`);
     }
@@ -153,6 +154,7 @@ export async function importHistory(c: ImportCtx, actor: Actor, prefix: unknown,
       return { seq: a.seq, restored: m.seq, note, exports_to: historyPrefix(db) };
     });
   } catch (err) {
+    dropCopies(db); // a restart instead leaves them to the object's start
     throw err instanceof Refused ? err : new Refused([`the import stopped: ${(err as Error).message}; the factory is still empty, run it again`]);
   }
 }

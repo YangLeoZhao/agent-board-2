@@ -2,7 +2,7 @@
 // was; a restart at each piece leaves it empty; no event and no alarm work until it ends; the
 // Halted event comes with the rows; and the export afterwards never writes over a newer backup.
 import { beforeAll, describe, expect, test } from "vitest";
-import type { Factory } from "./do.ts";
+import { ALARM_MS, type Factory } from "./do.ts";
 import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, under, type Manifest } from "./export.ts";
 import { restoredNote } from "./import.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
@@ -81,6 +81,7 @@ describe("into an empty factory", () => {
     expect(m.chunks.length).toBeGreaterThan(5);
     for (const at of [...m.chunks.keys(), -1]) {
       await expect(load(w, "", (i) => { if (i === at) throw new Error(`restart at ${i}`); })).rejects.toThrow();
+      w.db.exec("CREATE TABLE import_events (seq)"); // what a real restart leaves: the failure's own cleanup never ran
       wired(w, bucket);
       await w.factory.start();
       expect(copies(w)).toEqual([]);
@@ -122,6 +123,13 @@ describe("it refuses, and changes nothing", () => {
     ["a factory with one event", async (w) => (await w.send("RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) }), ""), /this factory is not empty \(1 events, 1 runners\)/],
     ["no manifest under the prefix", async () => "elsewhere/", /no manifest\.json under elsewhere\//],
     ["a prefix that is not one", async () => "../x", /is not a prefix/],
+    ["an export that holds no event", async (w, b) => {
+      b.objects.clear();
+      const bare = memory();
+      init(bare, SCHEMA, factoryRow(w.db));
+      await exportSnapshot(bare, b, 1);
+      return "";
+    }, /the export under the bucket's root holds no event: there is nothing to import/],
     ["a manifest that is not one", async (_, b) => (await b.put(MANIFEST_KEY, "{}"), ""), /manifest\.json under the bucket's root cannot be read: manifest\.json has format undefined, not 2$/],
     ["another migration", async (_, b) => {
       const m = JSON.parse((await b.get(MANIFEST_KEY))!) as Manifest;
@@ -160,10 +168,7 @@ describe("it refuses, and changes nothing", () => {
     const good = bucket.objects.get(key)!;
     bucket.objects.set(key, good.replace('"owner:leo"', '"owner:mallory"'));
     expect((await refusals(() => load(w))).join()).toMatch(/does not match its hash; the factory is still empty, run it again$/);
-    expect((await w.factory.importPlan("")).refusals).toEqual([]);
-    wired(w, bucket);
-    await w.factory.start();
-    expect(dumpAll(w.db)).toBe(before);
+    expect(dumpAll(w.db)).toBe(before); // its copies dropped: a later export or archive never holds them
     bucket.objects.set(key, good);
     await load(w);
     expect(copies(w)).toEqual([]);
@@ -209,6 +214,7 @@ describe("the export afterwards", () => {
     const w = await empty(bucket);
     await w.alarm();
     expect(bucket.objects.size).toBe(0);
+    expect(w.alarms.at(-1)).toBe(w.clock.now() + ALARM_MS); // and its alarm does not come again at once
     const bare = memory();
     init(bare, SCHEMA, factoryRow(w.db));
     await exportSnapshot(bare, bucket, 1);
