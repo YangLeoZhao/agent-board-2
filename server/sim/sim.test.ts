@@ -46,12 +46,14 @@ describe("simulation harness", () => {
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
   let seeds = 0;
+  let webhookReads = 0;
   for (let start = 1; start <= 1000; start += CHUNK) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
       const summary = await runSeeds(CHUNK, { startSeed: start });
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
+      webhookReads += summary.webhookReads;
       seeds += CHUNK;
     }, 150_000);
   }
@@ -69,6 +71,12 @@ describe("simulation harness", () => {
   it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
+  });
+
+  // #209: a signed delivery asks for a PR's reading, and the next alarm takes it.
+  it("reads PRs a webhook asked for across the 1,000 seeds", () => {
+    expect(seeds).toBe(1000);
+    expect(webhookReads).toBeGreaterThan(0);
   });
 });
 
@@ -154,6 +162,9 @@ const PLANTS: readonly Plant[] = [
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
     [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
     /ReviewedMerge/, 120, 1],
+  // #209: a webhook's ask to read a PR, held in memory by the observer, never taken.
+  ["a webhook's ask never read", "server/observer.ts",
+    [["    for (const id of ids) if (!this.asked.has(id)) this.asked.set(id, now);", "    void ids, now;"]], /^WebhookRead/, 100, 29],
   // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],

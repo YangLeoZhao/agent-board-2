@@ -10,7 +10,9 @@ import type {
   FactoryRow, FaultRow, JobRow, Observation, RunnerId, TicketRow, Ts,
 } from "../../core/types.ts";
 import { ALARM_MS, Factory } from "../do.ts";
+import { signWebhook } from "../github/webhook.ts";
 import { owner, type OwnerAuth } from "../owner.ts";
+import { webhook as deliver } from "../prod/webhook.ts";
 import { RunnerApi } from "../runner-api.ts";
 import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
 import { byId, factoryRow, type Env } from "../store.ts";
@@ -24,6 +26,7 @@ import { SimRunner } from "./runner.ts";
 
 const SCHEMA = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
 const OWNER_TOKEN = "sim-owner-token";
+const WEBHOOK_SECRET = "sim-webhook-secret";
 const OWNER_TOKEN_HASH = createHash("sha256").update(OWNER_TOKEN).digest("hex");
 const OWNER_AUTH: OwnerAuth = {
   access: {
@@ -128,6 +131,7 @@ export interface SeedResult {
   mergedByFactory: number;
   actions: Record<TicketAction, number>;
   compare: SimGitHub["compareCounts"];
+  webhookReads: number; // webhook asks the alarm took (#209)
 }
 
 export interface RunSummary {
@@ -140,6 +144,7 @@ export interface RunSummary {
   actions: Record<TicketAction, number>;
   missingActions: TicketAction[];
   compare: SimGitHub["compareCounts"];
+  webhookReads: number;
 }
 
 // An error the server threw that no check caught fails the seed as ServerError, at the step it reached.
@@ -167,6 +172,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   let nextAlarm: Ts | null = null;
   let fenceCurrent = () => {};
   let factory!: SimFactory;
+  const asked = new Set<number>(); // PRs a webhook asked the factory to read, until it does
+  let webhookReads = 0;
   let runnerApi!: RunnerApi;
 
   const isHalted = (): boolean => {
@@ -193,6 +200,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       rebuildChecker.verify(seed, at.step, rawDb, true);
     }
     fenceCurrent();
+    asked.clear(); // a restart loses a webhook's ask: the PR waits for its sweep (observer.ts)
     // The export reads across awaits: only once the old object can no longer write.
     if (rebuildChecker !== null) await snapshots.verify(seed, at.step, rawDb, clock.now());
     const { sql, fence } = fencedSql(rawDb);
@@ -274,8 +282,25 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   await registerRunner("r1");
   await registerRunner("r2");
 
-  // GitHub's push webhook: a reading of the PR right away, unless the ticket waits on a branch update or merge call.
+  const observePr = github.observePr.bind(github);
+  github.observePr = (n: number) => (asked.delete(n), observePr(n));
+  // Whether the PR's ticket is observed (an ask for one that is not is dropped), and free of an effect.
+  const observed = (pr: number, free = ""): boolean =>
+    rawDb.exec(`SELECT 1 FROM tickets WHERE pr_number = ? AND pr = 'open' AND observe_due IS NOT NULL${free}`, [pr]).length > 0;
+  const readable = (pr: number): boolean => observed(pr, " AND effect_id IS NULL");
+
+  // GitHub's push webhook. Half the time it is delivered, signed, to the factory, which reads the PR at the
+  // next alarm (server/prod/webhook.ts); half the time it stands for a reading of the PR right away, unless
+  // the ticket waits on a branch update or merge call.
   const webhook = async (pr: SimPr): Promise<void> => {
+    if (rng.bool(0.5)) {
+      const text = JSON.stringify({ repository: { full_name: env.config.repo.name }, pull_request: { number: pr.pr_number } });
+      const req = new Request("http://factory/github/webhook", { method: "POST", body: text, headers: { "x-github-event": "pull_request", "x-hub-signature-256": signWebhook(text, WEBHOOK_SECRET) } });
+      const res = await deliver(factory, WEBHOOK_SECRET, req);
+      if (res.status !== 200) fail(seed, at.step, "WebhookRead", `a signed delivery answered ${res.status}`);
+      if (((await res.json()) as { matched: number }).matched > 0) asked.add(pr.pr_number);
+      return;
+    }
     const t = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND pr = 'open' AND effect_id IS NULL", [pr.pr_number]);
     if (t.length === 0 || !rng.bool(0.5)) return;
     let payload: Observation;
@@ -290,6 +315,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   // The alarm, and the work it started. Only an injected failure may surface from either.
   const runAlarm = async (): Promise<void> => {
+    for (const pr of asked) if (!observed(pr)) asked.delete(pr);
+    const due = [...asked].filter(readable); // an ask the alarm could take: it must, if it still could after
     try {
       await factory.alarm();
     } catch (err) {
@@ -300,6 +327,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     } catch (err) {
       injected(err);
     }
+    webhookReads += due.filter((pr) => !asked.has(pr)).length;
+    const left = due.filter((pr) => asked.has(pr) && readable(pr));
+    if (left.length > 0) fail(seed, at.step, "WebhookRead", `the alarm did not read PR ${left.join(", ")}, which a webhook asked for`);
   };
 
   const hasQueuedJob = (): boolean =>
@@ -700,6 +730,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     mergedByFactory,
     actions,
     compare: { ...github.compareCounts },
+    webhookReads,
   };
 }
 
@@ -714,6 +745,7 @@ export async function runSeeds(
   let totalMidEffectRestarts = 0;
   let totalMergedByFactory = 0;
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
+  let webhookReads = 0;
 
   for (let i = 0; i < count; i++) {
     const seed = startSeed + i;
@@ -727,6 +759,7 @@ export async function runSeeds(
         actions[k as TicketAction] += v;
       }
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += r.compare[k];
+      webhookReads += r.webhookReads;
     } catch (err) {
       opts.onFail?.(seed, err);
       const msg = err instanceof Error ? err.message : String(err);
@@ -744,5 +777,6 @@ export async function runSeeds(
     actions,
     missingActions: missingTicketActions(actions),
     compare,
+    webhookReads,
   };
 }

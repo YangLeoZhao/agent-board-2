@@ -24,11 +24,6 @@ export function envFor(configText: string): Env {
   return { config: parsed.config, prompts: { build: { file: "prompts/build.md", hash: hash("prompts/build.md") }, review: { file: "prompts/review.md", hash: hash("prompts/review.md") } } };
 }
 
-// Written by `step` and also, outside it, by the webhook (server/github/webhook.ts), so not
-// implied by the log: copied from the factory like the UNLOGGED columns, and left out of the
-// copies of the ticket that the run's events carry (`ticket_after`).
-const WEBHOOK = "observe_due";
-
 export interface Taken extends Rows {
   readonly seq: number;
 }
@@ -81,11 +76,6 @@ export function replays(env: Env, start: Taken, end: Taken): { events: number; t
   const live = memory();
   loadSnapshot(live, SCHEMA, end);
   applyUnlogged(db, readUnlogged(live));
-  for (const r of live.exec(`SELECT id, ${WEBHOOK} FROM tickets`)) db.exec(`UPDATE tickets SET ${WEBHOOK} = ? WHERE id = ?`, [r[WEBHOOK]!, r.id!]);
-  for (const d of [db, live]) {
-    d.exec("DROP TRIGGER events_no_update");
-    d.exec(`UPDATE events SET ticket_after = json_remove(ticket_after, '$.${WEBHOOK}') WHERE seq > ? AND ticket_after IS NOT NULL`, [start.seq]);
-  }
   if (dumpAll(db) !== dumpAll(live)) {
     for (const t of tablesOf(live)) {
       const mine = db.exec(`SELECT * FROM ${t} ORDER BY rowid`);
