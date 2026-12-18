@@ -36,7 +36,15 @@ export async function readCommit(repoRoot: string): Promise<string | null> {
     // Not installed via install.sh; fall back to git HEAD.
   }
   try {
-    const { stdout } = await execFileAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"], { timeout: 5_000 });
+    const { stdout } = await execFileAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"], {
+      timeout: 5_000,
+      env: {
+        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    });
     const sha = stdout.trim();
     return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
@@ -196,7 +204,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
         const reply = await d.server.report({ job: g.job, token: g.token, result });
         return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
       } catch (err) {
-        if (err instanceof ServerHttpError && err.status >= 400 && err.status < 500) {
+        if (err instanceof ServerHttpError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
           return d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
         }
       }

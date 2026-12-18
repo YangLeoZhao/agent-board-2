@@ -50,9 +50,10 @@ const result = (v: unknown) =>
       failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak: flag,
     })(v)) && leakIsModel(v);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
+const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 const BODIES = {
   "/runner/lease": shaped(
-    { limited: flag, config_hash: nonEmpty, version: maybe(nonEmpty), protocol: positive },
+    { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive },
     ["version", "protocol"],
   ),
   "/runner/heartbeat": shaped({ job: positive, token: positive }),

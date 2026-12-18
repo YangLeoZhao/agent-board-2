@@ -15,6 +15,16 @@
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
 #   scripts/deploy/deploy.sh smoke <url>     the first smoke test, against the deployed Worker
 #
+# Paired rollout (when runner/server wire shape or RUNNER_PROTOCOL changes — protocol checks
+# gate new leases only, not an in-flight lease already held across the switchover):
+#   1. scripts/factory post factory/halt '{"note":"paired rollout"}'
+#   2. wait until: scripts/factory sql "SELECT id, state FROM jobs WHERE state = 'leased'" is empty
+#   3. scripts/deploy/deploy.sh deploy                  (waits until /factory reports the new commit)
+#   4. sudo scripts/runner-service/install.sh <user>    (from the same commit, on each runner host)
+#   5. scripts/factory get factory && scripts/factory get faults
+#      (check server commit == each runner version, recent last_seen_at, no open config-mismatch)
+#   6. scripts/factory post factory/resume '{}'
+#
 # Cost: Workers, Durable Objects and the cron on the account's plan; the health Worker
 # runs 288 times a day. Nothing here uses Actions minutes. If a step fails, paste back
 # its last lines: they hold names and statuses only.
@@ -136,6 +146,8 @@ EOF
     fi
     wait_s=${DEPLOY_WAIT_S:-180}
     poll_s=${DEPLOY_POLL_S:-5}
+    [[ $wait_s =~ ^[0-9]+([.][0-9]+)?$ ]] || die "DEPLOY_WAIT_S must be a non-negative number (got '$wait_s')"
+    [[ $poll_s =~ ^[0-9]+([.][0-9]+)?$ ]] || die "DEPLOY_POLL_S must be a non-negative number (got '$poll_s')"
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file DEPLOY_COMMIT=$commit DEPLOY_WAIT_S=$wait_s DEPLOY_POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");

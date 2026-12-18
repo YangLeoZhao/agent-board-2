@@ -199,7 +199,7 @@ function manifestFault(m: Manifest): string | null {
   if (typeof m !== "object" || m === null || Array.isArray(m)) return "is not an object";
   if (m.format !== 2) return `has format ${String(m.format)}, not 2`;
   if (!whole(m.seq) || !whole(m.exported_at) || !whole(m.migration) || !whole(m.chunk_size, 1)) return "lacks its seq, time, migration or chunk size";
-  if (m.commit !== undefined && m.commit !== null && (typeof m.commit !== "string" || m.commit === "")) return "has an invalid commit";
+  if (m.commit !== undefined && m.commit !== null && (typeof m.commit !== "string" || !/^[0-9a-f]{40}$/.test(m.commit))) return "has an invalid commit";
   if (typeof m.rows !== "object" || m.rows === null || Array.isArray(m.rows) || !Object.values(m.rows).every((n) => whole(n))) return "does not say how many rows each table has";
   if (!Array.isArray(m.sequence) || !m.sequence.every((q) => typeof q === "object" && q !== null && typeof q.name === "string" && whole(q.seq))) return "does not hold the id counters";
   if (!Array.isArray(m.chunks)) return "names no chunks";

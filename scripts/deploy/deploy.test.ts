@@ -292,6 +292,17 @@ echo "  ${url}"
     }
   });
 
+  test("rejects non-numeric DEPLOY_WAIT_S or DEPLOY_POLL_S immediately", async () => {
+    await withFakeFactory([OLD_COMMIT], async (url) => {
+      const r1 = await runDeploy(url, { DEPLOY_WAIT_S: "soon" });
+      expect(r1.status).toBe(1);
+      expect(r1.stderr).toContain("DEPLOY_WAIT_S must be a non-negative number");
+      const r2 = await runDeploy(url, { DEPLOY_POLL_S: "abc" });
+      expect(r2.status).toBe(1);
+      expect(r2.stderr).toContain("DEPLOY_POLL_S must be a non-negative number");
+    });
+  });
+
   test("scripts/factory fresh-start on 404 warns a recent deploy may not answer yet and names the commit read", async () => {
     await withFakeFactory([OLD_COMMIT], async (url) => {
       const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
