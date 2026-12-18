@@ -320,3 +320,80 @@ describe("fresh-start", () => {
     expect(r.err).not.toContain("run fresh-start again.\n");
   });
 });
+
+describe("import", () => {
+  const PREFIX = "history/2026-12-15T21-47-23Z/";
+  const PHRASE = `load seq 40, 40 events and 2 tickets, from ${PREFIX} into owner/sandbox`;
+  const NOTE = `restored from ${PREFIX} at seq 40, exported 2026-12-17T21-00-00Z`;
+  const PLAN = `GET /factory/import?prefix=${encodeURIComponent(PREFIX)}`, LOG = "GET /events?after=40", SEND = "POST /factory/import";
+  const plan = (refusals: string[] = [], running = false): Canned => [200, {
+    factory: "owner/sandbox", prefix: PREFIX, seq: 40, exported_at: Date.parse("2026-12-17T21:00:00Z"), migration: 2, events: 40, tickets: 2,
+    confirm: PHRASE, note: NOTE, refusals, running,
+  }];
+  const log = (halted: boolean): Canned => [200, { events: halted ? [{ seq: 41, kind: "Halted", payload: { reason: "owner", note: NOTE } }] : [] }];
+  const sent = () => seen.map((s) => `${s.method} ${s.url}`);
+
+  test("a Worker without the route: deploy first, and nothing more is sent", async () => {
+    routes = { [PLAN]: [404, { error: "no such read" }] };
+    const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
+    expect(r.err).toContain("Deploy the current main first:\n  scripts/deploy/deploy.sh deploy");
+    expect([r.code, sent()]).toEqual([1, [PLAN]]);
+  });
+
+  test("a factory that is not empty: it says why, and sends nothing more", async () => {
+    routes = { [PLAN]: plan(["this factory is not empty (3 events): an import never writes over a history"]) };
+    const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
+    expect(r.err).toContain("  - this factory is not empty (3 events)");
+    expect(r.err).toContain("Nothing was loaded.");
+    expect([r.code, sent()]).toEqual([1, [PLAN]]);
+  });
+
+  test.each([["another line", "yes\n"], ["no line", ""]])("%s typed: not confirmed, and nothing sent", async (_, typed) => {
+    routes = { [PLAN]: plan() };
+    const r = await run(["import", PREFIX], {}, typed);
+    expect(r.out).toContain(`seq 40 at migration 2, exported 2026-12-17T21:00:00.000Z`);
+    expect(r.out).toContain(`logs Halted\n(owner, "${NOTE}")`);
+    expect(r.out).toContain("a pending Notify or PostStatus may post a second time");
+    expect(r.out).toContain(`To go on, type:\n  ${PHRASE}`);
+    expect(r.err).toContain("Not confirmed. Nothing was loaded.");
+    expect([r.code, sent()]).toEqual([1, [PLAN]]);
+  });
+
+  test("the phrase typed: it sends the prefix and the phrase, and prints the steps to resume", async () => {
+    routes = { [PLAN]: plan(), [SEND]: [200, { seq: 41, restored: 40, note: NOTE, exports_to: PREFIX }] };
+    const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
+    expect([r.code, sent()]).toEqual([0, [PLAN, SEND]]);
+    expect(JSON.parse(seen[1]!.body)).toEqual({ prefix: PREFIX, confirm: PHRASE });
+    expect(r.out).toContain(`Done: seq 40 loaded.\nNext, before anything acts on it:\n  1. scripts/factory get "events?after=40"`);
+    expect(r.out).toContain("4. scripts/factory resume");
+    expect(r.out).toContain(`it exports under ${PREFIX}.`);
+  });
+
+  test("refused when sent: the reasons", async () => {
+    routes = { [PLAN]: plan(), [SEND]: [409, { refused: ["the import stopped: chunk abc (events from 1) is missing; the factory is still empty, run it again"] }] };
+    const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
+    expect(r.err).toContain("Refused:\n  - the import stopped: chunk abc");
+    expect(r.code).toBe(1);
+  });
+
+  test.each([
+    ["done", true, 0, `It was done: the log holds Halted at seq 41, "${NOTE}".`],
+    ["not done", false, 1, "It was not done: no import is running"],
+  ] as const)("a lost answer, %s: read back from the log once no import runs", async (_, halted, code, says) => {
+    for (const lost of ["drop", [500, { error: "boom" }]] as const) {
+      seen = [];
+      routes = { [PLAN]: [plan(), plan()], [LOG]: log(halted), [SEND]: lost as Canned };
+      const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
+      expect(sent()).toEqual([PLAN, SEND, PLAN, LOG]);
+      expect(r.err).toContain("The answer was lost");
+      expect([r.code, r.out + r.err]).toEqual([code, expect.stringContaining(says)]);
+    }
+  });
+
+  test("a lost answer still running at the deadline: unknown, and not to be run again", async () => {
+    routes = { [PLAN]: [plan(), plan(["an import is running: wait for it to end"], true)], [LOG]: log(false), [SEND]: "drop" };
+    const r = await run(["import", PREFIX], { FACTORY_WAIT_MS: "300" }, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Unknown: it may still finish. Do not run import again.");
+  });
+});

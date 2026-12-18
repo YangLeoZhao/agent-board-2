@@ -84,13 +84,17 @@ export function historyPrefix(db: Sql): string {
 // the last manifest and its chunks whole.
 //
 // An export only extends the history the bucket holds: when a manifest is there, the database
-// must hold its events (to its seq, the first and the last chunk of them the same), or the export
-// refuses (`ForeignHistory`) and writes and deletes nothing. A database whose storage was lost, or
-// that was restored from an older export, so never overwrites the backup. Every chunk this export
-// writes is read back before the manifest, and with `verifyAll` every chunk it keeps too (server/do.ts:
-// at the first export after a start, then daily): one that does not match its name is deleted and
-// the export fails, so the next writes it again. A published export is so not a verified one until
-// such a full read-back passes (`verified_at` in the owner's GET /factory). After a new
+// must hold its events (to its seq, the first and the last chunk of them the same, and at least one
+// event if the manifest has any or none), or the export refuses (`ForeignHistory`) and writes and
+// deletes nothing. A database whose storage was lost, or that was restored from an older export, so
+// never overwrites the backup. The chunks between the first and the last are not compared: that
+// would read the whole log each hour. Events are append-only (schema.sql's triggers), so a database
+// that shares both ends with the backup and differs between them can only be built by hand: the
+// restore and the import load exactly a manifest's chunks, each checked. With `verifyAll` (server/do.ts:
+// at the first export after a start, then daily) every chunk the manifest will name is read back
+// before it: one that does not match its name is deleted and the export fails, so the next writes it
+// again. A published export is so not a verified one until such a full read-back passes
+// (`verified_at` in the owner's GET /factory). After a new
 // manifest, every chunk neither it nor the one before names is deleted (none when there was no
 // manifest before): a restore still reading an older one then refuses, and is run again.
 export const MANIFEST_KEY = "manifest.json";
@@ -164,15 +168,18 @@ export const EXPORT_REFUSALS = {
     "start a new history (scripts/factory fresh-start), which exports to a new prefix.",
   BadManifest:
     "The backup's manifest.json cannot be read, so no export can extend it. Nothing was written or deleted. Copy the history's prefix aside, " +
-    "then delete its manifest.json: the next export writes a whole new snapshot and deletes no chunk.",
+    "then delete its manifest.json: the next export writes a whole new snapshot and deletes no chunk, but the one after it deletes " +
+    "the old snapshot's chunks, so from then on the copy is the only backup of the old history.",
   CorruptChunk:
     "A chunk in the bucket did not match its name: it was deleted, and the next export, a minute later, writes it again from the database.",
 } as const;
 
 class ExportRefused extends Error {
+  readonly detail: string;
   constructor(code: keyof typeof EXPORT_REFUSALS, detail: string) {
     super(`${detail}. ${EXPORT_REFUSALS[code]}`);
     this.name = code;
+    this.detail = detail;
   }
 }
 
@@ -235,6 +242,7 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
     const foreign = db.transaction(() => {
       const last = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as number;
       if (last < prev.seq) return `it holds events to seq ${last}, the backup to seq ${prev.seq}`;
+      if (prev.seq === 0 && last > 0) return "the backup holds no event, so nothing shows that this database extends it";
       for (const c of new Set([ev[0], ev.at(-1)])) {
         if (c !== undefined && chunk(db, "events", c.first, c.rows).sha256 !== c.sha256) return `its events ${c.first} to ${c.first + c.rows - 1} differ from the backup's`;
       }
@@ -251,14 +259,12 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
   }
   let written = 0;
   let bytes = 0;
-  const fresh = new Set<string>(); // the chunks this export wrote
   const put = async (c: Chunk): Promise<void> => {
     if (c.rows === 0) return;
     refs.push({ table: c.table, first: c.first, rows: c.rows, sha256: c.sha256 });
     if (held.has(chunkKey(c))) return;
     await bucket.put(chunkKey(c), c.body);
     held.add(chunkKey(c));
-    fresh.add(chunkKey(c));
     written++;
     bytes += c.body.length;
   };
@@ -282,9 +288,9 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
     await put(got.events);
     if (got.last === null) continue;
     for (const c of got.last.rest) await put(c);
-    // Read back what this export wrote; with `verifyAll`, every chunk the manifest will name, so
-    // that the backup is known restorable, not only published. 8 at a time.
-    const check = verifyAll ? refs : refs.filter((c) => fresh.has(chunkKey(c)));
+    // With `verifyAll`, every chunk the manifest will name is read back, so that the backup is
+    // known restorable, not only published. 8 at a time.
+    const check = verifyAll ? refs : [];
     for (let i = 0; i < check.length; i += 8) {
       await Promise.all(check.slice(i, i + 8).map(async (c) => {
         const body = await bucket.get(chunkKey(c));
@@ -327,19 +333,22 @@ export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = L
     throw new Error(`the export is at migration ${m.migration} and this code at ${latest}: restore it with a commit whose last migration in server/migrations.ts is ${m.migration}; the factory's next start migrates it`);
   }
   const tables: [string, SqlRow[]][] = [];
-  let seq = 0;
-  for (const c of m.chunks) {
-    const body = await bucket.get(chunkKey(c));
-    const at = `chunk ${c.sha256} (${c.table} from ${c.first})`;
-    if (body === null) throw new Error(`${at} is missing: the export moved on while it was read (read it again), or lost it`);
-    if (sha256(body) !== c.sha256) throw new Error(`${at} does not match its hash`);
-    const rows = body.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as SqlRow);
-    if (rows.length !== c.rows) throw new Error(`${at} holds ${rows.length} rows, its manifest says ${c.rows}`);
-    if (c.table === "events") for (const r of rows) if (r.seq !== ++seq) throw new Error(`the export lacks event ${seq}`);
-    tables.push([c.table, rows]);
-  }
+  for (const c of m.chunks) tables.push([c.table, await readChunk(bucket, c)]);
+  const seq = tables.reduce((n, [t, rows]) => n + (t === "events" ? rows.length : 0), 0);
   if (seq !== m.seq) throw new Error(`the export's events end at ${seq}, its manifest says ${m.seq}`);
   return { manifest: m, tables, sequence: m.sequence, counts: m.rows };
+}
+
+// One chunk a manifest names, read and checked: its hash, its row count, and for events their seqs.
+export async function readChunk(bucket: Pick<ObjectBucket, "get">, c: ChunkRef): Promise<SqlRow[]> {
+  const body = await bucket.get(chunkKey(c));
+  const at = `chunk ${c.sha256} (${c.table} from ${c.first})`;
+  if (body === null) throw new Error(`${at} is missing: the export moved on while it was read (read it again), or lost it`);
+  if (sha256(body) !== c.sha256) throw new Error(`${at} does not match its hash`);
+  const rows = body.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as SqlRow);
+  if (rows.length !== c.rows) throw new Error(`${at} holds ${rows.length} rows, its manifest says ${c.rows}`);
+  if (c.table === "events") rows.forEach((r, i) => { if (r.seq !== c.first + i) throw new Error(`the export lacks event ${c.first + i}`); });
+  return rows;
 }
 
 // A snapshot loaded as data into `into`, an empty database, in one transaction: the schema, then
@@ -350,54 +359,68 @@ export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = L
 // left), and, from a manifest, every table's row count, so that a chunk the manifest lost refuses.
 export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
   if (tablesOf(into).length > 0) throw new Error("the database to restore into is not empty");
-  const refs = [...schema.matchAll(/^CREATE TABLE (\w+) \(([\s\S]*?)\n\);/gm)]
-    .flatMap(([, t, body]) => [...body!.matchAll(/^\s*(\w+)\s[^\n]*REFERENCES /gm)].map(([, c]) => [`restore_${t}_${c}`, t!, c!] as const));
   into.transaction(() => {
     into.exec("PRAGMA defer_foreign_keys = ON");
     for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") into.exec(statement);
-    for (const [index, t, c] of refs) into.exec(`CREATE INDEX ${index} ON ${t} (${c})`);
-    const known = new Set(tablesOf(into));
-    const columns = new Map([...known].map((t) => [t, into.exec("SELECT name FROM pragma_table_info(?) ORDER BY name", [t]).map((r) => r.name as string).join(",")]));
-    for (const [table, rows] of s.tables) {
-      if (!known.has(table)) throw new Error(`the export has a table ${table} the schema lacks`);
-      for (const r of rows) {
-        const cols = Object.keys(r);
-        // Every column, and only the schema's: a column left out would load as its default.
-        if ([...cols].sort().join(",") !== columns.get(table)) throw new Error(`a row of ${table} has the columns ${[...cols].sort().join(", ")}, the schema ${columns.get(table)!.replaceAll(",", ", ")}`);
-        into.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, Object.values(r));
-      }
-    }
-    for (const [index] of refs) into.exec(`DROP INDEX ${index}`);
-    // Every counter the rows made must come back, as high as they made it or higher.
-    for (const g of into.exec("SELECT name, seq FROM sqlite_sequence")) {
-      const q = s.sequence.find((x) => x.name === g.name);
-      if (q === undefined || !(q.seq >= (g.seq as number))) throw new Error(`the export's id counter of ${String(g.name)} is ${q === undefined ? "missing" : `${q.seq}, below its largest id ${String(g.seq)}`}`);
-    }
-    into.exec("DELETE FROM sqlite_sequence");
-    for (const q of s.sequence) {
-      if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
-      into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
-    }
-    // A manifest counts every table of the schema (an empty one as 0): one it leaves out entirely
-    // would otherwise restore empty. A snapshot read whole (scripts/e2e/replay.ts) has no counts.
-    if (s.counts !== undefined) {
-      for (const t of known) {
-        const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
-        if (n !== s.counts[t]) throw new Error(s.counts[t] === undefined ? `the manifest does not count ${t}` : `${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}`);
-      }
-    }
-    if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
+    const indexes = referencing(into, schema);
+    const columns = columnsOf(into);
+    for (const [table, rows] of s.tables) insertRows(into, columns, table, rows);
+    indexes();
+    settleRows(into, s);
   });
   verifySchema(into, schema);
 }
 
-// The restore, into a database nothing runs on. Whatever puts a restored database into a factory
-// (not built yet: issue #192) must, before the object's first alarm, submit through `step` the
-// event Halted { reason: "owner", note: "restored from <prefix> at seq <seq>, exported <time>" },
-// so that no merge call, branch update or CI rerun starts on a belief up to an hour old; the owner
-// resumes once the open pull requests were read again. An effect `running` at the snapshot is made
-// `pending` by the object's start (server/do.ts), and the halt holds those three kinds; a Notify or
-// PostStatus effect runs again, so an alert comment or a status may be posted twice.
+// An index on every column that references another table, while rows load; the returned function drops them.
+export function referencing(into: Sql, schema: string): () => void {
+  const refs = [...schema.matchAll(/^CREATE TABLE (\w+) \(([\s\S]*?)\n\);/gm)]
+    .flatMap(([, t, body]) => [...body!.matchAll(/^\s*(\w+)\s[^\n]*REFERENCES /gm)].map(([, c]) => [`restore_${t}_${c}`, t!, c!] as const));
+  for (const [index, t, c] of refs) into.exec(`CREATE INDEX ${index} ON ${t} (${c})`);
+  return () => { for (const [index] of refs) into.exec(`DROP INDEX ${index}`); };
+}
+
+// Every table of the schema and its columns.
+export const columnsOf = (db: Sql): Map<string, string[]> =>
+  new Map(tablesOf(db).map((t) => [t, db.exec("SELECT name FROM pragma_table_info(?) ORDER BY name", [t]).map((r) => r.name as string)]));
+
+// Rows of `table` inserted into `as` (the table itself, or the import's copy of it, server/import.ts).
+// Every column, and only the schema's: a column left out would load as its default.
+export function insertRows(into: Sql, columns: ReadonlyMap<string, readonly string[]>, table: string, rows: readonly SqlRow[], as = table): void {
+  const want = columns.get(table);
+  if (want === undefined) throw new Error(`the export has a table ${table} the schema lacks`);
+  for (const r of rows) {
+    const cols = Object.keys(r);
+    if ([...cols].sort().join(",") !== want.join(",")) throw new Error(`a row of ${table} has the columns ${[...cols].sort().join(", ")}, the schema ${want.join(", ")}`);
+    into.exec(`INSERT INTO ${as} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, Object.values(r));
+  }
+}
+
+// After the rows, in their transaction: the id counters as they were, every table's row count, the factory row.
+export function settleRows(into: Sql, s: Pick<Rows, "sequence" | "counts">): void {
+  const known = new Set(tablesOf(into));
+  // Every counter the rows made must come back, as high as they made it or higher.
+  for (const g of into.exec("SELECT name, seq FROM sqlite_sequence")) {
+    const q = s.sequence.find((x) => x.name === g.name);
+    if (q === undefined || !(q.seq >= (g.seq as number))) throw new Error(`the export's id counter of ${String(g.name)} is ${q === undefined ? "missing" : `${q.seq}, below its largest id ${String(g.seq)}`}`);
+  }
+  into.exec("DELETE FROM sqlite_sequence");
+  for (const q of s.sequence) {
+    if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
+    into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
+  }
+  // A manifest counts every table of the schema (an empty one as 0): one it leaves out entirely
+  // would otherwise restore empty. A snapshot read whole (scripts/e2e/replay.ts) has no counts.
+  if (s.counts !== undefined) {
+    for (const t of known) {
+      const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
+      if (n !== s.counts[t]) throw new Error(s.counts[t] === undefined ? `the manifest does not count ${t}` : `${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}`);
+    }
+  }
+  if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
+}
+
+// The restore, into a database nothing runs on. A factory takes a restored history only through
+// the import (server/import.ts), which logs Halted before anything can act on it.
 export async function restoreSnapshot(bucket: Pick<ObjectBucket, "get">, into: Sql, schema: string, latest = LATEST_MIGRATION): Promise<Manifest> {
   const s = await readSnapshot(bucket, latest);
   loadSnapshot(into, schema, s);

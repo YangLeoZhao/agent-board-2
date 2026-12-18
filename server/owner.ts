@@ -184,6 +184,22 @@ async function fresh(f: Factory, actor: Actor, req: Request): Promise<Response> 
   }
 }
 
+// ------------------------------------------------------------------ an import
+
+// GET ?prefix=: what an import would load, the phrase to type, and why it would refuse now.
+// POST {prefix, confirm}: the import (server/import.ts) into this factory, empty. A refusal is a 409.
+async function load(f: Factory, actor: Actor, req: Request, prefix: string | null): Promise<Response> {
+  if (req.method === "GET") return json(200, await f.importPlan(prefix ?? ""));
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  try {
+    return json(200, await f.importHistory(actor, body.prefix, body.confirm));
+  } catch (err) {
+    if (err instanceof Refused) return json(409, { refused: err.refusals });
+    throw err;
+  }
+}
+
 // ------------------------------------------------------------------ the door
 
 async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
@@ -212,6 +228,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
+  if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
   if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
   for (const c of COMMANDS) {

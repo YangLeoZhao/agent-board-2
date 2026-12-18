@@ -58,7 +58,8 @@ export function summary(db: Sql, m: Manifest): string[] {
 const NEXT = `This file is the factory as it stood at that seq, up to an hour before it was lost; nothing runs on it.
 A factory started on it must first log Halted (reason owner, a note naming the restore), so that no merge
 call, branch update or CI rerun starts on an old belief; the owner resumes once the open pull requests
-were read again. Loading it into a Durable Object is not built yet (issue #192).`;
+were read again. To put this export into a factory whose storage was lost, redeploy it and run
+scripts/factory import <prefix>: it loads into the empty factory and logs that Halted in the same step.`;
 
 export async function main(argv: readonly string[]): Promise<number> {
   if (argv.length !== 2) return (console.error(USAGE), 2);

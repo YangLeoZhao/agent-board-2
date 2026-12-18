@@ -15,12 +15,14 @@ import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
+import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
+const IMPORTING = "an import is running: wait for it to end";
 
 // The alarm runs at least this often.
 export const ALARM_MS = 15_000;
@@ -65,6 +67,7 @@ export class Factory {
   private exportAt: Ts = -Infinity;
   private exporting = false; // an export, or a fresh start, is running
   private resetting = false; // a fresh start is running
+  private importing = false; // an import is running: no event is taken, the alarm does nothing
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
   private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
@@ -90,6 +93,7 @@ export class Factory {
   // is carried out again.
   async start(): Promise<void> {
     const { db } = this.x;
+    dropCopies(db); // an import cut short (server/import.ts)
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
@@ -127,13 +131,7 @@ export class Factory {
     this.exporting = this.resetting = true;
     try {
       const done = await freshStart(this.freshCtx(fail), actor, confirm, this.now());
-      this.alerting.clear();
-      this.ackCheckAt = -Infinity;
-      this.observer = new Observer(this.x);
-      this.exportAt = -Infinity;
-      this.verifiedAt = null;
-      this.lastExportOkAt = null;
-      this.lastExportError = null;
+      this.forget();
       return done;
     } finally {
       this.exporting = this.resetting = false;
@@ -142,8 +140,46 @@ export class Factory {
     }
   }
 
+  // The object's own memory of a history, dropped when the history is replaced.
+  private forget(): void {
+    this.alerting.clear();
+    this.ackCheckAt = -Infinity;
+    this.observer = new Observer(this.x);
+    this.exportAt = -Infinity;
+    this.verifiedAt = null;
+    this.lastExportOkAt = null;
+    this.lastExportError = null;
+  }
+
+  // An import into this factory, empty (server/import.ts). Nothing else exports, no event is
+  // taken and the alarm does nothing while it runs.
+  private importCtx(fail?: ImportCtx["fail"]): ImportCtx {
+    const { db, env } = this.x;
+    return { db, env, schema: this.schema, config_hash: this.config_hash, bucket: this.exportCfg?.bucket ?? null, ...(fail === undefined ? {} : { fail }) };
+  }
+
+  async importPlan(prefix: string): Promise<ImportPlan> {
+    const p = await importPlan(this.importCtx(), prefix);
+    return this.importing ? { ...p, running: true, refusals: [IMPORTING, ...p.refusals] } : p;
+  }
+
+  async importHistory(actor: Actor, prefix: unknown, confirm: unknown, fail?: ImportCtx["fail"]): Promise<ImportDone> {
+    if (this.importing || this.exporting) throw new Refused([this.importing ? IMPORTING : "an export or a fresh start is running: run it again in a minute"]);
+    this.exporting = this.importing = true;
+    try {
+      const done = await importHistory(this.importCtx(fail), actor, prefix, confirm, this.now());
+      this.forget();
+      return done;
+    } finally {
+      this.exporting = this.importing = false;
+      this.wake();
+      await this.schedule();
+    }
+  }
+
   // One event from outside: an owner command, a runner's message, a webhook's reading.
   async submit(e: Incoming): Promise<Answer> {
+    if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     const answer = apply(this.x.db, this.x.env, e);
     this.wake();
@@ -357,6 +393,7 @@ export class Factory {
   // The scheduled export (export.ts): the first alarm after a start, then hourly.
   private scheduledExport(now: Ts): void {
     if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
+    if (this.x.db.exec("SELECT 1 FROM events LIMIT 1").length === 0) return; // nothing to back up: an empty factory's export could only write a seq-0 manifest
     const cfg = this.exportCfg;
     this.exporting = true;
     this.exportAt = now + cfg.intervalMs;
@@ -408,6 +445,7 @@ export class Factory {
   // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
   async alarm(): Promise<void> {
+    if (this.importing) return this.schedule();
     const now = this.now();
     const steps = [
       () => this.expireLeases(),

@@ -92,7 +92,7 @@ export async function plan(c: FreshCtx): Promise<FreshPlan> {
 export class Refused extends Error {
   readonly refusals: readonly string[];
   constructor(refusals: readonly string[]) {
-    super(`fresh start refused: ${refusals.join("; ")}`);
+    super(`refused: ${refusals.join("; ")}`);
     this.refusals = refusals;
   }
 }
@@ -126,10 +126,7 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   for (const prefix of [archive, export_prefix]) {
     if ((await bucket.list(prefix)).length > 0) throw new Refused([`${prefix} already holds objects: wait a second and run it again`]);
   }
-  const done = await exportSnapshot(c.db, under(bucket, archive), now).catch((err: Error) => {
-    if (err.name !== "CorruptChunk") throw err;
-    throw new Refused([`the archive could not be written whole (a chunk did not read back as written): run it again; nothing was changed`]);
-  });
+  const done = await exportSnapshot(c.db, under(bucket, archive), now);
   if (done.seq !== count.last_seq) throw new Refused([`the archive reached seq ${done.seq}, not ${count.last_seq}: the history moved, run it again`]);
   c.fail?.("exported");
 
