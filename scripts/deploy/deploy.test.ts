@@ -3,7 +3,7 @@
 // them, or one the Worker refuses, answers 500 on every route.
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -249,7 +249,7 @@ echo "  ${url}"
         DEPLOY_POLL_S: "0.05",
         ...extraEnv,
       });
-      const wranglerArgs = readFileSync(argsFile, "utf8");
+      const wranglerArgs = existsSync(argsFile) ? readFileSync(argsFile, "utf8") : "";
       return { ...r, wranglerArgs };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -292,13 +292,15 @@ echo "  ${url}"
     }
   });
 
-  test("rejects non-numeric DEPLOY_WAIT_S or DEPLOY_POLL_S immediately", async () => {
+  test("rejects non-numeric DEPLOY_WAIT_S or DEPLOY_POLL_S before deploying", async () => {
     await withFakeFactory([OLD_COMMIT], async (url) => {
       const r1 = await runDeploy(url, { DEPLOY_WAIT_S: "soon" });
       expect(r1.status).toBe(1);
+      expect(r1.wranglerArgs).toBe("");
       expect(r1.stderr).toContain("DEPLOY_WAIT_S must be a non-negative number");
       const r2 = await runDeploy(url, { DEPLOY_POLL_S: "abc" });
       expect(r2.status).toBe(1);
+      expect(r2.wranglerArgs).toBe("");
       expect(r2.stderr).toContain("DEPLOY_POLL_S must be a non-negative number");
     });
   });

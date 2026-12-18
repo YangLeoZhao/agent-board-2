@@ -130,6 +130,10 @@ EOF
     # address: the runbook calls it the Worker's URL. Until worker-secrets has run, every
     # request answers 500 with {"error":"binding OWNER_TOKEN_HASH: missing"}: that is expected.
     [[ $(store_id) != STORE_ID ]] || die "run check first: the store's ID is not in wrangler.toml"
+    wait_s=${DEPLOY_WAIT_S:-180}
+    poll_s=${DEPLOY_POLL_S:-5}
+    [[ $wait_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_WAIT_S must be a non-negative number (got '$wait_s')"
+    [[ $poll_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_POLL_S must be a non-negative number (got '$poll_s')"
     changes=$(git status --porcelain) || die "git could not read this checkout"
     [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
     commit=$(git rev-parse HEAD) || die "git could not read HEAD"
@@ -144,10 +148,6 @@ EOF
       echo "deploy.sh: skipping commit wait (no URL or no owner token at $token_file yet)"
       exit 0
     fi
-    wait_s=${DEPLOY_WAIT_S:-180}
-    poll_s=${DEPLOY_POLL_S:-5}
-    [[ $wait_s =~ ^[0-9]+([.][0-9]+)?$ ]] || die "DEPLOY_WAIT_S must be a non-negative number (got '$wait_s')"
-    [[ $poll_s =~ ^[0-9]+([.][0-9]+)?$ ]] || die "DEPLOY_POLL_S must be a non-negative number (got '$poll_s')"
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file DEPLOY_COMMIT=$commit DEPLOY_WAIT_S=$wait_s DEPLOY_POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
