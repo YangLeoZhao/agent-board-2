@@ -13,7 +13,7 @@
 //
 // Every HTTP call runs through AppAuth (60s AbortSignal.timeout).
 import type { AlertPort } from "../../core/ports.ts";
-import type { FaultRow } from "../../core/types.ts";
+import { FAULT_CLASSES, type FaultRow } from "../../core/types.ts";
 import { boundAccountNote, faultAction } from "../faults.ts";
 import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
@@ -200,7 +200,9 @@ export class GitHubAlerts implements AlertPort {
   // For an import (server/import.ts RecoveryReads): the open alert issues this App opened.
   async openAlerts(): Promise<{ number: number; title: string }[]> {
     const issues = await this.auth.paginate<GitHubIssue>(this.repoPath(`/issues?state=open&per_page=100&creator=${encodeURIComponent(this.botLogin)}`));
-    return issues.filter((i) => isOwnIssue(i, i.title, this.botLogin) && i.title.startsWith("ALERT: ")).map((i) => ({ number: i.number, title: i.title }));
+    // Only titles a fault's notify adopts (alertTitle): not the watchdog's "ALERT: factory down".
+    const adoptable = (t: string) => FAULT_CLASSES.some((c) => t.startsWith(`ALERT: ${c} `));
+    return issues.filter((i) => isOwnIssue(i, i.title, this.botLogin) && adoptable(i.title)).map((i) => ({ number: i.number, title: i.title }));
   }
 
   async isClosed(issue_number: number): Promise<boolean> {

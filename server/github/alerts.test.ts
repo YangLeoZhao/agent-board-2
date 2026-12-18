@@ -337,6 +337,7 @@ test("openAlerts (an import's read, server/import.ts): only the open ALERT issue
     { number: 21, title: "ALERT: stuck T4", body: "", state: "closed", user: bot, comments: [] },
     { number: 22, title: "ALERT: stuck T5", body: "", state: "open", user: { login: "stranger", type: "User" }, comments: [] },
     { number: 23, title: "a note", body: "", state: "open", user: bot, comments: [] },
+    { number: 24, title: "ALERT: factory down", body: "", state: "open", user: bot, comments: [] }, // the watchdog's: no fault adopts it
   );
   expect(await alerts.openAlerts()).toEqual([{ number: 20, title: "ALERT: stuck T3" }]);
 });

@@ -223,6 +223,13 @@ describe("what GitHub holds that the backup does not know (the ids go on from th
     expect((await w.factory.importPlan("")).refusals).toEqual([expect.stringMatching(new RegExp(`^alert issue #${issue + 1} `))]);
   });
 
+  test("only names the factory gives count, so no other branch text reaches a command", async () => {
+    const [, bucket] = await lost();
+    const w = await empty(bucket);
+    w.found.refs = [{ branch: "factory/T3-1;touch$(id)", pr: null }, { branch: "factory/T3-1x", pr: 9 }];
+    expect((await w.factory.importPlan("")).refusals).toEqual([]);
+  });
+
   test("checked again just before the rows go in", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);

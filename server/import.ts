@@ -116,7 +116,8 @@ async function unknownOnGitHub(c: ImportCtx, bucket: Pick<ObjectBucket, "get">, 
   const repo = c.env.config.repo.name;
   const out: string[] = [];
   for (const r of refs) {
-    const n = Number(/^factory\/T(\d+)-/.exec(r.branch)?.[1]);
+    // Exactly the names the factory gives (core/step.ts), so no other text reaches the commands below.
+    const n = Number(/^factory\/T(\d+)-\d+$/.exec(r.branch)?.[1]);
     if (!(n >= next)) continue;
     out.push(r.pr === null
       ? `branch ${r.branch} is on GitHub, and T${n} is not in the backup: a new T${n} would push to it. Delete it: gh api -X DELETE repos/${repo}/git/refs/heads/${r.branch}`
