@@ -576,18 +576,20 @@ gates new leases (an in-flight runner that already holds a lease when the Worker
 over can finish under the old report shape and have its report rejected with 4xx, which the
 runner treats as final), upgrading across a wire-shape change follows a paired rollout:
 
-1. **Halt and drain**: run `scripts/factory post factory/halt '{"note":"paired rollout"}'`
-   so no new lease is granted, then wait until `scripts/factory sql "SELECT id, state FROM jobs WHERE state = 'leased'"`
-   returns zero rows (every active lease has reported or expired).
+1. **Halt and drain**: run `scripts/factory halt 'paired rollout'` so no new lease is
+   granted, then wait until an authenticated `POST /factory/sql` read with
+   `{"sql":"SELECT id, state FROM jobs WHERE state = 'leased'"}` returns `rows: []`
+   (every active lease has reported or expired).
 2. **Deploy Worker and wait**: run `scripts/deploy/deploy.sh deploy`, which bundles
    `BUILD_COMMIT` and waits until `GET /factory` reports that commit (if the wait times out,
    wait and re-read `scripts/factory get factory`; do not deploy twice).
-3. **Reinstall runners from the same commit**: run `sudo scripts/runner-service/install.sh <runner-user>`
-   on each runner host (writes `.commit` and restarts the service).
+3. **Reinstall runners from the same commit**: run `sudo scripts/runner-service/install.sh`
+   on each runner host (set `RUNNER_USER=<user>` if not the default; pass `--server <url>`
+   only on first install — writes `.commit` and restarts the service).
 4. **Verify compatibility before resuming**: read `scripts/factory get factory` (confirm
    `commit` and every runner's `version` match, with a recent `last_seen_at`) and
    `scripts/factory get faults` (no open `config-mismatch` fault).
-5. **Resume**: run `scripts/factory post factory/resume '{}'`.
+5. **Resume**: run `scripts/factory resume`.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I

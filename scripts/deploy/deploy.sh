@@ -17,13 +17,14 @@
 #
 # Paired rollout (when runner/server wire shape or RUNNER_PROTOCOL changes — protocol checks
 # gate new leases only, not an in-flight lease already held across the switchover):
-#   1. scripts/factory post factory/halt '{"note":"paired rollout"}'
-#   2. wait until: scripts/factory sql "SELECT id, state FROM jobs WHERE state = 'leased'" is empty
+#   1. scripts/factory halt 'paired rollout'
+#   2. wait until an authenticated POST /factory/sql read with
+#      {"sql":"SELECT id, state FROM jobs WHERE state = 'leased'"} returns rows: []
 #   3. scripts/deploy/deploy.sh deploy                  (waits until /factory reports the new commit)
-#   4. sudo scripts/runner-service/install.sh <user>    (from the same commit, on each runner host)
+#   4. sudo scripts/runner-service/install.sh           (same commit, on each runner host; set RUNNER_USER=<user> if non-default)
 #   5. scripts/factory get factory && scripts/factory get faults
 #      (check server commit == each runner version, recent last_seen_at, no open config-mismatch)
-#   6. scripts/factory post factory/resume '{}'
+#   6. scripts/factory resume
 #
 # Cost: Workers, Durable Objects and the cron on the account's plan; the health Worker
 # runs 288 times a day. Nothing here uses Actions minutes. If a step fails, paste back
