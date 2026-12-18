@@ -150,12 +150,22 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  // The repository, for links to its pull requests.
+  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks.
   if (path === "/factory") {
     const exp = f.exportStatus();
+    const runners = Object.values(byId<RunnerRow>(db, "runners")).map((r) => ({
+      id: r.id,
+      name: r.name,
+      enabled: r.enabled,
+      limited: r.limited,
+      last_seen_at: r.last_seen_at,
+      version: r.version,
+    }));
     return json(200, {
       factory: factoryRow(db),
       repo: f.x.env.config.repo.name,
+      commit: f.commit,
+      runners,
       ...(exp === null ? {} : { export: exp }),
     });
   }

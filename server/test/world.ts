@@ -200,17 +200,19 @@ export class World {
   readonly alerts = new FakeAlerts(this.clock);
   readonly alarms: Ts[] = [];
   readonly db: Sql;
+  readonly commit: string | null;
   factory: Factory;
 
-  constructor(db: Sql = memory()) {
+  constructor(db: Sql = memory(), commit: string | null = null) {
     this.db = db;
+    this.commit = commit;
     this.factory = this.restart();
   }
 
   // A new Factory on the same database: what a restart of the Durable Object gives.
   restart(db: Sql = this.db): Factory {
     this.factory = new Factory(db, {
-      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64),
+      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), commit: this.commit,
     }, async (at) => void this.alarms.push(at));
     return this.factory;
   }

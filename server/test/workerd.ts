@@ -63,6 +63,7 @@ const w = worker(
     env: { config: env.CONFIG, prompts: env.PROMPTS },
     schema: env.SCHEMA,
     config_hash: ${JSON.stringify(WORKERD_CONFIG_HASH)},
+    commit: env.COMMIT ?? null,
   }),
   (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
   () => () => Promise.resolve("fake-webhook-secret"),
@@ -84,6 +85,7 @@ export interface WorkerOptions {
   readonly tmp: string; // miniflare makes its own directory in here, and removes it without waiting
   readonly listen?: boolean; // on 127.0.0.1, at a free port, for a browser
   readonly config?: Config;
+  readonly commit?: string | null;
 }
 
 export function startWorker(o: WorkerOptions): Miniflare {
@@ -99,6 +101,7 @@ export function startWorker(o: WorkerOptions): Miniflare {
       bindings: {
         CONFIG: o.config ?? ENV.config, PROMPTS: ENV.prompts, SCHEMA, KEYS: o.keys, OWNER_HASH: o.auth.token_hash,
         ISSUER: o.auth.access!.issuer, AUDIENCE: o.auth.access!.audience, EMAIL: o.auth.access!.email,
+        ...(o.commit !== undefined ? { COMMIT: o.commit } : {}),
       },
       ...(o.listen === true ? { host: "127.0.0.1", port: 0 } : {}),
     });

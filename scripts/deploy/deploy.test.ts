@@ -184,3 +184,111 @@ esac
     }
   });
 });
+
+describe("deploy.sh deploy commit wait and scripts/factory fresh-start text (#203)", () => {
+  const OLD_COMMIT = "1".repeat(40);
+  const NEW_COMMIT = "2".repeat(40);
+
+  async function withFakeFactory(commits: readonly string[], fn: (url: string) => Promise<void> | void) {
+    const { createServer } = await import("node:http");
+    let idx = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/factory") {
+        const c = commits[Math.min(idx++, commits.length - 1)]!;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ commit: c }));
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    try {
+      await fn(`http://127.0.0.1:${addr.port}`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  async function runAsync(cmd: string, args: string[], env: Record<string, string>) {
+    const { spawn } = await import("node:child_process");
+    return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(cmd, args, { env });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += String(d); });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+  }
+
+  async function runDeploy(url: string, extraEnv: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "deploy-wait-"));
+    try {
+      const tokenFile = join(dir, "owner-token");
+      writeFileSync(tokenFile, "fake-owner-token\n", { mode: 0o600 });
+      const argsFile = join(dir, "wrangler-args.txt");
+      writeFileSync(join(dir, "git"), `#!/usr/bin/env bash
+case "$1" in
+  status) exit 0 ;;
+  rev-parse) echo ${NEW_COMMIT} ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash
+printf '%s\n' "$@" > ${JSON.stringify(argsFile)}
+echo "Deployed agent-board-2"
+echo "  ${url}"
+`, { mode: 0o755 });
+      const r = await runAsync("bash", [new URL("deploy.sh", import.meta.url).pathname, "deploy"], {
+        PATH: `${dir}:${process.env.PATH}`,
+        HOME: dir,
+        FACTORY_TOKEN_FILE: tokenFile,
+        DEPLOY_WAIT_S: "1",
+        DEPLOY_POLL_S: "0.05",
+        ...extraEnv,
+      });
+      const wranglerArgs = readFileSync(argsFile, "utf8");
+      return { ...r, wranglerArgs };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("waits while /factory answers the old commit and succeeds once it answers the deployed commit", async () => {
+    await withFakeFactory([OLD_COMMIT, OLD_COMMIT, NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url);
+      expect(r.status).toBe(0);
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+      expect(r.stdout).toContain(`deploy.sh: object now runs commit ${NEW_COMMIT}`);
+    });
+  });
+
+  test("stops with a clear message when /factory never switches to the deployed commit", async () => {
+    await withFakeFactory([OLD_COMMIT], async (url) => {
+      const r = await runDeploy(url, { DEPLOY_WAIT_S: "0.15", DEPLOY_POLL_S: "0.03" });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`the object still runs ${OLD_COMMIT}; wait and read again, do not deploy twice`);
+    });
+  });
+
+  test("scripts/factory fresh-start on 404 warns a recent deploy may not answer yet and names the commit read", async () => {
+    await withFakeFactory([OLD_COMMIT], async (url) => {
+      const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
+      try {
+        const tokenFile = join(dir, "owner-token");
+        writeFileSync(tokenFile, "fake-owner-token\n", { mode: 0o600 });
+        const r = await runAsync(process.execPath, [new URL("../factory", import.meta.url).pathname, "fresh-start"], {
+          PATH: process.env.PATH ?? "", FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile,
+        });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain("may not answer yet");
+        expect(r.stderr).toContain("scripts/factory get factory");
+        expect(r.stderr).toContain("commit");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+});

@@ -100,6 +100,7 @@ export interface Bindings {
   readonly webhookSecret: () => Promise<string>;
   readonly exports: R2Like;
   readonly owner: OwnerAuth;
+  readonly commit: string | null;
 }
 
 const app = (env: Readonly<Record<string, unknown>>, who: "BUILDER" | "REVIEWER"): App => ({
@@ -135,6 +136,10 @@ export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
       access: access(env),
       token_hash: text(env, "OWNER_TOKEN_HASH", /^[0-9a-f]{64}$/, "the SHA-256 of the owner's token, 64 hex digits"),
     },
+    commit: (() => {
+      const c = text(env, "BUILD_COMMIT", /^([0-9a-f]{40}|dev)$/, "a 40-character git commit SHA or 'dev'");
+      return c === "dev" ? null : c;
+    })(),
   };
 }
 

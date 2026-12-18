@@ -11,18 +11,38 @@
 // every `probe_s` seconds until a probe passes (account.ts). Each probe reads
 // the token file again, so a token replaced meanwhile is the one tried.
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
-import type { Config, Hash, LeaseGrant } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type Config, type Hash, type LeaseGrant } from "../core/types.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { LimaSandboxes } from "./sandbox-lima.ts";
-import { HttpServer, type Server } from "./server.ts";
+import { HttpServer, ServerHttpError, type Server } from "./server.ts";
+
+const execFileAsync = promisify(execFile);
+
+export async function readCommit(repoRoot: string): Promise<string | null> {
+  try {
+    const raw = (await readFile(join(repoRoot, ".commit"), "utf8")).trim();
+    if (/^[0-9a-f]{40}$/.test(raw)) return raw;
+  } catch {
+    // Not installed via install.sh; fall back to git HEAD.
+  }
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"], { timeout: 5_000 });
+    const sha = stdout.trim();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface Os {
   keepAwake(pid: number): Promise<{ stop(): void }>;
@@ -45,6 +65,7 @@ interface Deps {
   modelToken: string;
   log: (line: string) => void;
   limited?: Limited | null;
+  version?: string | null;
 }
 
 // When the next probe is due, and the model it probes: the failed job's.
@@ -106,7 +127,8 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
-  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, modelToken, log };
+  const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
+  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, modelToken, log, version };
 }
 
 function runnerConfig(v: unknown): RunnerConfig {
@@ -124,7 +146,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   if (d.limited) return limitedOnce(d, d.limited, stop);
   let grant: LeaseGrant | null;
   try {
-    grant = await d.server.lease({ limited: false, config_hash: d.configHash });
+    grant = await d.server.lease({ limited: false, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL });
   } catch (e) {
     d.log(`runner: lease: ${String(e)}`);
     return sleep(5_000, stop);
@@ -170,8 +192,14 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
       d.log("runner: the model account failed its probe: limited");
     }
     for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
-      const reply = await d.server.report({ job: g.job, token: g.token, result }).catch(() => null);
-      if (reply !== null) return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
+      try {
+        const reply = await d.server.report({ job: g.job, token: g.token, result });
+        return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
+      } catch (err) {
+        if (err instanceof ServerHttpError && err.status >= 400 && err.status < 500) {
+          return d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
+        }
+      }
       await sleep(wait, signal);
     }
   } catch (e) {
@@ -184,7 +212,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
 
 // A limited runner takes no work, even if offered: the lease expires.
 async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promise<void> {
-  const grant = await d.server.lease({ limited: true, config_hash: d.configHash }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
+  const grant = await d.server.lease({ limited: true, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
   if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
   if (Date.now() >= limited.probeAt) {
     const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));

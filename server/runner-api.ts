@@ -18,7 +18,7 @@ import type {
   ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
   Observation, ReportReply, ReportRefusal, ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
 } from "../core/types.ts";
-import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, VERDICTS } from "../core/types.ts";
+import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -51,7 +51,10 @@ const result = (v: unknown) =>
     })(v)) && leakIsModel(v);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
-  "/runner/lease": shaped({ limited: flag, config_hash: nonEmpty }),
+  "/runner/lease": shaped(
+    { limited: flag, config_hash: nonEmpty, version: maybe(nonEmpty), protocol: positive },
+    ["version", "protocol"],
+  ),
   "/runner/heartbeat": shaped({ job: positive, token: positive }),
   "/runner/report": shaped({ job: positive, token: positive, result }),
 } as const;
@@ -95,7 +98,15 @@ export class RunnerApi {
     const body = await objectBody(req);
     if (body instanceof Response) return body;
     if (!BODIES[path as keyof typeof BODIES](body)) return json(400, { error: "body does not have this call's fields" });
-    if (path === "/runner/lease") return this.lease(r, body.limited as boolean, body.config_hash as Hash);
+    if (path === "/runner/lease") {
+      return this.lease(
+        r,
+        body.limited as boolean,
+        body.config_hash as Hash,
+        body.version as string | null | undefined,
+        body.protocol as number | undefined,
+      );
+    }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
     return json(200, await this.report(r, body as unknown as ReportRequest));
   }
@@ -132,12 +143,30 @@ export class RunnerApi {
     }
   }
 
-  private async lease(r: RunnerRow, limited: boolean, configHash: Hash): Promise<Response> {
-    this.f.seen(r.id);
+  private async lease(
+    r: RunnerRow,
+    limited: boolean,
+    configHash: Hash,
+    version: string | null | undefined,
+    protocol: number | undefined,
+  ): Promise<Response> {
+    this.f.seen(r.id, version);
     // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
     const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
     if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
     if (r.enabled) {
+      if (protocol !== RUNNER_PROTOCOL) {
+        const detail = {
+          runner: r.id,
+          reason: "protocol-mismatch",
+          runner_protocol: protocol ?? null,
+          server_protocol: RUNNER_PROTOCOL,
+          runner_version: version ?? null,
+          server_commit: this.f.commit,
+        };
+        await this.raiseMismatch(r.id, `R${r.id}`, detail);
+        return json(409, { error: "runner protocol mismatch", ...detail });
+      }
       const serverHash = this.f.config_hash;
       if (configHash !== serverHash) {
         await this.raiseMismatch(r.id, `R${r.id}`, { runner: r.id, runner_config_hash: configHash, server_config_hash: serverHash });

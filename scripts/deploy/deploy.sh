@@ -122,8 +122,55 @@ EOF
     [[ $(store_id) != STORE_ID ]] || die "run check first: the store's ID is not in wrangler.toml"
     changes=$(git status --porcelain) || die "git could not read this checkout"
     [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
-    wrangler deploy
-    echo "deploy.sh: deployed commit $(git rev-parse HEAD)"
+    commit=$(git rev-parse HEAD) || die "git could not read HEAD"
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    wrangler deploy --var "BUILD_COMMIT:$commit" | tee "$out"
+    echo "deploy.sh: deployed commit $commit"
+    url=${2:-${FACTORY_URL:-$(grep -Eo 'https?://[^[:space:]]+' "$out" | tail -1 || true)}}
+    rm -f "$out"
+    token_file=${FACTORY_TOKEN_FILE:-$FACTORY_DIR/owner-token}
+    if [[ -z $url || ! -f $token_file ]]; then
+      echo "deploy.sh: skipping commit wait (no URL or no owner token at $token_file yet)"
+      exit 0
+    fi
+    wait_s=${DEPLOY_WAIT_S:-180}
+    poll_s=${DEPLOY_POLL_S:-5}
+    FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file DEPLOY_COMMIT=$commit DEPLOY_WAIT_S=$wait_s DEPLOY_POLL_S=$poll_s node -e '
+      const { readFileSync } = require("node:fs");
+      const url = process.env.FACTORY_URL.replace(/\/$/, "");
+      const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
+      const want = process.env.DEPLOY_COMMIT;
+      const waitMs = Math.max(0, Number(process.env.DEPLOY_WAIT_S) * 1000);
+      const pollMs = Math.max(10, Number(process.env.DEPLOY_POLL_S) * 1000);
+      const deadline = Date.now() + waitMs;
+      let last = "unknown";
+      (async () => {
+        for (;;) {
+          try {
+            const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` } });
+            if (res.status === 200) {
+              const body = await res.json();
+              const got = typeof body?.commit === "string" && body.commit !== "" ? body.commit : "unknown";
+              if (got === want) {
+                console.log(`deploy.sh: object now runs commit ${got}`);
+                process.exit(0);
+              }
+              last = got;
+            } else {
+              last = `HTTP ${res.status}`;
+            }
+          } catch {
+            last = "unreachable";
+          }
+          if (Date.now() >= deadline) {
+            console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
+            process.exit(1);
+          }
+          await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
+        }
+      })();
+    '
     ;;
   deploy-health)
     # You should see "Deployed agent-board-2-health" and its schedule "*/5 * * * *". It needs the

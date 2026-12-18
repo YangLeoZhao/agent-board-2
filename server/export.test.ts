@@ -73,6 +73,18 @@ describe("export and restore (issues #24, #192)", () => {
     expect(into.exec("SELECT phase FROM tickets WHERE id = 1")[0]!.phase).toBe(w.state.tickets[1]!.phase);
   });
 
+  test("the export manifest records the deployed commit and refuses an invalid one (#203)", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    const sha = "a".repeat(40);
+    const r = await exportSnapshot(w.db, bucket, w.clock.now(), 4, false, sha);
+    expect(r.manifest.commit).toBe(sha);
+    const restored = memory();
+    expect((await restoreSnapshot(bucket, restored, SCHEMA)).commit).toBe(sha);
+    bucket.objects.set(MANIFEST_KEY, JSON.stringify({ ...r.manifest, commit: 123 }));
+    await expect(restoreSnapshot(bucket, memory(), SCHEMA)).rejects.toMatchObject({ name: "BadManifest", message: /invalid commit/ });
+  });
+
   test("the id counters are saved as data: a counter above the largest id left comes back as it was", async () => {
     const w = await busy();
     w.db.exec("UPDATE sqlite_sequence SET seq = seq + 5 WHERE name IN ('tickets', 'effects')");
