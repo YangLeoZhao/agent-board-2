@@ -15,7 +15,7 @@ import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
-import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan } from "./import.ts";
+import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
@@ -45,6 +45,7 @@ export interface Wiring {
   readonly config_hash: Hash;
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
   readonly migrations?: readonly Migration[];
+  readonly recovery?: RecoveryReads; // what an import reads from GitHub (server/import.ts)
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -55,6 +56,7 @@ export class Factory {
   readonly x: Ctx;
   private readonly schema: string;
   private readonly migrations: readonly Migration[];
+  private readonly recovery: RecoveryReads | null;
   readonly config_hash: Hash;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private observer: Observer;
@@ -77,6 +79,7 @@ export class Factory {
     this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
     this.migrations = w.migrations ?? MIGRATIONS;
+    this.recovery = w.recovery ?? null;
     this.config_hash = w.config_hash;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
@@ -155,7 +158,7 @@ export class Factory {
   // taken and the alarm does nothing while it runs.
   private importCtx(fail?: ImportCtx["fail"]): ImportCtx {
     const { db, env } = this.x;
-    return { db, env, schema: this.schema, config_hash: this.config_hash, bucket: this.exportCfg?.bucket ?? null, ...(fail === undefined ? {} : { fail }) };
+    return { db, env, recovery: this.recovery, schema: this.schema, config_hash: this.config_hash, bucket: this.exportCfg?.bucket ?? null, ...(fail === undefined ? {} : { fail }) };
   }
 
   async importPlan(prefix: string): Promise<ImportPlan> {

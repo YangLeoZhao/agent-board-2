@@ -200,6 +200,8 @@ export class World {
   readonly github = new FakeGitHub();
   readonly alerts = new FakeAlerts(this.clock);
   readonly alarms: Ts[] = [];
+  // What an import reads from GitHub (server/import.ts RecoveryReads).
+  readonly found = { refs: [] as { branch: string; pr: number | null }[], alerts: [] as { number: number; title: string }[] };
   readonly db: Sql;
   factory: Factory;
 
@@ -212,6 +214,7 @@ export class World {
   restart(db: Sql = this.db, bucket?: ObjectBucket): Factory {
     this.factory = new Factory(db, {
       github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64),
+      recovery: { factoryRefs: async () => this.found.refs, openAlerts: async () => this.found.alerts },
       ...(bucket === undefined ? {} : { export: { bucket } }),
     }, async (at) => void this.alarms.push(at));
     return this.factory;

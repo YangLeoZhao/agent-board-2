@@ -639,7 +639,7 @@ export class SnapshotChecker {
     // The import (server/import.ts) into that empty factory: a restart at a random piece leaves it
     // empty; then it gives the backup, its running effects pending, and Halted through `step`.
     const empty = dumpAll(wiped);
-    const ctx = { db: wiped, env: this.env, schema: this.schema, config_hash: factoryRow(db).config_hash, bucket: this.bucket };
+    const ctx = { recovery: { factoryRefs: async () => [], openAlerts: async () => [] }, db: wiped, env: this.env, schema: this.schema, config_hash: factoryRow(db).config_hash, bucket: this.bucket };
     const m = JSON.parse((await this.bucket.get(MANIFEST_KEY))!) as Manifest;
     const confirm = importPhrase(this.env.config.repo.name, "", m);
     const cut = this.rng.int(m.chunks.length + 1) - 1;

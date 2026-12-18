@@ -241,7 +241,7 @@ export class RestoredFactory {
 // An import (server/import.ts) into an empty object on the real storage, from an export in a map.
 // "restart" is a new Factory on the same storage.
 const exported = new Map();
-const importWire = (env) => ({ ...wire(env), export: { bucket: { get: async (k) => exported.get(k) ?? null, put: async () => {}, delete: async () => {}, list: async () => [] } } });
+const importWire = (env) => ({ ...wire(env), recovery: { factoryRefs: async () => [], openAlerts: async () => [] }, export: { bucket: { get: async (k) => exported.get(k) ?? null, put: async () => {}, delete: async () => {}, list: async () => [] } } });
 export class ImportFactory extends factoryObject(importWire) {
   constructor(ctx, env) { super(ctx, env); this.ctx = ctx; this.env = env; }
   async fetch(request) {

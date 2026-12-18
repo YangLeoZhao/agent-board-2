@@ -100,8 +100,9 @@ describe("into an empty factory", () => {
     const get = bucket.get.bind(bucket);
     let reached!: () => void;
     const waiting = new Promise<void>((r) => (reached = r));
+    let once = true;
     bucket.get = async (k) => {
-      if (k.startsWith("chunks/")) { reached(); await hold.promise; }
+      if (k.startsWith("chunks/") && once) { once = false; reached(); await hold.promise; }
       return get(k);
     };
     const going = w.factory.importHistory("owner:cli", "", confirm);
@@ -164,14 +165,69 @@ describe("it refuses, and changes nothing", () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);
     const before = dumpAll(w.db);
-    const key = [...bucket.objects.keys()].find((k) => k.startsWith("chunks/") && bucket.objects.get(k)!.includes('"TicketCreated"'))!;
+    const m = JSON.parse((await bucket.get(MANIFEST_KEY))!) as Manifest;
+    const key = `chunks/${m.chunks.find((c) => c.table === "jobs")!.sha256}.ndjson`; // one the plan does not read
     const good = bucket.objects.get(key)!;
-    bucket.objects.set(key, good.replace('"owner:leo"', '"owner:mallory"'));
+    bucket.objects.set(key, good.replace('"state":"', '"state":"x'));
     expect((await refusals(() => load(w))).join()).toMatch(/does not match its hash; the factory is still empty, run it again$/);
     expect(dumpAll(w.db)).toBe(before); // its copies dropped: a later export or archive never holds them
     bucket.objects.set(key, good);
     await load(w);
     expect(copies(w)).toEqual([]);
+  });
+});
+
+describe("what GitHub holds that the backup does not know (the ids go on from the backup's)", () => {
+  const repo = ENV.config.repo.name;
+  const later: [string, Partial<World["found"]>, string][] = [
+    ["a later branch", { refs: [{ branch: "factory/T3-1", pr: null }] },
+      `branch factory/T3-1 is on GitHub, and T3 is not in the backup: a new T3 would push to it. Delete it: gh api -X DELETE repos/${repo}/git/refs/heads/factory/T3-1`],
+    ["a later open pull request", { refs: [{ branch: "factory/T3-1", pr: 57 }] },
+      `pull request #57 from factory/T3-1 is open, and T3 is not in the backup: a new T3 would adopt it. Close it: gh api -X PATCH repos/${repo}/pulls/57 -f state=closed`],
+    ["an open alert issue no fault of the backup holds", { alerts: [{ number: 12, title: "ALERT: stuck T3" }] },
+      `alert issue #12 (ALERT: stuck T3) is open, and no fault in the backup holds it: a new fault with that title would adopt it. Close it: gh api -X PATCH repos/${ENV.config.alerts.repo}/issues/12 -f state=closed`],
+  ];
+  for (const [name, found, why] of later) {
+    test(`${name}: refused with the command that clears it, and allowed once cleared; a new ticket then takes the name`, async () => {
+      const [, bucket] = await lost(); // T1 and T2
+      const w = await empty(bucket);
+      const own = [{ branch: "factory/T2-1", pr: null }, { branch: "factory/T2-1", pr: 52 }]; // the backup's own ticket: no collision
+      w.found.refs = [...own, ...(found.refs ?? [])];
+      w.found.alerts = [...(found.alerts ?? [])];
+      const before = dumpAll(w.db);
+      expect((await w.factory.importPlan("")).refusals).toEqual([why]);
+      expect(await refusals(() => load(w))).toEqual([why]);
+      expect(dumpAll(w.db)).toBe(before);
+      w.found.refs = own;
+      w.found.alerts = [];
+      await load(w);
+      await w.send("Resumed", {});
+      const t = await w.create();
+      await w.approve(t);
+      expect([t, w.ticket(t).branch]).toEqual([3, "factory/T3-1"]); // the very name GitHub held: why the import refused
+    });
+  }
+
+  test("checked again just before the rows go in", async () => {
+    const [, bucket] = await lost();
+    const w = await empty(bucket);
+    const before = dumpAll(w.db);
+    const confirm = (await w.factory.importPlan("")).confirm;
+    const get = bucket.get.bind(bucket);
+    const jobs = (JSON.parse((await bucket.get(MANIFEST_KEY))!) as Manifest).chunks.find((c) => c.table === "jobs")!.sha256;
+    bucket.get = async (k) => {
+      if (k.includes(jobs)) w.found.refs = [{ branch: "factory/T9-1", pr: null }]; // pushed while the chunks load
+      return get(k);
+    };
+    expect((await refusals(() => w.factory.importHistory("owner:cli", "", confirm))).join()).toMatch(/^branch factory\/T9-1 is on GitHub/);
+    expect(dumpAll(w.db)).toBe(before);
+  });
+
+  test("GitHub not readable: refused", async () => {
+    const [, bucket] = await lost();
+    const w = await empty(bucket);
+    Object.defineProperty(w.found, "refs", { get: () => { throw new Error("GitHub answered 503"); } });
+    expect((await w.factory.importPlan("")).refusals.join()).toMatch(/^GitHub could not be read \(.*\): run it again$/);
   });
 });
 

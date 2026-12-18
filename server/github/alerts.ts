@@ -197,6 +197,12 @@ export class GitHubAlerts implements AlertPort {
     return { issue_number: created.number };
   }
 
+  // For an import (server/import.ts RecoveryReads): the open alert issues this App opened.
+  async openAlerts(): Promise<{ number: number; title: string }[]> {
+    const issues = await this.auth.paginate<GitHubIssue>(this.repoPath(`/issues?state=open&per_page=100&creator=${encodeURIComponent(this.botLogin)}`));
+    return issues.filter((i) => isOwnIssue(i, i.title, this.botLogin) && i.title.startsWith("ALERT: ")).map((i) => ({ number: i.number, title: i.title }));
+  }
+
   async isClosed(issue_number: number): Promise<boolean> {
     const path = this.repoPath(`/issues/${issue_number}`);
     const res = await this.auth.request<GitHubIssue>("GET", path);

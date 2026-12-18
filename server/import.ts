@@ -15,7 +15,15 @@
 // them, and the import can be run again. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
 // until the owner resumes, and the resume reads every open pull request again first; a Notify or
 // PostStatus effect pending at the snapshot runs, so an alert comment or a status may be posted
-// twice. The export then goes on where the restored history exported (export.ts `historyPrefix`):
+// twice.
+// Ticket and fault ids go on from the snapshot's, so ids used after it could be used again. So the
+// plan reads GitHub (`RecoveryReads`) and refuses while it holds what the snapshot does not know and
+// a restored factory would take as its own: a `factory/T<n>-…` branch, or an open pull request from
+// one, for a ticket above the snapshot's (a new T<n> would push to that branch and adopt the pull
+// request: runner/git.ts), and an open alert issue no fault of the snapshot holds (`notify` adopts an
+// open issue by its title). Each refusal names the command that clears it; it is checked again just
+// before the rows go in. A branch or pull request of a ticket the snapshot holds is no collision: the
+// readings after the resume take it as it is now. The export then goes on where the restored history exported (export.ts `historyPrefix`):
 // under the same prefix it extends that manifest; a newer backup there refuses it (ForeignHistory)
 // and is never written over or deleted.
 import type { Actor, Seq, Ts } from "../core/types.ts";
@@ -49,7 +57,14 @@ export interface ImportDone {
   readonly exports_to: string; // where the restored history exports from now on
 }
 
+// What a recovery reads from GitHub: server/github/calls.ts and alerts.ts.
+export interface RecoveryReads {
+  factoryRefs(): Promise<readonly { readonly branch: string; readonly pr: number | null }[]>; // every factory/T… branch (pr null) and open pull request from one
+  openAlerts(): Promise<readonly { readonly number: number; readonly title: string }[]>; // the open alert issues the factory opened
+}
+
 export interface ImportCtx {
+  readonly recovery: RecoveryReads | null;
   readonly db: Sql;
   readonly env: Env;
   readonly schema: string;
@@ -80,6 +95,40 @@ export function dropCopies(db: Sql): void {
   for (const t of db.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${COPY}*'`)) db.exec(`DROP TABLE ${t.name as string}`);
 }
 
+// What GitHub holds that the snapshot does not know and a restored factory would take as its own.
+async function unknownOnGitHub(c: ImportCtx, bucket: Pick<ObjectBucket, "get">, m: Manifest): Promise<string[]> {
+  if (c.recovery === null) return ["GitHub cannot be read here, so branches and alert issues made after the backup cannot be ruled out"];
+  // The next ticket id the restored factory gives (store.ts nextIds), and the alert issues its faults hold.
+  const events1 = m.chunks.find((x) => x.table === "events" && x.first === 1);
+  const first = events1 === undefined ? undefined : (await readChunk(bucket, events1))[0];
+  const floor = first?.kind === "HistoryStarted" && first.rejected === null ? (JSON.parse(first.payload as string) as { next: { ticket: number } }).next.ticket : 1;
+  const last = m.chunks.filter((x) => x.table === "tickets").at(-1);
+  const top = last === undefined ? 0 : Math.max(...(await readChunk(bucket, last)).map((r) => r.id as number));
+  const next = Math.max(floor, top + 1);
+  const held = new Set<number>();
+  for (const x of m.chunks.filter((x) => x.table === "faults")) for (const r of await readChunk(bucket, x)) if (r.issue_number !== null) held.add(r.issue_number as number);
+  let refs, alerts;
+  try {
+    [refs, alerts] = await Promise.all([c.recovery.factoryRefs(), c.recovery.openAlerts()]);
+  } catch (err) {
+    return [`GitHub could not be read (${(err as Error).message}): run it again`];
+  }
+  const repo = c.env.config.repo.name;
+  const out: string[] = [];
+  for (const r of refs) {
+    const n = Number(/^factory\/T(\d+)-/.exec(r.branch)?.[1]);
+    if (!(n >= next)) continue;
+    out.push(r.pr === null
+      ? `branch ${r.branch} is on GitHub, and T${n} is not in the backup: a new T${n} would push to it. Delete it: gh api -X DELETE repos/${repo}/git/refs/heads/${r.branch}`
+      : `pull request #${r.pr} from ${r.branch} is open, and T${n} is not in the backup: a new T${n} would adopt it. Close it: gh api -X PATCH repos/${repo}/pulls/${r.pr} -f state=closed`);
+  }
+  for (const a of alerts) {
+    if (held.has(a.number)) continue;
+    out.push(`alert issue #${a.number} (${a.title}) is open, and no fault in the backup holds it: a new fault with that title would adopt it. Close it: gh api -X PATCH repos/${c.env.config.alerts.repo}/issues/${a.number} -f state=closed`);
+  }
+  return out;
+}
+
 async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; manifest: Manifest | null }> {
   const factory = c.env.config.repo.name;
   const refusals = emptyRefusals(c.db);
@@ -99,6 +148,13 @@ async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; m
   // Issue #203: once a manifest names the commit that wrote it, this names that commit.
   if (m !== null && m.migration !== at) {
     refusals.push(`the export is at migration ${m.migration} and this factory at ${at}: deploy a commit whose last migration in server/migrations.ts is ${m.migration}, import, then deploy this one again (its start migrates the factory)`);
+  }
+  if (m !== null && m.seq > 0 && refusals.length === 0) {
+    try {
+      refusals.push(...(await unknownOnGitHub(c, under(c.bucket!, prefix), m)));
+    } catch (err) {
+      refusals.push(`the backup could not be read: ${(err as Error).message}`);
+    }
   }
   const plan: ImportPlan = {
     factory, prefix, seq: m?.seq ?? null, exported_at: m?.exported_at ?? null, migration: m?.migration ?? null,
@@ -130,6 +186,8 @@ export async function importHistory(c: ImportCtx, actor: Actor, prefix: unknown,
       db.transaction(() => insertRows(db, columns, chunk.table, rows, `${COPY}${chunk.table}`));
       c.fail?.(i);
     }
+    const late = await unknownOnGitHub(c, bucket, m); // GitHub again, after the awaits
+    if (late.length > 0) throw new Refused(late);
     // 2. All at once: the rows, the factory row among them, and the Halted event.
     return db.transaction(() => {
       const busy = emptyRefusals(db);

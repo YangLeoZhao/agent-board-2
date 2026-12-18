@@ -61,14 +61,17 @@ export function wiring(b: Bindings, db: Sql, t: Texts): Wiring {
   const auth = (a: App) => new AppAuth({ appId: a.appId, installationId: a.installationId, privateKeyPem: a.key }, { clock: wallClock });
   const reviewerAuth = auth(b.reviewer);
   const [owner, repo] = c.repo.name.split("/") as [string, string];
+  const github = new GitHubAdapter({
+    owner, repo, defaultBranch: c.repo.main, requiredChecks: c.repo.required_checks,
+    builderAuth: auth(b.builder), reviewerAuth, reviewerLogin: b.botLogin,
+    prNumberForTicket: (id) => row<TicketRow>(db, "tickets", id)?.pr_number ?? null,
+    reviewFindings: (job) => findings(db, job),
+  });
+  const alerts = new GitHubAlerts({ auth: reviewerAuth, repo: c.alerts.repo, mention: c.alerts.mention, botLogin: b.botLogin });
   return {
-    github: new GitHubAdapter({
-      owner, repo, defaultBranch: c.repo.main, requiredChecks: c.repo.required_checks,
-      builderAuth: auth(b.builder), reviewerAuth, reviewerLogin: b.botLogin,
-      prNumberForTicket: (id) => row<TicketRow>(db, "tickets", id)?.pr_number ?? null,
-      reviewFindings: (job) => findings(db, job),
-    }),
-    alerts: new GitHubAlerts({ auth: reviewerAuth, repo: c.alerts.repo, mention: c.alerts.mention, botLogin: b.botLogin }),
+    github,
+    alerts,
+    recovery: { factoryRefs: () => github.factoryRefs(), openAlerts: () => alerts.openAlerts() },
     clock: wallClock,
     env: {
       config: c,
