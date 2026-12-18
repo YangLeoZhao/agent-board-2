@@ -147,8 +147,16 @@ EOF
       let last = "unknown";
       (async () => {
         for (;;) {
+          const left = deadline - Date.now();
+          if (left <= 0) {
+            console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
+            process.exit(1);
+          }
           try {
-            const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` } });
+            const res = await fetch(`${url}/factory`, {
+              headers: { authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(left),
+            });
             if (res.status === 200) {
               const body = await res.json();
               const got = typeof body?.commit === "string" && body.commit !== "" ? body.commit : "unknown";
@@ -161,7 +169,7 @@ EOF
               last = `HTTP ${res.status}`;
             }
           } catch {
-            last = "unreachable";
+            if (last === "unknown") last = "unreachable";
           }
           if (Date.now() >= deadline) {
             console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);

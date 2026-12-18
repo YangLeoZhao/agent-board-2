@@ -273,6 +273,25 @@ echo "  ${url}"
     });
   });
 
+  test("aborts a hanging /factory request when DEPLOY_WAIT_S expires", async () => {
+    const { createServer } = await import("node:http");
+    const sockets = new Set<import("node:net").Socket>();
+    const server = createServer((_req, _res) => { /* intentionally never responds */ });
+    server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const start = Date.now();
+      const r = await runDeploy(`http://127.0.0.1:${port}`, { DEPLOY_WAIT_S: "0.2", DEPLOY_POLL_S: "0.05" });
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("the object still runs unreachable; wait and read again, do not deploy twice");
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   test("scripts/factory fresh-start on 404 warns a recent deploy may not answer yet and names the commit read", async () => {
     await withFakeFactory([OLD_COMMIT], async (url) => {
       const dir = mkdtempSync(join(tmpdir(), "factory-cli-"));
