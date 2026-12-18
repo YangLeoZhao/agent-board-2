@@ -1,17 +1,17 @@
 // A fresh start of the factory's history (issue #192), run by the owner (server/owner.ts,
 // `scripts/factory fresh-start`). It refuses unless the factory is halted and idle, and the
 // owner has typed the phrase that names what will be discarded. Then, in order:
-//   1. a final export of the whole history to its place in the bucket, which must succeed;
-//   2. a copy of that export under `archive/<when>-seq<last>/`, read back and compared, then
-//      checked event by event against the database (a lost chunk is written again from it);
-//      the original objects are left where they are;
+//   1. a whole export of the history (export.ts) under `archive/<when>-seq<last>/`, a place
+//      that holds nothing yet, at the seq the owner confirmed;
+//   2. every chunk its manifest names read back and checked against its hash, and its events
+//      1..seq: a chunk lost or changed refuses. The history's own export is left where it is;
 //   3. one transaction (store.ts `startAfresh`): every table made again, stamped at the
 //      latest migration, its first event HistoryStarted naming the archive. The new history
 //      exports under `history/<when>/`.
 // A failure before 3 changes no row; 3 is all or nothing.
 import type { AlertPort } from "../core/ports.ts";
 import type { Actor, Ts } from "../core/types.ts";
-import { eventChunk, exportIncremental, exportKeys, historyPrefix, missingEvents, under, type ObjectBucket } from "./export.ts";
+import { exportSnapshot, readSnapshot, under, type ObjectBucket } from "./export.ts";
 import type { Migration } from "./migrations.ts";
 import type { Sql } from "./sql.ts";
 import { historyCount, startAfresh, type Env, type FreshPoint, type HistoryCount } from "./store.ts";
@@ -119,43 +119,27 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   if (p.refusals.length > 0) throw new Refused(p.refusals);
   const bucket = c.bucket!;
   const count: HistoryCount = { last_seq: p.last_seq, events: p.events, tickets: p.tickets };
-  const from = historyPrefix(c.db);
   const archive = `archive/${stamp(now)}-seq${count.last_seq}/`;
   const export_prefix = `history/${stamp(now)}/`;
 
-  // 1. The final export.
-  const done = await exportIncremental(c.db, bucket, now);
-  if (done.last_seq !== count.last_seq) throw new Refused([`the final export reached seq ${done.last_seq}, not ${count.last_seq}: the history moved, run it again`]);
-  c.fail?.("exported");
-
-  // 2. The archive: into places that hold nothing yet, each object read back.
+  // 1. The archive: a whole export, into a place that holds nothing yet.
   for (const prefix of [archive, export_prefix]) {
     if ((await bucket.list(prefix)).length > 0) throw new Refused([`${prefix} already holds objects: wait a second and run it again`]);
   }
-  const source = under(bucket, from);
-  const keys = await exportKeys(source);
-  if (!keys.includes("state.json") || !keys.includes("unlogged.json")) throw new Refused(["the final export is incomplete: nothing was changed"]);
-  for (const key of keys) {
-    const body = (await source.get(key))!;
-    await bucket.put(archive + key, body);
-    if ((await bucket.get(archive + key)) !== body) throw new Refused([`the archive copy of ${key} does not match: nothing was changed`]);
+  const done = await exportSnapshot(c.db, under(bucket, archive), now).catch((err: Error) => {
+    if (err.name !== "CorruptChunk") throw err;
+    throw new Refused([`the archive could not be written whole (a chunk did not read back as written): run it again; nothing was changed`]);
+  });
+  if (done.seq !== count.last_seq) throw new Refused([`the archive reached seq ${done.seq}, not ${count.last_seq}: the history moved, run it again`]);
+  c.fail?.("exported");
+
+  // 2. Read back: the manifest as written, and each chunk it names; one lost or changed refuses.
+  try {
+    const back = await readSnapshot(under(bucket, archive), c.migrations.at(-1)?.version ?? 0);
+    if (JSON.stringify(back.manifest) !== JSON.stringify(done.manifest)) throw new Error("its manifest is not the one written");
+  } catch (err) {
+    throw new Refused([`the archive cannot be trusted: ${(err as Error).message}; nothing was changed`]);
   }
-  // The archive must hold every event the database does, as the database holds it: a chunk the
-  // export lost is written again into the archive, from the database, and read back.
-  const held = under(bucket, archive);
-  const complete = async (): Promise<[number, number][]> => {
-    try {
-      return await missingEvents(held, c.db, count.last_seq);
-    } catch (err) {
-      throw new Refused([`the archive cannot be trusted: ${(err as Error).message}; nothing was changed`]);
-    }
-  };
-  for (const [a, b] of await complete()) {
-    const [key, body] = eventChunk(c.db, a, b);
-    await bucket.put(archive + key, body);
-  }
-  const still = await complete();
-  if (still.length > 0) throw new Refused([`the archive still lacks events ${JSON.stringify(still)}: nothing was changed`]);
   c.fail?.("archived");
 
   // 3. The new history. Awaits came between: the alert issues are read again, then idle, the

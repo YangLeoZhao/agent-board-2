@@ -6,11 +6,14 @@ import type {
   FactoryRow, FaultRow, Phase, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
 import { ANSWER_BACKOFF_S, BACKOFF_S } from "../effects.ts";
+import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot } from "../export.ts";
 import type { Sql, SqlRow, SqlValue } from "../sql.ts";
 import {
   applyUnlogged, byId, factoryRow, init, preview, readUnlogged, replayLoggedEvents, type Env, type Incoming, type LoggedEventRow,
 } from "../store.ts";
+import { MemoryBucket } from "../test/bucket.ts";
 import type { SimGitHub } from "./github.ts";
+import { Rng } from "./rng.ts";
 
 // Statement-caching Sql adapter over node:sqlite for fast in-process simulation.
 export function cachedSql(db: DatabaseSync): Sql {
@@ -573,6 +576,70 @@ export class RebuildChecker {
     } finally {
       applyUnlogged(this.fresh, saved);
     }
+  }
+}
+
+// The export and its restore (issue #192), at every restart and at the end of a run. An export
+// cut short at a random write, as a restart mid-export leaves it, still restores the snapshot
+// before it, whole; a complete one restores to the live tables, every row and the id counters;
+// and the run's first snapshot, with the events after it replayed, gives the live end state.
+export class SnapshotChecker {
+  private readonly bucket = new MemoryBucket();
+  private readonly rng: Rng; // its own: the run's draws are not moved by these checks
+  private published: string | null = null;
+  private first: { readonly db: Sql; readonly seq: number } | null = null;
+  private readonly env: Env;
+  private readonly schema: string;
+  private readonly size: number;
+
+  constructor(env: Env, schema: string, seed: number, size = 7) {
+    this.env = env;
+    this.schema = schema;
+    this.size = size;
+    this.rng = new Rng(seed ^ 0x192192);
+  }
+
+  private async restored(seed: number, step: number): Promise<{ db: Sql; seq: number }> {
+    const db = cachedSql(new DatabaseSync(":memory:"));
+    try {
+      return { db, seq: (await restoreSnapshot(this.bucket, db, this.schema)).seq };
+    } catch (err) {
+      return fail(seed, step, "SnapshotRestore", `the restore refused: ${(err as Error).message}`);
+    }
+  }
+
+  async verify(seed: number, step: number, db: Sql, now: number): Promise<void> {
+    // A restart mid-export, at one restart in four: the export cut short after a random number of writes.
+    const from = this.bucket.puts.length;
+    const cut = this.published !== null && this.rng.bool(0.25) && await (async () => {
+      this.bucket.failAfter = from + this.bucket.deletes.length + this.rng.int(12);
+      return exportSnapshot(db, this.bucket, now, this.size).then(() => false, () => true).finally(() => (this.bucket.failAfter = Infinity));
+    })();
+    if (cut && this.published !== null) {
+      const live = this.bucket.puts.slice(from).includes(MANIFEST_KEY) ? dumpAll(db) : this.published;
+      if (dumpAll((await this.restored(seed, step)).db) !== live) fail(seed, step, "SnapshotRestore", "an export cut short left no whole snapshot to restore");
+    }
+    await exportSnapshot(db, this.bucket, now, this.size).catch((err: Error) => fail(seed, step, "SnapshotExport", `the export failed: ${err.message}`));
+    const back = await this.restored(seed, step);
+    this.published = dumpAll(db);
+    if (dumpAll(back.db) !== this.published) fail(seed, step, "SnapshotRestore", `the restore differs from the live tables at seq ${back.seq}`);
+    this.first ??= back;
+  }
+
+  async end(seed: number, db: Sql, now: number): Promise<void> {
+    await this.verify(seed, -1, db, now);
+    // The object's storage lost: an export from an empty database refuses, and the backup stays whole.
+    const wiped = cachedSql(new DatabaseSync(":memory:"));
+    init(wiped, this.schema, factoryRow(db));
+    const kept = JSON.stringify([...this.bucket.objects]);
+    const refused = await exportSnapshot(wiped, this.bucket, now, this.size).then(() => null, (err: Error) => err.name);
+    if (refused !== "ForeignHistory" || JSON.stringify([...this.bucket.objects]) !== kept) fail(seed, -1, "SnapshotForeign", `an export from an empty database was not refused (${String(refused)}), or changed the bucket`);
+    if (dumpAll((await this.restored(seed, -1)).db) !== this.published) fail(seed, -1, "SnapshotForeign", "the backup does not restore whole after an export from an empty database");
+    const { db: from, seq } = this.first!;
+    const tail = db.exec("SELECT * FROM events WHERE seq > ? ORDER BY seq", [seq]) as unknown as LoggedEventRow[];
+    replayLoggedEvents(from, this.env, tail);
+    applyUnlogged(from, readUnlogged(db));
+    if (dumpAll(from) !== dumpAll(db)) fail(seed, -1, "SnapshotTail", `the snapshot at seq ${seq} and the ${tail.length} events after it do not give the live end state`);
   }
 }
 

@@ -1,18 +1,20 @@
 // The nine scenarios of design §6 on the local stack (local.ts): the same scripts the owner
 // runs against the deployment (main.ts), so a script that is wrong fails here first. A run
 // must make the assertions its scenario declares, so one that lost an assertion fails; and
-// at the end the whole event log replays to the same end state (replay.ts).
+// at the end the events since the start replay to the same end state (replay.ts).
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { LocalStack } from "./local.ts";
-import { envFor, logRows, replays } from "./replay.ts";
+import { envFor, replays, snapshotOf, type Taken } from "./replay.ts";
 import { made } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { ownerPaths } from "./scenarios/s5-owner-paths.ts";
 import { counted } from "./world.ts";
 
 let stack: LocalStack;
+let start: Taken;
 beforeAll(async () => {
   stack = await LocalStack.start();
+  start = await snapshotOf(stack.owner);
 }, 60_000);
 afterAll(async () => {
   await stack?.close();
@@ -44,10 +46,9 @@ for (const s of SCENARIOS) {
   }, 120_000);
 }
 
-test("the event log of every run above, saved as main.ts saves it, replays to the same end state", async () => {
-  const all = await logRows(stack.owner);
-  expect(await logRows(stack.owner, 7)).toEqual(all); // read in pages, the same log
-  const saved = JSON.parse(JSON.stringify(all));
-  const r = await replays(stack.owner, envFor(stack.configText), saved);
+test("the events of every run above, saved as main.ts saves them, replay to the same end state", async () => {
+  const end = await snapshotOf(stack.owner);
+  expect(await snapshotOf(stack.owner, 7)).toEqual(end); // read in pages, the same snapshot
+  const r = replays(envFor(stack.configText), start, JSON.parse(JSON.stringify(end)));
   expect(r.tickets).toBe(made.tickets); // every ticket the scenarios made, and only those
 });

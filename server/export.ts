@@ -1,27 +1,19 @@
-// Getting the data out (design §8.1, issue #24):
-// 1. Append-only, restartable export of `events` (NDJSON chunks) plus `UNLOGGED`
-//    columns (server/store.ts) to object storage, and full restore/replay into an
-//    empty SQLite database.
+// Getting the data out (design §8, issues #24 and #192):
+// 1. The export: a snapshot of every table at one seq, in content-addressed chunks named by a
+//    manifest, to object storage; and its restore, as data, into an empty SQLite database.
 // 2. Owner-only read-only SQL execution for `POST /factory/sql`, refusing every
 //    statement that writes, alters schema, runs pragmas, or chains statements.
+import { createHash } from "node:crypto";
 import type { Seq, Ts } from "../core/types.ts";
-import { MIGRATIONS, type Migration } from "./migrations.ts";
+import { LATEST_MIGRATION, currentVersion, verifySchema } from "./migrations.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
-import {
-  applyUnlogged,
-  init,
-  readUnlogged,
-  replayLoggedEvents,
-  type Env,
-  type LoggedEventRow,
-  type UnloggedSnapshot,
-} from "./store.ts";
 
 // ------------------------------------------------------------------ object storage
 
 export interface ObjectBucket {
   get(key: string): Promise<string | null>;
   put(key: string, body: string): Promise<void>;
+  delete(key: string): Promise<void>;
   list(prefix: string): Promise<readonly string[]>;
 }
 
@@ -29,6 +21,7 @@ export interface ObjectBucket {
 export interface R2Like {
   get(key: string): Promise<{ text(): Promise<string> } | null>;
   put(key: string, value: string): Promise<unknown>;
+  delete(key: string): Promise<void>;
   list(opts: { prefix?: string; cursor?: string }): Promise<{
     objects: readonly { key: string }[];
     truncated: boolean;
@@ -45,6 +38,7 @@ export function r2Bucket(r2: R2Like): ObjectBucket {
     async put(key, body) {
       await r2.put(key, body);
     },
+    delete: (key) => r2.delete(key),
     async list(prefix) {
       const keys: string[] = [];
       let cursor: string | undefined;
@@ -65,6 +59,7 @@ export function under(bucket: ObjectBucket, prefix: string): ObjectBucket {
   return {
     get: (key) => bucket.get(prefix + key),
     put: (key, body) => bucket.put(prefix + key, body),
+    delete: (key) => bucket.delete(prefix + key),
     list: async (p) => (await bucket.list(prefix + p)).map((k) => k.slice(prefix.length)),
   };
 }
@@ -76,234 +71,337 @@ export function historyPrefix(db: Sql): string {
   return typeof r?.p === "string" ? r.p : "";
 }
 
-// The objects an export is made of.
-export async function exportKeys(bucket: ObjectBucket): Promise<string[]> {
-  const files = (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k));
-  for (const k of [UNLOGGED_KEY, STATE_KEY]) if ((await bucket.get(k)) !== null) files.push(k);
-  return files.sort();
-}
-
-// The columns of an exported event, in the order a chunk's lines hold them.
-const EVENT_COLUMNS = "seq, ts, kind, actor, ticket_id, job_id, dedup, payload, actions, rejected, ticket_after, config_hash";
-
-// Events `from` to `to` of `db` as one chunk: its key and body.
-export function eventChunk(db: Sql, from: Seq, to: Seq): [key: string, body: string] {
-  const rows = db.exec(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq BETWEEN ? AND ? ORDER BY seq`, [from, to]);
-  return [`${EVENTS_PREFIX}${padSeq(from)}-${padSeq(to)}.ndjson`, rows.map((r) => JSON.stringify(r)).join("\n") + "\n"];
-}
-
-// Events 1 to `last` of `db` that the export at `bucket` lacks, as runs [from, to]. An event it
-// holds that differs from the database's, or an `unlogged.json` not at `last`, throws.
-export async function missingEvents(bucket: ObjectBucket, db: Sql, last: Seq): Promise<[Seq, Seq][]> {
-  const held = new Map<Seq, string>();
-  for (const key of (await bucket.list(EVENTS_PREFIX)).filter((k) => CHUNK_RE.test(k))) {
-    for (const line of ((await bucket.get(key)) ?? "").split("\n")) {
-      if (line.trim() === "") continue;
-      const row = JSON.parse(line) as SqlRow;
-      held.set(row.seq as Seq, JSON.stringify(row));
-    }
-  }
-  const unlogged = await bucket.get(UNLOGGED_KEY);
-  if (unlogged === null || (JSON.parse(unlogged) as UnloggedFile).seq !== last) throw new Error(`the export's ${UNLOGGED_KEY} is not at seq ${last}`);
-  const runs: [Seq, Seq][] = [];
-  for (const r of db.iterate(`SELECT ${EVENT_COLUMNS} FROM events WHERE seq <= ? ORDER BY seq`, [last])) {
-    const seq = r.seq as Seq;
-    const got = held.get(seq);
-    if (got === undefined) {
-      const run = runs.at(-1);
-      if (run !== undefined && run[1] === seq - 1) run[1] = seq;
-      else runs.push([seq, seq]);
-    } else if (got !== JSON.stringify(r)) throw new Error(`the export's event ${seq} differs from the database's`);
-  }
-  return runs;
-}
-
 // ------------------------------------------------------------------ export & restore
 
-const EVENTS_PREFIX = "events/";
-const STATE_KEY = "state.json";
-const UNLOGGED_KEY = "unlogged.json";
-const CHUNK_RE = /^events\/(\d+)-(\d+)\.ndjson$/;
-export const EXPORT_CHUNK_SIZE = 500;
+// An export is a snapshot of the whole database at one seq: every row of every table, `events`
+// included, in chunks of up to `size` rows by rowid, each stored under the SHA-256 of its body,
+// and a manifest, written last, that names them:
+//   <history prefix>manifest.json
+//   <history prefix>chunks/<sha256>.ndjson
+// A restore reads only what a manifest names and loads it as data: no `step`, no config, no
+// prompts, so nothing a deploy changes can alter what it gives back. A chunk already in the
+// bucket is not written again, so an export writes what changed; one cut short anywhere leaves
+// the last manifest and its chunks whole.
+//
+// An export only extends the history the bucket holds: when a manifest is there, the database
+// must hold its events (to its seq, the first and the last chunk of them the same), or the export
+// refuses (`ForeignHistory`) and writes and deletes nothing. A database whose storage was lost, or
+// that was restored from an older export, so never overwrites the backup. Every chunk this export
+// writes is read back before the manifest, and with `verifyAll` every chunk it keeps too (server/do.ts:
+// at the first export after a start, then daily): one that does not match its name is deleted and
+// the export fails, so the next writes it again. A published export is so not a verified one until
+// such a full read-back passes (`verified_at` in the owner's GET /factory). After a new
+// manifest, every chunk neither it nor the one before names is deleted (none when there was no
+// manifest before): a restore still reading an older one then refuses, and is run again.
+export const MANIFEST_KEY = "manifest.json";
+const CHUNKS = "chunks/";
+export const EXPORT_CHUNK_SIZE = 200;
 export const SQL_MAX_ROWS = 10_000;
 export const SQL_MAX_BYTES = 4 * 1024 * 1024;
 
-function padSeq(seq: Seq): string {
-  return String(seq).padStart(12, "0");
+export interface ChunkRef {
+  readonly table: string;
+  readonly first: number; // its rows have rowid first..first+chunk_size-1
+  readonly rows: number;
+  readonly sha256: string;
 }
 
-interface ExportState {
-  readonly last_seq: Seq;
+export interface Manifest {
+  readonly format: 2;
+  readonly seq: Seq; // the last event: every row is as it stood just after it
   readonly exported_at: Ts;
+  readonly migration: number; // the latest version in schema_migrations
+  readonly chunk_size: number;
+  readonly chunks: readonly ChunkRef[];
+  readonly rows: Readonly<Record<string, number>>; // every table's row count: a chunk left out of `chunks` is seen
+  readonly sequence: readonly Sequence[]; // the id counters, as sqlite_sequence holds them
 }
 
-interface UnloggedFile {
-  readonly seq: Seq;
-  readonly exported_at: Ts;
-  readonly tables: UnloggedSnapshot;
+export interface Sequence {
+  readonly name: string;
+  readonly seq: number;
 }
 
 export interface ExportResult {
-  readonly from_seq: Seq;
-  readonly last_seq: Seq;
-  readonly exported_events: number;
-  readonly chunk_key: string | null;
+  readonly seq: Seq;
+  readonly chunks: number;
+  readonly written: number; // chunks this export wrote
+  readonly bytes: number;
+  readonly deleted: number;
+  readonly manifest: Manifest;
+  readonly verified: boolean; // every chunk it names was read back and matched
 }
 
-async function lastExportedSeq(bucket: ObjectBucket): Promise<Seq> {
-  let last = 0;
-  const raw = await bucket.get(STATE_KEY);
-  if (raw !== null) {
-    const parsed = JSON.parse(raw) as Partial<ExportState>;
-    if (typeof parsed.last_seq === "number" && Number.isInteger(parsed.last_seq) && parsed.last_seq > last) {
-      last = parsed.last_seq;
-    }
-  }
-  // Recover the true high-water mark from written event chunks if a prior run
-  // crashed after writing a chunk and before updating state.json.
-  for (const key of await bucket.list(EVENTS_PREFIX)) {
-    const m = CHUNK_RE.exec(key);
-    if (m !== null) {
-      const end = Number(m[2]);
-      if (Number.isInteger(end) && end > last) last = end;
-    }
-  }
-  return last;
+const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;
+const sha256 = (body: string): string => createHash("sha256").update(body).digest("hex");
+const IDENT = /^[a-z_][a-z0-9_]*$/;
+
+// Every table, `events` and `schema_migrations` included: a table added later is exported too.
+export const tablesOf = (db: Sql): string[] =>
+  db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY name")
+    .map((r) => r.name as string);
+
+interface Chunk extends ChunkRef {
+  readonly body: string;
 }
 
-// Append-only, restartable export of `events` past the last exported `seq`, plus
-// the current `UNLOGGED` columns so a restore reproduces every table without
-// re-executing effects that already ran.
-// Note: `readUnlogged(db)` scans effects/faults/jobs/runners once per export (hourly
-// when `Wiring.export` is configured), outside the regular 60s alarm hot path.
-export async function exportIncremental(
-  db: Sql,
-  root: ObjectBucket,
-  now: Ts,
-  chunkSize = EXPORT_CHUNK_SIZE,
-): Promise<ExportResult> {
-  const bucket = under(root, historyPrefix(db));
-  const fromSeq = await lastExportedSeq(bucket);
-  let cursor = fromSeq;
-  let lastSeq = fromSeq;
-  let exportedEvents = 0;
-  let chunkKey: string | null = null;
-  let unloggedTables!: UnloggedSnapshot;
+// Rows first..first+size-1 of `table` as one chunk (`size` rows from `first` for events, which have no gaps).
+function chunk(db: Sql, table: string, first: number, size: number): Chunk {
+  const rows = db.exec(`SELECT * FROM ${table} WHERE rowid BETWEEN ? AND ? ORDER BY rowid`, [first, first + size - 1]);
+  const body = rows.map((r) => `${JSON.stringify(r)}\n`).join("");
+  return { table, first, rows: rows.length, sha256: sha256(body), body };
+}
 
-  // Read `events` in bounded pages of `chunkSize` and upload each chunk before
-  // reading the next. Once a page reaches the current tip of `events`, snapshot
-  // `UNLOGGED` in that same synchronous transaction so events and unlogged match
-  // the exact same point in time.
-  for (;;) {
-    const batch = db.transaction(() => {
-      const page = db.exec(
-        `SELECT ${EVENT_COLUMNS} FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
-        [cursor, chunkSize],
-      );
-      if (page.length < chunkSize) {
-        return { page, unlogged: readUnlogged(db) };
+// Everything a database holds, as SQLite holds it: every table's rows and the id counters.
+export const dumpAll = (db: Sql): string =>
+  JSON.stringify([...tablesOf(db).map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]), db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name")]);
+
+// Why an export refused, by the code `export-failed` carries (server/faults.ts names it to the owner).
+export const EXPORT_REFUSALS = {
+  ForeignHistory:
+    "This database is not the one that wrote the backup under its history's prefix: its storage was lost, or it was restored from an older export. " +
+    "The backup is intact and nothing was written over it or deleted: do not delete it. Restore from it (node scripts/restore.ts), or, to keep this database, " +
+    "start a new history (scripts/factory fresh-start), which exports to a new prefix.",
+  BadManifest:
+    "The backup's manifest.json cannot be read, so no export can extend it. Nothing was written or deleted. Copy the history's prefix aside, " +
+    "then delete its manifest.json: the next export writes a whole new snapshot and deletes no chunk.",
+  CorruptChunk:
+    "A chunk in the bucket did not match its name: it was deleted, and the next export, a minute later, writes it again from the database.",
+} as const;
+
+class ExportRefused extends Error {
+  constructor(code: keyof typeof EXPORT_REFUSALS, detail: string) {
+    super(`${detail}. ${EXPORT_REFUSALS[code]}`);
+    this.name = code;
+  }
+}
+
+// The manifest, or null only when there is none. One that is there must be whole: its fields of
+// the right kinds, every chunk named by a SHA-256, and its events chunks 1..seq without a gap.
+export async function readManifest(bucket: Pick<ObjectBucket, "get">): Promise<Manifest | null> {
+  const raw = await bucket.get(MANIFEST_KEY);
+  if (raw === null) return null;
+  let m: Manifest;
+  try {
+    m = JSON.parse(raw) as Manifest;
+  } catch {
+    throw new ExportRefused("BadManifest", `${MANIFEST_KEY} is not JSON`);
+  }
+  const bad = manifestFault(m);
+  if (bad !== null) throw new ExportRefused("BadManifest", `${MANIFEST_KEY} ${bad}`);
+  return m;
+}
+
+const whole = (n: unknown, min = 0): boolean => Number.isSafeInteger(n) && (n as number) >= min;
+
+function manifestFault(m: Manifest): string | null {
+  if (typeof m !== "object" || m === null || Array.isArray(m)) return "is not an object";
+  if (m.format !== 2) return `has format ${String(m.format)}, not 2`;
+  if (!whole(m.seq) || !whole(m.exported_at) || !whole(m.migration) || !whole(m.chunk_size, 1)) return "lacks its seq, time, migration or chunk size";
+  if (typeof m.rows !== "object" || m.rows === null || Array.isArray(m.rows) || !Object.values(m.rows).every((n) => whole(n))) return "does not say how many rows each table has";
+  if (!Array.isArray(m.sequence) || !m.sequence.every((q) => typeof q === "object" && q !== null && typeof q.name === "string" && whole(q.seq))) return "does not hold the id counters";
+  if (!Array.isArray(m.chunks)) return "names no chunks";
+  let next = 1;
+  for (const c of m.chunks) {
+    if (typeof c !== "object" || c === null || typeof c.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(c.sha256) || typeof c.table !== "string" || !IDENT.test(c.table) || !whole(c.first, 1) || !whole(c.rows, 1)) {
+      return "has a chunk entry that is not one";
+    }
+    if (c.table !== "events") continue;
+    if (c.first !== next) return `names events from ${c.first}, after events to ${next - 1}`;
+    next += c.rows;
+  }
+  if (next - 1 !== m.seq) return `names events to ${next - 1}, its seq is ${m.seq}`;
+  // Its chunks hold the rows it counts, and a factory row: an export always has one.
+  const held: Record<string, number> = {};
+  for (const c of m.chunks) held[c.table] = (held[c.table] ?? 0) + c.rows;
+  for (const t of new Set([...Object.keys(m.rows), ...Object.keys(held)])) {
+    if ((held[t] ?? 0) !== m.rows[t]) return `counts ${String(m.rows[t])} rows of ${t}, its chunks hold ${held[t] ?? 0}`;
+  }
+  if (m.rows.factory !== 1) return "has no factory row";
+  return null;
+}
+
+// Where `db`'s history exports in the bucket.
+export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => under(root, historyPrefix(db));
+
+// Export `db` into `bucket`. Full chunks of events never change: those the last manifest names
+// and the bucket holds are kept unread. The events after them are read a chunk per transaction,
+// until one reaches the last event; that transaction reads every other table too, so the rows
+// are as they stood just after it. Only the bodies of chunks the bucket lacks are kept in memory.
+export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false): Promise<ExportResult> {
+  const prev = await readManifest(bucket);
+  if (prev !== null) {
+    const ev = prev.chunks.filter((c) => c.table === "events");
+    const foreign = db.transaction(() => {
+      const last = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as number;
+      if (last < prev.seq) return `it holds events to seq ${last}, the backup to seq ${prev.seq}`;
+      for (const c of new Set([ev[0], ev.at(-1)])) {
+        if (c !== undefined && chunk(db, "events", c.first, c.rows).sha256 !== c.sha256) return `its events ${c.first} to ${c.first + c.rows - 1} differ from the backup's`;
       }
-      const nextCursor = page[page.length - 1]!.seq as Seq;
-      const more = db.exec("SELECT 1 FROM events WHERE seq > ? LIMIT 1", [nextCursor]).length > 0;
-      return { page, unlogged: more ? null : readUnlogged(db) };
+      return null;
     });
-
-    if (batch.page.length > 0) {
-      const first = batch.page[0]!.seq as Seq;
-      const end = batch.page[batch.page.length - 1]!.seq as Seq;
-      cursor = end;
-      lastSeq = end;
-      exportedEvents += batch.page.length;
-      chunkKey = `${EVENTS_PREFIX}${padSeq(first)}-${padSeq(end)}.ndjson`;
-      const ndjson = batch.page.map((r) => JSON.stringify(r)).join("\n") + "\n";
-      await bucket.put(chunkKey, ndjson);
-    }
-
-    if (batch.unlogged !== null) {
-      unloggedTables = batch.unlogged;
-      break;
+    if (foreign !== null) throw new ExportRefused("ForeignHistory", foreign);
+  }
+  const held = new Set(await bucket.list(CHUNKS));
+  const refs: ChunkRef[] = [];
+  if (prev?.chunk_size === size) {
+    for (const c of prev.chunks) {
+      if (c.table === "events" && c.rows === size && c.first === refs.length * size + 1 && held.has(chunkKey(c))) refs.push(c);
     }
   }
-
-  const unlogged: UnloggedFile = {
-    seq: lastSeq,
-    exported_at: now,
-    tables: unloggedTables,
+  let written = 0;
+  let bytes = 0;
+  const fresh = new Set<string>(); // the chunks this export wrote
+  const put = async (c: Chunk): Promise<void> => {
+    if (c.rows === 0) return;
+    refs.push({ table: c.table, first: c.first, rows: c.rows, sha256: c.sha256 });
+    if (held.has(chunkKey(c))) return;
+    await bucket.put(chunkKey(c), c.body);
+    held.add(chunkKey(c));
+    fresh.add(chunkKey(c));
+    written++;
+    bytes += c.body.length;
   };
-  await bucket.put(UNLOGGED_KEY, JSON.stringify(unlogged));
-
-  const state: ExportState = { last_seq: lastSeq, exported_at: now };
-  await bucket.put(STATE_KEY, JSON.stringify(state));
-
-  return {
-    from_seq: fromSeq,
-    last_seq: lastSeq,
-    exported_events: exportedEvents,
-    chunk_key: chunkKey,
-  };
+  for (let first = refs.length * size + 1; ; first += size) {
+    const got = db.transaction(() => {
+      const events = chunk(db, "events", first, size);
+      if (events.rows === size && db.exec("SELECT 1 FROM events WHERE seq >= ? LIMIT 1", [first + size]).length > 0) return { events, last: null };
+      const rest: Chunk[] = [];
+      for (const t of tablesOf(db)) {
+        if (t === "events") continue;
+        for (const b of db.exec(`SELECT DISTINCT (rowid - 1) / CAST(? AS INTEGER) AS b FROM ${t} ORDER BY b`, [size])) {
+          const c = chunk(db, t, (b.b as number) * size + 1, size);
+          rest.push(held.has(chunkKey(c)) ? { ...c, body: "" } : c);
+        }
+      }
+      const seq = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
+      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, db.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
+      const sequence = db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name") as unknown as Sequence[];
+      return { events, last: { seq, migration: currentVersion(db), rest, rows, sequence } };
+    });
+    await put(got.events);
+    if (got.last === null) continue;
+    for (const c of got.last.rest) await put(c);
+    // Read back what this export wrote; with `verifyAll`, every chunk the manifest will name, so
+    // that the backup is known restorable, not only published. 8 at a time.
+    const check = verifyAll ? refs : refs.filter((c) => fresh.has(chunkKey(c)));
+    for (let i = 0; i < check.length; i += 8) {
+      await Promise.all(check.slice(i, i + 8).map(async (c) => {
+        const body = await bucket.get(chunkKey(c));
+        if (body !== null && sha256(body) === c.sha256) return;
+        if (body !== null) await bucket.delete(chunkKey(c));
+        throw new ExportRefused("CorruptChunk", `chunk ${c.sha256} (${c.table} from ${c.first}) ${body === null ? "is gone" : "did not match its hash"}`);
+      }));
+    }
+    const { seq, migration, rows, sequence } = got.last;
+    const manifest: Manifest = { format: 2, seq, exported_at: now, migration, chunk_size: size, chunks: refs, rows, sequence };
+    await bucket.put(MANIFEST_KEY, JSON.stringify(manifest));
+    const named = new Set([...refs, ...(prev?.chunks ?? [])].map(chunkKey));
+    let deleted = 0;
+    for (const k of prev === null ? [] : held) {
+      if (named.has(k)) continue;
+      await bucket.delete(k);
+      deleted++;
+    }
+    return { seq: manifest.seq, chunks: refs.length, written, bytes, deleted, manifest, verified: verifyAll };
+  }
 }
 
-// Restore an exported bucket into an empty database `into` and replay every event
-// through `step`, then apply the exported `UNLOGGED` columns.
-export async function restoreFromExport(
-  bucket: ObjectBucket,
-  into: Sql,
-  schema: string,
-  env: Env,
-  migrations: readonly Migration[] = MIGRATIONS,
-): Promise<{ readonly events: number }> {
-  if (into.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
-    init(into, schema, {
-      id: 1,
-      halted: false,
-      halt_reason: null,
-      halt_seq: null,
-      main_sha: null,
-      main_seen_at: null,
-      baseline_sha: null,
-      baseline: "unknown",
-      next_token: 1,
-      config_hash: "",
-      tick_at: 0,
-    }, migrations);
-  }
+// Rows to load: every table's, the id counters, and, from a manifest, how many rows each table has.
+export interface Rows {
+  readonly tables: readonly (readonly [table: string, rows: readonly SqlRow[]])[];
+  readonly sequence: readonly Sequence[];
+  readonly counts?: Readonly<Record<string, number>>;
+}
 
-  const keys = [...(await bucket.list(EVENTS_PREFIX))].filter((k) => CHUNK_RE.test(k)).sort();
-  const bySeq = new Map<Seq, LoggedEventRow>();
-  for (const key of keys) {
-    const text = await bucket.get(key);
-    if (text === null) continue;
-    for (const line of text.split("\n")) {
-      if (line.trim() === "") continue;
-      const row = JSON.parse(line) as LoggedEventRow;
-      if (!bySeq.has(row.seq)) bySeq.set(row.seq, row);
+export interface Snapshot extends Rows {
+  readonly manifest: Manifest;
+}
+
+// The snapshot a bucket's manifest names: every chunk read and checked against its hash, and
+// the events exactly 1..seq. Anything else refuses, before anything is written.
+export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = LATEST_MIGRATION): Promise<Snapshot> {
+  const m = await readManifest(bucket);
+  if (m === null) throw new Error(`no ${MANIFEST_KEY}: not an export, or one written before exports were snapshots (issue #192), which the commit before them restores`);
+  if (m.migration !== latest) {
+    throw new Error(`the export is at migration ${m.migration} and this code at ${latest}: restore it with a commit whose last migration in server/migrations.ts is ${m.migration}; the factory's next start migrates it`);
+  }
+  const tables: [string, SqlRow[]][] = [];
+  let seq = 0;
+  for (const c of m.chunks) {
+    const body = await bucket.get(chunkKey(c));
+    const at = `chunk ${c.sha256} (${c.table} from ${c.first})`;
+    if (body === null) throw new Error(`${at} is missing: the export moved on while it was read (read it again), or lost it`);
+    if (sha256(body) !== c.sha256) throw new Error(`${at} does not match its hash`);
+    const rows = body.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as SqlRow);
+    if (rows.length !== c.rows) throw new Error(`${at} holds ${rows.length} rows, its manifest says ${c.rows}`);
+    if (c.table === "events") for (const r of rows) if (r.seq !== ++seq) throw new Error(`the export lacks event ${seq}`);
+    tables.push([c.table, rows]);
+  }
+  if (seq !== m.seq) throw new Error(`the export's events end at ${seq}, its manifest says ${m.seq}`);
+  return { manifest: m, tables, sequence: m.sequence, counts: m.rows };
+}
+
+// A snapshot loaded as data into `into`, an empty database, in one transaction: the schema, then
+// every row as it was. Tickets, jobs and effects point at each other, so foreign keys are checked
+// at the end of the transaction. Until then SQLite looks up the referencing rows of each row
+// inserted: an index on every referencing column while the rows load, dropped before the end,
+// keeps that a lookup and not a scan. Then the id counters, as they were (not only the largest id
+// left), and, from a manifest, every table's row count, so that a chunk the manifest lost refuses.
+export function loadSnapshot(into: Sql, schema: string, s: Rows): void {
+  if (tablesOf(into).length > 0) throw new Error("the database to restore into is not empty");
+  const refs = [...schema.matchAll(/^CREATE TABLE (\w+) \(([\s\S]*?)\n\);/gm)]
+    .flatMap(([, t, body]) => [...body!.matchAll(/^\s*(\w+)\s[^\n]*REFERENCES /gm)].map(([, c]) => [`restore_${t}_${c}`, t!, c!] as const));
+  into.transaction(() => {
+    into.exec("PRAGMA defer_foreign_keys = ON");
+    for (const statement of schema.split(/;\n/)) if (statement.trim() !== "") into.exec(statement);
+    for (const [index, t, c] of refs) into.exec(`CREATE INDEX ${index} ON ${t} (${c})`);
+    const known = new Set(tablesOf(into));
+    const columns = new Map([...known].map((t) => [t, into.exec("SELECT name FROM pragma_table_info(?) ORDER BY name", [t]).map((r) => r.name as string).join(",")]));
+    for (const [table, rows] of s.tables) {
+      if (!known.has(table)) throw new Error(`the export has a table ${table} the schema lacks`);
+      for (const r of rows) {
+        const cols = Object.keys(r);
+        // Every column, and only the schema's: a column left out would load as its default.
+        if ([...cols].sort().join(",") !== columns.get(table)) throw new Error(`a row of ${table} has the columns ${[...cols].sort().join(", ")}, the schema ${columns.get(table)!.replaceAll(",", ", ")}`);
+        into.exec(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, Object.values(r));
+      }
     }
-  }
-  const rawUnlogged = await bucket.get(UNLOGGED_KEY);
-  if (rawUnlogged === null) {
-    throw new Error(`restoreFromExport: missing ${UNLOGGED_KEY}`);
-  }
-  const unlogged = JSON.parse(rawUnlogged) as UnloggedFile;
-  if (typeof unlogged.seq !== "number" || !Number.isInteger(unlogged.seq) || unlogged.seq < 0) {
-    throw new Error(`restoreFromExport: invalid ${UNLOGGED_KEY} seq`);
-  }
-
-  const ordered = [...bySeq.values()].filter((e) => e.seq <= unlogged.seq).sort((a, b) => a.seq - b.seq);
-  // Refuse incomplete exports: events 1..unlogged.seq must all be present and contiguous.
-  // Extra events with seq > unlogged.seq (from an interrupted later export) are ignored so
-  // the last published snapshot remains restorable.
-  for (let i = 0; i < unlogged.seq; i++) {
-    const expected = i + 1;
-    const got = ordered[i]?.seq;
-    if (got !== expected) {
-      throw new Error(`restoreFromExport: missing event seq ${expected} (expected 1..${unlogged.seq}, got ${ordered.length} events)`);
+    for (const [index] of refs) into.exec(`DROP INDEX ${index}`);
+    // Every counter the rows made must come back, as high as they made it or higher.
+    for (const g of into.exec("SELECT name, seq FROM sqlite_sequence")) {
+      const q = s.sequence.find((x) => x.name === g.name);
+      if (q === undefined || !(q.seq >= (g.seq as number))) throw new Error(`the export's id counter of ${String(g.name)} is ${q === undefined ? "missing" : `${q.seq}, below its largest id ${String(g.seq)}`}`);
     }
-  }
+    into.exec("DELETE FROM sqlite_sequence");
+    for (const q of s.sequence) {
+      if (!known.has(q.name)) throw new Error(`the export counts ids of a table ${q.name} the schema lacks`);
+      into.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [q.name, q.seq]);
+    }
+    // A manifest counts every table of the schema (an empty one as 0): one it leaves out entirely
+    // would otherwise restore empty. A snapshot read whole (scripts/e2e/replay.ts) has no counts.
+    if (s.counts !== undefined) {
+      for (const t of known) {
+        const n = into.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n;
+        if (n !== s.counts[t]) throw new Error(s.counts[t] === undefined ? `the manifest does not count ${t}` : `${t} has ${String(n)} rows, the manifest says ${String(s.counts[t])}`);
+      }
+    }
+    if (into.exec("SELECT 1 FROM factory WHERE id = 1").length === 0) throw new Error("the export has no factory row");
+  });
+  verifySchema(into, schema);
+}
 
-  replayLoggedEvents(into, env, ordered);
-  applyUnlogged(into, unlogged.tables);
-
-  return { events: ordered.length };
+// The restore, into a database nothing runs on. Whatever puts a restored database into a factory
+// (not built yet: issue #192) must, before the object's first alarm, submit through `step` the
+// event Halted { reason: "owner", note: "restored from <prefix> at seq <seq>, exported <time>" },
+// so that no merge call, branch update or CI rerun starts on a belief up to an hour old; the owner
+// resumes once the open pull requests were read again. An effect `running` at the snapshot is made
+// `pending` by the object's start (server/do.ts), and the halt holds those three kinds; a Notify or
+// PostStatus effect runs again, so an alert comment or a status may be posted twice.
+export async function restoreSnapshot(bucket: Pick<ObjectBucket, "get">, into: Sql, schema: string, latest = LATEST_MIGRATION): Promise<Manifest> {
+  const s = await readSnapshot(bucket, latest);
+  loadSnapshot(into, schema, s);
+  return s.manifest;
 }
 
 const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,40}$/;

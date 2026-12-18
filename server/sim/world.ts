@@ -16,7 +16,7 @@ import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
 import { byId, factoryRow, type Env } from "../store.ts";
 import {
   cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
-  missingTicketActions, RebuildChecker, REST_PHASES, unalerted, type TicketAction,
+  missingTicketActions, RebuildChecker, REST_PHASES, SnapshotChecker, unalerted, type TicketAction,
 } from "./check.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
@@ -188,12 +188,15 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   let initialFactory: FactoryRow | null = null;
   let rebuildChecker: RebuildChecker | null = null;
+  const snapshots = new SnapshotChecker(env, SCHEMA, seed);
   const boot = async (): Promise<void> => {
     if (rebuildChecker !== null) {
       // R1: compare rebuilt tables against live SQLite at every restart, not only at end of run.
       rebuildChecker.verify(seed, at.step, rawDb, true);
     }
     fenceCurrent();
+    // The export reads across awaits: only once the old object can no longer write.
+    if (rebuildChecker !== null) await snapshots.verify(seed, at.step, rawDb, clock.now());
     const { sql, fence } = fencedSql(rawDb);
     fenceCurrent = fence;
     factory = new SimFactory(
@@ -683,6 +686,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
   checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory, rebuildChecker);
+  await snapshots.end(seed, rawDb, clock.now());
 
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);

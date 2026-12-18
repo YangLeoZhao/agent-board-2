@@ -3,8 +3,8 @@
 //   FACTORY_URL=https://agent-board-2.<subdomain>.workers.dev FACTORY_TOKEN_FILE=~/.factory/owner-token \
 //   E2E_SANDBOX_CLONE=~/factory-sandbox node scripts/e2e/main.ts all --times 3
 //
-// `all` or scenario ids (6.1 6.3 ...). Each run's log and event log go to ~/.factory/e2e/.
-// Every run ends by replaying the event log to the same end state (replay.ts). It needs
+// `all` or scenario ids (6.1 6.3 ...). Each run's log and snapshots go to ~/.factory/e2e/.
+// Every round ends by replaying the run's events to the same end state (replay.ts). It needs
 // `gh` signed in as Leo, push access in the sandbox clone, sudo for launchctl (6.3), and
 // `npx wrangler@4.116.0 login` in this checkout (6.8). Exit 0 only if every run passed.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ async function main(): Promise<number> {
     console.error(missing);
     return 1;
   }
-  const { envFor, logRows, replays } = await import("./replay.ts");
+  const { envFor, replays, snapshotOf } = await import("./replay.ts");
   const { ids, times } = parseArgs(process.argv.slice(2));
   const need = (k: string) => process.env[k] ?? (() => { throw new Error(`${k} must be set`); })();
   const configText = readFileSync(join(root, "factory.deploy.json"), "utf8");
@@ -57,6 +57,9 @@ async function main(): Promise<number> {
   }
   const rules = w.reviewRules();
   w.log(`main's review rules: ${rules}`);
+  // The replay check starts from the factory as this run finds it: the events after are the deployed code's.
+  const start = await snapshotOf(w.owner);
+  writeFileSync(join(dir, "snapshot-start.json"), JSON.stringify(start));
   let failed = 0;
   for (let round = 1; round <= times; round++) {
     for (const s of SCENARIOS.filter((x) => ids.includes(x.id))) {
@@ -70,13 +73,13 @@ async function main(): Promise<number> {
         w.log(`FAIL §${s.id} ${s.title} (round ${round}): ${(e as Error).message}`);
       }
     }
-    // The rows replayed are the ones saved: what replayLoggedEvents reads, again, later. A failure
-    // to read or replay them is this round's, and the next round still runs.
+    // The snapshots replayed are the ones saved, to replay again later. A failure to read or
+    // replay them is this round's, and the next round still runs.
     try {
-      const rows = await logRows(w.owner);
-      writeFileSync(join(dir, `events-round-${round}.json`), JSON.stringify(rows));
-      const x = await replays(w.owner, envFor(configText), rows);
-      w.log(`replays: ${x.events} events, ${x.tickets} tickets, the same end state`);
+      const end = await snapshotOf(w.owner);
+      writeFileSync(join(dir, `snapshot-round-${round}.json`), JSON.stringify(end));
+      const x = replays(envFor(configText), start, end);
+      w.log(`replays: ${x.events} events since seq ${start.seq}, ${x.tickets} tickets, the same end state`);
     } catch (e) {
       failed++;
       w.log(`REPLAY FAILED (round ${round}): ${(e as Error).message}`);
