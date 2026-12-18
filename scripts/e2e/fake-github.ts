@@ -281,8 +281,10 @@ export class FakeGitHub {
   }
 
   // "Update branch" on a PR: main merged into its branch by GitHub, as POST /merges does.
-  updateFromMain(pr: number): void {
+  // Refused, as GitHub answers 422, unless the PR's head is `expected`.
+  updateFromMain(pr: number, expected: string): void {
     const p = this.pulls.get(pr)!;
+    if (p.sha !== expected) throw new Error(`#${pr}: expected_head_sha ${expected} is not the head ${p.sha} (422)`);
     const r = this.mergeInto(p.head, this.branchSha("main")!);
     if (r.status !== 201 && r.status !== 204) throw new Error(`#${pr} cannot be updated from main: ${r.status}`);
   }

@@ -27,8 +27,10 @@ export interface World {
   // which the factory does not count for the new head.
   approvePr(pr: number, sha: string): Promise<void>;
   closePr(pr: number): Promise<void>;
-  // GitHub's "update branch" on the PR, as Leo: main merged into its branch.
-  updatePr(pr: number): Promise<void>;
+  // GitHub's "update branch" on the PR, as Leo: main merged into its branch, refused unless its head is `head`.
+  updatePr(pr: number, head: string): Promise<void>;
+  // A commit's parents, as GitHub reports them.
+  parents(sha: string): Promise<string[]>;
   // A merge of `sha`, the head the scenario checked: GitHub refuses it (409) if the PR's head has moved.
   mergePr(pr: number, sha: string): Promise<string>;
   mainSha(): Promise<string>;

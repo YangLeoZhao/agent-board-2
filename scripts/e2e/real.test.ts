@@ -23,7 +23,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("a\n");
   await w.approvePr(7, "c0ffee");
   await w.closePr(7);
-  await w.updatePr(7);
+  await w.updatePr(7, "c0ffee");
   await w.mergePr(7, "c0ffee");
   expect(calls).toEqual([
     `git -C ${clone} fetch -q origin +refs/heads/factory/T3-1:refs/remotes/origin/factory/T3-1`,
@@ -34,7 +34,7 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
     `git -C ${clone} rev-parse HEAD`,
     "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE -f commit_id=c0ffee",
     "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
-    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/update-branch",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/update-branch -f expected_head_sha=c0ffee",
     "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash -f sha=c0ffee --jq .sha",
   ]);
 });
@@ -51,16 +51,20 @@ test("the rehearsal does not start while the probes run in the same sandbox, and
     'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]',
     'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]',
   ]);
-  const live = answers([{ id: 51, status: "in_progress", created_at: "2026-12-17T11:30:00Z" }], [{ number: 9, ref: "probe/x/04", updated_at: "2026-12-17T11:50:00Z" }]).probesRunning(now);
-  expect(live.refuse).toBe("e2e: the probes are running against the sandbox: run 51 (in_progress, last active 2026-12-17T11:30:00Z; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); "
-    + "#9 probe/x/04 (updated 2026-12-17T11:50:00Z; clear: gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/9 -f state=closed). Start the rehearsal once they end.");
-  // A queued run and a pull request a cancelled run left open, both over 3 hours old: stale, not running.
-  const old = answers([{ id: 50, status: "queued", created_at: "2026-12-17T08:00:00Z" }], [{ number: 8, ref: "probe/y/06", updated_at: "2026-12-16T20:00:00Z" }]).probesRunning(now);
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const live = answers([{ id: 51, status: "in_progress", created_at: at(30), run_started_at: at(30) }], [{ number: 9, ref: "probe/x/04", updated_at: at(10) }]).probesRunning(now);
+  expect(live.refuse).toBe(`e2e: the probes are running against the sandbox: run 51 (in progress since ${at(30)}; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); `
+    + `#9 probe/x/04 (updated ${at(10)}; clear: gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/9 -f state=closed). Start the rehearsal once they end.`);
+  // Queued behind another run for hours: not started, so live. Started 149 minutes ago (inside the timeout and margin): live.
+  // Yesterday's run re-run now: its created_at is old, its attempt started a minute ago: live.
+  for (const r of [{ id: 52, status: "queued", created_at: at(400) }, { id: 53, status: "in_progress", created_at: at(300), run_started_at: at(149) },
+    { id: 49, status: "in_progress", created_at: at(1500), run_started_at: at(1) }]) {
+    expect(answers([r], []).probesRunning(now).refuse, `run ${r.id}`).toMatch(new RegExp(`^e2e: the probes are running against the sandbox: run ${r.id} `));
+  }
+  // Started 4 hours ago and never finished, and a pull request a cancelled run left open a day ago: stale, not running.
+  const old = answers([{ id: 50, status: "in_progress", created_at: at(240), run_started_at: at(240) }], [{ number: 8, ref: "probe/y/06", updated_at: at(1440) }]).probesRunning(now);
   expect(old.refuse).toBeNull();
-  // Yesterday's run re-run now: its created_at is old, its attempt is fresh, and no probe PR is open yet.
-  const rerun = answers([{ id: 49, status: "in_progress", created_at: "2026-12-16T09:00:00Z", run_started_at: "2026-12-17T11:58:00Z", updated_at: "2026-12-17T11:59:00Z" }], []).probesRunning(now);
-  expect(rerun.refuse).toMatch(/^e2e: the probes are running against the sandbox: run 49 \(in_progress, last active 2026-12-17T11:59:00Z;/);
-  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(queued, .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
+  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(in progress since .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
 });
 
 test("main's review rules are read as Leo, for the run's log (#207)", () => {

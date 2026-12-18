@@ -18,7 +18,7 @@ export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
 const WRANGLER = "wrangler@4.116.0";
 const PROBES_REPO = "YangLeoZhao/agent-board-2";
-export const PROBES_STALE_MS = 3 * 60 * 60 * 1000;
+export const PROBES_STALE_MS = 3 * 60 * 60 * 1000; // probes.yml's 150-minute timeout and 30 minutes' margin
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -95,21 +95,25 @@ export class RealWorld implements World {
   // rehearsal moves the main they merge into (#207). A run of that workflow not completed, or a probe's
   // branch (`probe/<run>/...`) with a pull request open, is the probes running: the rehearsal does not
   // start. scripts/github-probes/run.ts refuses the other way round.
-  // A run or pull request older than PROBES_STALE_MS (the workflow's own timeout is 150 minutes) is left over
-  // from a cancelled or stuck run: reported, with the command that clears it, but it does not block. A run's
-  // age is its latest attempt's: a re-run keeps `created_at` but sets `run_started_at` and `updated_at`.
+  // A run that has not started (queued behind another in the workflow's concurrency group, which waits) is
+  // live. A started one is live until PROBES_STALE_MS after its latest attempt started (`run_started_at`; a
+  // re-run keeps `created_at`): the workflow's 150-minute timeout and a margin. A pull request is live until
+  // PROBES_STALE_MS after its last update. Older ones are left over from a cancelled or stuck run: reported,
+  // with the command that clears each, but they do not block.
   probesRunning(now = Date.now()): { refuse: string | null; stale: string | null } {
     const runs: { id: number; status: string; created_at: string; run_started_at?: string; updated_at?: string }[] = JSON.parse(this.gh([
       `repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq",
       '[.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]']) || "[]");
-    const latest = (r: (typeof runs)[number]) => [r.created_at, r.run_started_at, r.updated_at].filter((x): x is string => !!x).sort().at(-1)!;
+    const started = (r: (typeof runs)[number]) => r.status === "in_progress" && !!r.run_started_at;
     const prs: { number: number; ref: string; updated_at: string }[] = JSON.parse(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq",
       '[.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]']) || "[]");
     const fresh = (at: string) => now - Date.parse(at) < PROBES_STALE_MS;
-    const run = (r: (typeof runs)[number]) => `run ${r.id} (${r.status}, last active ${latest(r)}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
+    const liveRun = (r: (typeof runs)[number]) => !started(r) || fresh(r.run_started_at!);
+    const run = (r: (typeof runs)[number]) =>
+      `run ${r.id} (${started(r) ? `in progress since ${r.run_started_at}` : `${r.status} since ${r.created_at}, not started`}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
     const pr = (p: (typeof prs)[number]) => `#${p.number} ${p.ref} (updated ${p.updated_at}; clear: gh api -X PATCH repos/${this.o.repo}/pulls/${p.number} -f state=closed)`;
-    const [liveRuns, livePrs] = [runs.filter((r) => fresh(latest(r))), prs.filter((p) => fresh(p.updated_at))];
-    const [oldRuns, oldPrs] = [runs.filter((r) => !fresh(latest(r))), prs.filter((p) => !fresh(p.updated_at))];
+    const [liveRuns, livePrs] = [runs.filter(liveRun), prs.filter((p) => fresh(p.updated_at))];
+    const [oldRuns, oldPrs] = [runs.filter((r) => !liveRun(r)), prs.filter((p) => !fresh(p.updated_at))];
     const list = (rs: typeof runs, ps: typeof prs) => [...rs.map(run), ...ps.map(pr)].join("; ");
     return {
       refuse: liveRuns.length + livePrs.length === 0 ? null
@@ -139,8 +143,11 @@ export class RealWorld implements World {
   async approvePr(pr: number, sha: string): Promise<void> {
     this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${sha}`]);
   }
-  async updatePr(pr: number): Promise<void> {
-    this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/update-branch`]);
+  async updatePr(pr: number, head: string): Promise<void> {
+    this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+  }
+  async parents(sha: string): Promise<string[]> {
+    return JSON.parse(this.gh([`repos/${this.o.repo}/commits/${sha}`, "--jq", "[.parents[].sha]"]));
   }
   async closePr(pr: number): Promise<void> {
     this.gh(["-X", "PATCH", `repos/${this.o.repo}/pulls/${pr}`, "-f", "state=closed"]);
