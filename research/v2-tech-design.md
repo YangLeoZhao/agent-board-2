@@ -9,14 +9,7 @@ and how the primitives work together. It is written to be built from.
 it in CI. `DESIGN.md` states the rules. This document explains and adds the
 concrete layer the specs abstract away: identifiers, fields, storage, interfaces.
 Where this document and a spec disagree, the spec is right and this document has
-a bug. `scripts/doc-check.py` fails CI if a table of actions names an action
-no spec has, or leaves one out.
-
-**This document shrinks.** When a milestone in §14 lands, the sections it
-implements are deleted, and the code becomes the reference. A section that a
-file replaces carries a `delete-when` marker naming the file, and the same
-script fails CI if the file exists while the section does. The pull request
-that adds the file deletes the section.
+a bug.
 
 **Reading order.** §1 is the whole system on one page. §2 lists the primitives.
 §3 describes each one. §4 is what each effect does on GitHub. §6 walks through
@@ -1402,8 +1395,6 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
   Actions environment that releases them only to runs from main. The keys the
   server uses are write-only in Cloudflare's secret store and cannot be read
   by a script.
-- **`scripts/doc-check.py`**: this document's action tables against the specs,
-  on every push.
 
 ### 13.6 What the review is, and is not
 
