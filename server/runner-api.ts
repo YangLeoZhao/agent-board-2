@@ -112,7 +112,8 @@ export class RunnerApi {
     const reportReq = body as unknown as ReportRequest;
     if (reportReq.result.leak && "sha" in reportReq.result) {
       const job = row<JobRow>(this.f.x.db, "jobs", reportReq.job);
-      if (job === undefined || job.kind !== "review" || reportReq.result.sha !== job.head_at_lease) {
+      if (job !== undefined && job.state === "leased" && job.token === reportReq.token &&
+          (job.kind !== "review" || reportReq.result.sha !== job.head_at_lease)) {
         return json(400, { error: "body does not have this call's fields" });
       }
     }
