@@ -190,6 +190,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const github = new SimGitHub(rng, clock, isHalted, {
     rules: "spec",
     isMerging: (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0,
+    prOf: (t) => (rawDb.exec("SELECT pr_number FROM tickets WHERE id = ?", [t])[0]?.pr_number as number | null | undefined) ?? null,
   });
   alerts.injectedKeys = github.injectedKeys;
   github.writeOutageRate = 0.1;
@@ -491,7 +492,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       const sub = rng.next();
       const pendingCiPrs = openPrs.filter((p) => p.ci.state === "pending");
       const ownerLanePrs = openPrs.filter((p) => p.owner_lane);
-      const approvedOwnerPrs = ownerLanePrs.filter((p) => p.owner_review?.sha === p.head_sha);
+      const approvedOwnerPrs = ownerLanePrs.filter((p) => p.owner_review !== null);
 
       if (sub < 0.42 && pendingCiPrs.length > 0) {
         const pr = rng.pick(pendingCiPrs);
@@ -684,7 +685,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       // The owner approves when asked: a ticket waiting in `owner`. Approving every owner-lane PR at
       // once would let a factory that skips the owner merge without anyone noticing.
       const waiting = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND phase = 'owner'", [pr.pr_number]).length > 0;
-      if (pr.owner_lane && pr.owner_review?.sha !== pr.head_sha && waiting) github.ownerApprove(pr);
+      // Asked again, the owner approves again: the factory may not take an approval GitHub kept or moved (#180).
+      if (pr.owner_lane && waiting) github.ownerApprove(pr);
     }
 
     for (const sr of runners) {
@@ -758,7 +760,7 @@ export async function runSeeds(
   let totalMergedByFactory = 0;
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
   let webhookReads = 0;
-  const reviews = { moved: 0, dismissed: 0, left: 0 };
+  const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
 
   for (let i = 0; i < count; i++) {
     const seed = startSeed + i;

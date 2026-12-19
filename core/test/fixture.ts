@@ -55,7 +55,7 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
     diff_fp: t.diff_fp,
     files: [],
     owner_lane: t.owner_lane,
-    owner_review: t.owner_ok && t.diff_fp !== null ? { state: "approved", sha: head, fp: t.diff_fp } : null,
+    owner_review: t.owner_ok && t.owner_reviews?.accepted ? { state: "approved", id: t.owner_reviews.accepted.id, present: t.owner_reviews.accepted.id, on_head: true } : null,
     ci: { sha: head, state: t.ci === "none" ? "pending" : t.ci, runs: [...(t.ci_seen ?? [])] },
     ...over,
   };

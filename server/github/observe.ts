@@ -214,11 +214,10 @@ export class GitHubObserver {
       `/compare/${encodeURIComponent(main_sha)}...${encodeURIComponent(head_sha)}`,
     );
 
-    const [compare, checkRuns, statuses, reviews, codeowners] = await Promise.all([
+    const [compare, checkRuns, statuses, codeowners] = await Promise.all([
       this.auth.call<GitHubCompare>("GET", comparePath),
       this.readCheckRuns(head_sha, "latest"),
       this.readStatuses(head_sha),
-      this.readReviews(pr_number),
       this.readCodeowners(main_sha),
     ]);
 
@@ -246,7 +245,16 @@ export class GitHubObserver {
     ].sort();
     const owner_lane = unverified || isOwnerLane(codeowners, files);
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
-    const owner_review = evaluateOwnerReview(owner_lane, codeowners, files, reviews, head_sha, diff_fp);
+    // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
+    const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
+    const owners = ownerReviews(codeowners, files, reviews);
+    const owner_review: Observation["owner_review"] =
+      owners.present.length === 0 ? null : {
+        state: owners.covered ? "approved" : "partial",
+        id: owners.ids.sort((a, b) => a - b).join(","),
+        present: owners.present.sort((a, b) => a - b).join(","),
+        on_head: owners.counted.every((r) => r.commit_id === head_sha), // the head this reading's compare is of
+      };
 
     return {
       pr_number,
@@ -334,15 +342,17 @@ export class GitHubObserver {
   }
 }
 
-function evaluateOwnerReview(
-  ownerLane: boolean,
+// The ids of the code owners' latest approving reviews, one per owned file, the newest of its owners' approvals, on
+// whatever commit GitHub reports it, and whether they cover every owned file. Which diff they approve is the
+// ticket's record, not the commit (core/observe.ts, #180); another owner's older approval of the same path is not
+// needed. Every approving review of an owner of a changed file is reported too (`present`): the ticket must see
+// each approval already showing on a diff, counted or not.
+function ownerReviews(
   codeowners: readonly CodeownersRule[],
   files: readonly string[],
   reviews: readonly GitHubReview[],
-  headSha: Sha,
-  diffFp: string | null,
-): Observation["owner_review"] {
-  if (!ownerLane || diffFp === null) return null;
+): { ids: number[]; counted: GitHubReview[]; covered: boolean; present: number[] } {
+  if (reviews.length === 0) return { ids: [], counted: [], covered: false, present: [] };
 
   // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
   const latestByUser = new Map<string, GitHubReview>();
@@ -353,19 +363,19 @@ function evaluateOwnerReview(
     if (prev === undefined || r.id > prev.id) latestByUser.set(login, r);
   }
 
-  const approvedOwners = new Set<string>();
-  for (const [login, r] of latestByUser) {
-    if (r.state === "APPROVED" && r.commit_id === headSha) {
-      approvedOwners.add(login);
+  const counted = new Map<number, GitHubReview>();
+  const present = new Set<number>();
+  let covered = true;
+  for (const file of files) {
+    const owners = ownersForFile(codeowners, file).map(normalizeOwner);
+    if (owners.length === 0) continue;
+    const approving = owners.map((o) => latestByUser.get(o)).filter((r): r is GitHubReview => r?.state === "APPROVED");
+    for (const r of approving) present.add(r.id);
+    if (approving.length === 0) covered = false;
+    else {
+      const newest = approving.reduce((a, b) => (b.id > a.id ? b : a));
+      counted.set(newest.id, newest);
     }
   }
-
-  for (const file of files) {
-    const owners = ownersForFile(codeowners, file);
-    if (owners.length === 0) continue;
-    const covered = owners.some((o) => approvedOwners.has(normalizeOwner(o)));
-    if (!covered) return null;
-  }
-
-  return { state: "approved", sha: headSha, fp: diffFp };
+  return { ids: [...counted.keys()], counted: [...counted.values()], covered, present: [...present] };
 }

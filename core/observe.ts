@@ -6,7 +6,7 @@
 // evaluates them all on one row, which is what the rules say of a row that no
 // earlier rule changes.
 import type { CiResult, Head } from "./ticket.ts";
-import type { Hash, Observation, Sha, TicketRow } from "./types.ts";
+import type { Hash, Observation, OwnerApproval, OwnerReviews, Sha, TicketRow } from "./types.ts";
 
 export type ReadingAction =
   // `merge_sha` is set when someone else merged the PR: the ticket parks with `merged-outside`.
@@ -14,16 +14,40 @@ export type ReadingAction =
   | { readonly action: "OtherPush"; readonly head: Head; readonly head_sha: Sha; readonly diff_fp: Hash | null }
   | { readonly action: "MainAdvances" }
   | { readonly action: "OwnerLaneChange" }
-  | { readonly action: "OwnerApprove"; readonly sha: Sha }
+  | { readonly action: "OwnerApprove"; readonly approval: OwnerApproval }
   | { readonly action: "OwnerRevoke" }
   | { readonly action: "CIDone"; readonly result: CiResult; readonly runs: readonly number[] };
 
 // `main` is the name of the main branch (`repo.main` in the config).
 export type Rule = (t: TicketRow, o: Observation, main: string) => ReadingAction | null;
 
-// A code owner's latest review approves exactly the PR's current diff.
-export function ownerApproved(o: Observation): boolean {
-  return o.owner_review !== null && o.owner_review.state === "approved" && o.diff_fp !== null && o.owner_review.fp === o.diff_fp;
+// The approval the ticket accepted stands: GitHub still counts the same reviews as approving, on whatever
+// commit it reports them, and the diff is the one they were accepted for (#180).
+export function ownerStands(t: TicketRow, o: Observation): boolean {
+  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null;
+  return r?.state === "approved" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;
+}
+
+// The approval the ticket may take: the one it accepted, if it stands; or reviews given on the head this diff is
+// of that appeared after the ticket read this diff without them. A review already showing at the first reading of
+// a diff may have been moved onto it by GitHub, so it never counts as new for that diff; a diff nobody could
+// fingerprint takes none. No GitHub time is trusted.
+export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
+  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null, seen = t.owner_reviews?.seen ?? null;
+  if (r?.state !== "approved" || o.diff_fp === null) return null;
+  const ids = r.id.split(",");
+  const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));
+  // The safety rule stated directly: a review accepted for one diff is not accepted for another. The first-sighting
+  // baseline is what normally prevents it (an accepted review shows at the next diff's first reading).
+  const elsewhere = a !== null && a.fp !== o.diff_fp && ids.some((i) => a.id.split(",").includes(i));
+  return ownerStands(t, o) || (fresh && !elsewhere) ? { id: r.id, fp: o.diff_fp } : null;
+}
+
+// The reviews a reading of a new diff on the owner lane finds already approving, counted or not: the ticket's `seen`.
+export function ownerSeen(t: TicketRow, o: Observation): OwnerReviews["seen"] {
+  const seen = t.owner_reviews?.seen ?? null;
+  if (!o.owner_lane || o.diff_fp === null || seen?.fp === o.diff_fp) return seen;
+  return { fp: o.diff_fp, ids: o.owner_review?.present.split(",") ?? [] };
 }
 
 // The same set of check-run ids: a result already consumed.
@@ -54,13 +78,13 @@ export const RULES: readonly Rule[] = [
   (t, o) => (t.up_to_date && o.behind_by > 0 ? { action: "MainAdvances" } : null),
   // 4. CODEOWNERS changed on main: the PR entered or left the owner lane without its head moving.
   (t, o) => (t.pr === "open" && o.owner_lane !== t.owner_lane ? { action: "OwnerLaneChange" } : null),
-  // 5. The owner approved the current diff.
-  (t, o) =>
-    t.owner_lane && !t.owner_ok && ownerApproved(o) && o.owner_review !== null
-      ? { action: "OwnerApprove", sha: o.owner_review.sha }
-      : null,
-  // 6. The owner's approval is gone, or is for another diff.
-  (t, o) => (t.owner_lane && t.owner_ok && !ownerApproved(o) ? { action: "OwnerRevoke" } : null),
+  // 5. The owner's approval the ticket accepted no longer stands: dismissed, replaced, or the diff changed.
+  (t, o) => (t.owner_lane && t.owner_ok && !ownerStands(t, o) ? { action: "OwnerRevoke" } : null),
+  // 6. The owner approved the current diff (after 5: a review that replaced the accepted one is taken at once).
+  (t, o) => {
+    const approval = t.owner_lane && !t.owner_ok ? ownerTakes(t, o) : null;
+    return approval !== null ? { action: "OwnerApprove", approval } : null;
+  },
   // 7. CI finished on our head, with runs not consumed before: a stale result after a rerun is not read twice.
   (t, o) =>
     t.ci === "pending" && o.ci.sha === t.head_sha && o.ci.state !== "pending" && !sameRuns(o.ci.runs, t.ci_seen)
