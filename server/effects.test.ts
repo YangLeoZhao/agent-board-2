@@ -81,6 +81,31 @@ describe("MergePr", () => {
     expect(row(w, e.id)).toMatchObject({ state: "done", attempts: 1, result_seq: answer.seq, error: null });
   });
 
+  // #180: an owner-lane merge queued under an approval that no longer binds, as one queued before migration 3 is
+  // (owner_ok kept, no approval recorded): the reading refuses it, and GitHub's merge is never called.
+  test("on the owner lane, no merge call unless the accepted approval stands on the reading", async () => {
+    const [w, t] = await world();
+    const e = await w.toMerging(t);
+    const pr = w.ticket(t).pr_number!;
+    w.github.prs.set(pr, { ...w.github.pr(pr), owner_lane: true, owner_review: { state: "approved", id: "7", present: "7", on_head: true } });
+    w.db.exec("UPDATE tickets SET owner_lane = 1, owner_ok = 1, owner_reviews = NULL WHERE id = ?", [t]);
+    await w.alarm();
+    expect(w.github.count("mergePr")).toBe(0);
+    expect(w.events("MergeAnswered")[0]).toMatchObject({ dedup: `effect:${e.id}`, actions: ["MergeError", "OwnerRevoke", "ToOwner"] });
+    expect(w.ticket(t)).toMatchObject({ phase: "owner", owner_ok: false, owner_reviews: { accepted: null, seen: { ids: ["7"] } } });
+  });
+
+  // A regular-lane merge whose fresh reading finds the PR on the owner lane (CODEOWNERS changed on main) is checked too.
+  test("a queued merge the reading puts on the owner lane: no merge call without an approval that stands", async () => {
+    const [w, t] = await world();
+    await w.toMerging(t);
+    const pr = w.ticket(t).pr_number!;
+    w.github.prs.set(pr, { ...w.github.pr(pr), owner_lane: true, owner_review: null });
+    await w.alarm();
+    expect(w.github.count("mergePr")).toBe(0);
+    expect(w.ticket(t).phase).not.toBe("merged");
+  });
+
   test("a transient failure, then success: retried after its backoff, from the reading", async () => {
     const [w, t] = await world();
     const e = await w.toMerging(t);

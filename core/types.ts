@@ -201,7 +201,7 @@ export interface TicketRow {
   diff_fp: Hash | null;
   owner_lane: boolean;
   owner_ok: boolean;
-  owner_review_sha: Sha | null;
+  owner_reviews: OwnerReviews | null; // what this ticket knows of the code owners' reviews (#180)
   observed_at: Ts | null;
   observed_seq: Seq | null;
   observe_due: Ts | null;
@@ -322,6 +322,20 @@ export interface ReviewResult {
   leak: boolean;
 }
 
+// An owner's approval as a ticket accepted it: the reviews (Observation.owner_review.id) and the diff's fingerprint.
+export interface OwnerApproval {
+  id: string;
+  fp: Hash;
+}
+
+// What a ticket knows of the code owners' reviews (#180): the approval it accepted, and the approving reviews
+// already showing at its first reading of the diff `seen.fp` on the owner lane. Those could have been given on
+// another diff and moved onto this one by GitHub, so they never count as new for it.
+export interface OwnerReviews {
+  accepted: OwnerApproval | null;
+  seen: { fp: Hash; ids: string[] } | null;
+}
+
 // ---------------------------------------------------------------- observation (§3.8)
 
 export interface Observation {
@@ -337,7 +351,12 @@ export interface Observation {
   diff_fp: Hash | null;
   files: string[];
   owner_lane: boolean;
-  owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
+  // The code owners' approving reviews as GitHub reports them (server/github/observe.ts), by their ids: `id`, the
+  // ones counted for coverage, "approved" when they cover every owned file and "partial" (never an approval) when
+  // not; `present`, every approving review of an owner of a changed file, counted or not, which is what a ticket
+  // sees on a diff; `on_head`, GitHub reports every counted one on the head this reading's diff is of. No
+  // fingerprint: which diff an approval is for is the ticket's record (`owner_reviews`), not GitHub's word (#180).
+  owner_review: { state: "approved" | "partial"; id: string; present: string; on_head: boolean } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
 }
 

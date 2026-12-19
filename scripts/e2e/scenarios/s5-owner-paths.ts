@@ -2,10 +2,10 @@
 // approval on GitHub, and merges once Leo approves the pull request. GitHub has both kept and dismissed
 // an approval across its own merge of main (#207), so this asserts what holds either way:
 //   an update: while A waits on the owner, the scenario lands a ticket elsewhere, so A is behind main
-//     when it takes the slot and is updated. Leo answers each ask. A merges only with an owner approval
-//     the reading shows on the merged head (whether it is of that diff the adapter cannot tell yet: #180),
-//     and asked once plus once for each time the approval was ended (dismissed on the update, revoked,
-//     or a new head): `ownerAsks` in common.ts;
+//     when it takes the slot and is updated. Leo answers each ask. A merges only while the reading of the
+//     merged head shows the very reviews the factory took, for the diff it took them for (#180), and asked
+//     once plus once for each time the approval was ended (dismissed on the update, revoked, or a new
+//     head): `ownerAsks` in common.ts;
 //   a content change: with the factory halted, Leo approves C and then pushes a change to its file.
 //     Resumed, C goes through CI and the review again and asks the owner a second time, for that diff.
 import { assert, type Scenario } from "../world.ts";

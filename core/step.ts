@@ -8,7 +8,7 @@
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
-import { LATER_RULES, PR_RULES, RULES, ownerApproved, type ReadingAction, type Rule } from "./observe.ts";
+import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import { LEAK_NOTE } from "./types.ts";
@@ -425,7 +425,7 @@ class Ctx {
       this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
       head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
-      rev_fp: null, rev_job_id: null, pinned_sha: null, owner_review_sha: null,
+      rev_fp: null, rev_job_id: null, pinned_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
@@ -436,7 +436,7 @@ class Ctx {
         t = { ...t, approved_by: this.e.actor, approved_seq: this.e.seq };
         if (t0.pr === "closed") {
           t = {
-            ...t, pr_number: null, head_sha: null, diff_fp: null, owner_review_sha: null, observed_at: null,
+            ...t, pr_number: null, head_sha: null, diff_fp: null, owner_reviews: null, observed_at: null,
             observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
           };
         }
@@ -449,12 +449,9 @@ class Ctx {
         t = { ...t, title, body, spec_hash: specHash(title, body), version: t.version + 1, ci_red: false };
         break;
       }
+      // The record outlives a revoke and a new head: the reviews it names count again only for its diff (#180).
       case "OwnerApprove":
-        t = { ...t, owner_review_sha: x.reading?.action === "OwnerApprove" ? x.reading.sha : null };
-        break;
-      case "OwnerRevoke":
-      case "OwnerLaneChange":
-        t = { ...t, owner_review_sha: null };
+        if (x.reading?.action === "OwnerApprove") t = { ...t, owner_reviews: { seen: t.owner_reviews?.seen ?? null, accepted: x.reading.approval } };
         break;
       case "BuildPush":
         t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null) };
@@ -486,7 +483,7 @@ class Ctx {
         break;
       case "UpdateBranch":
         if (args[0] !== "conflict") {
-          t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null), rev_fp: t0.rev_fp, rev_job_id: t0.rev_job_id, owner_review_sha: s1.ownerOk ? t0.owner_review_sha : null };
+          t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null), rev_fp: t0.rev_fp, rev_job_id: t0.rev_job_id };
         } else {
           t = { ...t, ci_red: false };
         }
@@ -598,7 +595,9 @@ class Ctx {
     const { ts } = this.e;
     const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
     const diff_fp = t.diff_fp === null && o.head_sha === t.head_sha ? o.diff_fp : t.diff_fp;
-    this.tickets[id] = { ...t, diff_fp, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
+    const seen = o.head_sha === t.head_sha && t.pr === "open" ? ownerSeen(t, o) : (t.owner_reviews?.seen ?? null);
+    const owner_reviews = seen === (t.owner_reviews?.seen ?? null) ? t.owner_reviews : { accepted: t.owner_reviews?.accepted ?? null, seen };
+    this.tickets[id] = { ...t, diff_fp, owner_reviews, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
     if (o.main_sha !== this.factory.main_sha) {
       const moved = this.factory.main_sha !== null;
       this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
@@ -829,7 +828,7 @@ function apply(c: Ctx): void {
         approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
         max_work: 0, max_env: 0, work_used: 0, env_used: 0,
         pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
-        owner_lane: false, owner_ok: false, owner_review_sha: null, observed_at: null, observed_seq: null, observe_due: null,
+        owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
         ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
         rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
       };
@@ -1076,7 +1075,7 @@ function apply(c: Ctx): void {
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
       // A diff nobody could fingerprint (truncated, or unverified: #195) is never the same diff.
       if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp !== null && o.diff_fp === t.diff_fp) {
-        c.ticketAction(t.id, "UpdateBranch", [ownerApproved(o) ? "clean-kept" : "clean-dismissed"], {
+        c.ticketAction(t.id, "UpdateBranch", [ownerStands(t, o) ? "clean-kept" : "clean-dismissed"], {
           head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
       } else if (lagging) {

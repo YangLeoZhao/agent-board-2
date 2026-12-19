@@ -336,9 +336,14 @@ export class Factory {
     return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError, verified_at: this.verifiedAt };
   }
 
-  // A webhook set a ticket's observe_due, or moved main's reading: the alarm comes for it now.
+  // A webhook asked for a ticket's reading, or moved main's: the alarm comes for it now.
   async observeSoon(): Promise<void> {
     await this.schedule();
+  }
+
+  // A webhook named these tickets: their PRs are read at the next alarm (observer.ts).
+  readNow(ids: readonly TicketId[]): void {
+    this.observer.readNow(ids, this.now());
   }
 
   // A webhook saw main move: main is read at the next alarm, if a ticket is busy (observer.ts).

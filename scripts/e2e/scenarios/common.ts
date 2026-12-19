@@ -65,12 +65,11 @@ export async function answerAsks(w: World, id: number, asked: string, pr: number
   }
 }
 
-// The reading an event carries, and whether it shows the owner's approval on its head. The fingerprint check is
-// as the factory makes it, and proves little: the adapter gives any review on the head the head's own
-// fingerprint, so an approval GitHub moved onto a changed diff passes it. #180 makes the factory bind the
-// approval to the diff it was given for; then this can compare against that.
+// The reading an event carries, and the owner's approval it shows as the factory binds it (#180): the reviews
+// that approve, and the diff the reading is of. The approval an `OwnerApprove` took is the one its reading shows.
 const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
-const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
+const shown = (r: any): string | null =>
+  r?.owner_review?.state === "approved" && typeof r.diff_fp === "string" ? `${r.owner_review.id} for ${r.diff_fp}` : null;
 
 // What a merged ticket's log says about asking the owner, read in order. An approval stands from `OwnerApprove`
 // until one of the ways core clears `owner_ok` ends it (core/ticket.ts): `OwnerRevoke` (a reading or a refused
@@ -84,20 +83,22 @@ export function ownerAsks(log: readonly Logged[], mergedHead: string) {
   const updates: ("no-approval" | "kept" | "dismissed" | "conflict")[] = [];
   const ended = { revoked: 0, dismissedUpdate: 0, rebuilt: 0, otherPush: 0, laneChange: 0 };
   let [toOwner, ownerApprove, unexplained, standing, cause] = [0, 0, 0, false, false];
+  let [accepted, atMerge] = [null as string | null, null as string | null];
   const end = (by: keyof typeof ended) => {
     if (!standing) return;
     ended[by]++;
     [standing, cause] = [false, true];
   };
   for (const e of ev) {
+    if (e.kind === "MergeAnswered" && e.payload?.outcome === "merged") atMerge ??= standing ? accepted : null;
     for (const a of e.actions) {
-      if (a === "OwnerApprove") [ownerApprove, standing, cause] = [ownerApprove + 1, true, false];
+      if (a === "OwnerApprove") [ownerApprove, standing, cause, accepted] = [ownerApprove + 1, true, false, shown(reading(e))];
       else if (a === "OwnerRevoke") end("revoked");
       else if (a === "BuildPush") end("rebuilt");
       else if (a === "OtherPush") end("otherPush");
       else if (a === "OwnerLaneChange") end("laneChange");
       else if (a === "UpdateBranch" && e.kind === "BranchAnswered") {
-        const u = e.payload?.outcome === "conflict" ? "conflict" : !standing ? "no-approval" : approves(reading(e)) ? "kept" : "dismissed";
+        const u = e.payload?.outcome === "conflict" ? "conflict" : !standing ? "no-approval" : shown(reading(e)) === accepted ? "kept" : "dismissed";
         updates.push(u);
         if (u === "dismissed") end("dismissedUpdate");
       } else if (a === "ToOwner" && ++toOwner > 1 && !cause) unexplained++;
@@ -108,7 +109,9 @@ export function ownerAsks(log: readonly Logged[], mergedHead: string) {
     updates, toOwner, ownerApprove, unexplained, ended,
     endings: Object.values(ended).reduce((x, y) => x + y, 0),
     dismissed: ended.revoked + ended.dismissedUpdate,
-    approvalOnMergedHead: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
+    // The last reading of the merged head shows the very reviews the standing approval took, and the diff they were
+    // taken for: the owner approved the diff that merged, whatever commit GitHub reported the reviews on.
+    approvalOnMergedHead: merge > 0 && atMerge !== null && shown(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)) === atMerge,
   };
 }
 

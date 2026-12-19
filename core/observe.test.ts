@@ -1,8 +1,8 @@
 // The seven rules of core/observe.ts, one at a time, on a ticket in `ci` with an open PR.
 import { describe, expect, test } from "vitest";
-import { actionsFromReading, ownerApproved, sameRuns } from "./observe.ts";
+import { actionsFromReading, ownerSeen, ownerTakes, sameRuns } from "./observe.ts";
 import { Run, fp, reading, sha } from "./test/fixture.ts";
-import type { Observation, TicketRow } from "./types.ts";
+import type { Observation, OwnerApproval, TicketRow } from "./types.ts";
 
 function inCi(): { run: Run; t: TicketRow; o: Observation } {
   const run = new Run();
@@ -50,17 +50,71 @@ describe("actionsFromReading", () => {
     expect(on({ ...t, pr: "closed" }, { ...o, owner_lane: true })).toEqual([]);
   });
 
-  test("5 and 6: the owner's approval counts only for the current diff", () => {
+  test("5 and 6: an owner's approval is bound to the diff it was accepted for, whatever commit GitHub reports it on (#180)", () => {
     const { t, o } = inCi();
-    const lane = { ...t, owner_lane: true };
+    const [a, b] = [t.diff_fp!, fp("b")];
     const laneO = { ...o, owner_lane: true };
-    const approval = { state: "approved" as const, sha: sha("abc"), fp: t.diff_fp! };
-    expect(on(lane, { ...laneO, owner_review: approval })).toEqual([{ action: "OwnerApprove", sha: sha("abc") }]);
-    expect(on(lane, { ...laneO, owner_review: { ...approval, fp: fp("old") } })).toEqual([]);
-    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: { ...approval, fp: fp("old") } })).toEqual([{ action: "OwnerRevoke" }]);
-    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: null })).toEqual([{ action: "OwnerRevoke" }]);
-    expect(on({ ...lane, owner_ok: true }, { ...laneO, owner_review: approval })).toEqual([]);
-    expect(on(t, { ...o, owner_review: approval })).toEqual([]); // not on the owner's paths
+    const review = (id: string) => ({ state: "approved" as const, id, present: id, on_head: true });
+    // The ticket read diff a on the owner lane with no approval showing, then diff b with review 7 already showing.
+    const row = (accepted: OwnerApproval | null, seen: { fp: string; ids: string[] } | null, owner_ok = false) =>
+      ({ ...t, owner_lane: true, owner_ok, owner_reviews: { accepted, seen } });
+    const seenA = { fp: a, ids: [] }, seenB = { fp: b, ids: ["7"] };
+    const accepted = row({ id: "7", fp: a }, seenA, true);
+    // A review that appeared after the ticket read this diff without it is taken, with the diff it is taken for.
+    expect(on(row(null, seenA), { ...laneO, owner_review: review("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
+    // One already showing at the first reading of the diff, or before any reading of it, is not: GitHub may have moved it.
+    expect(on(row(null, { fp: a, ids: ["7"] }), { ...laneO, owner_review: review("7") })).toEqual([]);
+    expect(on(row(null, null), { ...laneO, owner_review: review("7") })).toEqual([]);
+    expect(on(row(null, seenB), { ...laneO, owner_review: review("7") })).toEqual([]);
+    // The accepted review stands while the diff is the same, on whatever commit: one ask per change.
+    expect(on(accepted, { ...laneO, owner_review: review("7") })).toEqual([]);
+    // Dismissed, replaced, or the diff changed: revoked. The same review never counts for another diff.
+    expect(on(accepted, { ...laneO, owner_review: null })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(on(accepted, { ...laneO, owner_review: review("8") })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(on(accepted, { ...laneO, diff_fp: b, owner_review: review("7") })).toEqual([{ action: "OwnerRevoke" }]);
+    const moved = row({ id: "7", fp: a }, seenB);
+    expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("7") })).toEqual([]);
+    // A later review takes it for the new diff; with several owners, none of them one showing at the diff's first reading.
+    expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("9") })).toEqual([{ action: "OwnerApprove", approval: { id: "9", fp: b } }]);
+    expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
+    // The rule itself, even where the baseline missed it: a review accepted for a is never taken for b.
+    expect(on(row({ id: "7", fp: a }, { fp: b, ids: [] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
+    // Back on the accepted diff, the accepted review counts again; a review re-submitted for it too.
+    expect(on(row({ id: "7", fp: a }, { fp: a, ids: ["7"] }), { ...laneO, owner_review: review("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
+    expect(on(row({ id: "7", fp: a }, seenA), { ...laneO, owner_review: review("7,9") })).toEqual([{ action: "OwnerApprove", approval: { id: "7,9", fp: a } }]);
+    // A partial set (some owned file without an approval) is never an approval, but its reviews are seen: one of them
+    // showing at a diff's first reading does not become new when another owner completes the set (Devin, round 3).
+    const partial = { state: "partial" as const, id: "7", present: "7", on_head: true };
+    expect(on(row(null, seenA), { ...laneO, owner_review: partial })).toEqual([]);
+    expect(on(accepted, { ...laneO, owner_review: partial })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(ownerSeen(row(null, null), { ...laneO, diff_fp: b, owner_review: partial })).toEqual({ fp: b, ids: ["7"] });
+    expect(on(row(null, { fp: b, ids: ["7"] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
+    // A review new since the baseline but reported on another head than the one this diff is of is not taken; the
+    // accepted approval still stands off the head, so a clean update GitHub keeps it across is one ask (Instinct, round 5).
+    const offHead = (id: string) => ({ state: "approved" as const, id, present: id, on_head: false });
+    expect(on(row(null, seenA), { ...laneO, owner_review: offHead("7") })).toEqual([]);
+    expect(on(accepted, { ...laneO, owner_review: offHead("7") })).toEqual([]);
+    expect(on(row({ id: "7", fp: a }, { fp: a, ids: ["7"] }), { ...laneO, owner_review: offHead("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
+    // A review already present but not counted (another owner's of the same path, behind a newer one) does not become
+    // new when it is counted later, the newer one dismissed (Instinct, round 3).
+    expect(on(row(null, { fp: a, ids: ["3", "5"] }), { ...laneO, owner_review: { state: "approved", id: "3", present: "3", on_head: true } })).toEqual([]);
+    // No fingerprint (an unverified or cut compare): nothing is approved, and an accepted approval ends.
+    expect(on(row(null, seenA), { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([]);
+    expect(on(accepted, { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(on({ ...t, owner_reviews: { accepted: null, seen: seenA } }, { ...o, owner_review: review("7") })).toEqual([]); // not on the owner's paths
+  });
+
+  test("seen: the approvals showing at the first owner-lane reading of each diff, and only then", () => {
+    const { t, o } = inCi();
+    const laneO = { ...o, owner_lane: true };
+    // Every approval present, not only the ones counted: 3 is another owner's of the same path, behind 5 (Instinct, round 3).
+    expect(ownerSeen(t, { ...laneO, owner_review: { state: "approved", id: "5", present: "3,5", on_head: true } })).toEqual({ fp: o.diff_fp, ids: ["3", "5"] });
+    const seen = { fp: o.diff_fp!, ids: [] };
+    const known = { ...t, owner_reviews: { accepted: null, seen } };
+    expect(ownerSeen(known, { ...laneO, owner_review: { state: "approved", id: "3", present: "3", on_head: true } })).toBe(seen); // the same diff: kept
+    expect(ownerSeen(known, { ...laneO, diff_fp: fp("c") })).toEqual({ fp: fp("c"), ids: [] });
+    expect(ownerSeen(known, { ...o, diff_fp: fp("c") })).toBe(seen); // off the lane, reviews are not read
+    expect(ownerSeen(known, { ...laneO, diff_fp: null })).toBe(seen);
   });
 
   test("7: a final CI result on our head, consumed once", () => {
@@ -84,8 +138,8 @@ describe("actionsFromReading", () => {
     expect(sameRuns([3, 1], [1, 3])).toBe(true);
     expect(sameRuns([1], null)).toBe(false);
     expect(sameRuns([1], [1, 2])).toBe(false);
-    const { o } = inCi();
-    expect(ownerApproved({ ...o, diff_fp: null, owner_review: { state: "approved", sha: sha("a"), fp: "x" } })).toBe(false);
+    const { t, o } = inCi();
+    expect(ownerTakes({ ...t, owner_lane: true }, { ...o, diff_fp: null, owner_review: { state: "approved", id: "1", present: "1", on_head: true } })).toBe(null);
   });
 });
 

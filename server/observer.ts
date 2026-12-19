@@ -1,7 +1,8 @@
 // The observer: reads due PRs and main through GitHubPort (design §3.8), and
 // turns a reading into a PrObserved or MainObserved event only if `step` would
 // change something with it. A reading that changes nothing is not logged, so the
-// time of the next one is kept here, in memory: a restart only reads once more.
+// time of the next one is kept here, in memory: a restart only reads once more. So is a
+// webhook's ask to read a PR now: a restart that loses it leaves the PR to its next sweep.
 //
 // A reading is complete or it is discarded: if the port's promise rejects, no
 // event is produced, and the PR is read again at its next sweep.
@@ -35,12 +36,14 @@ const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "m
 
 // A reading changes something if `step` takes an action or requests an effect with
 // it, if it is the first observation of a pushed head (filling observed_at / diff_fp),
+// if it records the owner's reviews it found on a diff (#180: the first-sighting baseline),
 // or if it changes the factory row other than the time main was last seen.
 export function changes(before: FactoryRow, r: StepResult, beforeTicket?: TicketRow): boolean {
   if (r.actions.length > 0 || r.effects.length > 0) return true;
-  if (beforeTicket !== undefined && beforeTicket.observed_at === null) {
+  if (beforeTicket !== undefined) {
     const after = r.rows.tickets.find((t) => t.id === beforeTicket.id);
-    if (after !== undefined && after.observed_at !== null) return true;
+    if (after !== undefined && beforeTicket.observed_at === null && after.observed_at !== null) return true;
+    if (after !== undefined && JSON.stringify(after.owner_reviews) !== JSON.stringify(beforeTicket.owner_reviews)) return true;
   }
   return r.rows.factory !== null && JSON.stringify({ ...r.rows.factory, main_seen_at: 0 }) !== JSON.stringify({ ...before, main_seen_at: 0 });
 }
@@ -49,6 +52,7 @@ export class Observer {
   // Tickets whose last reading changed nothing, or failed: the observe_due it was for, and when to read again.
   private readonly quiet = new Map<TicketId, { readonly due: Ts; readonly until: Ts; readonly failed: boolean }>();
   private readonly out = new Set<TicketId>(); // readings whose call is out
+  private readonly asked = new Map<TicketId, Ts>(); // PRs a webhook asked to read, and since when
   private mainAt: Ts = -Infinity; // main is read again at this time, or never while its reading is out
   private readonly x: Ctx;
 
@@ -61,14 +65,19 @@ export class Observer {
   dueAt(t: TicketRow): Ts | null {
     if (t.observe_due === null || t.effect_id !== null || this.out.has(t.id)) return null;
     const q = this.quiet.get(t.id);
-    return q !== undefined && q.due === t.observe_due ? q.until : t.observe_due;
+    return Math.min(this.asked.get(t.id) ?? Infinity, q !== undefined && q.due === t.observe_due ? q.until : t.observe_due);
+  }
+
+  // A webhook asks for these PRs to be read now. A PR `step` does not observe is not read.
+  readNow(ids: readonly TicketId[], now: Ts): void {
+    for (const id of ids) if (!this.asked.has(id)) this.asked.set(id, now);
   }
 
   // Whether the ticket's PR may be read out of turn now: not while a reading is out, nor
   // until a sweep after a reading that failed.
   mayRead(t: TicketRow, now: Ts): boolean {
     const q = this.quiet.get(t.id);
-    return !this.out.has(t.id) && (q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now);
+    return !this.out.has(t.id) && (this.asked.has(t.id) || q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now);
   }
 
   // When main is next read on its own, if it is: while a ticket is busy.
@@ -84,7 +93,9 @@ export class Observer {
 
   // Starts the readings that are due. Each runs on its own (`spawn`).
   start(now: Ts, spawn: (work: () => Promise<unknown>) => void): void {
-    for (const t of Object.values(byId<TicketRow>(this.x.db, "tickets", "pr = 'open' AND observe_due IS NOT NULL"))) {
+    const observed = byId<TicketRow>(this.x.db, "tickets", "pr = 'open' AND observe_due IS NOT NULL");
+    for (const id of this.asked.keys()) if (observed[id] === undefined) this.asked.delete(id);
+    for (const t of Object.values(observed)) {
       if ((this.dueAt(t) ?? Infinity) <= now) spawn(() => this.readPr(t, now));
     }
     if ((this.mainDueAt() ?? Infinity) <= now) spawn(() => this.readMain());
@@ -104,6 +115,7 @@ export class Observer {
   async readPr(t: TicketRow, now: Ts): Promise<boolean> {
     const quiet = (failed: boolean) => this.quiet.set(t.id, { due: t.observe_due!, until: now + sweepSeconds(this.x.env.config, t) * 1000, failed });
     this.out.add(t.id);
+    this.asked.delete(t.id); // a webhook during the call asks again
     let o;
     try {
       o = await this.x.github.observePr(t.pr_number!);
