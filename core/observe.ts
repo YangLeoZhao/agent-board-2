@@ -41,12 +41,11 @@ export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
   return ownerStands(t, o) || fresh ? { id: r.id, fp: o.diff_fp } : null;
 }
 
-// The reviews a reading of a new diff on the owner lane finds already approving, a partial set included: the
-// ticket's `seen`.
+// The reviews a reading of a new diff on the owner lane finds already approving, counted or not: the ticket's `seen`.
 export function ownerSeen(t: TicketRow, o: Observation): OwnerReviews["seen"] {
   const seen = t.owner_reviews?.seen ?? null;
   if (!o.owner_lane || o.diff_fp === null || seen?.fp === o.diff_fp) return seen;
-  return { fp: o.diff_fp, ids: o.owner_review?.id.split(",") ?? [] };
+  return { fp: o.diff_fp, ids: o.owner_review?.present.split(",") ?? [] };
 }
 
 // The same set of check-run ids: a result already consumed.

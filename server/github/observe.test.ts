@@ -150,7 +150,7 @@ describe("server/github/observe", () => {
       const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
       const r = await obs.observePr(42);
       expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toEqual({ state: "approved", id: "1" });
+      expect(r.owner_review).toEqual({ state: "approved", id: "1", present: "1" });
     }
 
     // Two code owners, each the only owner of one changed file: both reviews name the approval, in id order.
@@ -173,7 +173,7 @@ describe("server/github/observe", () => {
         }),
       );
       const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual({ state: "approved", id: "4,9" });
+      expect(r.owner_review).toEqual({ state: "approved", id: "4,9", present: "4,9" });
     }
 
     // The same, with only one of the two owners approving: a partial set, reported so the ticket sees that approval.
@@ -193,7 +193,7 @@ describe("server/github/observe", () => {
         }),
       );
       const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual({ state: "partial", id: "4" });
+      expect(r.owner_review).toEqual({ state: "partial", id: "4", present: "4" });
     }
 
     // Two owners of the same path: one approval covers it, the newest. The other owner's older approval, still shown
@@ -212,7 +212,7 @@ describe("server/github/observe", () => {
         }),
       );
       const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual({ state: "approved", id: "9" });
+      expect(r.owner_review).toEqual({ state: "approved", id: "9", present: "4,9" });
     }
 
     // Approved on an older commit: reported. Which diff it approves is the ticket's record (#180).
@@ -228,7 +228,7 @@ describe("server/github/observe", () => {
       const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
       const r = await obs.observePr(42);
       expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toEqual({ state: "approved", id: "1" });
+      expect(r.owner_review).toEqual({ state: "approved", id: "1", present: "1" });
     }
 
     // Approved then CHANGES_REQUESTED or DISMISSED -> revoked.
@@ -300,7 +300,7 @@ describe("server/github/observe", () => {
     expect(r.merged).toBe(true);
     expect(r.merge_sha).toBe("merge999");
     expect(r.owner_lane).toBe(true);
-    expect(r.owner_review).toEqual({ state: "approved", id: "2" });
+    expect(r.owner_review).toEqual({ state: "approved", id: "2", present: "2" });
   });
 
   test.each([

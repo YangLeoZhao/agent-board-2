@@ -54,7 +54,7 @@ describe("actionsFromReading", () => {
     const { t, o } = inCi();
     const [a, b] = [t.diff_fp!, fp("b")];
     const laneO = { ...o, owner_lane: true };
-    const review = (id: string) => ({ state: "approved" as const, id });
+    const review = (id: string) => ({ state: "approved" as const, id, present: id });
     // The ticket read diff a on the owner lane with no approval showing, then diff b with review 7 already showing.
     const row = (accepted: OwnerApproval | null, seen: { fp: string; ids: string[] } | null, owner_ok = false) =>
       ({ ...t, owner_lane: true, owner_ok, owner_reviews: { accepted, seen } });
@@ -83,11 +83,14 @@ describe("actionsFromReading", () => {
     expect(on(row({ id: "7", fp: a }, seenA), { ...laneO, owner_review: review("7,9") })).toEqual([{ action: "OwnerApprove", approval: { id: "7,9", fp: a } }]);
     // A partial set (some owned file without an approval) is never an approval, but its reviews are seen: one of them
     // showing at a diff's first reading does not become new when another owner completes the set (Devin, round 3).
-    const partial = { state: "partial" as const, id: "7" };
+    const partial = { state: "partial" as const, id: "7", present: "7" };
     expect(on(row(null, seenA), { ...laneO, owner_review: partial })).toEqual([]);
     expect(on(accepted, { ...laneO, owner_review: partial })).toEqual([{ action: "OwnerRevoke" }]);
     expect(ownerSeen(row(null, null), { ...laneO, diff_fp: b, owner_review: partial })).toEqual({ fp: b, ids: ["7"] });
     expect(on(row(null, { fp: b, ids: ["7"] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
+    // A review already present but not counted (another owner's of the same path, behind a newer one) does not become
+    // new when it is counted later, the newer one dismissed (Instinct, round 3).
+    expect(on(row(null, { fp: a, ids: ["3", "5"] }), { ...laneO, owner_review: { state: "approved", id: "3", present: "3" } })).toEqual([]);
     // No fingerprint (an unverified or cut compare): nothing is approved, and an accepted approval ends.
     expect(on(row(null, seenA), { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([]);
     expect(on(accepted, { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([{ action: "OwnerRevoke" }]);
@@ -97,10 +100,11 @@ describe("actionsFromReading", () => {
   test("seen: the approvals showing at the first owner-lane reading of each diff, and only then", () => {
     const { t, o } = inCi();
     const laneO = { ...o, owner_lane: true };
-    expect(ownerSeen(t, { ...laneO, owner_review: { state: "approved", id: "3,5" } })).toEqual({ fp: o.diff_fp, ids: ["3", "5"] });
+    // Every approval present, not only the ones counted: 3 is another owner's of the same path, behind 5 (Instinct, round 3).
+    expect(ownerSeen(t, { ...laneO, owner_review: { state: "approved", id: "5", present: "3,5" } })).toEqual({ fp: o.diff_fp, ids: ["3", "5"] });
     const seen = { fp: o.diff_fp!, ids: [] };
     const known = { ...t, owner_reviews: { accepted: null, seen } };
-    expect(ownerSeen(known, { ...laneO, owner_review: { state: "approved", id: "3" } })).toBe(seen); // the same diff: kept
+    expect(ownerSeen(known, { ...laneO, owner_review: { state: "approved", id: "3", present: "3" } })).toBe(seen); // the same diff: kept
     expect(ownerSeen(known, { ...laneO, diff_fp: fp("c") })).toEqual({ fp: fp("c"), ids: [] });
     expect(ownerSeen(known, { ...o, diff_fp: fp("c") })).toBe(seen); // off the lane, reviews are not read
     expect(ownerSeen(known, { ...laneO, diff_fp: null })).toBe(seen);
@@ -128,7 +132,7 @@ describe("actionsFromReading", () => {
     expect(sameRuns([1], null)).toBe(false);
     expect(sameRuns([1], [1, 2])).toBe(false);
     const { t, o } = inCi();
-    expect(ownerTakes({ ...t, owner_lane: true }, { ...o, diff_fp: null, owner_review: { state: "approved", id: "1" } })).toBe(null);
+    expect(ownerTakes({ ...t, owner_lane: true }, { ...o, diff_fp: null, owner_review: { state: "approved", id: "1", present: "1" } })).toBe(null);
   });
 });
 

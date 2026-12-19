@@ -348,11 +348,12 @@ export interface Observation {
   diff_fp: Hash | null;
   files: string[];
   owner_lane: boolean;
-  // The code owners' approving reviews as GitHub reports them (server/github/observe.ts), named by their ids:
-  // "approved" when they cover every owned file, "partial" when some owned file has none (never an approval,
-  // but its reviews are seen). No fingerprint and no commit: which diff an approval is for is the ticket's
-  // record (`owner_reviews`), not GitHub's word (#180).
-  owner_review: { state: "approved" | "partial"; id: string } | null;
+  // The code owners' approving reviews as GitHub reports them (server/github/observe.ts), by their ids: `id`, the
+  // ones counted for coverage, "approved" when they cover every owned file and "partial" (never an approval) when
+  // not; `present`, every approving review of an owner of a changed file, counted or not, which is what a ticket
+  // sees on a diff. No fingerprint and no commit: which diff an approval is for is the ticket's record
+  // (`owner_reviews`), not GitHub's word (#180).
+  owner_review: { state: "approved" | "partial"; id: string; present: string } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
 }
 

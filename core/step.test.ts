@@ -230,7 +230,7 @@ describe("6.5 a ticket on the owner's paths", () => {
     expect(run.ticket(t).phase).toBe("owner");
     expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("owner:github-review");
 
-    const approval = { state: "approved" as const, id: "1" };
+    const approval = { state: "approved" as const, id: "1", present: "1" };
     expect(run.send("PrObserved", run.read(t, { owner_review: approval })).actions).toEqual(["OwnerApprove", "FromOwner", "SlotGrant"]);
     expect(run.ticket(t)).toMatchObject({ phase: "merge", owner_ok: true, owner_reviews: { accepted: { id: "1", fp: fp(sha("abc")) } } });
 
@@ -245,7 +245,7 @@ describe("6.5 a ticket on the owner's paths", () => {
     expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass", "ToOwner"]);
     expect(run.ticket(t)).toMatchObject({ phase: "owner", slot: false });
 
-    const again = { state: "approved" as const, id: "2" };
+    const again = { state: "approved" as const, id: "2", present: "2" };
     expect(run.send("PrObserved", run.read(t, { owner_review: again })).actions).toEqual(["OwnerApprove", "FromOwner", "SlotGrant"]);
     expect(run.ticket(t).phase).toBe("merge");
   });
@@ -260,7 +260,7 @@ describe("6.5 a ticket on the owner's paths", () => {
     run.ci(t, "pass", [1]);
     run.lease(t);
     run.review(t, "approve");
-    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "1" } }));
+    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "1", present: "1" } }));
     if (behind) run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
     return { run, t };
   }
@@ -271,7 +271,7 @@ describe("6.5 a ticket on the owner's paths", () => {
 
   test("the accepted review kept across a clean update, on whatever commit, is one ask", () => {
     const { run, t } = atSlot();
-    expect(updated(run, t, { owner_review: { state: "approved", id: "1" } }).actions).toEqual(["UpdateBranch"]);
+    expect(updated(run, t, { owner_review: { state: "approved", id: "1", present: "1" } }).actions).toEqual(["UpdateBranch"]);
     expect(run.ticket(t)).toMatchObject({ phase: "ci", slot: true, owner_ok: true });
     expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass", "RequestMerge"]);
   });
@@ -280,30 +280,30 @@ describe("6.5 a ticket on the owner's paths", () => {
     const { run, t } = atSlot(false);
     const h3 = sha("h3");
     // A person's push the factory first reads with an approval already on it: GitHub may have moved it there.
-    const pushed = run.send("PrObserved", run.read(t, { head_sha: h3, diff_fp: fp("theirs"), behind_by: 0, owner_review: { state: "approved", id: "5" }, ci: { sha: h3, state: "pending", runs: [] } }));
+    const pushed = run.send("PrObserved", run.read(t, { head_sha: h3, diff_fp: fp("theirs"), behind_by: 0, owner_review: { state: "approved", id: "5", present: "5" }, ci: { sha: h3, state: "pending", runs: [] } }));
     expect(pushed.actions).toEqual(["OtherPush", "Unqueue"]);
     expect(run.ticket(t).owner_reviews).toEqual({ accepted: { id: "1", fp: fp(sha("abc")) }, seen: { fp: fp("theirs"), ids: ["5"] } });
-    expect(run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "5" } })).actions).toEqual([]);
-    expect(run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "6" } })).actions).toEqual(["OwnerApprove"]);
+    expect(run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "5", present: "5" } })).actions).toEqual([]);
+    expect(run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "6", present: "6" } })).actions).toEqual(["OwnerApprove"]);
   });
 
   test("the accepted review moved onto a changed diff does not count: the owner is asked for that diff", () => {
     const { run, t } = atSlot();
-    const moved = { state: "approved" as const, id: "1" };
+    const moved = { state: "approved" as const, id: "1", present: "1" };
     expect(updated(run, t, { diff_fp: fp("near"), owner_review: moved }).actions).toEqual(["OtherPush", "Unqueue"]);
     expect(run.ticket(t)).toMatchObject({ phase: "ci", owner_ok: false, owner_reviews: { accepted: { id: "1", fp: fp(sha("abc")) } } });
     run.ci(t, "pass", [2]);
     run.lease(t);
     expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "ToOwner"]);
     expect(run.send("PrObserved", run.read(t, { owner_review: moved })).actions).toEqual([]);
-    const later = run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "2" } }));
+    const later = run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "2", present: "2" } }));
     expect(later.actions).toEqual(["OwnerApprove", "FromOwner", "SlotGrant"]);
     expect(run.ticket(t).owner_reviews?.accepted).toEqual({ id: "2", fp: fp("near") });
   });
 
   test("a review re-submitted for the same diff replaces the accepted one in the same reading", () => {
     const { run, t } = atSlot(false);
-    const r = run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "3" } }));
+    const r = run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "3", present: "3" } }));
     expect(r.actions).toEqual(["OwnerRevoke", "OwnerApprove", "RequestMerge"]);
     expect(run.ticket(t)).toMatchObject({ phase: "merging", owner_reviews: { accepted: { id: "3", fp: fp(sha("abc")) } } });
   });
@@ -738,7 +738,7 @@ describe("6.8 crashes and lost answers", () => {
     run.ci(t, "pass", [1]);
     run.lease(t);
     run.review(t, "approve");
-    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "1" } }));
+    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "1", present: "1" } }));
     run.send("PrObserved", run.read(t));
     expect(run.ticket(t).phase).toBe("merging");
     const r = run.send("MergeAnswered", { ticket: t, outcome: "refused", merge_sha: null, observation: run.read(t, { owner_review: null }) });
