@@ -145,9 +145,9 @@ async function load() {
   const mine = ++reading;
   const main = document.getElementById("main");
   try {
-    const [factory, faults, list] = await Promise.all([read("/factory"), read("/faults"), read("/tickets")]);
+    const [factory, faults, list] = await Promise.all([read("/factory"), read("/faults?open=1"), read("/tickets")]);
     const ids = list.tickets.map((t) => plainId(t.id)).filter((x) => x !== null);
-    const tickets = await Promise.all(ids.map((id) => read(`/tickets/${id}`)));
+    const tickets = await Promise.all(ids.map((id) => read(`/tickets/${id}?events=${EVENTS_SHOWN}`)));
     if (mine !== reading) return;
     main.replaceChildren(
       factoryPart(factory, faults),

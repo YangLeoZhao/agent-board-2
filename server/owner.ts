@@ -24,6 +24,8 @@ export interface OwnerAuth {
 // A runner not seen for this long is offline (design §3.6).
 export const ONLINE_MS = 120_000;
 export const EVENTS_PAGE = 500;
+// The merged tickets the list keeps, the latest first: merged tickets are never archived by themselves.
+export const RECENT_MERGED = 10;
 
 // The owner, or null. An Access token, when one is sent, must be valid: a bad one is not
 // passed over for the bearer token.
@@ -120,15 +122,15 @@ function events(db: Sql, where: string, params: readonly (number | string)[]) {
     .map((e) => ({ ...e, payload: JSON.parse(e.payload as string), actions: JSON.parse(e.actions as string) }));
 }
 
-function latestTicketEvents(db: Sql, id: number) {
+function latestTicketEvents(db: Sql, id: number, page: number) {
   const rows = db
     .exec(
-      `SELECT seq, ts, kind, actor, ticket_id, job_id, payload, actions, rejected FROM events WHERE ticket_id = ? ORDER BY seq DESC LIMIT ${EVENTS_PAGE + 1}`,
+      `SELECT seq, ts, kind, actor, ticket_id, job_id, payload, actions, rejected FROM events WHERE ticket_id = ? ORDER BY seq DESC LIMIT ${page + 1}`,
       [id],
     )
     .map((e) => ({ ...e, payload: JSON.parse(e.payload as string), actions: JSON.parse(e.actions as string) }));
-  const has_older_events = rows.length > EVENTS_PAGE;
-  const latest = (has_older_events ? rows.slice(0, EVENTS_PAGE) : rows).reverse();
+  const has_older_events = rows.length > page;
+  const latest = (has_older_events ? rows.slice(0, page) : rows).reverse();
   return { events: latest, has_older_events };
 }
 
@@ -140,13 +142,16 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
     const seen = seenRunners(db, now);
-    // An archived ticket is left out of the list; it is still read by its id.
-    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", "archived = 0")).map((t) => withWaiting(db, t, fr, seen)) });
+    // An archived ticket is left out of the list, and so is a merged one but the latest few; each is still read by its id.
+    const listed = `archived = 0 AND (phase != 'merged' OR id IN (SELECT id FROM tickets WHERE phase = 'merged' AND archived = 0 ORDER BY phase_seq DESC LIMIT ${RECENT_MERGED}))`;
+    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
   }
   if (top === "tickets" && id !== null && more === undefined) {
     const t = row<TicketRow>(db, "tickets", id);
     if (t === undefined) return json(404, { error: "no such ticket" });
-    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), ...latestTicketEvents(db, id) });
+    const page = query.get("events") ?? String(EVENTS_PAGE);
+    if (!/^[1-9][0-9]*$/.test(page) || Number(page) > EVENTS_PAGE) return json(400, { error: `events: 1 to ${EVENTS_PAGE}` });
+    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), ...latestTicketEvents(db, id, Number(page)) });
   }
   if (top === "jobs" && id !== null && more === undefined) {
     const j = row<JobRow>(db, "jobs", id);
@@ -171,7 +176,10 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       ...(exp === null ? {} : { export: exp }),
     });
   }
-  if (path === "/faults") return json(200, { faults: Object.values(byId<FaultRow>(db, "faults")).map((f) => ({ ...f, action: faultAction(f) })) });
+  if (path === "/faults") {
+    const open = query.get("open") === "1"; // the open ones only, through their index
+    return json(200, { faults: Object.values(byId<FaultRow>(db, "faults", open ? "resolved_seq IS NULL" : "")).map((f) => ({ ...f, action: faultAction(f) })) });
+  }
   if (path === "/events") {
     const after = query.get("after") ?? "0";
     if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });
