@@ -133,7 +133,7 @@ async function apiSnapshot(handle: SimStepHandle): Promise<Snapshot> {
     .filter((x) => x.resolved_seq === null);
   return {
     factoryState: f.halted ? `Halted: ${f.halt_reason}` : "Running",
-    factoryMeta: `main ${f.main_sha === null ? "unknown" : f.main_sha.slice(0, 10)}, baseline ${f.baseline}`,
+    factoryMeta: `main ${f.main_sha === null ? "unknown" : f.main_sha.slice(0, 10)}, baseline ${f.baseline}, commit ${typeof factoryRes.commit === "string" ? factoryRes.commit.slice(0, 10) : "unknown"}`,
     faults: openFaults.map((x) => ({ id: String(x.id), acked: x.acked_seq !== null })),
     tickets: details.map((r) => {
       const t = r.ticket;

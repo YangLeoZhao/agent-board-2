@@ -30,6 +30,7 @@ BUILDER_INSTALLATION_ID = "189734175"
 REVIEWER_APP_ID = "6086491"
 REVIEWER_INSTALLATION_ID = "189738916"
 REVIEWER_BOT_LOGIN = "factory-reviewer-lyz[bot]"
+BUILD_COMMIT = "dev" # overridden by scripts/deploy/deploy.sh deploy (--var BUILD_COMMIT:<sha>)
 
 # The export of `events` (server/export.ts). The bucket is made once: scripts/deploy/deploy.sh.
 [[r2_buckets]]

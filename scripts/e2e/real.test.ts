@@ -21,9 +21,10 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
   calls.length = 0;
   await w.push("factory/T3-1", { "a.txt": "a\n", "b.txt": null }, "a person's commit");
   expect(readFileSync(join(clone, "a.txt"), "utf8")).toBe("a\n");
-  await w.approvePr(7);
+  await w.approvePr(7, "c0ffee");
   await w.closePr(7);
-  await w.mergePr(7);
+  await w.updatePr(7, "c0ffee");
+  await w.mergePr(7, "c0ffee");
   expect(calls).toEqual([
     `git -C ${clone} fetch -q origin +refs/heads/factory/T3-1:refs/remotes/origin/factory/T3-1`,
     `git -C ${clone} checkout -q -B factory/T3-1 origin/factory/T3-1`,
@@ -31,10 +32,57 @@ test("GitHub: a person's push, approval, close and merge, as Leo through gh and 
     `git -C ${clone} commit -q -m a person's commit`,
     `git -C ${clone} push -q origin HEAD:refs/heads/factory/T3-1`,
     `git -C ${clone} rev-parse HEAD`,
-    "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE",
+    "gh api -X POST repos/YangLeoZhao/factory-sandbox/pulls/7/reviews -f event=APPROVE -f commit_id=c0ffee",
     "gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/7 -f state=closed",
-    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash --jq .sha",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/update-branch -f expected_head_sha=c0ffee",
+    "gh api -X PUT repos/YangLeoZhao/factory-sandbox/pulls/7/merge -f merge_method=squash -f sha=c0ffee --jq .sha",
   ]);
+});
+
+test("the rehearsal does not start while the probes run in the same sandbox, and names what is stale (#207)", () => {
+  const now = Date.parse("2026-12-17T12:00:00Z");
+  const answers = (runs: unknown[], prs: unknown[]) => new RealWorld({
+    url: "u", token: "t", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (_cmd, args) => (calls.push(args.join(" ")), JSON.stringify(args.some((a) => a.includes("workflow_runs")) ? runs : prs)),
+  });
+  calls.length = 0;
+  expect(answers([], []).probesRunning(now)).toEqual({ refuse: null, stale: null });
+  expect(calls).toEqual([
+    'api repos/YangLeoZhao/agent-board-2/actions/workflows/probes.yml/runs?per_page=20 --jq [.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]',
+    'api repos/YangLeoZhao/factory-sandbox/pulls?state=open&per_page=100 --jq [.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]',
+  ]);
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const live = answers([{ id: 51, status: "in_progress", created_at: at(30), run_started_at: at(30) }], [{ number: 9, ref: "probe/x/04", updated_at: at(10) }]).probesRunning(now);
+  expect(live.refuse).toBe(`e2e: the probes are running against the sandbox: run 51 (in progress since ${at(30)}; clear: gh run cancel 51 -R YangLeoZhao/agent-board-2); `
+    + `#9 probe/x/04 (updated ${at(10)}; clear: gh api -X PATCH repos/YangLeoZhao/factory-sandbox/pulls/9 -f state=closed). Start the rehearsal once they end.`);
+  // Queued behind another run for hours: not started, so live. Started 149 minutes ago (inside the timeout and margin): live.
+  // Yesterday's run re-run now: its created_at is old, its attempt started a minute ago: live.
+  for (const r of [{ id: 52, status: "queued", created_at: at(400) }, { id: 53, status: "in_progress", created_at: at(300), run_started_at: at(149) },
+    { id: 49, status: "in_progress", created_at: at(1500), run_started_at: at(1) }]) {
+    expect(answers([r], []).probesRunning(now).refuse, `run ${r.id}`).toMatch(new RegExp(`^e2e: the probes are running against the sandbox: run ${r.id} `));
+  }
+  // Started 4 hours ago and never finished, and a pull request a cancelled run left open a day ago: stale, not running.
+  const old = answers([{ id: 50, status: "in_progress", created_at: at(240), run_started_at: at(240) }], [{ number: 8, ref: "probe/y/06", updated_at: at(1440) }]).probesRunning(now);
+  expect(old.refuse).toBeNull();
+  expect(old.stale).toMatch(/^e2e: left over from probes runs over 3 hours old, not counted as running: run 50 \(in progress since .*; clear: gh run cancel 50 .*; #8 probe\/y\/06 .*-f state=closed\)$/);
+});
+
+test("main's review rules are read as Leo, for the run's log (#207)", () => {
+  calls.length = 0;
+  expect(w.reviewRules()).toBe("classic abc; ruleset abc");
+  expect(calls).toEqual([
+    "gh api repos/YangLeoZhao/factory-sandbox/branches/main/protection/required_pull_request_reviews --jq {dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}",
+    'gh api repos/YangLeoZhao/factory-sandbox/rules/branches/main --jq [.[] | select(.type == "pull_request") | .parameters]',
+  ]);
+  // Protected by a ruleset alone: classic review protection answers 404, and the rehearsal still starts.
+  const rulesetOnly = new RealWorld({
+    url: "u", token: "t", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (_cmd, args) => {
+      if (args.some((a) => a.includes("/protection/"))) throw new Error("Command failed: gh api (HTTP 404: Not Found)");
+      return '[{"dismiss_stale_reviews_on_push":true}]';
+    },
+  });
+  expect(rulesetOnly.reviewRules()).toBe('classic unread (Command failed: gh api (HTTP 404: Not Found)); ruleset [{"dismiss_stale_reviews_on_push":true}]');
 });
 
 test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {
@@ -56,6 +104,11 @@ test("the real model is given the words, and where its CI rule goes; nothing els
     'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `fail`.\n',
   );
   expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" } }] })).toBe("Add a file.\n\n");
+  // A first build told to write another rule than the one asked for, which the last build writes (§6.6, #207).
+  expect(w.body("Add a file.", { build: [{ write: { "e2e/a.txt": "a\n" }, ci: "fail" }, { ci: "pass" }] })).toBe(
+    'Add a file.\n\n- Create `.e2e/ci/T<n>`, where <n> is this ticket\'s number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line `pass`.\n' +
+      "- Builder: when the `cause` in ../job/context.json is `approve`, write `fail` in it instead. CI is expected to fail on that; the build after it, with cause `ci-failed`, writes `pass`.\n",
+  );
 });
 
 test("the command line picks scenarios and rounds", () => {

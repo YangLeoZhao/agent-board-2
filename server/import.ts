@@ -12,7 +12,9 @@
 //      <time>" } through `step`.
 // The object accepts no event and does no alarm work until 2 ends (server/do.ts). A failure before
 // 2 commits drops the copies; a restart leaves the factory empty by the same test, its start drops
-// them, and the import can be run again. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
+// them, and the import can be run again. A snapshot already halted keeps its halt, its reason and
+// halt_seq: its Halted is taken and changes nothing (core/step.ts), so the log still records the
+// import. The halt holds merge calls, branch updates and CI reruns (server/effects.ts)
 // until the owner resumes, and the resume reads every open pull request again first; a Notify or
 // PostStatus effect pending at the snapshot runs, so an alert comment or a status may be posted
 // twice.
@@ -116,9 +118,15 @@ async function unknownOnGitHub(c: ImportCtx, bucket: Pick<ObjectBucket, "get">, 
   const repo = c.env.config.repo.name;
   const out: string[] = [];
   for (const r of refs) {
-    // Exactly the names the factory gives (core/step.ts), so no other text reaches the commands below.
-    const n = Number(/^factory\/T(\d+)-\d+$/.exec(r.branch)?.[1]);
+    // The names the factory gives (core/step.ts), or a branch under one, which a push to that name
+    // would meet; only the given name itself goes into a command, never other text.
+    const [, num, gen, under] = /^factory\/T(\d+)-(\d+)(\/.*)?$/.exec(r.branch) ?? [];
+    const n = Number(num);
     if (!(n >= next)) continue;
+    if (under !== undefined) {
+      if (r.pr === null) out.push(`a branch under factory/T${n}-${gen}/ is on GitHub, and T${n} is not in the backup: a new T${n}'s first push to factory/T${n}-${gen} would fail. Delete it on GitHub (its name is not repeated here)`);
+      continue; // a pull request from it is not adopted: that goes by the exact name
+    }
     out.push(r.pr === null
       ? `branch ${r.branch} is on GitHub, and T${n} is not in the backup: a new T${n} would push to it. Delete it: gh api -X DELETE repos/${repo}/git/refs/heads/${r.branch}`
       : `pull request #${r.pr} from ${r.branch} is open, and T${n} is not in the backup: a new T${n} would adopt it. Close it: gh api -X PATCH repos/${repo}/pulls/${r.pr} -f state=closed`);
@@ -146,9 +154,9 @@ async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; m
     }
   }
   const at = currentVersion(c.db);
-  // Issue #203: once a manifest names the commit that wrote it, this names that commit.
   if (m !== null && m.migration !== at) {
-    refusals.push(`the export is at migration ${m.migration} and this factory at ${at}: deploy a commit whose last migration in server/migrations.ts is ${m.migration}, import, then deploy this one again (its start migrates the factory)`);
+    const deploy = typeof m.commit === "string" ? `deploy ${m.commit}, the commit that wrote it,` : `deploy a commit whose last migration in server/migrations.ts is ${m.migration}`;
+    refusals.push(`the export is at migration ${m.migration} and this factory at ${at}: ${deploy} import, then deploy this one again (its start migrates the factory)`);
   }
   if (m !== null && m.seq > 0 && refusals.length === 0) {
     try {
@@ -208,7 +216,7 @@ export async function importHistory(c: ImportCtx, actor: Actor, prefix: unknown,
       db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [c.config_hash]);
       db.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
       const a = applyInside(db, c.env, { ts: now, actor, ticket_id: null, dedup: null, kind: "Halted", payload: { reason: "owner", note } });
-      if (!factoryRow(db).halted) throw new Error(`the restored factory did not halt (${String(a.rejected)})`);
+      if (a.rejected !== null || !factoryRow(db).halted) throw new Error(`the restored factory's Halted was not taken (${String(a.rejected)})`);
       c.fail?.(-1);
       return { seq: a.seq, restored: m.seq, note, exports_to: historyPrefix(db) };
     });

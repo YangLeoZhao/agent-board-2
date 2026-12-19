@@ -192,6 +192,13 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | nul
       "It is read again every minute and goes on by itself once GitHub catches up, or after a push. " +
       "If it never does, merge it by hand on GitHub or stop the ticket.";
   }
+  if (f.class === "config-mismatch" && f.detail.reason === "protocol-mismatch") {
+    const id = Number.isSafeInteger(f.detail.runner) ? `R${f.detail.runner}` : "?";
+    const rp = f.detail.runner_protocol ?? "unknown";
+    const sp = f.detail.server_protocol ?? "?";
+    const sc = typeof f.detail.server_commit === "string" ? ` (server commit ${f.detail.server_commit.slice(0, 10)})` : "";
+    return `Runner ${id} sent protocol ${rp}, but the server requires protocol ${sp}${sc}. Reinstall the runner from the deployed commit (scripts/runner-service/install.sh).`;
+  }
   if (f.class === "export-failed" && typeof f.detail.error === "string" && Object.hasOwn(EXPORT_REFUSALS, f.detail.error)) {
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }

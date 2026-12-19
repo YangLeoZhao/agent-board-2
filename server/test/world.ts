@@ -203,17 +203,19 @@ export class World {
   // What an import reads from GitHub (server/import.ts RecoveryReads).
   readonly found = { refs: [] as { branch: string; pr: number | null }[], alerts: [] as { number: number; title: string }[] };
   readonly db: Sql;
+  readonly commit: string | null;
   factory: Factory;
 
-  constructor(db: Sql = memory()) {
+  constructor(db: Sql = memory(), commit: string | null = null) {
     this.db = db;
+    this.commit = commit;
     this.factory = this.restart();
   }
 
   // A new Factory on the same database: what a restart of the Durable Object gives; with `bucket`, its export bound.
   restart(db: Sql = this.db, bucket?: ObjectBucket): Factory {
     this.factory = new Factory(db, {
-      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64),
+      github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), commit: this.commit,
       recovery: { factoryRefs: async () => this.found.refs, openAlerts: async () => this.found.alerts },
       ...(bucket === undefined ? {} : { export: { bucket } }),
     }, async (at) => void this.alarms.push(at));

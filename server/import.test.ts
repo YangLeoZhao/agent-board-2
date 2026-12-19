@@ -92,6 +92,19 @@ describe("into an empty factory", () => {
     expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
   });
 
+  test("a snapshot already halted: its Halted is taken and changes nothing, so the halt, its reason and halt_seq stay", async () => {
+    const [src] = await lost();
+    await src.send("Halted", { reason: "owner", note: "before the loss" });
+    const haltSeq = factoryRow(src.db).halt_seq;
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src.db, bucket, src.clock.now(), 3);
+    const w = await empty(bucket);
+    const done = await load(w);
+    expect(w.events().at(-1)).toMatchObject({ seq: done.restored + 1, kind: "Halted", rejected: null, actions: [], payload: { reason: "owner", note: done.note } });
+    expect(factoryRow(w.db)).toMatchObject({ halted: true, halt_reason: "owner", halt_seq: haltSeq });
+    expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
+  });
+
   test("no event is taken and the alarm does nothing until it ends", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);
@@ -137,6 +150,11 @@ describe("it refuses, and changes nothing", () => {
       await b.put(MANIFEST_KEY, JSON.stringify({ ...m, migration: m.migration + 1 }));
       return "";
     }, /at migration \d+ and this factory at \d+: deploy a commit whose last migration in server\/migrations\.ts is \d+/],
+    ["another migration, from a manifest that names its commit", async (_, b) => {
+      const m = JSON.parse((await b.get(MANIFEST_KEY))!) as Manifest;
+      await b.put(MANIFEST_KEY, JSON.stringify({ ...m, migration: m.migration + 1, commit: "f".repeat(40) }));
+      return "";
+    }, new RegExp(`at migration \\d+ and this factory at \\d+: deploy ${"f".repeat(40)}, the commit that wrote it, import`)],
   ];
   for (const [name, breakIt, why] of cases) {
     test(name, async () => {
@@ -226,8 +244,13 @@ describe("what GitHub holds that the backup does not know (the ids go on from th
   test("only names the factory gives count, so no other branch text reaches a command", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);
-    w.found.refs = [{ branch: "factory/T3-1;touch$(id)", pr: null }, { branch: "factory/T3-1x", pr: 9 }];
+    w.found.refs = [{ branch: "factory/T3-1;touch$(id)", pr: null }, { branch: "factory/T3-1x", pr: 9 }, { branch: "factory/T3-1/$(id)", pr: 8 }];
     expect((await w.factory.importPlan("")).refusals).toEqual([]);
+    // A branch under a given name would make that name's first push fail: refused, its name not repeated.
+    w.found.refs.push({ branch: "factory/T3-1/$(id)", pr: null });
+    expect((await w.factory.importPlan("")).refusals).toEqual([
+      "a branch under factory/T3-1/ is on GitHub, and T3 is not in the backup: a new T3's first push to factory/T3-1 would fail. Delete it on GitHub (its name is not repeated here)",
+    ]);
   });
 
   test("checked again just before the rows go in", async () => {
@@ -317,4 +340,9 @@ test("through the owner's door: the plan, a refusal as 409, and the import", asy
   expect(await http("POST", "/factory/import", { prefix: "", confirm: "no" })).toMatchObject({ status: 409, body: { refused: [expect.stringMatching(/^type the confirmation exactly/)] } });
   expect(await http("POST", "/factory/import", { prefix: "", confirm: plan.body.confirm })).toMatchObject({ status: 200, body: { seq: plan.body.seq + 1 } });
   expect((await http("GET", "/factory/import?prefix=")).body.refusals[0]).toMatch(/this factory is not empty/);
+  // The owner halting it again: taken, and the answer says the halt stayed as it was.
+  const res = await owner(w.factory, auth, new Request("http://factory/factory/halt", {
+    method: "POST", headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "again" }, body: "{}",
+  }));
+  expect([res.status, await res.json()]).toEqual([200, { seq: plan.body.seq + 2, already: `halted since seq ${plan.body.seq + 1} (owner): nothing changed` }]);
 });

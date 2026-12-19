@@ -72,13 +72,18 @@ const COMMANDS: readonly Command[] = [
 
 // The answer to the command logged at `seq`.
 function answer(db: Sql, seq: Seq): Response {
-  const e = db.exec("SELECT kind, ticket_id, payload, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
+  const e = db.exec("SELECT kind, ticket_id, payload, actions, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
   const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
   if (e.rejected !== null) {
     const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
     return json(409, { seq, rejected: e.rejected, why: stood === null ? null : ownerRefusal(event, stood) });
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
+  // A halt of a factory already halted is logged and changes nothing (core/step.ts): its reason stays.
+  if (event.kind === "Halted" && e.actions === "[]") {
+    const f = factoryRow(db);
+    return json(200, { seq, already: `halted since seq ${String(f.halt_seq)} (${String(f.halt_reason)}): nothing changed` });
+  }
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }
@@ -150,12 +155,22 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  // The repository, for links to its pull requests.
+  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks.
   if (path === "/factory") {
     const exp = f.exportStatus();
+    const runners = Object.values(byId<RunnerRow>(db, "runners")).map((r) => ({
+      id: r.id,
+      name: r.name,
+      enabled: r.enabled,
+      limited: r.limited,
+      last_seen_at: r.last_seen_at,
+      version: r.version,
+    }));
     return json(200, {
       factory: factoryRow(db),
       repo: f.x.env.config.repo.name,
+      commit: f.commit,
+      runners,
       ...(exp === null ? {} : { export: exp }),
     });
   }

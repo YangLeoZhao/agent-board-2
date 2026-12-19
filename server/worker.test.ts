@@ -8,12 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Miniflare } from "miniflare";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { CLAIMS, NOW, OWNER_TOKEN, ownerAuth, keyPair, sign } from "./test/access.ts";
 import { ENV } from "./test/world.ts";
 import { CLASS, MAIN, ROOT, WORKERD_CONFIG_HASH, startWorker } from "./test/workerd.ts";
 
 const RUNNER_CREDENTIAL = "runner-1-test-credential";
+const SERVER_COMMIT = "a".repeat(40);
+const OLD_RUNNER_COMMIT = "b".repeat(40);
 let mf: Miniflare;
 let jwt: string;
 
@@ -32,7 +35,7 @@ beforeAll(async () => {
   const { privateKey, jwk } = await keyPair("k1");
   jwt = await sign(privateKey, { alg: "RS256", kid: "k1" }, CLAIMS);
   const auth = await ownerAuth(async () => [jwk]);
-  mf = startWorker({ now: NOW, auth, keys: [jwk], tmp });
+  mf = startWorker({ now: NOW, auth, keys: [jwk], tmp, commit: SERVER_COMMIT });
 });
 
 afterAll(async () => {
@@ -61,7 +64,7 @@ test("a ticket goes from the owner to a runner and back, over HTTP", async () =>
     method: "POST", body: JSON.stringify({ actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload: { main_sha: "a".repeat(40), ci: "pass" } }),
   });
 
-  const lease = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH });
+  const lease = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, protocol: RUNNER_PROTOCOL });
   expect(lease.status).toBe(200);
   const g = parseLeaseGrant(lease.body, ENV.config);
   expect([g.kind, g.inputs.ticket.id, g.github.token]).toEqual(["build", 1, "gh-build"]);
@@ -78,7 +81,7 @@ test("a ticket goes from the owner to a runner and back, over HTTP", async () =>
 
 test("halted paired Worker + runner upgrade: no leases while halted, old report without leak is refused, paired runner reports after resume (#177)", async () => {
   expect((await owner("POST", "/factory/halt", { note: "paired upgrade" }, "k-halt-upgrade")).status).toBe(200);
-  const pendingLease = runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH });
+  const pendingLease = runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, protocol: RUNNER_PROTOCOL });
   expect((await owner("GET", "/factory")).body.factory.halted).toBe(true);
 
   expect((await owner("POST", "/factory/resume", {}, "k-resume-upgrade")).status).toBe(200);
@@ -88,6 +91,49 @@ test("halted paired Worker + runner upgrade: no leases while halted, old report 
 
   const oldPayload = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null };
   expect((await runner("report", { job: g.job, token: g.token, result: oldPayload })).status).toBe(400);
+  // A refused-shape report leaves the job leased (unsettled) until a valid report or lease expiry (#203).
+  expect((await owner("GET", `/jobs/${g.job}`)).body.job).toMatchObject({ id: g.job, state: "leased", token: g.token, outcome: null, settled_seq: null });
   expect((await runner("report", { job: g.job, token: g.token, result: { ...oldPayload, leak: true } })).status).toBe(400);
+  expect((await owner("GET", `/jobs/${g.job}`)).body.job).toMatchObject({ id: g.job, state: "leased", token: g.token, outcome: null, settled_seq: null });
   expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result: { ...oldPayload, leak: false } })).body)).toEqual({ accepted: true });
+  expect((await owner("GET", `/jobs/${g.job}`)).body.job).toMatchObject({ id: g.job, state: "queued" });
+});
+
+test("paired-rollout handoff rehearsal: halt, drain, verify Worker commit, refuse old runner, verify upgraded runner, resume (#203)", async () => {
+  // 1. Halt new work and confirm no job is leased (drained).
+  expect((await owner("POST", "/factory/halt", { note: "paired rollout" }, "k-halt-rehearsal")).status).toBe(200);
+  const drained = (await owner("POST", "/factory/sql", { sql: "SELECT id, state FROM jobs WHERE state = 'leased'" }, "k-sql-drain")).body;
+  expect(drained.rows).toEqual([]);
+
+  // 2. Confirm /factory reports the newly deployed Worker commit while halted.
+  const before = (await owner("GET", "/factory")).body;
+  expect(before.factory.halted).toBe(true);
+  expect(before.commit).toBe(SERVER_COMMIT);
+
+  // 3. An un-upgraded runner polling before reinstall is refused with 409 + config-mismatch fault, and no lease is granted.
+  const oldPoll = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, version: OLD_RUNNER_COMMIT });
+  expect(oldPoll.status).toBe(409);
+  expect(oldPoll.body).toMatchObject({ error: "runner protocol mismatch", runner_version: OLD_RUNNER_COMMIT, server_commit: SERVER_COMMIT });
+  const faultsOpen = (await owner("GET", "/faults")).body.faults.filter((f: { resolved_seq: number | null }) => f.resolved_seq === null);
+  expect(faultsOpen).toEqual([expect.objectContaining({ class: "config-mismatch", subject: "R1" })]);
+
+  // 4. Upgraded runner reinstalled from SERVER_COMMIT polls while still halted: clears the fault, updates version, gets no lease yet.
+  const pendingLease = runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, version: SERVER_COMMIT, protocol: RUNNER_PROTOCOL });
+  // Poll /factory until the runner's version is recorded and the fault is resolved, while still halted.
+  let verified = (await owner("GET", "/factory")).body;
+  for (let i = 0; i < 20 && verified.runners[0]?.version !== SERVER_COMMIT; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    verified = (await owner("GET", "/factory")).body;
+  }
+  expect(verified.commit).toBe(SERVER_COMMIT);
+  expect(verified.runners).toEqual([expect.objectContaining({ id: 1, version: SERVER_COMMIT })]);
+  expect((await owner("GET", "/faults")).body.faults.filter((f: { resolved_seq: number | null }) => f.resolved_seq === null)).toEqual([]);
+
+  // 5. Resume: the verified upgraded runner receives the lease and reports cleanly.
+  expect((await owner("POST", "/factory/resume", {}, "k-resume-rehearsal")).status).toBe(200);
+  const lease = await pendingLease;
+  expect(lease.status).toBe(200);
+  const g = parseLeaseGrant(lease.body, ENV.config);
+  const okReport = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false };
+  expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result: okReport })).body)).toEqual({ accepted: true });
 });

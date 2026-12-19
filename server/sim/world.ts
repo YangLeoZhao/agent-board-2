@@ -129,6 +129,7 @@ export interface SeedResult {
   mergedByFactory: number;
   actions: Record<TicketAction, number>;
   compare: SimGitHub["compareCounts"];
+  reviews: SimGitHub["reviewCounts"];
 }
 
 export interface RunSummary {
@@ -141,6 +142,7 @@ export interface RunSummary {
   actions: Record<TicketAction, number>;
   missingActions: TicketAction[];
   compare: SimGitHub["compareCounts"];
+  reviews: SimGitHub["reviewCounts"];
 }
 
 // An error the server threw that no check caught fails the seed as ServerError, at the step it reached.
@@ -452,7 +454,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       const sub = rng.next();
       const pendingCiPrs = openPrs.filter((p) => p.ci.state === "pending");
       const ownerLanePrs = openPrs.filter((p) => p.owner_lane);
-      const approvedOwnerPrs = ownerLanePrs.filter((p) => p.owner_review !== null);
+      const approvedOwnerPrs = ownerLanePrs.filter((p) => p.owner_review?.sha === p.head_sha);
 
       if (sub < 0.42 && pendingCiPrs.length > 0) {
         const pr = rng.pick(pendingCiPrs);
@@ -645,7 +647,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       // The owner approves when asked: a ticket waiting in `owner`. Approving every owner-lane PR at
       // once would let a factory that skips the owner merge without anyone noticing.
       const waiting = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND phase = 'owner'", [pr.pr_number]).length > 0;
-      if (pr.owner_lane && pr.owner_review === null && waiting) github.ownerApprove(pr);
+      if (pr.owner_lane && pr.owner_review?.sha !== pr.head_sha && waiting) github.ownerApprove(pr);
     }
 
     for (const sr of runners) {
@@ -702,6 +704,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     mergedByFactory,
     actions,
     compare: { ...github.compareCounts },
+    reviews: { ...github.reviewCounts },
   };
 }
 
@@ -716,6 +719,7 @@ export async function runSeeds(
   let totalMidEffectRestarts = 0;
   let totalMergedByFactory = 0;
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
+  const reviews = { moved: 0, dismissed: 0, left: 0 };
 
   for (let i = 0; i < count; i++) {
     const seed = startSeed + i;
@@ -729,6 +733,7 @@ export async function runSeeds(
         actions[k as TicketAction] += v;
       }
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += r.compare[k];
+      for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += r.reviews[k];
     } catch (err) {
       opts.onFail?.(seed, err);
       const msg = err instanceof Error ? err.message : String(err);
@@ -746,5 +751,6 @@ export async function runSeeds(
     actions,
     missingActions: missingTicketActions(actions),
     compare,
+    reviews,
   };
 }

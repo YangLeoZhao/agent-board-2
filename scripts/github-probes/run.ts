@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { type App, type Exchange, type Minted, type Scope, mint, must } from "./github.ts";
+import { type App, type Exchange, type Json, type Minted, type Scope, mint, must } from "./github.ts";
 import { type Ctx, type Outcome, type Probe, realClock, rest } from "./sandbox.ts";
 import { scrub } from "./scrub.ts";
 
@@ -18,6 +18,7 @@ async function runGitPush(
   files: Record<string, string>,
   token: string,
   secrets: readonly string[],
+  mergeMain = false,
 ): Promise<{ exitCode: number; output: string }> {
   const dir = mkdtempSync(join(tmpdir(), "probe-git-"));
   const askpass = join(dir, "askpass.sh");
@@ -36,16 +37,18 @@ async function runGitPush(
     };
     const git = (args: string[], cwd?: string) =>
       execFileAsync("git", args, { cwd, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
-    await git(["clone", "--depth=1", "--branch", branch, `https://github.com/${repo}.git`, work]);
+    // A merge needs the history back to the merge base: the sandbox is small, so all of it.
+    await git(["clone", ...(mergeMain ? [] : ["--depth=1"]), "--branch", branch, `https://github.com/${repo}.git`, work]);
     await git(["config", "user.name", "github-probes"], work);
     await git(["config", "user.email", "github-probes@users.noreply.github.com"], work);
+    if (mergeMain) await git(["merge", "--no-edit", "origin/main"], work);
     for (const [rel, text] of Object.entries(files)) {
       const full = join(work, rel);
       mkdirSync(dirname(full), { recursive: true });
       writeFileSync(full, text);
     }
     await git(["add", "-A"], work);
-    await git(["commit", "-m", "probe: git push"], work);
+    if (Object.keys(files).length > 0) await git(["commit", "-m", "probe: git push"], work);
     try {
       const { stdout, stderr } = await git(["push", "origin", `HEAD:refs/heads/${branch}`], work);
       return { exitCode: 0, output: scrub(`${stdout}${stderr}`.trim(), secrets) };
@@ -89,6 +92,32 @@ export function select(all: readonly Probe[], name: string): Probe[] {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// The rehearsals (scripts/e2e/main.ts) drive the factory against the same sandbox, and the probes and the
+// factory each move the main the other merges into (#207). A factory pull request (branch `factory/...`)
+// touched in the last half hour is a rehearsal running: the probes do not start. An older one is reported.
+export const REHEARSAL_QUIET_MS = 30 * 60_000;
+export function rehearsal(pulls: readonly Json[], now: number): { refuse: string | null; warn: string | null } {
+  const factory = pulls.filter((p) => String(p.head?.ref ?? "").startsWith("factory/"));
+  const recent = factory.filter((p) => now - Date.parse(p.updated_at) < REHEARSAL_QUIET_MS);
+  const list = (ps: Json[]) => ps.map((p) => `#${p.number} (${p.head.ref}, updated ${p.updated_at})`).join(", ");
+  return {
+    refuse: recent.length === 0 ? null : `a rehearsal is running in the sandbox: ${list(recent)}; run the probes once it ends`,
+    warn: factory.length === recent.length ? null : `factory pull requests left open in the sandbox: ${list(factory.filter((p) => !recent.includes(p)))}`,
+  };
+}
+
+// Why the probes must not start now, or null; a warning is logged. Reads the open pull requests as the builder App.
+export async function rehearsalRunning(cfg: Config): Promise<string | null> {
+  const look = await mint(cfg.api, cfg.apps.builder, { repositories: [cfg.repo.slice(cfg.repo.indexOf("/") + 1)] }, [], cfg.mask, Math.floor(Date.now() / 1000));
+  try {
+    const seen = rehearsal(must(await look.client.call("GET", `/repos/${cfg.repo}/pulls?state=open&per_page=100`), 200).body, Date.now());
+    if (seen.warn !== null) cfg.log(`warning: ${seen.warn}`);
+    return seen.refuse;
+  } finally {
+    must(await look.client.call("DELETE", "/installation/token"), 204);
+  }
+}
 
 export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<Result[]> {
   // The keys are not listed: a key that can sign is PEM, which scrub.ts removes by its shape.
@@ -136,7 +165,7 @@ export async function runProbes(cfg: Config, probes: readonly Probe[]): Promise<
           const m = await signIn(app, scope);
           return { rest: rest(m.client, cfg.repo), grant: m.grant };
         },
-        gitPush: (branchName, files) => runGitPush(cfg.repo, branchName, files, builderMinted.token, secrets),
+        gitPush: (branchName, files, opts) => runGitPush(cfg.repo, branchName, files, builderMinted.token, secrets, opts?.mergeMain),
       };
       const outcome = await probe.run(ctx);
       result.status = outcome.status;

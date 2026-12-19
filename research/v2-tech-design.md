@@ -571,9 +571,25 @@ the session produced: the tree (a file's contents, its name, a link's target), t
 committed, pushed or sent, and `step`, accepting the report from the runner
 holding the lease, raises a `token-leak` fault on the job with it, in the same
 transaction (§3.12). A result with `leak: true` and any other `failed_step` is refused.
-Because the Worker refuses reports without `leak`, upgrading from a runner that omits it
-requires halting the factory, deploying the Worker and installing the runner from the
-same commit, and then resuming.
+Because the Worker refuses reports without `leak`, and the `RUNNER_PROTOCOL` check only
+gates new leases (an in-flight runner that already holds a lease when the Worker switches
+over can finish under the old report shape and have its report rejected with 4xx, which the
+runner treats as final), upgrading across a wire-shape change follows a paired rollout:
+
+1. **Halt and drain**: run `scripts/factory halt 'paired rollout'` so no new lease is
+   granted, then wait until an authenticated `POST /factory/sql` read with
+   `{"sql":"SELECT id, state FROM jobs WHERE state = 'leased'"}` returns `rows: []`
+   (every active lease has reported or expired).
+2. **Deploy Worker and wait**: run `scripts/deploy/deploy.sh deploy`, which bundles
+   `BUILD_COMMIT` and waits until `GET /factory` reports that commit (if the wait times out,
+   wait and re-read `scripts/factory get factory`; do not deploy twice).
+3. **Reinstall runners from the same commit**: run `sudo scripts/runner-service/install.sh`
+   on each runner host (set `RUNNER_USER=<user>` if not the default; pass `--server <url>`
+   only on first install — writes `.commit` and restarts the service).
+4. **Verify compatibility before resuming**: read `scripts/factory get factory` (confirm
+   `commit` and every runner's `version` match, with a recent `last_seen_at`) and
+   `scripts/factory get faults` (no open `config-mismatch` fault).
+5. **Resume**: run `scripts/factory resume`.
 
 `note` is the session's last message, cut to 2,000 characters. It is shown to
 the owner beside the job and is never parsed. It is how a session says "I
@@ -1066,14 +1082,16 @@ T14 changes a file CODEOWNERS assigns to the owner.
 | 2 | CI passes, the review approves | `ReviewApprove`, `ToOwner` | `owner`. `waitingOn` is `owner:github-review` |
 | 3 | 4 hours pass | `FaultRaised` `wait-owner` | an alert |
 | 4 | The owner approves PR on GitHub. `PrObserved` | `OwnerApprove`, `FromOwner`, `SlotGrant` | `merge` |
-| 5 | T14 is read: behind main. Then `BranchAnswered`, and its reading shows GitHub dismissed the owner's approval | `MainAdvances`, then `UpdateBranch` with `owner_ok := false` | `ci` with the slot |
-| 6 | CI passes | `CiPass`, `ToOwner` | `owner`. The slot is released for the next ticket |
-| 7 | The owner approves again | `OwnerApprove`, `FromOwner` | `queued`, at the back. `SlotGrant` follows when the slot is free |
+| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was. If its reading shows the owner's approval on the new head | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot; `CiPass`, merged: asked once |
+| 6 | If it shows none (dismissed) | `UpdateBranch` with `owner_ok := false` (`clean-dismissed`), then `CiPass`, `ToOwner` | `owner`; the owner approves again |
 
-Steps 5 to 7 are the cost of GitHub dismissing approvals when a branch is
-updated. Whether it does depends on a repository setting (§10.1). The spec
-allows both, so the factory is correct either way. The setting decides how
-often the owner is asked twice.
+GitHub has done both across its own merge of main: kept the approval and
+reported it on the new head (Dec 10, and the deployed log of Dec 15), and
+dismissed it (the probes run of Dec 17, #207). The factory follows the
+reading, and GitHub refuses a merge without the approval, so "one ask per
+change" (#180) holds wherever GitHub keeps it. A person's push that changes
+the diff after the approval (`OtherPush`) always asks again. Probe 6 records
+each case with main's review rules; the fakes do both (`REVIEW_ACROSS`).
 
 ### 6.6 CI fails: four different causes
 
@@ -1164,7 +1182,7 @@ The schema is `server/schema.sql`. One transaction around `step` is `server/stor
 
 Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Text enumerations live in `BEFORE INSERT` / `BEFORE UPDATE` triggers (`BEFORE INSERT` only on append-only `events`), so a migration extends an enumeration by dropping and recreating triggers without rebuilding any foreign-key parent or rewriting `events`. Migrations never rewrite `events`; `rebuild` is the simulation's log-agreement check, not a recovery or the upgrade path.
 
-The export (`server/export.ts`) is a snapshot of the whole database at one seq, at the object's first alarm after a start and then hourly, once the log holds an event: every table's rows in chunks stored under their SHA-256, and a manifest, written last, that names them. An export cut short leaves the last manifest whole; a chunk the bucket holds is not written again. An export only extends the history the bucket holds: a database that does not hold the last manifest's events (its storage lost, or restored from an older export), or that has events when the manifest has none, is refused, and nothing in the bucket is written or deleted. The first export after a start, and then one a day, reads back every chunk, and only that makes it verified (`verified_at`, apart from `last_ok_at`, in the owner's `GET /factory`). A restore (`scripts/restore.ts`) reads only what a manifest names, checks every hash, and loads the rows as data: no `step`, no config, no prompts, so no deploy changes what it gives back. An export at another migration number is refused: the commit at that number restores it, and the next start migrates it. The import (`server/import.ts`, `scripts/factory import <prefix>`) puts an export into a factory whose storage was lost: only into an empty one (no row but its factory row and migrations), so it never writes over a history. It loads one chunk per transaction into copies of the tables, then, in one transaction, moves the rows in and logs `Halted` (reason `owner`, a note naming the prefix, seq and export time) through `step`, so no merge call, branch update or CI rerun starts on an hour-old belief; the owner resumes once its pull requests were read again. No event is taken and the alarm does nothing while it runs; a restart midway leaves the factory empty. Ids go on from the snapshot's, so it refuses while GitHub holds a `factory/T<n>` branch or open pull request for a ticket above the snapshot's, or an open alert issue no fault of the snapshot holds: a restored factory would push to, or adopt, what it does not know. Each refusal names the command that clears it. Its export then goes on under the restored history's own prefix, which refuses it if a newer backup is there (issue #211). The rehearsal's replay check (`scripts/e2e/replay.ts`) starts from a snapshot read at the start of its run and decides again only that run's events.
+The export (`server/export.ts`) is a snapshot of the whole database at one seq, at the object's first alarm after a start and then hourly, once the log holds an event: every table's rows in chunks stored under their SHA-256, and a manifest, written last, that names them. An export cut short leaves the last manifest whole; a chunk the bucket holds is not written again. An export only extends the history the bucket holds: a database that does not hold the last manifest's events (its storage lost, or restored from an older export), or that has events when the manifest has none, is refused, and nothing in the bucket is written or deleted. The first export after a start, and then one a day, reads back every chunk, and only that makes it verified (`verified_at`, apart from `last_ok_at`, in the owner's `GET /factory`). A restore (`scripts/restore.ts`) reads only what a manifest names, checks every hash, and loads the rows as data: no `step`, no config, no prompts, so no deploy changes what it gives back. An export at another migration number is refused: the commit at that number restores it, and the next start migrates it. The import (`server/import.ts`, `scripts/factory import <prefix>`) puts an export into a factory whose storage was lost: only into an empty one (no row but its factory row and migrations), so it never writes over a history. It loads one chunk per transaction into copies of the tables, then, in one transaction, moves the rows in and logs `Halted` (reason `owner`, a note naming the prefix, seq and export time) through `step`, so no merge call, branch update or CI rerun starts on an hour-old belief; the owner resumes once its pull requests were read again. An owner's `Halted` on a factory already halted is taken and changes nothing, so a snapshot that was halted keeps its halt and reason, and the log still records the import. No event is taken and the alarm does nothing while it runs; a restart midway leaves the factory empty. Ids go on from the snapshot's, so it refuses while GitHub holds a `factory/T<n>` branch or open pull request for a ticket above the snapshot's, or an open alert issue no fault of the snapshot holds: a restored factory would push to, or adopt, what it does not know. Each refusal names the command that clears it. Its export then goes on under the restored history's own prefix, which refuses it if a newer backup is there (issue #211). The rehearsal's replay check (`scripts/e2e/replay.ts`) starts from a snapshot read at the start of its run and decides again only that run's events.
 
 ---
 
@@ -1466,7 +1484,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. Probe 6 (Dec 10, 2026, run 48451353472) showed a clean merge of main into the branch does **not** dismiss an approval (`dismissed: false`, state `APPROVED`, measured on the reviewer App), so a branch update alone does not ask for a second approval |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. With it on, GitHub dismisses an approval on a content push (probe 5). On its own clean merge of main it has done both: kept the approval and reported it on the new head (probe 6, Dec 10, run 48451353472, measured on the reviewer App; the owner's review in the deployed log of Dec 15) and dismissed it (probe 6, Dec 17, run 49958154690), #207. The factory follows the reading either way: a second ask only after a dismissal |
 | D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
 | D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |

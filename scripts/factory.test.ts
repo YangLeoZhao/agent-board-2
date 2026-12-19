@@ -330,7 +330,7 @@ describe("import", () => {
     factory: "owner/sandbox", prefix: PREFIX, seq: 40, exported_at: Date.parse("2026-12-17T21:00:00Z"), migration: 2, events: 40, tickets: 2,
     confirm: PHRASE, note: NOTE, refusals, running,
   }];
-  const log = (halted: boolean): Canned => [200, { events: halted ? [{ seq: 41, kind: "Halted", payload: { reason: "owner", note: NOTE } }] : [] }];
+  const log = (halted: boolean): Canned => [200, { events: halted ? [{ seq: 41, kind: "Halted", rejected: null, payload: { reason: "owner", note: NOTE } }] : [] }];
   const sent = () => seen.map((s) => `${s.method} ${s.url}`);
 
   test("a Worker without the route: deploy first, and nothing more is sent", async () => {
@@ -388,6 +388,13 @@ describe("import", () => {
       expect(r.err).toContain("The answer was lost");
       expect([r.code, r.out + r.err]).toEqual([code, expect.stringContaining(says)]);
     }
+  });
+
+  test("a lost answer whose Halted was refused is not taken for done", async () => {
+    routes = { [PLAN]: [plan(), plan()], [LOG]: [200, { events: [{ seq: 41, kind: "Halted", rejected: "not-enabled", payload: { reason: "owner", note: NOTE } }] }], [SEND]: "drop" };
+    const r = await run(["import", PREFIX], { FACTORY_WAIT_MS: "300" }, `${PHRASE}\n`);
+    expect(r.code).toBe(1);
+    expect(r.out + r.err).not.toContain("It was done");
   });
 
   test("a lost answer still running at the deadline: unknown, and not to be run again", async () => {

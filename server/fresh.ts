@@ -37,6 +37,7 @@ export interface FreshCtx {
   readonly schema: string;
   readonly migrations: readonly Migration[];
   readonly bucket: ObjectBucket | null;
+  readonly commit?: string | null;
   readonly busy: () => string[]; // work of the object's own still out, checked just before the transaction
   readonly fail?: (at: FreshPoint | "exported" | "archived") => void; // tests: a restart at this point
 }
@@ -126,7 +127,7 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
   for (const prefix of [archive, export_prefix]) {
     if ((await bucket.list(prefix)).length > 0) throw new Refused([`${prefix} already holds objects: wait a second and run it again`]);
   }
-  const done = await exportSnapshot(c.db, under(bucket, archive), now);
+  const done = await exportSnapshot(c.db, under(bucket, archive), now, undefined, false, c.commit ?? null);
   if (done.seq !== count.last_seq) throw new Refused([`the archive reached seq ${done.seq}, not ${count.last_seq}: the history moved, run it again`]);
   c.fail?.("exported");
 

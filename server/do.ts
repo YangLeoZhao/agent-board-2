@@ -43,6 +43,7 @@ export interface Wiring {
   readonly env: Env;
   readonly schema: string; // server/schema.sql
   readonly config_hash: Hash;
+  readonly commit?: string | null;
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
   readonly migrations?: readonly Migration[];
   readonly recovery?: RecoveryReads; // what an import reads from GitHub (server/import.ts)
@@ -58,6 +59,7 @@ export class Factory {
   private readonly migrations: readonly Migration[];
   private readonly recovery: RecoveryReads | null;
   readonly config_hash: Hash;
+  readonly commit: string | null;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private observer: Observer;
   private readonly out = new Set<Promise<void>>(); // work in the background
@@ -81,6 +83,7 @@ export class Factory {
     this.migrations = w.migrations ?? MIGRATIONS;
     this.recovery = w.recovery ?? null;
     this.config_hash = w.config_hash;
+    this.commit = w.commit ?? null;
     this.setAlarm = setAlarm;
     this.observer = new Observer(this.x);
     this.exportCfg = w.export === undefined ? null : { bucket: w.export.bucket, intervalMs: w.export.interval_ms ?? EXPORT_INTERVAL_MS };
@@ -116,7 +119,7 @@ export class Factory {
     const { db, env, alerts } = this.x;
     const out = this.out;
     return {
-      db, env, alerts, schema: this.schema, migrations: this.migrations, bucket: this.exportCfg?.bucket ?? null,
+      db, env, alerts, schema: this.schema, migrations: this.migrations, bucket: this.exportCfg?.bucket ?? null, commit: this.commit,
       busy: () => (out.size === 0 ? [] : [`${out.size} calls to GitHub or the alert channel are out: run it again in a minute`]),
       ...(fail === undefined ? {} : { fail }),
     };
@@ -222,8 +225,12 @@ export class Factory {
   }
 
   // A runner asked for work or heartbeat.
-  seen(runner: RunnerId): void {
-    this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
+  seen(runner: RunnerId, version?: string | null): void {
+    if (version !== undefined) {
+      this.x.db.exec("UPDATE runners SET last_seen_at = ?, version = ? WHERE id = ?", [this.now(), version, runner]);
+    } else {
+      this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
+    }
   }
 
   // A timer's event. Each is offered only when step's guards for it hold.
@@ -406,7 +413,7 @@ export class Factory {
     this.spawn(async () => {
       try {
         const all = this.verifiedAt === null || now - this.verifiedAt >= EXPORT_VERIFY_MS;
-        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all);
+        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all, this.commit);
         if (done.verified) this.verifiedAt = this.now();
         this.lastExportOkAt = this.now();
         this.lastExportError = null;

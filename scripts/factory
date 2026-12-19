@@ -47,7 +47,9 @@ const COMMANDS = {
 // The fresh start's runbook (server/fresh.ts). The Worker answering it already runs this code:
 // the deploy came before it. These are the steps after.
 const BEFORE = `The deployed Worker has no fresh-start route. Deploy the current main first:
-  scripts/deploy/deploy.sh deploy, then scripts/factory get factory: still halted, with a recent tick_at.`;
+  scripts/deploy/deploy.sh deploy
+A deploy just made may not answer yet while the Durable Object switches over; check the running commit with:
+  scripts/factory get factory   (check commit, still halted, with a recent tick_at).`;
 const AFTER = `Next:
   1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
   2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
@@ -113,7 +115,7 @@ again, and a pending Notify or PostStatus may post a second time. To go on, type
     const now = await call("GET", q, undefined, signal());
     const log = await call("GET", `events?after=${p.seq}`, undefined, signal());
     const first = log?.status === 200 ? log.body.events[0] ?? null : undefined;
-    if (first?.kind === "Halted" && first.payload.note === p.note) return "done";
+    if (first?.kind === "Halted" && first.rejected === null && first.payload.note === p.note) return "done";
     return now?.status === 200 && !now.body.running && first === null ? "not done" : null;
   });
   if (is === "done") return console.log(`It was done: the log holds Halted at seq ${p.seq + 1}, "${p.note}".\n${importAfter(p.seq + 1, null)}`), 0;

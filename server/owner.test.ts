@@ -179,12 +179,14 @@ describe("each refusal of the owner's commands is answered and recorded", () => 
     await refused(w, "POST", `/tickets/${t}/archive`, {}, "not-enabled", "phase", t);
   });
 
-  test("POST /factory/halt: 409 if already halted. POST /factory/resume: 409 if not halted", async () => {
+  test("POST /factory/halt again: taken, nothing changed, and said so (Leo, #211). POST /factory/resume: 409 if not halted", async () => {
     const w = await world();
     await refused(w, "POST", "/factory/resume", {}, "not-enabled", null, null);
     expect((await call(w, "POST", "/factory/halt", { body: { note: "lunch" } })).status).toBe(200);
     expect(lastEvent(w).payload).toEqual({ reason: "owner", note: "lunch" });
-    await refused(w, "POST", "/factory/halt", {}, "not-enabled", null, null);
+    const halted = lastEvent(w).seq;
+    const again = await call(w, "POST", "/factory/halt", { body: { note: "still" } });
+    expect([again.status, again.body]).toEqual([200, { seq: halted + 1, already: `halted since seq ${halted} (owner): nothing changed` }]);
     expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
     expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
     expect(lastEvent(w).payload).toEqual({ reason: "owner", note: null });
@@ -467,6 +469,19 @@ describe("reads", () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.repo).toBe(ENV.config.repo.name);
     expect(ENV.config.repo.name).toMatch(/^[\w.-]+\/[\w.-]+$/);
+  });
+
+  test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
+    const serverCommit = "a".repeat(40);
+    const runnerCommit = "b".repeat(40);
+    const w = await new World(undefined, serverCommit).start(1);
+    w.factory.seen(1, runnerCommit);
+    const body = (await call(w, "GET", "/factory")).body;
+    expect(body.commit).toBe(serverCommit);
+    expect(body.runners).toEqual([
+      expect.objectContaining({ id: 1, name: "r1", enabled: true, version: runnerCommit }),
+    ]);
+    expect(body.runners[0]).not.toHaveProperty("token_hash");
   });
 
   test("a read changes nothing", async () => {
