@@ -58,7 +58,7 @@ describe("GitHub webhook intake", () => {
     w.clock.advance(1_000);
     const res = await handleWebhook(webhookReq("pull_request", null, { raw: prettyRaw }), cfg);
     expect(res.status).toBe(200);
-    expect(w.ticket(t).observe_due).toBe(w.clock.now());
+    expect(await res.json()).toEqual({ ok: true, matched: 1 });
   });
 
   test("rejects oversized bodies with 413 (both declared content-length and streamed)", async () => {
@@ -141,7 +141,7 @@ describe("GitHub webhook intake", () => {
     expect(errRes.status).toBe(500);
   });
 
-  test("valid pull_request, check_run, check_suite, and status deliveries change ONLY observe_due and never call step", async () => {
+  test("valid pull_request, check_run, check_suite, and status deliveries write nothing and never call step: they name the ticket to read", async () => {
     const w = await new World().start();
     const t = await w.create();
     await w.approve(t);
@@ -173,12 +173,10 @@ describe("GitHub webhook intake", () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ ok: true, matched: 1 });
 
-      const after = w.ticket(t);
-      expect(after.observe_due).toBe(w.clock.now());
-      expect({ ...after, observe_due: before.observe_due }).toEqual(before);
+      expect(w.ticket(t)).toEqual(before);
       expect(w.events()).toHaveLength(eventsBefore);
     }
-    expect(dueCalls).toHaveLength(cases.length);
+    expect(dueCalls).toEqual(cases.map(() => [t]));
   });
 
   test("push to default branch triggers onMainPush and issues triggers onIssues", async () => {

@@ -1,6 +1,7 @@
 // The webhook as server/worker.ts mounts it on the factory (server/prod/webhook.ts): a signed
 // delivery makes a ticket's PR, main, or the alert issues due now, and the alarm comes for
-// them at once, not at the next sweep. An unsigned one changes nothing, the alarm included.
+// them at once, not at the next sweep. It writes no row: `observe_due` is `step`'s (#209).
+// An unsigned one changes nothing, the alarm included.
 import { expect, test } from "vitest";
 import { ALARM_MS } from "./do.ts";
 import { signWebhook } from "./github/webhook.ts";
@@ -39,7 +40,8 @@ test("a signed delivery about the PR brings its reading forward to now", async (
   for (let i = 0; i < 3; i++) expect(await deliver(w, "push", { ref: "refs/heads/main", repository: { full_name: ENV.config.repo.name } }, false)).toBe(401);
   expect(w.alarms.length).toBe(alarms); // refused deliveries set no alarm
   expect(await deliver(w, "pull_request", { pull_request: { number: pr, head: { sha: w.ticket(t).head_sha } }, repository: { full_name: ENV.config.repo.name } })).toBe(200);
-  expect([w.ticket(t).observe_due, w.alarms.at(-1)]).toEqual([w.clock.now(), w.clock.now()]);
+  expect(w.ticket(t).observe_due).toBeGreaterThan(w.clock.now() + S);
+  expect(w.alarms.at(-1)).toBe(w.clock.now());
   const before = w.github.count("observePr");
   await w.alarm();
   expect(w.github.count("observePr")).toBe(before + 1);

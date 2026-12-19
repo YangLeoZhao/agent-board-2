@@ -200,6 +200,24 @@ describe("UpdateBranch", () => {
     expect(row(w, e.id)).toMatchObject({ state: "done", result_seq: answer.seq });
   });
 
+  test("a halt that arrives during the branch update's reading stops the write: the effect waits, its attempt not counted (#216)", async () => {
+    const [w, t] = await world();
+    const e = await update(w, t);
+    const read = gate();
+    w.github.gates.updateBranch = read.promise;
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("updateBranch")).toBe(1));
+    await w.send("Halted", { reason: "owner", note: null });
+    delete w.github.gates.updateBranch;
+    read.open();
+    await alarm;
+    expect(w.events("BranchAnswered")).toEqual([]);
+    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 0, error: null });
+    await w.send("Resumed", {});
+    await w.alarm();
+    expect(w.events("BranchAnswered")).toHaveLength(1);
+  });
+
   test("a transient failure, then success", async () => {
     const [w, t] = await world();
     const e = await update(w, t);

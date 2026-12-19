@@ -118,14 +118,16 @@ export class AppAuth {
     return { token: body.token, expires: expiresAt };
   }
 
-  // Authenticated GitHub REST call using the cached installation token.
+  // Authenticated GitHub REST call using the cached installation token. `beforeSend` runs after the
+  // token lookup (a refresh included) with no await before the request is sent; a throw from it sends nothing.
   async request<T = unknown>(
     method: string,
     path: string,
     body?: unknown,
-    opts?: { accept?: string },
+    opts?: { accept?: string; beforeSend?: (() => void) | undefined },
   ): Promise<GitHubResponse<T>> {
     const tok = await this.token();
+    opts?.beforeSend?.();
     return this.raw<T>(method, path, tok, body, opts);
   }
 

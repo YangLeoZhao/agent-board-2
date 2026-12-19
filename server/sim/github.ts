@@ -120,7 +120,7 @@ export class SimGitHub implements GitHubPort {
 
   // Chaos injection knobs: active during the random phase, turned off during drain.
   chaos = true;
-  // Optional hook called after observePr builds the observation (used to inject a halt between read and merge).
+  // Optional hook called after a PR is read (used to inject a halt between a read and a merge or branch update).
   onObservePr: ((pr: number) => Promise<void>) | null = null;
   outageUntil: Ts = 0;
   failRate = 0.08;
@@ -432,8 +432,11 @@ export class SimGitHub implements GitHubPort {
     return prNum === undefined ? undefined : this.prs.get(prNum);
   }
 
-  async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
+  async updateBranch(effect: EffectPayloads["UpdateBranch"], beforeWrite?: () => void): Promise<Omit<EventPayloads["BranchAnswered"], "ticket">> {
     const key = `updateBranch:${JSON.stringify(effect)}`;
+    // The adapter reads the PR before it writes (calls.ts updateBranch): a halt may land in that reading.
+    if (this.onObservePr !== null) await this.onObservePr(this.findPrFor(effect.ticket, effect.head_sha)?.pr_number ?? 0);
+    beforeWrite?.();
     this.checkNotHalted("updateBranch", effect);
     await this.waitGate(key);
     this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);

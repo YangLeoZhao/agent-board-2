@@ -1103,6 +1103,30 @@ describe("owner lane change under unchanged head (#112)", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h3, diff_fp: fp("h3") });
   });
 
+  test("a rework push read from another PR is refused: the ticket stays on its PR (#216)", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("b1"));
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    const j = run.jobOf(t);
+    const pr = run.ticket(t).pr_number!;
+    const h2 = sha("b2");
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1,
+      result: { pushed: h2, pr_number: pr + 1, failed_step: null, note: null, usage: null, leak: false },
+      observation: { ...run.read(t, { head_sha: h2, diff_fp: fp("b2") }), pr_number: pr + 1 },
+      diff: null,
+    });
+    expect(r.rejected).toBe("invalid");
+    expect(run.ticket(t)).toMatchObject({ pr_number: pr, head_sha: sha("b1") });
+    expect(run.jobOf(t).state).toBe("leased");
+  });
+
   test("lagging observation in BranchAnswered does not fire OtherPush or stale CiPass (#190)", () => {
     const run = new Run();
     const t = run.create();

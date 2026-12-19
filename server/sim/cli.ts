@@ -1,16 +1,19 @@
-// CLI entrypoint for `npm run sim -- --seeds N [--seed S] [--steps K]`.
+// CLI entrypoint for `npm run sim -- --seeds N [--start S] [--seed S] [--steps K]`.
 import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-export function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps: number | undefined } {
+export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined } {
   let seeds = 1000;
+  let start = 1;
   let seed: number | null = null;
   let steps: number | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--seeds" && i + 1 < argv.length) {
       seeds = Number(argv[++i]);
+    } else if (a === "--start" && i + 1 < argv.length) {
+      start = Number(argv[++i]);
     } else if (a === "--seed" && i + 1 < argv.length) {
       seed = Number(argv[++i]);
     } else if (a === "--steps" && i + 1 < argv.length) {
@@ -20,17 +23,20 @@ export function parseArgs(argv: string[]): { seeds: number; seed: number | null;
   if (!Number.isInteger(seeds) || seeds <= 0) {
     throw new Error(`--seeds must be a positive integer, got ${seeds}`);
   }
+  if (!Number.isInteger(start) || start < 0) {
+    throw new Error(`--start must be a non-negative integer, got ${start}`);
+  }
   if (seed !== null && (!Number.isInteger(seed) || seed < 0)) {
     throw new Error(`--seed must be a non-negative integer, got ${seed}`);
   }
   if (steps !== undefined && (!Number.isInteger(steps) || steps <= 0)) {
     throw new Error(`--steps must be a positive integer, got ${steps}`);
   }
-  return { seeds, seed, steps };
+  return { seeds, start, seed, steps };
 }
 
 async function main(): Promise<void> {
-  const { seeds, seed, steps } = parseArgs(process.argv.slice(2));
+  const { seeds, start, seed, steps } = parseArgs(process.argv.slice(2));
   const t0 = performance.now();
 
   if (seed !== null) {
@@ -43,6 +49,7 @@ async function main(): Promise<void> {
   }
 
   const s = await runSeeds(seeds, {
+    startSeed: start,
     steps,
     onFail(badSeed, err) {
       console.error(`sim: FAIL seed=${badSeed}`);
@@ -65,6 +72,11 @@ async function main(): Promise<void> {
   console.log(`The owner's approval across a branch update (#207): moved ${r.moved}, dismissed ${r.dismissed}, left on the old head ${r.left}, moved onto a changed diff ${r.movedNear}, kept across a person's push ${r.keptPush}`);
   if (c.lagged === 0 || c.refused === 0 || c.truncated === 0 || c.updateKeptUnverified === 0) {
     console.error("sim: FAIL the lagging or truncated compare never fired, or no reading was refused for it, or no update outlasted it");
+    process.exitCode = 1;
+  }
+  console.log(`Webhook (#209): PRs read at the alarm after a delivery asked ${s.webhookReads}`);
+  if (s.webhookReads === 0) {
+    console.error("sim: FAIL no webhook delivery led to a reading");
     process.exitCode = 1;
   }
   if (s.missingActions.length > 0) {

@@ -123,7 +123,11 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
         const o = await gh.observePr(ticket(x, p.ticket).pr_number!);
         return { kind: "BranchAnswered", payload: { ticket: p.ticket, outcome: "error", sha: null, observation: o } };
       }
-      return { kind: "BranchAnswered", payload: { ticket: p.ticket, ...(await gh.updateBranch(p)) } };
+      const go = (): void => {
+        if (!halted(x)) return;
+        throw new Deferred(x.clock.now()); // halted during the adapter's reading: the write is not started
+      };
+      return { kind: "BranchAnswered", payload: { ticket: p.ticket, ...(await gh.updateBranch(p, go)) } };
     }
     case "RerunCi":
       await gh.rerunCi(e.payload);
