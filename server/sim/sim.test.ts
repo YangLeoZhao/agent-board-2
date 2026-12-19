@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { TICKET_ACTIONS } from "./check.ts";
@@ -6,48 +5,6 @@ import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
 import { runSeed, runSeeds } from "./world.ts";
-
-type SimSummary = Awaited<ReturnType<typeof runSeeds>>;
-
-const ROOT = new URL("../../", import.meta.url).pathname;
-
-function runChunk(start: number, count: number, timeoutMs: number): Promise<SimSummary> {
-  return new Promise((resolve, reject) => {
-    const end = start + count - 1;
-    const child = spawn(process.execPath, ["server/sim/cli.ts", "--seeds", String(count), "--start", String(start), "--json"], {
-      cwd: ROOT,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let timedOut = false;
-    child.stdout.on("data", (d: Buffer) => out.push(d));
-    child.stderr.on("data", (d: Buffer) => err.push(d));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-      reject(new Error(`sim chunk seeds ${start}-${end} timed out after ${timeoutMs} ms`));
-    }, timeoutMs);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      if (timedOut) return;
-      const stderr = Buffer.concat(err).toString("utf8").trim();
-      if (code !== 0) {
-        reject(new Error(`sim chunk seeds ${start}-${end} failed (code=${code}, signal=${signal}): ${stderr}`));
-        return;
-      }
-      try {
-        resolve(JSON.parse(Buffer.concat(out).toString("utf8")) as SimSummary);
-      } catch (e) {
-        reject(new Error(`sim chunk seeds ${start}-${end} returned invalid JSON: ${String(e)}`));
-      }
-    });
-  });
-}
 
 describe("simulation harness", () => {
   it("rejects invalid CLI arguments including --steps and --start", () => {
@@ -58,8 +15,8 @@ describe("simulation harness", () => {
     expect(() => parseArgs(["--start", "typo"])).toThrow(/--start/);
     expect(() => parseArgs(["--start", "-1"])).toThrow(/--start/);
     expect(() => parseArgs(["--seed", "-1"])).toThrow(/--seed/);
-    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50, json: false });
-    expect(parseArgs(["--seeds", "250", "--start", "251", "--json"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined, json: true });
+    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50 });
+    expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined });
   });
 
   it("reproduces a seed identically across runs", async () => {
@@ -82,9 +39,9 @@ describe("simulation harness", () => {
     }
   });
 
-  // Seeds 1..1,000 in four 250-seed chunks run side by side as child processes (#218).
-  // Each chunk has its own 360 s limit so a slow range is still named even when sharing cores with
-  // plants.test.ts on CI; the test job's limit is 20 minutes.
+  // Seeds 1..1,000 in four chunks, one test each, in this process. Side by side as child processes
+  // (#218) they shared CI's two cores with plants.test.ts: a chunk that takes about 70 s alone took
+  // over 360 s there and failed a correct pull request. Each chunk keeps a limit that names a slow range.
   const CHUNK = 250;
   const CHUNK_TIMEOUT_MS = 360_000;
   const fired = new Map<string, number>();
@@ -93,19 +50,17 @@ describe("simulation harness", () => {
   let seeds = 0;
   let webhookReads = 0;
 
-  it("passes seeds 1-1000 across four parallel 250-seed chunks", async () => {
-    const starts = [1, 251, 501, 751];
-    const summaries = await Promise.all(starts.map((start) => runChunk(start, CHUNK, CHUNK_TIMEOUT_MS)));
-    for (const summary of summaries) {
+  for (let start = 1; start <= 1000; start += CHUNK) {
+    it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
+      const summary = await runSeeds(CHUNK, { startSeed: start });
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
       webhookReads += summary.webhookReads;
       for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += summary.reviews[k];
       seeds += summary.seeds;
-    }
-    expect(seeds).toBe(1000);
-  }, 420_000);
+    }, CHUNK_TIMEOUT_MS);
+  }
 
   it(`fires all ${TICKET_ACTIONS.length} Ticket actions across the 1,000 seeds`, () => {
     expect(seeds).toBe(1000);
