@@ -111,6 +111,7 @@ export interface Manifest {
   readonly seq: Seq; // the last event: every row is as it stood just after it
   readonly exported_at: Ts;
   readonly migration: number; // the latest version in schema_migrations
+  readonly commit?: string | null; // the deployed commit that wrote this export (#203)
   readonly chunk_size: number;
   readonly chunks: readonly ChunkRef[];
   readonly rows: Readonly<Record<string, number>>; // every table's row count: a chunk left out of `chunks` is seen
@@ -198,6 +199,7 @@ function manifestFault(m: Manifest): string | null {
   if (typeof m !== "object" || m === null || Array.isArray(m)) return "is not an object";
   if (m.format !== 2) return `has format ${String(m.format)}, not 2`;
   if (!whole(m.seq) || !whole(m.exported_at) || !whole(m.migration) || !whole(m.chunk_size, 1)) return "lacks its seq, time, migration or chunk size";
+  if (m.commit !== undefined && m.commit !== null && (typeof m.commit !== "string" || !/^[0-9a-f]{40}$/.test(m.commit))) return "has an invalid commit";
   if (typeof m.rows !== "object" || m.rows === null || Array.isArray(m.rows) || !Object.values(m.rows).every((n) => whole(n))) return "does not say how many rows each table has";
   if (!Array.isArray(m.sequence) || !m.sequence.every((q) => typeof q === "object" && q !== null && typeof q.name === "string" && whole(q.seq))) return "does not hold the id counters";
   if (!Array.isArray(m.chunks)) return "names no chunks";
@@ -228,7 +230,7 @@ export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => unde
 // and the bucket holds are kept unread. The events after them are read a chunk per transaction,
 // until one reaches the last event; that transaction reads every other table too, so the rows
 // are as they stood just after it. Only the bodies of chunks the bucket lacks are kept in memory.
-export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false): Promise<ExportResult> {
+export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false, commit: string | null = null): Promise<ExportResult> {
   const prev = await readManifest(bucket);
   if (prev !== null) {
     const ev = prev.chunks.filter((c) => c.table === "events");
@@ -294,7 +296,7 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
       }));
     }
     const { seq, migration, rows, sequence } = got.last;
-    const manifest: Manifest = { format: 2, seq, exported_at: now, migration, chunk_size: size, chunks: refs, rows, sequence };
+    const manifest: Manifest = { format: 2, seq, exported_at: now, migration, commit, chunk_size: size, chunks: refs, rows, sequence };
     await bucket.put(MANIFEST_KEY, JSON.stringify(manifest));
     const named = new Set([...refs, ...(prev?.chunks ?? [])].map(chunkKey));
     let deleted = 0;

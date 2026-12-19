@@ -85,7 +85,11 @@ function factoryPart(factory, faults) {
   return el("section", { id: "factory" },
     el("h2", {}, "Factory"),
     el("p", { class: "state" }, f.halted ? `Halted: ${f.halt_reason}` : "Running"),
-    el("p", { class: "muted" }, `main ${f.main_sha === null ? "unknown" : f.main_sha.slice(0, 10)}, baseline ${f.baseline}`),
+    el("p", { class: "muted" },
+      `main ${f.main_sha === null ? "unknown" : f.main_sha.slice(0, 10)}, baseline ${f.baseline}, commit ${typeof factory.commit === "string" ? factory.commit.slice(0, 10) : "unknown"}`),
+    Array.isArray(factory.runners) && factory.runners.length > 0
+      ? el("p", { class: "runners" }, `runners: ${factory.runners.map((r) => `R${r.id} ${r.name} (${typeof r.version === "string" ? r.version.slice(0, 10) : "unknown"})`).join(", ")}`)
+      : null,
     el("div", { class: "actions" },
       f.halted ? commandButton("Resume", "resume", "POST", "/factory/resume", {}) : commandButton("Halt", "halt", "POST", "/factory/halt", {})),
     el("h2", {}, `Faults open: ${open.length}`),

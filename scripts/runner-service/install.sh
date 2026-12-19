@@ -90,6 +90,7 @@ commit=$(as_you git -C "$SRC" rev-parse HEAD)
 as_user rm -rf "$REPO.new"
 as_user mkdir "$REPO.new"
 as_you git -C "$SRC" archive "$commit" | as_user tar -x -C "$REPO.new"
+printf '%s\n' "$commit" | as_user tee "$REPO.new/.commit" >/dev/null
 as_user rm -rf "$REPO"
 as_user mv "$REPO.new" "$REPO"
 echo "install.sh: $REPO is commit $commit"

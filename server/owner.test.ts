@@ -469,6 +469,19 @@ describe("reads", () => {
     expect(ENV.config.repo.name).toMatch(/^[\w.-]+\/[\w.-]+$/);
   });
 
+  test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
+    const serverCommit = "a".repeat(40);
+    const runnerCommit = "b".repeat(40);
+    const w = await new World(undefined, serverCommit).start(1);
+    w.factory.seen(1, runnerCommit);
+    const body = (await call(w, "GET", "/factory")).body;
+    expect(body.commit).toBe(serverCommit);
+    expect(body.runners).toEqual([
+      expect.objectContaining({ id: 1, name: "r1", enabled: true, version: runnerCommit }),
+    ]);
+    expect(body.runners[0]).not.toHaveProperty("token_hash");
+  });
+
   test("a read changes nothing", async () => {
     const w = await world();
     await w.create();

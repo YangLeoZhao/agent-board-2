@@ -446,3 +446,26 @@ vitest("which browser: the bundled one if it launches, else Chrome; none fails i
 vitest("CI counts as set unless it is missing, empty, 0 or false", () => {
   expect([undefined, "", "0", "false", "FALSE", "true", "1", "yes"].map(ciSet)).toEqual([false, false, false, false, false, true, true, true]);
 });
+
+test("the status page shows the server commit and each runner's commit (#203)", async () => {
+  const serverCommit = "a1b2c3d4e5" + "0".repeat(30);
+  const runnerCommit = "f9e8d7c6b5" + "1".repeat(30);
+  const own = startWorker({ now: NOW, auth, keys: [jwk], tmp, listen: true, commit: serverCommit });
+  mf = own;
+  onTestFinished(() => own.dispose());
+  origin = (await own.ready).origin;
+
+  const cred = "page-runner-cred";
+  const hash = createHash("sha256").update(cred).digest("hex");
+  await api("POST", "/runners", { name: "mac-1", token_hash: hash });
+  await fetch(`${origin}/runner/lease`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${cred}`, "content-type": "application/json" },
+    body: JSON.stringify({ limited: true, config_hash: "c".repeat(64), version: runnerCommit, protocol: 2 }),
+  });
+
+  const { page } = await open();
+  const text = await page.locator("#factory").innerText();
+  expect(text).toContain(`commit ${serverCommit.slice(0, 10)}`);
+  expect(text).toContain(`R1 mac-1 (${runnerCommit.slice(0, 10)})`);
+});
