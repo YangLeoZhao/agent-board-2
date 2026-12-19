@@ -112,11 +112,11 @@ const rowTypes = {
       "approved", "approved_hash", "approval_no", "approved_by", "approved_seq",
       "max_work", "max_env", "work_used", "env_used",
       "pr", "pr_number", "pr_gen", "branch", "head_sha", "up_to_date", "diff_fp", "owner_lane", "owner_ok",
-      "owner_approval", "observed_at", "observed_seq", "observe_due",
+      "owner_reviews", "observed_at", "observed_seq", "observe_due",
       "ci", "ci_retried", "ci_red", "ci_since", "ci_seen", "rev_ok", "rev_at", "rev_fp", "rev_job_id",
       "pinned", "pinned_sha", "merge_sha", "merge_rec"],
     ["park_reason", "job_id", "slot_seq", "queued_seq", "effect_id", "approved_hash", "approved_by", "approved_seq",
-      "pr_number", "branch", "head_sha", "diff_fp", "owner_approval", "observed_at", "observed_seq", "observe_due",
+      "pr_number", "branch", "head_sha", "diff_fp", "owner_reviews", "observed_at", "observed_seq", "observe_due",
       "ci_since", "ci_seen", "rev_fp", "rev_job_id", "pinned_sha", "merge_sha", "merge_rec"],
   ),
   jobs: columns<T.JobRow>()(

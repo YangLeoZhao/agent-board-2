@@ -8,7 +8,7 @@
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
-import { LATER_RULES, PR_RULES, RULES, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
+import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import type {
@@ -414,7 +414,7 @@ class Ctx {
         t = { ...t, approved_by: this.e.actor, approved_seq: this.e.seq };
         if (t0.pr === "closed") {
           t = {
-            ...t, pr_number: null, head_sha: null, diff_fp: null, owner_approval: null, observed_at: null,
+            ...t, pr_number: null, head_sha: null, diff_fp: null, owner_reviews: null, observed_at: null,
             observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
           };
         }
@@ -429,7 +429,7 @@ class Ctx {
       }
       // The record outlives a revoke and a new head: the reviews it names count again only for its diff (#180).
       case "OwnerApprove":
-        if (x.reading?.action === "OwnerApprove") t = { ...t, owner_approval: x.reading.approval };
+        if (x.reading?.action === "OwnerApprove") t = { ...t, owner_reviews: { seen: t.owner_reviews?.seen ?? null, accepted: x.reading.approval } };
         break;
       case "BuildPush":
         t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null) };
@@ -573,7 +573,9 @@ class Ctx {
     const { ts } = this.e;
     const observed = t.pr === "open" && !UNOBSERVED.has(t.phase);
     const diff_fp = t.diff_fp === null && o.head_sha === t.head_sha ? o.diff_fp : t.diff_fp;
-    this.tickets[id] = { ...t, diff_fp, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
+    const seen = o.head_sha === t.head_sha && t.pr === "open" ? ownerSeen(t, o) : (t.owner_reviews?.seen ?? null);
+    const owner_reviews = seen === (t.owner_reviews?.seen ?? null) ? t.owner_reviews : { accepted: t.owner_reviews?.accepted ?? null, seen };
+    this.tickets[id] = { ...t, diff_fp, owner_reviews, observed_at: ts, observed_seq: this.e.seq, observe_due: observed ? ts + this.sweep(t) * 1000 : null };
     if (o.main_sha !== this.factory.main_sha) {
       const moved = this.factory.main_sha !== null;
       this.factory = { ...this.factory, main_sha: o.main_sha, main_seen_at: ts };
@@ -802,7 +804,7 @@ function apply(c: Ctx): void {
         approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
         max_work: 0, max_env: 0, work_used: 0, env_used: 0,
         pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
-        owner_lane: false, owner_ok: false, owner_approval: null, observed_at: null, observed_seq: null, observe_due: null,
+        owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
         ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
         rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
       };

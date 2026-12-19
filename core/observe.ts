@@ -6,7 +6,7 @@
 // evaluates them all on one row, which is what the rules say of a row that no
 // earlier rule changes.
 import type { CiResult, Head } from "./ticket.ts";
-import type { Hash, Observation, OwnerApproval, Sha, TicketRow } from "./types.ts";
+import type { Hash, Observation, OwnerApproval, OwnerReviews, Sha, TicketRow } from "./types.ts";
 
 export type ReadingAction =
   // `merge_sha` is set when someone else merged the PR: the ticket parks with `merged-outside`.
@@ -24,18 +24,28 @@ export type Rule = (t: TicketRow, o: Observation, main: string) => ReadingAction
 // The approval the ticket accepted stands: GitHub still counts the same reviews as approving, on whatever
 // commit it reports them, and the diff is the one they were accepted for (#180).
 export function ownerStands(t: TicketRow, o: Observation): boolean {
-  const r = o.owner_review, a = t.owner_approval;
+  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null;
   return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;
 }
 
-// The approval the ticket may take: the one it accepted, if it stands; or reviews on the current head, none of
-// them accepted for another diff. A changed diff needs a later review; a diff nobody could fingerprint, none.
+// The approval the ticket may take: the one it accepted, if it stands; or reviews that appeared after the ticket
+// read this diff without them, none of them accepted for another diff. A review showing at the first reading of a
+// diff may have been moved onto it by GitHub, so a changed diff needs a later review; a diff nobody could
+// fingerprint, none. Nothing here trusts GitHub's commit or time for a review.
 export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
-  const r = o.owner_review, a = t.owner_approval;
+  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null, seen = t.owner_reviews?.seen ?? null;
   if (r === null || o.diff_fp === null) return null;
-  const ids = (x: string) => x.split(",");
-  const fresh = r.on_head && (a === null || a.fp === o.diff_fp || !ids(r.id).some((i) => ids(a.id).includes(i)));
+  const ids = r.id.split(",");
+  const later = seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));
+  const fresh = later && (a === null || a.fp === o.diff_fp || !ids.some((i) => a.id.split(",").includes(i)));
   return ownerStands(t, o) || fresh ? { id: r.id, fp: o.diff_fp } : null;
+}
+
+// The reviews a reading of a new diff on the owner lane finds already approving: the ticket's `seen`.
+export function ownerSeen(t: TicketRow, o: Observation): OwnerReviews["seen"] {
+  const seen = t.owner_reviews?.seen ?? null;
+  if (!o.owner_lane || o.diff_fp === null || seen?.fp === o.diff_fp) return seen;
+  return { fp: o.diff_fp, ids: o.owner_review?.id.split(",") ?? [] };
 }
 
 // The same set of check-run ids: a result already consumed.

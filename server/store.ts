@@ -44,7 +44,7 @@ const BOOL: Record<Table, readonly string[]> = {
 };
 const JSON_COLS: Record<Table, readonly string[]> = {
   factory: [],
-  tickets: ["ci_seen", "merge_rec", "owner_approval"],
+  tickets: ["ci_seen", "merge_rec", "owner_reviews"],
   jobs: ["inputs", "result", "usage"],
   runners: [],
   events: ["payload", "actions", "ticket_after"],

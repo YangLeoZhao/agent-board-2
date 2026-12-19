@@ -18,7 +18,7 @@ import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
 // The schema as migration 2 left it.
-const V2_SCHEMA = SCHEMA.replace("  owner_approval TEXT,", "  owner_review_sha TEXT,");
+const V2_SCHEMA = SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha TEXT,");
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
@@ -409,7 +409,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     ).toThrow(ConstraintError);
   });
 
-  test("migration 3 renames owner_review_sha to owner_approval and keeps no old value: a commit is not a review (#180)", async () => {
+  test("migration 3 renames owner_review_sha to owner_reviews and keeps no old value: a commit is not a review (#180)", async () => {
     const db = memory();
     await makeFactory(db, V2_SCHEMA, MIGRATIONS.filter((m) => m.version <= 2)).start();
     expect(currentVersion(db)).toBe(2);
@@ -419,7 +419,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     );
     await makeFactory(db, SCHEMA, MIGRATIONS).start();
     expect(currentVersion(db)).toBe(3);
-    expect(db.exec("SELECT id, title, owner_approval FROM tickets")).toEqual([{ id: 1, title: "T1", owner_approval: null }]);
-    expect(db.exec("SELECT name FROM pragma_table_info('tickets') WHERE name LIKE 'owner_review%'")).toEqual([]);
+    expect(db.exec("SELECT id, title, owner_reviews FROM tickets")).toEqual([{ id: 1, title: "T1", owner_reviews: null }]);
+    expect(db.exec("SELECT name FROM pragma_table_info('tickets') WHERE name = 'owner_review_sha'")).toEqual([]);
   });
 });

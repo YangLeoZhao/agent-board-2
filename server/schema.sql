@@ -78,7 +78,7 @@ CREATE TABLE tickets (
   diff_fp       TEXT,
   owner_lane    INTEGER NOT NULL DEFAULT 0,
   owner_ok      INTEGER NOT NULL DEFAULT 0,
-  owner_approval TEXT,
+  owner_reviews TEXT,
   observed_at   INTEGER,
   observed_seq  INTEGER,
   observe_due   INTEGER,

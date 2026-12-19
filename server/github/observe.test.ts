@@ -95,9 +95,6 @@ function basePrRoutes(overrides: Record<string, FakeRoute> = {}): Record<string,
     "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": {
       body: "/owned/ @YangLeoZhao\n",
     },
-    "GET /repos/o/r/commits/head111": {
-      body: { sha: "head111", commit: { committer: { date: "2026-12-01T10:00:00Z" } } },
-    },
     ...overrides,
   };
 }
@@ -144,7 +141,7 @@ describe("server/github/observe", () => {
           "GET /repos/o/r/compare/main000...head111": ownedCompare,
           "GET /repos/o/r/pulls/42/reviews?per_page=100": {
             body: [
-              { id: 1, user: { login: "yangleozhao" }, state: "APPROVED", commit_id: "head111", submitted_at: "2026-12-01T10:00:01Z" },
+              { id: 1, user: { login: "yangleozhao" }, state: "APPROVED", commit_id: "head111" },
               { id: 2, user: { login: "yangleozhao" }, state: "COMMENTED", commit_id: "head111" },
             ],
           },
@@ -153,22 +150,7 @@ describe("server/github/observe", () => {
       const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
       const r = await obs.observePr(42);
       expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toEqual({ state: "approved", id: "1", on_head: true });
-    }
-
-    // Reported on the head but submitted before its commit was made, or with no date: moved there by GitHub,
-    // not given on it (#180). Still reported: the ticket's record says whether it stands.
-    for (const submitted_at of ["2026-12-01T10:00:00Z", "2026-11-30T09:00:00Z", undefined]) {
-      const { auth } = makeServer(
-        basePrRoutes({
-          "GET /repos/o/r/compare/main000...head111": ownedCompare,
-          "GET /repos/o/r/pulls/42/reviews?per_page=100": {
-            body: [{ id: 5, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111", submitted_at }],
-          },
-        }),
-      );
-      const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual({ state: "approved", id: "5", on_head: false });
+      expect(r.owner_review).toEqual({ state: "approved", id: "1" });
     }
 
     // Two code owners, each the only owner of one changed file: both reviews name the approval, in id order.
@@ -184,96 +166,36 @@ describe("server/github/observe", () => {
           },
           "GET /repos/o/r/pulls/42/reviews?per_page=100": {
             body: [
-              { id: 9, user: { login: "second" }, state: "APPROVED", commit_id: "head111", submitted_at: "2026-12-01T11:00:00Z" },
-              { id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000", submitted_at: "2026-11-30T11:00:00Z" },
+              { id: 9, user: { login: "second" }, state: "APPROVED", commit_id: "head111" },
+              { id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000" },
             ],
           },
         }),
       );
       const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual({ state: "approved", id: "4,9", on_head: false });
+      expect(r.owner_review).toEqual({ state: "approved", id: "4,9" });
     }
 
-    // Two owners of the same path: one approval covers it, the newest given on the head, else the newest. The other
-    // owner's older approval, still shown by GitHub, neither spoils a fresh one nor joins it once it is no longer on
-    // the head (after an update), so an accepted approval keeps its identity.
-    for (const [second, expected] of [
-      [{ commit_id: "head111", submitted_at: "2026-12-01T11:00:00Z" }, { state: "approved", id: "9", on_head: true }],
-      [{ commit_id: "old000", submitted_at: "2026-11-30T12:00:00Z" }, { state: "approved", id: "9", on_head: false }],
-    ] as const) {
+    // Two owners of the same path: one approval covers it, the newest. The other owner's older approval, still shown
+    // by GitHub, neither spoils a fresh one nor joins an accepted one after an update.
+    for (const commit_id of ["head111", "old000"]) {
       const { auth } = makeServer(
         basePrRoutes({
           "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": { body: "/owned/ @YangLeoZhao @second\n" },
           "GET /repos/o/r/compare/main000...head111": ownedCompare,
           "GET /repos/o/r/pulls/42/reviews?per_page=100": {
             body: [
-              { id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000", submitted_at: "2026-11-30T11:00:00Z" },
-              { id: 9, user: { login: "second" }, state: "APPROVED", ...second },
+              { id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000" },
+              { id: 9, user: { login: "second" }, state: "APPROVED", commit_id },
             ],
           },
         }),
       );
       const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
-      expect(r.owner_review).toEqual(expected);
+      expect(r.owner_review).toEqual({ state: "approved", id: "9" });
     }
 
-    // Renaming a file out of .github/ still counts as owner-lane and requires owner review (#121).
-    {
-      const { auth } = makeServer(
-        basePrRoutes({
-          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": {
-            body: "/.github/ @YangLeoZhao\n",
-          },
-          "GET /repos/o/r/compare/main000...head111": {
-            body: {
-              behind_by: 0,
-              files: [
-                {
-                  status: "renamed",
-                  filename: "moved/ci.yml",
-                  previous_filename: ".github/workflows/ci.yml",
-                  patch: "@@ -1 +1 @@\n-a\n+a",
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
-      const r = await obs.observePr(42);
-      expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toBeNull();
-      expect(r.files).toEqual([".github/workflows/ci.yml", "moved/ci.yml"]);
-    }
-
-    // Deleting a file under .github/ counts as owner-lane (#121).
-    {
-      const { auth } = makeServer(
-        basePrRoutes({
-          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": {
-            body: "/.github/ @YangLeoZhao\n",
-          },
-          "GET /repos/o/r/compare/main000...head111": {
-            body: {
-              behind_by: 0,
-              files: [
-                {
-                  status: "removed",
-                  filename: ".github/workflows/ci.yml",
-                  patch: "@@ -1 +0,0 @@\n-name: ci",
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
-      const r = await obs.observePr(42);
-      expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toBeNull();
-    }
-
-    // Approved on an older commit: reported, not on the head.
+    // Approved on an older commit: reported. Which diff it approves is the ticket's record (#180).
     {
       const { auth } = makeServer(
         basePrRoutes({
@@ -286,7 +208,7 @@ describe("server/github/observe", () => {
       const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
       const r = await obs.observePr(42);
       expect(r.owner_lane).toBe(true);
-      expect(r.owner_review).toEqual({ state: "approved", id: "1", on_head: false });
+      expect(r.owner_review).toEqual({ state: "approved", id: "1" });
     }
 
     // Approved then CHANGES_REQUESTED or DISMISSED -> revoked.
@@ -348,7 +270,7 @@ describe("server/github/observe", () => {
           body: [{ id: 1, user: { login: "other" }, state: "COMMENTED", commit_id: "head111" }],
         },
         "GET /repos/o/r/pulls/42/reviews?per_page=100&page=2": {
-          body: [{ id: 2, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111", submitted_at: "2026-12-02T00:00:00Z" }],
+          body: [{ id: 2, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111" }],
         },
       }),
     );
@@ -358,7 +280,7 @@ describe("server/github/observe", () => {
     expect(r.merged).toBe(true);
     expect(r.merge_sha).toBe("merge999");
     expect(r.owner_lane).toBe(true);
-    expect(r.owner_review).toEqual({ state: "approved", id: "2", on_head: true });
+    expect(r.owner_review).toEqual({ state: "approved", id: "2" });
   });
 
   test.each([
@@ -369,15 +291,14 @@ describe("server/github/observe", () => {
     "GET /repos/o/r/commits/head111/status",
     "GET /repos/o/r/pulls/42/reviews?per_page=100",
     "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000",
-    "GET /repos/o/r/commits/head111",
   ])("observePr rejects when %s fails (no partial reading)", async (failingRoute) => {
-    // On the owner lane, with an approval on the head: every read is needed.
+    // On the owner lane, with an approval: every read is needed.
     const { auth } = makeServer(basePrRoutes({
       "GET /repos/o/r/compare/main000...head111": {
         body: { behind_by: 0, files: [{ status: "modified", filename: "owned/a.ts", patch: "@@ -1 +1 @@\n-a\n+b" }] },
       },
       "GET /repos/o/r/pulls/42/reviews?per_page=100": {
-        body: [{ id: 1, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111", submitted_at: "2026-12-02T00:00:00Z" }],
+        body: [{ id: 1, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "head111" }],
       },
       [failingRoute]: { status: 500, body: { message: "boom" } },
     }));

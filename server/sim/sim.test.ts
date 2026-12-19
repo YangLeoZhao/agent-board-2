@@ -106,7 +106,7 @@ const PLANTS: readonly Plant[] = [
   ["a merge call not pinned to the head", "server/effects.ts",
     [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
   ["the owner gate removed", "core/ticket.ts",
-    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 120, 3],
+    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 560, 87],
   // One for each check #111 added, that only it catches.
   ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
     [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 3],
@@ -172,14 +172,14 @@ const PLANTS: readonly Plant[] = [
   // for the head's diff. The adversary moves an approval onto a head whose diff changed; only the record of what the
   // owner approved sees it.
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
-    [["return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r !== null && o.diff_fp !== null && r.on_head;"],
-      ["const fresh = r.on_head && (a === null || a.fp === o.diff_fp || !ids(r.id).some((i) => ids(a.id).includes(i)));", "const fresh = r.on_head;"]],
+    [["return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r !== null && o.diff_fp !== null;"],
+      ["const fresh = later && (a === null", "const fresh = true || (a === null"]],
     /^OwnerMerge: owner-lane PR/, 250, 3,
-    ["server/sim/github.ts", [["pr.owner_review.sha === pr.head_sha && pr.owner_review.submitted > pr.head_made;", "pr.owner_review.sha === pr.head_sha;"]]]],
-  // #180: the binding kept, but a review GitHub moved onto a changed diff before the factory ever saw it taken as given
-  // on the head: the adapter's check that a review was submitted after the head's commit, as the fake mirrors it, removed.
-  ["a moved review the factory never saw taken as given on the head", "server/sim/github.ts",
-    [["pr.owner_review.sha === pr.head_sha && pr.owner_review.submitted > pr.head_made;", "pr.owner_review.sha === pr.head_sha;"]],
+    ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],
+  // #180: the binding kept, but an approval already showing at the first reading of a diff taken as new for it: GitHub
+  // may have moved it there from another diff before the factory ever saw it.
+  ["an approval showing at a diff's first reading taken as new", "core/observe.ts",
+    [["const fresh = later && (a === null", "const fresh = (a === null"]],
     /^OwnerMerge: owner-lane PR/, 700, 185],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",

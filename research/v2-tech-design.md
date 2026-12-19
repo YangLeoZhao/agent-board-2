@@ -222,7 +222,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `diff_fp` | hash? | Fingerprint of the PR's own diff (§10.3) | decides "same diff" |
 | `owner_lane` | bool | The diff touches a path CODEOWNERS gives to the owner | `ownerLane` |
 | `owner_ok` | bool | The owner approved this diff on GitHub | `ownerOk` |
-| `owner_approval` | json? | The approval `OwnerApprove` accepted: the reviews' ids and the diff's fingerprint. Kept across revokes and new heads, so those reviews count again only for that diff (#180) | |
+| `owner_reviews` | json? | `accepted`: the approval `OwnerApprove` took, the reviews' ids and the diff's fingerprint, kept across revokes and new heads so those reviews count again only for that diff; `seen`: the approvals already showing at the first owner-lane reading of the current diff, which never count as new for it (#180) | |
 | `observed_at` | ts? | When the PR was last read | |
 | `observed_seq` | seq? | The event that carried that reading | |
 | `observe_due` | ts? | When to read it next | |
@@ -1092,8 +1092,11 @@ GitHub's word for which diff a review covers (#180): `OwnerApprove` records
 the reviews and the diff's fingerprint (`owner_approval`), and the approval
 stands exactly while GitHub still counts those reviews as approving and the
 diff is the recorded one, on whatever commit GitHub reports them. A changed
-diff needs a later review, given on the head (submitted after its commit);
-a dismissed one ends it, and GitHub refuses a merge without it anyway. So
+diff needs a later review: one that appeared after the factory read that
+diff without it (`owner_reviews.seen`), since GitHub may move an approval it
+keeps onto a new head; nothing trusts GitHub's commit or time for a review.
+A dismissed one ends it, and the merge call refuses itself unless the
+accepted approval stands on its own reading (`server/effects.ts`). So
 "one ask per change" holds wherever GitHub keeps the approval, and also on a
 repository that never dismisses. A person's push that changes the diff
 (`OtherPush`) always asks again. Probe 6 records each case with main's review

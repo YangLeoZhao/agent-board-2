@@ -44,7 +44,7 @@ interface Pull {
   merged: boolean;
   merge_commit_sha: string | null;
 }
-interface Review { id: number; pr: number; user: string; state: string; commit_id: string; at: number }
+interface Review { id: number; pr: number; user: string; state: string; commit_id: string }
 interface CheckRun { id: number; name: string; head_sha: string; status: string; conclusion: string | null; suite: number; started: number; attempt: number; rule: string }
 interface WorkflowRun { id: number; suite: number; head_sha: string; attempt: number }
 interface Issue { number: number; title: string; body: string; state: string; user: string; comments: { id: number; user: string; body: string }[] }
@@ -83,7 +83,6 @@ export class FakeGitHub {
   private readonly pulls = new Map<number, Pull>();
   private readonly issues = new Map<number, Issue>();
   private readonly reviews: Review[] = [];
-  private readonly made = new Map<string, number>(); // when each head was first seen
   private readonly runs: CheckRun[] = [];
   private readonly workflows: WorkflowRun[] = [];
   private readonly statuses: Status[] = [];
@@ -198,7 +197,6 @@ export class FakeGitHub {
     }
     for (const [b, sha] of now) {
       if (this.refs.get(b) === sha) continue;
-      if (!this.made.has(sha)) this.made.set(sha, this.now());
       this.ciFor(sha, b);
       if (b === "main") {
         this.emit("push", { ref: "refs/heads/main", after: sha });
@@ -278,7 +276,7 @@ export class FakeGitHub {
   // As GitHub records a review naming `commit_id`: on that commit, even if the head has moved since.
   approveAsOwner(pr: number, sha?: string): void {
     const p = this.pulls.get(pr)!;
-    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: sha ?? p.sha, at: this.now() });
+    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: sha ?? p.sha });
     this.emit("pull_request_review", { action: "submitted", pull_request: this.pullJson(p) });
   }
 
@@ -531,9 +529,7 @@ export class FakeGitHub {
       if (sha === null) return { status: 404, body: { message: "Not Found" } };
       const parents = this.git(["rev-list", "--parents", "-n", "1", sha]).split(" ").slice(1).map((s) => ({ sha: s }));
       const web = this.webFlow.has(sha);
-      // The commit's date: when this fake first saw it, on the clock its reviews are dated by.
-      const date = new Date(this.made.get(sha) ?? 0).toISOString();
-      return { status: 200, body: { sha, parents, committer: { login: web ? "web-flow" : this.git(["log", "-1", "--format=%cn", sha]) }, commit: { verification: { verified: web }, committer: { date } } } };
+      return { status: 200, body: { sha, parents, committer: { login: web ? "web-flow" : this.git(["log", "-1", "--format=%cn", sha]) }, commit: { verification: { verified: web } } } };
     }
     if (method === "POST" && (m = /^\/statuses\/([^/]+)$/.exec(p))) {
       this.statuses.push({ id: this.ids++, sha: m[1]!, context: String(body?.context ?? "default"), state: String(body?.state), at: this.now() });
@@ -579,10 +575,10 @@ export class FakeGitHub {
     if ((m = /^\/pulls\/(\d+)\/reviews$/.exec(p))) {
       const pull = pullOf(m[1]!);
       if (pull === undefined) return { status: 404, body: { message: "Not Found" } };
-      if (method === "GET") return { status: 200, body: this.reviews.filter((r) => r.pr === pull.number).map((r) => ({ id: r.id, user: { login: r.user }, state: r.state, commit_id: r.commit_id, submitted_at: new Date(r.at).toISOString() })) };
+      if (method === "GET") return { status: 200, body: this.reviews.filter((r) => r.pr === pull.number).map((r) => ({ id: r.id, user: { login: r.user }, state: r.state, commit_id: r.commit_id })) };
       if (normalizeOwner(who) === normalizeOwner(pull.author)) return { status: RECORDED.self.status, body: { message: RECORDED.self.message } };
       const state = body?.event === "APPROVE" ? "APPROVED" : body?.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED";
-      const r: Review = { id: this.ids++, pr: pull.number, user: who, state, commit_id: String(body?.commit_id ?? pull.sha), at: this.now() };
+      const r: Review = { id: this.ids++, pr: pull.number, user: who, state, commit_id: String(body?.commit_id ?? pull.sha) };
       this.reviews.push(r);
       return { status: 200, body: { id: r.id, state, commit_id: r.commit_id, user: { login: who } } };
     }

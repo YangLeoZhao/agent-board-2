@@ -126,7 +126,7 @@ function observe(run: Run, g: Rng, t: TicketRow, fresh: () => string, ci: () => 
     behind_by: g.chance(0.15) ? 1 + g.int(2) : o.behind_by,
     owner_lane: lane,
     // A few review ids, so one review recurs across heads and diffs, as a review GitHub keeps or moves does.
-    owner_review: lane && g.chance(0.5) ? { state: "approved", id: String(1 + g.int(3)), on_head: g.chance(0.8) } : null,
+    owner_review: lane && g.chance(0.5) ? { state: "approved", id: String(1 + g.int(3)) } : null,
     ci: { sha: g.chance(0.95) ? head : sha(fresh()), state: ci(), runs },
   };
 }
@@ -141,7 +141,7 @@ function answer(run: Run, g: Rng, t: TicketRow, kind: EffectKind, fresh: () => s
       observation: {
         ...o, head_sha: head, behind_by: outcome === "updated" ? 0 : o.behind_by,
         diff_fp: g.chance(0.9) ? o.diff_fp : fp(fresh()),
-        owner_review: o.owner_review !== null && g.chance(0.6) ? { ...o.owner_review, on_head: g.chance(0.7) } : null,
+        owner_review: o.owner_review !== null && g.chance(0.6) ? o.owner_review : null,
         ci: { sha: head, state: "pending", runs: [] },
       },
     });

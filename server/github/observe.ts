@@ -49,11 +49,6 @@ interface GitHubReview {
   readonly user: { readonly login: string } | null;
   readonly state: string;
   readonly commit_id: string | null;
-  readonly submitted_at?: string | null;
-}
-
-interface GitHubCommitDate {
-  readonly commit?: { readonly committer?: { readonly date?: string } };
 }
 
 interface GitHubCheckRunsPage {
@@ -183,16 +178,6 @@ export class GitHubObserver {
     return [...body.statuses];
   }
 
-  // The approvals given on this head: GitHub reports them on it, and they were submitted after its commit was
-  // made, so not moved onto it from an earlier one (#180). No date to compare: not given on it.
-  private async givenOnHead(head: Sha, reviews: readonly GitHubReview[]): Promise<Set<number>> {
-    const on = reviews.filter((r) => r.state === "APPROVED" && r.commit_id === head);
-    if (on.length === 0) return new Set();
-    const path = this.repoPath(`/commits/${encodeURIComponent(head)}`);
-    const made = Date.parse((await this.auth.call<GitHubCommitDate>("GET", path))?.commit?.committer?.date ?? "");
-    return new Set(on.filter((r) => Date.parse(r.submitted_at ?? "") > made).map((r) => r.id));
-  }
-
   private async readReviews(prNumber: number): Promise<GitHubReview[]> {
     const path = this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`);
     return this.auth.paginate<GitHubReview>(path, (body) => {
@@ -257,13 +242,9 @@ export class GitHubObserver {
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
     // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
     const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
-    const given = await this.givenOnHead(head_sha, reviews);
-    const owners = ownerReviews(codeowners, files, reviews, given);
-    const owner_review: Observation["owner_review"] = owners.length === 0 ? null : {
-      state: "approved",
-      id: owners.map((r) => r.id).sort((a, b) => a - b).join(","),
-      on_head: owners.every((r) => given.has(r.id)),
-    };
+    const owners = ownerReviews(codeowners, files, reviews);
+    const owner_review: Observation["owner_review"] =
+      owners.length === 0 ? null : { state: "approved", id: owners.sort((a, b) => a - b).join(",") };
 
     return {
       pr_number,
@@ -352,16 +333,10 @@ export class GitHubObserver {
   }
 }
 
-// The code owners' latest reviews that approve every owned file, on whatever commit GitHub reports them, or
-// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180). One per file: the
-// newest given on the head, else the newest. Another owner's older approval of the same path is not needed, so
-// it neither spoils a fresh approval nor, after an update, joins an accepted one.
-function ownerReviews(
-  codeowners: readonly CodeownersRule[],
-  files: readonly string[],
-  reviews: readonly GitHubReview[],
-  given: ReadonlySet<number>,
-): GitHubReview[] {
+// The ids of the code owners' latest reviews that approve every owned file, or none: one per file, the newest of
+// its owners' approvals, on whatever commit GitHub reports it. Which diff it approves is the ticket's record, not
+// the commit (core/observe.ts, #180); another owner's older approval of the same path is not needed.
+function ownerReviews(codeowners: readonly CodeownersRule[], files: readonly string[], reviews: readonly GitHubReview[]): number[] {
   if (reviews.length === 0) return [];
 
   // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
@@ -373,16 +348,13 @@ function ownerReviews(
     if (prev === undefined || r.id > prev.id) latestByUser.set(login, r);
   }
 
-  const approving = new Map([...latestByUser].filter(([, r]) => r.state === "APPROVED"));
-  const counted = new Map<number, GitHubReview>();
+  const counted = new Set<number>();
   for (const file of files) {
     const owners = ownersForFile(codeowners, file).map(normalizeOwner);
     if (owners.length === 0) continue;
-    const by = owners.filter((o) => approving.has(o)).map((o) => approving.get(o)!);
-    if (by.length === 0) return [];
-    const onHead = by.filter((r) => given.has(r.id));
-    const r = (onHead.length > 0 ? onHead : by).reduce((a, b) => (b.id > a.id ? b : a));
-    counted.set(r.id, r);
+    const ids = owners.map((o) => latestByUser.get(o)).filter((r) => r?.state === "APPROVED").map((r) => r!.id);
+    if (ids.length === 0) return [];
+    counted.add(Math.max(...ids));
   }
-  return [...counted.values()];
+  return [...counted];
 }

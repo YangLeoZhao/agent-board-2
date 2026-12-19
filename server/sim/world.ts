@@ -18,7 +18,7 @@ import {
   cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
   missingTicketActions, RebuildChecker, REST_PHASES, SnapshotChecker, unalerted, type TicketAction,
 } from "./check.ts";
-import { injected, onHead, SimFailure, SimGitHub, type SimPr } from "./github.ts";
+import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
 
@@ -647,9 +647,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       // The owner approves when asked: a ticket waiting in `owner`. Approving every owner-lane PR at
       // once would let a factory that skips the owner merge without anyone noticing.
       const waiting = rawDb.exec("SELECT 1 FROM tickets WHERE pr_number = ? AND phase = 'owner'", [pr.pr_number]).length > 0;
-      // Asked again after GitHub kept or moved an approval of another diff, the owner approves this one.
-      const ofThis = onHead(pr) && pr.owner_review!.fp === pr.diff_fp;
-      if (pr.owner_lane && !ofThis && waiting) github.ownerApprove(pr);
+      // Asked again, the owner approves again: the factory may not take an approval GitHub kept or moved (#180).
+      if (pr.owner_lane && waiting) github.ownerApprove(pr);
     }
 
     for (const sr of runners) {

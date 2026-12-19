@@ -198,7 +198,7 @@ export interface TicketRow {
   diff_fp: Hash | null;
   owner_lane: boolean;
   owner_ok: boolean;
-  owner_approval: OwnerApproval | null; // the owner's approval this ticket accepted, and for which diff
+  owner_reviews: OwnerReviews | null; // what this ticket knows of the code owners' reviews (#180)
   observed_at: Ts | null;
   observed_seq: Seq | null;
   observe_due: Ts | null;
@@ -325,6 +325,14 @@ export interface OwnerApproval {
   fp: Hash;
 }
 
+// What a ticket knows of the code owners' reviews (#180): the approval it accepted, and the approving reviews
+// already showing at its first reading of the diff `seen.fp` on the owner lane. Those could have been given on
+// another diff and moved onto this one by GitHub, so they never count as new for it.
+export interface OwnerReviews {
+  accepted: OwnerApproval | null;
+  seen: { fp: Hash; ids: string[] } | null;
+}
+
 // ---------------------------------------------------------------- observation (§3.8)
 
 export interface Observation {
@@ -340,10 +348,10 @@ export interface Observation {
   diff_fp: Hash | null;
   files: string[];
   owner_lane: boolean;
-  // The code owners' reviews that approve the diff as GitHub reports them (server/github/observe.ts):
-  // `id` names them, `on_head` says GitHub reports each on the current head. No fingerprint: which diff
-  // an approval is for is the ticket's record (`owner_approval`), not GitHub's word (#180).
-  owner_review: { state: "approved"; id: string; on_head: boolean } | null;
+  // The code owners' reviews that approve the diff as GitHub reports them (server/github/observe.ts), named by
+  // their ids. No fingerprint and no commit: which diff an approval is for is the ticket's record
+  // (`owner_reviews`), not GitHub's word (#180).
+  owner_review: { state: "approved"; id: string } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
 }
 
