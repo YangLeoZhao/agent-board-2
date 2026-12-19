@@ -20,8 +20,13 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
     "UPDATE factory SET halted = 1, halt_reason = 'invariant'", // refuse: the logged InvariantViolated, replayed by rebuild
     "UPDATE ${table} SET ${cols", // applyUnlogged: UNLOGGED columns, copied
   ],
-  "export.ts": ["INSERT INTO ${table}"], // loadSnapshot: whole rows into an empty database
+  "export.ts": ["INSERT INTO ${as}"], // insertRows: whole rows of an export, into an empty database or the import's copies
+  "import.ts": [
+    "DELETE FROM factory", // the empty factory's row, replaced by the export's in one transaction (#211)
+    "INSERT INTO ${t} (", // the import's copies moved into the empty factory, whole rows
+  ],
 };
+const used = new Set<string>();
 
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
@@ -44,7 +49,11 @@ function offenders(file: string, text: string): string[] {
       const cols = [...set[1]!.matchAll(/(\w+)\s*=(?!=)/g)].map((m) => m[1]!);
       if (cols.length > 0 && cols.every((c) => UNLOGGED[table as Table]?.includes(c))) continue; // none read is not safe
     }
-    if ((SITES[file] ?? []).some((s) => sql!.startsWith(s))) continue;
+    const site = (SITES[file] ?? []).find((s) => sql!.startsWith(s));
+    if (site !== undefined) {
+      used.add(`${file}: ${site}`);
+      continue;
+    }
     out.push(`${file}: ${sql!.trim()}`);
   }
   return out;
@@ -53,6 +62,7 @@ function offenders(file: string, text: string): string[] {
 test("no server code writes a logged column outside step", () => {
   const found = files(SERVER).flatMap((f) => offenders(relative(SERVER, f), readFileSync(f, "utf8")));
   expect(found).toEqual([]);
+  expect(Object.entries(SITES).flatMap(([f, ss]) => ss.map((s) => `${f}: ${s}`)).filter((s) => !used.has(s))).toEqual([]); // no stale site
 });
 
 test("the check sees a write of a logged column, and allows only UNLOGGED ones", () => {
