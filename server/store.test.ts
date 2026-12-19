@@ -1,10 +1,11 @@
 // The store around step: what it writes beside the rows, the order it writes
 // them in, repeated events, and each runtime invariant.
+import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
 import { step, type NewEffect, type State, type StepEvent } from "../core/step.ts";
-import { events, prng } from "../core/test/events.ts";
-import { Run, initial, sha } from "../core/test/fixture.ts";
-import type { EffectKind, JobRow, TicketRow } from "../core/types.ts";
+import { events, prng, type Rng } from "../core/test/events.ts";
+import { Run, fp, initial, reading, sha } from "../core/test/fixture.ts";
+import type { EffectKind, JobRow, TicketId, TicketRow } from "../core/types.ts";
 import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
 import { SCHEMA, backed, dump, envOf, incoming, memory, seeded } from "./test/harness.ts";
 
@@ -271,9 +272,115 @@ test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolv
   run.rebuilt();
 });
 
+// A finished history for the differential test below: merged tickets (their PR read closed, or
+// left open), idle ones, held and parked ones on an open PR, some of each archived, and faults.
+function history(run: Run, g: Rng, n: number): void {
+  for (let i = 0; i < n; i++) {
+    const id = run.create(`h${i}`, "body");
+    const kind = g.weighted([[6, "merged"], [2, "idle"], [1, "hold"], [1, "pushed"], [1.5, "parked"]] as const);
+    if (kind === "idle") continue;
+    run.toReview(id, sha(`h-${id}`));
+    if (kind === "hold") run.send("Stopped", { ticket: id });
+    else if (kind === "pushed") {
+      // Held after a rework push GitHub did not show yet: the post-push guard reads its builds.
+      run.lease(id);
+      run.review(id, "changes");
+      run.lease(id);
+      run.push(id, sha(`h-${id}-2`), { head_sha: run.ticket(id).head_sha! });
+      run.send("Stopped", { ticket: id });
+    } else if (kind === "parked") park(run, id);
+    else merge(run, id, g.chance(0.5));
+    if (g.chance(0.3)) run.send("TicketArchived", { ticket: id });
+    if (g.chance(0.2)) {
+      run.send("FaultRaised", { class: "stuck", subject: `T${id}`, detail: {} });
+      if (g.chance(0.8)) run.send("FaultResolved", { fault: run.state.next.fault - 1 });
+    }
+  }
+}
+
+function merge(run: Run, id: TicketId, observed: boolean): void {
+  run.lease(id);
+  run.review(id, "approve");
+  run.send("PrObserved", run.read(id));
+  const merge_sha = sha(`merged-${id}`);
+  run.send("MergeAnswered", { ticket: id, outcome: "merged", merge_sha, observation: observed ? run.read(id, { state: "closed", merged: true, merge_sha }) : null });
+  expect(run.ticket(id).phase).toBe("merged");
+}
+
+// Reviews that ask for changes until the work budget runs out.
+function park(run: Run, id: TicketId): void {
+  for (let i = 0; run.ticket(id).phase !== "parked"; i++) {
+    const t = run.ticket(id);
+    if (i > 30) throw new Error(`T${id} stuck in ${t.phase}`);
+    if (t.job_id !== null && run.job(t.job_id).state === "queued") run.lease(id);
+    else if (t.phase === "review") run.review(id, "changes");
+    else if (t.phase === "build") run.push(id, sha(`h-${id}-${i}`));
+    else if (t.phase === "ci") run.ci(id, "pass", [id * 100 + i]);
+    else throw new Error(`T${id} in ${t.phase}`);
+  }
+}
+
+// An event naming an old row: a ticket of the history, one of its jobs, or a fault.
+function oldEvent(run: Run, g: Rng, past: readonly TicketId[], fresh: () => string): void {
+  const s = run.state;
+  const t = s.tickets[g.pick(past)]!;
+  const jobs = Object.values(s.jobs).filter((j) => j.ticket_id === t.id);
+  const faults = Object.keys(s.faults).map(Number);
+  const fault = faults.length === 0 ? 1 : g.pick(faults);
+  const moved = sha(fresh());
+  const out: [number, () => void][] = [
+    [2, () => run.approve(t.id)],
+    [1, () => run.send("TicketEdited", { ticket: t.id, version: t.version, title: t.title, body: `b${fresh()}` })],
+    [1, () => run.send("Stopped", { ticket: t.id })],
+    [1, () => run.send("TicketArchived", { ticket: t.id })],
+    [0.5, () => run.send("CiTimedOut", { ticket: t.id, head_sha: t.head_sha ?? moved })],
+    [0.5, () => run.send("MergeAnswered", { ticket: t.id, outcome: "merged", merge_sha: moved, observation: null })],
+    [0.5, () => run.send("FaultAcked", { fault })],
+    [0.5, () => run.send("FaultResolved", { fault })],
+  ];
+  if (t.pr_number !== null) {
+    // A moved head, or a CI result on the head it has.
+    out.push([4, () => run.send("PrObserved", g.chance(0.5)
+      ? reading(s, t, { head_sha: moved, diff_fp: fp(moved), ci: { sha: moved, state: "pending", runs: [] } })
+      : reading(s, t, { ci: { sha: t.head_sha ?? moved, state: g.pick(["pass", "fail", "pending"] as const), runs: [Number(fresh())] } }))]);
+  }
+  if (jobs.length > 0) {
+    const j = g.pick(jobs);
+    out.push([0.5, () => run.send("LeaseExpired", { job: j.id, token: 1 + g.int(s.factory.next_token) })]);
+    out.push([0.5, () => run.send("LeaseGranted", { job: j.id, runner: 1, token: s.factory.next_token, head_at_lease: t.head_sha, main_sha: s.factory.main_sha })]);
+  }
+  g.weighted(out)();
+}
+
+// GitHub lagging behind a rework push (#190): the report's reading still shows the old head, and so
+// does the next reading of the PR. The post-push guard then reads the ticket's pushed builds.
+function lag(run: Run, g: Rng): boolean {
+  const s = run.state;
+  const reads = Object.values(s.tickets).flatMap((t) => t.pr !== "open" || t.observed_at !== null ? [] : Object.values(s.jobs)
+    .filter((j) => j.ticket_id === t.id && j.head_at_lease !== null && j.result !== null && "pushed" in j.result && j.result.pushed === t.head_sha)
+    .map((j) => () => run.send("PrObserved", reading(s, t, { head_sha: j.head_at_lease!, ci: { sha: j.head_at_lease!, state: "pending", runs: [] } }))));
+  const pushes = Object.values(s.tickets).flatMap((t) => {
+    const j = t.job_id === null ? null : s.jobs[t.job_id]!;
+    return t.pr !== "open" || j?.state !== "leased" || j.kind !== "build" ? [] : [() => run.push(t.id, sha(`lag-${s.factory.next_token}-${t.id}`), { head_sha: t.head_sha! })];
+  });
+  const all = [...reads, ...reads, ...pushes];
+  if (all.length === 0) return false;
+  g.pick(all)();
+  return true;
+}
+
+// expect's deep equality is slow: it only explains a difference.
+const same = <V>(actual: V, expected: V, at = ""): void => {
+  if (!isDeepStrictEqual(actual, expected)) expect(actual, at).toEqual(expected);
+};
+
+// The gate for the per-event working set (#217): on every event, from an empty start or after a fresh
+// start, over a finished history, `step` and the invariants give the same answer on loadForEvent's
+// rows as on every row.
 test("loadForEvent matches full load() for step and invariants on every random event", () => {
-  let partialCount = 0;
-  for (let seed = 1; seed <= 2; seed++) {
+  let partial = 0;
+  let lagged = 0;
+  for (let seed = 1; seed <= 16; seed++) {
     const g = prng(seed);
     const start = initial(3);
     const db = seeded(start);
@@ -281,41 +388,55 @@ test("loadForEvent matches full load() for step and invariants on every random e
     const effectKinds = new Map<number, EffectKind>();
     let n = 0;
     const fresh = () => String(seed * 1_000_000 + ++n);
+    // The run follows the database: its state is the full load, stepped.
     const run = new (class extends Run {
-      override step(state: State, e: StepEvent) {
+      override step(_state: State, e: StepEvent) {
         const inc = incoming(e);
         const full = load(db, env);
         const bounded = loadForEvent(db, env, inc);
-        if (
-          Object.keys(bounded.tickets).length < Object.keys(full.tickets).length
-          || Object.keys(bounded.jobs).length < Object.keys(full.jobs).length
-          || Object.keys(bounded.faults).length < Object.keys(full.faults).length
-        ) {
-          partialCount++;
-        }
+        if (Object.keys(bounded.tickets).length < Object.keys(full.tickets).length || Object.keys(bounded.jobs).length < Object.keys(full.jobs).length) partial++;
+        same([bounded.next, bounded.factory, bounded.runners], [full.next, full.factory, full.runners]);
         const rFull = step(full, e);
         const rBounded = step(bounded, e);
-        expect(rBounded.actions).toEqual(rFull.actions);
-        expect(rBounded.rejected).toEqual(rFull.rejected);
-        expect(rBounded.effects).toEqual(rFull.effects);
-        expect(rBounded.rows).toEqual(rFull.rows);
-        const tFull: Transition = {
-          before: full, after: rFull.state, tickets: rFull.rows.tickets, jobs: rFull.rows.jobs, effects: rFull.effects,
-        };
-        const tBounded: Transition = {
-          before: bounded, after: rBounded.state, tickets: rBounded.rows.tickets, jobs: rBounded.rows.jobs, effects: rBounded.effects,
-        };
-        for (const [name, inv] of INVARIANTS) {
-          expect(inv(tBounded), `seed ${seed} seq ${e.seq} ${name}`).toEqual(inv(tFull));
-        }
-        apply(db, env, inc);
-        return super.step(state, e);
+        const at = `seed ${seed} seq ${e.seq} ${e.kind}`;
+        same([rBounded.rejected, rBounded.actions, rBounded.effects, rBounded.rows], [rFull.rejected, rFull.actions, rFull.effects, rFull.rows], at);
+        const tFull: Transition = { before: full, after: rFull.state, tickets: rFull.rows.tickets, jobs: rFull.rows.jobs, effects: rFull.effects };
+        const tBounded: Transition = { before: bounded, after: rBounded.state, tickets: rBounded.rows.tickets, jobs: rBounded.rows.jobs, effects: rBounded.effects };
+        same(INVARIANTS.map(([, inv]) => inv(tBounded)), INVARIANTS.map(([, inv]) => inv(tFull)), at);
+        same(apply(db, env, inc), { seq: e.seq, actions: rFull.actions, rejected: rFull.rejected }, at);
+        for (const ef of rFull.effects) effectKinds.set(ef.id, ef.kind);
+        return rFull;
       }
     })(start);
+    if (seed % 2 === 1) {
+      run.send("HistoryStarted", {
+        archive: "a", export_prefix: "p", previous: { last_seq: 9, tickets: 9 },
+        next: { ticket: 400 + seed, job: 600 + seed, effect: 800 + seed, fault: 200 + seed, token: 50 + seed },
+        runners: Object.values(start.runners).map((r) => ({ id: r.id, name: r.name, token_hash: String(r.id).repeat(64), enabled: true, limited: false, limited_since: null })),
+      });
+      expect(run.last!.rejected).toBeNull();
+      run.send("Resumed", {});
+    }
+    history(run, g, seed <= 2 ? 0 : 20 + g.int(40));
+    const past = Object.keys(run.state.tickets).map(Number);
+    const old = new Set(past);
+    // The random events see only the tickets made since, and old ones made active again.
+    const view = new Proxy(run, {
+      get: (r, k) => {
+        if (k !== "state") {
+          const v = Reflect.get(r, k);
+          return typeof v === "function" ? v.bind(r) : v;
+        }
+        const tickets = Object.fromEntries(Object.entries(r.state.tickets).filter(([, t]) => !old.has(t.id) || !["merged", "parked", "hold", "idle"].includes(t.phase)));
+        return { ...r.state, tickets };
+      },
+    });
     for (let i = 0; i < 500; i++) {
-      for (const send of events(run, g, effectKinds, fresh)) send();
-      for (const ef of run.last!.effects) effectKinds.set(ef.id, ef.kind);
+      if (past.length > 0 && g.chance(0.2)) oldEvent(run, g, past, fresh);
+      else if (g.chance(0.1) && lag(run, g)) lagged++;
+      else for (const send of events(view, g, effectKinds, fresh)) send();
     }
   }
-  expect(partialCount).toBeGreaterThan(0);
-}, 30_000);
+  expect(partial).toBeGreaterThan(0);
+  expect(lagged).toBeGreaterThan(0);
+}, 120_000);
