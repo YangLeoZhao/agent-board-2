@@ -109,7 +109,14 @@ export class RunnerApi {
       );
     }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
-    return json(200, await this.report(r, body as unknown as ReportRequest));
+    const reportReq = body as unknown as ReportRequest;
+    if (reportReq.result.leak && "sha" in reportReq.result) {
+      const job = row<JobRow>(this.f.x.db, "jobs", reportReq.job);
+      if (job === undefined || job.kind !== "review" || reportReq.result.sha !== job.head_at_lease) {
+        return json(400, { error: "body does not have this call's fields" });
+      }
+    }
+    return json(200, await this.report(r, reportReq));
   }
 
   // Drops the expiry of every lease that has ended, however it ended (reported, expired,

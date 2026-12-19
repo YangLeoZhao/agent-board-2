@@ -927,21 +927,27 @@ describe("a report with leak", () => {
     expect(await report(job, token, { ...leaked(), leak: false })).toEqual({ accepted: true });
     expect(leaks(w)).toEqual([]);
 
-    // Review unsealed leak: true variants (non-null verdict, non-empty findings, free-text note) are also refused.
+    // Review unsealed leak: true variants (non-null verdict, non-empty findings, free-text note, invalid/mismatched sha) are also refused before storage.
     const t2 = await w.create();
     await toReview(w, t2);
     const rJob = w.ticket(t2).job_id!;
     const rTok = await w.lease(t2);
     const revSealed = { sha: sha(`h${t2}`), verdict: null, findings: [], failed_step: "model" as const, note: LEAK_NOTE, usage: null, leak: true as const };
+    const reportsBefore = w.events("JobReported").length;
     for (const bad of [
       { ...revSealed, verdict: "changes" },
       { ...revSealed, findings: [{ path: "a.ts", line: 1, text: "leaked" }] },
       { ...revSealed, note: "free text" },
       { ...revSealed, failed_step: null },
+      { ...revSealed, sha: "not-a-sha-secret-token" },
+      { ...revSealed, sha: sha("wrong-head") },
     ]) {
       expect((await post("/runner/report", { job: rJob, token: rTok, result: bad })).status).toBe(400);
+      expect(w.events("JobReported")).toHaveLength(reportsBefore);
       expect(w.state.jobs[rJob]).toMatchObject({ state: "leased", token: rTok, outcome: null, result: null });
     }
+    expect(JSON.stringify(w.events())).not.toContain("not-a-sha-secret-token");
+    expect(JSON.stringify(w.events())).not.toContain(sha("wrong-head"));
     // Sealed leak with null note is accepted too.
     expect(await report(rJob, rTok, { ...revSealed, note: null })).toEqual({ accepted: true });
     expect(w.ticket(t2)).toMatchObject({ phase: "parked", park_reason: "token-leak" });

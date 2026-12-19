@@ -190,13 +190,13 @@ export function isRunnerPaused(faults: Readonly<Record<FaultId, FaultRow>>, runn
   );
 }
 
-// A `leak: true` result must be sealed: model failure, null or fixed note, no push/PR, no verdict/findings (§3.7).
+// A `leak: true` result must be sealed: model failure, null or fixed note, no push/PR, no verdict/findings, and a 40-hex review SHA (§3.7).
 export function isSealedLeak(r: BuildResult | ReviewResult): boolean {
   if (!r.leak) return true;
   if (r.failed_step !== "model") return false;
   if (r.note !== null && r.note !== LEAK_NOTE) return false;
   if ("pushed" in r) return r.pushed === null && r.pr_number === null;
-  return r.verdict === null && r.findings.length === 0;
+  return /^[0-9a-f]{40}$/.test(r.sha) && r.verdict === null && r.findings.length === 0;
 }
 
 // The Lease state of one job. `runner` is the runner the action names, if any;
@@ -939,7 +939,10 @@ function apply(c: Ctx): void {
       }
       const { result, observation: o, diff } = e.payload;
       need(("pushed" in result) === (j.kind === "build"), "invalid");
-      if (result.leak === true) need(isSealedLeak(result), "invalid");
+      if (result.leak === true) {
+        need(isSealedLeak(result), "invalid");
+        need(!("sha" in result) || result.sha === j.head_at_lease, "invalid");
+      }
       const m = outcomeOf(j, t, result, diff);
       need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
       // A first push names the PR it opened, from the runner: it counts only if that PR is on the
