@@ -194,11 +194,12 @@ describe("server/github/observe", () => {
       expect(r.owner_review).toEqual({ state: "approved", id: "4,9", on_head: false });
     }
 
-    // Two owners of the same path: one approval given on the head covers it, and the other's older approval, still
-    // shown by GitHub, is left out rather than spoiling it. Without one given on the head, both name the approval.
+    // Two owners of the same path: one approval covers it, the newest given on the head, else the newest. The other
+    // owner's older approval, still shown by GitHub, neither spoils a fresh one nor joins it once it is no longer on
+    // the head (after an update), so an accepted approval keeps its identity.
     for (const [second, expected] of [
       [{ commit_id: "head111", submitted_at: "2026-12-01T11:00:00Z" }, { state: "approved", id: "9", on_head: true }],
-      [{ commit_id: "old000", submitted_at: "2026-11-30T12:00:00Z" }, { state: "approved", id: "4,9", on_head: false }],
+      [{ commit_id: "old000", submitted_at: "2026-11-30T12:00:00Z" }, { state: "approved", id: "9", on_head: false }],
     ] as const) {
       const { auth } = makeServer(
         basePrRoutes({

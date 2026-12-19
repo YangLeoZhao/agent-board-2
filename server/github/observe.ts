@@ -353,8 +353,9 @@ export class GitHubObserver {
 }
 
 // The code owners' latest reviews that approve every owned file, on whatever commit GitHub reports them, or
-// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180). For each file,
-// the approvals given on the head if any: another owner's older approval of the same path is not needed.
+// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180). One per file: the
+// newest given on the head, else the newest. Another owner's older approval of the same path is not needed, so
+// it neither spoils a fresh approval nor, after an update, joins an accepted one.
 function ownerReviews(
   codeowners: readonly CodeownersRule[],
   files: readonly string[],
@@ -380,7 +381,8 @@ function ownerReviews(
     const by = owners.filter((o) => approving.has(o)).map((o) => approving.get(o)!);
     if (by.length === 0) return [];
     const onHead = by.filter((r) => given.has(r.id));
-    for (const r of onHead.length > 0 ? onHead : by) counted.set(r.id, r);
+    const r = (onHead.length > 0 ? onHead : by).reduce((a, b) => (b.id > a.id ? b : a));
+    counted.set(r.id, r);
   }
   return [...counted.values()];
 }
