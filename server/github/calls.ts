@@ -291,13 +291,11 @@ export class GitHubAdapter implements GitHubPort {
       return { outcome: "error", sha: null, observation: before };
     }
 
-    await this.builderAuth.token(); // its refresh may call GitHub: from the guard to the write, nothing waits on the network
-    beforeWrite?.();
     const mergePath = this.repoPath("/merges");
     const res = await this.builderAuth.request<{ sha?: unknown }>("POST", mergePath, {
       base: effect.branch,
       head: effect.main_sha,
-    });
+    }, { beforeSend: beforeWrite });
 
     if (isRateLimit403(res)) {
       throw new GitHubApiError("POST", mergePath, res.status, "rate limited");
