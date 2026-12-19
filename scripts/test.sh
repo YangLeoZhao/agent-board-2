@@ -2,6 +2,10 @@
 # Runs the full test check, identical locally (`npm test`) and in CI (issue #218).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# -gt 0 ]]; then
+  node_modules/.bin/tsc --noEmit
+  exec node_modules/.bin/vitest run "$@"
+fi
 scripts/text-budget.sh
 node_modules/.bin/tsc --noEmit
 scripts/vitest-tmp.sh
