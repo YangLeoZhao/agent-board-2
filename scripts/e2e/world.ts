@@ -4,7 +4,7 @@
 import type { Owner } from "./owner.ts";
 
 // A ticket's CI outcome (scripts/e2e/fake-github.ts; the sandbox's workflow for the real runs).
-export type CiRule = "fail" | "flaky" | "error" | "hang";
+export type CiRule = "pass" | "fail" | "flaky" | "error" | "hang";
 
 // What the agent should do, for the scripted agent of the local runs (scripts/e2e/agent.ts).
 // The real runs use the real model and give it the ticket's words instead.
@@ -23,9 +23,16 @@ export interface World {
 
   // GitHub, as a person: commits by Leo, and his actions on pull requests.
   push(branch: string, files: Record<string, string | null>, message: string): Promise<string>;
-  approvePr(pr: number): Promise<void>;
+  // An approval of `sha`, the head the scenario checked: if the PR has moved on, it approves that commit,
+  // which the factory does not count for the new head.
+  approvePr(pr: number, sha: string): Promise<void>;
   closePr(pr: number): Promise<void>;
-  mergePr(pr: number): Promise<string>;
+  // GitHub's "update branch" on the PR, as Leo: main merged into its branch, refused unless its head is `head`.
+  updatePr(pr: number, head: string): Promise<void>;
+  // A commit's parents, as GitHub reports them.
+  parents(sha: string): Promise<string[]>;
+  // A merge of `sha`, the head the scenario checked: GitHub refuses it (409) if the PR's head has moved.
+  mergePr(pr: number, sha: string): Promise<string>;
   mainSha(): Promise<string>;
 
   // The runner and the server.

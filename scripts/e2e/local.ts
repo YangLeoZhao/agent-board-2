@@ -162,14 +162,20 @@ export class LocalStack implements World {
   async push(branch: string, files: Record<string, string | null>, message: string): Promise<string> {
     return this.gh.commit(branch, files, this.gh.opts.owner, message);
   }
-  async approvePr(pr: number): Promise<void> {
-    this.gh.approveAsOwner(pr);
+  async approvePr(pr: number, sha: string): Promise<void> {
+    this.gh.approveAsOwner(pr, sha);
+  }
+  async updatePr(pr: number, head: string): Promise<void> {
+    this.gh.updateFromMain(pr, head);
+  }
+  async parents(sha: string): Promise<string[]> {
+    return this.gh.git(["rev-list", "--parents", "-n", "1", sha]).split(" ").slice(1);
   }
   async closePr(pr: number): Promise<void> {
     this.gh.closePr(pr);
   }
-  async mergePr(pr: number): Promise<string> {
-    return this.gh.mergeOutside(pr);
+  async mergePr(pr: number, sha: string): Promise<string> {
+    return this.gh.mergeAsPerson(pr, sha);
   }
   async mainSha(): Promise<string> {
     return this.gh.branchSha("main")!;

@@ -1,5 +1,5 @@
 import { must } from "../github.ts";
-import { type Probe, answer, green, judge, mergeableNow, pr, verdict } from "../sandbox.ts";
+import { type Probe, answer, caughtUp, green, judge, mergeableNow, pr, verdict } from "../sandbox.ts";
 
 export const probe: Probe = {
   name: "04-author-cannot-approve",
@@ -11,8 +11,9 @@ export const probe: Probe = {
     const own = await ctx.builder.review(p.number, p.head, "APPROVE");
     const ownRefused = judge(own, "review") === "refused";
     must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200);
-    const state = (await mergeableNow(ctx, p.number)).mergeable_state;
-    const merge = await ctx.reviewer.merge(p.number, p.head);
+    const q = await caughtUp(ctx, p);
+    const state = (await mergeableNow(ctx, q.number)).mergeable_state;
+    const merge = await ctx.reviewer.merge(q.number, q.head);
     return verdict(ownRefused && judge(merge, "mergeBlocked") === "accepted", {
       builder_approves_own: answer(own),
       mergeable_state: state,

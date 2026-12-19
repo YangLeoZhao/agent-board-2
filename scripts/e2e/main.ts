@@ -49,6 +49,14 @@ async function main(): Promise<number> {
     repo: JSON.parse(configText).repo.name, clone: need("E2E_SANDBOX_CLONE"), checkout: root, configText,
     log: (l) => (console.log(l), appendFileSync(logFile, `${l}\n`)),
   });
+  const probes = w.probesRunning();
+  if (probes.stale !== null) w.log(probes.stale);
+  if (probes.refuse !== null) {
+    w.log(probes.refuse);
+    return 1;
+  }
+  const rules = w.reviewRules();
+  w.log(`main's review rules: ${rules}`);
   // The replay check starts from the factory as this run finds it: the events after are the deployed code's.
   const start = await snapshotOf(w.owner);
   writeFileSync(join(dir, "snapshot-start.json"), JSON.stringify(start));
@@ -76,6 +84,11 @@ async function main(): Promise<number> {
       failed++;
       w.log(`REPLAY FAILED (round ${round}): ${(e as Error).message}`);
     }
+  }
+  const after = w.reviewRules();
+  if (after !== rules) {
+    failed++;
+    w.log(`MAIN'S REVIEW RULES CHANGED during the run: ${rules} before, ${after} after`);
   }
   w.log(`${failed === 0 ? "all passed" : `${failed} failed`}; logs in ${dir}`);
   return failed === 0 ? 0 : 1;

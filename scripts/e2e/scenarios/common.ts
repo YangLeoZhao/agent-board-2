@@ -1,6 +1,6 @@
 // What the scenarios share: a ticket created and approved, and the spec actions its log holds.
-import type { Owner, Ticket } from "../owner.ts";
-import type { Plan, World } from "../world.ts";
+import type { Logged, Owner, Ticket } from "../owner.ts";
+import type { CiRule, Plan, World } from "../world.ts";
 
 let n = 0;
 const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
@@ -38,5 +38,81 @@ export async function eventually(what: string, holds: () => Promise<boolean>, ms
   }
 }
 
-// A branch's CI rule file, as the agent writes it (scripts/e2e/agent.ts).
+// A branch's CI rule file (scripts/e2e/fake-github.ts; the sandbox's `ci` job reads the same file).
+// No scenario leaves a rule to a reviewer's reading of the ticket (#207): a rule the ticket asks for is
+// in its final diff exactly as asked, and one that only holds CI is pushed by the scenario (`holdCi`)
+// and taken out again before a review sees it.
 export const ciRuleFile = (ticket: number) => `.e2e/ci/T${ticket}`;
+
+// Once the build has opened its PR, the scenario pushes a rule to the branch (an OtherPush) and
+// returns the ticket in `ci` at that push, where the rule holds it.
+export async function holdCi(w: World, id: number, rule: CiRule): Promise<Ticket> {
+  const t = await w.owner.until(id, "with a PR", (x) => x.pr_number !== null && x.branch !== null, w.patienceMs);
+  const sha = await w.push(t.branch!, { [ciRuleFile(id)]: `${rule}\n` }, "the scenario holds CI");
+  return w.owner.until(id, "in ci at the scenario's push", (x) => x.phase === "ci" && x.head_sha === sha, w.patienceMs);
+}
+
+// Leo approves the PR each time the ticket asks, from the ask at `asked`, until it merges. Returns the merged
+// ticket; a fourth ask fails. Whether each ask was due is `ownerAsks`'s to judge.
+export async function answerAsks(w: World, id: number, asked: string, pr: number, max = 3): Promise<Ticket> {
+  for (let asks = 1; ; asks++) {
+    w.log(`the owner approves T${id} at ${asked.slice(0, 8)} (ask ${asks})`);
+    await w.approvePr(pr, asked);
+    const t = await w.owner.until(id, "merged, or asking the owner again", (x) => x.phase === "merged" || (x.waiting.on === "owner:github-review" && x.head_sha !== asked), w.patienceMs, true);
+    if (t.phase === "merged") return t;
+    if (asks >= max) throw new Error(`T${id}: asked the owner ${asks + 1} times`);
+    asked = t.head_sha!;
+  }
+}
+
+// The reading an event carries, and whether it shows the owner's approval on its head. The fingerprint check is
+// as the factory makes it, and proves little: the adapter gives any review on the head the head's own
+// fingerprint, so an approval GitHub moved onto a changed diff passes it. #180 makes the factory bind the
+// approval to the diff it was given for; then this can compare against that.
+const reading = (e: Logged): any => (e.kind === "PrObserved" ? e.payload : e.payload?.observation ?? null);
+const approves = (r: any): boolean => r?.owner_review?.state === "approved" && r.owner_review.sha === r.head_sha && r.owner_review.fp === r.diff_fp;
+
+// What a merged ticket's log says about asking the owner, read in order. An approval stands from `OwnerApprove`
+// until one of the ways core clears `owner_ok` ends it (core/ticket.ts): `OwnerRevoke` (a reading or a refused
+// merge without it), a branch update whose reading shows none (`clean-dismissed`), the factory's own new head
+// (`BuildPush`: a rework after review changes, CI's blame or a conflicting update), a person's `OtherPush`, or
+// `OwnerLaneChange`. Only the first of those after an approval ends it. An update with no approval standing ends
+// nothing; a conflicting one ends nothing by itself (its rework's `BuildPush` does). Each ask after the first must
+// follow such an ending since the last approval; any other is `unexplained`.
+export function ownerAsks(log: readonly Logged[], mergedHead: string) {
+  const ev = log.filter((e) => e.rejected === null);
+  const updates: ("no-approval" | "kept" | "dismissed" | "conflict")[] = [];
+  const ended = { revoked: 0, dismissedUpdate: 0, rebuilt: 0, otherPush: 0, laneChange: 0 };
+  let [toOwner, ownerApprove, unexplained, standing, cause] = [0, 0, 0, false, false];
+  const end = (by: keyof typeof ended) => {
+    if (!standing) return;
+    ended[by]++;
+    [standing, cause] = [false, true];
+  };
+  for (const e of ev) {
+    for (const a of e.actions) {
+      if (a === "OwnerApprove") [ownerApprove, standing, cause] = [ownerApprove + 1, true, false];
+      else if (a === "OwnerRevoke") end("revoked");
+      else if (a === "BuildPush") end("rebuilt");
+      else if (a === "OtherPush") end("otherPush");
+      else if (a === "OwnerLaneChange") end("laneChange");
+      else if (a === "UpdateBranch" && e.kind === "BranchAnswered") {
+        const u = e.payload?.outcome === "conflict" ? "conflict" : !standing ? "no-approval" : approves(reading(e)) ? "kept" : "dismissed";
+        updates.push(u);
+        if (u === "dismissed") end("dismissedUpdate");
+      } else if (a === "ToOwner" && ++toOwner > 1 && !cause) unexplained++;
+    }
+  }
+  const merge = ev.findIndex((e) => e.kind === "MergeAnswered" && e.payload?.outcome === "merged");
+  return {
+    updates, toOwner, ownerApprove, unexplained, ended,
+    endings: Object.values(ended).reduce((x, y) => x + y, 0),
+    dismissed: ended.revoked + ended.dismissedUpdate,
+    approvalOnMergedHead: merge > 0 && approves(ev.slice(0, merge).map(reading).filter((r) => r?.head_sha === mergedHead).at(-1)),
+  };
+}
+
+// Whether the ticket's log took a person's push to `sha` as OtherPush.
+export async function otherPushAt(o: Owner, id: number, sha: string): Promise<boolean> {
+  return (await o.events(id)).some((e) => e.rejected === null && e.actions.includes("OtherPush") && (e.payload?.head_sha ?? e.payload?.observation?.head_sha) === sha);
+}
