@@ -291,6 +291,7 @@ export class GitHubAdapter implements GitHubPort {
       return { outcome: "error", sha: null, observation: before };
     }
 
+    await this.builderAuth.token(); // its refresh may call GitHub: from the guard to the write, nothing waits on the network
     beforeWrite?.();
     const mergePath = this.repoPath("/merges");
     const res = await this.builderAuth.request<{ sha?: unknown }>("POST", mergePath, {

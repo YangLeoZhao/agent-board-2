@@ -400,11 +400,12 @@ describe("GitHubAdapter.mergePr", () => {
 });
 
 describe("GitHubAdapter.updateBranch", () => {
-  test("runs the guard after its reading and before its write: a throw from it sends no write (#216)", async () => {
+  test("runs the guard after its reading and the write's token, just before the write: a throw from it sends no write (#216)", async () => {
     const { adapter, mock } = await setup();
     const halted = new Error("halted");
     const guard = () => {
       expect(mock.requests.some((r) => r.method === "GET" && r.url.startsWith("/repos/o/r/pulls/"))).toBe(true);
+      expect(mock.requests.some((r) => r.url === "/app/installations/101/access_tokens")).toBe(true); // no await is left before the write
       throw halted;
     };
     await expect(adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA }, guard)).rejects.toBe(halted);
