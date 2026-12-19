@@ -248,6 +248,7 @@ export class GitHubObserver {
         state: owners.covered ? "approved" : "partial",
         id: owners.ids.sort((a, b) => a - b).join(","),
         present: owners.present.sort((a, b) => a - b).join(","),
+        on_head: owners.counted.every((r) => r.commit_id === head_sha), // the head this reading's compare is of
       };
 
     return {
@@ -346,8 +347,8 @@ function ownerReviews(
   codeowners: readonly CodeownersRule[],
   files: readonly string[],
   reviews: readonly GitHubReview[],
-): { ids: number[]; covered: boolean; present: number[] } {
-  if (reviews.length === 0) return { ids: [], covered: false, present: [] };
+): { ids: number[]; counted: GitHubReview[]; covered: boolean; present: number[] } {
+  if (reviews.length === 0) return { ids: [], counted: [], covered: false, present: [] };
 
   // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
   const latestByUser = new Map<string, GitHubReview>();
@@ -358,16 +359,19 @@ function ownerReviews(
     if (prev === undefined || r.id > prev.id) latestByUser.set(login, r);
   }
 
-  const counted = new Set<number>();
+  const counted = new Map<number, GitHubReview>();
   const present = new Set<number>();
   let covered = true;
   for (const file of files) {
     const owners = ownersForFile(codeowners, file).map(normalizeOwner);
     if (owners.length === 0) continue;
-    const ids = owners.map((o) => latestByUser.get(o)).filter((r) => r?.state === "APPROVED").map((r) => r!.id);
-    for (const id of ids) present.add(id);
-    if (ids.length === 0) covered = false;
-    else counted.add(Math.max(...ids));
+    const approving = owners.map((o) => latestByUser.get(o)).filter((r): r is GitHubReview => r?.state === "APPROVED");
+    for (const r of approving) present.add(r.id);
+    if (approving.length === 0) covered = false;
+    else {
+      const newest = approving.reduce((a, b) => (b.id > a.id ? b : a));
+      counted.set(newest.id, newest);
+    }
   }
-  return { ids: [...counted], covered, present: [...present] };
+  return { ids: [...counted.keys()], counted: [...counted.values()], covered, present: [...present] };
 }

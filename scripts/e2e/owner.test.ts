@@ -34,7 +34,7 @@ test("a parked ticket ends the wait even while the owner is about to act", async
 // §6.5 explains every ask from the log: one, plus one per update whose reading showed no approval (#207).
 test("an ask after an update that kept the approval is one too many; one after a dismissed update is due", () => {
   const read = (head: string, approved: boolean, id = "1", fp = "f") => ({
-    head_sha: head, diff_fp: fp, owner_review: approved ? { state: "approved", id, present: id } : null,
+    head_sha: head, diff_fp: fp, owner_review: approved ? { state: "approved", id, present: id, on_head: true } : null,
   });
   const e = (kind: string, actions: string[], payload: unknown = null): any => ({ seq: 0, kind, actor: "x", payload, actions, rejected: null });
   const log = (kept: boolean) => [

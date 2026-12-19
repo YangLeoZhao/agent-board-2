@@ -498,7 +498,7 @@ describe("the observer", () => {
     await w.alarm();
     expect(w.events("PrObserved")).toHaveLength(logged + 1);
     expect(w.ticket(t).owner_reviews).toEqual({ accepted: null, seen: { fp: w.ticket(t).diff_fp, ids: [] } });
-    w.sync(t, { owner_lane: true, owner_review: { state: "approved", id: "7", present: "7" } });
+    w.sync(t, { owner_lane: true, owner_review: { state: "approved", id: "7", present: "7", on_head: true } });
     w.clock.t = w.ticket(t).observe_due!;
     await w.alarm();
     expect(w.ticket(t)).toMatchObject({ owner_ok: true, owner_reviews: { accepted: { id: "7" } } });

@@ -87,7 +87,7 @@ describe("MergePr", () => {
     const [w, t] = await world();
     const e = await w.toMerging(t);
     const pr = w.ticket(t).pr_number!;
-    w.github.prs.set(pr, { ...w.github.pr(pr), owner_lane: true, owner_review: { state: "approved", id: "7", present: "7" } });
+    w.github.prs.set(pr, { ...w.github.pr(pr), owner_lane: true, owner_review: { state: "approved", id: "7", present: "7", on_head: true } });
     w.db.exec("UPDATE tickets SET owner_lane = 1, owner_ok = 1, owner_reviews = NULL WHERE id = ?", [t]);
     await w.alarm();
     expect(w.github.count("mergePr")).toBe(0);

@@ -283,7 +283,7 @@ export class SimGitHub implements GitHubPort {
       diff_fp: pr.diff_fp,
       files: [...pr.files],
       owner_lane: pr.owner_lane,
-      owner_review: pr.owner_lane && pr.owner_review !== null ? { state: "approved", id: String(pr.owner_review.id), present: String(pr.owner_review.id) } : null,
+      owner_review: pr.owner_lane && pr.owner_review !== null ? { state: "approved", id: String(pr.owner_review.id), present: String(pr.owner_review.id), on_head: pr.owner_review.sha === pr.head_sha } : null,
       ci: { sha: pr.ci.sha, state: pr.ci.state, runs: [...pr.ci.runs] },
     };
   }
