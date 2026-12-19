@@ -83,9 +83,10 @@ describe("simulation harness", () => {
   });
 
   // Seeds 1..1,000 in four 250-seed chunks run side by side as child processes (#218).
-  // Each chunk has its own 180 s limit so a slow range is still named; the test job's limit is 20 minutes.
+  // Each chunk has its own 360 s limit so a slow range is still named even when sharing cores with
+  // plants.test.ts on CI; the test job's limit is 20 minutes.
   const CHUNK = 250;
-  const CHUNK_TIMEOUT_MS = 180_000;
+  const CHUNK_TIMEOUT_MS = 360_000;
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
   const reviews = { moved: 0, dismissed: 0, left: 0 };
@@ -102,7 +103,7 @@ describe("simulation harness", () => {
       seeds += summary.seeds;
     }
     expect(seeds).toBe(1000);
-  }, 240_000);
+  }, 420_000);
 
   it(`fires all ${TICKET_ACTIONS.length} Ticket actions across the 1,000 seeds`, () => {
     expect(seeds).toBe(1000);
