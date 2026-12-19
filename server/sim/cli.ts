@@ -1,24 +1,33 @@
-// CLI entrypoint for `npm run sim -- --seeds N [--seed S] [--steps K]`.
+// CLI entrypoint for `npm run sim -- --seeds N [--start S] [--seed S] [--steps K] [--json]`.
 import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 import { runSeed, runSeeds } from "./world.ts";
 
-export function parseArgs(argv: string[]): { seeds: number; seed: number | null; steps: number | undefined } {
+export function parseArgs(argv: string[]): { seeds: number; start: number; seed: number | null; steps: number | undefined; json: boolean } {
   let seeds = 1000;
+  let start = 1;
   let seed: number | null = null;
   let steps: number | undefined;
+  let json = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--seeds" && i + 1 < argv.length) {
       seeds = Number(argv[++i]);
+    } else if (a === "--start" && i + 1 < argv.length) {
+      start = Number(argv[++i]);
     } else if (a === "--seed" && i + 1 < argv.length) {
       seed = Number(argv[++i]);
     } else if (a === "--steps" && i + 1 < argv.length) {
       steps = Number(argv[++i]);
+    } else if (a === "--json") {
+      json = true;
     }
   }
   if (!Number.isInteger(seeds) || seeds <= 0) {
     throw new Error(`--seeds must be a positive integer, got ${seeds}`);
+  }
+  if (!Number.isInteger(start) || start < 0) {
+    throw new Error(`--start must be a non-negative integer, got ${start}`);
   }
   if (seed !== null && (!Number.isInteger(seed) || seed < 0)) {
     throw new Error(`--seed must be a non-negative integer, got ${seed}`);
@@ -26,23 +35,28 @@ export function parseArgs(argv: string[]): { seeds: number; seed: number | null;
   if (steps !== undefined && (!Number.isInteger(steps) || steps <= 0)) {
     throw new Error(`--steps must be a positive integer, got ${steps}`);
   }
-  return { seeds, seed, steps };
+  return { seeds, start, seed, steps, json };
 }
 
 async function main(): Promise<void> {
-  const { seeds, seed, steps } = parseArgs(process.argv.slice(2));
+  const { seeds, start, seed, steps, json } = parseArgs(process.argv.slice(2));
   const t0 = performance.now();
 
   if (seed !== null) {
     const r = await runSeed(seed, { steps });
     const ms = Math.round(performance.now() - t0);
-    console.log(
-      `sim: PASS seed=${r.seed} events=${r.events} restarts=${r.restarts} (mid-effect=${r.midEffectRestarts}) merged=${r.mergedByFactory} (${ms}ms)`,
-    );
+    if (json) {
+      console.log(JSON.stringify(r));
+    } else {
+      console.log(
+        `sim: PASS seed=${r.seed} events=${r.events} restarts=${r.restarts} (mid-effect=${r.midEffectRestarts}) merged=${r.mergedByFactory} (${ms}ms)`,
+      );
+    }
     return;
   }
 
   const s = await runSeeds(seeds, {
+    startSeed: start,
     steps,
     onFail(badSeed, err) {
       console.error(`sim: FAIL seed=${badSeed}`);
@@ -50,6 +64,10 @@ async function main(): Promise<void> {
       console.error(`reproduce with: npm run sim -- --seed ${badSeed}`);
     },
   });
+  if (json) {
+    console.log(JSON.stringify(s));
+    return;
+  }
   const ms = Math.round(performance.now() - t0);
   console.log(
     `sim: PASS ${s.seeds} seeds (${ms}ms) events=${s.totalEvents} restarts=${s.totalRestarts} (mid-effect=${s.totalMidEffectRestarts}) merged=${s.totalMergedByFactory}`,
