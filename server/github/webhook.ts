@@ -7,8 +7,8 @@
 //   - Deliveries for another repository (`repository.full_name !== repoFullName`) are ignored (202).
 //   - The payload is NEVER trusted as state and NEVER passed to `step`: it is used solely
 //     to find which open ticket(s) (by PR number or head SHA) should be observed now,
-//     setting `tickets.observe_due = clock.now()`, plus invoking optional callbacks for
-//     default-branch `push` and `issues` events.
+//     named to `onTicketDue` (it writes nothing: `observe_due` is `step`'s alone, #209),
+//     plus invoking optional callbacks for default-branch `push` and `issues` events.
 //   - `X-GitHub-Delivery` replays are intentionally not deduplicated: a replay costs at
 //     most one extra observation read and changes no ticket state.
 
@@ -212,10 +212,6 @@ export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<R
       )) {
         if (typeof row.id === "number") matched.add(row.id);
       }
-    }
-
-    for (const id of matched) {
-      cfg.db.exec("UPDATE tickets SET observe_due = ? WHERE id = ?", [now, id]);
     }
   } catch {
     return Response.json({ error: "internal error" }, { status: 500 });

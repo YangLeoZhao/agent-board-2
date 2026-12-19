@@ -91,6 +91,7 @@ describe("simulation harness", () => {
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
   const reviews = { moved: 0, dismissed: 0, left: 0 };
   let seeds = 0;
+  let webhookReads = 0;
 
   it("passes seeds 1-1000 across four parallel 250-seed chunks", async () => {
     const starts = [1, 251, 501, 751];
@@ -99,6 +100,7 @@ describe("simulation harness", () => {
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
+      webhookReads += summary.webhookReads;
       for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += summary.reviews[k];
       seeds += summary.seeds;
     }
@@ -118,6 +120,12 @@ describe("simulation harness", () => {
   it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
+  });
+
+  // #209: a signed delivery asks for a PR's reading, and the next alarm takes it.
+  it("reads PRs a webhook asked for across the 1,000 seeds", () => {
+    expect(seeds).toBe(1000);
+    expect(webhookReads).toBeGreaterThan(0);
   });
 
   // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is

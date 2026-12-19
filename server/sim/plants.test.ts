@@ -89,6 +89,9 @@ const PLANTS: readonly Plant[] = [
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
     [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
     /ReviewedMerge/, 120, 1],
+  // #209: a webhook's ask to read a PR, held in memory by the observer, never taken.
+  ["a webhook's ask never read", "server/observer.ts",
+    [["    for (const id of ids) if (!this.asked.has(id)) this.asked.set(id, now);", "    void ids, now;"]], /^WebhookRead/, 100, 29],
   // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],

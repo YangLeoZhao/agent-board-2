@@ -85,6 +85,11 @@ async function main(): Promise<void> {
     console.error("sim: FAIL the lagging or truncated compare never fired, or no reading was refused for it, or no update outlasted it");
     process.exitCode = 1;
   }
+  console.log(`Webhook (#209): PRs read at the alarm after a delivery asked ${s.webhookReads}`);
+  if (s.webhookReads === 0) {
+    console.error("sim: FAIL no webhook delivery led to a reading");
+    process.exitCode = 1;
+  }
   if (s.missingActions.length > 0) {
     console.error(`sim: FAIL missing Ticket actions (${s.missingActions.length}): ${s.missingActions.join(", ")}`);
     process.exitCode = 1;
