@@ -128,51 +128,30 @@ export function load(db: Sql, env: Env): State {
   };
 }
 
-// The working set `step` and `INVARIANTS` need for one event: active tickets,
-// live/referenced jobs, open faults, and any historical row the event names.
+// The working set `step` and `INVARIANTS` need for one event, from indexed parts only, so that
+// its cost does not grow with history (#217): the unsettled tickets, the tickets the event names
+// (by id, by its open PR, by its job), their live jobs and the event's, the pushed builds the stale
+// post-push guard reads (`isLaggingPushRead`: found through the ticket's own events, where every
+// lease of a job is filed), the open faults and the one it names. A list of ids is bound as one
+// JSON parameter: a Durable Object binds at most 100. UNION ALL, as UNION would
+// sort by id and so read `jobs` whole.
 export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   const p = e.payload as Record<string, unknown>;
-  const ticketIds = new Set<number>();
-  if (e.ticket_id !== null) ticketIds.add(e.ticket_id);
-  if (typeof p.ticket === "number") ticketIds.add(p.ticket);
-  const jobId = typeof p.job === "number" ? p.job : null;
-  const faultId = typeof p.fault === "number" ? p.fault : null;
-  const pr = typeof p.pr_number === "number" ? p.pr_number : null;
-
-  const tWhere = ["archived = 0", "phase NOT IN ('idle', 'hold', 'parked', 'merged')"];
-  const tParams: SqlValue[] = [];
-  if (ticketIds.size > 0) {
-    tWhere.push(`id IN (${[...ticketIds].map(() => "?").join(", ")})`);
-    tParams.push(...ticketIds);
-  }
-  if (pr !== null) {
-    tWhere.push("pr_number = ?");
-    tParams.push(pr);
-  }
-  if (jobId !== null) {
-    tWhere.push("id IN (SELECT ticket_id FROM jobs WHERE id = ?)");
-    tParams.push(jobId);
-  }
-  const tCond = tWhere.join(" OR ");
-  const tickets = byId<TicketRow>(db, "tickets", tCond, tParams);
-
-  const jWhere = [
-    "state IN ('queued', 'leased')",
-    `id IN (SELECT job_id FROM tickets WHERE (${tCond}) AND job_id IS NOT NULL)`,
-    `id IN (SELECT rev_job_id FROM tickets WHERE (${tCond}) AND rev_job_id IS NOT NULL)`,
-    `ticket_id IN (SELECT id FROM tickets WHERE (${tCond}) AND pr = 'open' AND observed_at IS NULL) AND kind = 'build' AND outcome = 'pushed'`,
-  ];
-  const jParams: SqlValue[] = [...tParams, ...tParams, ...tParams];
-  if (jobId !== null) {
-    jWhere.push("id = ?");
-    jParams.push(jobId);
-  }
-  const jobs = byId<JobRow>(db, "jobs", jWhere.join(" OR "), jParams);
-
-  const faults = faultId === null
-    ? byId<FaultRow>(db, "faults", "resolved_seq IS NULL")
-    : byId<FaultRow>(db, "faults", "resolved_seq IS NULL OR id = ?", [faultId]);
-
+  const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+  const named = [e.ticket_id, num(p.ticket)].filter((id) => id !== null);
+  const job = num(p.job);
+  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}
+    UNION ALL SELECT value FROM json_each(?) UNION ALL SELECT id FROM tickets WHERE pr = 'open' AND pr_number = ?
+    UNION ALL SELECT ticket_id FROM jobs WHERE id = ?)`, [JSON.stringify(named), num(p.pr_number), job]);
+  const ts = Object.values(tickets);
+  const referenced = [...ts.map((t) => t.job_id), job].filter((id) => id !== null);
+  const lagging = ts.filter((t) => t.pr === "open" && t.observed_at === null).map((t) => t.id);
+  const jobs = byId<JobRow>(db, "jobs", `id IN (SELECT id FROM jobs WHERE state IN ('queued', 'leased')
+    UNION ALL SELECT value FROM json_each(?)
+    UNION ALL SELECT jobs.id FROM events JOIN jobs ON jobs.id = events.job_id
+      WHERE events.ticket_id IN (SELECT value FROM json_each(?)) AND jobs.kind = 'build' AND jobs.outcome = 'pushed')`,
+  [JSON.stringify(referenced), JSON.stringify(lagging)]);
+  const faults = byId<FaultRow>(db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL UNION ALL SELECT ?)", [num(p.fault)]);
   return {
     config: env.config,
     prompts: env.prompts,

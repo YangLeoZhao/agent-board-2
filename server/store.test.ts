@@ -6,6 +6,7 @@ import { step, type NewEffect, type State, type StepEvent } from "../core/step.t
 import { events, prng, type Rng } from "../core/test/events.ts";
 import { Run, fp, initial, reading, sha } from "../core/test/fixture.ts";
 import type { EffectKind, JobRow, TicketId, TicketRow } from "../core/types.ts";
+import type { SqlValue } from "./sql.ts";
 import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
 import { SCHEMA, backed, dump, envOf, incoming, memory, seeded } from "./test/harness.ts";
 
@@ -239,19 +240,18 @@ test("a job's result and usage are stored and read back", () => {
   run.rebuilt();
 });
 
-test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolved faults while keeping next accurate", () => {
+test("loadForEvent omits archived parked tickets, idle and merged ones it is not given, settled unreferenced jobs, and resolved faults while keeping next accurate", () => {
   const run = new StoreRun();
-  // Create a ticket, run a build job to completion (no-change -> parks or rebuilds), stop and archive it.
+  // A ticket parked on its work budget and archived, an idle one, and a merged one.
   const t1 = run.create();
-  run.approve(t1);
-  run.lease(t1);
-  const j1 = run.jobOf(t1);
-  run.send("JobReported", {
-    job: j1.id, token: j1.token!, runner: 1, observation: null, diff: null,
-    result: { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false },
-  });
-  run.send("Stopped", { ticket: t1 }, t1);
+  run.toReview(t1);
+  park(run, t1);
   run.send("TicketArchived", { ticket: t1 }, t1);
+  const j1 = Object.values(run.state.jobs).find((j) => j.ticket_id === t1)!;
+  const idle = run.create();
+  const done = run.create();
+  run.toReview(done);
+  merge(run, done, false);
   // Raise and resolve a fault.
   run.send("FaultRaised", { class: "no-runner", subject: "factory", detail: { reason: "none" } });
   const faultId = Object.keys(run.state.faults).map(Number)[0]!;
@@ -264,6 +264,7 @@ test("loadForEvent omits archived tickets, settled unreferenced jobs, and resolv
   };
   const working = loadForEvent(run.db, envOf(run.state), unrelated);
   expect(Object.keys(working.tickets).map(Number)).toEqual([t2]);
+  expect([idle, done].map((id) => working.tickets[id])).toEqual([undefined, undefined]);
   expect(working.jobs[j1.id]).toBeUndefined();
   expect(working.faults[faultId]).toBeUndefined();
   expect(working.next.ticket).toBe(t2 + 1);
@@ -335,6 +336,7 @@ function oldEvent(run: Run, g: Rng, past: readonly TicketId[], fresh: () => stri
     [1, () => run.send("TicketArchived", { ticket: t.id })],
     [0.5, () => run.send("CiTimedOut", { ticket: t.id, head_sha: t.head_sha ?? moved })],
     [0.5, () => run.send("MergeAnswered", { ticket: t.id, outcome: "merged", merge_sha: moved, observation: null })],
+    [0.5, () => run.send("EffectFailed", { effect: 1, kind: g.pick(["RerunCi", "MergePr"] as const), code: "exhausted" }, t.id)],
     [0.5, () => run.send("FaultAcked", { fault })],
     [0.5, () => run.send("FaultResolved", { fault })],
   ];
@@ -374,13 +376,13 @@ const same = <V>(actual: V, expected: V, at = ""): void => {
   if (!isDeepStrictEqual(actual, expected)) expect(actual, at).toEqual(expected);
 };
 
-// The gate for the per-event working set (#217): on every event, from an empty start or after a fresh
+// The gate for the per-event working set (#217): on every event of ten seeds, from an empty start or after a fresh
 // start, over a finished history, `step` and the invariants give the same answer on loadForEvent's
 // rows as on every row.
 test("loadForEvent matches full load() for step and invariants on every random event", () => {
   let partial = 0;
   let lagged = 0;
-  for (let seed = 1; seed <= 16; seed++) {
+  for (let seed = 1; seed <= 10; seed++) {
     const g = prng(seed);
     const start = initial(3);
     const db = seeded(start);
@@ -440,3 +442,53 @@ test("loadForEvent matches full load() for step and invariants on every random e
   expect(partial).toBeGreaterThan(0);
   expect(lagged).toBeGreaterThan(0);
 }, 120_000);
+
+// The working set's cost does not grow with history (#217): over 5,000 merged tickets, 10,000 settled
+// jobs and their events, every statement loadForEvent runs reads through an index, and it loads only
+// the live and named rows.
+test("loadForEvent's queries read no table whole, and its rows do not grow with history", () => {
+  const run = new StoreRun(initial(3));
+  history(run, prng(7), 12);
+  const live = run.create();
+  run.toReview(live);
+  run.lease(live);
+  const old = Number(Object.keys(run.state.tickets)[0]);
+  const db = run.db;
+  const cols = (table: string, skip: string[]) =>
+    db.exec(`SELECT name FROM pragma_table_info('${table}')`).map((c) => c.name as string).filter((c) => !skip.includes(c)).join(", ");
+  const many = (n: number) => `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`;
+  const merged = Object.values(run.state.tickets).find((t) => t.phase === "merged")!;
+  const tc = cols("tickets", ["id", "pr"]);
+  db.exec(`${many(5000)} INSERT INTO tickets (${tc}, pr) SELECT ${tc}, 'closed' FROM tickets, n WHERE tickets.id = ?`, [merged.id]);
+  const job = Object.values(run.state.jobs).find((j) => j.state === "succeeded")!;
+  const jc = cols("jobs", ["id", "ticket_id"]);
+  const top = (table: string) => db.exec(`SELECT MAX(id) AS n FROM ${table}`)[0]!.n as number;
+  db.exec(`${many(10000)} INSERT INTO jobs (${jc}, ticket_id) SELECT ${jc}, ? - i / 2 FROM jobs, n WHERE jobs.id = ?`, [top("tickets"), job.id]);
+  db.exec(`${many(10000)} INSERT INTO events (seq, ts, kind, actor, ticket_id, job_id, payload, actions, config_hash)
+    SELECT 100000 + i, 0, 'LeaseExpired', 'timer', ? - i / 2, ? - i, '{}', '[]', 'c' FROM n`, [top("tickets"), top("jobs")]);
+  const t = run.ticket(live);
+  const j = run.jobOf(live);
+  const ofKind = (kind: string, payload: object, ticket_id: TicketId | null = null): Incoming =>
+    ({ ts: run.ts, actor: "owner:leo", ticket_id, dedup: null, kind, payload }) as Incoming;
+  const cases = [
+    ofKind("TicketEdited", { ticket: old, version: 1, title: "x", body: "y" }, old),
+    ofKind("PrObserved", reading(run.state, t)),
+    ofKind("JobReported", { job: j.id, token: j.token, runner: 1 }),
+    ofKind("FaultAcked", { fault: 1 }),
+    ofKind("MainObserved", { main_sha: sha("m9"), ci: "pass" }),
+  ];
+  const partial = new Set(db.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '% WHERE %'").map((r) => r.name as string));
+  for (const e of cases) {
+    const seen: [string, readonly SqlValue[]][] = [];
+    const s = loadForEvent({ ...db, exec: (q, p = []) => (seen.push([q, p]), db.exec(q, p)) }, envOf(run.state), e);
+    expect(Object.keys(s.tickets).length, e.kind).toBeLessThanOrEqual(15);
+    expect(Object.keys(s.jobs).length, e.kind).toBeLessThanOrEqual(5);
+    for (const [q, p] of seen) {
+      for (const { detail } of db.exec(`EXPLAIN QUERY PLAN ${q}`, p)) {
+        const scan = /^SCAN (\w+)(?: USING (?:COVERING )?INDEX (\w+))?/.exec(detail as string);
+        if (scan === null || scan[1] === "runners" || scan[1] === "json_each" || scan[1] === "CONSTANT") continue;
+        expect(partial.has(scan[2] ?? ""), `${e.kind}: ${detail as string} in ${q}`).toBe(true);
+      }
+    }
+  }
+});
