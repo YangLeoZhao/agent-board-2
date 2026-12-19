@@ -9,6 +9,7 @@ import type {
   ChangedFile, EffectPayloads, EffectRow, EventKind, EventPayloads, FaultRow, GitHubGrant, JobKind, Observation, Sha, TicketId, Ts,
 } from "../../core/types.ts";
 import { Factory } from "../do.ts";
+import type { ObjectBucket } from "../export.ts";
 import type { Sql } from "../sql.ts";
 import { load, type Answer, type Env } from "../store.ts";
 import { SCHEMA, memory } from "./harness.ts";
@@ -199,6 +200,8 @@ export class World {
   readonly github = new FakeGitHub();
   readonly alerts = new FakeAlerts(this.clock);
   readonly alarms: Ts[] = [];
+  // What an import reads from GitHub (server/import.ts RecoveryReads).
+  readonly found = { refs: [] as { branch: string; pr: number | null }[], alerts: [] as { number: number; title: string }[] };
   readonly db: Sql;
   readonly commit: string | null;
   factory: Factory;
@@ -209,10 +212,12 @@ export class World {
     this.factory = this.restart();
   }
 
-  // A new Factory on the same database: what a restart of the Durable Object gives.
-  restart(db: Sql = this.db): Factory {
+  // A new Factory on the same database: what a restart of the Durable Object gives; with `bucket`, its export bound.
+  restart(db: Sql = this.db, bucket?: ObjectBucket): Factory {
     this.factory = new Factory(db, {
       github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), commit: this.commit,
+      recovery: { factoryRefs: async () => this.found.refs, openAlerts: async () => this.found.alerts },
+      ...(bucket === undefined ? {} : { export: { bucket } }),
     }, async (at) => void this.alarms.push(at));
     return this.factory;
   }

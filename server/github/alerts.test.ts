@@ -328,3 +328,16 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(body).toContain("- error: `r2 timeout`");
   });
 });
+
+test("openAlerts (an import's read, server/import.ts): only the open ALERT issues this App opened", async () => {
+  const { alerts, mock } = await makeAlerts("agent-board-reviewer[bot]");
+  const bot = { login: "agent-board-reviewer[bot]", type: "Bot" };
+  mock.issues.push(
+    { number: 20, title: "ALERT: stuck T3", body: "", state: "open", user: bot, comments: [] },
+    { number: 21, title: "ALERT: stuck T4", body: "", state: "closed", user: bot, comments: [] },
+    { number: 22, title: "ALERT: stuck T5", body: "", state: "open", user: { login: "stranger", type: "User" }, comments: [] },
+    { number: 23, title: "a note", body: "", state: "open", user: bot, comments: [] },
+    { number: 24, title: "ALERT: factory down", body: "", state: "open", user: bot, comments: [] }, // the watchdog's: no fault adopts it
+  );
+  expect(await alerts.openAlerts()).toEqual([{ number: 20, title: "ALERT: stuck T3" }]);
+});
