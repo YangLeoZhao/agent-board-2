@@ -49,6 +49,11 @@ interface GitHubReview {
   readonly user: { readonly login: string } | null;
   readonly state: string;
   readonly commit_id: string | null;
+  readonly submitted_at?: string | null;
+}
+
+interface GitHubCommitDate {
+  readonly commit?: { readonly committer?: { readonly date?: string } };
 }
 
 interface GitHubCheckRunsPage {
@@ -178,6 +183,14 @@ export class GitHubObserver {
     return [...body.statuses];
   }
 
+  // Each review was submitted after the head's commit was made: so it was given on this head, not moved
+  // onto it by GitHub from an earlier one (#180). No date to compare: not on the head.
+  private async submittedAfter(head: Sha, reviews: readonly GitHubReview[]): Promise<boolean> {
+    const path = this.repoPath(`/commits/${encodeURIComponent(head)}`);
+    const made = Date.parse((await this.auth.call<GitHubCommitDate>("GET", path))?.commit?.committer?.date ?? "");
+    return reviews.every((r) => Date.parse(r.submitted_at ?? "") > made);
+  }
+
   private async readReviews(prNumber: number): Promise<GitHubReview[]> {
     const path = this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`);
     return this.auth.paginate<GitHubReview>(path, (body) => {
@@ -209,11 +222,10 @@ export class GitHubObserver {
       `/compare/${encodeURIComponent(main_sha)}...${encodeURIComponent(head_sha)}`,
     );
 
-    const [compare, checkRuns, statuses, reviews, codeowners] = await Promise.all([
+    const [compare, checkRuns, statuses, codeowners] = await Promise.all([
       this.auth.call<GitHubCompare>("GET", comparePath),
       this.readCheckRuns(head_sha, "latest"),
       this.readStatuses(head_sha),
-      this.readReviews(pr_number),
       this.readCodeowners(main_sha),
     ]);
 
@@ -241,7 +253,14 @@ export class GitHubObserver {
     ].sort();
     const owner_lane = unverified || isOwnerLane(codeowners, files);
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
-    const owner_review = evaluateOwnerReview(owner_lane, codeowners, files, reviews, head_sha, diff_fp);
+    // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
+    const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
+    const owners = ownerReviews(codeowners, files, reviews);
+    const owner_review: Observation["owner_review"] = owners.length === 0 ? null : {
+      state: "approved",
+      id: owners.map((r) => r.id).sort((a, b) => a - b).join(","),
+      on_head: owners.every((r) => r.commit_id === head_sha) && (await this.submittedAfter(head_sha, owners)),
+    };
 
     return {
       pr_number,
@@ -330,15 +349,14 @@ export class GitHubObserver {
   }
 }
 
-function evaluateOwnerReview(
-  ownerLane: boolean,
+// The code owners' latest reviews that approve every owned file, on whatever commit GitHub reports them, or
+// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180).
+function ownerReviews(
   codeowners: readonly CodeownersRule[],
   files: readonly string[],
   reviews: readonly GitHubReview[],
-  headSha: Sha,
-  diffFp: string | null,
-): Observation["owner_review"] {
-  if (!ownerLane || diffFp === null) return null;
+): GitHubReview[] {
+  if (reviews.length === 0) return [];
 
   // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
   const latestByUser = new Map<string, GitHubReview>();
@@ -349,19 +367,14 @@ function evaluateOwnerReview(
     if (prev === undefined || r.id > prev.id) latestByUser.set(login, r);
   }
 
-  const approvedOwners = new Set<string>();
-  for (const [login, r] of latestByUser) {
-    if (r.state === "APPROVED" && r.commit_id === headSha) {
-      approvedOwners.add(login);
-    }
-  }
-
+  const approving = new Map([...latestByUser].filter(([, r]) => r.state === "APPROVED"));
+  const counted = new Map<number, GitHubReview>();
   for (const file of files) {
-    const owners = ownersForFile(codeowners, file);
+    const owners = ownersForFile(codeowners, file).map(normalizeOwner);
     if (owners.length === 0) continue;
-    const covered = owners.some((o) => approvedOwners.has(normalizeOwner(o)));
-    if (!covered) return null;
+    const by = owners.filter((o) => approving.has(o));
+    if (by.length === 0) return [];
+    for (const o of by) counted.set(approving.get(o)!.id, approving.get(o)!);
   }
-
-  return { state: "approved", sha: headSha, fp: diffFp };
+  return [...counted.values()];
 }

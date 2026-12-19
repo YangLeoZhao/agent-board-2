@@ -35,6 +35,16 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
     ],
   },
+  {
+    version: 3,
+    // A commit is not a review: no row's old value says which review was accepted, so none is kept. An
+    // owner-lane ticket with owner_ok takes its approval again from the next reading that shows it on the head.
+    description: "tickets.owner_review_sha becomes owner_approval, the review and diff an owner's approval was accepted for (#180)",
+    statements: [
+      "ALTER TABLE tickets RENAME COLUMN owner_review_sha TO owner_approval",
+      "UPDATE tickets SET owner_approval = NULL",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

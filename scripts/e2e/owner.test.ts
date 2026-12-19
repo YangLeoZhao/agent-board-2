@@ -33,8 +33,8 @@ test("a parked ticket ends the wait even while the owner is about to act", async
 
 // §6.5 explains every ask from the log: one, plus one per update whose reading showed no approval (#207).
 test("an ask after an update that kept the approval is one too many; one after a dismissed update is due", () => {
-  const read = (head: string, approved: boolean) => ({
-    head_sha: head, diff_fp: "f", owner_review: approved ? { state: "approved", sha: head, fp: "f" } : null,
+  const read = (head: string, approved: boolean, id = "1", fp = "f") => ({
+    head_sha: head, diff_fp: fp, owner_review: approved ? { state: "approved", id, on_head: true } : null,
   });
   const e = (kind: string, actions: string[], payload: unknown = null): any => ({ seq: 0, kind, actor: "x", payload, actions, rejected: null });
   const log = (kept: boolean) => [
@@ -83,6 +83,14 @@ test("an ask after an update that kept the approval is one too many; one after a
   expect(after(e("BranchAnswered", ["UpdateBranch"], { outcome: "conflict", observation: read("h1", true) }))).toMatchObject({ endings: 0, unexplained: 1 });
   // Merged while the only reading of the merged head showed no approval.
   expect(ownerAsks(log(false).slice(0, 3).concat(log(false).slice(5)), "h2").approvalOnMergedHead).toBe(false);
+  // #180: the merged head's last reading shows the reviews the standing approval took, for the diff they were taken for.
+  const merged = (last: ReturnType<typeof read>) => ownerAsks([
+    e("PrObserved", ["ToOwner"]), e("PrObserved", ["OwnerApprove"], read("h1", true)),
+    e("PrObserved", [], last), e("MergeAnswered", ["MergeOk"], { outcome: "merged" }),
+  ], "h1").approvalOnMergedHead;
+  expect(merged(read("h1", true))).toBe(true);
+  expect(merged(read("h1", true, "1", "g"))).toBe(false); // the same review, another diff
+  expect(merged(read("h1", true, "2"))).toBe(false); // another review than the one taken
 });
 
 test("the owner about to act waits; a ticket the factory is moving waits its patience out", async () => {

@@ -65,8 +65,7 @@ const CASES: readonly Case[] = [
     cls: "wait-owner", after: timers.wait_owner_s * 1000, subject: "T1", setup: owner,
     detail: () => ({ ticket: 1 }),
     end: async (w) => {
-      const t = w.ticket(1);
-      await w.send("PrObserved", w.sync(1, { owner_review: { state: "approved", sha: t.head_sha!, fp: t.diff_fp! } }), "github");
+      await w.send("PrObserved", w.sync(1, { owner_review: { state: "approved", id: "1", on_head: true } }), "github");
     },
   },
   {

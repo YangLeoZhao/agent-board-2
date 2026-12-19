@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   console.log(`Compare (#195): lagged ${c.lagged}, readings refused ${c.refused}, empty diffs ${c.emptyDiffs}, empty diffs vouched ${c.vouched}, readings unverified ${c.unverified}, truncated ${c.truncated}, updates kept unverified ${c.updateKeptUnverified}`);
   // A move that never fires tests nothing: the lagging compare, and the adapter refusing a reading for it.
   const r = s.reviews;
-  console.log(`The owner's approval across a branch update (#207): moved ${r.moved}, dismissed ${r.dismissed}, left on the old head ${r.left}`);
+  console.log(`The owner's approval across a branch update (#207): moved ${r.moved}, dismissed ${r.dismissed}, left on the old head ${r.left}, moved onto a changed diff ${r.movedNear}, kept across a person's push ${r.keptPush}`);
   if (c.lagged === 0 || c.refused === 0 || c.truncated === 0 || c.updateKeptUnverified === 0) {
     console.error("sim: FAIL the lagging or truncated compare never fired, or no reading was refused for it, or no update outlasted it");
     process.exitCode = 1;

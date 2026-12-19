@@ -45,7 +45,7 @@ describe("simulation harness", () => {
   const CHUNK = 250;
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0 };
-  const reviews = { moved: 0, dismissed: 0, left: 0 };
+  const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
   let seeds = 0;
   for (let start = 1; start <= 1000; start += CHUNK) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
@@ -74,8 +74,9 @@ describe("simulation harness", () => {
   });
 
   // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is
-  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one when the diff moved.
-  it("moves, leaves and dismisses the owner's approval across branch updates in the 1,000 seeds", () => {
+  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one or moved onto the new
+  // one when the diff moved; #180: a person's push keeps it, as a repository that never dismisses does.
+  it("moves, leaves and dismisses the owner's approval across branch updates and pushes in the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(reviews)) expect(n, `the approval ${k} 0 times`).toBeGreaterThan(0);
   });
@@ -93,26 +94,26 @@ type Edits = readonly (readonly [from: string, to: string])[];
 type Plant = readonly [name: string, file: string, edits: Edits, caught: RegExp, budget: number, first: number, also?: readonly [file: string, edits: Edits]];
 const PLANTS: readonly Plant[] = [
   ["a report accepted without checking the token (step, and the Lease fence behind it)", "core/step.ts",
-    [['j.state === "leased" && j.token === e.payload.token && ', 'j.state === "leased" && '], ["fenced: true", "fenced: false"]], /ReportTokenChecked/, 50, 5],
+    [['j.state === "leased" && j.token === e.payload.token && ', 'j.state === "leased" && '], ["fenced: true", "fenced: false"]], /ReportTokenChecked/, 50, 17],
   ["the slot granted while it is held", "core/step.ts",
-    [["Q.nextHolder(queue, holder === null ? null : String(holder.id))", "Q.nextHolder(queue, null)"]], /NoInvariantHalt|SlotShape/, 20, 5],
+    [["Q.nextHolder(queue, holder === null ? null : String(holder.id))", "Q.nextHolder(queue, null)"]], /NoInvariantHalt|SlotShape/, 20, 1],
   ["a merge called while halted (both of the executor's halt guards)", "server/effects.ts",
     [["OR (SELECT halted FROM factory WHERE id = 1) = 0", "OR 1"], ["if (halted(x)) throw new Deferred(x.clock.now());", ""]], /NoHaltBreach/, 200, 9],
   ["a review counted for a head that moved", "core/ticket.ts",
-    [['(s.jobFresh ? { ...EndJob("queued")', '(true ? { ...EndJob("queued")']], /ReviewMatchesHead|ReviewedMerge/, 200, 93],
+    [['(s.jobFresh ? { ...EndJob("queued")', '(true ? { ...EndJob("queued")']], /ReviewMatchesHead|ReviewedMerge/, 200, 78],
   ["a failed effect retried without a limit", "server/effects.ts",
-    [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 20],
+    [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 22],
   ["a merge call not pinned to the head", "server/effects.ts",
     [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
   ["the owner gate removed", "core/ticket.ts",
     [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 18],
   // One for each check #111 added, that only it catches.
   ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
-    [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 6],
+    [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 1],
   ["a review kept across another person's push (only GitHub's record sees the diff unreviewed)", "core/ticket.ts",
     [["ownerOk: false, revOk: false, pinned: false, jobFresh: false", "ownerOk: false, pinned: false, jobFresh: false"]], /^ReviewedMerge: PR #/, 20, 1],
   ["a reading applied to another ticket's PR", "core/step.ts",
-    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^AtRest/, 20, 5],
+    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^AtRest/, 20, 1],
   ["status posts never started (the drain's bound)", "server/do.ts",
     [['return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;',
       'return e.kind !== "PostStatus" && (e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity);']], /^AtRest: not settled/, 5, 1],
@@ -121,27 +122,27 @@ const PLANTS: readonly Plant[] = [
       '  if (ev.kind === "MergeAnswered" && ev.payload.outcome === "refused") throw new TypeError("planted");\n  const actor = ev.kind === "EffectFailed" ? "server" : "github";']],
     /^EffectErrors/, 20, 1],
   ["lease tokens that repeat (a dead lease's report accepted, seen by the runner)", "core/lease.ts",
-    [["next: s.next + 1", "next: s.next"]], /^NoStaleAccept/, 60, 9],
+    [["next: s.next + 1", "next: s.next"]], /^NoStaleAccept/, 60, 5],
   ["the report handler throwing a TypeError (a server error is not an injected failure)", "server/runner-api.ts",
     [['const main = job?.kind === "review"', 'if (job?.kind === "review" && req.token % 3 === 0) throw new TypeError("planted"); const main = job?.kind === "review"']],
     /^ServerError: TypeError/, 20, 1],
   // #120: budgets, faults and alerts, halt.
   ["a rework not charged", "core/ticket.ts",
-    [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 6],
+    [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 1],
   ["a CI environment retry not charged", "core/ticket.ts",
-    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 1],
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 8],
   ["a merge call or branch update that never gives up", "server/effects.ts",
     [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
-      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 5],
+      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 1],
   ["no fault ever raised", "server/faults.ts",
-    [['      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });\n', ""]], /^Faulted/, 110, 9],
+    [['      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });\n', ""]], /^Faulted/, 110, 6],
   ["every alert dropped, and counted as sent", "server/effects.ts",
     [["const { issue_number } = await x.alerts.notify(f);", "const issue_number = null;"]], /^AlertSent/, 5, 1],
   ["a fault never alerted (the raise's alert and its repeats)", "server/effects.ts",
     [["      await notify(x, e.payload.fault);\n      return null;", "      return null;"]], /^Alerted/, 15, 1,
     ["server/do.ts", [["() => this.repeatAlerts(now),", "() => undefined,"]]]],
   ["the slot granted while halted", "core/step.ts",
-    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 63,
+    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 17,
     ["core/ticket.ts", [["OwnerDone(s) && !s.halted)) return null;", "OwnerDone(s))) return null;"]]]],
   ["a lease granted while halted", "core/step.ts",
     [["need(r!.enabled && !r!.limited && !c.factory.halted);", "need(r!.enabled && !r!.limited);"]], /^HaltGates: .* granted a lease/, 10, 2],
@@ -149,29 +150,37 @@ const PLANTS: readonly Plant[] = [
   ["a heartbeat writing a logged column (caught at restart rebuild)", "server/do.ts",
     [['this.x.db.exec("UPDATE jobs SET expires_at = ? WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);',
       'this.x.db.exec("UPDATE jobs SET expires_at = ?, leased_at = COALESCE(leased_at, 0) + 1 WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);']],
-    /^RebuildIdentical: table jobs differs/, 40, 1],
+    /^RebuildIdentical: table jobs differs/, 40, 7],
   ["a LIFO merge queue (nextHolder picks newest instead of oldest)", "core/queue.ts",
     [["return holder === null ? (queue[0] ?? null) : null;", "return holder === null ? (queue[queue.length - 1] ?? null) : null;"]],
-    /^QueueOrder/, 50, 1],
+    /^QueueOrder/, 50, 3],
   ["a stale heartbeat accepted by the server", "server/do.ts",
     [['if (j === undefined || j.state !== "leased" || j.token !== token || j.runner_id !== runner || now >= deadline(j)) return false;',
       'if (j === undefined || j.runner_id !== runner) return false;']],
-    /^NoStaleAccept: .*stale heartbeat/, 40, 1],
+    /^NoStaleAccept: .*stale heartbeat/, 40, 5],
   ["a halt between MergePr's reading and its merge call (only the post-read halt guard removed)", "server/effects.ts",
     [["if (halted(x)) throw new Deferred(x.clock.now());", "/* planted */"]],
     /^NoHaltBreach/, 60, 1],
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
     [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
-    /ReviewedMerge/, 120, 1],
+    /ReviewedMerge/, 120, 3],
   // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
   ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
     [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
     /ReviewedMerge|OwnerMerge/, 50, 1],
-  // #207, #180: GitHub moving the owner's approval onto a head whose diff changed. The factory trusts any approval
-  // on the head (the adapter gives it the head's fingerprint); only the record of what the owner approved sees it.
-  // #180 closes this; the default run never makes the move.
-  ["the owner's approval moved onto a changed diff", "server/sim/github.ts",
-    [['  apiUpdateNear: "left",', '  apiUpdateNear: "moved",']], /^OwnerMerge: owner-lane PR/, 260, 18],
+  // #180: the binding removed, the stamp before it restored: any approving review GitHub reports on the head counts
+  // for the head's diff. The adversary moves an approval onto a head whose diff changed; only the record of what the
+  // owner approved sees it.
+  ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
+    [["return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r !== null && o.diff_fp !== null && r.on_head;"],
+      ["const fresh = r.on_head && (a === null || a.fp === o.diff_fp || !ids(r.id).some((i) => ids(a.id).includes(i)));", "const fresh = r.on_head;"]],
+    /^OwnerMerge: owner-lane PR/, 250, 3,
+    ["server/sim/github.ts", [["pr.owner_review.sha === pr.head_sha && pr.owner_review.submitted > pr.head_made;", "pr.owner_review.sha === pr.head_sha;"]]]],
+  // #180: the binding kept, but a review GitHub moved onto a changed diff before the factory ever saw it taken as given
+  // on the head: the adapter's check that a review was submitted after the head's commit, as the fake mirrors it, removed.
+  ["a moved review the factory never saw taken as given on the head", "server/sim/github.ts",
+    [["pr.owner_review.sha === pr.head_sha && pr.owner_review.submitted > pr.head_made;", "pr.owner_review.sha === pr.head_sha;"]],
+    /^OwnerMerge: owner-lane PR/, 700, 185],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],

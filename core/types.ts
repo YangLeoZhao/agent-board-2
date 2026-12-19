@@ -198,7 +198,7 @@ export interface TicketRow {
   diff_fp: Hash | null;
   owner_lane: boolean;
   owner_ok: boolean;
-  owner_review_sha: Sha | null;
+  owner_approval: OwnerApproval | null; // the owner's approval this ticket accepted, and for which diff
   observed_at: Ts | null;
   observed_seq: Seq | null;
   observe_due: Ts | null;
@@ -319,6 +319,12 @@ export interface ReviewResult {
   leak: boolean;
 }
 
+// An owner's approval as a ticket accepted it: the reviews (Observation.owner_review.id) and the diff's fingerprint.
+export interface OwnerApproval {
+  id: string;
+  fp: Hash;
+}
+
 // ---------------------------------------------------------------- observation (§3.8)
 
 export interface Observation {
@@ -334,7 +340,10 @@ export interface Observation {
   diff_fp: Hash | null;
   files: string[];
   owner_lane: boolean;
-  owner_review: { state: "approved"; sha: Sha; fp: Hash } | null;
+  // The code owners' reviews that approve the diff as GitHub reports them (server/github/observe.ts):
+  // `id` names them, `on_head` says GitHub reports each on the current head. No fingerprint: which diff
+  // an approval is for is the ticket's record (`owner_approval`), not GitHub's word (#180).
+  owner_review: { state: "approved"; id: string; on_head: boolean } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
 }
 
