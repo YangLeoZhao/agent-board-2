@@ -4,13 +4,14 @@
 // live ones (as server/store.test.ts checks of `loadForEvent`).
 import { expect, test } from "vitest";
 import { sha } from "../core/test/fixture.ts";
-import type { TicketId } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type TicketId } from "../core/types.ts";
 import type { Tables } from "./faults.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
 import { init, rebuild } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
-import { ENV, World } from "./test/world.ts";
+import { RunnerApi } from "./runner-api.ts";
+import { ENV, World, credential } from "./test/world.ts";
 
 // A database that keeps each statement it is given.
 class Recorder implements Sql {
@@ -294,4 +295,30 @@ test("scheduled export runs outside the 60s alarm hot path and pages its reads b
   await f.alarm();
   await f.settled();
   expect(r.log.filter(([q]) => chunkRead.test(q) || q.includes("rowid - 1"))).toEqual([]);
+});
+
+// One load per reading (#217): an applied reading loads the working set once, where a preview
+// loaded it first; and a limited runner's poll with its flag unchanged loads it not at all.
+test("an alarm loads the working set once per event it writes, and a repeated limited poll none", async () => {
+  const r = new Recorder();
+  const w = await new World(r).start();
+  await w.send("MainObserved", w.github.main, "github");
+  const t = await w.create();
+  await w.toMerge(t);
+  const loads = () => r.log.filter(([q]) => q.includes("pr = 'open' AND pr_number = ?")).length; // loadForEvent's ticket read
+  const written = w.events().length;
+  r.log = [];
+  await w.alarm();
+  const kinds = w.events().slice(written).map((e) => e.kind);
+  expect(kinds).toContain("PrObserved");
+  expect(loads()).toBe(kinds.length + 1); // and the reading of main, which changed nothing and was not written
+  const api = new RunnerApi(w.factory);
+  const poll = async () => (await api.handle(new Request("http://factory/runner/lease", {
+    method: "POST", headers: { authorization: `Bearer ${credential(1)}` },
+    body: JSON.stringify({ limited: true, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL }),
+  }))).status;
+  expect(await poll()).toBe(204);
+  r.log = [];
+  expect(await poll()).toBe(204);
+  expect(loads()).toBe(0);
 });

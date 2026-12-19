@@ -286,10 +286,15 @@ function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: Step
   return answer;
 }
 
+// What `step` makes of an event, and the state it read, decides whether it is written (applyIf).
+export type Keep = (r: StepResult, before: State) => boolean;
+class Unkept extends Error {}
+
 // Step, check and write, or throw Violation. The caller's transaction rolls it back.
-function commit(db: Sql, env: Env, e: Incoming, seq: Seq): Answer {
+function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
   const before = loadForEvent(db, env, e);
   const r = step(before, { ...e, seq } as StepEvent);
+  if (keep !== undefined && !keep(r, before)) throw new Unkept();
   const ticket = subject(e, r);
   const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects };
   for (const [name, breach] of INVARIANTS) {
@@ -323,12 +328,22 @@ export function preview(db: Sql, env: Env, e: Incoming): StepResult {
   return step(loadForEvent(db, env, e), { ...e, seq: nextSeq(db) } as StepEvent); // what `commit` will load
 }
 
-// Apply one event. A repeated `dedup` key writes nothing and gets the first answer.
-export function apply(db: Sql, env: Env, e: Incoming): Answer {
+// Apply one event, with one load: only if `keep` holds, else nothing is written and the answer is
+// null (server/observer.ts). A repeated `dedup` key writes nothing and gets the first answer.
+export function applyIf(db: Sql, env: Env, e: Incoming, keep: Keep): Answer | null {
+  try {
+    return apply(db, env, e, keep);
+  } catch (err) {
+    if (err instanceof Unkept) return null;
+    throw err;
+  }
+}
+
+export function apply(db: Sql, env: Env, e: Incoming, keep?: Keep): Answer {
   try {
     return db.transaction(() => {
       const first = e.dedup === null ? undefined : db.exec("SELECT seq, actions, rejected FROM events WHERE dedup = ?", [e.dedup])[0];
-      return first === undefined ? commit(db, env, e, nextSeq(db)) : answerOf(first);
+      return first === undefined ? commit(db, env, e, nextSeq(db), keep) : answerOf(first);
     });
   } catch (err) {
     if (!(err instanceof Violation)) throw err;

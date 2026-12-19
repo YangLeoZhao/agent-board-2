@@ -152,9 +152,8 @@ export class RunnerApi {
     protocol: number | undefined,
   ): Promise<Response> {
     this.f.seen(r.id, version);
-    // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
-    const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
-    if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
+    // Only a change of the flag is an event (`step` refuses the same flag twice): an idle poll writes and loads nothing.
+    if (row<RunnerRow>(this.f.x.db, "runners", r.id)!.limited !== limited) await this.f.submit(this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } }));
     if (r.enabled) {
       if (protocol !== RUNNER_PROTOCOL) {
         const detail = {
