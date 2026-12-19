@@ -15,6 +15,11 @@ import {
 } from "./codeowners.ts";
 import { diffFingerprint, listUnverified, EmptyCompares, type CompareFile, type CompareResponse } from "./fingerprint.ts";
 
+// Reruns a workflow run's failed jobs. Probe 09 recorded 201; any other answer is a failure.
+export async function rerunFailedJobs(auth: AppAuth, runPath: string): Promise<void> {
+  await auth.call("POST", `${runPath}/rerun-failed-jobs`, undefined, [201]);
+}
+
 export interface GitHubObserverConfig {
   readonly owner: string;
   readonly repo: string;
@@ -309,8 +314,7 @@ export class GitHubObserver {
       pendingRerun = true;
       const key = `${main_sha}:${suiteId}`;
       if (this.mainRerunTriggered.has(key)) continue;
-      const rerunPath = this.repoPath(`/actions/runs/${run.id}/rerun-failed-jobs`);
-      await this.rerunAuth.call("POST", rerunPath, undefined, [201]);
+      await rerunFailedJobs(this.rerunAuth, this.repoPath(`/actions/runs/${run.id}`));
       this.mainRerunTriggered.add(key);
     }
 

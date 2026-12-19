@@ -655,6 +655,23 @@ describe("report", () => {
     expect(w.state.factory.halted).toBe(false);
   });
 
+  test("a rework push is read from the ticket's own PR, whatever number the runner names (#216)", async () => {
+    const w = await world();
+    const a = await w.create();
+    const b = await w.create();
+    await w.approve(b);
+    await w.lease(b, 2);
+    await w.push(b); // another open PR, numbered 50 + b
+    await toReview(w, a);
+    await w.lease(a, 2);
+    await w.review(a, "changes");
+    const g = await lease(1);
+    w.github.prs.set(50 + a, { ...w.github.pr(50 + a), head_sha: sha("rework") });
+    expect(await report(g.job, g.token, pushed(sha("rework"), 50 + b))).toEqual({ accepted: true });
+    expect(w.github.calls.filter((c) => c.method === "observePr").at(-1)!.arg).toBe(50 + a);
+    expect(w.ticket(a)).toMatchObject({ pr_number: 50 + a, head_sha: sha("rework") });
+  });
+
   test("a first build whose PR is on its branch but at another commit is invalid", async () => {
     const w = await world();
     const t = await w.create();
