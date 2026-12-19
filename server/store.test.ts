@@ -8,7 +8,7 @@ import { Run, fp, initial, reading, sha } from "../core/test/fixture.ts";
 import type { EffectKind, JobRow, TicketId, TicketRow } from "../core/types.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
-import { SCHEMA, backed, dump, envOf, incoming, memory, seeded } from "./test/harness.ts";
+import { SCHEMA, backed, dump, envOf, incoming, memory, opened, seeded } from "./test/harness.ts";
 
 const StoreRun = backed(Run);
 
@@ -454,6 +454,7 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
   run.lease(live);
   const old = Number(Object.keys(run.state.tickets)[0]);
   const db = run.db;
+  opened.splice(opened.indexOf(run), 1); // rows below are made by no event: no rebuild could make them
   const cols = (table: string, skip: string[]) =>
     db.exec(`SELECT name FROM pragma_table_info('${table}')`).map((c) => c.name as string).filter((c) => !skip.includes(c)).join(", ");
   const many = (n: number) => `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`;
