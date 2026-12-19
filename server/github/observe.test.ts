@@ -176,6 +176,26 @@ describe("server/github/observe", () => {
       expect(r.owner_review).toEqual({ state: "approved", id: "4,9" });
     }
 
+    // The same, with only one of the two owners approving: a partial set, reported so the ticket sees that approval.
+    {
+      const { auth } = makeServer(
+        basePrRoutes({
+          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": { body: "/owned/ @YangLeoZhao\n/other/ @second\n" },
+          "GET /repos/o/r/compare/main000...head111": {
+            body: { behind_by: 0, files: [
+              { status: "modified", filename: "owned/a.ts", patch: "@@ -1 +1 @@\n-a\n+b" },
+              { status: "modified", filename: "other/b.ts", patch: "@@ -1 +1 @@\n-a\n+b" },
+            ] },
+          },
+          "GET /repos/o/r/pulls/42/reviews?per_page=100": {
+            body: [{ id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000" }],
+          },
+        }),
+      );
+      const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
+      expect(r.owner_review).toEqual({ state: "partial", id: "4" });
+    }
+
     // Two owners of the same path: one approval covers it, the newest. The other owner's older approval, still shown
     // by GitHub, neither spoils a fresh one nor joins an accepted one after an update.
     for (const commit_id of ["head111", "old000"]) {

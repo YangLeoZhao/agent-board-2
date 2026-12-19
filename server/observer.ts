@@ -35,12 +35,14 @@ const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "m
 
 // A reading changes something if `step` takes an action or requests an effect with
 // it, if it is the first observation of a pushed head (filling observed_at / diff_fp),
+// if it records the owner's reviews it found on a diff (#180: the first-sighting baseline),
 // or if it changes the factory row other than the time main was last seen.
 export function changes(before: FactoryRow, r: StepResult, beforeTicket?: TicketRow): boolean {
   if (r.actions.length > 0 || r.effects.length > 0) return true;
-  if (beforeTicket !== undefined && beforeTicket.observed_at === null) {
+  if (beforeTicket !== undefined) {
     const after = r.rows.tickets.find((t) => t.id === beforeTicket.id);
-    if (after !== undefined && after.observed_at !== null) return true;
+    if (after !== undefined && beforeTicket.observed_at === null && after.observed_at !== null) return true;
+    if (after !== undefined && JSON.stringify(after.owner_reviews) !== JSON.stringify(beforeTicket.owner_reviews)) return true;
   }
   return r.rows.factory !== null && JSON.stringify({ ...r.rows.factory, main_seen_at: 0 }) !== JSON.stringify({ ...before, main_seen_at: 0 });
 }

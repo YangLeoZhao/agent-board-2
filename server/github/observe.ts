@@ -244,7 +244,7 @@ export class GitHubObserver {
     const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
     const owners = ownerReviews(codeowners, files, reviews);
     const owner_review: Observation["owner_review"] =
-      owners.length === 0 ? null : { state: "approved", id: owners.sort((a, b) => a - b).join(",") };
+      owners.ids.length === 0 ? null : { state: owners.covered ? "approved" : "partial", id: owners.ids.sort((a, b) => a - b).join(",") };
 
     return {
       pr_number,
@@ -333,11 +333,16 @@ export class GitHubObserver {
   }
 }
 
-// The ids of the code owners' latest reviews that approve every owned file, or none: one per file, the newest of
-// its owners' approvals, on whatever commit GitHub reports it. Which diff it approves is the ticket's record, not
-// the commit (core/observe.ts, #180); another owner's older approval of the same path is not needed.
-function ownerReviews(codeowners: readonly CodeownersRule[], files: readonly string[], reviews: readonly GitHubReview[]): number[] {
-  if (reviews.length === 0) return [];
+// The ids of the code owners' latest approving reviews, one per owned file, the newest of its owners' approvals, on
+// whatever commit GitHub reports it, and whether they cover every owned file. Which diff they approve is the
+// ticket's record, not the commit (core/observe.ts, #180); another owner's older approval of the same path is not
+// needed. A partial set is reported too: the ticket must see every approval already showing on a diff.
+function ownerReviews(
+  codeowners: readonly CodeownersRule[],
+  files: readonly string[],
+  reviews: readonly GitHubReview[],
+): { ids: number[]; covered: boolean } {
+  if (reviews.length === 0) return { ids: [], covered: false };
 
   // Latest state-changing review per reviewer (GitHub returns chronological order; break ties by id).
   const latestByUser = new Map<string, GitHubReview>();
@@ -349,12 +354,13 @@ function ownerReviews(codeowners: readonly CodeownersRule[], files: readonly str
   }
 
   const counted = new Set<number>();
+  let covered = true;
   for (const file of files) {
     const owners = ownersForFile(codeowners, file).map(normalizeOwner);
     if (owners.length === 0) continue;
     const ids = owners.map((o) => latestByUser.get(o)).filter((r) => r?.state === "APPROVED").map((r) => r!.id);
-    if (ids.length === 0) return [];
-    counted.add(Math.max(...ids));
+    if (ids.length === 0) covered = false;
+    else counted.add(Math.max(...ids));
   }
-  return [...counted];
+  return { ids: [...counted], covered };
 }

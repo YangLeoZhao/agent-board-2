@@ -172,7 +172,7 @@ const PLANTS: readonly Plant[] = [
   // for the head's diff. The adversary moves an approval onto a head whose diff changed; only the record of what the
   // owner approved sees it.
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
-    [["return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r !== null && o.diff_fp !== null;"],
+    [["return r?.state === \"approved\" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r?.state === \"approved\" && o.diff_fp !== null;"],
       ["const fresh = later && (a === null", "const fresh = true || (a === null"]],
     /^OwnerMerge: owner-lane PR/, 250, 3,
     ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],

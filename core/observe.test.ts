@@ -81,6 +81,13 @@ describe("actionsFromReading", () => {
     // Back on the accepted diff, the accepted review counts again; a review re-submitted for it too.
     expect(on(row({ id: "7", fp: a }, { fp: a, ids: ["7"] }), { ...laneO, owner_review: review("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
     expect(on(row({ id: "7", fp: a }, seenA), { ...laneO, owner_review: review("7,9") })).toEqual([{ action: "OwnerApprove", approval: { id: "7,9", fp: a } }]);
+    // A partial set (some owned file without an approval) is never an approval, but its reviews are seen: one of them
+    // showing at a diff's first reading does not become new when another owner completes the set (Devin, round 3).
+    const partial = { state: "partial" as const, id: "7" };
+    expect(on(row(null, seenA), { ...laneO, owner_review: partial })).toEqual([]);
+    expect(on(accepted, { ...laneO, owner_review: partial })).toEqual([{ action: "OwnerRevoke" }]);
+    expect(ownerSeen(row(null, null), { ...laneO, diff_fp: b, owner_review: partial })).toEqual({ fp: b, ids: ["7"] });
+    expect(on(row(null, { fp: b, ids: ["7"] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
     // No fingerprint (an unverified or cut compare): nothing is approved, and an accepted approval ends.
     expect(on(row(null, seenA), { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([]);
     expect(on(accepted, { ...laneO, diff_fp: null, owner_review: review("7") })).toEqual([{ action: "OwnerRevoke" }]);

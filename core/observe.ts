@@ -25,7 +25,7 @@ export type Rule = (t: TicketRow, o: Observation, main: string) => ReadingAction
 // commit it reports them, and the diff is the one they were accepted for (#180).
 export function ownerStands(t: TicketRow, o: Observation): boolean {
   const r = o.owner_review, a = t.owner_reviews?.accepted ?? null;
-  return r !== null && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;
+  return r?.state === "approved" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;
 }
 
 // The approval the ticket may take: the one it accepted, if it stands; or reviews that appeared after the ticket
@@ -34,14 +34,15 @@ export function ownerStands(t: TicketRow, o: Observation): boolean {
 // fingerprint, none. Nothing here trusts GitHub's commit or time for a review.
 export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
   const r = o.owner_review, a = t.owner_reviews?.accepted ?? null, seen = t.owner_reviews?.seen ?? null;
-  if (r === null || o.diff_fp === null) return null;
+  if (r?.state !== "approved" || o.diff_fp === null) return null;
   const ids = r.id.split(",");
   const later = seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));
   const fresh = later && (a === null || a.fp === o.diff_fp || !ids.some((i) => a.id.split(",").includes(i)));
   return ownerStands(t, o) || fresh ? { id: r.id, fp: o.diff_fp } : null;
 }
 
-// The reviews a reading of a new diff on the owner lane finds already approving: the ticket's `seen`.
+// The reviews a reading of a new diff on the owner lane finds already approving, a partial set included: the
+// ticket's `seen`.
 export function ownerSeen(t: TicketRow, o: Observation): OwnerReviews["seen"] {
   const seen = t.owner_reviews?.seen ?? null;
   if (!o.owner_lane || o.diff_fp === null || seen?.fp === o.diff_fp) return seen;
