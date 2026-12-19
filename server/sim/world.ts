@@ -730,7 +730,7 @@ export async function runSeeds(
       totalMidEffectRestarts += r.midEffectRestarts;
       totalMergedByFactory += r.mergedByFactory;
       for (const [k, v] of Object.entries(r.actions)) {
-        actions[k as TicketAction] += v;
+        actions[k as TicketAction] = (actions[k as TicketAction] ?? 0) + v;
       }
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += r.compare[k];
       for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += r.reviews[k];
