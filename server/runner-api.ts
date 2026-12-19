@@ -110,11 +110,13 @@ export class RunnerApi {
     }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
     const reportReq = body as unknown as ReportRequest;
-    if (reportReq.result.leak && "sha" in reportReq.result) {
+    if (reportReq.result.leak) {
       const job = row<JobRow>(this.f.x.db, "jobs", reportReq.job);
-      if (job !== undefined && job.state === "leased" && job.token === reportReq.token &&
-          (job.kind !== "review" || reportReq.result.sha !== job.head_at_lease)) {
-        return json(400, { error: "body does not have this call's fields" });
+      if (job !== undefined && job.state === "leased" && job.token === reportReq.token) {
+        const ok = "pushed" in reportReq.result
+          ? job.kind === "build" && reportReq.result.pr_number === job.inputs.pr_number
+          : job.kind === "review" && reportReq.result.sha === job.head_at_lease;
+        if (!ok) return json(400, { error: "body does not have this call's fields" });
       }
     }
     return json(200, await this.report(r, reportReq));
@@ -259,9 +261,11 @@ export class RunnerApi {
     const first = db.exec("SELECT rejected FROM events WHERE dedup = ?", [dedup])[0];
     if (first !== undefined) return reply(first.rejected as EventRejection | null);
     const job = row<JobRow>(db, "jobs", req.job);
-    // Never store an unverified caller SHA on a leak report (e.g. a stale report after lease expiry cleared head_at_lease).
-    const res = req.result.leak && "sha" in req.result
-      ? { ...req.result, sha: job?.head_at_lease ?? "0".repeat(40) }
+    // Never store an unverified caller PR number or SHA on a leak report (e.g. a stale report after lease expiry).
+    const res = req.result.leak
+      ? ("pushed" in req.result
+        ? { ...req.result, pr_number: job?.inputs.pr_number ?? null }
+        : { ...req.result, sha: job?.head_at_lease ?? "0".repeat(40) })
       : req.result;
     const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
       kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },

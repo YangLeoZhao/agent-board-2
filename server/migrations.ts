@@ -36,7 +36,7 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    version: 3,
+    version: 4,
     description: "tickets.park_reason and jobs.outcome gain token-leak (#204)",
     statements: [
       "DROP TRIGGER tickets_park_reason_insert",

@@ -459,8 +459,8 @@ export interface GitHubGrant {
   expires: Ts;
 }
 
-// Bumped whenever the runner/server wire shape changes incompatibly (#203).
-export const RUNNER_PROTOCOL = 2;
+// Bumped whenever the runner/server wire shape or safety contract changes incompatibly (#203, #204).
+export const RUNNER_PROTOCOL = 3;
 
 export interface LeaseRequest {
   limited: boolean;

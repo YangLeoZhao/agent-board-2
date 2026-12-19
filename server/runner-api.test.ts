@@ -970,6 +970,38 @@ describe("a report with leak", () => {
     expect(w.ticket(t2)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
   });
 
+  test("rework build leak with the ticket's pr_number is accepted, parks the ticket, and pauses the runner (#204)", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const pr = w.ticket(t).pr_number!;
+    const h1 = w.ticket(t).head_sha!;
+    // Review requests changes -> rework build queued with inputs.pr_number === pr.
+    const rev = await lease(2);
+    w.github.diffs.set(`${rev.main_sha}..${h1}`, [{ path: "src/a.ts", lines: [1] }]);
+    expect(await report(rev.job, rev.token, reviewed(h1, "changes", [{ path: "src/a.ts", line: 1, text: "fix" }]), 2)).toEqual({ accepted: true });
+    const rework = await lease(1);
+    expect(rework.inputs.pr_number).toBe(pr);
+
+    // Wrong pr_number (null or another PR) is refused before storage and leaves the lease live.
+    const reportsBefore = w.events("JobReported").length;
+    for (const badPr of [null, pr + 1]) {
+      expect((await post("/runner/report", { job: rework.job, token: rework.token, result: { ...leaked(), pr_number: badPr } }, as(1))).status).toBe(400);
+      expect(w.events("JobReported")).toHaveLength(reportsBefore);
+      expect(w.state.jobs[rework.job]).toMatchObject({ state: "leased", token: rework.token, outcome: null, result: null });
+    }
+
+    // Exact rework-build leak shape sent by the real runner (pr_number === inputs.pr_number) is accepted.
+    const reworkLeak = { ...leaked(), pr_number: pr };
+    expect(await report(rework.job, rework.token, reworkLeak, 1)).toEqual({ accepted: true });
+    expect(w.state.jobs[rework.job]).toMatchObject({ state: "succeeded", outcome: "token-leak" });
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak", job_id: null });
+    expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${rework.job}`, detail: { job: rework.job, ticket: t, runner: 1 } })]);
+    const t2 = await w.create();
+    await w.approve(t2);
+    expect((await leaseTimesOut(w, 1)).status).toBe(204);
+  });
+
   test("stale review leak report after lease expiry returns stale-token without storing unverified sha (#204)", async () => {
     const w = await world();
     const t = await w.create();
@@ -1036,6 +1068,9 @@ describe("a report with leak", () => {
     expect(r2Paused.status).toBe(204);
     const r1Resumed = await post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL }, as(1));
     expect(r1Resumed.status).toBe(200);
+    const grant = r1Resumed.body as { job: number; token: number };
+    expect(grant.job).toBe(w.ticket(t3).job_id);
+    expect(w.state.jobs[grant.job]).toMatchObject({ state: "leased", runner_id: 1, token: grant.token });
   });
 
   test("is raised only from the runner holding the lease: not without a credential, not from another runner, not on a stale token", async () => {

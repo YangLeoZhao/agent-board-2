@@ -235,7 +235,7 @@ export class SimRunner {
       }
       if (r < 0.12) {
         // The runner found the model token in the session's output (#116): the server raises token-leak.
-        return { pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+        return { pushed: null, pr_number: grant.inputs.pr_number, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
       }
       if (r < 0.22) {
         return { pushed: null, pr_number: null, failed_step: "model", note: "sim model fail", usage: null, leak: false };

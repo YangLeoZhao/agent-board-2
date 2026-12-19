@@ -406,8 +406,8 @@ describe("schema migrations (#136, #165, #166)", () => {
     ).toThrow(ConstraintError);
   });
 
-  test("migration 3 upgrades a v2 database to accept token-leak park_reason and outcome (#204)", async () => {
-    const v2Schema = SCHEMA
+  test("migration 4 upgrades a v3 database to accept token-leak park_reason and outcome (#204)", async () => {
+    const v3Schema = SCHEMA
       .replaceAll(
         "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')",
         "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
@@ -416,11 +416,15 @@ describe("schema migrations (#136, #165, #166)", () => {
         "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')",
         "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')",
       );
-    expect(v2Schema).not.toBe(SCHEMA);
+    expect(v3Schema).not.toBe(SCHEMA);
     const db = memory();
-    const v2Migrations = MIGRATIONS.filter((m) => m.version <= 2);
-    await makeFactory(db, v2Schema, v2Migrations).start();
-    expect(currentVersion(db)).toBe(2);
+    const v3Migrations = MIGRATIONS.filter((m) => m.version <= 3);
+    await makeFactory(db, v3Schema, v3Migrations).start();
+    // Simulate a database already stamped at migration 3 (PR #223) before migration 4 runs.
+    if (currentVersion(db) < 3) {
+      db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (3, 1000)");
+    }
+    expect(currentVersion(db)).toBe(3);
 
     db.exec(
       "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)",

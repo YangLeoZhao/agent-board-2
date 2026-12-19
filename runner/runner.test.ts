@@ -8,6 +8,7 @@ import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
+import { isSealedLeak } from "../core/step.ts";
 import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
@@ -1614,6 +1615,15 @@ describe("the model account", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
   }, T);
 
+  test("a rework build leak carries the ticket's pr_number and satisfies isSealedLeak (#204) [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "x.txt": "x\n" });
+    w.grant("build", { write: { "src/b.ts": `export const x = "${FAKE}";\n` }, result: "done" }, { pr_number: 57, head_at_lease: head });
+    await runLocal(w, { runner: leaky(w) });
+    expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(isSealedLeak(w.result)).toBe(true);
+  }, T);
+
   test("re-reads token_file at each job start and uses that same token for the job and its search (#204) [local]", async () => {
     const w = await world();
     const oldToken = `sk-ant-oat01-${"o".repeat(80)}`;
@@ -1627,19 +1637,24 @@ describe("the model account", () => {
       const len = origPush(...items);
       if (len === 1) {
         writeFileSync(token_file, `${newToken}\n`, { mode: 0o600 });
-        // After rotating token_file, show: "env" puts the job's own model token into the note;
-        // catching it proves both that the job received newToken and that the search used newToken.
-        w.grant("build", { show: "env", write: { "src/b.ts": `${oldToken}\n` } }, { job: 41, token: 92 });
+        // Job 2 writes ONLY newToken (never oldToken): catching it fails if runOnce did not re-read token_file for its search.
+        w.grant("build", { write: { "src/b.ts": `${newToken}\n` } }, { job: 41, token: 92 });
       }
-      if (len === 2) resolveDone();
+      if (len === 2) {
+        // Job 3 uses show: "env" alone: catching it (while search uses newToken) proves the agent also received newToken.
+        w.grant("build", { show: "env" }, { job: 42, token: 93 });
+      }
+      if (len === 3) resolveDone();
       return len;
     };
     await runLocal(w, { runner: { token_file }, until: done });
-    expect(w.reports).toHaveLength(2);
+    expect(w.reports).toHaveLength(3);
     expect(w.reports[0]).toMatchObject({ failed_step: null, leak: false });
     expect(w.reports[1]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(w.reports[2]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
     expect(JSON.stringify(w.reports)).not.toContain(newToken);
-  }, 2 * T);
+    expect(JSON.stringify(w.reports)).not.toContain(oldToken);
+  }, 3 * T);
 
   describe("start-up", () => {
     async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {

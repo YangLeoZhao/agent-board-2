@@ -435,6 +435,11 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && isHalted() && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
           await pollHalted(sr);
+        } else if (!sr.limited && runnerPaused(sr.id) && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
+          await pollHalted(sr);
+          if (sr.active !== null || runnerHasLeasedJob(sr.id)) {
+            fail(seed, at.step, "PausedLease", `paused runner ${sr.id} received a lease before its token-leak fault was acknowledged`);
+          }
         }
       } else if (sub < 0.74 && sr.active !== null) {
         await sr.finish(runnerApi);
