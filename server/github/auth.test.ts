@@ -74,6 +74,31 @@ describe("server/github/auth", () => {
     expect(h.get("accept")).toBe("application/vnd.github+json");
   });
 
+  test("request runs beforeSend after its own token lookup, refresh included, and a throw from it sends nothing (#216)", async () => {
+    let now = Date.parse("2026-12-08T00:00:00Z");
+    let mints = 0;
+    const sent: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/access_tokens")) {
+        mints++;
+        return jsonResponse({ token: `ghs_tok_${mints}`, expires_at: new Date(now + 60 * 60_000).toISOString() }, 201);
+      }
+      sent.push(url);
+      return jsonResponse({ ok: true });
+    };
+    const auth = new AppAuth({ appId: "100", installationId: "42", privateKeyPem: privateKey }, { api: "https://api.example", clock: { now: () => now }, fetch: fakeFetch });
+    await auth.token();
+    now += 55 * 60_000; // the cached token is now inside the refresh margin
+    const halted = new Error("halted");
+    const beforeSend = () => {
+      expect(mints).toBe(2);
+      throw halted;
+    };
+    await expect(auth.request("POST", "/repos/o/r/merges", {}, { beforeSend })).rejects.toBe(halted);
+    expect(sent).toEqual([]);
+  });
+
   test("mint(scope) sends scope and does not overwrite the cached token", async () => {
     const now = Date.parse("2026-12-08T00:00:00Z");
     const bodies: unknown[] = [];
