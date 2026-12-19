@@ -268,6 +268,9 @@ export class SimRunner {
     const sha = grant.head_at_lease!;
     if (!forceSuccess) {
       const r = this.rng.next();
+      if (r < 0.02) {
+        return { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+      }
       if (r < 0.14) {
         const step = this.rng.pick(["clone", "model", "account"] as const);
         return { sha, verdict: null, findings: [], failed_step: step, note: `sim review ${step}`, usage: null, leak: false };

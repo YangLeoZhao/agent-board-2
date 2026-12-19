@@ -1614,6 +1614,33 @@ describe("the model account", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
   }, T);
 
+  test("re-reads token_file at each job start and uses that same token for the job and its search (#204) [local]", async () => {
+    const w = await world();
+    const oldToken = `sk-ant-oat01-${"o".repeat(80)}`;
+    const newToken = `sk-ant-oat01-${"n".repeat(80)}`;
+    const { token_file } = leaky(w, oldToken);
+    w.grant("build", { write: { "src/a.ts": "ok\n" } });
+    const origPush = w.reports.push.bind(w.reports);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => { resolveDone = r; });
+    w.reports.push = (...items) => {
+      const len = origPush(...items);
+      if (len === 1) {
+        writeFileSync(token_file, `${newToken}\n`, { mode: 0o600 });
+        // After rotating token_file, show: "env" puts the job's own model token into the note;
+        // catching it proves both that the job received newToken and that the search used newToken.
+        w.grant("build", { show: "env", write: { "src/b.ts": `${oldToken}\n` } }, { job: 41, token: 92 });
+      }
+      if (len === 2) resolveDone();
+      return len;
+    };
+    await runLocal(w, { runner: { token_file }, until: done });
+    expect(w.reports).toHaveLength(2);
+    expect(w.reports[0]).toMatchObject({ failed_step: null, leak: false });
+    expect(w.reports[1]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(JSON.stringify(w.reports)).not.toContain(newToken);
+  }, 2 * T);
+
   describe("start-up", () => {
     async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {
       const os = new FakeOs();
