@@ -72,13 +72,15 @@ const COMMANDS: readonly Command[] = [
 
 // The answer to the command logged at `seq`.
 function answer(db: Sql, seq: Seq): Response {
-  const e = db.exec("SELECT kind, ticket_id, payload, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
+  const e = db.exec("SELECT kind, ticket_id, payload, actions, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
   const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
   if (e.rejected !== null) {
     const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
     return json(409, { seq, rejected: e.rejected, why: stood === null ? null : ownerRefusal(event, stood) });
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
+  // A halt of a factory already halted is logged and changes nothing (core/step.ts): its reason stays.
+  if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: nothing changed" });
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }
@@ -194,6 +196,22 @@ async function fresh(f: Factory, actor: Actor, req: Request): Promise<Response> 
   }
 }
 
+// ------------------------------------------------------------------ an import
+
+// GET ?prefix=: what an import would load, the phrase to type, and why it would refuse now.
+// POST {prefix, confirm}: the import (server/import.ts) into this factory, empty. A refusal is a 409.
+async function load(f: Factory, actor: Actor, req: Request, prefix: string | null): Promise<Response> {
+  if (req.method === "GET") return json(200, await f.importPlan(prefix ?? ""));
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  try {
+    return json(200, await f.importHistory(actor, body.prefix, body.confirm));
+  } catch (err) {
+    if (err instanceof Refused) return json(409, { refused: err.refusals });
+    throw err;
+  }
+}
+
 // ------------------------------------------------------------------ the door
 
 async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
@@ -222,6 +240,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
+  if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
   if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
   for (const c of COMMANDS) {

@@ -6,10 +6,11 @@ import type {
   FactoryRow, FaultRow, Phase, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
 import { ANSWER_BACKOFF_S, BACKOFF_S } from "../effects.ts";
-import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot } from "../export.ts";
+import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, type Manifest } from "../export.ts";
+import { dropCopies, importHistory, importPhrase, restoredNote } from "../import.ts";
 import type { Sql, SqlRow, SqlValue } from "../sql.ts";
 import {
-  applyUnlogged, byId, factoryRow, init, preview, readUnlogged, replayLoggedEvents, type Env, type Incoming, type LoggedEventRow,
+  apply, applyUnlogged, byId, factoryRow, init, preview, readUnlogged, replayLoggedEvents, type Env, type Incoming, type LoggedEventRow,
 } from "../store.ts";
 import { MemoryBucket } from "../test/bucket.ts";
 import type { SimGitHub } from "./github.ts";
@@ -647,6 +648,21 @@ export class SnapshotChecker {
     const refused = await exportSnapshot(wiped, this.bucket, now, this.size).then(() => null, (err: Error) => err.name);
     if (refused !== "ForeignHistory" || JSON.stringify([...this.bucket.objects]) !== kept) fail(seed, -1, "SnapshotForeign", `an export from an empty database was not refused (${String(refused)}), or changed the bucket`);
     if (dumpAll((await this.restored(seed, -1)).db) !== this.published) fail(seed, -1, "SnapshotForeign", "the backup does not restore whole after an export from an empty database");
+    // The import (server/import.ts) into that empty factory: a restart at a random piece leaves it
+    // empty; then it gives the backup, its running effects pending, and Halted through `step`.
+    const empty = dumpAll(wiped);
+    const ctx = { recovery: { factoryRefs: async () => [], openAlerts: async () => [] }, db: wiped, env: this.env, schema: this.schema, config_hash: factoryRow(db).config_hash, bucket: this.bucket };
+    const m = JSON.parse((await this.bucket.get(MANIFEST_KEY))!) as Manifest;
+    const confirm = importPhrase(this.env.config.repo.name, "", m);
+    const cut = this.rng.int(m.chunks.length + 1) - 1;
+    const restart = await importHistory({ ...ctx, fail: (i) => { if (i === cut) throw new Error("restart"); } }, "owner:cli", "", confirm, now).then(() => null, (err: Error) => err.message);
+    dropCopies(wiped); // the object's start
+    if (restart === null || dumpAll(wiped) !== empty) fail(seed, -1, "SnapshotImport", `an import cut at piece ${cut} did not leave the factory empty (${String(restart)})`);
+    const done = await importHistory(ctx, "owner:cli", "", confirm, now).catch((err: Error) => fail(seed, -1, "SnapshotImport", `the import refused: ${err.message}`));
+    const { db: want } = await this.restored(seed, -1);
+    want.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
+    apply(want, this.env, { ts: now, actor: "owner:cli", ticket_id: null, dedup: null, kind: "Halted", payload: { reason: "owner", note: restoredNote("", m) } });
+    if (done.seq !== m.seq + 1 || dumpAll(wiped) !== dumpAll(want)) fail(seed, -1, "SnapshotImport", "the import differs from the backup and its Halted event");
     const { db: from, seq } = this.first!;
     const tail = db.exec("SELECT * FROM events WHERE seq > ? ORDER BY seq", [seq]) as unknown as LoggedEventRow[];
     replayLoggedEvents(from, this.env, tail);

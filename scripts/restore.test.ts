@@ -64,6 +64,16 @@ test("the drill: an export restores into a new SQLite file with every table, che
   expect(dumpAll(nodeSql(new DatabaseSync(join(dir, "file:named.sqlite"))))).toBe(dumpAll(w.db));
   expect(existsSync(join(dir, "named.sqlite"))).toBe(false);
 
+  // The same export through the import (server/import.ts), into an empty factory: the file's rows, then Halted.
+  const into = new World();
+  await into.restart(into.db, bucket).start();
+  const done = await into.factory.importHistory("owner:cli", "", (await into.factory.importPlan("")).confirm);
+  expect(done).toMatchObject({ seq: m.seq + 1, restored: m.seq });
+  const rows = (d: typeof db) => new Map(JSON.parse(dumpAll(d)).slice(0, -1) as [string, unknown[]][]);
+  const [got, want] = [rows(into.db), rows(db)];
+  expect(got.get("events")!.slice(0, -1)).toEqual(want.get("events"));
+  for (const t of want.keys()) if (t !== "events" && t !== "factory") expect(got.get(t)).toEqual(want.get(t));
+
   // Nothing is overwritten; a bad export writes no file.
   expect(restore(from, file)).toMatchObject({ status: 1, out: expect.stringContaining("exists: name a new file") });
   const chunk = join(from, `chunks/${m.chunks.find((c) => c.table === "tickets")!.sha256}.ndjson`);

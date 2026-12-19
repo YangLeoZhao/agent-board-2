@@ -63,7 +63,7 @@ describe("a repeated dedup key", () => {
     const before = dump(db);
     expect(apply(db, envOf(s), halted("d1", "baseline"))).toEqual(first);
     expect(dump(db)).toBe(before);
-    expect(apply(db, envOf(s), halted("d2", "owner"))).toEqual({ seq: 2, actions: [], rejected: "not-enabled" });
+    expect(apply(db, envOf(s), halted("d2", "baseline"))).toEqual({ seq: 2, actions: [], rejected: "not-enabled" }); // a new key is a new event (an owner's second halt is taken: #211)
   });
 
   test("gets a first rejection again", () => {

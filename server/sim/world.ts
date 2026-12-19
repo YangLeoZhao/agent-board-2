@@ -117,6 +117,7 @@ export interface SimOptions {
   steps?: number | undefined;
   drainSteps?: number | undefined;
   onStep?: ((step: number, handle: SimStepHandle) => Promise<void>) | undefined;
+  onEnd?: ((db: Sql) => Promise<void>) | undefined; // the end state, after every check
 }
 
 export interface SeedResult {
@@ -689,6 +690,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
   checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory, rebuildChecker);
   await snapshots.end(seed, rawDb, clock.now());
+  await opts.onEnd?.(rawDb);
 
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);

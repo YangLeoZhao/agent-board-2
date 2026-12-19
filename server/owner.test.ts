@@ -179,13 +179,18 @@ describe("each refusal of the owner's commands is answered and recorded", () => 
     await refused(w, "POST", `/tickets/${t}/archive`, {}, "not-enabled", "phase", t);
   });
 
-  test("POST /factory/halt: 409 if already halted. POST /factory/resume: 409 if not halted", async () => {
+  test("POST /factory/halt again: taken, nothing changed, and said so (Leo, #211). POST /factory/resume: 409 if not halted", async () => {
     const w = await world();
     await refused(w, "POST", "/factory/resume", {}, "not-enabled", null, null);
     expect((await call(w, "POST", "/factory/halt", { body: { note: "lunch" } })).status).toBe(200);
     expect(lastEvent(w).payload).toEqual({ reason: "owner", note: "lunch" });
-    await refused(w, "POST", "/factory/halt", {}, "not-enabled", null, null);
+    const halted = lastEvent(w).seq;
+    const again = await call(w, "POST", "/factory/halt", { key: "halt-again", body: { note: "still" } });
+    expect([again.status, again.body]).toEqual([200, { seq: halted + 1, already: "the factory was already halted: nothing changed" }]);
+    // Read back from its event: the same key after a resume gets the same answer.
     expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
+    const retried = await call(w, "POST", "/factory/halt", { key: "halt-again", body: { note: "still" } });
+    expect([retried.status, retried.body]).toEqual([again.status, again.body]);
     expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
     expect(lastEvent(w).payload).toEqual({ reason: "owner", note: null });
   });

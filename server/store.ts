@@ -376,6 +376,10 @@ export function apply(db: Sql, env: Env, e: Incoming): Answer {
   }
 }
 
+// One event inside the caller's transaction (the import's last, server/import.ts): `step`, the
+// invariants and the write, or a throw that rolls the whole transaction back.
+export const applyInside = (db: Sql, env: Env, e: Incoming): Answer => commit(db, env, e, nextSeq(db));
+
 // Record an event as rejected for an invariant. An InvariantViolated that could
 // not be applied halts the factory by a direct write.
 function refuse(db: Sql, e: Incoming, seq: Seq): void {

@@ -827,6 +827,10 @@ function apply(c: Ctx): void {
       need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));
       break;
     case "Halted":
+      // The owner's halt of a factory already halted is logged and changes nothing: the halt, its
+      // reason and halt_seq stay (no spec action). The import's halt of a restored, halted factory
+      // is one (server/import.ts, issue #211).
+      if (c.factory.halted && e.payload.reason === "owner") return;
       need(c.factoryAction("Halt", e.payload.reason));
       return;
     case "InvariantViolated":
