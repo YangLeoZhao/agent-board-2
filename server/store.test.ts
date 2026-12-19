@@ -6,7 +6,7 @@ import { step, type NewEffect, type State, type StepEvent } from "../core/step.t
 import { events, prng, type Rng } from "../core/test/events.ts";
 import { Run, fp, initial, reading, sha } from "../core/test/fixture.ts";
 import type { EffectKind, JobRow, TicketId, TicketRow } from "../core/types.ts";
-import type { SqlValue } from "./sql.ts";
+import type { Sql, SqlValue } from "./sql.ts";
 import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
 import { SCHEMA, backed, dump, envOf, incoming, memory, seeded } from "./test/harness.ts";
 
@@ -491,4 +491,15 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
       }
     }
   }
+});
+
+// Small statements (#217): the next ids are one statement, and the event's config_hash is the factory
+// row the transition loaded. An owner's event cost 15 statements before.
+test("an owner's event costs at most nine statements", () => {
+  const run = new StoreRun();
+  const t = run.create();
+  let n = 0;
+  const counted: Sql = { ...run.db, exec: (q, p) => (n++, run.db.exec(q, p)) };
+  apply(counted, envOf(run.state), { ts: run.ts + 1, actor: "owner:leo", ticket_id: null, dedup: null, kind: "TicketEdited", payload: { ticket: t, version: 1, title: "x", body: "y" } });
+  expect(n).toBeLessThanOrEqual(9);
 });

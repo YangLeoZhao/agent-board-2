@@ -92,18 +92,15 @@ export function byId<R extends { id: number }>(db: Sql, table: Table, where = ""
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
-const nextId = (db: Sql, table: Table): number => db.exec(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`)[0]!.n as number;
-
-// The next id of each kind of row. A history started afresh resumes each count where its
-// first event says (HistoryStarted): the old history's ids stay unique in the world.
+// The next id of each kind of row, in one statement. A history started afresh resumes each count where
+// its first event says (HistoryStarted): the old history's ids stay unique in the world.
 function nextIds(db: Sql): State["next"] {
-  const first = db.exec("SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL")[0];
-  const floor = first === undefined ? null : (JSON.parse(first.payload as string) as EventPayloads["HistoryStarted"]).next;
-  const at = (table: Table, from: number | undefined) => Math.max(nextId(db, table), from ?? 1);
-  return {
-    ticket: at("tickets", floor?.ticket), job: at("jobs", floor?.job), effect: at("effects", floor?.effect),
-    fault: at("faults", floor?.fault), runner: nextId(db, "runners"),
-  };
+  const next = (table: Table) => `(SELECT COALESCE(MAX(id), 0) + 1 FROM ${table})`;
+  const at = (table: Table, kind: string) =>
+    `MAX(${next(table)}, COALESCE((SELECT json_extract(payload, '$.next.${kind}') FROM first), 1)) AS ${kind}`;
+  const r = db.exec(`WITH first AS (SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL)
+    SELECT ${at("tickets", "ticket")}, ${at("jobs", "job")}, ${at("effects", "effect")}, ${at("faults", "fault")}, ${next("runners")} AS runner`)[0]!;
+  return { ticket: r.ticket as number, job: r.job as number, effect: r.effect as number, fault: r.fault as number, runner: r.runner as number };
 }
 const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
 
@@ -273,7 +270,8 @@ function subject(e: Incoming, r: StepResult): TicketId | null {
 
 // `ticket_after` is the ticket as the event left it: changed, or as it stood when `step`
 // refused the event, so that why it was refused can be named again later (ownerRefusal).
-function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null): Answer {
+// `config_hash` is the factory row's, as `commit` loaded it, or read here.
+function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null, configHash?: string): Answer {
   const lease = r?.trace.find((a) => a.spec === "Lease");
   const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invariant" : r.rejected };
   const stood = r !== null && r.rejected !== null && ticket !== null ? row<TicketRow>(db, "tickets", ticket) : undefined;
@@ -281,7 +279,7 @@ function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: Step
     seq, ts: e.ts, kind: e.kind, actor: e.actor, ticket_id: ticket, job_id: lease?.spec === "Lease" ? lease.job : null,
     dedup: e.dedup, payload: e.payload, actions: answer.actions, rejected: answer.rejected,
     ticket_after: stood ?? r?.rows.tickets.find((t) => t.id === ticket) ?? null,
-    config_hash: (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
+    config_hash: configHash ?? (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
   });
   return answer;
 }
@@ -311,7 +309,7 @@ function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
     }
     // `one_slot` is checked at each statement: a ticket giving up the slot is written before one taking it.
     for (const row of [...r.rows.tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
-    return record(db, e, seq, ticket, r);
+    return record(db, e, seq, ticket, r, before.factory.config_hash);
   } catch (err) {
     if (err instanceof ConstraintError) throw new Violation("constraint", ticket);
     throw err;
