@@ -194,6 +194,28 @@ describe("server/github/observe", () => {
       expect(r.owner_review).toEqual({ state: "approved", id: "4,9", on_head: false });
     }
 
+    // Two owners of the same path: one approval given on the head covers it, and the other's older approval, still
+    // shown by GitHub, is left out rather than spoiling it. Without one given on the head, both name the approval.
+    for (const [second, expected] of [
+      [{ commit_id: "head111", submitted_at: "2026-12-01T11:00:00Z" }, { state: "approved", id: "9", on_head: true }],
+      [{ commit_id: "old000", submitted_at: "2026-11-30T12:00:00Z" }, { state: "approved", id: "4,9", on_head: false }],
+    ] as const) {
+      const { auth } = makeServer(
+        basePrRoutes({
+          "GET /repos/o/r/contents/.github/CODEOWNERS?ref=main000": { body: "/owned/ @YangLeoZhao @second\n" },
+          "GET /repos/o/r/compare/main000...head111": ownedCompare,
+          "GET /repos/o/r/pulls/42/reviews?per_page=100": {
+            body: [
+              { id: 4, user: { login: "YangLeoZhao" }, state: "APPROVED", commit_id: "old000", submitted_at: "2026-11-30T11:00:00Z" },
+              { id: 9, user: { login: "second" }, state: "APPROVED", ...second },
+            ],
+          },
+        }),
+      );
+      const r = await new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] }).observePr(42);
+      expect(r.owner_review).toEqual(expected);
+    }
+
     // Renaming a file out of .github/ still counts as owner-lane and requires owner review (#121).
     {
       const { auth } = makeServer(

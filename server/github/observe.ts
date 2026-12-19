@@ -183,12 +183,14 @@ export class GitHubObserver {
     return [...body.statuses];
   }
 
-  // Each review was submitted after the head's commit was made: so it was given on this head, not moved
-  // onto it by GitHub from an earlier one (#180). No date to compare: not on the head.
-  private async submittedAfter(head: Sha, reviews: readonly GitHubReview[]): Promise<boolean> {
+  // The approvals given on this head: GitHub reports them on it, and they were submitted after its commit was
+  // made, so not moved onto it from an earlier one (#180). No date to compare: not given on it.
+  private async givenOnHead(head: Sha, reviews: readonly GitHubReview[]): Promise<Set<number>> {
+    const on = reviews.filter((r) => r.state === "APPROVED" && r.commit_id === head);
+    if (on.length === 0) return new Set();
     const path = this.repoPath(`/commits/${encodeURIComponent(head)}`);
     const made = Date.parse((await this.auth.call<GitHubCommitDate>("GET", path))?.commit?.committer?.date ?? "");
-    return reviews.every((r) => Date.parse(r.submitted_at ?? "") > made);
+    return new Set(on.filter((r) => Date.parse(r.submitted_at ?? "") > made).map((r) => r.id));
   }
 
   private async readReviews(prNumber: number): Promise<GitHubReview[]> {
@@ -255,11 +257,12 @@ export class GitHubObserver {
     const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
     // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
     const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
-    const owners = ownerReviews(codeowners, files, reviews);
+    const given = await this.givenOnHead(head_sha, reviews);
+    const owners = ownerReviews(codeowners, files, reviews, given);
     const owner_review: Observation["owner_review"] = owners.length === 0 ? null : {
       state: "approved",
       id: owners.map((r) => r.id).sort((a, b) => a - b).join(","),
-      on_head: owners.every((r) => r.commit_id === head_sha) && (await this.submittedAfter(head_sha, owners)),
+      on_head: owners.every((r) => given.has(r.id)),
     };
 
     return {
@@ -350,11 +353,13 @@ export class GitHubObserver {
 }
 
 // The code owners' latest reviews that approve every owned file, on whatever commit GitHub reports them, or
-// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180).
+// none: which diff they approve is the ticket's record, not the commit (core/observe.ts, #180). For each file,
+// the approvals given on the head if any: another owner's older approval of the same path is not needed.
 function ownerReviews(
   codeowners: readonly CodeownersRule[],
   files: readonly string[],
   reviews: readonly GitHubReview[],
+  given: ReadonlySet<number>,
 ): GitHubReview[] {
   if (reviews.length === 0) return [];
 
@@ -372,9 +377,10 @@ function ownerReviews(
   for (const file of files) {
     const owners = ownersForFile(codeowners, file).map(normalizeOwner);
     if (owners.length === 0) continue;
-    const by = owners.filter((o) => approving.has(o));
+    const by = owners.filter((o) => approving.has(o)).map((o) => approving.get(o)!);
     if (by.length === 0) return [];
-    for (const o of by) counted.set(approving.get(o)!.id, approving.get(o)!);
+    const onHead = by.filter((r) => given.has(r.id));
+    for (const r of onHead.length > 0 ? onHead : by) counted.set(r.id, r);
   }
   return [...counted.values()];
 }
