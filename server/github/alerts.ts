@@ -40,9 +40,13 @@ const STRUCTURED_KEYS: readonly string[] = [
   "pr",
   "merge_sha",
   "phase",
-  "runner_hash",
-  "server_hash",
-  "job_hash",
+  "runner_config_hash",
+  "server_config_hash",
+  "job_config_hash",
+  "runner_protocol",
+  "server_protocol",
+  "runner_version",
+  "server_commit",
   "error",
 ];
 

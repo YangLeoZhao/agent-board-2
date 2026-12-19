@@ -808,6 +808,27 @@ describe("a call that never settles, or work that throws, stops nothing else", (
     expect(faults().map((f) => f.resolved_seq !== null)).toEqual([true]); // resolved, and not raised again
   });
 
+  test("an acknowledgement that cannot be recorded is thrown by the next alarm, not dropped (#216)", async () => {
+    const [w] = await world();
+    const failing: Sql = {
+      exec: (q, p) => {
+        if (q.startsWith("INSERT INTO events") && p?.includes("FaultAcked")) throw new Error("disk full");
+        return w.db.exec(q, p);
+      },
+      iterate: (q, p) => w.db.iterate(q, p),
+      transaction: (fn) => w.db.transaction(fn),
+    };
+    w.restart(failing);
+    await w.factory.start();
+    await w.send("FaultRaised", { class: "stuck", subject: "T1", detail: {} }, "server");
+    await w.alarm(); // its alert opens an issue
+    for (const issue of w.alerts.issues.values()) issue.open = false;
+    w.clock.advance(ENV.config.timers.sweep_active_s * S);
+    const err = await w.alarm().catch((e: unknown) => e); // the sweep reads the issue closed, and the write fails
+    expect(err).toBeInstanceOf(AggregateError);
+    expect((err as AggregateError).errors.map((e: Error) => e.message)).toEqual(["disk full"]);
+  });
+
   test("a rejected event does not count as the ticket's event: it is still stuck", async () => {
     const [w, t] = await world();
     await w.approve(t); // build, with no runner to take the job

@@ -87,8 +87,9 @@ export class FakeGitHub implements GitHubPort {
     return { outcome: "merged" as const, merge_sha: merged.merge_sha, observation: null };
   }
 
-  async updateBranch(p: EffectPayloads["UpdateBranch"]) {
-    await this.enter("updateBranch", p);
+  async updateBranch(p: EffectPayloads["UpdateBranch"], beforeWrite?: () => void) {
+    await this.enter("updateBranch", p); // the reading: a gate holds it
+    beforeWrite?.();
     const o = this.pr(this.byBranch(p.ticket));
     const a = this.branch ?? { outcome: "updated" as const, sha: sha(`update-${p.head_sha}`) };
     if (a.outcome === "updated") this.prs.set(o.pr_number, { ...o, head_sha: a.sha!, behind_by: 0, main_sha: p.main_sha, ci: { sha: a.sha!, state: "pending", runs: [] } });

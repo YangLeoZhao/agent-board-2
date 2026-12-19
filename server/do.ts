@@ -326,7 +326,9 @@ export class Factory {
       this.checkingAcks.add(f.id);
       this.spawn(async () => {
         try {
-          if (await this.x.alerts.isClosed(f.issue_number!)) {
+          // A failed issue read is retried on the next sweep; a failure to record the acknowledgement is not swallowed.
+          const closed = await this.x.alerts.isClosed(f.issue_number!).catch(() => false);
+          if (closed) {
             apply(this.x.db, this.x.env, {
               ts: this.now(),
               actor: "github",
@@ -336,8 +338,6 @@ export class Factory {
               payload: { fault: f.id },
             });
           }
-        } catch {
-          // A failed issue read is retried on the next sweep.
         } finally {
           this.checkingAcks.delete(f.id);
         }

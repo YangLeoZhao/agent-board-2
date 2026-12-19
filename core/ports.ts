@@ -27,7 +27,8 @@ export interface GitHubPort {
   // again (issue 11), for the observer's reading and ProbeMain's alike.
   observeMain(): Promise<EventPayloads["MainObserved"]>;
   mergePr(effect: EffectPayloads["MergePr"]): Promise<Answer<"MergeAnswered">>;
-  updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<Answer<"BranchAnswered">>;
+  // `beforeWrite` runs after the adapter's reading and before its write; a throw from it stops the write.
+  updateBranch(effect: EffectPayloads["UpdateBranch"], beforeWrite?: () => void): Promise<Answer<"BranchAnswered">>;
   rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void>;
   postStatus(effect: EffectPayloads["PostStatus"]): Promise<void>;
   // The files `head` changes against its merge base with `base`, each with the lines it adds:

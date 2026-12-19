@@ -160,6 +160,8 @@ const PLANTS: readonly Plant[] = [
   ["a halt between MergePr's reading and its merge call (only the post-read halt guard removed)", "server/effects.ts",
     [["if (halted(x)) throw new Deferred(x.clock.now());", "/* planted */"]],
     /^NoHaltBreach/, 60, 1],
+  ["a halt between UpdateBranch's reading and its write (only the update's guard removed)", "server/effects.ts",
+    [["if (!halted(x)) return;", "return;"]], /^NoHaltBreach: updateBranch/, 60, 1],
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
     [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
     /ReviewedMerge/, 120, 1],

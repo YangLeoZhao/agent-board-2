@@ -23,7 +23,7 @@ import type {
   TicketId,
 } from "../../core/types.ts";
 import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
-import { GitHubObserver } from "./observe.ts";
+import { GitHubObserver, rerunFailedJobs } from "./observe.ts";
 
 export { parseDiffChangedLines };
 
@@ -268,7 +268,7 @@ export class GitHubAdapter implements GitHubPort {
   // while still answering `updated` on a lost-response retry whose merge commit is already at HEAD.
   // 201 -> updated (new merge commit); 204 -> updated ("nothing to merge", safe on retry);
   // 409 -> conflict; 404/422 -> error; rate-limit 403/429/5xx/network -> reject for retry.
-  async updateBranch(effect: EffectPayloads["UpdateBranch"]): Promise<BranchAnswer> {
+  async updateBranch(effect: EffectPayloads["UpdateBranch"], beforeWrite?: () => void): Promise<BranchAnswer> {
     const prNum = this.requirePrNumber(effect.ticket, "updateBranch");
     const before = await this.observePr(prNum);
     if (before.state !== "open" || before.merged) {
@@ -291,6 +291,7 @@ export class GitHubAdapter implements GitHubPort {
       return { outcome: "error", sha: null, observation: before };
     }
 
+    beforeWrite?.();
     const mergePath = this.repoPath("/merges");
     const res = await this.builderAuth.request<{ sha?: unknown }>("POST", mergePath, {
       base: effect.branch,
@@ -427,7 +428,7 @@ export class GitHubAdapter implements GitHubPort {
         running++;
         continue;
       }
-      await this.reviewerAuth.call("POST", this.repoPath(`/actions/runs/${wf.id}/rerun-failed-jobs`), undefined, [201, 202, 204]);
+      await rerunFailedJobs(this.reviewerAuth, this.repoPath(`/actions/runs/${wf.id}`));
       reran++;
     }
     if (reran === 0 && running === 0) {

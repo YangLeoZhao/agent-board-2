@@ -155,6 +155,16 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(mock.issues[1]!.comments[0]).toContain("@YangLeoZhao");
   });
 
+  test("a config-mismatch alert shows every field its fault carries, and still no unlisted one (#216)", () => {
+    const detail = {
+      runner: 1, job: 2, reason: "protocol-mismatch", runner_protocol: 1, server_protocol: 2, runner_version: "a".repeat(40), server_commit: "b".repeat(40),
+      runner_config_hash: "c".repeat(64), server_config_hash: "d".repeat(64), job_config_hash: "e".repeat(64),
+    };
+    const body = formatFaultBody(sampleFault({ class: "config-mismatch", subject: "R1", detail: { ...detail, unlisted: "UNLISTED" } }), "");
+    for (const [k, v] of Object.entries(detail)) expect(body).toContain(`- ${k}: \`${v}\``);
+    expect(body).not.toContain("UNLISTED");
+  });
+
   test("only model-account faults include fenced code-block note; mentions, links, HTML, and backticks stay inert (M1)", () => {
     const parkedBody = formatFaultBody(
       sampleFault({ detail: { ticket: 1, reason: "budget-work", note: "SECRET MODEL OUTPUT" } }),

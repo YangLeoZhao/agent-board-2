@@ -46,6 +46,7 @@ class MockGitHubHttp {
   mergeHeaders: Record<string, string> = {};
   mergeLoseResponseOnce = false;
   branchMergeStatus = 201;
+  rerunStatus = 201;
   branchMergeHeaders: Record<string, string> = {};
   compareFiles: { filename: string; status: string; patch?: string }[] = [
     { filename: "src/a.ts", status: "modified", patch: "@@ -1 +1 @@\n-x\n+y" },
@@ -245,7 +246,7 @@ class MockGitHubHttp {
       return send(200, { workflow_runs: this.workflowRuns });
     }
     if (req.method === "POST" && url.endsWith("/rerun-failed-jobs")) {
-      return send(201, {});
+      return send(this.rerunStatus, {});
     }
 
     if (req.method === "POST" && url.startsWith("/repos/o/r/statuses/")) {
@@ -399,6 +400,17 @@ describe("GitHubAdapter.mergePr", () => {
 });
 
 describe("GitHubAdapter.updateBranch", () => {
+  test("runs the guard after its reading and before its write: a throw from it sends no write (#216)", async () => {
+    const { adapter, mock } = await setup();
+    const halted = new Error("halted");
+    const guard = () => {
+      expect(mock.requests.some((r) => r.method === "GET" && r.url.startsWith("/repos/o/r/pulls/"))).toBe(true);
+      throw halted;
+    };
+    await expect(adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA }, guard)).rejects.toBe(halted);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
   test("201 returns updated with new merge commit sha and fresh observation using builder App", async () => {
     const { adapter, mock } = await setup();
     mock.branchMergeStatus = 201;
@@ -513,6 +525,14 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     expect(reruns).toHaveLength(1);
     expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
     expect(reruns[0]!.auth).toBe("Bearer ghs_reviewer_token");
+  });
+
+  test("rerunCi counts only the answer the probes recorded, 201 (#216)", async () => {
+    const { adapter, mock } = await setup();
+    for (const status of [202, 204]) {
+      mock.rerunStatus = status;
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).rejects.toThrow(String(status));
+    }
   });
 
   test("rerunCi rejects unknown 404 check-run IDs and rejects when no qualifying workflow run is rerun (#115)", async () => {
