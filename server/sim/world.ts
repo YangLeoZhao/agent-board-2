@@ -183,6 +183,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const github = new SimGitHub(rng, clock, isHalted, {
     rules: "spec",
     isMerging: (t) => rawDb.exec("SELECT 1 FROM tickets WHERE id = ? AND phase = 'merging'", [t]).length > 0,
+    prOf: (t) => (rawDb.exec("SELECT pr_number FROM tickets WHERE id = ?", [t])[0]?.pr_number as number | null | undefined) ?? null,
   });
   alerts.injectedKeys = github.injectedKeys;
   github.writeOutageRate = 0.1;

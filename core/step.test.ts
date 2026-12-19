@@ -301,6 +301,76 @@ describe("6.5 a ticket on the owner's paths", () => {
     expect(run.ticket(t).owner_reviews?.accepted).toEqual({ id: "2", fp: fp("near") });
   });
 
+  // The record outlives a revoke: kept across a clean update on the old commit, then ended by an unverified reading
+  // (#195), the accepted approval is taken again by the next reading of the same diff, though it is not on the head.
+  test("an accepted approval revoked by an unverified reading is taken again when the same diff reads again", () => {
+    const { run, t } = atSlot();
+    const left = { state: "approved" as const, id: "1", present: "1", on_head: false };
+    expect(updated(run, t, { owner_review: left }).actions).toEqual(["UpdateBranch"]);
+    expect(run.send("PrObserved", run.read(t, { diff_fp: null, owner_review: null })).actions).toEqual(["OwnerRevoke"]);
+    expect(run.send("PrObserved", run.read(t, { owner_review: left })).actions).toEqual(["OwnerApprove"]);
+    expect(run.ticket(t).owner_ok).toBe(true);
+  });
+
+  // `clean-kept` only for the very review accepted: another one on the new head is a dismissal and a new approval.
+  test("a clean update whose reading shows another review than the accepted one is clean-dismissed", () => {
+    const { run, t } = atSlot();
+    const other = updated(run, t, { owner_review: { state: "approved", id: "2", present: "2", on_head: true } });
+    expect(other.actions).toEqual(["UpdateBranch", "OwnerApprove"]);
+    const step = other.trace.find((s) => s.spec === "Ticket" && s.action === "UpdateBranch");
+    expect(step?.spec === "Ticket" ? step.args : null).toEqual(["clean-dismissed"]);
+  });
+
+  // Two owners of separate paths (round 6, item 2): one re-approves after a clean update that left both reviews on the
+  // old commit. The set the reading counts is no longer the accepted one, and the new review is not new to the diff
+  // for the other owner's part, so the factory asks again, visibly: safety first, one ask per change for one owner.
+  test("two owners of separate paths: a re-approval after a clean update asks the owners again, visibly", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("abc"), { owner_lane: true });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "4,9", present: "4,9", on_head: true } }));
+    run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
+    const r = updated(run, t, { owner_review: { state: "approved", id: "9,12", present: "9,12", on_head: false } });
+    expect(r.actions).toEqual(["UpdateBranch"]);
+    expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass", "ToOwner"]);
+    expect(waitingOn(run.ticket(t), run.state.factory, null, []).on).toBe("owner:github-review");
+  });
+
+  // Rehearsal T26 (Dec 19): approved at A (fp F); a person pushes B (fp G) and GitHub dismisses the review; the review
+  // job asks for changes; the rework pushes C whose fp is F again, and GitHub shows no approving review. At C the
+  // factory asks the owner again, and calls no merge: GitHub would refuse it.
+  test("T26: back on the approved diff after a dismissal, with no standing review, the owner is asked again", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("a"), { owner_lane: true });
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "1", present: "1", on_head: true } }));
+    const F = fp(sha("a"));
+    const b = sha("b");
+    expect(run.send("PrObserved", run.read(t, { head_sha: b, diff_fp: fp("g"), owner_review: null, ci: { sha: b, state: "pending", runs: [] } })).actions[0]).toBe("OtherPush");
+    run.ci(t, "pass", [2]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    run.push(t, sha("c"), { owner_lane: true, diff_fp: F });
+    run.ci(t, "pass", [3]);
+    run.lease(t);
+    const asked = run.review(t, "approve");
+    expect(asked.actions).toEqual(["Deliver", "ReviewApprove", "ToOwner"]);
+    expect(run.send("PrObserved", run.read(t)).actions).toEqual([]);
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", owner_ok: false, diff_fp: F });
+    expect(run.ticket(t)).toMatchObject({ pinned: false, effect_id: null }); // no merge call out
+  });
+
   test("a review re-submitted for the same diff replaces the accepted one in the same reading", () => {
     const { run, t } = atSlot(false);
     const r = run.send("PrObserved", run.read(t, { owner_review: { state: "approved", id: "3", present: "3", on_head: true } }));

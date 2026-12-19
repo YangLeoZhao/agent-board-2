@@ -37,9 +37,10 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 3,
-    // A commit is not a review: no row's old value says which review was accepted, so none is kept. An open
-    // owner-lane ticket with owner_ok is revoked by its next reading and asks the owner again, and a merge already
-    // queued for it is answered refused without the call (server/effects.ts).
+    // A commit is not a review: no row's old value says which review was accepted, so none is kept. Deploy cost:
+    // every open owner-lane PR asks its owner again; the approvals showing at the first reading never count, so the
+    // owners re-approve those PRs after the deploy. A merge already queued for one is answered refused without the
+    // call (server/effects.ts).
     description: "tickets.owner_review_sha becomes owner_reviews: the owner's approval a ticket accepted, and the reviews it found on a diff (#180)",
     statements: [
       "ALTER TABLE tickets RENAME COLUMN owner_review_sha TO owner_reviews",

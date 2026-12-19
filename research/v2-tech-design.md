@@ -1088,8 +1088,11 @@ T14 changes a file CODEOWNERS assigns to the owner.
 GitHub has done both across its own merge of main: kept the approval and
 reported it on the new head (Dec 10, and the deployed log of Dec 15), and
 dismissed it (the probes run of Dec 17, #207). The factory does not take
-GitHub's word for which diff a review covers (#180): `OwnerApprove` records
-the reviews and the diff's fingerprint (`owner_approval`), and the approval
+GitHub's word for which diff a review covers (#180). In two sentences: an
+approval counts for the diff the factory first saw it appear on, and for
+nothing else; where GitHub no longer shows that approval, the owner is asked
+again. In detail: `OwnerApprove` records
+the reviews and the diff's fingerprint (`owner_reviews.accepted`), and the approval
 stands exactly while GitHub still counts those reviews as approving and the
 diff is the recorded one, on whatever commit GitHub reports them. A changed
 diff needs a later review: one that appeared after the factory read that
@@ -1099,8 +1102,15 @@ A dismissed one ends it, and the merge call refuses itself unless the
 accepted approval stands on its own reading (`server/effects.ts`). So
 "one ask per change" holds wherever GitHub keeps the approval, and also on a
 repository that never dismisses. A person's push that changes the diff
-(`OtherPush`) always asks again. Probe 6 records each case with main's review
-rules; the fakes keep, move and dismiss (`REVIEW_ACROSS`).
+(`OtherPush`) always asks again. An approval already showing at the first
+reading of a diff never counts: in normal running that needs the owner to
+approve in the minute between a person's push (or a compare that lagged) and
+the factory's next reading, since the factory reads its own pushes as the build
+reports them; at the deploy of migration 3, every open owner-lane PR asks
+again. With code owners of separate paths, one ask per change holds for one
+owner; when one of several re-approves after an update, all are asked again
+(`ToOwner`, then the wait-owner fault). Probe 6 records each case with main's
+review rules; the fakes keep, move and dismiss (`REVIEW_ACROSS`).
 
 ### 6.6 CI fails: four different causes
 

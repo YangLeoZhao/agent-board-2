@@ -105,8 +105,10 @@ const PLANTS: readonly Plant[] = [
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 22],
   ["a merge call not pinned to the head", "server/effects.ts",
     [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
+  // Without the gate an owner-lane ticket reaches the merge call without the owner (FrontTested's owner clause, at the
+  // call) or with an approval #180 binds to its diff, which the merge record cannot fault: OwnerMerge, one step sooner.
   ["the owner gate removed", "core/ticket.ts",
-    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 560, 87],
+    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 700, 40],
   // One for each check #111 added, that only it catches.
   ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
     [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 3],
@@ -142,7 +144,7 @@ const PLANTS: readonly Plant[] = [
     [["      await notify(x, e.payload.fault);\n      return null;", "      return null;"]], /^Alerted/, 15, 1,
     ["server/do.ts", [["() => this.repeatAlerts(now),", "() => undefined,"]]]],
   ["the slot granted while halted", "core/step.ts",
-    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 6,
+    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 17,
     ["core/ticket.ts", [["OwnerDone(s) && !s.halted)) return null;", "OwnerDone(s))) return null;"]]]],
   ["a lease granted while halted", "core/step.ts",
     [["need(r!.enabled && !r!.limited && !c.factory.halted);", "need(r!.enabled && !r!.limited);"]], /^HaltGates: .* granted a lease/, 10, 2],
@@ -173,22 +175,23 @@ const PLANTS: readonly Plant[] = [
   // owner approved sees it.
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
     [["return r?.state === \"approved\" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r?.state === \"approved\" && o.diff_fp !== null;"],
-      ["const fresh = later && (a === null", "const fresh = true || (a === null"]],
+      ["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(\",\").some((i) => seen.ids.includes(i));", "const fresh = true;"]],
     /^OwnerMerge: owner-lane PR/, 250, 3,
     ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],
-  // #180: the binding kept, but an approval already showing at the first reading of a diff taken as new for it: GitHub
-  // may have moved it there from another diff before the factory ever saw it.
-  ["an approval showing at a diff's first reading taken as new", "core/observe.ts",
-    [["const fresh = later && (a === null", "const fresh = (a === null"]],
-    /^OwnerMerge: owner-lane PR/, 700, 185],
+  // #180: the rule before the first-sighting record restored: a review GitHub reports on the head is taken for its diff.
+  // The adversary keeps an approval across a person's push and moves it onto the new head, which the factory never saw
+  // on the earlier head; only the record of what the owner approved sees it.
+  ["the old rule: a review on the head taken without the first-sighting record", "core/observe.ts",
+    [["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(\",\").some((i) => seen.ids.includes(i));", "const fresh = r.on_head;"]],
+    /^OwnerMerge: owner-lane PR/, 250, 3],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
-    /^OwnerMerge/, 2000, 62],
+    /^OwnerMerge/, 2000, 296],
   // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
   ["a successful update answered as an error after a long lag", "server/github/calls.ts",
     [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
-    /^UpdateKept/, 2100, 272],
+    /^UpdateKept/, 550, 17],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
     /^EffectAnswerDedup/, 10, 1],

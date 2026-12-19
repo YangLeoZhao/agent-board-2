@@ -28,16 +28,14 @@ export function ownerStands(t: TicketRow, o: Observation): boolean {
   return r?.state === "approved" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;
 }
 
-// The approval the ticket may take: the one it accepted, if it stands; or reviews that appeared after the ticket
-// read this diff without them, all on the head this diff is of, none of them accepted for another diff. A review
-// showing at the first reading of a diff may have been moved onto it by GitHub, so a changed diff needs a later
-// review given on its head; a diff nobody could fingerprint, none. No GitHub time is trusted.
+// The approval the ticket may take: the one it accepted, if it stands; or reviews given on the head this diff is
+// of that appeared after the ticket read this diff without them. A review already showing at the first reading of
+// a diff may have been moved onto it by GitHub (an accepted one always is), so it never counts as new for that
+// diff; a diff nobody could fingerprint takes none. No GitHub time is trusted.
 export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
-  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null, seen = t.owner_reviews?.seen ?? null;
+  const r = o.owner_review, seen = t.owner_reviews?.seen ?? null;
   if (r?.state !== "approved" || o.diff_fp === null) return null;
-  const ids = r.id.split(",");
-  const later = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));
-  const fresh = later && (a === null || a.fp === o.diff_fp || !ids.some((i) => a.id.split(",").includes(i)));
+  const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(",").some((i) => seen.ids.includes(i));
   return ownerStands(t, o) || fresh ? { id: r.id, fp: o.diff_fp } : null;
 }
 

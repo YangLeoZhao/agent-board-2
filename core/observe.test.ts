@@ -74,10 +74,9 @@ describe("actionsFromReading", () => {
     expect(on(accepted, { ...laneO, diff_fp: b, owner_review: review("7") })).toEqual([{ action: "OwnerRevoke" }]);
     const moved = row({ id: "7", fp: a }, seenB);
     expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("7") })).toEqual([]);
-    // A later review takes it for the new diff; with several owners, none of them one showing before or accepted for another diff.
+    // A later review takes it for the new diff; with several owners, none of them one showing at the diff's first reading.
     expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("9") })).toEqual([{ action: "OwnerApprove", approval: { id: "9", fp: b } }]);
     expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
-    expect(on(row({ id: "7", fp: a }, { fp: b, ids: [] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
     // Back on the accepted diff, the accepted review counts again; a review re-submitted for it too.
     expect(on(row({ id: "7", fp: a }, { fp: a, ids: ["7"] }), { ...laneO, owner_review: review("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
     expect(on(row({ id: "7", fp: a }, seenA), { ...laneO, owner_review: review("7,9") })).toEqual([{ action: "OwnerApprove", approval: { id: "7,9", fp: a } }]);
