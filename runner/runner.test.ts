@@ -1935,3 +1935,110 @@ describe("workflow-file push refusal (#90, probe 17)", () => {
     expect(result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
   }, T);
 });
+
+describe("runner report 4xx finality (#203)", () => {
+  test("a 4xx answer to /runner/report is treated as final, logged with status and reason, and not retried [local]", async () => {
+    const { createServer } = await import("node:http");
+    const { HttpServer } = await import("./server.ts");
+    const { runOnce } = await import("./main.ts");
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
+    let reportCalls = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/runner/lease") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(g));
+        return;
+      }
+      if (req.url === "/runner/heartbeat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ live: true, github: null }));
+        return;
+      }
+      if (req.url === "/runner/report") {
+        reportCalls++;
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "body does not have this call's fields" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const { sandboxes, config } = local(w);
+    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
+    const logs: string[] = [];
+    try {
+      await runOnce({
+        server: new HttpServer(`http://127.0.0.1:${port}`, "cred", config),
+        config,
+        configHash: "c".repeat(64),
+        runner: { ...runner, server: `http://127.0.0.1:${port}` },
+        sandboxes,
+        modelToken: "sk-ant-oat01-fake-token",
+        log: (l) => void logs.push(l),
+        version: "a".repeat(40),
+      }, new AbortController().signal);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(reportCalls).toBe(1);
+    expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
+  }, T);
+
+  test("retryable 429 on /runner/report is retried and succeeds on the next attempt [local]", async () => {
+    const { createServer } = await import("node:http");
+    const { HttpServer } = await import("./server.ts");
+    const { runOnce } = await import("./main.ts");
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
+    let reportCalls = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/runner/lease") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(g));
+        return;
+      }
+      if (req.url === "/runner/heartbeat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ live: true, github: null }));
+        return;
+      }
+      if (req.url === "/runner/report") {
+        reportCalls++;
+        if (reportCalls === 1) {
+          res.writeHead(429, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "rate limited" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ accepted: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const { sandboxes, config } = local(w);
+    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
+    const logs: string[] = [];
+    try {
+      await runOnce({
+        server: new HttpServer(`http://127.0.0.1:${port}`, "cred", config),
+        config,
+        configHash: "c".repeat(64),
+        runner: { ...runner, server: `http://127.0.0.1:${port}` },
+        sandboxes,
+        modelToken: "sk-ant-oat01-fake-token",
+        log: (l) => void logs.push(l),
+        version: "a".repeat(40),
+      }, new AbortController().signal);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(reportCalls).toBe(2);
+    expect(logs.some((l) => l.includes("report accepted"))).toBe(true);
+  }, T);
+});

@@ -15,6 +15,17 @@
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
 #   scripts/deploy/deploy.sh smoke <url>     the first smoke test, against the deployed Worker
 #
+# Paired rollout (when runner/server wire shape or RUNNER_PROTOCOL changes — protocol checks
+# gate new leases only, not an in-flight lease already held across the switchover):
+#   1. scripts/factory halt 'paired rollout'
+#   2. wait until an authenticated POST /factory/sql read with
+#      {"sql":"SELECT id, state FROM jobs WHERE state = 'leased'"} returns rows: []
+#   3. scripts/deploy/deploy.sh deploy                  (waits until /factory reports the new commit)
+#   4. sudo scripts/runner-service/install.sh           (same commit, on each runner host; set RUNNER_USER=<user> if non-default)
+#   5. scripts/factory get factory && scripts/factory get faults
+#      (check server commit == each runner version, recent last_seen_at, no open config-mismatch)
+#   6. scripts/factory resume
+#
 # Cost: Workers, Durable Objects and the cron on the account's plan; the health Worker
 # runs 288 times a day. Nothing here uses Actions minutes. If a step fails, paste back
 # its last lines: they hold names and statuses only.
@@ -120,10 +131,67 @@ EOF
     # address: the runbook calls it the Worker's URL. Until worker-secrets has run, every
     # request answers 500 with {"error":"binding OWNER_TOKEN_HASH: missing"}: that is expected.
     [[ $(store_id) != STORE_ID ]] || die "run check first: the store's ID is not in wrangler.toml"
+    wait_s=${DEPLOY_WAIT_S:-180}
+    poll_s=${DEPLOY_POLL_S:-5}
+    [[ $wait_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_WAIT_S must be a non-negative number (got '$wait_s')"
+    [[ $poll_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_POLL_S must be a non-negative number (got '$poll_s')"
     changes=$(git status --porcelain) || die "git could not read this checkout"
     [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
-    wrangler deploy
-    echo "deploy.sh: deployed commit $(git rev-parse HEAD)"
+    commit=$(git rev-parse HEAD) || die "git could not read HEAD"
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    wrangler deploy --var "BUILD_COMMIT:$commit" | tee "$out"
+    echo "deploy.sh: deployed commit $commit"
+    url=${2:-${FACTORY_URL:-$(grep -Eo 'https?://[^[:space:]]+' "$out" | tail -1 || true)}}
+    rm -f "$out"
+    token_file=${FACTORY_TOKEN_FILE:-$FACTORY_DIR/owner-token}
+    if [[ -z $url || ! -f $token_file ]]; then
+      echo "deploy.sh: skipping commit wait (no URL or no owner token at $token_file yet)"
+      exit 0
+    fi
+    FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file DEPLOY_COMMIT=$commit DEPLOY_WAIT_S=$wait_s DEPLOY_POLL_S=$poll_s node -e '
+      const { readFileSync } = require("node:fs");
+      const url = process.env.FACTORY_URL.replace(/\/$/, "");
+      const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
+      const want = process.env.DEPLOY_COMMIT;
+      const waitMs = Math.max(0, Number(process.env.DEPLOY_WAIT_S) * 1000);
+      const pollMs = Math.max(10, Number(process.env.DEPLOY_POLL_S) * 1000);
+      const deadline = Date.now() + waitMs;
+      let last = "unknown";
+      (async () => {
+        for (;;) {
+          const left = deadline - Date.now();
+          if (left <= 0) {
+            console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
+            process.exit(1);
+          }
+          try {
+            const res = await fetch(`${url}/factory`, {
+              headers: { authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(left),
+            });
+            if (res.status === 200) {
+              const body = await res.json();
+              const got = typeof body?.commit === "string" && body.commit !== "" ? body.commit : "unknown";
+              if (got === want) {
+                console.log(`deploy.sh: object now runs commit ${got}`);
+                process.exit(0);
+              }
+              last = got;
+            } else {
+              last = `HTTP ${res.status}`;
+            }
+          } catch {
+            if (last === "unknown") last = "unreachable";
+          }
+          if (Date.now() >= deadline) {
+            console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
+            process.exit(1);
+          }
+          await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
+        }
+      })();
+    '
     ;;
   deploy-health)
     # You should see "Deployed agent-board-2-health" and its schedule "*/5 * * * *". It needs the

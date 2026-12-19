@@ -45,7 +45,9 @@ const COMMANDS = {
 // The fresh start's runbook (server/fresh.ts). The Worker answering it already runs this code:
 // the deploy came before it. These are the steps after.
 const BEFORE = `The deployed Worker has no fresh-start route. Deploy the current main first:
-  scripts/deploy/deploy.sh deploy, then scripts/factory get factory: still halted, with a recent tick_at.`;
+  scripts/deploy/deploy.sh deploy
+A deploy just made may not answer yet while the Durable Object switches over; check the running commit with:
+  scripts/factory get factory   (check commit, still halted, with a recent tick_at).`;
 const AFTER = `Next:
   1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
   2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners

@@ -456,9 +456,14 @@ export interface GitHubGrant {
   expires: Ts;
 }
 
+// Bumped whenever the runner/server wire shape changes incompatibly (#203).
+export const RUNNER_PROTOCOL = 2;
+
 export interface LeaseRequest {
   limited: boolean;
   config_hash: Hash;
+  version?: string | null;
+  protocol?: number;
 }
 
 // The 200 answer to a lease request. No work is a 204 with no body.

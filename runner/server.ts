@@ -17,6 +17,17 @@ export interface Server {
 type Timeouts = Readonly<Record<"lease" | "heartbeat" | "report", number>>;
 export const SERVER_TIMEOUTS_MS: Timeouts = { lease: 40_000, heartbeat: 20_000, report: 30_000 };
 
+export class ServerHttpError extends Error {
+  readonly status: number;
+  readonly reason: string;
+  constructor(path: string, status: number, reason: string) {
+    super(`server ${path}: ${status}${reason === "" ? "" : ` (${reason})`}`);
+    this.name = "ServerHttpError";
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
 export class HttpServer implements Server {
   private readonly url: string;
   private readonly credential: string;
@@ -52,18 +63,31 @@ export class HttpServer implements Server {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status !== 200 && res.status !== 204) {
-      let detail = "";
-      if (res.status === 409) {
+      let reason = "";
+      try {
+        const raw = await res.text();
         try {
-          const b = (await res.json()) as { error?: unknown; runner_config_hash?: unknown; server_config_hash?: unknown };
-          if (typeof b.runner_config_hash === "string" && typeof b.server_config_hash === "string") {
-            detail = ` (${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_config_hash} server=${b.server_config_hash})`;
+          const b = JSON.parse(raw) as {
+            error?: unknown;
+            runner_config_hash?: unknown;
+            server_config_hash?: unknown;
+            runner_protocol?: unknown;
+            server_protocol?: unknown;
+          };
+          if (res.status === 409 && typeof b.runner_config_hash === "string" && typeof b.server_config_hash === "string") {
+            reason = `${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_config_hash} server=${b.server_config_hash}`;
+          } else if (res.status === 409 && typeof b.server_protocol === "number") {
+            reason = `${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_protocol ?? "unknown"} server=${b.server_protocol}`;
+          } else if (typeof b.error === "string") {
+            reason = b.error;
           }
         } catch {
-          // Non-JSON 409 body: fall back to status code only.
+          // Non-JSON error body: fall back to status code only.
         }
+      } catch {
+        // Unreadable error body: fall back to status code only.
       }
-      throw new Error(`server ${path}: ${res.status}${detail}`);
+      throw new ServerHttpError(path, res.status, reason);
     }
     return res;
   }

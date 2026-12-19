@@ -3,7 +3,7 @@
 // (runner/replies.ts): the server must say exactly what the runner takes.
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { fp, sha } from "../core/test/fixture.ts";
-import type { BuildResult, ReviewResult, TicketId } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type BuildResult, type ReviewResult, type TicketId } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { faultAction } from "./faults.ts";
@@ -31,7 +31,7 @@ const as = (runner: number) => ({ authorization: `Bearer ${credential(runner)}` 
 
 // A lease request that finds work at once, parsed as the runner parses it.
 async function lease(runner = 1) {
-  const r = await post("/runner/lease", { limited: false, config_hash: serverHash }, as(runner));
+  const r = await post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL }, as(runner));
   expect(r.status).toBe(200);
   return parseLeaseGrant(r.body, ENV.config);
 }
@@ -45,7 +45,7 @@ const report = async (job: number, token: number, result: BuildResult | ReviewRe
 // A lease request, and a promise that it is waiting: a wait sets the alarm.
 function waiting(w: World, runner = 1): { reply: Promise<Reply>; waits: () => Promise<void> } {
   const alarms = w.alarms.length;
-  const reply = post("/runner/lease", { limited: false, config_hash: serverHash }, as(runner));
+  const reply = post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL }, as(runner));
   return { reply, waits: () => vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms)) };
 }
 
@@ -291,7 +291,7 @@ describe("lease", () => {
     const t = await w.create();
     await w.approve(t);
     w.github.failures.mintToken = 1;
-    await expect(post("/runner/lease", { limited: false, config_hash: serverHash })).rejects.toThrow("mintToken failed");
+    await expect(post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL })).rejects.toThrow("mintToken failed");
     expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ state: "queued", gen: 0 });
     expect(w.events("LeaseGranted")).toEqual([]);
     expect((await lease()).job).toBe(w.ticket(t).job_id);
@@ -305,7 +305,7 @@ describe("lease", () => {
     await w.approve(b);
     const minting = gate();
     w.github.gates.mintToken = minting.promise;
-    const p = post("/runner/lease", { limited: false, config_hash: serverHash });
+    const p = post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL });
     await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
     await w.lease(a, 2); // runner 2 takes a's job meanwhile
     minting.open();
@@ -324,7 +324,7 @@ describe("lease", () => {
     await w.approve(t);
     const minting = gate();
     w.github.gates.mintToken = minting.promise;
-    const p = post("/runner/lease", { limited: false, config_hash: serverHash });
+    const p = post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL });
     await vi.waitFor(() => expect(w.github.count("mintToken")).toBe(1));
     await w.approve(await w.create());
     await w.lease(2, 2); // another lease takes a token meanwhile
@@ -340,7 +340,7 @@ describe("a limited runner", () => {
     const w = await world(1);
     const t = await w.create();
     await w.approve(t);
-    for (let i = 0; i < 3; i++) expect((await post("/runner/lease", { limited: true, config_hash: serverHash })).status).toBe(204);
+    for (let i = 0; i < 3; i++) expect((await post("/runner/lease", { limited: true, config_hash: serverHash, protocol: RUNNER_PROTOCOL })).status).toBe(204);
     expect(w.events("RunnerLimited")).toMatchObject([{ actor: "runner:1", rejected: null }]);
     expect(w.events().filter((e) => e.rejected !== null)).toEqual([]);
     expect(w.events("LeaseGranted")).toEqual([]);
@@ -353,7 +353,7 @@ describe("a limited runner", () => {
   test("is recovered by its first request without the flag, which can then be granted work", async () => {
     const w = await world(1);
     await w.approve(await w.create());
-    await post("/runner/lease", { limited: true, config_hash: serverHash });
+    await post("/runner/lease", { limited: true, config_hash: serverHash, protocol: RUNNER_PROTOCOL });
     expect((await lease()).kind).toBe("build");
     await w.alarm();
     expect(w.events("RunnerRecovered")).toMatchObject([{ actor: "runner:1", rejected: null }]);
@@ -693,13 +693,13 @@ describe("config_hash mismatch (#68)", () => {
     const serverHash = w.state.factory.config_hash;
     const wrongHash = "d".repeat(64);
 
-    const r1 = await post("/runner/lease", { limited: false, config_hash: wrongHash });
+    const r1 = await post("/runner/lease", { limited: false, config_hash: wrongHash, protocol: RUNNER_PROTOCOL });
     expect(r1.status).toBe(409);
     expect(r1.body).toEqual({ error: "config_hash mismatch", runner_config_hash: wrongHash, server_config_hash: serverHash });
 
     // Second request does not duplicate the open fault or append any new event.
     const eventsBefore = w.events().length;
-    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash })).status).toBe(409);
+    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash, protocol: RUNNER_PROTOCOL })).status).toBe(409);
     expect(w.events().length).toBe(eventsBefore);
 
     // Queued job was never leased and spent zero environment retries; no GitHub token minted.
@@ -720,12 +720,12 @@ describe("config_hash mismatch (#68)", () => {
     await w.alarm();
     expect(w.state.faults[open[0]!.id]!.resolved_seq).toBe(null);
     const eventsAfterAck = w.events().length;
-    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash })).status).toBe(409);
+    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash, protocol: RUNNER_PROTOCOL })).status).toBe(409);
     expect(w.events().length).toBe(eventsAfterAck);
     expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toHaveLength(1);
 
     // Once the runner reconnects with the matching config_hash, the fault resolves and the job leases normally.
-    const r3 = await post("/runner/lease", { limited: false, config_hash: serverHash });
+    const r3 = await post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL });
     expect(r3.status).toBe(200);
     expect(w.state.faults[open[0]!.id]!.resolved_seq).not.toBe(null);
     expect(w.ticket(t).env_used).toBe(0);
@@ -759,12 +759,12 @@ describe("config_hash mismatch (#68)", () => {
     expect(w.state.factory.config_hash).toBe(newHash);
 
     // Outdated runner sending the old hash is refused with 409 naming the live server hash.
-    const stale = await post("/runner/lease", { limited: false, config_hash: oldHash });
+    const stale = await post("/runner/lease", { limited: false, config_hash: oldHash, protocol: RUNNER_PROTOCOL });
     expect(stale.status).toBe(409);
     expect(stale.body).toEqual({ error: "config_hash mismatch", runner_config_hash: oldHash, server_config_hash: newHash });
 
     // Updated runner sending the new hash clears R1, skips oldJob (raising J<id>), and does not spend an env retry.
-    const reply = post("/runner/lease", { limited: false, config_hash: newHash });
+    const reply = post("/runner/lease", { limited: false, config_hash: newHash, protocol: RUNNER_PROTOCOL });
     await vi.waitFor(() =>
       expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch" && f.subject === `J${oldJob.id}`)).toHaveLength(1),
     );
@@ -782,7 +782,7 @@ describe("config_hash mismatch (#68)", () => {
     // A newly approved ticket after the deploy gets the new hash and leases normally to the updated runner.
     const tNew = await w.create();
     await w.approve(tNew);
-    const rNew = await post("/runner/lease", { limited: false, config_hash: newHash });
+    const rNew = await post("/runner/lease", { limited: false, config_hash: newHash, protocol: RUNNER_PROTOCOL });
     expect(rNew.status).toBe(200);
     const grant = parseLeaseGrant(rNew.body, ENV.config);
     expect(grant.inputs.config_hash).toBe(newHash);
@@ -809,7 +809,7 @@ describe("config_hash mismatch (#68)", () => {
     // Disabled runner gets 204 and raises no fault even with a mismatched config_hash.
     await w.send("RunnerDisabled", { runner: 2 });
     const alarms = w.alarms.length;
-    const disabledReply = post("/runner/lease", { limited: false, config_hash: wrongHash }, as(2));
+    const disabledReply = post("/runner/lease", { limited: false, config_hash: wrongHash, protocol: RUNNER_PROTOCOL }, as(2));
     await vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms));
     w.clock.advance(LEASE_WAIT_MS);
     await w.alarm();
@@ -817,13 +817,58 @@ describe("config_hash mismatch (#68)", () => {
     expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toEqual([]);
 
     // Enabled runner raises R1; disabling R1 resolves R1 on the next alarm.
-    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash }, as(1))).status).toBe(409);
+    expect((await post("/runner/lease", { limited: false, config_hash: wrongHash, protocol: RUNNER_PROTOCOL }, as(1))).status).toBe(409);
     const fault = Object.values(w.state.faults).find((f) => f.class === "config-mismatch" && f.subject === "R1")!;
     expect(fault.resolved_seq).toBe(null);
 
     await w.send("RunnerDisabled", { runner: 1 });
     await w.alarm();
     expect(w.state.faults[fault.id]!.resolved_seq).not.toBe(null);
+  });
+
+  test("a runner with missing or mismatched protocol is refused a lease before a session starts, raises a fault with an owner-visible reason, and records its version (#203)", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const oldCommit = "1".repeat(40);
+    const newCommit = "2".repeat(40);
+
+    // Pre-#203 runner omits protocol: refused with 409, no lease granted, no GitHub token minted, fault raised.
+    const rMissing = await post("/runner/lease", { limited: false, config_hash: serverHash });
+    expect(rMissing.status).toBe(409);
+    expect(rMissing.body).toMatchObject({
+      error: "runner protocol mismatch",
+      reason: "protocol-mismatch",
+      runner: 1,
+      runner_protocol: null,
+      server_protocol: RUNNER_PROTOCOL,
+    });
+    expect(Object.values(w.state.jobs)).toMatchObject([{ state: "queued", token: null }]);
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(w.ticket(t).env_used).toBe(0);
+
+    // Older protocol with a version also refused and updates runners.version without duplicating the fault.
+    const rOld = await post("/runner/lease", { limited: false, config_hash: serverHash, version: oldCommit, protocol: RUNNER_PROTOCOL - 1 });
+    expect(rOld.status).toBe(409);
+    expect(w.state.runners[1]!.version).toBe(oldCommit);
+
+    const open = Object.values(w.state.faults).filter((f) => f.class === "config-mismatch" && f.resolved_seq === null);
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({
+      class: "config-mismatch",
+      subject: "R1",
+      detail: expect.objectContaining({ reason: "protocol-mismatch", server_protocol: RUNNER_PROTOCOL }),
+    });
+    const action = faultAction(open[0]!);
+    expect(action).toContain("R1");
+    expect(action).toContain(`protocol ${RUNNER_PROTOCOL}`);
+    expect(action).toContain("scripts/runner-service/install.sh");
+
+    // Updated runner with matching protocol and commit resolves the fault, updates version, and gets the lease.
+    const rOk = await post("/runner/lease", { limited: false, config_hash: serverHash, version: newCommit, protocol: RUNNER_PROTOCOL });
+    expect(rOk.status).toBe(200);
+    expect(w.state.runners[1]!.version).toBe(newCommit);
+    expect(w.state.faults[open[0]!.id]!.resolved_seq).not.toBe(null);
   });
 });
 
@@ -863,6 +908,8 @@ describe("a report with leak", () => {
     const { leak: _, ...missing } = leaked();
     for (const bad of [{ ...leaked(), failed_step: "push" }, { ...leaked(), failed_step: null }, { ...leaked(), leak: "yes" }, { ...leaked(), leak: null }, missing]) {
       expect((await post("/runner/report", { job, token, result: bad })).status).toBe(400);
+      // Refused-shape report leaves the lease live (not settled) until a valid report or expiry (#203).
+      expect(w.state.jobs[job]).toMatchObject({ state: "leased", token, outcome: null, result: null });
     }
     expect(await report(job, token, { ...leaked(), leak: false })).toEqual({ accepted: true });
     expect(leaks(w)).toEqual([]);

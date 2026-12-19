@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { fillTemplate, runAgent } from "./agent.ts";
@@ -617,7 +618,7 @@ describe("config_hash on /runner/lease (#68)", () => {
     );
 
     expect(code, logs.join("\n")).toBe(0);
-    expect(seenBodies).toEqual([{ limited: false, config_hash: rawHash }]);
+    expect(seenBodies).toEqual([{ limited: false, config_hash: rawHash, version: expect.stringMatching(/^[0-9a-f]{40}$/), protocol: RUNNER_PROTOCOL }]);
     expect(logs.some((l) => l.includes("409") && l.includes(rawHash) && l.includes(serverHash))).toBe(true);
   });
 
@@ -675,7 +676,7 @@ describe("config_hash on /runner/lease (#68)", () => {
       },
       stop.signal,
     );
-    expect(seen).toEqual([{ limited: true, config_hash: hash }]);
+    expect(seen).toEqual([{ limited: true, config_hash: hash, version: null, protocol: RUNNER_PROTOCOL }]);
     expect(logs.some((l) => l.includes("409") && l.includes(hash))).toBe(true);
   });
 });
