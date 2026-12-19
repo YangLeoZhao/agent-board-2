@@ -102,7 +102,7 @@ export class Git {
     // Override any in-tree .gitattributes before `git add`: working-tree-encoding
     // would transcode bytes after treeHoldsToken scans the working tree (#204).
     await mkdir(join(this.dir, ".git", "info"), { recursive: true });
-    await writeFile(join(this.dir, ".git", "info", "attributes"), "* -working-tree-encoding -ident -filter\n");
+    await writeFile(join(this.dir, ".git", "info", "attributes"), "* -working-tree-encoding -ident -filter -text -eol\n");
     await this.run(["remote", "add", "origin", this.opts.url]);
     await this.run(["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
   }

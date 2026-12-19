@@ -180,11 +180,8 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   });
   try {
     d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
-    // Re-read token_file per job so a rotated token after a token-leak pause takes effect without a restart (#204).
-    const modelToken = await readToken(d.runner.token_file).catch((e: unknown) => {
-      if (!String(e).includes("(ENOENT)")) d.log(`runner: ${String(e)}`);
-      return d.modelToken;
-    });
+    // Re-read token_file at each job's start and use that same token for the job and its search (#204).
+    const modelToken = await readToken(d.runner.token_file);
     const result = await runJob({
       grant: g,
       config: d.config,
