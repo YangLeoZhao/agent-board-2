@@ -7,9 +7,12 @@
 //   - the network: the sandbox reaches only the model API and the listed
 //     package registries (runner/lima/template.yaml);
 //   - a commit, the `note`, the findings: `holdsToken` searches them, raw,
-//     URL-encoded, base64-encoded (wrapped or not) and JSON-escaped, before
-//     the host commits and before anything is reported. A match fails the
-//     job as `model`. Other encodings (hex, say) are not caught;
+//     URL-encoded, base64-encoded (wrapped or not), JSON-escaped, hex (any
+//     case or wrapping), UTF-16LE, and contiguous runs of at least
+//     TOKEN_WINDOW characters, before the host commits and before anything is
+//     reported. A match fails the job as `model`. The search is against
+//     accidents, not a hostile session (compressed, reversed, ciphered or
+//     per-character-split encodings are not covered);
 //   - the disk: the token goes to the agent process only, and the sandbox is
 //     destroyed after the job. Every job gets a new one.
 // Still open: a registry that accepts uploads, and misuse of the
@@ -24,9 +27,13 @@
 
 import { constants as C } from "node:fs";
 import { open } from "node:fs/promises";
-import type { Config } from "../core/types.ts";
+import { LEAK_NOTE, type Config } from "../core/types.ts";
 import { runAgent, type Fill } from "./agent.ts";
 import type { Sandbox, Sandboxes } from "./sandbox.ts";
+
+export { LEAK_NOTE };
+// Minimum contiguous substring of the token that triggers the sliding-window check (#204).
+export const TOKEN_WINDOW = 24;
 
 // Each would silently replace the subscription token: Claude Code ranks an
 // API key, another provider, or an apiKeyHelper above CLAUDE_CODE_OAUTH_TOKEN.
@@ -93,22 +100,31 @@ export const jsonUnescape = (s: string) =>
 // A token is ASCII and the searched bytes may not be text, so each byte is one
 // character. The haystack is searched as it is and decoded: percent-escapes in
 // either case (twice, for a double encoding) and JSON escapes, alone and in
-// either order. In each, the raw token, and its base64 forms with ASCII
-// whitespace removed, since `base64`, openssl and Python wrap their output.
+// either order. In each, the raw token, its UTF-16LE bytes, any contiguous run
+// of at least TOKEN_WINDOW characters (catching prefixes, suffixes and splits),
+// and — with ASCII whitespace removed — its hex (any case) and base64/base64url
+// forms. This is an accident detector, not defence against a hostile session.
 export function holdsToken(data: string | Uint8Array, token: string): boolean {
   const text = (typeof data === "string" ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength)).toString("latin1");
   const b64 = base64Forms(token);
+  const tokenHex = Buffer.from(token).toString("hex");
+  const utf16le = Buffer.from(token, "utf16le").toString("latin1");
+  const windows: string[] = [];
+  if (token.length > TOKEN_WINDOW) {
+    for (let i = 0; i <= token.length - TOKEN_WINDOW; i++) windows.push(token.slice(i, i + TOKEN_WINDOW));
+  }
   const views = [text, percentDecode(text), percentDecode(percentDecode(text)), jsonUnescape(text), percentDecode(jsonUnescape(text)), jsonUnescape(percentDecode(text))];
   return views.some((v) => {
-    if (v.includes(token)) return true;
+    if (v.includes(token) || v.includes(utf16le)) return true;
+    if (windows.some((w) => v.includes(w))) return true;
     const squeezed = v.replace(/[\t\n\v\f\r ]/g, "");
+    if (squeezed.toLowerCase().includes(tokenHex)) return true;
     return b64.some((f) => squeezed.includes(f));
   });
 }
 
 // The note a job reports in place of one that held the token, and what its result says
 // instead of the session's: the server raises a `token-leak` fault on `leak`.
-export const LEAK_NOTE = "the runner found the model token in what the session produced: nothing was committed or sent";
 export const LEAKED = { failed_step: "model", note: LEAK_NOTE, leak: true } as const;
 
 // The probe's own wall clock: one turn, no tools.

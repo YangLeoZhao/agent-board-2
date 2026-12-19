@@ -2,7 +2,7 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
@@ -186,7 +186,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
 // from its ids alone; null where its class and subject say enough.
-export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | null {
+export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly id?: FaultId }): string | null {
   if (f.class === "wait-owner" && f.detail.reason === "diff-unverified") {
     return "GitHub's compare has not said what this PR changes (it lags, or lists 300 files or more), so no approval can match it. " +
       "It is read again every minute and goes on by itself once GitHub catches up, or after a push. " +
@@ -204,8 +204,11 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail">): string | nul
   }
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
+  const fid = f.id !== undefined ? String(f.id) : "<fault>";
   return `Runner R${id("runner")} found the model token in what job J${id("job")} produced for ticket T${id("ticket")}. ` +
-    "Nothing was pushed or sent. Rotate the model token.";
+    `Nothing was pushed or sent. Ticket T${id("ticket")} is parked (token-leak) and runner R${id("runner")} is paused from new leases until acknowledged ` +
+    `(if it is the only runner, other tickets' jobs wait in the queue until then). ` +
+    `Recover: rotate the token on runner R${id("runner")}, then run \`scripts/factory ack ${fid}\`.`;
 }
 
 export type FaultEvent =

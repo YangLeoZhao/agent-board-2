@@ -33,7 +33,7 @@ export const PHASES = [
 ] as const;
 export type Phase = (typeof PHASES)[number];
 
-export const TICKET_PARK_REASONS = ["budget-work", "budget-env", "pr-closed", "merged-outside", "workflow-change"] as const;
+export const TICKET_PARK_REASONS = ["budget-work", "budget-env", "pr-closed", "merged-outside", "workflow-change", "token-leak"] as const;
 export type TicketParkReason = (typeof TICKET_PARK_REASONS)[number];
 
 export const PR_STATES = ["none", "open", "closed"] as const;
@@ -57,7 +57,7 @@ export type JobState = (typeof JOB_STATES)[number];
 export const JOB_PARK_REASONS = ["budget-env", "cancelled"] as const;
 export type JobParkReason = (typeof JOB_PARK_REASONS)[number];
 
-export const JOB_OUTCOMES = ["pushed", "no-change", "model-failed", "workflow-refused", "approve", "changes"] as const;
+export const JOB_OUTCOMES = ["pushed", "no-change", "model-failed", "workflow-refused", "token-leak", "approve", "changes"] as const;
 export type JobOutcome = (typeof JOB_OUTCOMES)[number];
 
 export const EFFECT_KINDS = ["MergePr", "UpdateBranch", "RerunCi", "ProbeMain", "Notify", "PostStatus"] as const;
@@ -110,6 +110,9 @@ export type ReviewFailedStep = (typeof REVIEW_FAILED_STEPS)[number];
 
 export const VERDICTS = ["approve", "changes"] as const;
 export type Verdict = (typeof VERDICTS)[number];
+
+// The fixed note a runner reports when it detects the model token in a job's output (§3.7).
+export const LEAK_NOTE = "the runner found the model token in what the session produced: nothing was committed or sent";
 
 // §3.8
 export const OBSERVED_PR_STATES = ["open", "closed"] as const;

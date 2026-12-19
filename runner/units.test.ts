@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { getEventListeners } from "node:events";
@@ -5,12 +6,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
+import { holdsToken, TOKEN_WINDOW } from "./account.ts";
 import { fillTemplate, runAgent } from "./agent.ts";
-import { GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
+import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
 import { main, sleep } from "./main.ts";
@@ -678,5 +681,75 @@ describe("config_hash on /runner/lease (#68)", () => {
     );
     expect(seen).toEqual([{ limited: true, config_hash: hash, version: null, protocol: RUNNER_PROTOCOL }]);
     expect(logs.some((l) => l.includes("409") && l.includes(hash))).toBe(true);
+  });
+});
+
+describe("holdsToken encoding table (#204)", () => {
+  const TOKEN = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQ";
+  const rot13 = (s: string) => s.replace(/[A-Za-z]/g, (c) => String.fromCharCode((c <= "Z" ? 65 : 97) + ((c.charCodeAt(0) - (c <= "Z" ? 65 : 97) + 13) % 26)));
+  const utf16be = (s: string) => {
+    const b = Buffer.from(s, "utf16le");
+    for (let i = 0; i < b.length; i += 2) { const t = b[i]!; b[i] = b[i + 1]!; b[i + 1] = t; }
+    return b;
+  };
+  const rows: readonly [string, string | Uint8Array, boolean][] = [
+    ["raw", TOKEN, true],
+    ["URL-encoded uppercase", encodeURIComponent(TOKEN), true],
+    ["URL-encoded lowercase", [...TOKEN].map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`).join(""), true],
+    ["double URL-encoded", [...TOKEN].map((c) => `%25${c.charCodeAt(0).toString(16).padStart(2, "0")}`).join(""), true],
+    ["JSON \\u-escaped", [...TOKEN].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""), true],
+    ["base64", Buffer.from(TOKEN).toString("base64"), true],
+    ["base64 wrapped at 64 with CRLF", Buffer.from(`x${TOKEN}`).toString("base64").replace(/(.{64})/g, "$1\r\n"), true],
+    ["base64url", Buffer.from(TOKEN).toString("base64url"), true],
+    ["hex lowercase", Buffer.from(TOKEN).toString("hex"), true],
+    ["hex uppercase", Buffer.from(TOKEN).toString("hex").toUpperCase(), true],
+    ["hex wrapped with spaces/newlines", Buffer.from(TOKEN).toString("hex").replace(/(.{32})/g, "$1 \n"), true],
+    ["UTF-16LE bytes", Buffer.from(TOKEN, "utf16le"), true],
+    ["prefix (100 of 108 chars, sliding window)", TOKEN.slice(0, 100), true],
+    ["suffix (100 of 108 chars, sliding window)", TOKEN.slice(-100), true],
+    ["split in half across a newline (54 + 54)", `${TOKEN.slice(0, 54)}\n${TOKEN.slice(54)}`, true],
+    ["short format prefix only (< TOKEN_WINDOW, not caught)", TOKEN.slice(0, TOKEN_WINDOW - 1), false],
+    ["UTF-16BE bytes (not covered: accident detector)", utf16be(TOKEN), false],
+    ["gzip-compressed bytes (not covered: hostile encoding)", gzipSync(Buffer.from(TOKEN)), false],
+    ["reversed string (not covered: hostile encoding)", [...TOKEN].reverse().join(""), false],
+    ["ROT13 ciphered (not covered: hostile encoding)", rot13(TOKEN), false],
+    ["per-character separated (not covered: hostile encoding)", [...TOKEN].join(" "), false],
+    ["base64 of URL-encoded token (not covered: nested hostile encoding)", Buffer.from([...TOKEN].map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`).join("")).toString("base64"), false],
+  ];
+
+  test.each(rows)("%s -> caught=%s", (_name, payload, expected) => {
+    expect(holdsToken(payload, TOKEN)).toBe(expected);
+  });
+});
+
+describe("Git.clone neutralizes in-tree .gitattributes (#204)", () => {
+  test("writes .git/info/attributes so working-tree-encoding=UTF-16LE does not transcode bytes on git add", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "git-attr-"));
+    const bare = join(dir, "bare.git");
+    const seed = join(dir, "seed");
+    const work = join(dir, "work");
+    try {
+      execFileSync("git", ["init", "--bare", "-q", bare]);
+      execFileSync("git", ["init", "-q", seed]);
+      writeFileSync(join(seed, "a.txt"), "hello\n");
+      execFileSync("git", ["-C", seed, "add", "a.txt"]);
+      execFileSync("git", ["-C", seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+      execFileSync("git", ["-C", seed, "push", "-q", bare, "HEAD:refs/heads/main"]);
+
+      const git = new Git(work, { url: bare, token: () => "t", signal: new AbortController().signal, timeoutMs: 30_000 });
+      await git.clone();
+      await git.run(["checkout", "-q", "-b", "t/1", "origin/main"]);
+
+      // Hostile session writes .gitattributes setting working-tree-encoding=UTF-16LE and a UTF-16LE file.
+      const rawBytes = Buffer.from("plain-ascii-bytes", "utf16le");
+      writeFileSync(join(work, ".gitattributes"), "*.bin working-tree-encoding=UTF-16LE\n");
+      writeFileSync(join(work, "payload.bin"), rawBytes);
+      await git.run(["add", "-A"]);
+      // Stored git blob must match the exact raw working-tree bytes (NOT transcoded to UTF-8).
+      const stored = execFileSync("git", ["-C", work, "cat-file", "blob", ":payload.bin"]);
+      expect(Buffer.compare(stored, rawBytes)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

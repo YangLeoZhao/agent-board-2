@@ -24,7 +24,7 @@ const K: LeaseConst = {
 const noJob = mvName(cfg.get("NoJob"));
 const noRunner = mvName(cfg.get("NoRunner"));
 
-const VARS = ["gen", "holder", "net", "next", "rjob", "rtok", "st", "stale", "tok"];
+const VARS = ["gen", "holder", "net", "next", "paused", "rjob", "rtok", "st", "stale", "tok"];
 const orNull = (none: string) => (v: TlaValue) => (mvName(v) === none ? null : mvName(v));
 
 function decode(v: TlaState): LeaseState {
@@ -37,6 +37,7 @@ function decode(v: TlaState): LeaseState {
     next: num(v.get("next")),
     rjob: fnByName(v.get("rjob"), orNull(noJob)),
     rtok: fnByName(v.get("rtok"), num),
+    paused: fnByName(v.get("paused"), bool),
     net: setItems(v.get("net"))
       .map((m): Msg => ({ job: mvName(recField(m, "job")), tok: num(recField(m, "tok")), out: str(recField(m, "out")) as Out }))
       .sort(L.msgOrder),
@@ -44,7 +45,7 @@ function decode(v: TlaState): LeaseState {
   };
 }
 
-type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver">;
+type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Ack">;
 
 function table(impl: Impl): Action<LeaseState>[] {
   return [
@@ -55,6 +56,7 @@ function table(impl: Impl): Action<LeaseState>[] {
     { name: "Expire", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Expire(K, s, j) },
     { name: "Cancel", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Cancel(K, s, j) },
     { name: "Deliver", params: [L.msgs(K)], fn: (s: LeaseState, m: Msg) => impl.Deliver(K, s, m) },
+    { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
   ];
 }
 
@@ -102,7 +104,7 @@ describe("Lease conformance", () => {
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.states).toBeGreaterThan(0);
     expect(r.distinct).toBe(r.states); // Lease has no model-only variables
-    expect(Object.keys(r.labels).sort()).toEqual(["Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost"]);
+    expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost"]);
     expect(r.labels).not.toHaveProperty("Next");
   });
 

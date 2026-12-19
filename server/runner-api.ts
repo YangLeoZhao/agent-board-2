@@ -15,10 +15,11 @@
 // acknowledged). When a queued job carries a different `inputs.config_hash`, it is not
 // leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
 import type {
-  ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
-  Observation, ReportReply, ReportRefusal, ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
+  BuildResult, ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
+  Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
+import { isSealedLeak } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -41,14 +42,13 @@ const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
-// `leak` is required, and `true` only on a `model` failure (design §3.7).
-const leakIsModel = (v: unknown) => !(v as { leak: boolean }).leak || (v as { failed_step: unknown }).failed_step === "model";
+// `leak` is required, and when `true` the result must be sealed (design §3.7).
 const result = (v: unknown) =>
   (shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak: flag })(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
       failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak: flag,
-    })(v)) && leakIsModel(v);
+    })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 const BODIES = {

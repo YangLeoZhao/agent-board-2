@@ -17,7 +17,7 @@ ASSUME NoJob \notin Jobs /\ NoRunner \notin Runners
 ASSUME MaxGen \in Nat /\ MaxGen > 0 /\ Fenced \in BOOLEAN
 
 MaxTok == Cardinality(Jobs) * MaxGen  \* every lease gets a new token
-Outs == {"ok", "fail"}
+Outs == {"ok", "fail", "leak"}
 Msgs == [job: Jobs, tok: 1..MaxTok, out: Outs]
 
 VARIABLES
@@ -28,10 +28,11 @@ VARIABLES
     next,    \* the next token
     rjob,    \* rjob[r]: the job runner r works on, NoJob when idle
     rtok,    \* rtok[r]: the token runner r works under
+    paused,  \* paused[r]: runner r reported a token leak and awaits acknowledgement
     net,     \* reports sent; a set, so delivery may repeat and reorder
     stale    \* ghost: the server accepted a report from a dead lease
 
-vars == <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
+vars == <<st, gen, tok, holder, next, rjob, rtok, paused, net, stale>>
 
 TypeOK ==
     /\ st \in [Jobs -> {"queued", "leased", "succeeded", "parked"}]
@@ -41,6 +42,7 @@ TypeOK ==
     /\ next \in 1..(MaxTok + 1)
     /\ rjob \in [Runners -> Jobs \cup {NoJob}]
     /\ rtok \in [Runners -> 0..MaxTok]
+    /\ paused \in [Runners -> BOOLEAN]
     /\ net \subseteq Msgs
     /\ stale \in BOOLEAN
 
@@ -49,10 +51,11 @@ Init ==
     /\ tok = [j \in Jobs |-> 0] /\ holder = [j \in Jobs |-> NoRunner]
     /\ next = 1
     /\ rjob = [r \in Runners |-> NoJob] /\ rtok = [r \in Runners |-> 0]
+    /\ paused = [r \in Runners |-> FALSE]
     /\ net = {} /\ stale = FALSE
 
 Lease(r, j) ==
-    /\ rjob[r] = NoJob /\ st[j] = "queued"
+    /\ rjob[r] = NoJob /\ ~paused[r] /\ st[j] = "queued"
     /\ st' = [st EXCEPT ![j] = "leased"]
     /\ gen' = [gen EXCEPT ![j] = @ + 1]
     /\ tok' = [tok EXCEPT ![j] = next]
@@ -60,7 +63,7 @@ Lease(r, j) ==
     /\ rjob' = [rjob EXCEPT ![r] = j]
     /\ rtok' = [rtok EXCEPT ![r] = next]
     /\ next' = next + 1
-    /\ UNCHANGED <<net, stale>>
+    /\ UNCHANGED <<paused, net, stale>>
 
 Forget(r) == rjob' = [rjob EXCEPT ![r] = NoJob] /\ rtok' = [rtok EXCEPT ![r] = 0]
 
@@ -69,19 +72,19 @@ Finish(r, o) ==
     /\ rjob[r] # NoJob
     /\ net' = net \cup {[job |-> rjob[r], tok |-> rtok[r], out |-> o]}
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, stale>>
 
 \* The runner dies without a report.
 Crash(r) ==
     /\ rjob[r] # NoJob
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, net, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale>>
 
 \* A heartbeat answer tells the runner its lease is gone, and it stops.
 LeaseLost(r) ==
     /\ rjob[r] # NoJob /\ tok[rjob[r]] # rtok[r]
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, net, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale>>
 
 Retry(j) == st' = [st EXCEPT ![j] = IF gen[j] < MaxGen THEN "queued" ELSE "parked"]
 
@@ -92,25 +95,33 @@ Release(j) == tok' = [tok EXCEPT ![j] = 0] /\ holder' = [holder EXCEPT ![j] = No
 Expire(j) ==
     /\ st[j] = "leased"
     /\ Retry(j) /\ Release(j)
-    /\ UNCHANGED <<gen, next, rjob, rtok, net, stale>>
+    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale>>
 
 \* The ticket no longer wants this job: a human held it, or its PR closed.
 \* A running runner learns of it from its next heartbeat (LeaseLost).
 Cancel(j) ==
     /\ st[j] \in {"queued", "leased"}
     /\ st' = [st EXCEPT ![j] = "parked"] /\ Release(j)
-    /\ UNCHANGED <<gen, next, rjob, rtok, net, stale>>
+    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale>>
 
 Accepts(m) == st[m.job] = "leased" /\ (Fenced => tok[m.job] = m.tok)
 
 \* Quantified over the constant Msgs in Next, not over net, so that TLC names
 \* this action in its state graph. The first conjunct keeps the meaning.
+\* A leak settles the job and pauses the runner holding the lease until Ack.
 Deliver(m) ==
     /\ m \in net /\ Accepts(m)
     /\ stale' = (stale \/ tok[m.job] # m.tok)
-    /\ IF m.out = "ok" THEN st' = [st EXCEPT ![m.job] = "succeeded"] ELSE Retry(m.job)
+    /\ IF m.out = "fail" THEN Retry(m.job) ELSE st' = [st EXCEPT ![m.job] = "succeeded"]
+    /\ paused' = IF m.out = "leak" THEN [paused EXCEPT ![holder[m.job]] = TRUE] ELSE paused
     /\ Release(m.job)
     /\ UNCHANGED <<gen, next, rjob, rtok, net>>
+
+\* The owner rotated the runner's token and acknowledged its leak fault.
+Ack(r) ==
+    /\ paused[r]
+    /\ paused' = [paused EXCEPT ![r] = FALSE]
+    /\ UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
 
 Settled(j) == st[j] \in {"succeeded", "parked"}
 
@@ -120,24 +131,27 @@ Done == (\A j \in Jobs: Settled(j)) /\ UNCHANGED vars
 Next ==
     \/ \E r \in Runners, j \in Jobs: Lease(r, j)
     \/ \E r \in Runners, o \in Outs: Finish(r, o)
-    \/ \E r \in Runners: Crash(r) \/ LeaseLost(r)
+    \/ \E r \in Runners: Crash(r) \/ LeaseLost(r) \/ Ack(r)
     \/ \E j \in Jobs: Expire(j) \/ Cancel(j)
     \/ \E m \in Msgs: Deliver(m)
     \/ Done
 
 \* Fairness over whole action classes, not per runner or per message: the
 \* server and the runners keep working, but crashes never have to happen.
+\* Provided the owner acknowledges any paused runner, every job settles.
 Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
         /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
         /\ WF_vars(\E j \in Jobs: Expire(j))
         /\ WF_vars(\E m \in Msgs: Deliver(m))
+        /\ WF_vars(\E r \in Runners: Ack(r))
 
 \* Negative control: without fairness on Expire, a crashed runner's lease never expires.
 SpecNoExpire == /\ Init /\ [][Next]_vars
                 /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
                 /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
                 /\ WF_vars(\E m \in Msgs: Deliver(m))
+                /\ WF_vars(\E r \in Runners: Ack(r))
 
 (* --------------------------- properties --------------------------------- *)
 
@@ -152,6 +166,9 @@ LiveTokenIsHolders == \A r \in Runners:
     (rjob[r] # NoJob /\ rtok[r] = tok[rjob[r]]) => holder[rjob[r]] = r
 
 NoStaleAccept == ~stale
+
+NoLeaseWhilePaused == [][\A r \in Runners, j \in Jobs:
+    (holder[j] # r /\ holder'[j] = r) => ~paused[r]]_vars
 
 AllSettle == \A j \in Jobs: <>Settled(j)
 SettledStays == [][\A j \in Jobs: Settled(j) => st'[j] = st[j]]_vars

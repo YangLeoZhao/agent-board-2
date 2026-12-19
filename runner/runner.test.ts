@@ -1579,9 +1579,11 @@ describe("the model account", () => {
   test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form), T);
   test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form), T);
 
-  test("a tree that holds only text like the token is committed [local]", async () => {
+  test("a tree that holds only short text like the token's prefix is committed [local]", async () => {
     const w = await world();
-    w.grant("build", { write: { "src/b.ts": `${REAL.slice(0, -1)}\n${Buffer.from(REAL.slice(1)).toString("base64")}\n` } });
+    const shortPrefix = REAL.slice(0, 16);
+    const unrelated = `sk-ant-oat01-${"x".repeat(95)}`;
+    w.grant("build", { write: { "src/b.ts": `${shortPrefix}\n${unrelated}\n` } });
     await runLocal(w, { runner: leaky(w, REAL) });
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
   }, T);

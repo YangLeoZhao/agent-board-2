@@ -79,8 +79,8 @@ describe("schema migrations (#136, #165, #166)", () => {
       ]),
     ).toThrow(ConstraintError);
 
-    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'superseded')";
-    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')";
+    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
+    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
       "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
@@ -334,11 +334,11 @@ describe("schema migrations (#136, #165, #166)", () => {
   test("migration 2 upgrades a version-1 database with existing rows and accepts workflow-change and workflow-refused (#90)", async () => {
     const v1Schema = SCHEMA
       .replaceAll(
-        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
+        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')",
         "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')",
       )
       .replaceAll(
-        "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')",
+        "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')",
         "('pushed', 'no-change', 'model-failed', 'approve', 'changes')",
       );
     expect(v1Schema).not.toBe(SCHEMA);
@@ -404,5 +404,44 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() =>
       db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1"),
     ).toThrow(ConstraintError);
+  });
+
+  test("migration 3 upgrades a v2 database to accept token-leak park_reason and outcome (#204)", async () => {
+    const v2Schema = SCHEMA
+      .replaceAll(
+        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')",
+        "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
+      )
+      .replaceAll(
+        "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')",
+        "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')",
+      );
+    expect(v2Schema).not.toBe(SCHEMA);
+    const db = memory();
+    const v2Migrations = MIGRATIONS.filter((m) => m.version <= 2);
+    await makeFactory(db, v2Schema, v2Migrations).start();
+    expect(currentVersion(db)).toBe(2);
+
+    db.exec(
+      "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)",
+      ["a".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq) VALUES ('T1', 'body', ?, 1, 'idle', 1)",
+      ["s".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'queued', 3, 1)",
+    );
+
+    expect(() => db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'token-leak' WHERE id = 1")).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'token-leak' WHERE id = 1")).toThrow(ConstraintError);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
+    expect(() => db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'token-leak' WHERE id = 1")).not.toThrow();
+    expect(() => db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'token-leak' WHERE id = 1")).not.toThrow();
+    expect(() => db.exec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
   });
 });

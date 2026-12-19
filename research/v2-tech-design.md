@@ -567,10 +567,18 @@ Review:
 
 `leak` is required, and `true` only when the runner found the model token in what
 the session produced: the tree (a file's contents, its name, a link's target), the
-`note` or the findings. The job then fails as `model` with a fixed note, nothing is
-committed, pushed or sent, and `step`, accepting the report from the runner
-holding the lease, raises a `token-leak` fault on the job with it, in the same
-transaction (§3.12). A result with `leak: true` and any other `failed_step` is refused.
+`note` or the findings. The search (`holdsToken` in `runner/account.ts`) checks raw,
+URL-encoded, JSON-escaped, base64/base64url, hex, UTF-16LE, and contiguous runs of at
+least 24 characters, and `Git.clone` writes `.git/info/attributes` to neutralize
+in-tree `working-tree-encoding` before `git add`. It catches accidents, not a hostile
+session (compressed, reversed, ciphered or per-character-split forms are not covered).
+With `leak: true`, the server requires a sealed result: `failed_step: "model"`, `note`
+null or the fixed leak note, `pushed` and `pr_number` null on builds, and `verdict`
+null with no `findings` on reviews; any other shape is refused with 400 and the lease
+stays leased. Accepting a `leak: true` report parks the ticket (`park_reason:
+"token-leak"`), raises a `token-leak` fault on the job in the same transaction (§3.12),
+and pauses the reporting runner from receiving new leases until the owner acknowledges
+the fault (if it is the only runner, other tickets' jobs stay queued until then).
 Because the Worker refuses reports without `leak`, and the `RUNNER_PROTOCOL` check only
 gates new leases (an in-flight runner that already holds a lease when the Worker switches
 over can finish under the old report shape and have its report rejected with 4xx, which the
@@ -815,7 +823,7 @@ stack alerts.
 | `stuck` | a busy ticket has had no event for 60 minutes and the factory is not halted | it gets an event |
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
 | `export-failed` | the scheduled export to object storage fails (§8) | the next scheduled export succeeds |
-| `token-leak` | the server accepts a report with `leak: true` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner | the owner acknowledges it (the model token should be rotated) |
+| `token-leak` | the server accepts a sealed report with `leak: true` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner; the ticket parks (`token-leak`) and that runner is paused from new leases (other tickets' jobs wait in the queue if it is the only runner) | the owner rotates the token on the runner (re-read per job) and runs `scripts/factory ack <fault>` |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or

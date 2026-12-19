@@ -35,6 +35,20 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
     ],
   },
+  {
+    version: 3,
+    description: "tickets.park_reason and jobs.outcome gain token-leak (#204)",
+    statements: [
+      "DROP TRIGGER tickets_park_reason_insert",
+      "CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak') BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER tickets_park_reason_update",
+      "CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak') BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END",
+      "DROP TRIGGER jobs_outcome_insert",
+      "CREATE TRIGGER jobs_outcome_insert BEFORE INSERT ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
+      "DROP TRIGGER jobs_outcome_update",
+      "CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

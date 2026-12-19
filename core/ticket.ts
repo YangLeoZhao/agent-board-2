@@ -189,6 +189,11 @@ export function BuildWorkflow(s: TicketState): TicketState | null {
   return { ...s, ...EndJob("parked") };
 }
 
+export function BuildLeak(s: TicketState): TicketState | null {
+  if (!(s.job === "build" && s.pr !== "closed")) return null;
+  return { ...s, ...EndJob("parked") };
+}
+
 export function ReviewApprove(s: TicketState): TicketState | null {
   if (!(s.job === "review" && s.pr === "open")) return null;
   return { ...s, ...(s.jobFresh ? { ...EndJob("queued"), revOk: true, revAt: s.approvalNo } : EndJob("ci")) };
@@ -202,6 +207,11 @@ export function ReviewChanges(s: TicketState): TicketState | null {
 export function ReviewEnvFail(s: TicketState): TicketState | null {
   if (!(s.job === "review" && s.pr === "open")) return null;
   return { ...s, ...EnvRetry(s, "review") };
+}
+
+export function ReviewLeak(s: TicketState): TicketState | null {
+  if (!(s.job === "review" && s.pr === "open")) return null;
+  return { ...s, ...EndJob("parked") };
 }
 
 export function CIDone(s: TicketState, result: CiResult): TicketState | null {

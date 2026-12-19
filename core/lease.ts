@@ -7,8 +7,8 @@ import { at, except, type Fn } from "./fn.ts";
 export type Job = string; // a member of Jobs
 export type Runner = string; // a member of Runners
 export type JobSt = "queued" | "leased" | "succeeded" | "parked";
-export type Out = "ok" | "fail";
-export const OUTS: readonly Out[] = ["ok", "fail"];
+export type Out = "ok" | "fail" | "leak";
+export const OUTS: readonly Out[] = ["ok", "fail", "leak"];
 
 export interface Msg {
   readonly job: Job;
@@ -31,6 +31,7 @@ export interface LeaseState {
   readonly next: number; // the next token
   readonly rjob: Fn<Runner, Job | null>; // null is NoJob
   readonly rtok: Fn<Runner, number>;
+  readonly paused: Fn<Runner, boolean>; // runner reported a token leak and awaits Ack
   readonly net: readonly Msg[]; // a set, kept sorted by msgOrder
   readonly stale: boolean; // ghost: a report from a dead lease was accepted
 }
@@ -62,15 +63,16 @@ export function Init(k: LeaseConst): LeaseState {
     next: 1,
     rjob: all(k.runners, null),
     rtok: all(k.runners, 0),
+    paused: all(k.runners, false),
     net: [],
     stale: false,
   };
 }
 
 export function Lease(_k: LeaseConst, s: LeaseState, r: Runner, j: Job): LeaseState | null {
-  if (!(at(s.rjob, r) === null && at(s.st, j) === "queued")) return null;
+  if (!(at(s.rjob, r) === null && !at(s.paused, r) && at(s.st, j) === "queued")) return null;
   return {
-    ...s, // UNCHANGED <<net, stale>>
+    ...s, // UNCHANGED <<paused, net, stale>>
     st: except(s.st, j, "leased"),
     gen: except(s.gen, j, at(s.gen, j) + 1),
     tok: except(s.tok, j, s.next),
@@ -137,10 +139,18 @@ export function Accepts(k: LeaseConst, s: LeaseState, m: Msg): boolean {
 
 export function Deliver(k: LeaseConst, s: LeaseState, m: Msg): LeaseState | null {
   if (!(s.net.some((x) => sameMsg(x, m)) && Accepts(k, s, m))) return null;
+  const holder = at(s.holder, m.job);
   return {
     ...s, // UNCHANGED <<gen, next, rjob, rtok, net>>
     stale: s.stale || at(s.tok, m.job) !== m.tok,
-    ...(m.out === "ok" ? { st: except(s.st, m.job, "succeeded") } : Retry(k, s, m.job)),
+    ...(m.out === "fail" ? Retry(k, s, m.job) : { st: except(s.st, m.job, "succeeded") }),
+    paused: m.out === "leak" && holder !== null ? except(s.paused, holder, true) : s.paused,
     ...Release(s, m.job),
   };
+}
+
+// The owner rotated the runner's token and acknowledged its leak fault.
+export function Ack(_k: LeaseConst, s: LeaseState, r: Runner): LeaseState | null {
+  if (!at(s.paused, r)) return null;
+  return { ...s, paused: except(s.paused, r, false) }; // UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
 }
