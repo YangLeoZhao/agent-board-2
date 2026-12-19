@@ -269,9 +269,10 @@ export class RunnerApi {
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
     if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
     // What GitHub is read for follows the job's kind, not the result's: a result of the other kind is refused unread.
-    // A build's push comes with a reading of its PR.
-    const observation: Observation | null =
-      job?.kind === "build" && "pushed" in res && res.pushed !== null && res.pr_number !== null ? await github.observePr(res.pr_number) : null;
+    // A build's push comes with a reading of its PR: the ticket's own once it has one, never the one the runner names.
+    const own = job?.kind === "build" ? row<TicketRow>(db, "tickets", job.ticket_id) : undefined;
+    const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;
+    const observation: Observation | null = pr !== null ? await github.observePr(pr) : null;
     // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
     const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, req.job, req.token) : null;
     const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;

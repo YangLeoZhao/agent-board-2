@@ -853,6 +853,10 @@ function apply(c: Ctx): void {
       need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));
       break;
     case "Halted":
+      // The owner's halt of a factory already halted is logged and changes nothing: the halt, its
+      // reason and halt_seq stay (no spec action). The import's halt of a restored, halted factory
+      // is one (server/import.ts, issue #211).
+      if (c.factory.halted && e.payload.reason === "owner") return;
       need(c.factoryAction("Halt", e.payload.reason));
       return;
     case "InvariantViolated":
@@ -946,8 +950,9 @@ function apply(c: Ctx): void {
       const m = outcomeOf(j, t, result, diff);
       need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
       // A first push names the PR it opened, from the runner: it counts only if that PR is on the
-      // job's branch and its head is the pushed commit. Later pushes are bound to the ticket's PR below.
+      // job's branch and its head is the pushed commit. Once the ticket has a PR, a reading is of that PR.
       need(m.outcome !== "pushed" || t.pr === "open" || (o!.head_ref === j.inputs.branch && o!.head_sha === (result as BuildResult).pushed), "invalid");
+      need(o === null || t.pr !== "open" || o.pr_number === t.pr_number, "invalid");
       need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: e.payload.token, out: m.out }));
       c.jobs[j.id] = { ...c.job(j.id), result, usage: result.usage, outcome: m.outcome };
       // The runner found the model token in what the job produced (#116): a token-leak fault,
@@ -993,7 +998,6 @@ function apply(c: Ctx): void {
         if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
       }
       if (o !== null && c.ticket(t.id).pr === "open") {
-        need(c.ticket(t.id).pr_number === o.pr_number, "invalid");
         if (lagging) {
           // Whether the pushed head is behind main is unknown until GitHub catches up. ci_red only
           // decides anything once the head is behind (Update vs CiRetry), so take its value for behind.

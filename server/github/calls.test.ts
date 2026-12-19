@@ -39,6 +39,8 @@ class MockGitHubHttp {
     behind_by: 0,
   };
   reviews: { id: number; user: { login: string }; state: string; commit_id: string }[] = [];
+  refs: string[] = [];
+  openPulls: { number: number; head: { ref: string } }[] = [];
   issueComments: { id: number; user: { login: string }; body: string }[] = [];
   statuses: { sha: string; body: { state: string; context: string; description: string } }[] = [];
   approveStatus = 200;
@@ -46,6 +48,7 @@ class MockGitHubHttp {
   mergeHeaders: Record<string, string> = {};
   mergeLoseResponseOnce = false;
   branchMergeStatus = 201;
+  rerunStatus = 201;
   branchMergeHeaders: Record<string, string> = {};
   compareFiles: { filename: string; status: string; patch?: string }[] = [
     { filename: "src/a.ts", status: "modified", patch: "@@ -1 +1 @@\n-x\n+y" },
@@ -103,6 +106,8 @@ class MockGitHubHttp {
       else res.end(typeof data === "string" ? data : JSON.stringify(data));
     };
 
+    if (req.method === "GET" && url.startsWith("/repos/o/r/git/matching-refs/heads/factory/T?")) return send(200, this.refs.map((ref) => ({ ref })));
+    if (req.method === "GET" && url.startsWith("/repos/o/r/pulls?state=open")) return send(200, this.openPulls);
     if (req.method === "POST" && url === "/app/installations/101/access_tokens") {
       return send(201, { token: "ghs_builder_token", expires_at: "2030-01-01T01:00:00Z" });
     }
@@ -245,7 +250,7 @@ class MockGitHubHttp {
       return send(200, { workflow_runs: this.workflowRuns });
     }
     if (req.method === "POST" && url.endsWith("/rerun-failed-jobs")) {
-      return send(201, {});
+      return send(this.rerunStatus, {});
     }
 
     if (req.method === "POST" && url.startsWith("/repos/o/r/statuses/")) {
@@ -399,6 +404,18 @@ describe("GitHubAdapter.mergePr", () => {
 });
 
 describe("GitHubAdapter.updateBranch", () => {
+  test("runs the guard after its reading and the write's token, just before the write: a throw from it sends no write (#216)", async () => {
+    const { adapter, mock } = await setup();
+    const halted = new Error("halted");
+    const guard = () => {
+      expect(mock.requests.some((r) => r.method === "GET" && r.url.startsWith("/repos/o/r/pulls/"))).toBe(true);
+      expect(mock.requests.some((r) => r.url === "/app/installations/101/access_tokens")).toBe(true); // no await is left before the write
+      throw halted;
+    };
+    await expect(adapter.updateBranch({ ticket: 1, branch: "factory/T1-1", head_sha: HEAD_SHA, main_sha: MAIN_SHA }, guard)).rejects.toBe(halted);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/merges")).toHaveLength(0);
+  });
+
   test("201 returns updated with new merge commit sha and fresh observation using builder App", async () => {
     const { adapter, mock } = await setup();
     mock.branchMergeStatus = 201;
@@ -513,6 +530,14 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     expect(reruns).toHaveLength(1);
     expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
     expect(reruns[0]!.auth).toBe("Bearer ghs_reviewer_token");
+  });
+
+  test("rerunCi counts only the answer the probes recorded, 201 (#216)", async () => {
+    const { adapter, mock } = await setup();
+    for (const status of [202, 204]) {
+      mock.rerunStatus = status;
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).rejects.toThrow(String(status));
+    }
   });
 
   test("rerunCi rejects unknown 404 check-run IDs and rejects when no qualifying workflow run is rerun (#115)", async () => {
@@ -679,5 +704,17 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     const { adapter, mock } = await setup({ timeoutMs: 80 });
     mock.hangNext = true;
     await expect(adapter.mintToken("review")).rejects.toThrow();
+  });
+});
+
+describe("GitHubAdapter.factoryRefs (an import's read, server/import.ts)", () => {
+  test("every factory/T branch, and every open pull request from one; other pull requests are left out", async () => {
+    const { mock, adapter } = await setup();
+    mock.refs = ["refs/heads/factory/T3-1", "refs/heads/factory/T12-2"];
+    mock.openPulls = [{ number: 57, head: { ref: "factory/T3-1" } }, { number: 58, head: { ref: "someone/else" } }];
+    expect(await adapter.factoryRefs()).toEqual([
+      { branch: "factory/T3-1", pr: null }, { branch: "factory/T12-2", pr: null }, { branch: "factory/T3-1", pr: 57 },
+    ]);
+    expect(mock.requests.filter((r) => r.method === "GET").every((r) => r.auth === "Bearer ghs_reviewer_token" || !r.url.startsWith("/repos/"))).toBe(true);
   });
 });

@@ -10,9 +10,12 @@ import { dirname, join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { ENV, World } from "./test/world.ts";
-import { dumpAll, exportSnapshot } from "./export.ts";
+import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, type Manifest } from "./export.ts";
+import { restoredNote } from "./import.ts";
+import { runSeed } from "./sim/world.ts";
+import { apply } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
-import { SCHEMA } from "./test/harness.ts";
+import { SCHEMA, memory } from "./test/harness.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
 const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
@@ -235,9 +238,35 @@ export class RestoredFactory {
     } catch (e) { return Response.json({ error: e.message }); }
   }
 }
+// An import (server/import.ts) into an empty object on the real storage, from an export in a map.
+// "restart" is a new Factory on the same storage.
+const exported = new Map();
+const importWire = (env) => ({ ...wire(env), recovery: { factoryRefs: async () => [], openAlerts: async () => [] }, export: { bucket: { get: async (k) => exported.get(k) ?? null, put: async () => {}, delete: async () => {}, list: async () => [] } } });
+export class ImportFactory extends factoryObject(importWire) {
+  constructor(ctx, env) { super(ctx, env); this.ctx = ctx; this.env = env; }
+  async fetch(request) {
+    const q = await request.json();
+    const db = this.factory.x.db;
+    switch (q.op) {
+      case "put": for (const [k, v] of Object.entries(q.objects)) exported.set(k, v); return Response.json({ ok: true });
+      case "import": {
+        now += 1000;
+        const plan = await this.factory.importPlan("");
+        const fail = (at) => { if (at === q.crashAt) throw new Error("restart at " + at); };
+        try { return Response.json({ done: await this.factory.importHistory("owner:cli", "", plan.confirm, fail) }); } catch (e) { return Response.json({ error: e.message, refused: e.refusals ?? null }); }
+      }
+      case "restart":
+        this.factory = new Factory(db, importWire(this.env), (at) => this.ctx.storage.setAlarm(at));
+        await this.factory.start();
+        return Response.json({ ok: true });
+      case "state": return Response.json({ tables: dumpAll(db), copies: db.exec("SELECT name FROM sqlite_master WHERE name GLOB 'import_*'").length });
+    }
+  }
+}
 export default {
   fetch: (request, env) => {
     const path = new URL(request.url).pathname;
+    if (path === "/import") return env.IMPORT_FACTORY.get(env.IMPORT_FACTORY.idFromName("import")).fetch(request);
     if (path.startsWith("/restore/")) return env.RESTORED_FACTORY.get(env.RESTORED_FACTORY.idFromName(path)).fetch(request);
     if (path === "/fresh") return env.FRESH_FACTORY.get(env.FRESH_FACTORY.idFromName("fresh")).fetch(request);
     if (path === "/enum-upgrade") return env.ENUM_UPGRADE_FACTORY.get(env.ENUM_UPGRADE_FACTORY.idFromName("enum-upgrade")).fetch(request);
@@ -273,6 +302,7 @@ beforeAll(async () => {
         BROKEN_FACTORY: { className: "BrokenFactory", useSQLite: true },
         FRESH_FACTORY: { className: "FreshFactory", useSQLite: true },
         RESTORED_FACTORY: { className: "RestoredFactory", useSQLite: true },
+        IMPORT_FACTORY: { className: "ImportFactory", useSQLite: true },
       },
       bindings: { CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA, NEXT_SCHEMA },
     });
@@ -454,5 +484,33 @@ describe("a restore in workerd (#192)", () => {
     expect(await restore(bucket.objects, "one")).toEqual({ seq: w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n, tables: dumpAll(w.db) });
     // Into a database that is not empty, it refuses.
     expect(await restore(bucket.objects, "one")).toEqual({ error: "the database to restore into is not empty" });
+  });
+});
+
+describe("an import in workerd (#211)", () => {
+  test("the simulation's end state, exported, goes into an empty object: a restart at each piece leaves it empty, then it completes with Halted, and it is not empty after", async () => {
+    const bucket = new MemoryBucket();
+    await runSeed(1, { steps: 40, onEnd: async (db) => void await exportSnapshot(db, bucket, 1_700_000_000_000, 60) });
+    const m = JSON.parse((await bucket.get(MANIFEST_KEY))!) as Manifest;
+    const go = async (q: object) => (await mf.dispatchFetch("http://factory/import", { method: "POST", body: JSON.stringify(q) })).json() as Promise<any>;
+    expect(await go({ op: "put", objects: Object.fromEntries(bucket.objects) })).toEqual({ ok: true });
+    const empty = await go({ op: "state" });
+    expect(m.chunks.length).toBeGreaterThan(3);
+    for (const crashAt of [...m.chunks.keys(), -1]) {
+      expect(await go({ op: "import", crashAt })).toMatchObject({ error: expect.stringContaining(`restart at ${crashAt}`) });
+      expect(await go({ op: "restart" })).toEqual({ ok: true });
+      expect(await go({ op: "state" })).toEqual(empty);
+    }
+    const { done } = await go({ op: "import" });
+    expect(done).toMatchObject({ seq: m.seq + 1, restored: m.seq });
+    // The backup restored in node, its running effects pending, and the same Halted through step.
+    const want = memory();
+    await restoreSnapshot(bucket, want, SCHEMA);
+    want.exec("UPDATE effects SET state = 'pending' WHERE state = 'running'");
+    want.exec("UPDATE factory SET config_hash = ?", ["c".repeat(64)]);
+    const ts = (JSON.parse((await go({ op: "state" })).tables) as [string, { ts: number }[]][]).find(([t]) => t === "events")![1].at(-1)!.ts;
+    apply(want, ENV, { ts, actor: "owner:cli", ticket_id: null, dedup: null, kind: "Halted", payload: { reason: "owner", note: restoredNote("", m) } });
+    expect(await go({ op: "state" })).toEqual({ tables: dumpAll(want), copies: 0 });
+    expect((await go({ op: "import" })).refused[0]).toMatch(/this factory is not empty/);
   });
 });

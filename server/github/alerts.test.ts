@@ -155,6 +155,16 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(mock.issues[1]!.comments[0]).toContain("@YangLeoZhao");
   });
 
+  test("a config-mismatch alert shows every field its fault carries, and still no unlisted one (#216)", () => {
+    const detail = {
+      runner: 1, job: 2, reason: "protocol-mismatch", runner_protocol: 1, server_protocol: 2, runner_version: "a".repeat(40), server_commit: "b".repeat(40),
+      runner_config_hash: "c".repeat(64), server_config_hash: "d".repeat(64), job_config_hash: "e".repeat(64),
+    };
+    const body = formatFaultBody(sampleFault({ class: "config-mismatch", subject: "R1", detail: { ...detail, unlisted: "UNLISTED" } }), "");
+    for (const [k, v] of Object.entries(detail)) expect(body).toContain(`- ${k}: \`${v}\``);
+    expect(body).not.toContain("UNLISTED");
+  });
+
   test("only model-account faults include fenced code-block note; mentions, links, HTML, and backticks stay inert (M1)", () => {
     const parkedBody = formatFaultBody(
       sampleFault({ detail: { ticket: 1, reason: "budget-work", note: "SECRET MODEL OUTPUT" } }),
@@ -327,4 +337,17 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(body).toContain("- class: `export-failed`");
     expect(body).toContain("- error: `r2 timeout`");
   });
+});
+
+test("openAlerts (an import's read, server/import.ts): only the open ALERT issues this App opened", async () => {
+  const { alerts, mock } = await makeAlerts("agent-board-reviewer[bot]");
+  const bot = { login: "agent-board-reviewer[bot]", type: "Bot" };
+  mock.issues.push(
+    { number: 20, title: "ALERT: stuck T3", body: "", state: "open", user: bot, comments: [] },
+    { number: 21, title: "ALERT: stuck T4", body: "", state: "closed", user: bot, comments: [] },
+    { number: 22, title: "ALERT: stuck T5", body: "", state: "open", user: { login: "stranger", type: "User" }, comments: [] },
+    { number: 23, title: "a note", body: "", state: "open", user: bot, comments: [] },
+    { number: 24, title: "ALERT: factory down", body: "", state: "open", user: bot, comments: [] }, // the watchdog's: no fault adopts it
+  );
+  expect(await alerts.openAlerts()).toEqual([{ number: 20, title: "ALERT: stuck T3" }]);
 });

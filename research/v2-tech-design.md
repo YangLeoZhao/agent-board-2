@@ -9,14 +9,7 @@ and how the primitives work together. It is written to be built from.
 it in CI. `DESIGN.md` states the rules. This document explains and adds the
 concrete layer the specs abstract away: identifiers, fields, storage, interfaces.
 Where this document and a spec disagree, the spec is right and this document has
-a bug. `scripts/doc-check.py` fails CI if a table of actions names an action
-no spec has, or leaves one out.
-
-**This document shrinks.** When a milestone in §14 lands, the sections it
-implements are deleted, and the code becomes the reference. A section that a
-file replaces carries a `delete-when` marker naming the file, and the same
-script fails CI if the file exists while the section does. The pull request
-that adds the file deletes the section.
+a bug.
 
 **Reading order.** §1 is the whole system on one page. §2 lists the primitives.
 §3 describes each one. §4 is what each effect does on GitHub. §6 walks through
@@ -1190,7 +1183,7 @@ The schema is `server/schema.sql`. One transaction around `step` is `server/stor
 
 Schema upgrades are numbered migrations (`server/migrations.ts`) applied in order, each in a transaction, when the Durable Object starts, with applied numbers recorded in `schema_migrations`. A new database is created from `schema.sql` and stamped at the latest number. Start refuses a database whose version is newer than the code knows or whose resulting schema differs from `schema.sql`. Text enumerations live in `BEFORE INSERT` / `BEFORE UPDATE` triggers (`BEFORE INSERT` only on append-only `events`), so a migration extends an enumeration by dropping and recreating triggers without rebuilding any foreign-key parent or rewriting `events`. Migrations never rewrite `events`; `rebuild` is the simulation's log-agreement check, not a recovery or the upgrade path.
 
-The export (`server/export.ts`) is a snapshot of the whole database at one seq, at the object's first alarm after a start and then hourly: every table's rows in chunks stored under their SHA-256, and a manifest, written last, that names them. An export cut short leaves the last manifest whole; a chunk the bucket holds is not written again. An export only extends the history the bucket holds: a database that does not hold the last manifest's events (its storage lost, or restored from an older export) is refused, and nothing in the bucket is written or deleted. Each export reads back the chunks it wrote; the first after a start, and then one a day, reads back every chunk, and only that makes it verified (`verified_at`, apart from `last_ok_at`, in the owner's `GET /factory`). A restore (`scripts/restore.ts`) reads only what a manifest names, checks every hash, and loads the rows as data: no `step`, no config, no prompts, so no deploy changes what it gives back. An export at another migration number is refused: the commit at that number restores it, and the next start migrates it. Whatever puts a restored database into a factory must first log `Halted` (reason `owner`, a note naming the restore), so no merge call, branch update or CI rerun starts on an hour-old belief; the owner resumes once its pull requests were read again. That step is not built yet (issue #192). The rehearsal's replay check (`scripts/e2e/replay.ts`) starts from a snapshot read at the start of its run and decides again only that run's events.
+The export (`server/export.ts`) is a snapshot of the whole database at one seq, at the object's first alarm after a start and then hourly, once the log holds an event: every table's rows in chunks stored under their SHA-256, and a manifest, written last, that names them. An export cut short leaves the last manifest whole; a chunk the bucket holds is not written again. An export only extends the history the bucket holds: a database that does not hold the last manifest's events (its storage lost, or restored from an older export), or that has events when the manifest has none, is refused, and nothing in the bucket is written or deleted. The first export after a start, and then one a day, reads back every chunk, and only that makes it verified (`verified_at`, apart from `last_ok_at`, in the owner's `GET /factory`). A restore (`scripts/restore.ts`) reads only what a manifest names, checks every hash, and loads the rows as data: no `step`, no config, no prompts, so no deploy changes what it gives back. An export at another migration number is refused: the commit at that number restores it, and the next start migrates it. The import (`server/import.ts`, `scripts/factory import <prefix>`) puts an export into a factory whose storage was lost: only into an empty one (no row but its factory row and migrations), so it never writes over a history. It loads one chunk per transaction into copies of the tables, then, in one transaction, moves the rows in and logs `Halted` (reason `owner`, a note naming the prefix, seq and export time) through `step`, so no merge call, branch update or CI rerun starts on an hour-old belief; the owner resumes once its pull requests were read again. An owner's `Halted` on a factory already halted is taken and changes nothing, so a snapshot that was halted keeps its halt and reason, and the log still records the import. No event is taken and the alarm does nothing while it runs; a restart midway leaves the factory empty. Ids go on from the snapshot's, so it refuses while GitHub holds a `factory/T<n>` branch or open pull request for a ticket above the snapshot's, or an open alert issue no fault of the snapshot holds: a restored factory would push to, or adopt, what it does not know. Each refusal names the command that clears it. Its export then goes on under the restored history's own prefix, which refuses it if a newer backup is there (issue #211). The rehearsal's replay check (`scripts/e2e/replay.ts`) starts from a snapshot read at the start of its run and decides again only that run's events.
 
 ---
 
@@ -1410,8 +1403,6 @@ failure rolls back, records `InvariantViolated`, and halts the factory.
   Actions environment that releases them only to runs from main. The keys the
   server uses are write-only in Cloudflare's secret store and cannot be read
   by a script.
-- **`scripts/doc-check.py`**: this document's action tables against the specs,
-  on every push.
 
 ### 13.6 What the review is, and is not
 
@@ -1454,6 +1445,7 @@ pull request adds a file and deletes the section it replaces.
 | `server/schema.sql` | the tables and constraints | §8 |
 | `server/store.ts` | one transaction around `step`, with the runtime invariant checks | §13.4 |
 | `server/export.ts` | the export and its restore, and the read-only query | §8 |
+| `server/import.ts` | the import of an export into an empty factory | §8 |
 | `server/effects.ts` | the effect executor | the catalogue and rules of §4.3, which issue 07 deleted |
 | `server/do.ts` | the Durable Object: event intake, the alarm, faults | §4.4, which issue 07 deleted |
 | `server/owner.ts`, `server/runner-api.ts` | the two HTTP interfaces | §7.1, §7.2 (deleted) |

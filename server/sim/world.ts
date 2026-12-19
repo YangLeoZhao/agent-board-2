@@ -117,6 +117,7 @@ export interface SimOptions {
   steps?: number | undefined;
   drainSteps?: number | undefined;
   onStep?: ((step: number, handle: SimStepHandle) => Promise<void>) | undefined;
+  onEnd?: ((db: Sql) => Promise<void>) | undefined; // the end state, after every check
 }
 
 export interface SeedResult {
@@ -248,12 +249,19 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   rebuildChecker = new RebuildChecker(env, SCHEMA, initialFactory);
 
   // H4: halt the factory right between MergePr's observePr reading and its mergePr call
-  // (during chaos, and at most once during drain so the run always settles).
+  // (during chaos, and at most once during drain so the run always settles), and once during
+  // drain between an UpdateBranch's reading and its write.
   let drainHaltInjected = false;
+  let drainUpdateHaltInjected = false;
+  const running = (kind: string) => rawDb.exec("SELECT 1 FROM effects WHERE kind = ? AND state = 'running' LIMIT 1", [kind]).length > 0;
   github.onObservePr = async () => {
     if (factoryRow(rawDb).halted) return;
-    const runningMerge = rawDb.exec("SELECT 1 FROM effects WHERE kind = 'MergePr' AND state = 'running' LIMIT 1").length > 0;
-    if (!runningMerge) return;
+    if (!running("MergePr")) {
+      if (github.chaos || drainUpdateHaltInjected || !running("UpdateBranch")) return;
+      drainUpdateHaltInjected = true;
+      await ownerCmd("POST", "/factory/halt", { note: "sim halt between read and write" });
+      return;
+    }
     if (github.chaos) {
       if (rng.bool(0.75)) await ownerCmd("POST", "/factory/halt", { note: "sim halt between read and merge" });
     } else if (!drainHaltInjected) {
@@ -693,6 +701,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
   checkEnd(seed, rawDb, env, github, SCHEMA, initialFactory, rebuildChecker);
   await snapshots.end(seed, rawDb, clock.now());
+  await opts.onEnd?.(rawDb);
 
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);
@@ -734,7 +743,7 @@ export async function runSeeds(
       totalMidEffectRestarts += r.midEffectRestarts;
       totalMergedByFactory += r.mergedByFactory;
       for (const [k, v] of Object.entries(r.actions)) {
-        actions[k as TicketAction] += v;
+        actions[k as TicketAction] = (actions[k as TicketAction] ?? 0) + v;
       }
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += r.compare[k];
       for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += r.reviews[k];

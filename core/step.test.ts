@@ -585,6 +585,18 @@ describe("6.7 the owner intervenes", () => {
     expect(run.send("TicketEdited", { ticket: t, version: 1, title: "x", body: "y" }).rejected).toBe("not-enabled");
   });
 
+  test("an owner's halt of a factory already halted is taken, does nothing and keeps the halt as it was; another reason is still refused", () => {
+    const run = new Run();
+    run.create("A");
+    expect(run.send("Halted", { reason: "owner", note: "first" }).actions).toEqual(["Halt"]);
+    const before = JSON.stringify(run.state);
+    const again = run.send("Halted", { reason: "owner", note: "restored from x at seq 3" });
+    expect([again.rejected, again.actions, again.effects]).toEqual([null, [], []]);
+    expect(JSON.stringify(run.state)).toBe(before);
+    expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "owner" });
+    expect(run.send("Halted", { reason: "baseline", note: null }).rejected).toBe("not-enabled");
+  });
+
   test("halt: tickets advance until their next step is gated, and resume carries on", () => {
     const run = new Run();
     const a = run.create("A");
@@ -960,6 +972,30 @@ describe("owner lane change under unchanged head (#112)", () => {
     });
     expect(r.actions).toEqual(["Deliver", "BuildPush", "OtherPush"]);
     expect(run.ticket(t)).toMatchObject({ phase: "ci", head_sha: h3, diff_fp: fp("h3") });
+  });
+
+  test("a rework push read from another PR is refused: the ticket stays on its PR (#216)", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t);
+    run.push(t, sha("b1"));
+    run.ci(t, "pass", [1]);
+    run.lease(t);
+    run.review(t, "changes");
+    run.lease(t);
+    const j = run.jobOf(t);
+    const pr = run.ticket(t).pr_number!;
+    const h2 = sha("b2");
+    const r = run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 1,
+      result: { pushed: h2, pr_number: pr + 1, failed_step: null, note: null, usage: null, leak: false },
+      observation: { ...run.read(t, { head_sha: h2, diff_fp: fp("b2") }), pr_number: pr + 1 },
+      diff: null,
+    });
+    expect(r.rejected).toBe("invalid");
+    expect(run.ticket(t)).toMatchObject({ pr_number: pr, head_sha: sha("b1") });
+    expect(run.jobOf(t).state).toBe("leased");
   });
 
   test("lagging observation in BranchAnswered does not fire OtherPush or stale CiPass (#190)", () => {
