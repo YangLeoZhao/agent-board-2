@@ -1066,14 +1066,16 @@ T14 changes a file CODEOWNERS assigns to the owner.
 | 2 | CI passes, the review approves | `ReviewApprove`, `ToOwner` | `owner`. `waitingOn` is `owner:github-review` |
 | 3 | 4 hours pass | `FaultRaised` `wait-owner` | an alert |
 | 4 | The owner approves PR on GitHub. `PrObserved` | `OwnerApprove`, `FromOwner`, `SlotGrant` | `merge` |
-| 5 | T14 is read: behind main. Then `BranchAnswered`, and its reading shows GitHub dismissed the owner's approval | `MainAdvances`, then `UpdateBranch` with `owner_ok := false` | `ci` with the slot |
-| 6 | CI passes | `CiPass`, `ToOwner` | `owner`. The slot is released for the next ticket |
-| 7 | The owner approves again | `OwnerApprove`, `FromOwner` | `queued`, at the back. `SlotGrant` follows when the slot is free |
+| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was. If its reading shows the owner's approval on the new head | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot; `CiPass`, merged: asked once |
+| 6 | If it shows none (dismissed) | `UpdateBranch` with `owner_ok := false` (`clean-dismissed`), then `CiPass`, `ToOwner` | `owner`; the owner approves again |
 
-Steps 5 to 7 are the cost of GitHub dismissing approvals when a branch is
-updated. Whether it does depends on a repository setting (§10.1). The spec
-allows both, so the factory is correct either way. The setting decides how
-often the owner is asked twice.
+GitHub has done both across its own merge of main: kept the approval and
+reported it on the new head (Dec 10, and the deployed log of Dec 15), and
+dismissed it (the probes run of Dec 17, #207). The factory follows the
+reading, and GitHub refuses a merge without the approval, so "one ask per
+change" (#180) holds wherever GitHub keeps it. A person's push that changes
+the diff after the approval (`OtherPush`) always asks again. Probe 6 records
+each case with main's review rules; the fakes do both (`REVIEW_ACROSS`).
 
 ### 6.6 CI fails: four different causes
 
@@ -1465,7 +1467,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. Probe 6 (Dec 10, 2026, run 48451353472) showed a clean merge of main into the branch does **not** dismiss an approval (`dismissed: false`, state `APPROVED`, measured on the reviewer App), so a branch update alone does not ask for a second approval |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. With it on, GitHub dismisses an approval on a content push (probe 5). On its own clean merge of main it has done both: kept the approval and reported it on the new head (probe 6, Dec 10, run 48451353472, measured on the reviewer App; the owner's review in the deployed log of Dec 15) and dismissed it (probe 6, Dec 17, run 49958154690), #207. The factory follows the reading either way: a second ask only after a dismissal |
 | D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
 | D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |

@@ -26,14 +26,18 @@ afterEach(async () => {
   close = null;
 });
 
-async function io() {
+// `pulls`: the sandbox's open pull requests.
+async function io(pulls: unknown[] = []) {
   let n = 0;
   const gh = await fakeGitHub((req) =>
-    req.path.endsWith("/access_tokens") ? { status: 201, body: { token: `v1.${n++}` } } : { status: 204 },
+    req.path.endsWith("/access_tokens") ? { status: 201, body: { token: `v1.${n++}` } }
+    : req.path.includes("/pulls?state=open") ? { status: 200, body: pulls }
+    : { status: 204 },
   );
   close = gh.close;
   const out = tempDir("probes-cli-");
-  return { gh, out, io: { api: gh.url, out, log: () => {}, mask: () => {} } };
+  const lines: string[] = [];
+  return { gh, out, lines, io: { api: gh.url, out, log: (l: string) => void lines.push(l), mask: () => {} } };
 }
 
 describe("cli", () => {
@@ -58,9 +62,25 @@ describe("cli", () => {
     const { io: x, gh } = await io();
     await cli([], ENV, [probe("p", "pass")], x);
     expect(gh.seen.filter((s) => s.path.endsWith("/access_tokens")).map((s) => [s.path, s.body])).toEqual([
+      // The builder, to see whether a rehearsal is running; then the probe's two.
+      ["/app/installations/189734175/access_tokens", { repositories: ["factory-sandbox"] }],
       ["/app/installations/189734175/access_tokens", { repositories: ["factory-sandbox"] }],
       ["/app/installations/189738916/access_tokens", { repositories: ["factory-sandbox"] }],
     ]);
+  });
+
+  // #207: the rehearsals use the same sandbox. A factory PR touched in the last half hour is one running.
+  test("refuses to start while a rehearsal runs in the sandbox, and warns of factory PRs left open", async () => {
+    const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const pr = (number: number, ref: string, minutes: number) => ({ number, head: { ref }, updated_at: at(minutes) });
+    const busy = await io([pr(5, "factory/T9-1", 3), pr(6, "factory/T2-1", 300), pr(7, "someone/else", 1)]);
+    expect(await cli([], ENV, [probe("p", "pass")], busy.io)).toBe(1);
+    expect(busy.lines[0]).toMatch(/^warning: factory pull requests left open in the sandbox: #6 \(factory\/T2-1/);
+    expect(busy.lines[1]).toMatch(/^refused: a rehearsal is running in the sandbox: #5 \(factory\/T9-1/);
+    expect(busy.gh.seen.some((s) => s.path.endsWith("/installation/token"))).toBe(true); // the look's token revoked
+    await close?.();
+    const idle = await io([pr(6, "factory/T2-1", 300)]);
+    expect(await cli([], ENV, [probe("p", "pass")], idle.io)).toBe(0);
   });
 
   test("refuses to start without both keys", async () => {
