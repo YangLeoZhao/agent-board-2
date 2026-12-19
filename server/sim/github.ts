@@ -132,8 +132,8 @@ export class SimGitHub implements GitHubPort {
   updateErrorRate = 0.10;
   // GitHub dismissing the owner's approval on a clean update instead of moving it (REVIEW_ACROSS.apiUpdate:
   // it has done both): an adversary choice while chaos lasts, not in the drain. Over seeds 1 to 1,000 the
-  // approval moved 43 times, was dismissed 8, left on the old head 27, moved onto a changed diff 25 and kept
-  // across a person's push 81; sim.test.ts requires each to fire.
+  // approval moved 40 times, was dismissed 7, left on the old head 19, moved onto a changed diff 29 and kept
+  // across a person's push 75; sim.test.ts requires each to fire.
   // Not in the drain too: that would reshuffle every plant's seeds and add no new path.
   updateDismissOwnerRate = 0.5;
   // How often each fate of an owner's approval across a branch update fired, for the run's counts; `movedNear`:
@@ -538,7 +538,10 @@ export class SimGitHub implements GitHubPort {
     const ownerLane = !empty && (opts.ownerLane ?? false);
     const files = empty ? [] : ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
     const truncated = ownerLane && this.chaos && this.rng.bool(this.truncatedRate);
-    const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
+    // Given none, the real runner finds the branch's open PR before it opens one (runner/git.ts findOrOpen): a
+    // zombie job leased before the first push lands on that PR, not a second one (#180: seed 5171 opened one).
+    const given = opts.existingPr ?? null;
+    const existing = given !== null ? this.prs.get(given) : [...this.prs.values()].find((p) => p.branch === branch && p.state === "open");
 
     // The real runner (runner/job.ts) pushes the branch and reports the PR it was given, open or not; it opens
     // one only when given none. A closed PR does not follow its branch (#201: seed 9608 at b7c03a0 opened one).
