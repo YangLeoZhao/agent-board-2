@@ -84,7 +84,8 @@ async function typed() {
 
 // The import's runbook (server/import.ts), for a factory whose storage was lost: redeploy, see it empty, import, check, resume.
 const IMPORT_BEFORE = `The deployed Worker has no import route. Deploy the current main first:
-  scripts/deploy/deploy.sh deploy, then scripts/factory get "events?after=0": no events, an empty factory.`;
+  scripts/deploy/deploy.sh deploy, then scripts/factory get "events?after=0": no events, an empty factory.
+  Send it nothing before the import (no halt, no runner registration): a factory that took an event cannot be imported into.`;
 const importAfter = (seq, exportsTo) => `Next, before anything acts on it:
   1. scripts/factory get "events?after=${seq - 1}"   Halted, by owner, naming this import
   2. scripts/factory get tickets, get faults        what it believed, up to an hour before the loss

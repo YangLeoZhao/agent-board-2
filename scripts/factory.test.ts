@@ -337,6 +337,7 @@ describe("import", () => {
     routes = { [PLAN]: [404, { error: "no such read" }] };
     const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
     expect(r.err).toContain("Deploy the current main first:\n  scripts/deploy/deploy.sh deploy");
+    expect(r.err).toContain("Send it nothing before the import (no halt, no runner registration)");
     expect([r.code, sent()]).toEqual([1, [PLAN]]);
   });
 

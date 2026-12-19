@@ -80,10 +80,7 @@ function answer(db: Sql, seq: Seq): Response {
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
   // A halt of a factory already halted is logged and changes nothing (core/step.ts): its reason stays.
-  if (event.kind === "Halted" && e.actions === "[]") {
-    const f = factoryRow(db);
-    return json(200, { seq, already: `halted since seq ${String(f.halt_seq)} (${String(f.halt_reason)}): nothing changed` });
-  }
+  if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: nothing changed" });
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }

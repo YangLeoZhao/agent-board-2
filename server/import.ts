@@ -89,7 +89,9 @@ export const restoredNote = (prefix: string, m: Pick<Manifest, "seq" | "exported
 export function emptyRefusals(db: Sql): string[] {
   const held = tablesOf(db).filter((t) => t !== "factory" && t !== "schema_migrations" && !t.startsWith(COPY))
     .map((t) => [t, db.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number] as const).filter(([, n]) => n > 0);
-  return held.length === 0 ? [] : [`this factory is not empty (${held.map(([t, n]) => `${n} ${t}`).join(", ")}): an import never writes over a history`];
+  return held.length === 0 ? [] : [`this factory is not empty (${held.map(([t, n]) => `${n} ${t}`).join(", ")}): an import never writes over a history. ` +
+    "If this is the factory redeployed after a loss and it took an event first (a halt, a runner's registration), it cannot be emptied: " +
+    "change the object's name in server/worker.ts (idFromName(\"factory\")), deploy, and import into that new, empty factory; send it nothing before the import"];
 }
 
 // The import's copies of the tables, left by an import cut short: dropped at the object's start.

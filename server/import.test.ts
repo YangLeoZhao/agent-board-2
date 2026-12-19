@@ -105,6 +105,21 @@ describe("into an empty factory", () => {
     expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
   });
 
+  test("a history logged by older code, with a second halt refused (as it was before #211), imports whole: nothing decides it again", async () => {
+    const [src] = await lost();
+    await src.send("Halted", { reason: "owner", note: null });
+    const seq = (src.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n as number) + 1;
+    src.db.exec("INSERT INTO events (seq, ts, kind, actor, payload, actions, rejected, config_hash) VALUES (?, ?, 'Halted', 'owner:cli', ?, '[]', 'not-enabled', ?)",
+      [seq, src.clock.now(), JSON.stringify({ reason: "owner", note: "again" }), "c".repeat(64)]);
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src.db, bucket, src.clock.now(), 3);
+    const w = await empty(bucket);
+    const done = await load(w);
+    expect(w.db.exec("SELECT rejected, actions FROM events WHERE seq = ?", [seq])).toEqual([{ rejected: "not-enabled", actions: "[]" }]);
+    expect(w.events().at(-1)).toMatchObject({ seq: done.restored + 1, kind: "Halted", rejected: null, actions: [] });
+    expect(dumpAll(w.db)).toBe(await expected(bucket, "", w.clock.now()));
+  });
+
   test("no event is taken and the alarm does nothing until it ends", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);
@@ -134,7 +149,8 @@ describe("into an empty factory", () => {
 
 describe("it refuses, and changes nothing", () => {
   const cases: [string, (w: World, b: MemoryBucket) => Promise<string>, RegExp][] = [
-    ["a factory with one event", async (w) => (await w.send("RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) }), ""), /this factory is not empty \(1 events, 1 runners\)/],
+    ["a factory with one event", async (w) => (await w.send("RunnerRegistered", { name: "r1", token_hash: "a".repeat(64) }), ""),
+      /this factory is not empty \(1 events, 1 runners\): an import never writes over a history\. If this is the factory redeployed after a loss .*: change the object's name in server\/worker\.ts \(idFromName\("factory"\)\), deploy, and import into that new, empty factory; send it nothing before the import$/],
     ["no manifest under the prefix", async () => "elsewhere/", /no manifest\.json under elsewhere\//],
     ["a prefix that is not one", async () => "../x", /is not a prefix/],
     ["an export that holds no event", async (w, b) => {
@@ -344,5 +360,5 @@ test("through the owner's door: the plan, a refusal as 409, and the import", asy
   const res = await owner(w.factory, auth, new Request("http://factory/factory/halt", {
     method: "POST", headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "again" }, body: "{}",
   }));
-  expect([res.status, await res.json()]).toEqual([200, { seq: plan.body.seq + 2, already: `halted since seq ${plan.body.seq + 1} (owner): nothing changed` }]);
+  expect([res.status, await res.json()]).toEqual([200, { seq: plan.body.seq + 2, already: "the factory was already halted: nothing changed" }]);
 });
