@@ -39,6 +39,8 @@ class MockGitHubHttp {
     behind_by: 0,
   };
   reviews: { id: number; user: { login: string }; state: string; commit_id: string }[] = [];
+  refs: string[] = [];
+  openPulls: { number: number; head: { ref: string } }[] = [];
   issueComments: { id: number; user: { login: string }; body: string }[] = [];
   statuses: { sha: string; body: { state: string; context: string; description: string } }[] = [];
   approveStatus = 200;
@@ -104,6 +106,8 @@ class MockGitHubHttp {
       else res.end(typeof data === "string" ? data : JSON.stringify(data));
     };
 
+    if (req.method === "GET" && url.startsWith("/repos/o/r/git/matching-refs/heads/factory/T?")) return send(200, this.refs.map((ref) => ({ ref })));
+    if (req.method === "GET" && url.startsWith("/repos/o/r/pulls?state=open")) return send(200, this.openPulls);
     if (req.method === "POST" && url === "/app/installations/101/access_tokens") {
       return send(201, { token: "ghs_builder_token", expires_at: "2030-01-01T01:00:00Z" });
     }
@@ -700,5 +704,17 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     const { adapter, mock } = await setup({ timeoutMs: 80 });
     mock.hangNext = true;
     await expect(adapter.mintToken("review")).rejects.toThrow();
+  });
+});
+
+describe("GitHubAdapter.factoryRefs (an import's read, server/import.ts)", () => {
+  test("every factory/T branch, and every open pull request from one; other pull requests are left out", async () => {
+    const { mock, adapter } = await setup();
+    mock.refs = ["refs/heads/factory/T3-1", "refs/heads/factory/T12-2"];
+    mock.openPulls = [{ number: 57, head: { ref: "factory/T3-1" } }, { number: 58, head: { ref: "someone/else" } }];
+    expect(await adapter.factoryRefs()).toEqual([
+      { branch: "factory/T3-1", pr: null }, { branch: "factory/T12-2", pr: null }, { branch: "factory/T3-1", pr: 57 },
+    ]);
+    expect(mock.requests.filter((r) => r.method === "GET").every((r) => r.auth === "Bearer ghs_reviewer_token" || !r.url.startsWith("/repos/"))).toBe(true);
   });
 });

@@ -1,0 +1,175 @@
+import { spawnSync } from "node:child_process";
+import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { tempDir } from "../../core/test/temp.ts";
+import { runSeed } from "./world.ts";
+
+// Planted bugs (issue 09, and #111): each is applied to a copy of core/ and server/, never to the tree
+// under test, and must be caught by its own invariant. Seeds run from 1 until the first failure, up to a
+// budget of about 7 / (the share of 1,000 seeds that catch it). The seeds are fixed, so an unchanged tree
+// never flakes; a change that reshuffles the random sequence misses one of these with odds near 1 in 1,000
+// per plant. Then that seed alone must fail at the same step, the same way. `caught` is matched against
+// "<invariant>: <detail>": the record's MainGreen and ReviewedMerge name a PR, merge_rec's a ticket.
+const ROOT = new URL("../../", import.meta.url).pathname;
+// `first` is the seed that caught it when its budget was set: it is tried before the budget is scanned.
+type Edits = readonly (readonly [from: string, to: string])[];
+type Plant = readonly [name: string, file: string, edits: Edits, caught: RegExp, budget: number, first: number, also?: readonly [file: string, edits: Edits]];
+const PLANTS: readonly Plant[] = [
+  ["a report accepted without checking the token (step, and the Lease fence behind it)", "core/step.ts",
+    [['j.state === "leased" && j.token === e.payload.token && ', 'j.state === "leased" && '], ["fenced: true", "fenced: false"]], /ReportTokenChecked/, 50, 5],
+  ["the slot granted while it is held", "core/step.ts",
+    [["Q.nextHolder(queue, holder === null ? null : String(holder.id))", "Q.nextHolder(queue, null)"]], /NoInvariantHalt|SlotShape/, 20, 5],
+  ["a merge called while halted (both of the executor's halt guards)", "server/effects.ts",
+    [["OR (SELECT halted FROM factory WHERE id = 1) = 0", "OR 1"], ["if (halted(x)) throw new Deferred(x.clock.now());", ""]], /NoHaltBreach/, 200, 9],
+  ["a review counted for a head that moved", "core/ticket.ts",
+    [['(s.jobFresh ? { ...EndJob("queued")', '(true ? { ...EndJob("queued")']], /ReviewMatchesHead|ReviewedMerge/, 200, 93],
+  ["a failed effect retried without a limit", "server/effects.ts",
+    [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 20],
+  ["a merge call not pinned to the head", "server/effects.ts",
+    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
+  ["the owner gate removed", "core/ticket.ts",
+    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge/, 120, 18],
+  // One for each check #111 added, that only it catches.
+  ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
+    [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 6],
+  ["a review kept across another person's push (only GitHub's record sees the diff unreviewed)", "core/ticket.ts",
+    [["ownerOk: false, revOk: false, pinned: false, jobFresh: false", "ownerOk: false, pinned: false, jobFresh: false"]], /^ReviewedMerge: PR #/, 20, 1],
+  ["a reading applied to another ticket's PR", "core/step.ts",
+    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^AtRest/, 20, 5],
+  ["status posts never started (the drain's bound)", "server/do.ts",
+    [['return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;',
+      'return e.kind !== "PostStatus" && (e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity);']], /^AtRest: not settled/, 5, 1],
+  ["an exception applying a refused merge's answer (the server's own catch)", "server/effects.ts",
+    [['  const actor = ev.kind === "EffectFailed" ? "server" : "github";',
+      '  if (ev.kind === "MergeAnswered" && ev.payload.outcome === "refused") throw new TypeError("planted");\n  const actor = ev.kind === "EffectFailed" ? "server" : "github";']],
+    /^EffectErrors/, 20, 1],
+  ["lease tokens that repeat (a dead lease's report accepted, seen by the runner)", "core/lease.ts",
+    [["next: s.next + 1", "next: s.next"]], /^NoStaleAccept/, 60, 9],
+  ["the report handler throwing a TypeError (a server error is not an injected failure)", "server/runner-api.ts",
+    [['const main = job?.kind === "review"', 'if (job?.kind === "review" && req.token % 3 === 0) throw new TypeError("planted"); const main = job?.kind === "review"']],
+    /^ServerError: TypeError/, 20, 1],
+  // #120: budgets, faults and alerts, halt.
+  ["a rework not charged", "core/ticket.ts",
+    [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 6],
+  ["a CI environment retry not charged", "core/ticket.ts",
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 1],
+  ["a merge call or branch update that never gives up", "server/effects.ts",
+    [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
+      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 5],
+  ["no fault ever raised", "server/faults.ts",
+    [['      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });\n', ""]], /^Faulted/, 110, 9],
+  ["every alert dropped, and counted as sent", "server/effects.ts",
+    [["const { issue_number } = await x.alerts.notify(f);", "const issue_number = null;"]], /^AlertSent/, 5, 1],
+  ["a fault never alerted (the raise's alert and its repeats)", "server/effects.ts",
+    [["      await notify(x, e.payload.fault);\n      return null;", "      return null;"]], /^Alerted/, 15, 1,
+    ["server/do.ts", [["() => this.repeatAlerts(now),", "() => undefined,"]]]],
+  ["the slot granted while halted", "core/step.ts",
+    [["    if (c.factory.halted) return;\n    const all", "    const all"]], /^HaltGates: .* granted the slot/, 125, 63,
+    ["core/ticket.ts", [["OwnerDone(s) && !s.halted)) return null;", "OwnerDone(s))) return null;"]]]],
+  ["a lease granted while halted", "core/step.ts",
+    [["need(r!.enabled && !r!.limited && !c.factory.halted);", "need(r!.enabled && !r!.limited);"]], /^HaltGates: .* granted a lease/, 10, 2],
+  // #120 remaining: rebuild at each restart, queue order, stale heartbeats, halt between read & call, edit-and-re-approve, one answer per effect.
+  ["a heartbeat writing a logged column (caught at restart rebuild)", "server/do.ts",
+    [['this.x.db.exec("UPDATE jobs SET expires_at = ? WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);',
+      'this.x.db.exec("UPDATE jobs SET expires_at = ?, leased_at = COALESCE(leased_at, 0) + 1 WHERE id = ?", [now + this.x.env.config.timers.lease_ttl_s * 1000, job]);']],
+    /^RebuildIdentical: table jobs differs/, 40, 1],
+  ["a LIFO merge queue (nextHolder picks newest instead of oldest)", "core/queue.ts",
+    [["return holder === null ? (queue[0] ?? null) : null;", "return holder === null ? (queue[queue.length - 1] ?? null) : null;"]],
+    /^QueueOrder/, 50, 1],
+  ["a stale heartbeat accepted by the server", "server/do.ts",
+    [['if (j === undefined || j.state !== "leased" || j.token !== token || j.runner_id !== runner || now >= deadline(j)) return false;',
+      'if (j === undefined || j.runner_id !== runner) return false;']],
+    /^NoStaleAccept: .*stale heartbeat/, 40, 1],
+  ["a halt between MergePr's reading and its merge call (only the post-read halt guard removed)", "server/effects.ts",
+    [["if (halted(x)) throw new Deferred(x.clock.now());", "/* planted */"]],
+    /^NoHaltBreach/, 60, 1],
+  ["a halt between UpdateBranch's reading and its write (only the update's guard removed)", "server/effects.ts",
+    [["if (!halted(x)) return;", "return;"]], /^NoHaltBreach: updateBranch/, 60, 1],
+  ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",
+    [["work: 0, envs: 0, revOk: false,", "work: 0, envs: 0, revOk: s.revOk,"]],
+    /ReviewedMerge/, 120, 1],
+  // #195: an empty compare's fingerprint taken as the PR's diff, so two lagging readings of different heads match.
+  ["an empty compare accepted as a diff (the adapter's settling bypassed)", "server/github/fingerprint.ts",
+    [['    if (!c.open || c.files > 0 || c.head_sha === c.main_sha) return "diff";', '    return "diff";']],
+    /ReviewedMerge|OwnerMerge/, 50, 1],
+  // #207, #180: GitHub moving the owner's approval onto a head whose diff changed. The factory trusts any approval
+  // on the head (the adapter gives it the head's fingerprint); only the record of what the owner approved sees it.
+  // #180 closes this; the default run never makes the move.
+  ["the owner's approval moved onto a changed diff", "server/sim/github.ts",
+    [['  apiUpdateNear: "left",', '  apiUpdateNear: "moved",']], /^OwnerMerge: owner-lane PR/, 260, 18],
+  // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
+  ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
+    [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
+    /^OwnerMerge/, 2000, 296],
+  // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
+  ["a successful update answered as an error after a long lag", "server/github/calls.ts",
+    [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
+    /^UpdateKept/, 120, 17],
+  ["an effect answer applied without its dedup key", "server/effects.ts",
+    [["dedup: dedupOf(e.id)", "dedup: null"]],
+    /^EffectAnswerDedup/, 10, 1],
+  // #192: the export and its restore.
+  ["an export leaving out a column (an effect that ran restored as pending)", "server/export.ts",
+    [["const body = rows.map((r) => `${JSON.stringify(r)}\\n`).join(\"\");", "const body = rows.map((r) => `${JSON.stringify(table === \"effects\" ? { ...r, state: undefined } : r)}\\n`).join(\"\");"]],
+    /^SnapshotRestore: the restore (differs|refused: a row of effects has the columns)/, 5, 1],
+  ["an export chunk stored by its place, so written over in place (the export's read-back refuses it)", "server/export.ts",
+    [["const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;",
+      "const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${(c as ChunkRef).table}-${(c as ChunkRef).first}.ndjson`;"]],
+    /^Snapshot(Restore|Export)/, 5, 1],
+];
+
+function sim(dir: string, ...args: string[]): string {
+  return spawnSync(process.execPath, ["server/sim/cli.ts", ...args], { cwd: dir, encoding: "utf8" }).stderr;
+}
+
+const FAILURE = /sim seed=(\d+) step=(-?\d+) violated (\w+): ([^\n]*)/;
+const caughtBy = (stderr: string, caught: RegExp) => {
+  const m = FAILURE.exec(stderr);
+  return m !== null && caught.test(`${m[3]}: ${m[4]}`) ? m : null;
+};
+
+// A copy of core/ and server/ with each file's edits applied.
+function planted(changes: readonly (readonly [file: string, edits: Edits])[]): string {
+  const dir = tempDir("sim-plant-");
+  for (const f of ["core", "server", "package.json", "factory.config.json"]) cpSync(join(ROOT, f), join(dir, f), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+  for (const [file, edits] of changes) {
+    let text = readFileSync(join(dir, file), "utf8");
+    for (const [from, to] of edits) {
+      expect(text.split(from).length - 1, `${file} no longer holds exactly one: ${from}`).toBe(1);
+      text = text.replace(from, to);
+    }
+    writeFileSync(join(dir, file), text);
+  }
+  return dir;
+}
+
+describe("planted bugs", () => {
+  for (const [name, file, edits, caught, budget, first, also] of PLANTS) {
+    it(`catches ${name} within ${budget} seeds, and the seed reproduces it`, () => {
+      const dir = planted(also === undefined ? [[file, edits]] : [[file, edits], also]);
+      // Its known first catch, else seeds 1 to the budget; then that seed again, alone.
+      let found = sim(dir, "--seed", String(first));
+      let m = caughtBy(found, caught);
+      if (m === null) {
+        found = sim(dir, "--seeds", String(budget));
+        m = caughtBy(found, caught);
+      }
+      expect(m, found).not.toBeNull();
+      expect(sim(dir, "--seed", m![1]!)).toContain(m![0]);
+    }, 300_000);
+  }
+
+  // Only the run's action counts see an action that stops firing: here the owner's Stop, always refused.
+  // Over the seeds that fire Stop on this tree, the planted copy runs clean and reports it missing.
+  it("catches an action that never fires (the owner's Stop refused) by its zero count alone", async () => {
+    let n = 1;
+    while ((await runSeed(n)).actions.Stop === 0 && n < 50) n++;
+    expect(n, "Stop fires in none of the first 50 seeds").toBeLessThan(50);
+    const dir = planted([["core/step.ts", [['need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));', "need(false);"]]]]);
+    const out = sim(dir, "--seeds", String(n));
+    expect(out).not.toMatch(FAILURE);
+    expect(out).toMatch(/missing Ticket actions \(\d+\): (.*, )?Stop(,|$)/m);
+  }, 300_000);
+});

@@ -6,7 +6,7 @@
 //   FACTORY_URL         the Worker, e.g. https://factory.example.workers.dev
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
-//   FACTORY_WAIT_MS     fresh-start, after a lost answer: how long to wait for it to end (10 minutes)
+//   FACTORY_WAIT_MS     fresh-start and import, after a lost answer: how long to wait for it to end (10 minutes)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -18,7 +18,9 @@ const USAGE = `usage: scripts/factory <command>
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256
   runner-disable <id>
-  fresh-start                         discards the whole history, after archiving its export: halted and idle only`;
+  fresh-start                         discards the whole history, after archiving its export: halted and idle only
+  import <prefix>                     loads an export into this factory, empty: after its storage was lost
+                                      ("" for the bucket's root, or e.g. history/2026-12-15T21-47-23Z/)`;
 
 const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
 
@@ -58,6 +60,72 @@ const AFTER = `Next:
 const REFUSED = `Nothing was changed. Fix each line above, then run scripts/factory fresh-start again.`;
 const list = (lines) => lines.map((r) => `  - ${r}`).join("\n");
 
+// After a lost answer: until the deadline, `check` says "done", "not done" or null (not known yet).
+async function waitFor(check) {
+  const wait = Number(process.env.FACTORY_WAIT_MS ?? 600_000);
+  const until = Date.now() + wait;
+  for (;;) {
+    // Each read ends at the deadline: a slow one is no answer, and the outcome stays unknown.
+    const left = () => Math.max(1, until - Date.now());
+    const is = await check(() => AbortSignal.timeout(left()));
+    if (is !== null) return is;
+    if (Date.now() >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10, left())));
+  }
+}
+
+async function typed() {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  const line = await new Promise((resolve) => { rl.once("line", resolve); rl.once("close", () => resolve(null)); });
+  rl.close();
+  return line?.trim() ?? null;
+}
+
+// The import's runbook (server/import.ts), for a factory whose storage was lost: redeploy, see it empty, import, check, resume.
+const IMPORT_BEFORE = `The deployed Worker has no import route. Deploy the current main first:
+  scripts/deploy/deploy.sh deploy, then scripts/factory get "events?after=0": no events, an empty factory.
+  Send it nothing before the import (no halt, no runner registration): a factory that took an event cannot be imported into.`;
+const importAfter = (seq, exportsTo) => `Next, before anything acts on it:
+  1. scripts/factory get "events?after=${seq - 1}"   Halted, by owner, naming this import
+  2. scripts/factory get tickets, get faults        what it believed, up to an hour before the loss
+  3. the runner: its registration was restored, so it reconnects with its credential (seen in GET factory/sql runners)
+  4. scripts/factory resume                          every open pull request is read again before any merge, branch update or CI rerun
+  5. within the hour, scripts/factory get factory   export.last_ok_at moves: it exports under ${exportsTo === "" ? "the bucket's root" : exportsTo ?? "the restored history's prefix"}.
+     export.last_error ForeignHistory: a newer backup is there, and is kept untouched; scripts/factory fresh-start keeps this one under a new prefix`;
+const IMPORT_REFUSED = `Nothing was loaded. Fix each line above, then run scripts/factory import again.`;
+
+async function importHistory(call, prefix) {
+  const q = `factory/import?prefix=${encodeURIComponent(prefix)}`;
+  const plan = await call("GET", q);
+  if (plan?.status === 404) return console.error(IMPORT_BEFORE), 1;
+  if (plan?.status !== 200) return console.error(`no plan: ${plan === null ? "no answer" : `${plan.status} ${JSON.stringify(plan.body)}`}`), 1;
+  const p = plan.body;
+  if (p.refusals.length > 0) return console.error(`It cannot be imported:\n${list(p.refusals)}\n${IMPORT_REFUSED}`), 1;
+  console.log(`${p.factory} is empty. Under ${prefix || "the bucket's root"}: seq ${p.seq} at migration ${p.migration}, exported ${new Date(p.exported_at).toISOString()}.
+Each chunk is loaded and checked against its hash; then, in one step, the rows go in and the factory logs Halted
+(owner, "${p.note}"): nothing acts on its beliefs until you resume. An effect that was running is carried out
+again, and a pending Notify or PostStatus may post a second time. To go on, type:\n  ${p.confirm}`);
+  if ((await typed()) !== p.confirm) return console.error("Not confirmed. Nothing was loaded."), 1;
+  const done = await call("POST", "factory/import", { prefix, confirm: p.confirm });
+  if (done?.status === 200) return console.log(`Done: seq ${done.body.restored} loaded.\n${importAfter(done.body.seq, done.body.exports_to)}`), 0;
+  if (done?.status === 409) return console.error(`Refused:\n${list(done.body.refused)}\n${IMPORT_REFUSED}`), 1;
+  // No answer, or the server failed. It was done only if the log holds its Halted, right after the restored events.
+  console.error(`The answer was lost (${done === null ? "no answer" : `${done.status} ${JSON.stringify(done.body)}`}). Waiting for it to end.`);
+  const is = await waitFor(async (signal) => {
+    const now = await call("GET", q, undefined, signal());
+    const log = await call("GET", `events?after=${p.seq}`, undefined, signal());
+    const first = log?.status === 200 ? log.body.events[0] ?? null : undefined;
+    if (first?.kind === "Halted" && first.rejected === null && first.payload.note === p.note) return "done";
+    return now?.status === 200 && !now.body.running && first === null ? "not done" : null;
+  });
+  if (is === "done") return console.log(`It was done: the log holds Halted at seq ${p.seq + 1}, "${p.note}".\n${importAfter(p.seq + 1, null)}`), 0;
+  if (is === "not done") return console.error("It was not done: no import is running and the log holds nothing after its seq. Nothing was loaded; run import again."), 1;
+  console.error(`Unknown: it may still finish. Do not run import again. Later, read scripts/factory get "factory/import?prefix=${prefix}"
+(running: false) and then scripts/factory get "events?after=${p.seq}": it was done only if that is Halted with the note "${p.note}".`);
+  return 1;
+}
+
 // `call` gives { status, body }, or null when no answer came.
 async function freshStart(call) {
   const plan = await call("GET", "factory/fresh-start");
@@ -68,11 +136,7 @@ async function freshStart(call) {
   if (p.refusals.length > 0) return console.error(`It is not halted and idle:\n${list(p.refusals)}\n${REFUSED}`), 1;
   console.log(`The export is brought up to date and copied under archive/; then every table is made again,
 the runners kept, and ticket, job and fault ids go on from where they ended. To go on, type:\n  ${p.confirm}`);
-  const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, terminal: false });
-  const typed = await new Promise((resolve) => { rl.once("line", resolve); rl.once("close", () => resolve(null)); });
-  rl.close();
-  if (typed?.trim() !== p.confirm) return console.error("Not confirmed. Nothing was changed."), 1;
+  if ((await typed()) !== p.confirm) return console.error("Not confirmed. Nothing was changed."), 1;
   // What the log begins with now: after an earlier fresh start, already a HistoryStarted.
   const first = async (signal) => {
     const r = await call("GET", "events?after=0", undefined, signal);
@@ -91,24 +155,18 @@ the runners kept, and ticket, job and fault ids go on from where they ended. To 
   // proves nothing until the server says no fresh start is under way: then the log says which.
   console.error(`The answer was lost (${done === null ? "no answer" : `${done.status} ${JSON.stringify(done.body)}`}). Waiting for it to end.`);
   const was = archiveOf(before.event);
-  const wait = Number(process.env.FACTORY_WAIT_MS ?? 600_000);
-  const until = Date.now() + wait;
-  for (;;) {
-    // Each read ends at the deadline: a slow one is no answer, and the outcome stays unknown.
-    const left = () => Math.max(1, until - Date.now());
-    const now = await call("GET", "factory/fresh-start", undefined, AbortSignal.timeout(left()));
-    const after = await first(AbortSignal.timeout(left()));
-    const is = archiveOf(after?.event);
-    if (is !== null && is !== was) {
-      console.log(`It was done: the log begins with HistoryStarted, archive ${is}.\n${AFTER}`);
-      return 0;
-    }
-    if (now?.status === 200 && !now.body.running && after !== null) {
-      console.error("It was not done: no fresh start is running and the log begins as it did before. Nothing was changed; run fresh-start again.");
-      return 1;
-    }
-    if (Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, wait / 10, left())));
+  let archive = null;
+  const is = await waitFor(async (signal) => {
+    const now = await call("GET", "factory/fresh-start", undefined, signal());
+    const after = await first(signal());
+    archive = archiveOf(after?.event);
+    if (archive !== null && archive !== was) return "done";
+    return now?.status === 200 && !now.body.running && after !== null ? "not done" : null;
+  });
+  if (is === "done") return console.log(`It was done: the log begins with HistoryStarted, archive ${archive}.\n${AFTER}`), 0;
+  if (is === "not done") {
+    console.error("It was not done: no fresh start is running and the log begins as it did before. Nothing was changed; run fresh-start again.");
+    return 1;
   }
   console.error(`Unknown: it may still finish. Do not run fresh-start again. Later, read scripts/factory get factory/fresh-start
 (running: false) and then scripts/factory get "events?after=0": it was done only if the first event is HistoryStarted
@@ -117,7 +175,8 @@ with an archive other than ${was ?? "none"}.`);
 }
 
 const [name, ...args] = process.argv.slice(2);
-const command = name === "fresh-start" ? () => [] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
+const own = { "fresh-start": () => [], import: (_prefix) => [] }; // the commands that confirm, below
+const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
@@ -129,7 +188,7 @@ if (!/^[\x21-\x7e]+$/.test(token)) {
   console.error("FACTORY_TOKEN_FILE: not a bearer token (printable ASCII, no spaces)");
   process.exit(2);
 }
-if (name === "fresh-start") {
+if (Object.hasOwn(own, name)) {
   const call = async (method, path, body, signal) => {
     try {
       const res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, {
@@ -144,7 +203,7 @@ if (name === "fresh-start") {
       return null;
     }
   };
-  process.exitCode = await freshStart(call);
+  process.exitCode = name === "import" ? await importHistory(call, args[0]) : await freshStart(call);
 } else {
   const [method, path, body] = command(...args);
   const headers = { authorization: `Bearer ${token}` };

@@ -179,6 +179,16 @@ export class GitHubAdapter implements GitHubPort {
     return pr;
   }
 
+  // For an import (server/import.ts RecoveryReads): every factory/T… branch, and every open pull request from one.
+  async factoryRefs(): Promise<{ branch: string; pr: number | null }[]> {
+    const refs = await this.reviewerAuth.paginate<{ ref: string }>(this.repoPath("/git/matching-refs/heads/factory/T?per_page=100"));
+    const pulls = await this.reviewerAuth.paginate<{ number: number; head: { ref: string } }>(this.repoPath("/pulls?state=open&per_page=100"));
+    return [
+      ...refs.map((r) => ({ branch: r.ref.replace(/^refs\/heads\//, ""), pr: null })),
+      ...pulls.filter((p) => p.head.ref.startsWith("factory/T")).map((p) => ({ branch: p.head.ref, pr: p.number })),
+    ];
+  }
+
   observePr(prNumber: number): Promise<Observation> {
     return this.observer.observePr(prNumber);
   }
