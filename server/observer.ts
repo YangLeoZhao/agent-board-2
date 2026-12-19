@@ -16,7 +16,7 @@ import { UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./stor
 // or there is none (faults.ts wait-owner, #201). Readings are PrObserved payloads and the observations of
 // branch and merge answers.
 export function unverifiedSince(db: Sql, ticket: TicketId, since: Seq): Ts | null {
-  const rows = db.exec(
+  const rows = db.iterate( // stops at the first verified reading, however long the history
     `SELECT ts, CASE kind WHEN 'PrObserved' THEN json_type(payload, '$.diff_fp') ELSE json_type(payload, '$.observation.diff_fp') END AS fp
      FROM events WHERE ticket_id = ? AND seq >= ? AND rejected IS NULL AND kind IN ('PrObserved', 'BranchAnswered', 'MergeAnswered')
      ORDER BY seq DESC`,
