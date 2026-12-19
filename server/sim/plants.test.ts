@@ -31,7 +31,7 @@ const PLANTS: readonly Plant[] = [
   // Without the gate an owner-lane ticket reaches the merge call without the owner (FrontTested's owner clause, at the
   // call) or with an approval #180 binds to its diff, which the merge record cannot fault: OwnerMerge, one step sooner.
   ["the owner gate removed", "core/ticket.ts",
-    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 700, 40],
+    [["const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;", "const OwnerDone = (_s: TicketState): boolean => true;"]], /OwnerMerge|FrontTested: .*owner=true\/false/, 700, 17],
   // One for each check #111 added, that only it catches.
   ["CI state kept across a branch update (only GitHub's record sees CI never passed)", "core/ticket.ts",
     [["upToDate: true, ...NewHead(), pinned: false,", "upToDate: true, pinned: false,"]], /^MainGreen: PR #/, 20, 3],
@@ -55,10 +55,10 @@ const PLANTS: readonly Plant[] = [
   ["a rework not charged", "core/ticket.ts",
     [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 1],
   ["a CI environment retry not charged", "core/ticket.ts",
-    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 8],
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 9],
   ["a merge call or branch update that never gives up", "server/effects.ts",
     [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
-      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 6],
+      ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 1],
   ["no fault ever raised", "server/faults.ts",
     [['      out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });\n', ""]], /^Faulted/, 110, 6],
   ["every alert dropped, and counted as sent", "server/effects.ts",
@@ -78,7 +78,7 @@ const PLANTS: readonly Plant[] = [
     /^RebuildIdentical: table jobs differs/, 40, 7],
   ["a LIFO merge queue (nextHolder picks newest instead of oldest)", "core/queue.ts",
     [["return holder === null ? (queue[0] ?? null) : null;", "return holder === null ? (queue[queue.length - 1] ?? null) : null;"]],
-    /^QueueOrder/, 50, 7],
+    /^QueueOrder/, 50, 2],
   ["a stale heartbeat accepted by the server", "server/do.ts",
     [['if (j === undefined || j.state !== "leased" || j.token !== token || j.runner_id !== runner || now >= deadline(j)) return false;',
       'if (j === undefined || j.runner_id !== runner) return false;']],
@@ -103,15 +103,15 @@ const PLANTS: readonly Plant[] = [
   // owner approved sees it.
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
     [["return r?.state === \"approved\" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r?.state === \"approved\" && o.diff_fp !== null;"],
-      ["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(\",\").some((i) => seen.ids.includes(i));", "const fresh = true;"]],
-    /^OwnerMerge: owner-lane PR/, 250, 3,
+      ["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));", "const fresh = true;"]],
+    /^OwnerMerge: owner-lane PR/, 420, 63,
     ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],
   // #180: the rule before the first-sighting record restored: a review GitHub reports on the head is taken for its diff.
   // The adversary keeps an approval across a person's push and moves it onto the new head, which the factory never saw
   // on the earlier head; only the record of what the owner approved sees it.
   ["the old rule: a review on the head taken without the first-sighting record", "core/observe.ts",
-    [["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(\",\").some((i) => seen.ids.includes(i));", "const fresh = r.on_head;"]],
-    /^OwnerMerge: owner-lane PR/, 250, 3],
+    [["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));", "const fresh = r.on_head;"]],
+    /^OwnerMerge: owner-lane PR/, 1400, 217],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],

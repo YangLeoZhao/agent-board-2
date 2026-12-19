@@ -129,8 +129,8 @@ export class SimGitHub implements GitHubPort {
   updateErrorRate = 0.10;
   // GitHub dismissing the owner's approval on a clean update instead of moving it (REVIEW_ACROSS.apiUpdate:
   // it has done both): an adversary choice while chaos lasts, not in the drain. Over seeds 1 to 1,000 the
-  // approval moved 40 times, was dismissed 7, left on the old head 23, moved onto a changed diff 20 and kept
-  // across a person's push 79; sim.test.ts requires each to fire.
+  // approval moved 40 times, was dismissed 9, left on the old head 25, moved onto a changed diff 13 and kept
+  // across a person's push 69; sim.test.ts requires each to fire.
   // Not in the drain too: that would reshuffle every plant's seeds and add no new path.
   updateDismissOwnerRate = 0.5;
   // How often each fate of an owner's approval across a branch update fired, for the run's counts; `movedNear`:

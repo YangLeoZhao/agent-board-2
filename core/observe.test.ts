@@ -77,6 +77,8 @@ describe("actionsFromReading", () => {
     // A later review takes it for the new diff; with several owners, none of them one showing at the diff's first reading.
     expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("9") })).toEqual([{ action: "OwnerApprove", approval: { id: "9", fp: b } }]);
     expect(on(moved, { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
+    // The rule itself, even where the baseline missed it: a review accepted for a is never taken for b.
+    expect(on(row({ id: "7", fp: a }, { fp: b, ids: [] }), { ...laneO, diff_fp: b, owner_review: review("7,9") })).toEqual([]);
     // Back on the accepted diff, the accepted review counts again; a review re-submitted for it too.
     expect(on(row({ id: "7", fp: a }, { fp: a, ids: ["7"] }), { ...laneO, owner_review: review("7") })).toEqual([{ action: "OwnerApprove", approval: { id: "7", fp: a } }]);
     expect(on(row({ id: "7", fp: a }, seenA), { ...laneO, owner_review: review("7,9") })).toEqual([{ action: "OwnerApprove", approval: { id: "7,9", fp: a } }]);

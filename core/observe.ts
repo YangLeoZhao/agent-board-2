@@ -30,13 +30,17 @@ export function ownerStands(t: TicketRow, o: Observation): boolean {
 
 // The approval the ticket may take: the one it accepted, if it stands; or reviews given on the head this diff is
 // of that appeared after the ticket read this diff without them. A review already showing at the first reading of
-// a diff may have been moved onto it by GitHub (an accepted one always is), so it never counts as new for that
-// diff; a diff nobody could fingerprint takes none. No GitHub time is trusted.
+// a diff may have been moved onto it by GitHub, so it never counts as new for that diff; a diff nobody could
+// fingerprint takes none. No GitHub time is trusted.
 export function ownerTakes(t: TicketRow, o: Observation): OwnerApproval | null {
-  const r = o.owner_review, seen = t.owner_reviews?.seen ?? null;
+  const r = o.owner_review, a = t.owner_reviews?.accepted ?? null, seen = t.owner_reviews?.seen ?? null;
   if (r?.state !== "approved" || o.diff_fp === null) return null;
-  const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !r.id.split(",").some((i) => seen.ids.includes(i));
-  return ownerStands(t, o) || fresh ? { id: r.id, fp: o.diff_fp } : null;
+  const ids = r.id.split(",");
+  const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));
+  // The safety rule stated directly: a review accepted for one diff is not accepted for another. The first-sighting
+  // baseline is what normally prevents it (an accepted review shows at the next diff's first reading).
+  const elsewhere = a !== null && a.fp !== o.diff_fp && ids.some((i) => a.id.split(",").includes(i));
+  return ownerStands(t, o) || (fresh && !elsewhere) ? { id: r.id, fp: o.diff_fp } : null;
 }
 
 // The reviews a reading of a new diff on the owner lane finds already approving, counted or not: the ticket's `seen`.
