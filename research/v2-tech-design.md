@@ -215,7 +215,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `diff_fp` | hash? | Fingerprint of the PR's own diff (§10.3) | decides "same diff" |
 | `owner_lane` | bool | The diff touches a path CODEOWNERS gives to the owner | `ownerLane` |
 | `owner_ok` | bool | The owner approved this diff on GitHub | `ownerOk` |
-| `owner_review_sha` | sha? | The commit the owner's approval was given at | |
+| `owner_reviews` | json? | `accepted`: the approval `OwnerApprove` took, the reviews' ids and the diff's fingerprint, kept across revokes and new heads so those reviews count again only for that diff; `seen`: the approvals already showing at the first owner-lane reading of the current diff, which never count as new for it (#180) | |
 | `observed_at` | ts? | When the PR was last read | |
 | `observed_seq` | seq? | The event that carried that reading | |
 | `observe_due` | ts? | When to read it next | |
@@ -1075,16 +1075,35 @@ T14 changes a file CODEOWNERS assigns to the owner.
 | 2 | CI passes, the review approves | `ReviewApprove`, `ToOwner` | `owner`. `waitingOn` is `owner:github-review` |
 | 3 | 4 hours pass | `FaultRaised` `wait-owner` | an alert |
 | 4 | The owner approves PR on GitHub. `PrObserved` | `OwnerApprove`, `FromOwner`, `SlotGrant` | `merge` |
-| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was. If its reading shows the owner's approval on the new head | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot; `CiPass`, merged: asked once |
+| 5 | T14 is read: behind main. Then `BranchAnswered`: GitHub's merge of main left the diff as it was. If its reading still shows the review T14 accepted, on whichever commit | `MainAdvances`, then `UpdateBranch` with `owner_ok` kept (`clean-kept`) | `ci` with the slot; `CiPass`, merged: asked once |
 | 6 | If it shows none (dismissed) | `UpdateBranch` with `owner_ok := false` (`clean-dismissed`), then `CiPass`, `ToOwner` | `owner`; the owner approves again |
 
 GitHub has done both across its own merge of main: kept the approval and
 reported it on the new head (Dec 10, and the deployed log of Dec 15), and
-dismissed it (the probes run of Dec 17, #207). The factory follows the
-reading, and GitHub refuses a merge without the approval, so "one ask per
-change" (#180) holds wherever GitHub keeps it. A person's push that changes
-the diff after the approval (`OtherPush`) always asks again. Probe 6 records
-each case with main's review rules; the fakes do both (`REVIEW_ACROSS`).
+dismissed it (the probes run of Dec 17, #207). The factory does not take
+GitHub's word for which diff a review covers (#180). In two sentences: an
+approval counts for the diff the factory first saw it appear on, and for
+nothing else; where GitHub no longer shows that approval, the owner is asked
+again. In detail: `OwnerApprove` records
+the reviews and the diff's fingerprint (`owner_reviews.accepted`), and the approval
+stands exactly while GitHub still counts those reviews as approving and the
+diff is the recorded one, on whatever commit GitHub reports them. A changed
+diff needs a later review: one that appeared after the factory read that
+diff without it (`owner_reviews.seen`), since GitHub may move an approval it
+keeps onto a new head; nothing trusts GitHub's commit or time for a review.
+A dismissed one ends it, and the merge call refuses itself unless the
+accepted approval stands on its own reading (`server/effects.ts`). So
+"one ask per change" holds wherever GitHub keeps the approval, and also on a
+repository that never dismisses. A person's push that changes the diff
+(`OtherPush`) always asks again. An approval already showing at the first
+reading of a diff never counts: in normal running that needs the owner to
+approve in the minute between a person's push (or a compare that lagged) and
+the factory's next reading, since the factory reads its own pushes as the build
+reports them; at the deploy of migration 3, every open owner-lane PR asks
+again. With code owners of separate paths, one ask per change holds for one
+owner; when one of several re-approves after an update, all are asked again
+(`ToOwner`, then the wait-owner fault). Probe 6 records each case with main's
+review rules; the fakes keep, move and dismiss (`REVIEW_ACROSS`).
 
 ### 6.6 CI fails: four different causes
 
@@ -1475,7 +1494,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 | D3 | A plan stage in version 0 | **Ruled** | None. The approved ticket text is the plan |
 | D4 | The shape of merging | **Ruled** | The serial merge slot, as specified here. Batching returns only if measured CI time makes one merge per run too slow |
 | D9 | Where this document lives | **Ruled** | `research/`, shrinking as the milestones land |
-| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. With it on, GitHub dismisses an approval on a content push (probe 5). On its own clean merge of main it has done both: kept the approval and reported it on the new head (probe 6, Dec 10, run 48451353472, measured on the reviewer App; the owner's review in the deployed log of Dec 15) and dismissed it (probe 6, Dec 17, run 49958154690), #207. The factory follows the reading either way: a second ask only after a dismissal |
+| D5 | Dismiss approvals on new commits | **Ruled** | On, and applied to the sandbox. With it on, GitHub dismisses an approval on a content push (probe 5). On its own clean merge of main it has done both: kept the approval and reported it on the new head (probe 6, Dec 10, run 48451353472, measured on the reviewer App; the owner's review in the deployed log of Dec 15) and dismissed it (probe 6, Dec 17, run 49958154690), #207. The factory binds the owner's approval to the reviews and diff it accepted (§6.5, #180): a second ask only after a dismissal or a changed diff, whatever commit GitHub reports the review on |
 | D6 | GitHub plan, and personal or organization repository | **Ruled** | Leo's personal account on a paid plan. Every rule of §10.1 applies except "only the reviewer App may merge", which GitHub offers to organizations only |
 | D7 | The alert channel | **Ruled** | A GitHub issue, for now: the lowest lift (§3.12). It rides on GitHub, which Leo accepts |
 | D8 | Models and the agent program | **Ruled** | Claude Opus 5.5 for build and for review, by default (§3.13). The program is Claude Code in headless mode, as in V1, started from a command template in config (§9) |

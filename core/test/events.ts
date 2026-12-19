@@ -125,10 +125,15 @@ function observe(run: Run, g: Rng, t: TicketRow, fresh: () => string, ci: () => 
     diff_fp: diff,
     behind_by: g.chance(0.15) ? 1 + g.int(2) : o.behind_by,
     owner_lane: lane,
-    owner_review: lane && g.chance(0.5) && diff !== null ? { state: "approved", sha: head, fp: g.chance(0.9) ? diff : fp(fresh()) } : null,
+    // A few review ids, so one review recurs across heads and diffs, as a review GitHub keeps or moves does.
+    owner_review: lane && g.chance(0.5) ? ownerReview(String(1 + g.int(3)), g.chance(0.3), g.chance(0.8)) : null,
     ci: { sha: g.chance(0.95) ? head : sha(fresh()), state: ci(), runs },
   };
 }
+
+// An approving review as the adapter reports it; sometimes another owner's older approval of the same path is present too.
+const ownerReview = (id: string, other: boolean, on_head: boolean) =>
+  ({ state: "approved" as const, id, present: other && id !== "1" ? `1,${id}` : id, on_head });
 
 function answer(run: Run, g: Rng, t: TicketRow, kind: EffectKind, fresh: () => string): void {
   const o = reading(run.state, t);
@@ -140,7 +145,7 @@ function answer(run: Run, g: Rng, t: TicketRow, kind: EffectKind, fresh: () => s
       observation: {
         ...o, head_sha: head, behind_by: outcome === "updated" ? 0 : o.behind_by,
         diff_fp: g.chance(0.9) ? o.diff_fp : fp(fresh()),
-        owner_review: o.owner_review !== null && g.chance(0.6) ? { ...o.owner_review, sha: head } : null,
+        owner_review: o.owner_review !== null && g.chance(0.6) ? o.owner_review : null,
         ci: { sha: head, state: "pending", runs: [] },
       },
     });

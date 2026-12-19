@@ -483,6 +483,27 @@ describe("the observer", () => {
     return [w, t];
   }
 
+  // #180: a reading whose only change is the owner's reviews it found on a diff (the first-sighting baseline) is
+  // kept: without it, no later approval could count. Here, as migration 3 leaves a ticket waiting on the owner.
+  test("a reading that only records the owner's reviews on a diff is kept, so a later approval counts", async () => {
+    const [w, t] = await inCi();
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t);
+    await w.send("PrObserved", w.sync(t, { owner_lane: true, owner_review: null }), "github");
+    expect(w.ticket(t).phase).toBe("owner");
+    w.db.exec("UPDATE tickets SET owner_reviews = NULL WHERE id = ?", [t]);
+    const logged = w.events("PrObserved").length;
+    w.clock.t = w.ticket(t).observe_due!;
+    await w.alarm();
+    expect(w.events("PrObserved")).toHaveLength(logged + 1);
+    expect(w.ticket(t).owner_reviews).toEqual({ accepted: null, seen: { fp: w.ticket(t).diff_fp, ids: [] } });
+    w.sync(t, { owner_lane: true, owner_review: { state: "approved", id: "7", present: "7", on_head: true } });
+    w.clock.t = w.ticket(t).observe_due!;
+    await w.alarm();
+    expect(w.ticket(t)).toMatchObject({ owner_ok: true, owner_reviews: { accepted: { id: "7" } } });
+  });
+
   test("a reading that changes something is applied; one that changes nothing is not logged, and waits a sweep", async () => {
     const [w, t] = await inCi();
     const due = w.ticket(t).observe_due!;

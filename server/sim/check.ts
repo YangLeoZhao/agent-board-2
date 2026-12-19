@@ -321,6 +321,18 @@ export function checkStep(
     if (m.owner_lane && !m.owner_approved) {
       fail(seed, step, "OwnerMerge", `owner-lane PR #${m.pr_number} merged without owner approval`);
     }
+  }
+  // OwnerMerge, at the moment an approval is taken (#180): a ticket's owner approval stands only for a diff of its
+  // head that the owner approved on GitHub, by the fake's record; a merge needs one, so this is checked sooner.
+  for (const t of tickets) {
+    if (t.owner_ok !== 1 || t.owner_lane !== 1 || t.pr_number === null || t.head_sha === null) continue;
+    const fp = github.fpOfHead.get(t.head_sha as Sha);
+    if (fp !== undefined && !(github.ownerApproved.get(t.pr_number as number)?.has(fp) ?? false)) {
+      fail(seed, step, "OwnerMerge", `owner-lane PR #${t.pr_number} (T${t.id}) holds an owner approval of a diff the owner never approved`);
+    }
+  }
+  for (const m of github.mergedTrees) {
+    if (m.by !== "factory") continue;
     // ReviewedMerge, by the record: a review the factory accepted approved this diff, under the ticket's current approval.
     const jobs = new Set(db.exec("SELECT j.id FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE t.id = ? AND j.approval_no = t.approval_no", [m.ticket_id])
       .map((r) => r.id as number));

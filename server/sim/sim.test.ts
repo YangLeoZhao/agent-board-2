@@ -46,7 +46,7 @@ describe("simulation harness", () => {
   const CHUNK_TIMEOUT_MS = 360_000;
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
-  const reviews = { moved: 0, dismissed: 0, left: 0 };
+  const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
   let seeds = 0;
   let webhookReads = 0;
 
@@ -84,8 +84,9 @@ describe("simulation harness", () => {
   });
 
   // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is
-  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one when the diff moved.
-  it("moves, leaves and dismisses the owner's approval across branch updates in the 1,000 seeds", () => {
+  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one or moved onto the new
+  // one when the diff moved; #180: a person's push keeps it, as a repository that never dismisses does.
+  it("moves, leaves and dismisses the owner's approval across branch updates and pushes in the 1,000 seeds", () => {
     expect(seeds).toBe(1000);
     for (const [k, n] of Object.entries(reviews)) expect(n, `the approval ${k} 0 times`).toBeGreaterThan(0);
   });

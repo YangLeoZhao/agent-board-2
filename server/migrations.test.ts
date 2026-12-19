@@ -17,6 +17,9 @@ import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
+// The schema as migration 2 left it.
+const V2_SCHEMA = SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha TEXT,");
+
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
   return new Factory(
@@ -332,7 +335,7 @@ describe("schema migrations (#136, #165, #166)", () => {
   });
 
   test("migration 2 upgrades a version-1 database with existing rows and accepts workflow-change and workflow-refused (#90)", async () => {
-    const v1Schema = SCHEMA
+    const v1Schema = V2_SCHEMA
       .replaceAll(
         "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
         "('budget-work', 'budget-env', 'pr-closed', 'merged-outside')",
@@ -404,5 +407,19 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() =>
       db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1"),
     ).toThrow(ConstraintError);
+  });
+
+  test("migration 3 renames owner_review_sha to owner_reviews and keeps no old value: a commit is not a review (#180)", async () => {
+    const db = memory();
+    await makeFactory(db, V2_SCHEMA, MIGRATIONS.filter((m) => m.version <= 2)).start();
+    expect(currentVersion(db)).toBe(2);
+    db.exec(
+      "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq, owner_review_sha) VALUES ('T1', 'b', ?, 1, 'idle', 1, ?)",
+      ["s".repeat(64), "c".repeat(40)],
+    );
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(3);
+    expect(db.exec("SELECT id, title, owner_reviews FROM tickets")).toEqual([{ id: 1, title: "T1", owner_reviews: null }]);
+    expect(db.exec("SELECT name FROM pragma_table_info('tickets') WHERE name = 'owner_review_sha'")).toEqual([]);
   });
 });

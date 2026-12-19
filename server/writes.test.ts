@@ -20,6 +20,8 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
     "UPDATE factory SET halted = 1, halt_reason = 'invariant'", // refuse: the logged InvariantViolated, replayed by rebuild
     "UPDATE ${table} SET ${cols", // applyUnlogged: UNLOGGED columns, copied
   ],
+  // migration 3 (#180): the renamed column held commits, not reviews; cleared once at upgrade, before any step runs
+  "migrations.ts": ["UPDATE tickets SET owner_reviews = NULL"],
   "export.ts": ["INSERT INTO ${as}"], // insertRows: whole rows of an export, into an empty database or the import's copies
   "import.ts": [
     "DELETE FROM factory", // the empty factory's row, replaced by the export's in one transaction (#211)
