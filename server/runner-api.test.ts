@@ -953,6 +953,29 @@ describe("a report with leak", () => {
     expect(w.ticket(t2)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
   });
 
+  test("stale review leak report after lease expiry returns stale-token without storing unverified sha (#204)", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const job = w.ticket(t).job_id!;
+    const token = await w.lease(t);
+    // Expire the lease so head_at_lease is cleared.
+    w.clock.advance(120_000);
+    await w.alarm();
+    expect(w.state.jobs[job]).toMatchObject({ state: "queued", token: null, head_at_lease: null, result: null });
+
+    const unverifiedSha = sha("unverified-stale-head");
+    const staleLeak = { sha: unverifiedSha, verdict: null, findings: [], failed_step: "model" as const, note: LEAK_NOTE, usage: null, leak: true as const };
+    // First delivery and deduped retry both return stale-token.
+    expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+    expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+    const stored = w.events("JobReported").at(-1)!;
+    expect(stored).toMatchObject({ rejected: "stale-token" });
+    expect((stored.payload as { result: { sha: string } }).result.sha).toBe("0".repeat(40));
+    expect(JSON.stringify(w.events())).not.toContain(unverifiedSha);
+    expect(w.state.jobs[job]).toMatchObject({ state: "queued", result: null });
+  });
+
   test("a review's leak parks the ticket and raises token-leak too", async () => {
     const w = await world();
     const t = await w.create();
