@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GitHttp } from "../../runner/test/git-http.ts";
 import { normalizeOwner, ownersForFile, parseCodeowners } from "../../server/github/codeowners.ts";
+import { REVIEW_ACROSS } from "../../server/sim/github.ts";
 
 export type Webhook = (event: string, payload: Record<string, unknown>) => void;
 
@@ -73,6 +74,8 @@ export class FakeGitHub {
   now: () => number = () => Date.now();
   // How long a check run takes from now on; a fixture may stretch it so a re-run stays pending.
   ciMs: number;
+  // What GitHub's merge of main does with an approval when the diff is unchanged: it has done both (#207).
+  updateFate: "moved" | "dismissed" = REVIEW_ACROSS.apiUpdate;
   // What the tests read: every API request, method and path.
   readonly requests: { method: string; path: string; who: string }[] = [];
 
@@ -183,8 +186,8 @@ export class FakeGitHub {
 
   // ------------------------------------------------------------------ what GitHub notices
 
-  // Reads the branches, and acts on what moved: a PR's new head dismisses its approvals
-  // (unless GitHub made the commit: a branch update), starts CI, and is announced.
+  // Reads the branches, and acts on what moved: a PR's new head moves, leaves or dismisses its
+  // approvals as REVIEW_ACROSS says for how the head was made, starts CI, and is announced.
   sync(): void {
     const now = new Map<string, string>();
     for (const line of this.git(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"]).split("\n")) {
@@ -201,12 +204,25 @@ export class FakeGitHub {
       }
       for (const p of this.pulls.values()) {
         if (p.head !== b || p.state !== "open") continue;
-        if (!this.webFlow.has(sha)) for (const r of this.reviews) if (r.pr === p.number && r.state === "APPROVED") r.state = "DISMISSED";
+        const fate = this.reviewFate(p.sha, sha);
+        for (const r of this.reviews) {
+          if (r.pr !== p.number || r.state !== "APPROVED") continue;
+          if (fate === "dismissed") r.state = "DISMISSED";
+          else if (fate === "moved" && r.commit_id === p.sha) r.commit_id = sha;
+        }
         p.sha = sha;
         this.emit("pull_request", { action: "synchronize", pull_request: this.pullJson(p) });
       }
     }
     this.refs = now;
+  }
+
+  // GitHub's merge of main (the diff the same or not), a merge of main pushed with git, or a content push.
+  private reviewFate(from: string, to: string): "moved" | "dismissed" | "left" {
+    const diff = (sha: string) => this.git(["diff", "--no-renames", this.git(["merge-base", "refs/heads/main", sha]), sha]);
+    if (this.webFlow.has(to)) return diff(from) === diff(to) ? this.updateFate : REVIEW_ACROSS.apiUpdateNear;
+    const parents = this.git(["rev-list", "--parents", "-n", "1", to]).split(" ").slice(1);
+    return parents.length === 2 && parents.includes(from) ? REVIEW_ACROSS.gitMerge : REVIEW_ACROSS.contentPush;
   }
 
   private ciRule(sha: string, branch: string | null): string {
@@ -257,10 +273,20 @@ export class FakeGitHub {
 
   // ------------------------------------------------------------------ outside actions (the World's)
 
-  approveAsOwner(pr: number): void {
+  // As GitHub records a review naming `commit_id`: on that commit, even if the head has moved since.
+  approveAsOwner(pr: number, sha?: string): void {
     const p = this.pulls.get(pr)!;
-    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: p.sha });
+    this.reviews.push({ id: this.ids++, pr, user: this.opts.owner, state: "APPROVED", commit_id: sha ?? p.sha });
     this.emit("pull_request_review", { action: "submitted", pull_request: this.pullJson(p) });
+  }
+
+  // "Update branch" on a PR: main merged into its branch by GitHub, as POST /merges does.
+  // Refused, as GitHub answers 422, unless the PR's head is `expected`.
+  updateFromMain(pr: number, expected: string): void {
+    const p = this.pulls.get(pr)!;
+    if (p.sha !== expected) throw new Error(`#${pr}: expected_head_sha ${expected} is not the head ${p.sha} (422)`);
+    const r = this.mergeInto(p.head, this.branchSha("main")!);
+    if (r.status !== 201 && r.status !== 204) throw new Error(`#${pr} cannot be updated from main: ${r.status}`);
   }
 
   closePr(pr: number): void {
@@ -272,6 +298,16 @@ export class FakeGitHub {
   // A merge on GitHub by a person, around the factory: no rules are checked.
   mergeOutside(pr: number): string {
     return this.squash(this.pulls.get(pr)!, this.opts.owner);
+  }
+
+  // Leo's merge as the real world makes it: branch protection binds him too (setup record 1.5), so it is
+  // refused, as an API merge would be, unless the PR meets the rules.
+  // `sha` is the head the person checked; another head is refused as stale, as the API refuses it.
+  mergeAsPerson(pr: number, sha?: string): string {
+    const p = this.pulls.get(pr)!;
+    const refused = this.mergeRefusal(p, sha ?? p.sha);
+    if (refused !== null) throw new Error(`#${pr}: GitHub refuses the person's merge: ${refused.status} ${refused.message}`);
+    return this.squash(p, this.opts.owner);
   }
 
   // For a fixture that must name a run: the latest `ci` run on `sha` ends as `conclusion`, and takes the id `id`.

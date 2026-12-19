@@ -7,10 +7,14 @@ const enc = encodeURIComponent;
 
 export function rest(c: Client, repo: string) {
   const r = `/repos/${repo}`;
+  const [owner, name] = repo.split("/");
   return {
     as: c.as,
     getRepo: () => c.call("GET", r),
     getRef: (branch: string) => c.call("GET", `${r}/git/ref/heads/${branch}`),
+    // Classic protection needs the Administration permission, which neither App has: the answer is recorded as given.
+    protection: (branch: string) => c.call("GET", `${r}/branches/${branch}/protection`),
+    rules: (branch: string) => c.call("GET", `${r}/rules/branches/${branch}`),
     createBranch: (branch: string, sha: string) => c.call("POST", `${r}/git/refs`, { ref: `refs/heads/${branch}`, sha }),
     deleteBranch: (branch: string) => c.call("DELETE", `${r}/git/refs/heads/${branch}`),
     getFile: (path: string, ref: string) => c.call("GET", `${r}/contents/${path}?ref=${enc(ref)}`),
@@ -44,6 +48,12 @@ export function rest(c: Client, repo: string) {
     review: (n: number, sha: string, event: "APPROVE") =>
       c.call("POST", `${r}/pulls/${n}/reviews`, { commit_id: sha, event }),
     reviews: (n: number) => c.call("GET", `${r}/pulls/${n}/reviews?per_page=100`),
+    // REST has no review decision; GraphQL's is what the pull request's page shows.
+    reviewDecision: (n: number) =>
+      c.call("POST", "/graphql", {
+        query: "query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { pullRequest(number: $n) { reviewDecision } } }",
+        variables: { o: owner, r: name, n },
+      }),
     merge: (n: number, sha: string) => c.call("PUT", `${r}/pulls/${n}/merge`, { sha, merge_method: "squash" }),
     comment: (n: number, body: string) => c.call("POST", `${r}/issues/${n}/comments`, { body }),
     reviewComment: (n: number, sha: string, path: string, line: number) =>
@@ -78,8 +88,9 @@ export interface Ctx {
   time: { pollMs: number; minute: number };
   // Another installation token, revoked after the probe.
   mint(app: "builder" | "reviewer", scope: Scope): Promise<{ rest: Rest; grant: Json }>;
-  // Clones `branch`, commits `files`, and runs `git push` as the builder App (token never in argv/URL/output).
-  gitPush(branch: string, files: Record<string, string>): Promise<{ exitCode: number; output: string }>;
+  // Clones `branch`, commits `files` (after merging main into it with git, if `mergeMain`), and runs
+  // `git push` as the builder App (token never in argv/URL/output).
+  gitPush(branch: string, files: Record<string, string>, opts?: { mergeMain?: boolean }): Promise<{ exitCode: number; output: string }>;
 }
 
 export interface Outcome {
@@ -249,24 +260,45 @@ export async function mergeableNow(ctx: Ctx, n: number): Promise<Json> {
   return (await poll(ctx.clock, () => getPr(ctx, n), (p: Json) => READY.includes(p.mergeable_state), 2 * ctx.time.minute, ctx.time.pollMs)).value;
 }
 
-// CI green and the reviewer App's approval: everything the branch rules ask of a PR off the owner's paths.
-export async function ready(ctx: Ctx, p: Pr): Promise<void> {
-  await green(ctx, p);
-  must(await ctx.reviewer.review(p.number, p.head, "APPROVE"), 200);
+// The PR brought up to date with main by GitHub's merge, as the factory does, if main has moved since
+// it was made: a rehearsal merging into the same sandbox moves it (probe 04 on Dec 15, #207).
+export async function current(ctx: Ctx, p: Pr): Promise<Pr> {
+  if ((await mainSha(ctx)) === p.base) return p;
+  const update = must(await ctx.builder.mergeBranch(p.name, "main"), 201, 204);
+  return update.status === 204 ? p : { ...p, head: update.body.sha };
+}
+
+// The same just before a merge the probe expects to succeed: CI again on the new head, and the reviewer
+// App's approval there (GitHub moves it; approving again costs nothing if it did).
+export async function caughtUp(ctx: Ctx, p: Pr): Promise<Pr> {
+  const q = await current(ctx, p);
+  if (q.head === p.head) return p;
+  await green(ctx, q);
+  must(await ctx.reviewer.review(q.number, q.head, "APPROVE"), 200);
+  await mergeableNow(ctx, q.number);
+  return q;
+}
+
+// CI green and the reviewer App's approval on a head up to date with main: everything the branch rules
+// ask of a PR off the owner's paths. Returns the PR at that head.
+export async function ready(ctx: Ctx, p: Pr): Promise<Pr> {
+  const q = await current(ctx, p);
+  await green(ctx, q);
+  must(await ctx.reviewer.review(q.number, q.head, "APPROVE"), 200);
   await waitFor(
     ctx.clock,
-    `#${p.number} to become mergeable`,
-    () => getPr(ctx, p.number),
+    `#${q.number} to become mergeable`,
+    () => getPr(ctx, q.number),
     (x: Json) => READY.includes(x.mergeable_state),
     2 * ctx.time.minute,
     ctx.time.pollMs,
   );
+  return q;
 }
 
 // Moves main by a reviewed, green, squash-merged PR, the only way the branch rules allow. Returns main's new head.
 export async function land(ctx: Ctx, slug: string, files: Record<string, string>): Promise<string> {
-  const p = await pr(ctx, slug, files);
-  await ready(ctx, p);
+  const p = await ready(ctx, await pr(ctx, slug, files));
   return must(await ctx.reviewer.merge(p.number, p.head), 200).body.sha;
 }
 

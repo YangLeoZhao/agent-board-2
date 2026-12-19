@@ -5,8 +5,10 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { LocalStack } from "./local.ts";
 import { envFor, replays, snapshotOf, type Taken } from "./replay.ts";
-import { made } from "./scenarios/common.ts";
+import { approved, fresh, holdCi, made } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
+import { ownerPaths } from "./scenarios/s5-owner-paths.ts";
+import { mergeAround } from "./scenarios/s9-outside.ts";
 import { counted } from "./world.ts";
 
 let stack: LocalStack;
@@ -18,6 +20,31 @@ beforeAll(async () => {
 afterAll(async () => {
   await stack?.close();
 });
+
+// #207: GitHub has also dismissed the approval across its merge of main; §6.5 holds either way. It runs
+// first: the last test before the replay must leave the factory settled, as §6.9's last wait does.
+test("§6.5 with GitHub dismissing the owner's approval on a branch update", async () => {
+  counted.asserts = 0;
+  stack.gh.updateFate = "dismissed";
+  try {
+    await ownerPaths.run(stack);
+  } finally {
+    stack.gh.updateFate = "moved";
+  }
+  expect(counted.asserts).toBe(ownerPaths.asserts);
+}, 120_000);
+
+// §6.9's merge around the factory when main moved under the PR: the branch is updated from main (as Leo,
+// GitHub's update-branch) and CI passes again before he approves and merges, all under branch protection.
+test("§6.9's merge around the factory, with main moved first, updates the branch and is parked merged-outside", async () => {
+  const f = fresh("behind");
+  const held = await holdCi(stack, await approved(stack, "6.9", f.words, { build: [{ write: { [f.path]: f.text } }] }), "hang");
+  await stack.push("main", { [`e2e/moved-${held.id}.txt`]: "main moved\n" }, "main moves under the PR");
+  await stack.owner.until(held.id, "behind main", (t) => !t.up_to_date, stack.patienceMs);
+  expect(await mergeAround(stack, held)).toBe(true);
+  const t = await stack.owner.phase(held.id, "parked", stack.patienceMs);
+  expect(t.park_reason).toBe("merged-outside");
+}, 120_000);
 
 for (const s of SCENARIOS) {
   test(`§${s.id} ${s.title}`, async () => {

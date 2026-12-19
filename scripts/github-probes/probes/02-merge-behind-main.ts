@@ -4,8 +4,7 @@ export const probe: Probe = {
   name: "02-merge-behind-main",
   assumption: "A merge of a head that is behind main is refused.",
   async run(ctx) {
-    const p = await pr(ctx, "02", { "probes/probe-02.txt": `${ctx.run}\n` });
-    await ready(ctx, p);
+    const p = await ready(ctx, await pr(ctx, "02", { "probes/probe-02.txt": `${ctx.run}\n` }));
     const main = await land(ctx, "02-main", { "probes/probe-02-main.txt": `${ctx.run}\n` });
     const before = await settled(ctx, p.number);
     const merge = await ctx.reviewer.merge(p.number, p.head);

@@ -4,8 +4,7 @@ export const probe: Probe = {
   name: "01-merge-names-head",
   assumption: "A merge call naming a SHA that is not the head is refused.",
   async run(ctx) {
-    const p = await pr(ctx, "01", { "probes/probe-01.txt": `${ctx.run}\n` });
-    await ready(ctx, p);
+    const p = await ready(ctx, await pr(ctx, "01", { "probes/probe-01.txt": `${ctx.run}\n` }));
     // The PR's base: a real commit, one behind the head.
     const merge = await ctx.reviewer.merge(p.number, p.base);
     const after = await getPr(ctx, p.number);

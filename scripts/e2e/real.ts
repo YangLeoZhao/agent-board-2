@@ -17,6 +17,8 @@ export const run: Exec = (cmd, args, opts = {}) =>
 export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
 const WRANGLER = "wrangler@4.116.0";
+const PROBES_REPO = "YangLeoZhao/agent-board-2";
+export const PROBES_STALE_MS = 3 * 60 * 60 * 1000; // probes.yml's 150-minute timeout and 30 minutes' margin
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -51,12 +53,18 @@ export class RealWorld implements World {
 
   // The real model gets the words, which say exactly what is wanted; a reviewer reads them as the
   // requirement, so nothing of the scripted plan is added but the CI rule, which names the file
-  // the sandbox's workflow reads for this ticket (as scripts/e2e/agent.ts writes it locally).
+  // the sandbox's workflow reads for this ticket (as scripts/e2e/agent.ts writes it locally). The
+  // rule asked for is the last build's, the one the review sees; a first build that writes another
+  // is told so by the cause of its job (prompts/build.md).
   body(words: string, plan: Plan): string {
-    const first = plan.build?.[0];
+    const rules = (plan.build ?? []).map((b) => b.ci).filter((c) => c !== undefined);
+    const [first, last] = [rules[0], rules.at(-1)];
     const lines = [words, ""];
-    if (typeof first?.ci === "string") {
-      lines.push(`- Create \`.e2e/ci/T<n>\`, where <n> is this ticket's number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line \`${first.ci}\`.`);
+    if (typeof last === "string") {
+      lines.push(`- Create \`.e2e/ci/T<n>\`, where <n> is this ticket's number (the first line of ../job/ticket.md reads "# T<n>: ..."), containing exactly the line \`${last}\`.`);
+      if (typeof first === "string" && first !== last) {
+        lines.push(`- Builder: when the \`cause\` in ../job/context.json is \`approve\`, write \`${first}\` in it instead. CI is expected to fail on that; the build after it, with cause \`ci-failed\`, writes \`${last}\`.`);
+      }
     }
     return `${lines.join("\n")}\n`;
   }
@@ -83,16 +91,72 @@ export class RealWorld implements World {
     return this.exec("git", ["-C", c, "rev-parse", "HEAD"]);
   }
 
-  async approvePr(pr: number): Promise<void> {
-    this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE"]);
+  // The probes (.github/workflows/probes.yml) use the same sandbox and merge into its main, and the
+  // rehearsal moves the main they merge into (#207). A run of that workflow not completed, or a probe's
+  // branch (`probe/<run>/...`) with a pull request open, is the probes running: the rehearsal does not
+  // start. scripts/github-probes/run.ts refuses the other way round.
+  // A run that has not started (queued behind another in the workflow's concurrency group, which waits) is
+  // live. A started one is live until PROBES_STALE_MS after its latest attempt started (`run_started_at`; a
+  // re-run keeps `created_at`): the workflow's 150-minute timeout and a margin. A pull request is live until
+  // PROBES_STALE_MS after its last update. Older ones are left over from a cancelled or stuck run: reported,
+  // with the command that clears each, but they do not block.
+  probesRunning(now = Date.now()): { refuse: string | null; stale: string | null } {
+    const runs: { id: number; status: string; created_at: string; run_started_at?: string; updated_at?: string }[] = JSON.parse(this.gh([
+      `repos/${PROBES_REPO}/actions/workflows/probes.yml/runs?per_page=20`, "--jq",
+      '[.workflow_runs[] | select(.status != "completed") | {id, status, created_at, run_started_at, updated_at}]']) || "[]");
+    const started = (r: (typeof runs)[number]) => r.status === "in_progress" && !!r.run_started_at;
+    const prs: { number: number; ref: string; updated_at: string }[] = JSON.parse(this.gh([`repos/${this.o.repo}/pulls?state=open&per_page=100`, "--jq",
+      '[.[] | select(.head.ref | startswith("probe/")) | {number, ref: .head.ref, updated_at}]']) || "[]");
+    const fresh = (at: string) => now - Date.parse(at) < PROBES_STALE_MS;
+    const liveRun = (r: (typeof runs)[number]) => !started(r) || fresh(r.run_started_at!);
+    const run = (r: (typeof runs)[number]) =>
+      `run ${r.id} (${started(r) ? `in progress since ${r.run_started_at}` : `${r.status} since ${r.created_at}, not started`}; clear: gh run cancel ${r.id} -R ${PROBES_REPO})`;
+    const pr = (p: (typeof prs)[number]) => `#${p.number} ${p.ref} (updated ${p.updated_at}; clear: gh api -X PATCH repos/${this.o.repo}/pulls/${p.number} -f state=closed)`;
+    const [liveRuns, livePrs] = [runs.filter(liveRun), prs.filter((p) => fresh(p.updated_at))];
+    const [oldRuns, oldPrs] = [runs.filter((r) => !liveRun(r)), prs.filter((p) => !fresh(p.updated_at))];
+    const list = (rs: typeof runs, ps: typeof prs) => [...rs.map(run), ...ps.map(pr)].join("; ");
+    return {
+      refuse: liveRuns.length + livePrs.length === 0 ? null
+        : `e2e: the probes are running against the sandbox: ${list(liveRuns, livePrs)}. Start the rehearsal once they end.`,
+      stale: oldRuns.length + oldPrs.length === 0 ? null
+        : `e2e: left over from probes runs over ${PROBES_STALE_MS / 3_600_000} hours old, not counted as running: ${list(oldRuns, oldPrs)}`,
+    };
+  }
+
+  // Main's review rules, read as Leo (an admin): whether GitHub keeps an approval across a branch update
+  // may turn on them (#207), so a run records them before and after. Classic protection and a ruleset's
+  // pull-request rule are read apart; one that is absent (classic answers 404) or unreadable is recorded so.
+  reviewRules(): string {
+    const read = (args: readonly string[]) => {
+      try {
+        return this.gh(args);
+      } catch (e) {
+        return `unread (${String((e as Error).message).split("\n")[0]})`;
+      }
+    };
+    const classic = read([`repos/${this.o.repo}/branches/main/protection/required_pull_request_reviews`, "--jq",
+      "{dismiss_stale_reviews, require_code_owner_reviews, require_last_push_approval, required_approving_review_count}"]);
+    const ruleset = read([`repos/${this.o.repo}/rules/branches/main`, "--jq", '[.[] | select(.type == "pull_request") | .parameters]']);
+    return `classic ${classic}; ruleset ${ruleset}`;
+  }
+
+  async approvePr(pr: number, sha: string): Promise<void> {
+    this.gh(["-X", "POST", `repos/${this.o.repo}/pulls/${pr}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${sha}`]);
+  }
+  async updatePr(pr: number, head: string): Promise<void> {
+    this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+  }
+  async parents(sha: string): Promise<string[]> {
+    return JSON.parse(this.gh([`repos/${this.o.repo}/commits/${sha}`, "--jq", "[.parents[].sha]"]));
   }
   async closePr(pr: number): Promise<void> {
     this.gh(["-X", "PATCH", `repos/${this.o.repo}/pulls/${pr}`, "-f", "state=closed"]);
   }
   // As Leo, around the factory. Branch protection binds admins too (setup record 1.5): this
-  // merge is refused unless the PR meets the rules, which a factory PR in `ci` does not.
-  async mergePr(pr: number): Promise<string> {
-    return this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/merge`, "-f", "merge_method=squash", "--jq", ".sha"]);
+  // merge is refused unless the PR meets the rules, which a factory PR in `ci` does not, and unless its
+  // head is still `sha`.
+  async mergePr(pr: number, sha: string): Promise<string> {
+    return this.gh(["-X", "PUT", `repos/${this.o.repo}/pulls/${pr}/merge`, "-f", "merge_method=squash", "-f", `sha=${sha}`, "--jq", ".sha"]);
   }
   async mainSha(): Promise<string> {
     return this.gh([`repos/${this.o.repo}/git/ref/heads/main`, "--jq", ".object.sha"]);

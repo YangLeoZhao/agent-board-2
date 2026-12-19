@@ -100,18 +100,24 @@ export class Owner {
   }
 
   // Polls the ticket until `done` holds. A run on Leo's account can stop on its usage limit:
-  // that is the limited state working, so the wait is long, not a failure.
-  async until(id: number, what: string, done: (t: Ticket) => boolean, timeoutMs: number): Promise<Ticket> {
+  // that is the limited state working, so the wait is long, not a failure. A ticket waiting on the
+  // owner (parked, held, in `owner`, or the factory halted) cannot get there unless the owner acts,
+  // so the wait ends at once, unless `ownerActs`: the scenario is the owner about to act (#207). A parked
+  // ticket ends it even then: no scenario's action unparks one while it waits.
+  async until(id: number, what: string, done: (t: Ticket) => boolean, timeoutMs: number, ownerActs = false): Promise<Ticket> {
     const end = Date.now() + timeoutMs;
     let last: Ticket | null = null;
+    const where = (t: Ticket | null) =>
+      `phase ${t?.phase}${t?.park_reason ? ` (parked: ${t.park_reason})` : ""}, waiting on ${t?.waiting.on} ${t?.waiting.detail ?? ""}`;
     while (Date.now() < end) {
       last = await this.ticket(id);
       if (done(last)) return last;
+      if (last.phase === "parked" || (!ownerActs && last.waiting.on.startsWith("owner:"))) throw new Error(`T${id}: not ${what}, and only the owner can move it: ${where(last)}`);
       await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(`T${id}: not ${what} after ${timeoutMs} ms: phase ${last?.phase}, waiting on ${last?.waiting.on} ${last?.waiting.detail ?? ""}`);
+    throw new Error(`T${id}: not ${what} after ${timeoutMs} ms: ${where(last)}`);
   }
-  phase(id: number, phase: Phase, timeoutMs: number): Promise<Ticket> {
-    return this.until(id, phase, (t) => t.phase === phase, timeoutMs);
+  phase(id: number, phase: Phase, timeoutMs: number, ownerActs = false): Promise<Ticket> {
+    return this.until(id, phase, (t) => t.phase === phase, timeoutMs, ownerActs);
   }
 }
