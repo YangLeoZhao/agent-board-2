@@ -31,7 +31,7 @@ function files(dir: string): string[] {
   });
 }
 
-const WRITE = /(["'`])\s*((?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|DELETE\s+FROM|UPDATE)\s+(\$\{\w+\}|\w+)(?:(?!\1).)*)/gi;
+const WRITE = /(["'`])\s*((?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|DELETE\s+FROM|UPDATE)\s+(\$\{\w+\}|\w+)(?:(?!\1)[\s\S])*)/gi; // the whole literal, across lines
 
 // Every write in `text` that the rule does not allow.
 function offenders(file: string, text: string): string[] {
@@ -42,7 +42,7 @@ function offenders(file: string, text: string): string[] {
     const set = /^UPDATE\s+\w+\s+SET\s+(.*?)(?:\s+WHERE\b|$)/is.exec(sql!);
     if (literal && set !== null && !set[1]!.includes("${")) {
       const cols = [...set[1]!.matchAll(/(\w+)\s*=(?!=)/g)].map((m) => m[1]!);
-      if (cols.every((c) => UNLOGGED[table as Table]?.includes(c))) continue;
+      if (cols.length > 0 && cols.every((c) => UNLOGGED[table as Table]?.includes(c))) continue; // none read is not safe
     }
     if ((SITES[file] ?? []).some((s) => sql!.startsWith(s))) continue;
     out.push(`${file}: ${sql!.trim()}`);
@@ -61,4 +61,7 @@ test("the check sees a write of a logged column, and allows only UNLOGGED ones",
   expect(offenders("x.ts", "db.exec(`UPDATE ${t} SET a = 1`)")).toHaveLength(1);
   expect(offenders("x.ts", 'db.exec("UPDATE faults SET notified_at = ?, notify_count = notify_count + 1, issue_number = COALESCE(?, issue_number) WHERE id = ?")')).toEqual([]);
   expect(offenders("x.ts", 'db.exec("INSERT INTO schema_migrations (version) VALUES (?)")')).toEqual([]);
+  expect(offenders("x.ts", "db.exec(`UPDATE jobs SET expires_at = ?,\n  state = 'leased'\n  WHERE id = ?`)")).toHaveLength(1);
+  expect(offenders("x.ts", "db.exec(`UPDATE jobs\n  SET expires_at = ?\n  WHERE id = ?`)")).toEqual([]);
+  expect(offenders("x.ts", 'db.exec("UPDATE jobs SET (expires_at) = (?)")')).toHaveLength(1);
 });
