@@ -59,6 +59,8 @@ export class LocalStack implements World {
   private mf: Miniflare | null = null;
   private runner: ChildProcess | null = null;
   private port = 0;
+  private serverAbort = new AbortController();
+  private readonly deliveries = new Set<Promise<unknown>>();
   readonly lines: string[] = [];
 
   private constructor(gh: FakeGitHub, dir: string) {
@@ -101,14 +103,19 @@ export class LocalStack implements World {
   }
 
   // A signed delivery to the Worker, as GitHub sends one; a lost one is the sweep's to make up.
+  // Both `fetch` and `r.text()` can reject with UND_ERR_SOCKET / AbortError when §6.8 stops
+  // workerd mid-delivery (#231), so `.catch` sits after `r.text()` and the promise is tracked.
   private deliver(event: string, payload: Record<string, unknown>): void {
     const body = JSON.stringify(payload);
-    void fetch(`${this.url}/github/webhook`, {
+    const p = fetch(`${this.url}/github/webhook`, {
       method: "POST", body, headers: { "x-github-event": event, "x-hub-signature-256": signWebhook(body, WEBHOOK_SECRET) },
-    }).then((r) => r.text(), () => undefined);
+      signal: this.serverAbort.signal,
+    }).then((r) => r.text()).catch(() => undefined).finally(() => this.deliveries.delete(p));
+    this.deliveries.add(p);
   }
 
   private async startServer(): Promise<void> {
+    const signal = this.serverAbort.signal; // bound to this Miniflare instance so a disposed outbound continuation cannot read the next server's signal
     const list = (t: Toml, key: string) => (t[key] ?? []) as Record<string, string>[];
     const mods = modules(MAIN).map((m) => (m.path.endsWith("/factory.deploy.json") ? { ...m, contents: this.configText } : m));
     const outer = process.env.TMPDIR;
@@ -128,11 +135,13 @@ export class LocalStack implements World {
         outboundService: async (req: Request) => {
           const u = new URL(req.url);
           if (u.hostname !== "api.github.com") return new Response("no network here", { status: 599 });
-          const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
-          const headers = new Headers(req.headers);
-          for (const h of ["host", "connection", "content-length", "transfer-encoding"]) headers.delete(h);
           try {
-            return await fetch(`${this.gh.url}${u.pathname}${u.search}`, { method: req.method, headers, ...(body === undefined ? {} : { body }) });
+            const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+            const headers = new Headers(req.headers);
+            for (const h of ["host", "connection", "content-length", "transfer-encoding"]) headers.delete(h);
+            return await fetch(`${this.gh.url}${u.pathname}${u.search}`, {
+              method: req.method, headers, ...(body === undefined ? {} : { body }), signal,
+            });
           } catch (e) {
             this.log(`outbound: ${req.method} ${u.pathname}: ${String(e)}`);
             return new Response("the fake did not answer", { status: 502 });
@@ -202,7 +211,15 @@ export class LocalStack implements World {
   }
 
   async restartServer(): Promise<void> {
+    // §6.8 stops workerd while FakeGitHub is holding PUT /pulls/:n/merge on `mergeHold`
+    // and after `squash` has fired `deliver()` webhook POSTs to `/github/webhook`.
+    // Stopping workerd closes those sockets (UND_ERR_SOCKET on `fetch` or `r.text()`, #231):
+    // abort both the outbound fetch and any in-flight webhook deliveries before dispose(),
+    // wait for the deliveries to settle, then arm a fresh signal for the restarted server.
+    this.serverAbort.abort();
     await this.mf?.dispose();
+    await Promise.allSettled(this.deliveries);
+    this.serverAbort = new AbortController();
     this.log("server: stopped");
     await this.startServer();
   }
@@ -215,7 +232,9 @@ export class LocalStack implements World {
 
   async close(): Promise<void> {
     await this.killRunner();
+    this.serverAbort.abort();
     await this.mf?.dispose();
+    await Promise.allSettled(this.deliveries);
     await this.gh.close();
     rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
   }
