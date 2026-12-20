@@ -437,6 +437,30 @@ describe("reads", () => {
     expect((await call(w, "GET", "/tickets/9")).status).toBe(404);
   });
 
+  // #217: merged tickets are not archived by themselves, so the list keeps the latest few; the page asks
+  // for the five events it shows, and for the open faults only.
+  test("the list shows live tickets and the latest merged ones; a ticket's events and the faults are read as the page shows them", async () => {
+    const w = await world();
+    for (let i = 1; i <= 15; i++) {
+      w.db.exec(
+        "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq, pr, pr_number, merge_rec) VALUES ('m', '', 'h', 1, 'merged', ?, 'closed', ?, ?)",
+        [100 + i, 900 + i, JSON.stringify({ tested: true, reviewed: true, owner: true, approved: true })],
+      );
+    }
+    const live = await w.create();
+    for (let i = 0; i < 7; i++) await call(w, "POST", `/tickets/${live}/stop`);
+    const listed = (await call(w, "GET", "/tickets")).body.tickets.map((x: any) => x.id);
+    expect(listed).toEqual([...Array.from({ length: 10 }, (_, i) => 6 + i), live]);
+    const r = (await call(w, "GET", `/tickets/${live}?events=5`)).body;
+    expect([r.events.length, r.events.at(-1).seq, r.has_older_events]).toEqual([5, w.events().at(-1)!.seq, true]);
+    for (const bad of ["0", "501", "x"]) expect((await call(w, "GET", `/tickets/${live}?events=${bad}`)).status).toBe(400);
+    await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
+    await w.send("FaultResolved", { fault: 1 }, "timer");
+    await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
+    expect((await call(w, "GET", "/faults")).body.faults.map((f: any) => f.id)).toEqual([1, 2]);
+    expect((await call(w, "GET", "/faults?open=1")).body.faults.map((f: any) => f.id)).toEqual([2]);
+  });
+
   test("a runner seen in the last two minutes is online", async () => {
     const w = await world();
     const t = await w.create();

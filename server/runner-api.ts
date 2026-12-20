@@ -16,7 +16,7 @@
 // leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
 import type {
   BuildResult, ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
-  Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketRow, Ts,
+  Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak } from "../core/step.ts";
@@ -60,9 +60,13 @@ const BODIES = {
   "/runner/report": shaped({ job: positive, token: positive, result }),
 } as const;
 
-// Main as the live lease (job, token) named it to its runner. Only a taken event has a job_id.
-function leasedMain(db: Sql, job: JobId, token: number): Sha | null {
-  const e = db.exec("SELECT payload FROM events WHERE kind = 'LeaseGranted' AND job_id = ? AND json_extract(payload, '$.token') = ?", [job, token])[0]!;
+// Main as the live lease (job, token) named it to its runner. Only a taken event has a job_id, and
+// it is filed under the job's ticket (store.ts `subject`): the ticket's index finds it.
+export function leasedMain(db: Sql, ticket: TicketId, job: JobId, token: number): Sha | null {
+  const e = db.exec(
+    "SELECT payload FROM events WHERE ticket_id = ? AND kind = 'LeaseGranted' AND job_id = ? AND json_extract(payload, '$.token') = ?",
+    [ticket, job, token],
+  )[0]!;
   return (JSON.parse(e.payload as string) as EventPayloads["LeaseGranted"]).main_sha;
 }
 
@@ -162,9 +166,8 @@ export class RunnerApi {
     protocol: number | undefined,
   ): Promise<Response> {
     this.f.seen(r.id, version);
-    // Only a change of the flag is an event: `step` refuses the same flag twice, and is asked first.
-    const e = this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } });
-    if (preview(this.f.x.db, this.f.x.env, e).rejected === null) await this.f.submit(e);
+    // Only a change of the flag is an event (`step` refuses the same flag twice): an idle poll writes and loads nothing.
+    if (row<RunnerRow>(this.f.x.db, "runners", r.id)!.limited !== limited) await this.f.submit(this.event(r.id, null, { kind: limited ? "RunnerLimited" : "RunnerRecovered", payload: { runner: r.id } }));
     if (r.enabled) {
       if (protocol !== RUNNER_PROTOCOL) {
         const detail = {
@@ -278,7 +281,7 @@ export class RunnerApi {
     const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;
     const observation: Observation | null = pr !== null ? await github.observePr(pr) : null;
     // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
-    const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, req.job, req.token) : null;
+    const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, job!.ticket_id, req.job, req.token) : null;
     const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;
     return reply((await this.f.submit(event(observation, diff))).rejected);
   }

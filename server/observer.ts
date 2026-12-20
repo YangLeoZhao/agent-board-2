@@ -10,13 +10,13 @@ import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { FactoryRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
 import type { Sql } from "./sql.ts";
-import { UNSETTLED, apply, byId, factoryRow, preview, row, type Incoming } from "./store.ts";
+import { UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
 
 // Since when the ticket's logged readings from `since` on have had no fingerprint; null if the latest has one,
 // or there is none (faults.ts wait-owner, #201). Readings are PrObserved payloads and the observations of
 // branch and merge answers.
 export function unverifiedSince(db: Sql, ticket: TicketId, since: Seq): Ts | null {
-  const rows = db.exec(
+  const rows = db.iterate( // stops at the first verified reading, however long the history
     `SELECT ts, CASE kind WHEN 'PrObserved' THEN json_type(payload, '$.diff_fp') ELSE json_type(payload, '$.observation.diff_fp') END AS fp
      FROM events WHERE ticket_id = ? AND seq >= ? AND rejected IS NULL AND kind IN ('PrObserved', 'BranchAnswered', 'MergeAnswered')
      ORDER BY seq DESC`,
@@ -107,7 +107,7 @@ export class Observer {
     const { db, env } = this.x;
     const unverified = e.kind === "PrObserved" && beforeTicket?.phase === "owner" &&
       (e.payload.diff_fp === null) !== (unverifiedSince(db, beforeTicket.id, beforeTicket.phase_seq) !== null);
-    if (unverified || changes(factoryRow(db), preview(db, env, e), beforeTicket)) apply(db, env, e);
+    applyIf(db, env, e, (r, before) => unverified || changes(before.factory, r, beforeTicket));
   }
 
   // Reads the ticket's PR now. False if the call failed. A reading that `step` throws on

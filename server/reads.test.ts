@@ -3,14 +3,16 @@
 // partial index whose rows are live ones; none is scanned. And the rows read are the
 // live ones (as server/store.test.ts checks of `loadForEvent`).
 import { expect, test } from "vitest";
-import { sha } from "../core/test/fixture.ts";
-import type { TicketId } from "../core/types.ts";
+import { initial, sha } from "../core/test/fixture.ts";
+import { RUNNER_PROTOCOL, type TicketId } from "../core/types.ts";
 import type { Tables } from "./faults.ts";
 import type { Sql, SqlRow, SqlValue } from "./sql.ts";
+import { unverifiedSince } from "./observer.ts";
 import { init, rebuild } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
-import { ENV, World } from "./test/world.ts";
+import { RunnerApi, leasedMain } from "./runner-api.ts";
+import { ENV, World, credential } from "./test/world.ts";
 
 // A database that keeps each statement it is given.
 class Recorder implements Sql {
@@ -294,4 +296,51 @@ test("scheduled export runs outside the 60s alarm hot path and pages its reads b
   await f.alarm();
   await f.settled();
   expect(r.log.filter(([q]) => chunkRead.test(q) || q.includes("rowid - 1"))).toEqual([]);
+});
+
+// One load per reading (#217): an applied reading loads the working set once, where a preview
+// loaded it first; and a limited runner's poll with its flag unchanged loads it not at all.
+test("an alarm loads the working set once per event it writes, and a repeated limited poll none", async () => {
+  const r = new Recorder();
+  const w = await new World(r).start();
+  await w.send("MainObserved", w.github.main, "github");
+  const t = await w.create();
+  await w.toMerge(t);
+  const loads = () => r.log.filter(([q]) => q.includes("pr = 'open' AND pr_number = ?")).length; // loadForEvent's ticket read
+  const written = w.events().length;
+  r.log = [];
+  await w.alarm();
+  const kinds = w.events().slice(written).map((e) => e.kind);
+  expect(kinds).toContain("PrObserved");
+  expect(loads()).toBe(kinds.length + 1); // and the reading of main, which changed nothing and was not written
+  const api = new RunnerApi(w.factory);
+  const poll = async () => (await api.handle(new Request("http://factory/runner/lease", {
+    method: "POST", headers: { authorization: `Bearer ${credential(1)}` },
+    body: JSON.stringify({ limited: true, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL }),
+  }))).status;
+  expect(await poll()).toBe(204);
+  r.log = [];
+  expect(await poll()).toBe(204);
+  expect(loads()).toBe(0);
+});
+
+// A long history of other tickets and jobs, and of the ticket's own verified readings (#217).
+test("the lease lookup reads only its ticket's events, and the fingerprint history stops at the first verified reading", () => {
+  const r = new Recorder();
+  init(r.db, SCHEMA, initial().factory);
+  const many = (n: number) => `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`;
+  r.db.exec(`${many(5000)} INSERT INTO events (seq, ts, kind, actor, ticket_id, job_id, payload, actions, config_hash)
+    SELECT i, i, 'LeaseGranted', 'runner:1', 1 + i % 50, i, json_object('token', i, 'main_sha', 'm'), '[]', 'c' FROM n`);
+  r.db.exec(`${many(2000)} INSERT INTO events (seq, ts, kind, actor, ticket_id, payload, actions, config_hash)
+    SELECT 5000 + i, 5000 + i, 'PrObserved', 'github', 7, json_object('diff_fp', CASE WHEN i > 1998 THEN NULL ELSE 'f' END), '[]', 'c' FROM n`);
+  expect(scans(r, () => expect(leasedMain(r, 1 + 4321 % 50, 4321, 4321)).toBe("m"))).toEqual([]);
+  // Rows SQLite hands back: every one a statement returns, and those an iteration takes.
+  let rows = 0;
+  const counted: Sql = {
+    exec: (q, p) => { const out = r.db.exec(q, p); rows += out.length; return out; },
+    *iterate(q, p) { for (const x of r.db.iterate(q, p)) (rows++, yield x); },
+    transaction: (fn) => r.db.transaction(fn),
+  };
+  expect(unverifiedSince(counted, 7, 0)).toBe(6999);
+  expect(rows).toBe(3);
 });

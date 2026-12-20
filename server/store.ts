@@ -92,18 +92,15 @@ export function byId<R extends { id: number }>(db: Sql, table: Table, where = ""
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
-const nextId = (db: Sql, table: Table): number => db.exec(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`)[0]!.n as number;
-
-// The next id of each kind of row. A history started afresh resumes each count where its
-// first event says (HistoryStarted): the old history's ids stay unique in the world.
+// The next id of each kind of row, in one statement. A history started afresh resumes each count where
+// its first event says (HistoryStarted): the old history's ids stay unique in the world.
 function nextIds(db: Sql): State["next"] {
-  const first = db.exec("SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL")[0];
-  const floor = first === undefined ? null : (JSON.parse(first.payload as string) as EventPayloads["HistoryStarted"]).next;
-  const at = (table: Table, from: number | undefined) => Math.max(nextId(db, table), from ?? 1);
-  return {
-    ticket: at("tickets", floor?.ticket), job: at("jobs", floor?.job), effect: at("effects", floor?.effect),
-    fault: at("faults", floor?.fault), runner: nextId(db, "runners"),
-  };
+  const next = (table: Table) => `(SELECT COALESCE(MAX(id), 0) + 1 FROM ${table})`;
+  const at = (table: Table, kind: string) =>
+    `MAX(${next(table)}, COALESCE((SELECT json_extract(payload, '$.next.${kind}') FROM first), 1)) AS ${kind}`;
+  const r = db.exec(`WITH first AS (SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL)
+    SELECT ${at("tickets", "ticket")}, ${at("jobs", "job")}, ${at("effects", "effect")}, ${at("faults", "fault")}, ${next("runners")} AS runner`)[0]!;
+  return { ticket: r.ticket as number, job: r.job as number, effect: r.effect as number, fault: r.fault as number, runner: r.runner as number };
 }
 const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
 
@@ -128,51 +125,31 @@ export function load(db: Sql, env: Env): State {
   };
 }
 
-// The working set `step` and `INVARIANTS` need for one event: active tickets,
-// live/referenced jobs, open faults, and any historical row the event names.
+// The working set `step` and `INVARIANTS` need for one event, from indexed parts only, so that
+// its cost does not grow with history (#217): the active tickets (found through `unsettled`: a
+// ticket at rest, held or parked, is read only when named), the tickets the event names
+// (by id, by its open PR, by its job), their live jobs and the event's, the pushed builds the stale
+// post-push guard reads (`isLaggingPushRead`: found through the ticket's own events, where every
+// lease of a job is filed), the open faults and the one it names. A list of ids is bound as one
+// JSON parameter: a Durable Object binds at most 100. UNION ALL, as UNION would
+// sort by id and so read `jobs` whole.
 export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   const p = e.payload as Record<string, unknown>;
-  const ticketIds = new Set<number>();
-  if (e.ticket_id !== null) ticketIds.add(e.ticket_id);
-  if (typeof p.ticket === "number") ticketIds.add(p.ticket);
-  const jobId = typeof p.job === "number" ? p.job : null;
-  const faultId = typeof p.fault === "number" ? p.fault : null;
-  const pr = typeof p.pr_number === "number" ? p.pr_number : null;
-
-  const tWhere = ["archived = 0", "phase NOT IN ('idle', 'hold', 'parked', 'merged')"];
-  const tParams: SqlValue[] = [];
-  if (ticketIds.size > 0) {
-    tWhere.push(`id IN (${[...ticketIds].map(() => "?").join(", ")})`);
-    tParams.push(...ticketIds);
-  }
-  if (pr !== null) {
-    tWhere.push("pr_number = ?");
-    tParams.push(pr);
-  }
-  if (jobId !== null) {
-    tWhere.push("id IN (SELECT ticket_id FROM jobs WHERE id = ?)");
-    tParams.push(jobId);
-  }
-  const tCond = tWhere.join(" OR ");
-  const tickets = byId<TicketRow>(db, "tickets", tCond, tParams);
-
-  const jWhere = [
-    "state IN ('queued', 'leased')",
-    `id IN (SELECT job_id FROM tickets WHERE (${tCond}) AND job_id IS NOT NULL)`,
-    `id IN (SELECT rev_job_id FROM tickets WHERE (${tCond}) AND rev_job_id IS NOT NULL)`,
-    `ticket_id IN (SELECT id FROM tickets WHERE (${tCond}) AND pr = 'open' AND observed_at IS NULL) AND kind = 'build' AND outcome = 'pushed'`,
-  ];
-  const jParams: SqlValue[] = [...tParams, ...tParams, ...tParams];
-  if (jobId !== null) {
-    jWhere.push("id = ?");
-    jParams.push(jobId);
-  }
-  const jobs = byId<JobRow>(db, "jobs", jWhere.join(" OR "), jParams);
-
-  const faults = faultId === null
-    ? byId<FaultRow>(db, "faults", "resolved_seq IS NULL")
-    : byId<FaultRow>(db, "faults", "resolved_seq IS NULL OR id = ?", [faultId]);
-
+  const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+  const named = [e.ticket_id, num(p.ticket)].filter((id) => id !== null);
+  const job = num(p.job);
+  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED} AND phase NOT IN ('hold', 'parked')
+    UNION ALL SELECT value FROM json_each(?) UNION ALL SELECT id FROM tickets WHERE pr = 'open' AND pr_number = ?
+    UNION ALL SELECT ticket_id FROM jobs WHERE id = ?)`, [JSON.stringify(named), num(p.pr_number), job]);
+  const ts = Object.values(tickets);
+  const referenced = [...ts.map((t) => t.job_id), job].filter((id) => id !== null);
+  const lagging = ts.filter((t) => t.pr === "open" && t.observed_at === null).map((t) => t.id);
+  const jobs = byId<JobRow>(db, "jobs", `id IN (SELECT id FROM jobs WHERE state IN ('queued', 'leased')
+    UNION ALL SELECT value FROM json_each(?)
+    UNION ALL SELECT jobs.id FROM events JOIN jobs ON jobs.id = events.job_id
+      WHERE events.ticket_id IN (SELECT value FROM json_each(?)) AND jobs.kind = 'build' AND jobs.outcome = 'pushed')`,
+  [JSON.stringify(referenced), JSON.stringify(lagging)]);
+  const faults = byId<FaultRow>(db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL UNION ALL SELECT ?)", [num(p.fault)]);
   return {
     config: env.config,
     prompts: env.prompts,
@@ -294,7 +271,8 @@ function subject(e: Incoming, r: StepResult): TicketId | null {
 
 // `ticket_after` is the ticket as the event left it: changed, or as it stood when `step`
 // refused the event, so that why it was refused can be named again later (ownerRefusal).
-function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null): Answer {
+// `config_hash` is the factory row's, as `commit` loaded it, or read here.
+function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: StepResult | null, configHash?: string): Answer {
   const lease = r?.trace.find((a) => a.spec === "Lease");
   const answer: Answer = { seq, actions: r === null ? [] : r.actions, rejected: r === null ? "invariant" : r.rejected };
   const stood = r !== null && r.rejected !== null && ticket !== null ? row<TicketRow>(db, "tickets", ticket) : undefined;
@@ -302,15 +280,20 @@ function record(db: Sql, e: Incoming, seq: Seq, ticket: TicketId | null, r: Step
     seq, ts: e.ts, kind: e.kind, actor: e.actor, ticket_id: ticket, job_id: lease?.spec === "Lease" ? lease.job : null,
     dedup: e.dedup, payload: e.payload, actions: answer.actions, rejected: answer.rejected,
     ticket_after: stood ?? r?.rows.tickets.find((t) => t.id === ticket) ?? null,
-    config_hash: (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
+    config_hash: configHash ?? (db.exec("SELECT config_hash FROM factory WHERE id = 1")[0]!.config_hash as string),
   });
   return answer;
 }
 
+// What `step` makes of an event, and the state it read, decides whether it is written (applyIf).
+export type Keep = (r: StepResult, before: State) => boolean;
+class Unkept extends Error {}
+
 // Step, check and write, or throw Violation. The caller's transaction rolls it back.
-function commit(db: Sql, env: Env, e: Incoming, seq: Seq): Answer {
+function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
   const before = loadForEvent(db, env, e);
   const r = step(before, { ...e, seq } as StepEvent);
+  if (keep !== undefined && !keep(r, before)) throw new Unkept();
   const ticket = subject(e, r);
   const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects };
   for (const [name, breach] of INVARIANTS) {
@@ -327,7 +310,7 @@ function commit(db: Sql, env: Env, e: Incoming, seq: Seq): Answer {
     }
     // `one_slot` is checked at each statement: a ticket giving up the slot is written before one taking it.
     for (const row of [...r.rows.tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
-    return record(db, e, seq, ticket, r);
+    return record(db, e, seq, ticket, r, before.factory.config_hash);
   } catch (err) {
     if (err instanceof ConstraintError) throw new Violation("constraint", ticket);
     throw err;
@@ -344,12 +327,22 @@ export function preview(db: Sql, env: Env, e: Incoming): StepResult {
   return step(loadForEvent(db, env, e), { ...e, seq: nextSeq(db) } as StepEvent); // what `commit` will load
 }
 
-// Apply one event. A repeated `dedup` key writes nothing and gets the first answer.
-export function apply(db: Sql, env: Env, e: Incoming): Answer {
+// Apply one event, with one load: only if `keep` holds, else nothing is written and the answer is
+// null (server/observer.ts). A repeated `dedup` key writes nothing and gets the first answer.
+export function applyIf(db: Sql, env: Env, e: Incoming, keep: Keep): Answer | null {
+  try {
+    return apply(db, env, e, keep);
+  } catch (err) {
+    if (err instanceof Unkept) return null;
+    throw err;
+  }
+}
+
+export function apply(db: Sql, env: Env, e: Incoming, keep?: Keep): Answer {
   try {
     return db.transaction(() => {
       const first = e.dedup === null ? undefined : db.exec("SELECT seq, actions, rejected FROM events WHERE dedup = ?", [e.dedup])[0];
-      return first === undefined ? commit(db, env, e, nextSeq(db)) : answerOf(first);
+      return first === undefined ? commit(db, env, e, nextSeq(db), keep) : answerOf(first);
     });
   } catch (err) {
     if (!(err instanceof Violation)) throw err;
