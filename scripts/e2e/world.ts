@@ -11,6 +11,8 @@ export type CiRule = "pass" | "fail" | "flaky" | "error" | "hang";
 export interface Plan {
   readonly build?: readonly { write?: Record<string, string>; remove?: string[]; ci?: CiRule | null; until_ms?: number }[];
   readonly review?: readonly ("approve" | "changes")[];
+  // The review asks for changes while the diff adds this line, whatever the attempt (agent.ts).
+  readonly changes_on?: string;
 }
 
 export interface World {
