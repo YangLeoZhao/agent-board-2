@@ -1,13 +1,15 @@
 // The real world's outside commands, checked without running them: each one the scenarios
 // would make on the Mac, against GitHub and launchd, is recorded and compared here.
-import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { checkDependencies, parseArgs } from "./main.ts";
 import { LABEL as INSTALLED } from "../../runner/launchd.ts";
-import { LABEL, PLIST, RealWorld } from "./real.ts";
+import { LABEL, PLIST, RealWorld, SANDBOX_REPO, checkDeployedRepo, checkRehearsalRepo } from "./real.ts";
 
 const clone = mkdtempSync(join(tmpdir(), "real-test-"));
 afterAll(() => rmSync(clone, { recursive: true, force: true }));
@@ -149,5 +151,76 @@ test("main.ts stops with one clear line when node_modules is missing (#188)", ()
     expect(lines).toEqual(["e2e: node_modules is missing; run `npm ci` first"]);
   } finally {
     rmSync(bare, { recursive: true, force: true });
+  }
+});
+
+test("the rehearsal refuses any repository except the sandbox (#240)", () => {
+  expect(checkRehearsalRepo(SANDBOX_REPO)).toBeNull();
+  const msg = checkRehearsalRepo("YangLeoZhao/agent-board-2");
+  expect(msg).toBe(
+    `e2e: refusing to run the rehearsal against YangLeoZhao/agent-board-2 (only ${SANDBOX_REPO} is allowed); the rehearsal is retired until a sandbox deployment exists again`,
+  );
+  expect(() => new RealWorld({
+    url: "https://factory.example", token: "t", repo: "YangLeoZhao/agent-board-2", clone, checkout: "/checkout", configText: "{}", log: () => {},
+  })).toThrow(msg!);
+  // Running main.ts against the deployed factory.deploy.json (now pointing at agent-board-2) exits 1 with the refusal.
+  const r = spawnSync(process.execPath, [new URL("./main.ts", import.meta.url).pathname], { encoding: "utf8" });
+  expect(r.status).toBe(1);
+  expect(r.stdout).toBe("");
+  expect(r.stderr.trim()).toBe(msg);
+});
+
+test("the rehearsal fails closed if GET /factory reports a non-sandbox repo or cannot be verified (#240)", async () => {
+  expect(await checkDeployedRepo({ info: async () => ({ repo: SANDBOX_REPO, commit: "abc" }) })).toEqual({ refuse: null, commit: "abc" });
+  expect((await checkDeployedRepo({ info: async () => ({ repo: "YangLeoZhao/agent-board-2", commit: "abc" }) })).refuse)
+    .toMatch(/refusing to run the rehearsal against YangLeoZhao\/agent-board-2/);
+  expect((await checkDeployedRepo({ info: async () => ({ repo: null, commit: "abc" }) })).refuse)
+    .toMatch(/GET \/factory did not report a repo/);
+  expect((await checkDeployedRepo({ info: async () => { throw new Error("GET /factory: 500"); } })).refuse)
+    .toMatch(/could not verify the Worker's repo from GET \/factory/);
+
+  // A sandbox checkout pointed at a cutover Worker at FACTORY_URL refuses after GET /factory with no mutations.
+  const seen: string[] = [];
+  const srv = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ repo: "YangLeoZhao/agent-board-2", commit: "abc" }));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as AddressInfo).port;
+  const fakeRoot = mkdtempSync(join(tmpdir(), "e2e-sandbox-checkout-"));
+  const repoRoot = resolve(new URL("../..", import.meta.url).pathname);
+  try {
+    symlinkSync(join(repoRoot, "node_modules"), join(fakeRoot, "node_modules"));
+    symlinkSync(join(repoRoot, "core"), join(fakeRoot, "core"));
+    symlinkSync(join(repoRoot, "server"), join(fakeRoot, "server"));
+    mkdirSync(join(fakeRoot, "scripts"), { recursive: true });
+    cpSync(join(repoRoot, "scripts", "e2e"), join(fakeRoot, "scripts", "e2e"), { recursive: true });
+    writeFileSync(join(fakeRoot, "factory.deploy.json"), JSON.stringify({ repo: { name: SANDBOX_REPO } }));
+    const tok = join(fakeRoot, "owner-token");
+    writeFileSync(tok, "fake-owner-token\n");
+    const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((done, fail) => {
+      const child = spawn(process.execPath, [join(fakeRoot, "scripts", "e2e", "main.ts")], {
+        env: {
+          ...process.env,
+          HOME: fakeRoot,
+          FACTORY_URL: `http://127.0.0.1:${port}`,
+          FACTORY_TOKEN_FILE: tok,
+          E2E_SANDBOX_CLONE: fakeRoot,
+        },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d: Buffer) => { stdout += d.toString("utf8"); });
+      child.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
+      child.on("error", fail);
+      child.on("close", (status) => done({ status, stdout, stderr }));
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toMatch(/refusing to run the rehearsal against YangLeoZhao\/agent-board-2/);
+    expect(seen).toEqual(["GET /factory"]);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+    rmSync(fakeRoot, { recursive: true, force: true });
   }
 });

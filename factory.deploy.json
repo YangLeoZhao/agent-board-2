@@ -1,5 +1,5 @@
 {
-  "repo": {"name": "YangLeoZhao/factory-sandbox", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
+  "repo": {"name": "YangLeoZhao/agent-board-2", "main": "main", "required_checks": ["model-check", "conformance", "test"], "merge_method": "squash"},
   "budgets": {"max_work": 2, "max_env": 3},
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
   "agent": {
