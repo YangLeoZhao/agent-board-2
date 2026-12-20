@@ -176,16 +176,47 @@ test("an alert channel that is down: the Notify failures raise one fault, not a 
   expect(w.alarms.at(-1)).toBeGreaterThan(w.clock.now()); // the repeat alerts that fail are not retried at once
 });
 
-test("an archived ticket still waiting on the owner raises its wait fault", async () => {
+test("wait-approve: an archived ticket in hold raises nothing, archiving resolves an open fault, and an unarchived one still raises (#238)", async () => {
   const w = await new World().start();
-  const t = await w.create();
-  await w.approve(t);
-  await w.send("Stopped", { ticket: t });
-  await w.send("TicketArchived", { ticket: t });
-  expect(w.ticket(t)).toMatchObject({ phase: "hold", archived: true });
+  const archived = await w.create();
+  await w.approve(archived);
+  await w.send("Stopped", { ticket: archived });
+  await w.send("TicketArchived", { ticket: archived });
+  expect(w.ticket(archived)).toMatchObject({ phase: "hold", archived: true });
+
+  const open = await w.create();
+  await w.approve(open);
+  await w.send("Stopped", { ticket: open });
+  expect(w.ticket(open)).toMatchObject({ phase: "hold", archived: false });
+
   w.clock.advance(ENV.config.timers.wait_approve_s * 1000);
   await w.alarm();
-  expect(Object.values(w.state.faults).map((f) => [f.class, f.subject])).toContainEqual(["wait-approve", `T${t}`]);
+  expect(Object.values(w.state.faults).map((f) => [f.class, f.subject, f.resolved_seq === null]))
+    .toEqual([["wait-approve", `T${open}`, true]]);
+
+  await w.send("TicketArchived", { ticket: open });
+  await w.alarm();
+  const f = Object.values(w.state.faults).find((x) => x.class === "wait-approve" && x.subject === `T${open}`)!;
+  expect(f.resolved_seq).not.toBeNull();
+});
+
+test("wait-owner: an archived ticket in owner raises nothing, and archiving resolves an open fault (#238)", async () => {
+  const w = await new World().start();
+  await w.create();
+  await owner(w);
+  w.clock.advance(ENV.config.timers.wait_owner_s * 1000);
+  await w.alarm();
+  const f = Object.values(w.state.faults).find((x) => x.class === "wait-owner" && x.subject === "T1")!;
+  expect(f.resolved_seq).toBeNull();
+
+  await w.send("TicketArchived", { ticket: 1 });
+  await w.alarm();
+  expect(w.state.faults[f.id]!.resolved_seq).not.toBeNull();
+
+  // Staying in `owner` while archived past the timer does not raise again.
+  w.clock.advance(ENV.config.timers.wait_owner_s * 1000);
+  await w.alarm();
+  expect(Object.values(w.state.faults).filter((x) => x.class === "wait-owner")).toHaveLength(1);
 });
 
 test("a ticket merged outside and archived before the alarm saw it still raises merged-outside", async () => {

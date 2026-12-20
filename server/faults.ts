@@ -53,15 +53,15 @@ const T = (id: TicketId) => `T${id}`;
 const ticketOf = (f: FaultRow, v: Tables) => v.tickets.find((t) => T(t.id) === f.subject);
 const factory = (detail: { [key: string]: Json }): Candidate[] => [{ subject: "factory", detail }];
 
-// A ticket waiting in `phase` for `s` seconds; the fault ends when it leaves, or leaves and comes back.
+// An unarchived ticket waiting in `phase` for `s` seconds; the fault ends when it leaves, leaves and comes back, or is archived (#238).
 const waiting = (phase: string, s: (t: Config["timers"]) => number): Condition => ({
   raise: (v, now, timers) =>
     v.tickets
-      .filter((t) => t.phase === phase && now - v.ts(t.phase_seq) >= s(timers) * 1000)
+      .filter((t) => t.phase === phase && !t.archived && now - v.ts(t.phase_seq) >= s(timers) * 1000)
       .map((t) => ({ subject: T(t.id), detail: { ticket: t.id } })),
   ended: (f, v) => {
     const t = ticketOf(f, v);
-    return t?.phase !== phase || t.phase_seq > f.raised_seq;
+    return t?.phase !== phase || t.archived || t.phase_seq > f.raised_seq;
   },
 });
 
@@ -91,9 +91,10 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   },
   // At the owner for 4 hours; or sooner, with its reason, when no reading since it came there could
   // vouch for its diff (#201), so no approval can match it. The grace lets an ordinary lag clear first.
+  // `owner` is a rest phase so a ticket can be archived there; archiving suppresses/ends this wait (#238).
   "wait-owner": {
     raise: (v, now, timers) =>
-      v.tickets.filter((t) => t.phase === "owner").flatMap((t) => {
+      v.tickets.filter((t) => t.phase === "owner" && !t.archived).flatMap((t) => {
         const since = v.unverifiedSince(t.id, t.phase_seq);
         if (since !== null && now - since >= timers.wait_unverified_s * 1000) {
           return [{ subject: T(t.id), detail: { ticket: t.id, reason: "diff-unverified" } }];
@@ -102,7 +103,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       }),
     ended: (f, v) => {
       const t = ticketOf(f, v);
-      if (t?.phase !== "owner" || t.phase_seq > f.raised_seq) return true;
+      if (t?.phase !== "owner" || t.archived || t.phase_seq > f.raised_seq) return true;
       return f.detail.reason === "diff-unverified" && v.unverifiedSince(t.id, t.phase_seq) === null;
     },
   },
