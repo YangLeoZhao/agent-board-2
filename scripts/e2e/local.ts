@@ -115,6 +115,7 @@ export class LocalStack implements World {
   }
 
   private async startServer(): Promise<void> {
+    const signal = this.serverAbort.signal; // bound to this Miniflare instance so a disposed outbound continuation cannot read the next server's signal
     const list = (t: Toml, key: string) => (t[key] ?? []) as Record<string, string>[];
     const mods = modules(MAIN).map((m) => (m.path.endsWith("/factory.deploy.json") ? { ...m, contents: this.configText } : m));
     const outer = process.env.TMPDIR;
@@ -139,7 +140,7 @@ export class LocalStack implements World {
             const headers = new Headers(req.headers);
             for (const h of ["host", "connection", "content-length", "transfer-encoding"]) headers.delete(h);
             return await fetch(`${this.gh.url}${u.pathname}${u.search}`, {
-              method: req.method, headers, ...(body === undefined ? {} : { body }), signal: this.serverAbort.signal,
+              method: req.method, headers, ...(body === undefined ? {} : { body }), signal,
             });
           } catch (e) {
             this.log(`outbound: ${req.method} ${u.pathname}: ${String(e)}`);
