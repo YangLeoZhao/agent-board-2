@@ -3,14 +3,15 @@
 // template's flags, then `--` and the prompt). It reads what to do from the ticket, in
 // `../job/ticket.md`, from a fenced block tagged `e2e`:
 //
-//   {"build": [<attempt 1>, <attempt 2>, ...], "review": ["changes", "approve", ...]}
+//   {"build": [<attempt 1>, <attempt 2>, ...], "review": ["changes", "approve", ...], "changes_on": line}
 //
 // A build attempt is {"write": {path: text}, "remove": [path], "ci": rule or null, "until_ms": t};
 // "ci" sets (null: removes) the ticket's CI rule, `.e2e/ci/T<id>` (fake-github.ts). The last one
 // repeats. The attempt number travels in the tree, in `.e2e/attempts/<key>` (the plan's
 // `key`, one per ticket), so a rework sees the one before and another ticket does not.
-// A review answers for the attempt at the head it reviews; "changes" carries one finding
-// on the first line the diff adds. With no ticket (the account probe) it only answers.
+// A review answers for the attempt at the head it reviews, or "changes" while the diff adds the
+// line `changes_on` (a head a person pushed: the attempt has not moved); "changes" carries one
+// finding on the first line the diff adds. With no ticket (the account probe) it only answers.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -24,6 +25,7 @@ interface Plan {
   key?: string;
   build?: Build[];
   review?: ("approve" | "changes")[];
+  changes_on?: string;
 }
 
 const job = join(process.cwd(), "..", "job");
@@ -47,8 +49,8 @@ const attempt = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
 const pick = <T>(list: readonly T[] | undefined, i: number): T | undefined => (list === undefined || list.length === 0 ? undefined : list[Math.min(i, list.length - 1)]);
 
 if (existsSync(join(job, "diff.patch"))) {
-  const verdict = pick(plan.review, attempt - 1) ?? "approve";
   const diff = readFileSync(join(job, "diff.patch"), "utf8");
+  const verdict = plan.changes_on !== undefined && diff.split("\n").includes(`+${plan.changes_on}`) ? "changes" : (pick(plan.review, attempt - 1) ?? "approve");
   const findings: { path: string; line: number; text: string }[] = [];
   if (verdict === "changes") {
     let path = "";
