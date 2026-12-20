@@ -57,6 +57,9 @@ async function main(): Promise<number> {
   }
   const rules = w.reviewRules();
   w.log(`main's review rules: ${rules}`);
+  const deployed = await w.owner.commit();
+  const head = w.checkoutCommit();
+  w.log(`commits: deployed ${deployed ?? "unknown"}, checkout HEAD ${head}${deployed !== null && deployed !== head ? " (differs — §6.8 will upgrade the server)" : ""}`);
   // The replay check starts from the factory as this run finds it: the events after are the deployed code's.
   const start = await snapshotOf(w.owner);
   writeFileSync(join(dir, "snapshot-start.json"), JSON.stringify(start));
