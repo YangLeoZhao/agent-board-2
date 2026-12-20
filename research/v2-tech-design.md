@@ -570,9 +570,10 @@ null or the fixed leak note, `pushed` null and `pr_number` equal to
 `job.inputs.pr_number` (null for a first build) on builds, and `sha` equal to
 `job.head_at_lease` with `verdict` null and no `findings` on reviews; any other shape is
 refused with 400 and the lease stays leased. Accepting a `leak: true` report parks the
-"token-leak"`), raises a `token-leak` fault on the job in the same transaction (§3.12),
-and pauses the reporting runner from receiving new leases until the owner acknowledges
-the fault (if it is the only runner, other tickets' jobs stay queued until then).
+ticket (`park_reason: "token-leak"`), raises a `token-leak` fault on the job in the same
+transaction (§3.12), and pauses the reporting runner from receiving new leases until the
+owner acknowledges the fault (if it is the only runner, other tickets' jobs stay queued
+until then).
 Because the Worker refuses reports without `leak`, and the `RUNNER_PROTOCOL` check only
 gates new leases (an in-flight runner that already holds a lease when the Worker switches
 over can finish under the old report shape and have its report rejected with 4xx, which the
