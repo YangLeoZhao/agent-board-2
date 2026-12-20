@@ -90,6 +90,9 @@ export class Owner {
   async factory(): Promise<any> {
     return (await this.ok("GET", "/factory")).factory;
   }
+  async commit(): Promise<string | null> {
+    return ((await this.ok("GET", "/factory")).commit as string | null) ?? null;
+  }
   async allEvents(): Promise<Logged[]> {
     const out: Logged[] = [];
     for (;;) {

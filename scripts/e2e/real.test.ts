@@ -90,14 +90,19 @@ test("the runner is killed and started as the job scripts/runner-service install
   calls.length = 0;
   callOpts.length = 0;
   const prevTokenFile = process.env.FACTORY_TOKEN_FILE;
+  const prevWait = process.env.DEPLOY_WAIT_S;
   process.env.FACTORY_TOKEN_FILE = "./owner-token";
+  delete process.env.DEPLOY_WAIT_S;
   try {
     await w.killRunner();
     await w.startRunner();
     await w.restartServer();
+    expect(w.checkoutCommit()).toBe("abc");
   } finally {
     if (prevTokenFile === undefined) delete process.env.FACTORY_TOKEN_FILE;
     else process.env.FACTORY_TOKEN_FILE = prevTokenFile;
+    if (prevWait === undefined) delete process.env.DEPLOY_WAIT_S;
+    else process.env.DEPLOY_WAIT_S = prevWait;
   }
   expect(LABEL).toBe(INSTALLED);
   expect(calls).toEqual([
@@ -105,9 +110,11 @@ test("the runner is killed and started as the job scripts/runner-service install
     `sudo launchctl bootout system/${LABEL}`,
     `sudo launchctl bootstrap system ${PLIST}`,
     "bash scripts/deploy/deploy.sh deploy https://factory.example",
+    "git -C /checkout rev-parse HEAD",
   ]);
   expect(callOpts[3]?.cwd).toBe("/checkout");
   expect(callOpts[3]?.env?.FACTORY_TOKEN_FILE).toBe(resolve("./owner-token"));
+  expect(callOpts[3]?.env?.DEPLOY_WAIT_S).toBe("600");
 });
 
 test("the real model is given the words, and where its CI rule goes; nothing else of the scripted plan", () => {

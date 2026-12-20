@@ -172,12 +172,21 @@ export class RealWorld implements World {
     this.exec("sudo", ["launchctl", "bootstrap", "system", PLIST]);
     this.log("runner: bootstrapped");
   }
+  checkoutCommit(): string {
+    return this.exec("git", ["-C", this.o.checkout, "rev-parse", "HEAD"]);
+  }
   // A deploy of the same commit through deploy.sh starts the Durable Object afresh,
   // sets BUILD_COMMIT from HEAD, and waits for /factory to answer with that commit (#232).
+  // Pass DEPLOY_WAIT_S=600 because Cloudflare can take longer than the script's 180 s default
+  // to switch the Durable Object to a new commit when checkout HEAD is ahead of what is live.
   async restartServer(): Promise<void> {
     const tokenFile = process.env.FACTORY_TOKEN_FILE;
-    const env = tokenFile ? { ...process.env, FACTORY_TOKEN_FILE: resolve(tokenFile) } : undefined;
-    this.exec("bash", ["scripts/deploy/deploy.sh", "deploy", this.o.url], { cwd: this.o.checkout, ...(env ? { env } : {}) });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DEPLOY_WAIT_S: process.env.DEPLOY_WAIT_S ?? "600",
+      ...(tokenFile ? { FACTORY_TOKEN_FILE: resolve(tokenFile) } : {}),
+    };
+    this.exec("bash", ["scripts/deploy/deploy.sh", "deploy", this.o.url], { cwd: this.o.checkout, env });
     this.log("server: deployed again");
   }
   // GitHub's answer cannot be held: the restart races the merge call instead (design §6.8).
