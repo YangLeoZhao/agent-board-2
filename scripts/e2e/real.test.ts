@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { checkDependencies, parseArgs } from "./main.ts";
 import { LABEL as INSTALLED } from "../../runner/launchd.ts";
@@ -12,10 +12,10 @@ import { LABEL, PLIST, RealWorld } from "./real.ts";
 const clone = mkdtempSync(join(tmpdir(), "real-test-"));
 afterAll(() => rmSync(clone, { recursive: true, force: true }));
 const calls: string[] = [];
-const cwds: (string | undefined)[] = [];
+const callOpts: ({ cwd?: string; input?: string; env?: NodeJS.ProcessEnv } | undefined)[] = [];
 const w = new RealWorld({
   url: "https://factory.example", token: "fake-owner-token", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}",
-  exec: (cmd, args, opts) => (calls.push([cmd, ...args].join(" ")), cwds.push(opts?.cwd), "abc"), log: () => {},
+  exec: (cmd, args, opts) => (calls.push([cmd, ...args].join(" ")), callOpts.push(opts), "abc"), log: () => {},
 });
 
 test("GitHub: a person's push, approval, close and merge, as Leo through gh and git", async () => {
@@ -88,10 +88,17 @@ test("main's review rules are read as Leo, for the run's log (#207)", () => {
 
 test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed via deploy.sh (#232)", async () => {
   calls.length = 0;
-  cwds.length = 0;
-  await w.killRunner();
-  await w.startRunner();
-  await w.restartServer();
+  callOpts.length = 0;
+  const prevTokenFile = process.env.FACTORY_TOKEN_FILE;
+  process.env.FACTORY_TOKEN_FILE = "./owner-token";
+  try {
+    await w.killRunner();
+    await w.startRunner();
+    await w.restartServer();
+  } finally {
+    if (prevTokenFile === undefined) delete process.env.FACTORY_TOKEN_FILE;
+    else process.env.FACTORY_TOKEN_FILE = prevTokenFile;
+  }
   expect(LABEL).toBe(INSTALLED);
   expect(calls).toEqual([
     `sudo launchctl kill SIGKILL system/${LABEL}`,
@@ -99,7 +106,8 @@ test("the runner is killed and started as the job scripts/runner-service install
     `sudo launchctl bootstrap system ${PLIST}`,
     "bash scripts/deploy/deploy.sh deploy https://factory.example",
   ]);
-  expect(cwds[3]).toBe("/checkout");
+  expect(callOpts[3]?.cwd).toBe("/checkout");
+  expect(callOpts[3]?.env?.FACTORY_TOKEN_FILE).toBe(resolve("./owner-token"));
 });
 
 test("the real model is given the words, and where its CI rule goes; nothing else of the scripted plan", () => {

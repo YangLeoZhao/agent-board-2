@@ -6,11 +6,11 @@
 // this file replaces (real.test.ts), so a wrong command fails in CI, not on Leo's time.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Owner } from "./owner.ts";
 import type { Plan, World } from "./world.ts";
 
-export type Exec = (cmd: string, args: readonly string[], opts?: { cwd?: string; input?: string }) => string;
+export type Exec = (cmd: string, args: readonly string[], opts?: { cwd?: string; input?: string; env?: NodeJS.ProcessEnv }) => string;
 export const run: Exec = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], ...opts }).trim();
 
@@ -175,7 +175,9 @@ export class RealWorld implements World {
   // A deploy of the same commit through deploy.sh starts the Durable Object afresh,
   // sets BUILD_COMMIT from HEAD, and waits for /factory to answer with that commit (#232).
   async restartServer(): Promise<void> {
-    this.exec("bash", ["scripts/deploy/deploy.sh", "deploy", this.o.url], { cwd: this.o.checkout });
+    const tokenFile = process.env.FACTORY_TOKEN_FILE;
+    const env = tokenFile ? { ...process.env, FACTORY_TOKEN_FILE: resolve(tokenFile) } : undefined;
+    this.exec("bash", ["scripts/deploy/deploy.sh", "deploy", this.o.url], { cwd: this.o.checkout, ...(env ? { env } : {}) });
     this.log("server: deployed again");
   }
   // GitHub's answer cannot be held: the restart races the merge call instead (design §6.8).
