@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { parseToml } from "../test/toml.ts";
-import { BindingError, bindings, boundOnce, readSecrets, type StoreSecret } from "./bindings.ts";
+import { BindingError, bindings, readSecrets, type StoreSecret } from "./bindings.ts";
 
 const ROOT = new URL("../../", import.meta.url);
 const toml = parseToml(readFileSync(new URL("wrangler.toml", ROOT), "utf8"));
@@ -101,18 +101,4 @@ test("Access is optional: with none of its three settings it is off; with some, 
   expect(bindings(env).owner.access).toBe(null);
   expect(refusal(() => bindings({ ...env, ACCESS_ISSUER: "https://fake-team.cloudflareaccess.com" })).message).toBe("binding ACCESS_AUD: missing");
   expect(refusal(() => bindings({ ...env, OWNER_EMAIL: "owner@example.com" })).message).toBe("binding ACCESS_ISSUER: missing");
-});
-
-test("one Bindings per env: the start's read of the secrets is the read its getters keep (#217)", async () => {
-  const reads: string[] = [];
-  const counted = (name: string, v: string): StoreSecret => ({ get: () => (reads.push(name), Promise.resolve(v)) });
-  const env = { ...declared(), BUILDER_APP_KEY: counted("builder", PEM), REVIEWER_APP_KEY: counted("reviewer", PEM), WEBHOOK_SECRET: counted("webhook", "fake-webhook-secret") };
-  expect(boundOnce(env)).toBe(boundOnce(env));
-  await readSecrets(boundOnce(env));
-  await Promise.all([boundOnce(env).builder.key(), boundOnce(env).reviewer.key(), boundOnce(env).webhookSecret()]);
-  expect(reads.sort()).toEqual(["builder", "reviewer", "webhook"]);
-  const missing = { ...declared() };
-  delete missing.OWNER_TOKEN_HASH;
-  expect(refusal(() => boundOnce(missing)).binding).toBe("OWNER_TOKEN_HASH");
-  expect(refusal(() => boundOnce(missing)).binding).toBe("OWNER_TOKEN_HASH");
 });

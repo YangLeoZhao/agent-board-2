@@ -7,7 +7,7 @@
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
-import { BindingError, boundOnce, readSecrets } from "./prod/bindings.ts";
+import { BindingError, bindings, readSecrets } from "./prod/bindings.ts";
 import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
 import { RunnerApi } from "./runner-api.ts";
@@ -58,9 +58,9 @@ export function worker<E extends { FACTORY: Namespace }>(
 type Deployed = { FACTORY: Namespace } & Readonly<Record<string, unknown>>;
 
 const deployed = worker<Deployed>(
-  (env, db) => wiring(boundOnce(env), db, bundled()),
-  (env) => boundOnce(env).owner,
-  (env) => boundOnce(env).webhookSecret,
+  (env, db) => wiring(bindings(env), db, bundled()),
+  (env) => bindings(env).owner,
+  (env) => bindings(env).webhookSecret,
 );
 
 const refused = (err: unknown): Response | null => {
@@ -71,7 +71,7 @@ const refused = (err: unknown): Response | null => {
 export default {
   async fetch(req: Request, env: Deployed): Promise<Response> {
     try {
-      boundOnce(env);
+      bindings(env);
       bundled();
       return await deployed.fetch(req, env);
     } catch (err) {
@@ -85,6 +85,6 @@ export default {
 export const FactoryObject = class extends deployed.FactoryObject {
   constructor(ctx: DurableState, env: Deployed) {
     super(ctx, env);
-    void ctx.blockConcurrencyWhile(() => readSecrets(boundOnce(env)));
+    void ctx.blockConcurrencyWhile(() => readSecrets(bindings(env)));
   }
 };

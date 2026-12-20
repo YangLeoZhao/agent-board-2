@@ -143,15 +143,6 @@ export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
   };
 }
 
-// One Bindings per env: the object's start reads the secrets through the same cached getters that
-// its wiring, owner and webhook then use, and a request checks the bindings without building them again.
-const built = new WeakMap<object, Bindings>();
-export function boundOnce(env: Readonly<Record<string, unknown>>): Bindings {
-  let b = built.get(env);
-  if (b === undefined) built.set(env, (b = bindings(env)));
-  return b;
-}
-
 // Every Secrets Store secret, read once: a missing or malformed one stops the object at start.
 export async function readSecrets(b: Bindings): Promise<void> {
   await Promise.all([b.builder.key(), b.reviewer.key(), b.webhookSecret()]);
