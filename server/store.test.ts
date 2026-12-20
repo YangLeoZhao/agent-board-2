@@ -240,7 +240,7 @@ test("a job's result and usage are stored and read back", () => {
   run.rebuilt();
 });
 
-test("loadForEvent omits archived parked tickets, idle and merged ones it is not given, settled unreferenced jobs, and resolved faults while keeping next accurate", () => {
+test("loadForEvent omits tickets at rest it is not given (archived parked, archived held, idle, merged), settled unreferenced jobs, and resolved faults while keeping next accurate", () => {
   const run = new StoreRun();
   // A ticket parked on its work budget and archived, an idle one, and a merged one.
   const t1 = run.create();
@@ -249,6 +249,10 @@ test("loadForEvent omits archived parked tickets, idle and merged ones it is not
   run.send("TicketArchived", { ticket: t1 }, t1);
   const j1 = Object.values(run.state.jobs).find((j) => j.ticket_id === t1)!;
   const idle = run.create();
+  const held = run.create();
+  run.approve(held);
+  run.send("Stopped", { ticket: held }, held);
+  run.send("TicketArchived", { ticket: held }, held);
   const done = run.create();
   run.toReview(done);
   merge(run, done, false);
@@ -264,7 +268,7 @@ test("loadForEvent omits archived parked tickets, idle and merged ones it is not
   };
   const working = loadForEvent(run.db, envOf(run.state), unrelated);
   expect(Object.keys(working.tickets).map(Number)).toEqual([t2]);
-  expect([idle, done].map((id) => working.tickets[id])).toEqual([undefined, undefined]);
+  expect([idle, held, done].map((id) => working.tickets[id])).toEqual([undefined, undefined, undefined]);
   expect(working.jobs[j1.id]).toBeUndefined();
   expect(working.faults[faultId]).toBeUndefined();
   expect(working.next.ticket).toBe(t2 + 1);
@@ -443,7 +447,8 @@ test("loadForEvent matches full load() for step and invariants on every random e
   expect(lagged).toBeGreaterThan(0);
 }, 120_000);
 
-// The working set's cost does not grow with history (#217): over 5,000 merged tickets, 10,000 settled
+// The working set's cost does not grow with history (#217): over 5,000 merged tickets, 2,000 held or parked
+// ones (archived or not), 10,000 settled
 // jobs and their events, every statement loadForEvent runs reads through an index, and it loads only
 // the live and named rows.
 test("loadForEvent's queries read no table whole, and its rows do not grow with history", () => {
@@ -461,6 +466,11 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
   const merged = Object.values(run.state.tickets).find((t) => t.phase === "merged")!;
   const tc = cols("tickets", ["id", "pr"]);
   db.exec(`${many(5000)} INSERT INTO tickets (${tc}, pr) SELECT ${tc}, 'closed' FROM tickets, n WHERE tickets.id = ?`, [merged.id]);
+  // Tickets at rest that pile up too: held and archived, parked and not (#217 review).
+  const rc = cols("tickets", ["id", "pr", "phase", "park_reason", "merge_rec", "archived"]);
+  db.exec(`${many(2000)} INSERT INTO tickets (${rc}, pr, phase, park_reason, merge_rec, archived)
+    SELECT ${rc}, 'closed', CASE i % 2 WHEN 0 THEN 'hold' ELSE 'parked' END, CASE i % 2 WHEN 0 THEN NULL ELSE 'budget-work' END, NULL, i % 4 = 0
+    FROM tickets, n WHERE tickets.id = ?`, [merged.id]);
   const job = Object.values(run.state.jobs).find((j) => j.state === "succeeded")!;
   const jc = cols("jobs", ["id", "ticket_id"]);
   const top = (table: string) => db.exec(`SELECT MAX(id) AS n FROM ${table}`)[0]!.n as number;

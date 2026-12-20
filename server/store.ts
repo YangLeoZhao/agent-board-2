@@ -126,7 +126,8 @@ export function load(db: Sql, env: Env): State {
 }
 
 // The working set `step` and `INVARIANTS` need for one event, from indexed parts only, so that
-// its cost does not grow with history (#217): the unsettled tickets, the tickets the event names
+// its cost does not grow with history (#217): the active tickets (found through `unsettled`: a
+// ticket at rest, held or parked, is read only when named), the tickets the event names
 // (by id, by its open PR, by its job), their live jobs and the event's, the pushed builds the stale
 // post-push guard reads (`isLaggingPushRead`: found through the ticket's own events, where every
 // lease of a job is filed), the open faults and the one it names. A list of ids is bound as one
@@ -137,7 +138,7 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
   const named = [e.ticket_id, num(p.ticket)].filter((id) => id !== null);
   const job = num(p.job);
-  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}
+  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED} AND phase NOT IN ('hold', 'parked')
     UNION ALL SELECT value FROM json_each(?) UNION ALL SELECT id FROM tickets WHERE pr = 'open' AND pr_number = ?
     UNION ALL SELECT ticket_id FROM jobs WHERE id = ?)`, [JSON.stringify(named), num(p.pr_number), job]);
   const ts = Object.values(tickets);
