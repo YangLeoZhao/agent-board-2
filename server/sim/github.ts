@@ -122,6 +122,8 @@ export class SimGitHub implements GitHubPort {
   chaos = true;
   // Optional hook called after a PR is read (used to inject a halt between a read and a merge or branch update).
   onObservePr: ((pr: number) => Promise<void>) | null = null;
+  // Optional hook called during mergePr's own adapter reading, before its write (#224).
+  onMergeRead: ((pr: number) => Promise<void>) | null = null;
   outageUntil: Ts = 0;
   failRate = 0.08;
   loseMergeResponseRate = 0.12;
@@ -364,8 +366,11 @@ export class SimGitHub implements GitHubPort {
     return { main_sha: this.mainSha, ci: this.mainCi };
   }
 
-  async mergePr(effect: EffectPayloads["MergePr"]): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
+  async mergePr(effect: EffectPayloads["MergePr"], beforeWrite?: () => void): Promise<Omit<EventPayloads["MergeAnswered"], "ticket">> {
     const key = `mergePr:${JSON.stringify(effect)}`;
+    // The adapter reads the PR and reviews before it approves or merges (calls.ts mergePr): a halt may land there (#224).
+    if (this.onMergeRead !== null) await this.onMergeRead(effect.pr);
+    beforeWrite?.();
     this.checkNotHalted("mergePr", effect);
     await this.waitGate(key);
     this.writeCalls.set(key, (this.writeCalls.get(key) ?? 0) + 1);

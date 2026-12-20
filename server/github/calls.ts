@@ -204,7 +204,7 @@ export class GitHubAdapter implements GitHubPort {
   //   4. Classify: 200 -> merged; 405/409/422 -> refused; rate-limit 403/429/5xx -> reject for retry;
   //      other 403/404 -> error.
   //   5. Attach a fresh Observation to every non-merged answer.
-  async mergePr(effect: EffectPayloads["MergePr"]): Promise<MergeAnswer> {
+  async mergePr(effect: EffectPayloads["MergePr"], beforeWrite?: () => void): Promise<MergeAnswer> {
     const before = await this.observePr(effect.pr);
     if (before.merged && before.head_sha === effect.sha && before.merge_sha !== null) {
       return { outcome: "merged", merge_sha: before.merge_sha, observation: null };
@@ -213,7 +213,7 @@ export class GitHubAdapter implements GitHubPort {
       return { outcome: "refused", merge_sha: null, observation: before };
     }
 
-    const approved = await this.ensureApproval(effect.pr, effect.sha);
+    const approved = await this.ensureApproval(effect.pr, effect.sha, beforeWrite);
     if (approved === "refused") {
       const observation = await this.observePr(effect.pr);
       return { outcome: "refused", merge_sha: null, observation };
@@ -223,7 +223,7 @@ export class GitHubAdapter implements GitHubPort {
     const res = await this.reviewerAuth.request<{ sha?: unknown; merged?: unknown }>("PUT", mergePath, {
       sha: effect.sha,
       merge_method: effect.method,
-    });
+    }, { beforeSend: beforeWrite });
 
     if (res.status === 200) {
       const mergeSha = typeof res.body?.sha === "string" && res.body.sha !== "" ? res.body.sha : null;
@@ -252,7 +252,7 @@ export class GitHubAdapter implements GitHubPort {
     throw new GitHubApiError("PUT", mergePath, res.status);
   }
 
-  private async ensureApproval(prNumber: number, sha: Sha): Promise<"ok" | "refused"> {
+  private async ensureApproval(prNumber: number, sha: Sha, beforeWrite?: () => void): Promise<"ok" | "refused"> {
     const reviews = await this.reviewerAuth.paginate<GitHubReviewRow>(
       this.repoPath(`/pulls/${prNumber}/reviews?per_page=100`),
     );
@@ -267,7 +267,7 @@ export class GitHubAdapter implements GitHubPort {
     const res = await this.reviewerAuth.request("POST", reviewPath, {
       commit_id: sha,
       event: "APPROVE",
-    });
+    }, { beforeSend: beforeWrite });
     if (res.status === 200 || res.status === 201) return "ok";
     if (res.status === 422) return "refused";
     throw new GitHubApiError("POST", reviewPath, res.status);
