@@ -3,6 +3,7 @@
 // must make the assertions its scenario declares, so one that lost an assertion fails; and
 // at the end the events since the start replay to the same end state (replay.ts).
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { UNLOGGED, type Table } from "../../server/store.ts";
 import { LocalStack } from "./local.ts";
 import { envFor, replays, snapshotOf, type Taken } from "./replay.ts";
 import { approved, fresh, holdCi, made } from "./scenarios/common.ts";
@@ -63,9 +64,17 @@ for (const s of SCENARIOS) {
   }, 120_000);
 }
 
+// A snapshot without the columns that move without an event (server/store.ts UNLOGGED: the tick's `tick_at`, the
+// heartbeat's, the effects'): the factory still ticks, and one between two reads changes them while `seq` stands
+// (#225). That is still the same snapshot of the log; the replay copies those columns from `end` (replay.ts).
+const logged = (s: Taken) => ({
+  ...s,
+  tables: s.tables.map(([t, rows]) => [t, rows.map((r) => Object.fromEntries(Object.entries(r).filter(([c]) => !(UNLOGGED[t as Table] ?? []).includes(c))))]),
+});
+
 test("the events of every run above, saved as main.ts saves them, replay to the same end state", async () => {
   const end = await snapshotOf(stack.owner);
-  expect(await snapshotOf(stack.owner, 7)).toEqual(end); // read in pages, the same snapshot
+  expect(logged(await snapshotOf(stack.owner, 7))).toEqual(logged(end)); // read in pages, the same snapshot
   const r = replays(envFor(stack.configText), start, JSON.parse(JSON.stringify(end)));
   expect(r.tickets).toBe(made.tickets); // every ticket the scenarios made, and only those
 });
