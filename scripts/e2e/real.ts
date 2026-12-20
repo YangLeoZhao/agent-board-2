@@ -6,17 +6,16 @@
 // this file replaces (real.test.ts), so a wrong command fails in CI, not on Leo's time.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Owner } from "./owner.ts";
 import type { Plan, World } from "./world.ts";
 
-export type Exec = (cmd: string, args: readonly string[], opts?: { cwd?: string; input?: string }) => string;
+export type Exec = (cmd: string, args: readonly string[], opts?: { cwd?: string; input?: string; env?: NodeJS.ProcessEnv }) => string;
 export const run: Exec = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], ...opts }).trim();
 
 export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
-const WRANGLER = "wrangler@4.116.0";
 const PROBES_REPO = "YangLeoZhao/agent-board-2";
 export const PROBES_STALE_MS = 3 * 60 * 60 * 1000; // probes.yml's 150-minute timeout and 30 minutes' margin
 
@@ -25,7 +24,7 @@ export interface RealOptions {
   readonly token: string; // the owner's token
   readonly repo: string; // factory.deploy.json's repo.name
   readonly clone: string; // a clone of the sandbox repository, with Leo's push access
-  readonly checkout: string; // agent-board-2 at the deployed commit, for `wrangler deploy`
+  readonly checkout: string; // agent-board-2 at the deployed commit, for `scripts/deploy/deploy.sh deploy`
   readonly configText: string; // factory.deploy.json
   readonly exec?: Exec;
   readonly log?: (line: string) => void;
@@ -173,9 +172,21 @@ export class RealWorld implements World {
     this.exec("sudo", ["launchctl", "bootstrap", "system", PLIST]);
     this.log("runner: bootstrapped");
   }
-  // A deploy of the same commit starts the Durable Object afresh.
+  checkoutCommit(): string {
+    return this.exec("git", ["-C", this.o.checkout, "rev-parse", "HEAD"]);
+  }
+  // A deploy of the same commit through deploy.sh starts the Durable Object afresh,
+  // sets BUILD_COMMIT from HEAD, and waits for /factory to answer with that commit (#232).
+  // Pass DEPLOY_WAIT_S=600 because Cloudflare can take longer than the script's 180 s default
+  // to switch the Durable Object to a new commit when checkout HEAD is ahead of what is live.
   async restartServer(): Promise<void> {
-    this.exec("npx", ["--yes", WRANGLER, "deploy"], { cwd: this.o.checkout });
+    const tokenFile = process.env.FACTORY_TOKEN_FILE;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DEPLOY_WAIT_S: process.env.DEPLOY_WAIT_S ?? "600",
+      ...(tokenFile ? { FACTORY_TOKEN_FILE: resolve(tokenFile) } : {}),
+    };
+    this.exec("bash", ["scripts/deploy/deploy.sh", "deploy", this.o.url], { cwd: this.o.checkout, env });
     this.log("server: deployed again");
   }
   // GitHub's answer cannot be held: the restart races the merge call instead (design §6.8).

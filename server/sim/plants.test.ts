@@ -27,7 +27,7 @@ const PLANTS: readonly Plant[] = [
   ["a failed effect retried without a limit", "server/effects.ts",
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 22],
   ["a merge call not pinned to the head", "server/effects.ts",
-    [["const a = await gh.mergePr(p);", "const a = await gh.mergePr({ ...p, sha: o.head_sha });"]], /MainGreen|ReviewedMerge/, 30, 2],
+    [["const a = await gh.mergePr(p, stopIfHalted);", "const a = await gh.mergePr({ ...p, sha: o.head_sha }, stopIfHalted);"]], /MainGreen|ReviewedMerge/, 30, 2],
   // Without the gate an owner-lane ticket reaches the merge call without the owner (FrontTested's owner clause, at the
   // call) or with an approval #180 binds to its diff, which the merge record cannot fault: OwnerMerge, one step sooner.
   ["the owner gate removed", "core/ticket.ts",
@@ -86,6 +86,9 @@ const PLANTS: readonly Plant[] = [
   ["a halt between MergePr's reading and its merge call (only the post-read halt guard removed)", "server/effects.ts",
     [["if (halted(x)) throw new Deferred(x.clock.now());", "/* planted */"]],
     /^NoHaltBreach/, 60, 1],
+  ["a halt during MergePr's adapter reading (only the merge adapter's beforeWrite guard removed)", "server/effects.ts",
+    [["const a = await gh.mergePr(p, stopIfHalted);", "const a = await gh.mergePr(p);"]],
+    /^NoHaltBreach: mergePr/, 60, 1],
   ["a halt between UpdateBranch's reading and its write (only the update's guard removed)", "server/effects.ts",
     [["if (!halted(x)) return;", "return;"]], /^NoHaltBreach: updateBranch/, 60, 1],
   ["edit-and-re-approve keeping a review from an older approval", "core/ticket.ts",

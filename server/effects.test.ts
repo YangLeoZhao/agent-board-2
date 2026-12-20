@@ -177,6 +177,26 @@ describe("MergePr", () => {
     expect(w.events("MergeAnswered")).toEqual([]);
   });
 
+  test("a halt that arrives during mergePr's own reading stops the merge: the effect waits, its attempt not counted (#224)", async () => {
+    const [w, t] = await world();
+    const e = await w.toMerging(t);
+    const read = gate();
+    w.github.gates.mergePr = read.promise;
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("mergePr")).toBe(1));
+    await w.send("Halted", { reason: "owner", note: null });
+    delete w.github.gates.mergePr;
+    read.open();
+    await alarm;
+    expect(w.events("MergeAnswered")).toEqual([]);
+    expect(w.github.pr(50 + t).merged).toBe(false);
+    expect(row(w, e.id)).toMatchObject({ state: "pending", attempts: 0, error: null });
+    await w.send("Resumed", {});
+    await w.alarm();
+    expect(w.events("MergeAnswered")).toHaveLength(1);
+    expect(w.github.pr(50 + t).merged).toBe(true);
+  });
+
   test("a PR merged at another head, or with no merge commit, is not taken as our merge", async () => {
     for (const merged of [{ head_sha: sha("theirs") }, { merge_sha: null }]) {
       const [w, t] = await world();
