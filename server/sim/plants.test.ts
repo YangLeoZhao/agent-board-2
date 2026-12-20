@@ -131,6 +131,11 @@ const PLANTS: readonly Plant[] = [
     [["const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${c.sha256}.ndjson`;",
       "const chunkKey = (c: { readonly sha256: string }): string => `${CHUNKS}${(c as ChunkRef).table}-${(c as ChunkRef).first}.ndjson`;"]],
     /^Snapshot(Restore|Export)/, 5, 1],
+  // #229: a runner's token-leak pause never lifting after the fault is acknowledged.
+  ["a token-leak runner pause that never lifts after ack", "core/step.ts",
+    [["f.class === \"token-leak\" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner",
+      "f.class === \"token-leak\" && f.detail.runner === runner"]],
+    /^PauseLifted/, 120, 17],
 ];
 
 function sim(dir: string, ...args: string[]): string {

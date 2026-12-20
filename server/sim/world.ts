@@ -354,8 +354,47 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     rawDb.exec("SELECT 1 FROM jobs WHERE state = 'leased' AND runner_id = ? LIMIT 1", [id]).length > 0;
   const runnerPaused = (id: RunnerId): boolean =>
     rawDb.exec("SELECT 1 FROM faults WHERE class = 'token-leak' AND acked_seq IS NULL AND resolved_seq IS NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
+  const runnerHadAckedLeak = (id: RunnerId): boolean =>
+    rawDb.exec("SELECT 1 FROM faults WHERE class = 'token-leak' AND acked_seq IS NOT NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
   const canPollWork = (id: RunnerId): boolean =>
     !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id) && !runnerPaused(id);
+
+  // A runner asks for work when eligible and a job is queued (`canPollWork(sr.id)` holds).
+  // If the server still makes it wait (e.g. a token-leak pause never lifted after ack, #229),
+  // advance the clock through the long-poll rather than hanging Node's event loop, and fail
+  // with a named invariant error.
+  const pollWork = async (sr: SimRunner) => {
+    const f = factory;
+    const wasAckedLeak = !sr.limited && runnerHadAckedLeak(sr.id);
+    let waitedCount = 0;
+    let waited!: Promise<Ts | null>;
+    const arm = () => { waited = new Promise((resolve) => { f.onWait = resolve; }); };
+    arm();
+    const poll = sr.pollLease(runnerApi);
+    try {
+      for (let i = 0; ; i++) {
+        const until = await Promise.race([poll.then(() => null), waited]);
+        if (until === null) break;
+        waitedCount++;
+        if (i === 2) {
+          if (wasAckedLeak) {
+            fail(seed, at.step, "PauseLifted", `runner ${sr.id} got no lease after its token-leak fault was acknowledged`);
+          }
+          fail(seed, at.step, "LeaseWait", `eligible runner ${sr.id} still waits for a lease after ${i} alarms`);
+        }
+        arm();
+        clock.advance(Math.max(0, until - clock.now()));
+        await runAlarm();
+      }
+    } finally {
+      f.onWait = null;
+    }
+    const g = await poll;
+    if (wasAckedLeak && (waitedCount > 0 || (g === null && canPollWork(sr.id)))) {
+      fail(seed, at.step, "PauseLifted", `runner ${sr.id} got no lease after its token-leak fault was acknowledged`);
+    }
+    return g;
+  };
 
   // A runner asks for work while halted, with a job queued. Its long-poll is answered at its end, which
   // the alarm brings: the clock moves there and the alarm runs, until it is answered (design §6.7).
@@ -463,7 +502,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         if (sr.limited && flagDiffers) {
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && canPollWork(sr.id)) {
-          await sr.pollLease(runnerApi);
+          await pollWork(sr);
         } else if (!sr.limited && isHalted() && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
           await pollHalted(sr);
         } else if (!sr.limited && runnerPaused(sr.id) && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
@@ -491,7 +530,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         if (sr.limited && sr.active === null) {
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && sr.active === null && canPollWork(sr.id)) {
-          await sr.pollLease(runnerApi);
+          await pollWork(sr);
         }
       }
     } else if (roll < 0.88) {
@@ -706,7 +745,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         await sr.finish(runnerApi, { forceSuccess: true });
       }
       if (sr.active === null && canPollWork(sr.id)) {
-        const g = await sr.pollLease(runnerApi);
+        const g = await pollWork(sr);
         if (g !== null) await sr.finish(runnerApi, { forceSuccess: true });
       }
     }
