@@ -12,9 +12,10 @@ import { LABEL, PLIST, RealWorld } from "./real.ts";
 const clone = mkdtempSync(join(tmpdir(), "real-test-"));
 afterAll(() => rmSync(clone, { recursive: true, force: true }));
 const calls: string[] = [];
+const cwds: (string | undefined)[] = [];
 const w = new RealWorld({
   url: "https://factory.example", token: "fake-owner-token", repo: "YangLeoZhao/factory-sandbox", clone, checkout: "/checkout", configText: "{}",
-  exec: (cmd, args) => (calls.push([cmd, ...args].join(" ")), "abc"), log: () => {},
+  exec: (cmd, args, opts) => (calls.push([cmd, ...args].join(" ")), cwds.push(opts?.cwd), "abc"), log: () => {},
 });
 
 test("GitHub: a person's push, approval, close and merge, as Leo through gh and git", async () => {
@@ -85,8 +86,9 @@ test("main's review rules are read as Leo, for the run's log (#207)", () => {
   expect(rulesetOnly.reviewRules()).toBe('classic unread (Command failed: gh api (HTTP 404: Not Found)); ruleset [{"dismiss_stale_reviews_on_push":true}]');
 });
 
-test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed", async () => {
+test("the runner is killed and started as the job scripts/runner-service installs; the server is redeployed via deploy.sh (#232)", async () => {
   calls.length = 0;
+  cwds.length = 0;
   await w.killRunner();
   await w.startRunner();
   await w.restartServer();
@@ -95,8 +97,9 @@ test("the runner is killed and started as the job scripts/runner-service install
     `sudo launchctl kill SIGKILL system/${LABEL}`,
     `sudo launchctl bootout system/${LABEL}`,
     `sudo launchctl bootstrap system ${PLIST}`,
-    "npx --yes wrangler@4.116.0 deploy",
+    "bash scripts/deploy/deploy.sh deploy https://factory.example",
   ]);
+  expect(cwds[3]).toBe("/checkout");
 });
 
 test("the real model is given the words, and where its CI rule goes; nothing else of the scripted plan", () => {
