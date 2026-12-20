@@ -904,42 +904,173 @@ describe("a report with leak", () => {
     return { t, job: w.ticket(t).job_id!, token };
   }
 
-  test("raises one token-leak fault on the job, naming the ticket and the runner, and alerts it", async () => {
+  test("raises one token-leak fault on the job, parks the ticket, pauses the runner, and alerts it", async () => {
     const w = await world();
     const { t, job, token } = await leased(w);
     expect(await report(job, token, leaked())).toEqual({ accepted: true });
-    expect(w.state.jobs[job]).toMatchObject({ state: "succeeded", outcome: "model-failed" });
+    expect(w.state.jobs[job]).toMatchObject({ state: "succeeded", outcome: "token-leak" });
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak", job_id: null });
     expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${job}`, detail: { job, ticket: t, runner: 1 }, acked_seq: null, resolved_seq: null })]);
     await w.alarm();
     expect(w.alerts.sent.map((s) => s.fault.class)).toContain("token-leak");
-    const body = formatFaultBody(leaks(w)[0]!, "@owner");
+    const f = leaks(w)[0]!;
+    const body = formatFaultBody(f, "@owner");
     expect(body).toContain(`- ticket: \`${t}\``);
     expect(body).toContain("- runner: `1`");
-    expect(body).toContain(`Runner R1 found the model token in what job J${job} produced for ticket T${t}. Nothing was pushed or sent. Rotate the model token.`);
-    expect(faultAction(leaks(w)[0]!)).not.toBeNull();
+    expect(body).toContain(`Runner R1 found the model token in what job J${job} produced for ticket T${t}.`);
+    expect(body).toContain(`scripts/factory ack ${f.id}`);
+    expect(body).toContain("only runner");
+    expect(faultAction(f)).not.toBeNull();
   });
 
-  test("a result with leak: false raises none, and a missing leak, non-boolean leak, or leak: true on any step but model is refused", async () => {
+  test("refuses unsealed leak: true results (build and review) and leaves the lease live (#204)", async () => {
     const w = await world();
     const { job, token } = await leased(w);
     const { leak: _, ...missing } = leaked();
-    for (const bad of [{ ...leaked(), failed_step: "push" }, { ...leaked(), failed_step: null }, { ...leaked(), leak: "yes" }, { ...leaked(), leak: null }, missing]) {
+    for (const bad of [
+      { ...leaked(), failed_step: "push" },
+      { ...leaked(), failed_step: null },
+      { ...leaked(), note: "session free text that might hold the token" },
+      { ...leaked(), pushed: sha("p1") },
+      { ...leaked(), pr_number: 1 },
+      { ...leaked(), leak: "yes" },
+      { ...leaked(), leak: null },
+      missing,
+    ]) {
       expect((await post("/runner/report", { job, token, result: bad })).status).toBe(400);
-      // Refused-shape report leaves the lease live (not settled) until a valid report or expiry (#203).
+      // Refused-shape report leaves the lease live (not settled) until a valid report or expiry (#203/#204).
       expect(w.state.jobs[job]).toMatchObject({ state: "leased", token, outcome: null, result: null });
     }
     expect(await report(job, token, { ...leaked(), leak: false })).toEqual({ accepted: true });
     expect(leaks(w)).toEqual([]);
+
+    // Review unsealed leak: true variants (non-null verdict, non-empty findings, free-text note, invalid/mismatched sha) are also refused before storage.
+    const t2 = await w.create();
+    await toReview(w, t2);
+    const rJob = w.ticket(t2).job_id!;
+    const rTok = await w.lease(t2);
+    const revSealed = { sha: sha(`h${t2}`), verdict: null, findings: [], failed_step: "model" as const, note: LEAK_NOTE, usage: null, leak: true as const };
+    const reportsBefore = w.events("JobReported").length;
+    for (const bad of [
+      { ...revSealed, verdict: "changes" },
+      { ...revSealed, findings: [{ path: "a.ts", line: 1, text: "leaked" }] },
+      { ...revSealed, note: "free text" },
+      { ...revSealed, failed_step: null },
+      { ...revSealed, sha: "not-a-sha-secret-token" },
+      { ...revSealed, sha: sha("wrong-head") },
+    ]) {
+      expect((await post("/runner/report", { job: rJob, token: rTok, result: bad })).status).toBe(400);
+      expect(w.events("JobReported")).toHaveLength(reportsBefore);
+      expect(w.state.jobs[rJob]).toMatchObject({ state: "leased", token: rTok, outcome: null, result: null });
+    }
+    expect(JSON.stringify(w.events())).not.toContain("not-a-sha-secret-token");
+    expect(JSON.stringify(w.events())).not.toContain(sha("wrong-head"));
+    // Sealed leak with null note is accepted too.
+    expect(await report(rJob, rTok, { ...revSealed, note: null })).toEqual({ accepted: true });
+    expect(w.ticket(t2)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
   });
 
-  test("a review's leak raises it too", async () => {
+  test("rework build leak with the ticket's pr_number is accepted, parks the ticket, and pauses the runner (#204)", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const pr = w.ticket(t).pr_number!;
+    const h1 = w.ticket(t).head_sha!;
+    // Review requests changes -> rework build queued with inputs.pr_number === pr.
+    const rev = await lease(2);
+    w.github.diffs.set(`${rev.main_sha}..${h1}`, [{ path: "src/a.ts", lines: [1] }]);
+    expect(await report(rev.job, rev.token, reviewed(h1, "changes", [{ path: "src/a.ts", line: 1, text: "fix" }]), 2)).toEqual({ accepted: true });
+    const rework = await lease(1);
+    expect(rework.inputs.pr_number).toBe(pr);
+
+    // Wrong pr_number (null or another PR) is refused before storage and leaves the lease live.
+    const reportsBefore = w.events("JobReported").length;
+    for (const badPr of [null, pr + 1]) {
+      expect((await post("/runner/report", { job: rework.job, token: rework.token, result: { ...leaked(), pr_number: badPr } }, as(1))).status).toBe(400);
+      expect(w.events("JobReported")).toHaveLength(reportsBefore);
+      expect(w.state.jobs[rework.job]).toMatchObject({ state: "leased", token: rework.token, outcome: null, result: null });
+    }
+
+    // Exact rework-build leak shape sent by the real runner (pr_number === inputs.pr_number) is accepted.
+    const reworkLeak = { ...leaked(), pr_number: pr };
+    expect(await report(rework.job, rework.token, reworkLeak, 1)).toEqual({ accepted: true });
+    expect(w.state.jobs[rework.job]).toMatchObject({ state: "succeeded", outcome: "token-leak" });
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak", job_id: null });
+    expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${rework.job}`, detail: { job: rework.job, ticket: t, runner: 1 } })]);
+    const t2 = await w.create();
+    await w.approve(t2);
+    expect((await leaseTimesOut(w, 1)).status).toBe(204);
+  });
+
+  test("stale review leak report after lease expiry returns stale-token without storing unverified sha (#204)", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t);
+    const job = w.ticket(t).job_id!;
+    const token = await w.lease(t);
+    // Expire the lease so head_at_lease is cleared.
+    w.clock.advance(120_000);
+    await w.alarm();
+    expect(w.state.jobs[job]).toMatchObject({ state: "queued", token: null, head_at_lease: null, result: null });
+
+    const unverifiedSha = sha("unverified-stale-head");
+    const staleLeak = { sha: unverifiedSha, verdict: null, findings: [], failed_step: "model" as const, note: LEAK_NOTE, usage: null, leak: true as const };
+    // First delivery and deduped retry both return stale-token.
+    expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+    expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+    const stored = w.events("JobReported").at(-1)!;
+    expect(stored).toMatchObject({ rejected: "stale-token" });
+    expect((stored.payload as { result: { sha: string } }).result.sha).toBe("0".repeat(40));
+    expect(JSON.stringify(w.events())).not.toContain(unverifiedSha);
+    expect(w.state.jobs[job]).toMatchObject({ state: "queued", result: null });
+  });
+
+  test("a review's leak parks the ticket and raises token-leak too", async () => {
     const w = await world();
     const t = await w.create();
     await toReview(w, t);
     const job = w.ticket(t).job_id!;
     const token = await w.lease(t);
     expect(await report(job, token, { sha: sha(`h${t}`), verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true })).toEqual({ accepted: true });
+    expect(w.state.jobs[job]).toMatchObject({ state: "succeeded", outcome: "token-leak" });
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak", job_id: null });
     expect(leaks(w)).toEqual([expect.objectContaining({ subject: `J${job}`, detail: { job, ticket: t, runner: 1 } })]);
+  });
+
+  test("pauses only the reporting runner until the fault is acknowledged, and raises a second fault on another job (#204)", async () => {
+    const w = await world();
+    const { job: j1, token: tok1 } = await leased(w, 1);
+    expect(await report(j1, tok1, leaked(), 1)).toEqual({ accepted: true });
+    expect(leaks(w)).toHaveLength(1);
+    const f1 = leaks(w)[0]!;
+
+    // Another ticket is queued: runner 1 (paused) gets no lease, while runner 2 can lease it.
+    const t2 = await w.create();
+    await w.approve(t2);
+    const j2 = w.ticket(t2).job_id!;
+    const r1Paused = await leaseTimesOut(w, 1);
+    expect(r1Paused.status).toBe(204);
+    expect(w.state.jobs[j2]!.state).toBe("queued");
+
+    // Runner 2 takes J2 and also leaks: a second token-leak fault is raised on J2 (kills once-ever mutant).
+    const tok2 = await w.lease(t2, 2);
+    expect(await report(j2, tok2, leaked(), 2)).toEqual({ accepted: true });
+    expect(leaks(w)).toHaveLength(2);
+    expect(leaks(w).map((f) => f.subject).sort()).toEqual([`J${j1}`, `J${j2}`].sort());
+    await w.alarm();
+    expect(w.alerts.sent.filter((s) => s.fault.class === "token-leak")).toHaveLength(2);
+
+    // Owner acknowledges runner 1's fault: runner 1 can lease a third ticket's job again, while runner 2 remains paused.
+    await w.send("FaultAcked", { fault: f1.id }, "owner:leo");
+    const t3 = await w.create();
+    await w.approve(t3);
+    const r2Paused = await leaseTimesOut(w, 2);
+    expect(r2Paused.status).toBe(204);
+    const r1Resumed = await post("/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL }, as(1));
+    expect(r1Resumed.status).toBe(200);
+    const grant = r1Resumed.body as { job: number; token: number };
+    expect(grant.job).toBe(w.ticket(t3).job_id);
+    expect(w.state.jobs[grant.job]).toMatchObject({ state: "leased", runner_id: 1, token: grant.token });
   });
 
   test("is raised only from the runner holding the lease: not without a credential, not from another runner, not on a stale token", async () => {
@@ -978,10 +1109,12 @@ describe("a report with leak", () => {
     const { t, job, token } = await leased(w);
     expect(await report(job, token, leaked())).toEqual({ accepted: true });
     const [fault] = leaks(w);
-    // The ticket reworks; its next build pushes and passes CI.
-    const next = await w.lease(t);
+    // The ticket parks on token-leak (#204); re-approved, runner 2 (unpaused) builds, pushes, and passes CI.
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
+    await w.approve(t);
+    const next = await w.lease(t, 2);
     w.github.prs.set(50 + t, { ...w.sync(t), pr_number: 50 + t, head_sha: sha(`h${t}`), diff_fp: sha(`fp${t}`), behind_by: 0 });
-    expect(await report(w.ticket(t).job_id!, next, pushed(sha(`h${t}`), 50 + t))).toEqual({ accepted: true });
+    expect(await report(w.ticket(t).job_id!, next, pushed(sha(`h${t}`), 50 + t), 2)).toEqual({ accepted: true });
     await w.ciPass(t);
     w.clock.advance(3_600_000);
     await w.alarm();

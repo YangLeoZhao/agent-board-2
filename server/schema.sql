@@ -133,10 +133,10 @@ CREATE TRIGGER tickets_phase_update BEFORE UPDATE OF phase ON tickets
   WHEN NEW.phase NOT IN ('idle', 'build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging', 'merged', 'hold', 'parked')
   BEGIN SELECT RAISE(ABORT, 'invalid tickets.phase'); END;
 CREATE TRIGGER tickets_park_reason_insert BEFORE INSERT ON tickets
-  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')
   BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END;
 CREATE TRIGGER tickets_park_reason_update BEFORE UPDATE OF park_reason ON tickets
-  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')
+  WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')
   BEGIN SELECT RAISE(ABORT, 'invalid tickets.park_reason'); END;
 CREATE TRIGGER tickets_pr_insert BEFORE INSERT ON tickets
   WHEN NEW.pr NOT IN ('none', 'open', 'closed')
@@ -211,10 +211,10 @@ CREATE TRIGGER jobs_park_reason_update BEFORE UPDATE OF park_reason ON jobs
   WHEN NEW.park_reason IS NOT NULL AND NEW.park_reason NOT IN ('budget-env', 'cancelled')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.park_reason'); END;
 CREATE TRIGGER jobs_outcome_insert BEFORE INSERT ON jobs
-  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')
+  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END;
 CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs
-  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')
+  WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END;
 
 CREATE TABLE runners (

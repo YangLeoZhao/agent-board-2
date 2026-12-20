@@ -249,6 +249,14 @@ BuildWorkflow ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    envs, cnt, mrec, breach>>
 
+\* The runner found the model token in what the build produced: park the
+\* ticket for the owner without reworking.
+BuildLeak ==
+    /\ job = "build" /\ pr # "closed"
+    /\ EndJob("parked")
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
+
 \* A verdict counts only for the diff the review job started on.
 ReviewApprove ==
     /\ job = "review" /\ pr = "open"
@@ -270,6 +278,14 @@ ReviewEnvFail ==
     /\ EnvRetry("review")
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
                    cnt, mrec, breach>>
+
+\* The runner found the model token in what the review produced: park the
+\* ticket for the owner without retrying.
+ReviewLeak ==
+    /\ job = "review" /\ pr = "open"
+    /\ EndJob("parked")
+    /\ UNCHANGED <<approved, specOk, env, revOk, revAt, pinned, halted, work,
+                   envs, cnt, mrec, breach>>
 
 \* CI finishes on the current head. It may be flaky: any result can come.
 \* "error" is a run that never judged the code: timed out, cancelled, no runner.
@@ -511,8 +527,8 @@ Wait == (phase \in Rest \/ halted) /\ UNCHANGED vars
 
 (* ------------------------------ spec ------------------------------------ *)
 
-BuildEnds  == BuildPush \/ BuildNoChange \/ BuildFail \/ BuildEnvFail \/ BuildWorkflow
-ReviewEnds == ReviewApprove \/ ReviewChanges \/ ReviewEnvFail
+BuildEnds  == BuildPush \/ BuildNoChange \/ BuildFail \/ BuildEnvFail \/ BuildWorkflow \/ BuildLeak
+ReviewEnds == ReviewApprove \/ ReviewChanges \/ ReviewEnvFail \/ ReviewLeak
 Factory    == CiPass \/ CiRetry \/ CiBlame \/ Baseline \/ CiEnv \/ CiAgain
               \/ Unqueue \/ NeedReview \/ ToOwner \/ FromOwner \/ SlotGrant
               \/ UpdateBranch \/ UpdateError \/ RequestMerge \/ PrClosed

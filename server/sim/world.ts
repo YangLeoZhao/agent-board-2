@@ -352,8 +352,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     rawDb.exec("SELECT limited FROM runners WHERE id = ?", [id])[0]?.limited === 1;
   const runnerHasLeasedJob = (id: RunnerId): boolean =>
     rawDb.exec("SELECT 1 FROM jobs WHERE state = 'leased' AND runner_id = ? LIMIT 1", [id]).length > 0;
+  const runnerPaused = (id: RunnerId): boolean =>
+    rawDb.exec("SELECT 1 FROM faults WHERE class = 'token-leak' AND acked_seq IS NULL AND resolved_seq IS NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
   const canPollWork = (id: RunnerId): boolean =>
-    !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id);
+    !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id) && !runnerPaused(id);
 
   // A runner asks for work while halted, with a job queued. Its long-poll is answered at its end, which
   // the alarm brings: the clock moves there and the alarm runs, until it is answered (design §6.7).
@@ -464,6 +466,11 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && isHalted() && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
           await pollHalted(sr);
+        } else if (!sr.limited && runnerPaused(sr.id) && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
+          await pollHalted(sr);
+          if (sr.active !== null || runnerHasLeasedJob(sr.id)) {
+            fail(seed, at.step, "PausedLease", `paused runner ${sr.id} received a lease before its token-leak fault was acknowledged`);
+          }
         }
       } else if (sub < 0.74 && sr.active !== null) {
         await sr.finish(runnerApi);
@@ -656,6 +663,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     if (github.mainCi !== "pass") github.setMainCi("pass");
     // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
     if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
+    // Acknowledge any open token-leak faults so paused runners can drain queued jobs.
+    for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class = 'token-leak' AND acked_seq IS NULL"))) {
+      await ownerCmd("POST", `/faults/${f.id}/ack`, {});
+    }
 
     // F4: once per seed, edit-and-re-approve a reviewed ticket with an open PR (design §6.7)
     // and let its rebuild return BuildNoChange so a stale review approval cannot slip through to merge.

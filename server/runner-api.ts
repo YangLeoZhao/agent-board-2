@@ -15,10 +15,11 @@
 // acknowledged). When a queued job carries a different `inputs.config_hash`, it is not
 // leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
 import type {
-  ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
-  Observation, ReportReply, ReportRefusal, ReportRequest, RunnerId, RunnerRow, Sha, TicketRow, Ts,
+  BuildResult, ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
+  Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
+import { isSealedLeak } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -41,14 +42,13 @@ const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
-// `leak` is required, and `true` only on a `model` failure (design §3.7).
-const leakIsModel = (v: unknown) => !(v as { leak: boolean }).leak || (v as { failed_step: unknown }).failed_step === "model";
+// `leak` is required, and when `true` the result must be sealed (design §3.7).
 const result = (v: unknown) =>
   (shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak: flag })(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
       failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak: flag,
-    })(v)) && leakIsModel(v);
+    })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 const BODIES = {
@@ -109,7 +109,17 @@ export class RunnerApi {
       );
     }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
-    return json(200, await this.report(r, body as unknown as ReportRequest));
+    const reportReq = body as unknown as ReportRequest;
+    if (reportReq.result.leak) {
+      const job = row<JobRow>(this.f.x.db, "jobs", reportReq.job);
+      if (job !== undefined && job.state === "leased" && job.token === reportReq.token) {
+        const ok = "pushed" in reportReq.result
+          ? job.kind === "build" && reportReq.result.pr_number === job.inputs.pr_number
+          : job.kind === "review" && reportReq.result.sha === job.head_at_lease;
+        if (!ok) return json(400, { error: "body does not have this call's fields" });
+      }
+    }
+    return json(200, await this.report(r, reportReq));
   }
 
   // Drops the expiry of every lease that has ended, however it ended (reported, expired,
@@ -250,14 +260,19 @@ export class RunnerApi {
     const dedup = `report:${r.id}:${req.job}:${req.token}`;
     const first = db.exec("SELECT rejected FROM events WHERE dedup = ?", [dedup])[0];
     if (first !== undefined) return reply(first.rejected as EventRejection | null);
-    const res = req.result;
+    const job = row<JobRow>(db, "jobs", req.job);
+    // Never store an unverified caller PR number or SHA on a leak report (e.g. a stale report after lease expiry).
+    const res = req.result.leak
+      ? ("pushed" in req.result
+        ? { ...req.result, pr_number: job?.inputs.pr_number ?? null }
+        : { ...req.result, sha: job?.head_at_lease ?? "0".repeat(40) })
+      : req.result;
     const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
       kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
     });
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
     if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
     // What GitHub is read for follows the job's kind, not the result's: a result of the other kind is refused unread.
-    const job = row<JobRow>(db, "jobs", req.job);
     // A build's push comes with a reading of its PR: the ticket's own once it has one, never the one the runner names.
     const own = job?.kind === "build" ? row<TicketRow>(db, "tickets", job.ticket_id) : undefined;
     const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;

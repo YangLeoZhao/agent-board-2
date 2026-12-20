@@ -1404,3 +1404,42 @@ describe("waitingOn: every row of the design's table", () => {
     expect(waitingOn({ ...base, ...over } as typeof base, factory, j, seen)).toEqual({ on, detail });
   });
 });
+
+describe("token-leak sealing and runner pause in step (#204)", () => {
+  test("step itself rejects unsealed build and review leak reports as invalid and leaves the lease live", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    const jBuild = run.ticket(t).job_id!;
+    const tok = run.lease(t);
+    // Unsealed build leak variants (free-text note, non-null pushed, mismatched pr_number) are rejected by step directly.
+    for (const bad of [
+      { pushed: null, pr_number: null, failed_step: "model" as const, note: "free text", usage: null, leak: true },
+      { pushed: sha("p1"), pr_number: null, failed_step: "model" as const, note: null, usage: null, leak: true },
+      { pushed: null, pr_number: 57, failed_step: "model" as const, note: null, usage: null, leak: true },
+    ]) {
+      const r = run.send("JobReported", { job: jBuild, token: tok, runner: 1, result: bad, observation: null, diff: null });
+      expect(r.rejected).toBe("invalid");
+      expect(run.job(jBuild)).toMatchObject({ state: "leased", token: tok, outcome: null, result: null });
+    }
+    // Sealed build leak (matching inputs.pr_number === null) succeeds, parks the ticket, and pauses runner 1.
+    expect(run.send("JobReported", {
+      job: jBuild, token: tok, runner: 1,
+      result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: true },
+      observation: null, diff: null,
+    }).rejected).toBeNull();
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
+    const fault = Object.values(run.state.faults).find((f) => f.class === "token-leak")!;
+    expect(fault).toBeDefined();
+
+    // While unacked, LeaseGranted for runner 1 is rejected; once FaultAcked, runner 1 can lease again.
+    const t2 = run.create();
+    run.approve(t2);
+    const j2 = run.ticket(t2).job_id!;
+    const nextTok = run.state.factory.next_token;
+    expect(run.send("LeaseGranted", { job: j2, runner: 1, token: nextTok, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBe("not-enabled");
+    expect(run.send("FaultAcked", { fault: fault.id }).rejected).toBeNull();
+    expect(run.send("LeaseGranted", { job: j2, runner: 1, token: nextTok, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBeNull();
+    expect(run.job(j2)).toMatchObject({ state: "leased", runner_id: 1, token: nextTok });
+  });
+});
