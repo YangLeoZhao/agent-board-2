@@ -111,8 +111,11 @@ async function call(x: Ctx, e: EffectRow, giveUp: boolean): Promise<Event | null
       // reading already gives is not made.
       const t = ticket(x, p.ticket);
       if ((t.owner_lane || o.owner_lane) && !ownerStands(t, o)) return { kind: "MergeAnswered", payload: { ticket: p.ticket, outcome: "refused", merge_sha: null, observation: o } };
-      if (halted(x)) throw new Deferred(x.clock.now()); // halted during the reading: the call is not started
-      const a = await gh.mergePr(p);
+      const stopIfHalted = (): void => {
+        if (halted(x)) throw new Deferred(x.clock.now()); // halted during the reading: the call is not started
+      };
+      stopIfHalted();
+      const a = await gh.mergePr(p, stopIfHalted);
       // step needs a reading with every answer but `merged`: one without is a failed attempt.
       if (a.outcome !== "merged" && a.observation === null) throw new Error("answer without a reading");
       return { kind: "MergeAnswered", payload: { ticket: p.ticket, ...a } };

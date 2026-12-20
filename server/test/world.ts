@@ -77,8 +77,9 @@ export class FakeGitHub implements GitHubPort {
     return { ...this.main };
   }
 
-  async mergePr(p: EffectPayloads["MergePr"]) {
-    await this.enter("mergePr", p);
+  async mergePr(p: EffectPayloads["MergePr"], beforeWrite?: () => void) {
+    await this.enter("mergePr", p); // the adapter's reading: a gate holds it
+    beforeWrite?.();
     const o = this.pr(p.pr);
     if (o.head_sha !== p.sha || o.behind_by > 0) return { outcome: "refused" as const, merge_sha: null, observation: structuredClone(o) };
     const merged = { ...o, state: "closed" as const, merged: true, merge_sha: sha(`merge-${p.sha}`) };
