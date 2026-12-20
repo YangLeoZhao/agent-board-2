@@ -135,7 +135,8 @@ const PLANTS: readonly Plant[] = [
   ["a token-leak runner pause that never lifts after ack", "core/step.ts",
     [["f.class === \"token-leak\" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner",
       "f.class === \"token-leak\" && f.detail.runner === runner"]],
-    /^PauseLifted/, 120, 17],
+    /^PauseLifted/, 120, 17,
+    ["server/faults.ts", [['    raise: () => [],\n    ended: "ack",', '    raise: () => [],\n    ended: () => false,']]]],
 ];
 
 function sim(dir: string, ...args: string[]): string {
