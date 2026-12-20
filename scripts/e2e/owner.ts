@@ -90,8 +90,15 @@ export class Owner {
   async factory(): Promise<any> {
     return (await this.ok("GET", "/factory")).factory;
   }
+  async info(): Promise<{ readonly repo: string | null; readonly commit: string | null }> {
+    const b = await this.ok("GET", "/factory");
+    return {
+      repo: typeof b?.repo === "string" ? b.repo : null,
+      commit: typeof b?.commit === "string" ? b.commit : null,
+    };
+  }
   async commit(): Promise<string | null> {
-    return ((await this.ok("GET", "/factory")).commit as string | null) ?? null;
+    return (await this.info()).commit;
   }
   async allEvents(): Promise<Logged[]> {
     const out: Logged[] = [];

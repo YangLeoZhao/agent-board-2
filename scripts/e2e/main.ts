@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkRehearsalRepo, RealWorld } from "./real.ts";
+import { checkDeployedRepo, checkRehearsalRepo, RealWorld } from "./real.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -55,6 +55,11 @@ async function main(): Promise<number> {
     repo: JSON.parse(configText).repo.name, clone: need("E2E_SANDBOX_CLONE"), checkout: root, configText,
     log: (l) => (console.log(l), appendFileSync(logFile, `${l}\n`)),
   });
+  const remote = await checkDeployedRepo(w.owner);
+  if (remote.refuse !== null) {
+    w.log(remote.refuse);
+    return 1;
+  }
   const probes = w.probesRunning();
   if (probes.stale !== null) w.log(probes.stale);
   if (probes.refuse !== null) {
@@ -63,7 +68,7 @@ async function main(): Promise<number> {
   }
   const rules = w.reviewRules();
   w.log(`main's review rules: ${rules}`);
-  const deployed = await w.owner.commit();
+  const deployed = remote.commit;
   const head = w.checkoutCommit();
   w.log(`commits: deployed ${deployed ?? "unknown"}, checkout HEAD ${head}${deployed !== null && deployed !== head ? " (differs — §6.8 will upgrade the server)" : ""}`);
   // The replay check starts from the factory as this run finds it: the events after are the deployed code's.

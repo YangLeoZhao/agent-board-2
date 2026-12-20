@@ -26,6 +26,29 @@ export function checkRehearsalRepo(repo: string): string | null {
     : `e2e: refusing to run the rehearsal against ${repo} (only ${SANDBOX_REPO} is allowed); the rehearsal is retired until a sandbox deployment exists again`;
 }
 
+// Also verify the live Worker's GET /factory repo so a sandbox checkout pointed at a non-sandbox
+// FACTORY_URL refuses before any scenario or owner mutation; fails closed if unverified (#240).
+export async function checkDeployedRepo(
+  owner: Pick<Owner, "info">,
+): Promise<{ readonly refuse: string | null; readonly commit: string | null }> {
+  let info: { readonly repo: string | null; readonly commit: string | null };
+  try {
+    info = await owner.info();
+  } catch (e) {
+    return {
+      refuse: `e2e: could not verify the Worker's repo from GET /factory (${(e as Error).message}); refusing to run the rehearsal (only ${SANDBOX_REPO} is allowed)`,
+      commit: null,
+    };
+  }
+  if (info.repo === null || info.repo === "") {
+    return {
+      refuse: `e2e: GET /factory did not report a repo; refusing to run the rehearsal (only ${SANDBOX_REPO} is allowed)`,
+      commit: info.commit,
+    };
+  }
+  return { refuse: checkRehearsalRepo(info.repo), commit: info.commit };
+}
+
 export interface RealOptions {
   readonly url: string; // the Worker
   readonly token: string; // the owner's token
