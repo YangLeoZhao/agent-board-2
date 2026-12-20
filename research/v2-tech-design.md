@@ -563,8 +563,9 @@ the session produced: the tree (a file's contents, its name, a link's target), t
 `note` or the findings. The search (`holdsToken` in `runner/account.ts`) checks raw,
 URL-encoded, JSON-escaped, base64/base64url, hex, UTF-16LE, and contiguous runs of at
 least 24 characters, and `Git.clone` writes `.git/info/attributes` to neutralize
-in-tree `working-tree-encoding` before `git add`. It catches accidents, not a hostile
-session (compressed, reversed, ciphered or per-character-split forms are not covered).
+in-tree `working-tree-encoding` before `git add`. It is a tripwire for accidents, not a
+wall against a hostile session: compressed containers (gzip, zip, etc.), reversed,
+ciphered or per-character-split forms are not covered.
 With `leak: true`, the server requires a sealed result: `failed_step: "model"`, `note`
 null or the fixed leak note, `pushed` null and `pr_number` equal to
 `job.inputs.pr_number` (null for a first build) on builds, and `sha` equal to

@@ -151,6 +151,53 @@ export interface RunSummary {
 }
 
 // An error the server threw that no check caught fails the seed as ServerError, at the step it reached.
+// Awaits an eligible runner's lease poll (`canPollWork()` held when called).
+// If the server makes it wait (e.g. a token-leak pause never lifted after ack, #229),
+// advances the fake clock and runs the alarm up to `maxAlarms` times rather than hanging
+// Node's event loop. Clears `pendingPostAck` as soon as a lease is granted, and raises
+// `PauseLifted` only if an outstanding post-ack check is still unmet at the bound while
+// the runner remains eligible with work available.
+export async function awaitPollWork<G>(opts: {
+  readonly runnerId: RunnerId;
+  readonly limited: boolean;
+  readonly pendingPostAck: Set<RunnerId>;
+  readonly canPollWork: () => boolean;
+  readonly setOnWait: (fn: ((until: Ts) => void) | null) => void;
+  readonly startPoll: () => Promise<G | null>;
+  readonly advanceAndAlarm: (until: Ts) => Promise<void>;
+  readonly onFail: (invariant: "PauseLifted" | "LeaseWait", detail: string) => never;
+  readonly maxAlarms?: number;
+}): Promise<G | null> {
+  const maxAlarms = opts.maxAlarms ?? 2;
+  let waited!: Promise<Ts | null>;
+  const arm = () => { waited = new Promise((resolve) => { opts.setOnWait(resolve); }); };
+  arm();
+  const poll = opts.startPoll();
+  try {
+    for (let i = 0; ; i++) {
+      const until = await Promise.race([poll.then(() => null), waited]);
+      if (until === null) break;
+      if (i === maxAlarms) {
+        if (opts.pendingPostAck.has(opts.runnerId) && !opts.limited && opts.canPollWork()) {
+          opts.onFail("PauseLifted", `runner ${opts.runnerId} got no lease after its token-leak fault was acknowledged`);
+        }
+        opts.onFail("LeaseWait", `eligible runner ${opts.runnerId} still waits for a lease after ${i} alarms`);
+      }
+      arm();
+      await opts.advanceAndAlarm(until);
+    }
+  } finally {
+    opts.setOnWait(null);
+  }
+  const g = await poll;
+  if (g !== null) {
+    opts.pendingPostAck.delete(opts.runnerId);
+  } else if (opts.pendingPostAck.has(opts.runnerId) && !opts.limited && opts.canPollWork()) {
+    opts.onFail("PauseLifted", `runner ${opts.runnerId} got no lease after its token-leak fault was acknowledged`);
+  }
+  return g;
+}
+
 export async function runSeed(seed: number, opts: SimOptions = {}): Promise<SeedResult> {
   const at = { step: 0 };
   try {
@@ -361,8 +408,27 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     rawDb.exec("SELECT 1 FROM jobs WHERE state = 'leased' AND runner_id = ? LIMIT 1", [id]).length > 0;
   const runnerPaused = (id: RunnerId): boolean =>
     rawDb.exec("SELECT 1 FROM faults WHERE class = 'token-leak' AND acked_seq IS NULL AND resolved_seq IS NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
+  // Runners whose token-leak fault was acknowledged and that have not yet received a post-ack lease (#229).
+  const pendingPostAck = new Set<RunnerId>();
   const canPollWork = (id: RunnerId): boolean =>
     !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id) && !runnerPaused(id);
+
+  const pollWork = (sr: SimRunner) => {
+    const f = factory;
+    return awaitPollWork({
+      runnerId: sr.id,
+      limited: sr.limited,
+      pendingPostAck,
+      canPollWork: () => canPollWork(sr.id),
+      setOnWait: (fn) => { f.onWait = fn; },
+      startPoll: () => sr.pollLease(runnerApi),
+      advanceAndAlarm: async (until) => {
+        clock.advance(Math.max(0, until - clock.now()));
+        await runAlarm();
+      },
+      onFail: (inv, detail) => fail(seed, at.step, inv, detail),
+    });
+  };
 
   // A runner asks for work while halted, with a job queued. Its long-poll is answered at its end, which
   // the alarm brings: the clock moves there and the alarm runs, until it is answered (design §6.7).
@@ -470,7 +536,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         if (sr.limited && flagDiffers) {
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && canPollWork(sr.id)) {
-          await sr.pollLease(runnerApi);
+          await pollWork(sr);
         } else if (!sr.limited && isHalted() && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
           await pollHalted(sr);
         } else if (!sr.limited && runnerPaused(sr.id) && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
@@ -498,7 +564,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         if (sr.limited && sr.active === null) {
           await sr.pollLease(runnerApi);
         } else if (!sr.limited && sr.active === null && canPollWork(sr.id)) {
-          await sr.pollLease(runnerApi);
+          await pollWork(sr);
         }
       }
     } else if (roll < 0.88) {
@@ -588,7 +654,11 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         } else {
           const faults = Object.values(byId<FaultRow>(rawDb, "faults", "acked_seq IS NULL"));
           if (faults.length > 0) {
-            await ownerCmd("POST", `/faults/${rng.pick(faults).id}/ack`, {});
+            const f = rng.pick(faults);
+            const res = await ownerCmd("POST", `/faults/${f.id}/ack`, {});
+            if (res.status === 200 && f.class === "token-leak" && typeof f.detail.runner === "number") {
+              pendingPostAck.add(f.detail.runner);
+            }
           }
         }
       }
@@ -672,7 +742,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
     // Acknowledge any open token-leak faults so paused runners can drain queued jobs.
     for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class = 'token-leak' AND acked_seq IS NULL"))) {
-      await ownerCmd("POST", `/faults/${f.id}/ack`, {});
+      const res = await ownerCmd("POST", `/faults/${f.id}/ack`, {});
+      if (res.status === 200 && typeof f.detail.runner === "number") pendingPostAck.add(f.detail.runner);
     }
 
     // F4: once per seed, edit-and-re-approve a reviewed ticket with an open PR (design §6.7)
@@ -713,7 +784,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         await sr.finish(runnerApi, { forceSuccess: true });
       }
       if (sr.active === null && canPollWork(sr.id)) {
-        const g = await sr.pollLease(runnerApi);
+        const g = await pollWork(sr);
         if (g !== null) await sr.finish(runnerApi, { forceSuccess: true });
       }
     }

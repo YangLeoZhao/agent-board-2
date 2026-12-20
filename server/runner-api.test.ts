@@ -1025,6 +1025,48 @@ describe("a report with leak", () => {
     expect(w.state.jobs[job]).toMatchObject({ state: "queued", result: null });
   });
 
+  test("stale build leak report after lease expiry returns stale-token without storing caller pr_number (#229)", async () => {
+    // First build: job.inputs.pr_number is null, so caller's pr_number must be stripped to null.
+    {
+      const w = await world();
+      const t = await w.create();
+      await w.approve(t);
+      const job = w.ticket(t).job_id!;
+      const token = await w.lease(t);
+      w.clock.advance(120_000);
+      await w.alarm();
+      expect(w.state.jobs[job]).toMatchObject({ state: "queued", token: null, result: null });
+
+      const staleLeak: BuildResult = { pushed: null, pr_number: 999, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+      expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+      expect(await report(job, token, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+      const stored = w.events("JobReported").at(-1)!;
+      expect(stored).toMatchObject({ rejected: "stale-token" });
+      expect((stored.payload as { result: BuildResult }).result.pr_number).toBeNull();
+      expect(w.state.jobs[job]).toMatchObject({ state: "queued", result: null });
+    }
+    // Rework build: job.inputs.pr_number is the ticket's PR (50 + t), never caller's 999.
+    {
+      const w = await world();
+      const t = await w.create();
+      await toReview(w, t);
+      await w.lease(t, 2);
+      await w.review(t, "changes");
+      const reworkJob = w.ticket(t).job_id!;
+      const reworkToken = await w.lease(t);
+      w.clock.advance(120_000);
+      await w.alarm();
+      expect(w.state.jobs[reworkJob]).toMatchObject({ state: "queued", token: null, result: null });
+
+      const staleLeak: BuildResult = { pushed: null, pr_number: 999, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+      expect(await report(reworkJob, reworkToken, staleLeak)).toEqual({ accepted: false, reason: "stale-token" });
+      const stored = w.events("JobReported").at(-1)!;
+      expect(stored).toMatchObject({ rejected: "stale-token" });
+      expect((stored.payload as { result: BuildResult }).result.pr_number).toBe(50 + t);
+      expect(w.state.jobs[reworkJob]).toMatchObject({ state: "queued", result: null });
+    }
+  });
+
   test("a review's leak parks the ticket and raises token-leak too", async () => {
     const w = await world();
     const t = await w.create();
