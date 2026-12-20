@@ -3,13 +3,16 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { Owner } from "./owner.ts";
-import { ownerAsks } from "./scenarios/common.ts";
+import { ONLINE_MS } from "../../server/owner.ts";
+import { RUNNER_ONLINE_MS, ownerAsks } from "./scenarios/common.ts";
 
 const parked = { id: 17, phase: "parked", park_reason: "budget-env", waiting: { on: "owner:approve", detail: "budget-env" } };
 const inCi = { id: 18, phase: "ci", park_reason: null, waiting: { on: "github:ci", detail: null } };
 const askedAgain = { id: 19, phase: "owner", park_reason: null, head_sha: "bbbbbbbbbb", waiting: { on: "owner:github-review", detail: null } };
+const merged = { id: 20, phase: "merged", park_reason: null, env_used: 0, archived: false, waiting: { on: "nothing", detail: null } };
+const archived = { ...inCi, id: 21, archived: true };
 const server = createServer((req, res) => {
-  const t = req.url === "/tickets/17" ? parked : req.url === "/tickets/19" ? askedAgain : inCi;
+  const t = { "/tickets/17": parked, "/tickets/19": askedAgain, "/tickets/20": merged, "/tickets/21": archived }[req.url!] ?? inCi;
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ticket: t, events: [] }));
 });
 let o: Owner;
@@ -96,4 +99,21 @@ test("an ask after an update that kept the approval is one too many; one after a
 test("the owner about to act waits; a ticket the factory is moving waits its patience out", async () => {
   await expect(o.until(19, "merged", (t) => t.phase === "merged", 600, true)).rejects.toThrow(/^T19: not merged after 600 ms/);
   await expect(o.phase(18, "merged", 600)).rejects.toThrow(/^T18: not merged after 600 ms: phase ci, waiting on github:ci/);
+});
+
+// #237: §6.3 waited three hours for an expiry on a ticket that had merged. Nothing moves a merged or archived ticket.
+test("a wait on a merged or archived ticket ends at once unless it is met; one met there returns", async () => {
+  const start = Date.now();
+  await expect(o.until(20, "expired", (t) => t.env_used >= 1, 3 * 60 * 60 * 1000)).rejects.toThrow(
+    "T20: not expired, and nothing moves it now: phase merged, waiting on nothing ",
+  );
+  await expect(o.until(20, "asked again", (t) => t.waiting.on === "owner:github-review", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T20: not asked again, and nothing moves it now/);
+  await expect(o.phase(21, "merged", 3 * 60 * 60 * 1000, true)).rejects.toThrow(/^T21: not merged, and nothing moves it now: phase ci, .* \(archived\)$/);
+  expect(Date.now() - start).toBeLessThan(5_000);
+  expect((await o.phase(20, "merged", 600)).id).toBe(20);
+  expect((await o.until(20, "merged, or asking the owner again", (t) => t.phase === "merged" || t.waiting.on === "owner:github-review", 600, true)).id).toBe(20);
+});
+
+test("a scenario counts a runner online as the server does", () => {
+  expect(RUNNER_ONLINE_MS).toBe(ONLINE_MS);
 });

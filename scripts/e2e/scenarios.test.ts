@@ -6,11 +6,14 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { UNLOGGED, type Table } from "../../server/store.ts";
 import { LocalStack } from "./local.ts";
 import { envFor, replays, snapshotOf, type Taken } from "./replay.ts";
-import { approved, fresh, holdCi, made } from "./scenarios/common.ts";
+import type { Owner } from "./owner.ts";
+import { approved, fresh, holdCi, leaseBoundMs, made, runnerOnline } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
+import { runnerDiesWith } from "./scenarios/s3-runner-dies.ts";
+import { movingMain } from "./scenarios/s4-moving-main.ts";
 import { ownerPathsWith } from "./scenarios/s5-owner-paths.ts";
 import { mergeAround } from "./scenarios/s9-outside.ts";
-import { counted } from "./world.ts";
+import { counted, type World } from "./world.ts";
 
 let stack: LocalStack;
 let start: Taken;
@@ -50,10 +53,59 @@ test("§6.9's merge around the factory, with main moved first, updates the branc
   expect(t.park_reason).toBe("merged-outside");
 }, 120_000);
 
+// #237: the stack with §6.3's kill changed: the ticket §6.3 makes is `made.id`, and `kill` runs in place of the kill.
+function killedBy(kill: (id: number) => Promise<void>): { w: World; made: { id: number } } {
+  const made = { id: 0 };
+  const o: Owner = Object.create(stack.owner);
+  o.create = async (title, body) => (made.id = await stack.owner.create(title, body));
+  // The stack keeps its runner: one started through `w` is the stack's to kill.
+  const w = Object.create(stack, { owner: { value: o }, killRunner: { value: () => kill(made.id) }, startRunner: { value: () => stack.startRunner() } });
+  return { w, made };
+}
+// The runner was killed since line `since` of the stack's log, and started again after.
+const runnerBack = (since: number) => {
+  const lines = stack.lines.slice(since);
+  const killed = lines.findLastIndex((l) => l.endsWith("runner: killed"));
+  return killed !== -1 && lines.findLastIndex((l) => l.endsWith("runner: started")) > killed;
+};
+
+// The kill landed late (a password typed late, #237): the ticket merged first. §6.3 fails within the lease's bound,
+// saying so, and the runner is started again.
+test("§6.3 whose ticket merges before the kill fails within the lease's bound, and leaves the runner running", async () => {
+  const since = stack.lines.length;
+  let killedAt = 0;
+  const { w } = killedBy(async (id) => {
+    await stack.owner.phase(id, "merged", stack.patienceMs);
+    await stack.killRunner();
+    killedAt = Date.now();
+  });
+  await expect(runnerDiesWith(3_000).run(w)).rejects.toThrow(/assertion failed: the build was still running when the runner was killed \(reported: /);
+  expect(Date.now() - killedAt).toBeLessThan(leaseBoundMs(stack));
+  expect(runnerBack(since), "the runner started again after the kill").toBe(true);
+  await runnerOnline(stack, 10_000);
+}, 120_000);
+
+// A failure inside §6.3 after the kill costs the next scenario nothing: its runner is back.
+test("a failure inside §6.3 after the kill, then §6.4 passes", async () => {
+  const since = stack.lines.length;
+  const { w, made } = killedBy(async () => {
+    await stack.killRunner();
+    throw new Error("planted: §6.3 fails after the kill");
+  });
+  await expect(runnerDiesWith(10_000).run(w)).rejects.toThrow("planted: §6.3 fails after the kill");
+  expect(runnerBack(since), "the runner started again after the kill").toBe(true);
+  counted.asserts = 0;
+  await runnerOnline(stack, 10_000);
+  await movingMain.run(stack);
+  expect(counted.asserts).toBe(movingMain.asserts);
+  await stack.owner.phase(made.id, "merged", stack.patienceMs); // the killed job, taken again: the factory settles
+}, 180_000);
+
 for (const s of SCENARIOS) {
   test(`§${s.id} ${s.title}`, async () => {
     counted.asserts = 0;
     try {
+      await runnerOnline(stack);
       await s.run(stack);
     } catch (e) {
       const gh = stack.gh.requests.slice(-40).map((r) => `${r.method} ${r.path} (${r.who})`).join("\n");

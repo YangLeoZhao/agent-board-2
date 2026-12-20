@@ -5,13 +5,15 @@
 //
 // `all` or scenario ids (6.1 6.3 ...). Each run's log and snapshots go to ~/.factory/e2e/.
 // Every round ends by replaying the run's events to the same end state (replay.ts). It needs
-// `gh` signed in as Leo, push access in the sandbox clone, sudo for launchctl (6.3), and
-// `npx wrangler@4.116.0 login` in this checkout (6.8). Exit 0 only if every run passed.
+// `gh` signed in as Leo, push access in the sandbox clone, sudo for launchctl (6.3: the password
+// is asked for once, at the start), and `npx wrangler@4.116.0 login` in this checkout (6.8).
+// Each scenario starts only with a runner online. Exit 0 only if every run passed.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RealWorld } from "./real.ts";
+import { runnerOnline } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -55,6 +57,14 @@ async function main(): Promise<number> {
     w.log(probes.refuse);
     return 1;
   }
+  // The timer behind `sudo` never keeps the process alive; every scenario's and replay's failure is caught below.
+  let sudo = { stop() {} };
+  try {
+    if (ids.includes("6.3")) sudo = w.holdSudo();
+  } catch (e) {
+    w.log(`e2e: sudo -v failed, and §6.3 needs it to kill the runner: ${(e as Error).message}`);
+    return 1;
+  }
   const rules = w.reviewRules();
   w.log(`main's review rules: ${rules}`);
   // The replay check starts from the factory as this run finds it: the events after are the deployed code's.
@@ -65,6 +75,7 @@ async function main(): Promise<number> {
     for (const s of SCENARIOS.filter((x) => ids.includes(x.id))) {
       counted.asserts = 0;
       try {
+        await runnerOnline(w);
         await s.run(w);
         if (counted.asserts !== s.asserts) throw new Error(`made ${counted.asserts} assertions, the scenario declares ${s.asserts}`);
         w.log(`PASS §${s.id} ${s.title} (round ${round})`);
@@ -85,6 +96,7 @@ async function main(): Promise<number> {
       w.log(`REPLAY FAILED (round ${round}): ${(e as Error).message}`);
     }
   }
+  sudo.stop();
   const after = w.reviewRules();
   if (after !== rules) {
     failed++;

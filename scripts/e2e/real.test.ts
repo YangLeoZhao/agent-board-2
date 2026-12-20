@@ -133,3 +133,31 @@ test("main.ts stops with one clear line when node_modules is missing (#188)", ()
     rmSync(bare, { recursive: true, force: true });
   }
 });
+
+// #237: the password is asked for once, on the terminal, and the credential kept fresh without a prompt until stopped.
+test("sudo is asked for once and kept fresh with sudo -n -v until stopped, which leaves no timer", async () => {
+  const seen: string[] = [];
+  const logged: string[] = [];
+  let fail = false;
+  const s = new RealWorld({
+    url: "u", token: "t", repo: "r", clone, checkout: "/checkout", configText: "{}", log: (l) => logged.push(l),
+    exec: (cmd, args) => {
+      seen.push([cmd, ...args].join(" "));
+      if (fail) throw new Error("Command failed: sudo -n -v\nsudo: a password is required");
+      return "";
+    },
+  });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const held = s.holdSudo(20);
+  expect(seen).toEqual(["sudo -v"]);
+  await sleep(110);
+  expect(seen.length).toBeGreaterThanOrEqual(3);
+  expect(new Set(seen.slice(1))).toEqual(new Set(["sudo -n -v"]));
+  fail = true;
+  await sleep(70);
+  held.stop();
+  expect(logged.filter((l) => l.includes("sudo: the credential was not kept fresh")).length).toBe(1);
+  const n = seen.length;
+  await sleep(70);
+  expect(seen.length).toBe(n);
+});

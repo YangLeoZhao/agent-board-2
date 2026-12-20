@@ -162,6 +162,24 @@ export class RealWorld implements World {
     return this.gh([`repos/${this.o.repo}/git/ref/heads/main`, "--jq", ".object.sha"]);
   }
 
+  // sudo for launchctl (§6.3), asked for once before the first scenario: `sudo -v` prompts on the terminal,
+  // and nothing else sees the password. A timer keeps the credential fresh with `sudo -n -v`, which never
+  // prompts, until `stop`, so a run of any length is unattended after its start (#237).
+  holdSudo(everyMs = 60_000): { stop(): void } {
+    this.exec("sudo", ["-v"]);
+    let warned = false;
+    const timer = setInterval(() => {
+      try {
+        this.exec("sudo", ["-n", "-v"]);
+      } catch (e) {
+        if (!warned) this.log(`sudo: the credential was not kept fresh, so the runner's kill may prompt: ${String((e as Error).message).split("\n")[0]}`);
+        warned = true;
+      }
+    }, everyMs);
+    timer.unref();
+    return { stop: () => clearInterval(timer) };
+  }
+
   // Killed, not stopped: no report goes out, and the job's lease must expire (design §6.3).
   // Then booted out, so launchd does not start it again before the scenario does.
   async killRunner(): Promise<void> {
