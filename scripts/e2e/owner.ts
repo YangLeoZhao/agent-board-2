@@ -93,6 +93,9 @@ export class Owner {
   async runners(): Promise<{ id: number; name: string; enabled: boolean; last_seen_at: number | null }[]> {
     return (await this.ok("GET", "/factory")).runners;
   }
+  async commit(): Promise<string | null> {
+    return ((await this.ok("GET", "/factory")).commit as string | null) ?? null;
+  }
   async allEvents(): Promise<Logged[]> {
     const out: Logged[] = [];
     for (;;) {
