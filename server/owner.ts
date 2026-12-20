@@ -24,7 +24,7 @@ export interface OwnerAuth {
 // A runner not seen for this long is offline (design §3.6).
 export const ONLINE_MS = 120_000;
 export const EVENTS_PAGE = 500;
-// The merged tickets the list keeps, the latest first: merged tickets are never archived by themselves.
+// The merged tickets the list keeps, the latest by id: merged tickets are never archived by themselves.
 export const RECENT_MERGED = 10;
 
 // The owner, or null. An Access token, when one is sent, must be valid: a bad one is not
@@ -143,7 +143,9 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const fr = factoryRow(db);
     const seen = seenRunners(db, now);
     // An archived ticket is left out of the list, and so is a merged one but the latest few; each is still read by its id.
-    const listed = `archived = 0 AND (phase != 'merged' OR id IN (SELECT id FROM tickets WHERE phase = 'merged' AND archived = 0 ORDER BY phase_seq DESC LIMIT ${RECENT_MERGED}))`;
+    // "Latest" is by ticket id, newest first: a walk that stops at the tenth merged ticket, where merge order would need
+    // an index. The live tickets' part still walks unarchived history; its index waits for #227's migration.
+    const listed = `archived = 0 AND (phase != 'merged' OR id IN (SELECT id FROM tickets WHERE phase = 'merged' AND archived = 0 ORDER BY id DESC LIMIT ${RECENT_MERGED}))`;
     return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
   }
   if (top === "tickets" && id !== null && more === undefined) {
