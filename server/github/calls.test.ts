@@ -333,6 +333,41 @@ describe("GitHubAdapter.mergePr", () => {
     expect(mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/reviews"))).toHaveLength(0);
   });
 
+  test("runs the guard after its reading and reviewer token, just before approval and merge: a throw stops both (#224)", async () => {
+    const { adapter, mock } = await setup();
+    const halted = new Error("halted");
+    const guard = () => {
+      expect(mock.requests.some((r) => r.method === "GET" && r.url === "/repos/o/r/pulls/42")).toBe(true);
+      expect(mock.requests.some((r) => r.method === "GET" && r.url.startsWith("/repos/o/r/pulls/42/reviews"))).toBe(true);
+      expect(mock.requests.some((r) => r.url === "/app/installations/202/access_tokens")).toBe(true); // no await left before write
+      throw halted;
+    };
+    await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" }, guard)).rejects.toBe(halted);
+    expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/pulls/42/reviews")).toHaveLength(0);
+    expect(mock.requests.filter((r) => r.method === "PUT" && r.url === "/repos/o/r/pulls/42/merge")).toHaveLength(0);
+  });
+
+  test("runs the guard just before PUT /merge when already approved, and between approval and merge (#224)", async () => {
+    const halted = new Error("halted");
+    // Already approved: guard still stops PUT /merge.
+    {
+      const { adapter, mock } = await setup();
+      mock.reviews.push({ id: 1, user: { login: "agent-board-reviewer[bot]" }, state: "APPROVED", commit_id: HEAD_SHA });
+      await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" }, () => { throw halted; })).rejects.toBe(halted);
+      expect(mock.requests.filter((r) => r.method === "PUT" && r.url === "/repos/o/r/pulls/42/merge")).toHaveLength(0);
+    }
+    // Halt arrives after POST /reviews succeeds, before PUT /merge: PUT /merge is not sent.
+    {
+      const { adapter, mock } = await setup();
+      let calls = 0;
+      await expect(adapter.mergePr({ ticket: 1, pr: 42, sha: HEAD_SHA, method: "squash" }, () => {
+        if (++calls === 2) throw halted;
+      })).rejects.toBe(halted);
+      expect(mock.requests.filter((r) => r.method === "POST" && r.url === "/repos/o/r/pulls/42/reviews")).toHaveLength(1);
+      expect(mock.requests.filter((r) => r.method === "PUT" && r.url === "/repos/o/r/pulls/42/merge")).toHaveLength(0);
+    }
+  });
+
   test("early refuses without approving or merging when PR is closed or head moved", async () => {
     const { adapter, mock } = await setup();
     mock.pr.head_sha = "f".repeat(40);

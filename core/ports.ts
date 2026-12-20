@@ -26,8 +26,8 @@ export interface GitHubPort {
   // Main's required checks. Red only after a failed run was rerun once and failed
   // again (issue 11), for the observer's reading and ProbeMain's alike.
   observeMain(): Promise<EventPayloads["MainObserved"]>;
-  mergePr(effect: EffectPayloads["MergePr"]): Promise<Answer<"MergeAnswered">>;
   // `beforeWrite` runs after the adapter's reading and before its write; a throw from it stops the write.
+  mergePr(effect: EffectPayloads["MergePr"], beforeWrite?: () => void): Promise<Answer<"MergeAnswered">>;
   updateBranch(effect: EffectPayloads["UpdateBranch"], beforeWrite?: () => void): Promise<Answer<"BranchAnswered">>;
   rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void>;
   postStatus(effect: EffectPayloads["PostStatus"]): Promise<void>;

@@ -258,11 +258,18 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   rebuildChecker = new RebuildChecker(env, SCHEMA, initialFactory);
 
   // H4: halt the factory right between MergePr's observePr reading and its mergePr call
-  // (during chaos, and at most once during drain so the run always settles), and once during
-  // drain between an UpdateBranch's reading and its write.
+  // (during chaos, and at most once during drain so the run always settles), once during
+  // drain inside mergePr's own adapter reading (#224), and once during drain between an
+  // UpdateBranch's reading and its write.
   let drainHaltInjected = false;
+  let drainMergeReadHaltInjected = false;
   let drainUpdateHaltInjected = false;
   const running = (kind: string) => rawDb.exec("SELECT 1 FROM effects WHERE kind = ? AND state = 'running' LIMIT 1", [kind]).length > 0;
+  github.onMergeRead = async () => {
+    if (factoryRow(rawDb).halted || github.chaos || drainMergeReadHaltInjected || !running("MergePr")) return;
+    drainMergeReadHaltInjected = true;
+    await ownerCmd("POST", "/factory/halt", { note: "sim halt during merge adapter reading" });
+  };
   github.onObservePr = async () => {
     if (factoryRow(rawDb).halted) return;
     if (!running("MergePr")) {
