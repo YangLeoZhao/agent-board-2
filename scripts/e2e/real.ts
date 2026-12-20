@@ -16,8 +16,15 @@ export const run: Exec = (cmd, args, opts = {}) =>
 
 export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
+export const SANDBOX_REPO = "YangLeoZhao/factory-sandbox";
 const PROBES_REPO = "YangLeoZhao/agent-board-2";
 export const PROBES_STALE_MS = 3 * 60 * 60 * 1000; // probes.yml's 150-minute timeout and 30 minutes' margin
+
+export function checkRehearsalRepo(repo: string): string | null {
+  return repo === SANDBOX_REPO
+    ? null
+    : `e2e: refusing to run the rehearsal against ${repo} (only ${SANDBOX_REPO} is allowed); the rehearsal is retired until a sandbox deployment exists again`;
+}
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -40,6 +47,8 @@ export class RealWorld implements World {
   private readonly exec: Exec;
 
   constructor(o: RealOptions) {
+    const refused = checkRehearsalRepo(o.repo);
+    if (refused !== null) throw new Error(refused);
     this.o = o;
     this.exec = o.exec ?? run;
     this.configText = o.configText;

@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RealWorld } from "./real.ts";
+import { checkRehearsalRepo, RealWorld } from "./real.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -37,10 +37,16 @@ async function main(): Promise<number> {
     console.error(missing);
     return 1;
   }
+  const configText = readFileSync(join(root, "factory.deploy.json"), "utf8");
+  const repo = JSON.parse(configText).repo?.name;
+  const refused = checkRehearsalRepo(typeof repo === "string" ? repo : "");
+  if (refused !== null) {
+    console.error(refused);
+    return 1;
+  }
   const { envFor, replays, snapshotOf } = await import("./replay.ts");
   const { ids, times } = parseArgs(process.argv.slice(2));
   const need = (k: string) => process.env[k] ?? (() => { throw new Error(`${k} must be set`); })();
-  const configText = readFileSync(join(root, "factory.deploy.json"), "utf8");
   const dir = join(homedir(), ".factory", "e2e", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(dir, { recursive: true });
   const logFile = join(dir, "run.log");

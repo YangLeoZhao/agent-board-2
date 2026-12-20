@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { checkDependencies, parseArgs } from "./main.ts";
 import { LABEL as INSTALLED } from "../../runner/launchd.ts";
-import { LABEL, PLIST, RealWorld } from "./real.ts";
+import { LABEL, PLIST, RealWorld, SANDBOX_REPO, checkRehearsalRepo } from "./real.ts";
 
 const clone = mkdtempSync(join(tmpdir(), "real-test-"));
 afterAll(() => rmSync(clone, { recursive: true, force: true }));
@@ -150,4 +150,20 @@ test("main.ts stops with one clear line when node_modules is missing (#188)", ()
   } finally {
     rmSync(bare, { recursive: true, force: true });
   }
+});
+
+test("the rehearsal refuses any repository except the sandbox (#240)", () => {
+  expect(checkRehearsalRepo(SANDBOX_REPO)).toBeNull();
+  const msg = checkRehearsalRepo("YangLeoZhao/agent-board-2");
+  expect(msg).toBe(
+    `e2e: refusing to run the rehearsal against YangLeoZhao/agent-board-2 (only ${SANDBOX_REPO} is allowed); the rehearsal is retired until a sandbox deployment exists again`,
+  );
+  expect(() => new RealWorld({
+    url: "https://factory.example", token: "t", repo: "YangLeoZhao/agent-board-2", clone, checkout: "/checkout", configText: "{}", log: () => {},
+  })).toThrow(msg!);
+  // Running main.ts against the deployed factory.deploy.json (now pointing at agent-board-2) exits 1 with the refusal.
+  const r = spawnSync(process.execPath, [new URL("./main.ts", import.meta.url).pathname], { encoding: "utf8" });
+  expect(r.status).toBe(1);
+  expect(r.stdout).toBe("");
+  expect(r.stderr.trim()).toBe(msg);
 });

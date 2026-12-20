@@ -32,6 +32,7 @@ export interface FakeOptions {
   readonly installations: Readonly<Record<string, string>>; // installation id -> the App's bot login
   readonly ciMs?: number; // how long a check run takes
   readonly codeowners?: string;
+  readonly checks?: readonly string[]; // required check names to emit per commit
 }
 
 interface Pull {
@@ -93,7 +94,7 @@ export class FakeGitHub {
   private ticker: NodeJS.Timeout | null = null;
 
   constructor(opts: FakeOptions) {
-    this.opts = { ciMs: 300, codeowners: `owned/ @${opts.owner}\n/.github/ @${opts.owner}\n`, ...opts };
+    this.opts = { ciMs: 300, codeowners: `owned/ @${opts.owner}\n/.github/ @${opts.owner}\n`, checks: ["ci"], ...opts };
     this.ciMs = this.opts.ciMs;
     this.dir = mkdtempSync(join(tmpdir(), "fake-github-"));
     this.bare = join(this.dir, "git", `${opts.repo}.git`);
@@ -240,8 +241,11 @@ export class FakeGitHub {
       return;
     }
     const suite = this.ids++;
+    const rule = this.ciRule(sha, branch);
     this.workflows.push({ id: this.ids++, suite, head_sha: sha, attempt: 1 });
-    this.runs.push({ id: this.ids++, name: "ci", head_sha: sha, status: "queued", conclusion: null, suite, started: this.now(), attempt: 1, rule: this.ciRule(sha, branch) });
+    for (const name of this.opts.checks) {
+      this.runs.push({ id: this.ids++, name, head_sha: sha, status: "queued", conclusion: null, suite, started: this.now(), attempt: 1, rule });
+    }
   }
 
   // Check runs move on: queued, in progress, completed, as the rule says.
@@ -310,13 +314,15 @@ export class FakeGitHub {
     return this.squash(p, this.opts.owner);
   }
 
-  // For a fixture that must name a run: the latest `ci` run on `sha` ends as `conclusion`, and takes the id `id`.
+  // For a fixture that must name a run: the latest required runs on `sha` end as `conclusion`, taking `id` if given.
   forceCi(sha: string, conclusion: string, id?: number): void {
     this.ciFor(sha);
-    const r = this.runs.filter((x) => x.head_sha === sha && x.name === "ci").sort((a, b) => b.id - a.id)[0]!;
-    if (id !== undefined) r.id = id;
-    r.status = "completed";
-    r.conclusion = conclusion;
+    this.opts.checks.forEach((name, i) => {
+      const r = this.runs.filter((x) => x.head_sha === sha && x.name === name).sort((a, b) => b.id - a.id)[0]!;
+      if (id !== undefined) r.id = id + i;
+      r.status = "completed";
+      r.conclusion = conclusion;
+    });
   }
 
   pull(n: number): Readonly<Pull> | undefined {
@@ -346,9 +352,12 @@ export class FakeGitHub {
     return runs.length > 0 && runs.every((r) => r.status === "completed");
   }
 
-  private ciPassed(sha: string): boolean {
-    const latest = this.runs.filter((r) => r.head_sha === sha && r.name === "ci").sort((a, b) => b.id - a.id)[0];
-    return latest?.status === "completed" && latest.conclusion === "success";
+  private missingCheck(sha: string): string | null {
+    for (const name of this.opts.checks) {
+      const latest = this.runs.filter((r) => r.head_sha === sha && r.name === name).sort((a, b) => b.id - a.id)[0];
+      if (!(latest?.status === "completed" && latest.conclusion === "success")) return name;
+    }
+    return null;
   }
 
   // Branch protection on main, in the order GitHub answered the probes.
@@ -357,7 +366,8 @@ export class FakeGitHub {
     if (sha !== p.sha) return RECORDED.stale;
     const main = this.branchSha("main")!;
     if (!this.isAncestor(main, p.sha)) return { status: 405, message: "Head branch is out of date." };
-    if (!this.ciPassed(p.sha)) return { status: 405, message: 'Required status check "ci" is expected.' };
+    const missing = this.missingCheck(p.sha);
+    if (missing !== null) return { status: 405, message: `Required status check "${missing}" is expected.` };
     const approved = this.approvedBy(p);
     if ([...approved].filter((u) => u !== normalizeOwner(p.author)).length === 0) return RECORDED.approval;
     const rules = parseCodeowners(this.tryGit(["show", `${main}:CODEOWNERS`]).out);
@@ -550,7 +560,9 @@ export class FakeGitHub {
       if (w === undefined) return { status: 404, body: { message: "Not Found" } };
       w.attempt++;
       const first = this.runs.find((r) => r.suite === w.suite)!;
-      this.runs.push({ id: this.ids++, name: "ci", head_sha: w.head_sha, status: "queued", conclusion: null, suite: w.suite, started: this.now(), attempt: w.attempt, rule: first.rule });
+      for (const name of this.opts.checks) {
+        this.runs.push({ id: this.ids++, name, head_sha: w.head_sha, status: "queued", conclusion: null, suite: w.suite, started: this.now(), attempt: w.attempt, rule: first.rule });
+      }
       return { status: 201, body: {} };
     }
     if (method === "GET" && /^\/actions\/jobs\/\d+\/logs$/.test(p)) return { status: 200, raw: "fake CI log: the check failed\n" };
