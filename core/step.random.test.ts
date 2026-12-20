@@ -65,7 +65,7 @@ function checkCommuting(before: State, r: StepResult): void {
     } else {
       const j0 = a.before.job!;
       if (!isDeepStrictEqual(jobs.get(j0.id), leaseOf(j0)) || a.before.factory.next_token !== next) fail(`${a.action}: the lease changed outside an action`, a);
-      const { k, s, j } = leaseAbstract(j0, a.before.factory, a.runner, a.runnerBusy);
+      const { k, s, j } = leaseAbstract(j0, a.before.factory, a.runner, a.runnerBusy, a.runnerPaused);
       const s1 = callLease(a.action, k, s, j, a.runner, a.out === null ? null : { job: j, tok: a.tok!, out: a.out });
       if (s1 === null) fail(`${a.action}: not enabled on the lease before`, a);
       const got = leaseAbstract(a.after.job!, a.after.factory, null, false);

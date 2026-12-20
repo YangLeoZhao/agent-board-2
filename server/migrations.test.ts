@@ -18,7 +18,16 @@ import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
 // The schema as migration 2 left it.
-const V2_SCHEMA = SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha TEXT,");
+const V3_SCHEMA = SCHEMA
+  .replaceAll(
+    "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')",
+    "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
+  )
+  .replaceAll(
+    "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes')",
+    "('pushed', 'no-change', 'model-failed', 'workflow-refused', 'approve', 'changes')",
+  );
+const V2_SCHEMA = V3_SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha TEXT,");
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
@@ -82,8 +91,8 @@ describe("schema migrations (#136, #165, #166)", () => {
       ]),
     ).toThrow(ConstraintError);
 
-    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'superseded')";
-    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')";
+    const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
+    const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
       "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
@@ -408,7 +417,6 @@ describe("schema migrations (#136, #165, #166)", () => {
       db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1"),
     ).toThrow(ConstraintError);
   });
-
   test("migration 3 renames owner_review_sha to owner_reviews and keeps no old value: a commit is not a review (#180)", async () => {
     const db = memory();
     await makeFactory(db, V2_SCHEMA, MIGRATIONS.filter((m) => m.version <= 2)).start();
@@ -418,8 +426,38 @@ describe("schema migrations (#136, #165, #166)", () => {
       ["s".repeat(64), "c".repeat(40)],
     );
     await makeFactory(db, SCHEMA, MIGRATIONS).start();
-    expect(currentVersion(db)).toBe(3);
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
     expect(db.exec("SELECT id, title, owner_reviews FROM tickets")).toEqual([{ id: 1, title: "T1", owner_reviews: null }]);
     expect(db.exec("SELECT name FROM pragma_table_info('tickets') WHERE name = 'owner_review_sha'")).toEqual([]);
+  });
+
+  test("migration 4 upgrades a v3 database to accept token-leak park_reason and outcome (#204)", async () => {
+    expect(V3_SCHEMA).not.toBe(SCHEMA);
+    const db = memory();
+    const v3Migrations = MIGRATIONS.filter((m) => m.version <= 3);
+    await makeFactory(db, V3_SCHEMA, v3Migrations).start();
+    expect(currentVersion(db)).toBe(3);
+
+    db.exec(
+      "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)",
+      ["a".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq) VALUES ('T1', 'body', ?, 1, 'idle', 1)",
+      ["s".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'queued', 3, 1)",
+    );
+
+    expect(() => db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'token-leak' WHERE id = 1")).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'token-leak' WHERE id = 1")).toThrow(ConstraintError);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
+    expect(() => db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'token-leak' WHERE id = 1")).not.toThrow();
+    expect(() => db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'token-leak' WHERE id = 1")).not.toThrow();
+    expect(() => db.exec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
   });
 });

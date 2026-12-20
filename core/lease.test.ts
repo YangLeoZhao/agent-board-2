@@ -15,7 +15,7 @@ describe("Lease(r, j)", () => {
   // Both runners idle, both jobs queued; j1 was leased once before.
   const s: LeaseState = {
     st: { j1: "queued", j2: "queued" }, gen: { j1: 1, j2: 0 }, tok: { j1: 0, j2: 0 }, holder: { j1: null, j2: null },
-    next: 2, rjob: { r1: null, r2: null }, rtok: { r1: 0, r2: 0 }, net: [msg("j1", 1, "fail")], stale: false,
+    next: 2, rjob: { r1: null, r2: null }, rtok: { r1: 0, r2: 0 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false,
   };
   // st[j] = "leased", gen[j] = @ + 1, tok[j] = next, holder[j] = r, rjob[r] = j, rtok[r] = next, next' = next + 1
   test("r1 takes j1", () => {
@@ -57,12 +57,19 @@ describe("Lease(r, j)", () => {
       next: 3, rjob: { r1: "j2", r2: "j1" }, rtok: { r1: 1, r2: 2 },
     });
   });
+  test("a paused runner cannot lease, and Ack unpauses it", () => {
+    const p: LeaseState = { ...s, paused: { r1: true, r2: false } };
+    expect(L.Lease(K, p, "r1", "j1")).toBeNull();
+    expect(L.Lease(K, p, "r2", "j1")).not.toBeNull();
+    expect(L.Ack(K, p, "r2")).toBeNull();
+    expect(L.Ack(K, p, "r1")).toEqual(s);
+  });
 });
 
 // r1 works on j1 under token 3, r2 on j2 under token 2. One report is out already.
 const working: LeaseState = {
   st: { j1: "leased", j2: "leased" }, gen: { j1: 2, j2: 1 }, tok: { j1: 3, j2: 2 }, holder: { j1: "r1", j2: "r2" },
-  next: 4, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 2 }, net: [msg("j1", 1, "fail")], stale: false,
+  next: 4, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 2 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false,
 };
 
 describe("Finish(r, o)", () => {
@@ -114,7 +121,7 @@ describe("LeaseLost(r)", () => {
   // j1's lease to r1 (token 1) expired and j1 was leased again to r2 (token 3).
   const s: LeaseState = {
     st: { j1: "leased", j2: "queued" }, gen: { j1: 2, j2: 0 }, tok: { j1: 3, j2: 0 }, holder: { j1: "r2", j2: null },
-    next: 4, rjob: { r1: "j1", r2: "j1" }, rtok: { r1: 1, r2: 3 }, net: [], stale: false,
+    next: 4, rjob: { r1: "j1", r2: "j1" }, rtok: { r1: 1, r2: 3 }, paused: { r1: false, r2: false }, net: [], stale: false,
   };
   // rjob[r] # NoJob /\ tok[rjob[r]] # rtok[r]
   test("r1, the zombie, stops", () => {
@@ -167,11 +174,16 @@ describe("Deliver(m)", () => {
   // Every report on the live tokens is in net, and one from j1's dead lease.
   const s: LeaseState = {
     st: { j1: "leased", j2: "leased" }, gen: { j1: 1, j2: 2 }, tok: { j1: 3, j2: 4 }, holder: { j1: "r1", j2: "r2" },
-    next: 5, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 4 },
-    net: [msg("j1", 1, "ok"), msg("j1", 3, "fail"), msg("j1", 3, "ok"), msg("j2", 4, "fail"), msg("j2", 4, "ok")],
+    next: 5, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 4 }, paused: { r1: false, r2: false },
+    net: [msg("j1", 1, "ok"), msg("j1", 3, "fail"), msg("j1", 3, "leak"), msg("j1", 3, "ok"), msg("j2", 4, "fail"), msg("j2", 4, "ok")],
     stale: false,
   };
-  // IF m.out = "ok" THEN st' = [st EXCEPT ![m.job] = "succeeded"] ELSE Retry(m.job). Release(m.job).
+  // IF m.out = "fail" THEN Retry(m.job) ELSE st' = [st EXCEPT ![m.job] = "succeeded"]. Release(m.job).
+  test("leak for j1: j1 succeeds and r1 is paused", () => {
+    expect(L.Deliver(K, s, msg("j1", 3, "leak"))).toEqual({
+      ...s, st: { j1: "succeeded", j2: "leased" }, tok: { j1: 0, j2: 4 }, holder: { j1: null, j2: "r2" }, paused: { r1: true, r2: false },
+    });
+  });
   test("ok for j1: j1 succeeds", () => {
     expect(L.Deliver(K, s, msg("j1", 3, "ok"))).toEqual({
       ...s, st: { j1: "succeeded", j2: "leased" }, tok: { j1: 0, j2: 4 }, holder: { j1: null, j2: "r2" },

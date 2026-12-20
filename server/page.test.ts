@@ -285,7 +285,7 @@ test("a token-leak fault says which ticket, job and runner, that nothing was sen
   const o = await open();
   const item = o.page.locator(`li.fault[data-fault="${fault.id}"]`);
   expect((await item.locator(".action").textContent())?.trim())
-    .toBe("Runner R1 found the model token in what job J7 produced for ticket T3. Nothing was pushed or sent. Rotate the model token.");
+    .toBe(`Runner R1 found the model token in what job J7 produced for ticket T3. Nothing was pushed or sent. Ticket T3 is parked (token-leak) and runner R1 is paused from new leases until acknowledged (if it is the only runner, other tickets' jobs wait in the queue until then). Recover: rotate the token on runner R1, then run \`scripts/factory ack ${fault.id}\`.`);
   expect(holdsToken(await o.page.content(), "sk-ant-oat01-fake-token-for-tests-only")).toBe(false);
   expect(o.errors).toEqual([]);
 });

@@ -11,6 +11,7 @@ import * as L from "./lease.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
+import { LEAK_NOTE } from "./types.ts";
 import type {
   Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
   FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
@@ -50,7 +51,7 @@ export interface Snapshot {
 // One applied spec action, with the rows around it, for the tests that hold step to the reducers.
 export type Applied =
   | { readonly spec: "Ticket"; readonly action: TicketAction; readonly args: readonly TicketArg[]; readonly ticket: TicketId | null; readonly before: Snapshot; readonly after: Snapshot }
-  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
+  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly runnerPaused: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
 
 export interface StepResult {
   readonly state: State;
@@ -69,8 +70,8 @@ export interface StepResult {
 
 export type TicketAction =
   | "Approve" | "Edit" | "Stop" | "Halt" | "Resume" | "OwnerApprove" | "OwnerRevoke"
-  | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail" | "BuildWorkflow"
-  | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "CIDone"
+  | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail" | "BuildWorkflow" | "BuildLeak"
+  | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "ReviewLeak" | "CIDone"
   | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
   | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "PrClosed"
   | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose" | "OwnerLaneChange";
@@ -182,10 +183,27 @@ export function callTicket(action: TicketAction, s: T.TicketState, args: readonl
 const jobName = (id: JobId): L.Job => `J${id}`;
 const runnerName = (id: RunnerId): L.Runner => `R${id}`;
 
+// A runner that reported a token leak receives no further leases until the owner acknowledges it.
+export function isRunnerPaused(faults: Readonly<Record<FaultId, FaultRow>>, runner: RunnerId): boolean {
+  return Object.values(faults).some(
+    (f) => f.class === "token-leak" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner,
+  );
+}
+
+// A `leak: true` result must be sealed: model failure, null or fixed note, no push, no verdict/findings, and a 40-hex review SHA (§3.7).
+// Build `pr_number` and review `sha` are further bound to `job.inputs.pr_number` and `job.head_at_lease` at report time.
+export function isSealedLeak(r: BuildResult | ReviewResult): boolean {
+  if (!r.leak) return true;
+  if (r.failed_step !== "model") return false;
+  if (r.note !== null && r.note !== LEAK_NOTE) return false;
+  if ("pushed" in r) return r.pushed === null;
+  return /^[0-9a-f]{40}$/.test(r.sha) && r.verdict === null && r.findings.length === 0;
+}
+
 // The Lease state of one job. `runner` is the runner the action names, if any;
-// `runnerBusy` says it holds another job.
+// `runnerBusy` says it holds another job; `runnerPaused` says it has an unacked token-leak fault.
 export function leaseAbstract(
-  job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean,
+  job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean, runnerPaused = false,
 ): { k: L.LeaseConst; s: L.LeaseState; j: L.Job } {
   const j = jobName(job.id);
   const ids = [...new Set([job.runner_id, runner].filter((r): r is RunnerId => r !== null))];
@@ -201,6 +219,7 @@ export function leaseAbstract(
       next: f.next_token,
       rjob: Object.fromEntries(ids.map((r) => [runnerName(r), held(r) ? j : r === runner && runnerBusy ? "other" : null])),
       rtok: Object.fromEntries(ids.map((r) => [runnerName(r), held(r) ? (job.token ?? 0) : 0])),
+      paused: Object.fromEntries(ids.map((r) => [runnerName(r), r === runner && runnerPaused])),
       net: [],
       stale: false,
     },
@@ -248,6 +267,8 @@ const PARK_REASON: Partial<Record<TicketAction, TicketParkReason | "closed">> = 
   BuildEnvFail: "budget-env", ReviewEnvFail: "budget-env", CiEnv: "budget-env", UpdateError: "budget-env",
   MergeError: "budget-env",
   BuildWorkflow: "workflow-change",
+  BuildLeak: "token-leak",
+  ReviewLeak: "token-leak",
   PrClosed: "closed", MergeRefused: "closed",
 };
 
@@ -366,7 +387,8 @@ class Ctx {
   leaseAction(id: JobId, action: LeaseAction, runner: RunnerId | null = null, msg: L.Msg | null = null): boolean {
     const j0 = this.job(id);
     const busy = runner !== null && Object.values(this.jobs).some((j) => j.state === "leased" && j.runner_id === runner && j.id !== id);
-    const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy);
+    const paused = runner !== null && isRunnerPaused(this.faults, runner);
+    const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy, paused);
     const s1 = callLease(action, k, s, name, runner, msg);
     if (s1 === null) return false;
     const before = { factory: this.factory, ticket: null, job: j0 };
@@ -390,7 +412,7 @@ class Ctx {
     if (st === "parked" && j0.state !== "parked") j = { ...j, park_reason: action === "Cancel" ? "cancelled" : "budget-env" };
     if ((st === "parked" || st === "succeeded") && j0.settled_seq === null) j = { ...j, settled_seq: this.e.seq };
     this.jobs[id] = j;
-    this.trace.push({ spec: "Lease", action, runner, runnerBusy: busy, out: msg?.out ?? null, tok: msg?.tok ?? null, job: id, before, after: { factory: this.factory, ticket: null, job: j } });
+    this.trace.push({ spec: "Lease", action, runner, runnerBusy: busy, runnerPaused: paused, out: msg?.out ?? null, tok: msg?.tok ?? null, job: id, before, after: { factory: this.factory, ticket: null, job: j } });
     this.actions.push(action);
     return true;
   }
@@ -771,6 +793,7 @@ const inDiff = (diff: readonly ChangedFile[] | null) => (f: Finding): boolean =>
 function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, diff: readonly ChangedFile[] | null) {
   if (job.kind === "build") {
     const b = r as BuildResult;
+    if (b.leak) return { out: "leak", action: "BuildLeak", outcome: "token-leak" } as const;
     // A malformed SHA is output the runner should have rejected: the session failed.
     const failed = b.pushed !== null && !SHA.test(b.pushed) ? "model" : b.failed_step;
     if (failed === null && b.pushed !== null)
@@ -781,6 +804,7 @@ function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, dif
     return { out: "fail", action: "BuildEnvFail", outcome: null } as const;
   }
   const v = r as ReviewResult;
+  if (v.leak) return { out: "leak", action: "ReviewLeak", outcome: "token-leak" } as const;
   // The verdict must be about the head the lease started on, a request for changes must say what,
   // and every finding must point into the diff the server read for that head.
   const valid = v.sha === job.head_at_lease && (v.verdict !== "changes" || v.findings.length > 0) && v.findings.every(inDiff(diff));
@@ -919,6 +943,10 @@ function apply(c: Ctx): void {
       }
       const { result, observation: o, diff } = e.payload;
       need(("pushed" in result) === (j.kind === "build"), "invalid");
+      if (result.leak === true) {
+        need(isSealedLeak(result), "invalid");
+        need("pushed" in result ? result.pr_number === j.inputs.pr_number : result.sha === j.head_at_lease, "invalid");
+      }
       const m = outcomeOf(j, t, result, diff);
       need(m.outcome !== "pushed" || o !== null, "invalid"); // a push comes with the server's reading of the PR
       // A first push names the PR it opened, from the runner: it counts only if that PR is on the
@@ -931,7 +959,6 @@ function apply(c: Ctx): void {
       // raised with the report that says so, so that no restart can lose it. Once per job:
       // a job's report is accepted once.
       if (result.leak === true) {
-        need(result.failed_step === "model", "invalid");
         const id = c.next.fault++;
         c.faults[id] = {
           id, class: "token-leak", subject: `J${j.id}`, detail: { job: j.id, ticket: t.id, runner: e.payload.runner },

@@ -180,11 +180,13 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   });
   try {
     d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
+    // Re-read token_file at each job's start and use that same token for the job and its search (#204).
+    const modelToken = await readToken(d.runner.token_file);
     const result = await runJob({
       grant: g,
       config: d.config,
       sandboxes: d.sandboxes,
-      modelToken: d.modelToken,
+      modelToken,
       promptRoot: dirname(d.runner.factory_config),
       workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
       gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),

@@ -9,7 +9,8 @@
 // running, with the token in its environment.
 
 import { spawn } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -98,6 +99,10 @@ export class Git {
   async clone(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     await this.run(["init", "-q", "--template="]);
+    // Override any in-tree .gitattributes before `git add`: working-tree-encoding
+    // would transcode bytes after treeHoldsToken scans the working tree (#204).
+    await mkdir(join(this.dir, ".git", "info"), { recursive: true });
+    await writeFile(join(this.dir, ".git", "info", "attributes"), "* -working-tree-encoding -ident -filter -text -eol\n");
     await this.run(["remote", "add", "origin", this.opts.url]);
     await this.run(["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
   }

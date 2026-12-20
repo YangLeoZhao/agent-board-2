@@ -8,6 +8,7 @@ import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { parseConfig } from "../core/config.ts";
+import { isSealedLeak } from "../core/step.ts";
 import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { AUTHOR } from "./git.ts";
@@ -1579,9 +1580,11 @@ describe("the model account", () => {
   test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form), T);
   test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form), T);
 
-  test("a tree that holds only text like the token is committed [local]", async () => {
+  test("a tree that holds only short text like the token's prefix is committed [local]", async () => {
     const w = await world();
-    w.grant("build", { write: { "src/b.ts": `${REAL.slice(0, -1)}\n${Buffer.from(REAL.slice(1)).toString("base64")}\n` } });
+    const shortPrefix = REAL.slice(0, 16);
+    const unrelated = `sk-ant-oat01-${"x".repeat(95)}`;
+    w.grant("build", { write: { "src/b.ts": `${shortPrefix}\n${unrelated}\n` } });
     await runLocal(w, { runner: leaky(w, REAL) });
     expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
   }, T);
@@ -1611,6 +1614,47 @@ describe("the model account", () => {
     await w.run({ runner: leaky(w) });
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
   }, T);
+
+  test("a rework build leak carries the ticket's pr_number and satisfies isSealedLeak (#204) [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "x.txt": "x\n" });
+    w.grant("build", { write: { "src/b.ts": `export const x = "${FAKE}";\n` }, result: "done" }, { pr_number: 57, head_at_lease: head });
+    await runLocal(w, { runner: leaky(w) });
+    expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(isSealedLeak(w.result)).toBe(true);
+  }, T);
+
+  test("re-reads token_file at each job start and uses that same token for the job and its search (#204) [local]", async () => {
+    const w = await world();
+    const oldToken = `sk-ant-oat01-${"o".repeat(80)}`;
+    const newToken = `sk-ant-oat01-${"n".repeat(80)}`;
+    const { token_file } = leaky(w, oldToken);
+    w.grant("build", { write: { "src/a.ts": "ok\n" } });
+    const origPush = w.reports.push.bind(w.reports);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => { resolveDone = r; });
+    w.reports.push = (...items) => {
+      const len = origPush(...items);
+      if (len === 1) {
+        writeFileSync(token_file, `${newToken}\n`, { mode: 0o600 });
+        // Job 2 writes ONLY newToken (never oldToken): catching it fails if runOnce did not re-read token_file for its search.
+        w.grant("build", { write: { "src/b.ts": `${newToken}\n` } }, { job: 41, token: 92 });
+      }
+      if (len === 2) {
+        // Job 3 uses show: "env" alone: catching it (while search uses newToken) proves the agent also received newToken.
+        w.grant("build", { show: "env" }, { job: 42, token: 93 });
+      }
+      if (len === 3) resolveDone();
+      return len;
+    };
+    await runLocal(w, { runner: { token_file }, until: done });
+    expect(w.reports).toHaveLength(3);
+    expect(w.reports[0]).toMatchObject({ failed_step: null, leak: false });
+    expect(w.reports[1]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(w.reports[2]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(JSON.stringify(w.reports)).not.toContain(newToken);
+    expect(JSON.stringify(w.reports)).not.toContain(oldToken);
+  }, 3 * T);
 
   describe("start-up", () => {
     async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {

@@ -2,7 +2,7 @@
 // Models normal build/review work, crashes, stalls, zombies (late push and stale
 // report), duplicate reports, and temporary model usage limits.
 import {
-  RUNNER_PROTOCOL, type BuildResult, type Hash, type HeartbeatReply, type LeaseGrant, type ReportReply, type ReportRequest,
+  LEAK_NOTE, RUNNER_PROTOCOL, type BuildResult, type Hash, type HeartbeatReply, type LeaseGrant, type ReportReply, type ReportRequest,
   type ReviewResult, type RunnerId, type Sha, type TicketId, type Ts,
 } from "../../core/types.ts";
 import type { RunnerApi } from "../runner-api.ts";
@@ -235,7 +235,7 @@ export class SimRunner {
       }
       if (r < 0.12) {
         // The runner found the model token in the session's output (#116): the server raises token-leak.
-        return { pushed: null, pr_number: null, failed_step: "model", note: "sim token found", usage: null, leak: true };
+        return { pushed: null, pr_number: grant.inputs.pr_number, failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
       }
       if (r < 0.22) {
         return { pushed: null, pr_number: null, failed_step: "model", note: "sim model fail", usage: null, leak: false };
@@ -268,6 +268,9 @@ export class SimRunner {
     const sha = grant.head_at_lease!;
     if (!forceSuccess) {
       const r = this.rng.next();
+      if (r < 0.02) {
+        return { sha, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true };
+      }
       if (r < 0.14) {
         const step = this.rng.pick(["clone", "model", "account"] as const);
         return { sha, verdict: null, findings: [], failed_step: step, note: `sim review ${step}`, usage: null, leak: false };
