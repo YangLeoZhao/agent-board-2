@@ -4,7 +4,9 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { Owner } from "./owner.ts";
 import { ONLINE_MS } from "../../server/owner.ts";
-import { RUNNER_ONLINE_MS, ownerAsks } from "./scenarios/common.ts";
+import { RUNNER_ONLINE_MS, ownerAsks, runnerOnline } from "./scenarios/common.ts";
+import { runnerDiesWith } from "./scenarios/s3-runner-dies.ts";
+import type { World } from "./world.ts";
 
 const parked = { id: 17, phase: "parked", park_reason: "budget-env", waiting: { on: "owner:approve", detail: "budget-env" } };
 const inCi = { id: 18, phase: "ci", park_reason: null, waiting: { on: "github:ci", detail: null } };
@@ -116,4 +118,29 @@ test("a wait on a merged or archived ticket ends at once unless it is met; one m
 
 test("a scenario counts a runner online as the server does", () => {
   expect(RUNNER_ONLINE_MS).toBe(ONLINE_MS);
+});
+
+// #237: a runner seen as online that never leases the job fails within the short pre-kill bound, not 3h patience.
+test("§6.3 fails within its short pre-kill bound when an online runner never takes the job (#237)", async () => {
+  let kills = 0;
+  let starts = 0;
+  const fakeOwner: Owner = Object.create(o);
+  fakeOwner.runners = async () => [{ id: 1, name: "mac-1", enabled: true, last_seen_at: Date.now() }];
+  fakeOwner.create = async () => 18;
+  fakeOwner.approve = async () => {};
+  const w = {
+    owner: fakeOwner,
+    patienceMs: 3 * 60 * 60 * 1000,
+    configText: JSON.stringify({ timers: { lease_ttl_s: 4 } }),
+    body: (words: string) => words,
+    log: () => {},
+    killRunner: async () => { kills++; },
+    startRunner: async () => { starts++; },
+  } as unknown as World;
+  await runnerOnline(w, 1_000);
+  const start = Date.now();
+  await expect(runnerDiesWith(undefined, 500).run(w)).rejects.toThrow(/^T18: not waiting on job:running after 500 ms/);
+  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(kills).toBe(0);
+  expect(starts).toBe(0);
 });

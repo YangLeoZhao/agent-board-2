@@ -108,9 +108,9 @@ test("the runner is killed and started as the job scripts/runner-service install
   }
   expect(LABEL).toBe(INSTALLED);
   expect(calls).toEqual([
-    `sudo launchctl kill SIGKILL system/${LABEL}`,
-    `sudo launchctl bootout system/${LABEL}`,
-    `sudo launchctl bootstrap system ${PLIST}`,
+    `sudo -n launchctl kill SIGKILL system/${LABEL}`,
+    `sudo -n launchctl bootout system/${LABEL}`,
+    `sudo -n launchctl bootstrap system ${PLIST}`,
     "bash scripts/deploy/deploy.sh deploy https://factory.example",
     "git -C /checkout rev-parse HEAD",
   ]);
@@ -179,6 +179,23 @@ test("sudo is asked for once and kept fresh with sudo -n -v until stopped, which
   const n = seen.length;
   await sleep(70);
   expect(seen.length).toBe(n);
+});
+
+test("killRunner and startRunner fail fast with sudo -n when the credential has expired (#237)", async () => {
+  const seen: string[] = [];
+  const expired = new RealWorld({
+    url: "u", token: "t", repo: SANDBOX_REPO, clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (cmd, args) => {
+      seen.push([cmd, ...args].join(" "));
+      throw new Error("Command failed: sudo -n launchctl\nsudo: a password is required");
+    },
+  });
+  await expect(expired.killRunner()).rejects.toThrow(/sudo: a password is required/);
+  await expect(expired.startRunner()).rejects.toThrow(/sudo: a password is required/);
+  expect(seen).toEqual([
+    `sudo -n launchctl kill SIGKILL system/${LABEL}`,
+    `sudo -n launchctl bootstrap system ${PLIST}`,
+  ]);
 });
 
 test("the rehearsal refuses any repository except the sandbox (#240)", () => {

@@ -7,7 +7,7 @@
 import { assert, type Scenario } from "../world.ts";
 import { actions, approved, fresh, leaseBoundMs, waitingOn } from "./common.ts";
 
-export function runnerDiesWith(holdMs?: number): Scenario {
+export function runnerDiesWith(holdMs?: number, startBoundMs?: number): Scenario {
   return {
     id: "6.3",
     title: "a runner dies mid-build, and the job is taken again",
@@ -18,7 +18,7 @@ export function runnerDiesWith(holdMs?: number): Scenario {
       const id = await approved(w, "6.3", f.words, { build: [{ write: { [f.path]: f.text }, until_ms }, { write: { [f.path]: f.text } }] });
       let [killed, ok] = [false, false];
       try {
-        await waitingOn(w.owner, id, "job:running", w.patienceMs);
+        await waitingOn(w.owner, id, "job:running", startBoundMs ?? leaseBoundMs(w));
         killed = true;
         await w.killRunner();
         const early = (await w.owner.events(id)).filter((e) => e.rejected === null && e.kind === "JobReported");

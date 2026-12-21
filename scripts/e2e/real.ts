@@ -203,7 +203,7 @@ export class RealWorld implements World {
       try {
         this.exec("sudo", ["-n", "-v"]);
       } catch (e) {
-        if (!warned) this.log(`sudo: the credential was not kept fresh, so the runner's kill may prompt: ${String((e as Error).message).split("\n")[0]}`);
+        if (!warned) this.log(`sudo: the credential was not kept fresh, so launchctl will fail without prompting: ${String((e as Error).message).split("\n")[0]}`);
         warned = true;
       }
     }, everyMs);
@@ -213,13 +213,14 @@ export class RealWorld implements World {
 
   // Killed, not stopped: no report goes out, and the job's lease must expire (design §6.3).
   // Then booted out, so launchd does not start it again before the scenario does.
+  // `-n` fails fast if the credential lapsed instead of prompting and stalling the run (#237).
   async killRunner(): Promise<void> {
-    this.exec("sudo", ["launchctl", "kill", "SIGKILL", `system/${LABEL}`]);
-    this.exec("sudo", ["launchctl", "bootout", `system/${LABEL}`]);
+    this.exec("sudo", ["-n", "launchctl", "kill", "SIGKILL", `system/${LABEL}`]);
+    this.exec("sudo", ["-n", "launchctl", "bootout", `system/${LABEL}`]);
     this.log("runner: killed and booted out");
   }
   async startRunner(): Promise<void> {
-    this.exec("sudo", ["launchctl", "bootstrap", "system", PLIST]);
+    this.exec("sudo", ["-n", "launchctl", "bootstrap", "system", PLIST]);
     this.log("runner: bootstrapped");
   }
   checkoutCommit(): string {
