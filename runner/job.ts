@@ -25,7 +25,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
-import { runAgent, type Fill, type Outcome } from "./agent.ts";
+import { NOTE_MAX, runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 
@@ -64,13 +64,101 @@ class StepFailed extends Error {
   readonly step: BuildFailedStep;
   readonly outcome: Outcome | null;
   readonly leak: boolean;
+  readonly keepNote: boolean;
+  readonly rawCause: unknown;
 
-  constructor(step: BuildFailedStep, cause: unknown, outcome: Outcome | null = null, leak = false) {
+  constructor(
+    step: BuildFailedStep,
+    cause: unknown,
+    outcome: Outcome | null = null,
+    leak = false,
+    keepNote = false,
+  ) {
     super(`${step}: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.step = step;
     this.outcome = outcome;
     this.leak = leak;
+    this.keepNote = keepNote;
+    this.rawCause = cause;
   }
+}
+
+// Strict allowlist of runner-owned error shapes: every match emits only fixed
+// runner-owned labels and strictly validated numeric/typed facts, never
+// archive-provided paths, link targets, or free-form subprocess stderr.
+const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] = [
+  // git (runner/git.ts)
+  [/^git ([a-z-]+): (aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/, (sub, detail) => `git ${sub}: ${detail}`],
+  [/^git ([a-z-]+):/, (sub) => `git ${sub} failed`],
+  // Lima / defaultRun / sandbox (runner/sandbox-lima.ts, runner/sandbox.ts)
+  [/^(?:.*\/)?([A-Za-z0-9._-]+): (output exceeds \d+ bytes)$/, (cmd, detail) => `${cmd}: ${detail}`],
+  [/^(copyOut: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(copyOut: archive exceeded \d+ bytes(?: \(\d+\))?)$/, (m) => m],
+  [/^copyOut: cannot prune/, () => "copyOut: invalid prune path"],
+  [/^(copyIn: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(listDirs: ssh to the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^listDirs: unsafe path/, () => "listDirs: unsafe path"],
+  [/^(ssh to the sandbox failed \(exit -?\d+\))/, (m) => m],
+  [/^(limactl [a-z-]+ failed \(exit -?\d+\))$/, (m) => m],
+  [/^(ending the agent's session in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(the agent's processes outlived its session in the sandbox \(\d+ kills\))$/, (m) => m],
+  [/^(a root command in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(sandbox destroyed|empty command|the sandbox's git init failed)$/, (m) => m],
+  // tar (runner/tar.ts) — fixed labels only, never archive-provided paths/links/types
+  [/^(tar: a header's (?:size|mode|checksum) field is not octal)$/, (m) => m],
+  [/^(tar: a header's checksum does not match|tar: an entry's data runs past the end of the archive|tar: a long name or link is longer than PATH_MAX|tar: pax headers are not supported|tar: the archive unpacks to more than MAX_DATA bytes|tar: the archive does not end in two zero blocks)$/, (m) => m],
+  [/^tar: hard link /, () => "tar: hard link target not in archive"],
+  [/^tar: unsupported entry type /, () => "tar: unsupported entry type"],
+  [/^tar: unsafe path /, () => "tar: unsafe path"],
+  [/^tar: .* passes through a non-directory$/, () => "tar: path passes through a non-directory"],
+  [/^tar:/, () => "tar: invalid archive"],
+  // job (runner/job.ts)
+  [/^(the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/, (m) => m],
+  [/^(the change is \d+ files and \d+ bytes)$/, (m) => m],
+  [/^(the lease has no [a-z_]+)$/, (m) => m],
+  [/^prompt .* is outside the factory$/, () => "prompt is outside the factory"],
+  [/^prompt .* does not match its hash$/, () => "prompt does not match its hash"],
+  // GitHub API (runner/git.ts)
+  [/^(GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3})$/, (m) => m],
+  [/^(GitHub: a pull request without a number)$/, (m) => m],
+];
+
+function jobSecrets(d: JobDeps): string[] {
+  return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
+}
+
+function classifyStepCause(e: StepFailed): string {
+  const raw = e.rawCause instanceof Error ? e.rawCause.message : String(e.rawCause);
+  const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
+
+  for (const [pattern, format] of FIXED_STEP_PATTERNS) {
+    const match = pattern.exec(oneLine);
+    if (match !== null) {
+      return `${e.step}: ${format(...match.slice(1))}`;
+    }
+  }
+
+  const code = e.rawCause instanceof Error && "code" in e.rawCause && typeof e.rawCause.code === "string"
+    ? e.rawCause.code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)
+    : "";
+  return code !== "" ? `${e.step}: step error (${code})` : `${e.step}: step error`;
+}
+
+function formatStepReason(d: JobDeps, e: StepFailed): string {
+  const classified = classifyStepCause(e);
+  const cleaned = scrubSecrets(classified, jobSecrets(d));
+  return holdsToken(cleaned, d.modelToken) ? `${e.step}: [redacted]` : cleaned;
+}
+
+function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome | null {
+  if (e.outcome === null || !e.outcome.ok || e.keepNote) return e.outcome;
+  // Never slice a note that already holds the model token: truncating could
+  // break an encoded token before sealed() inspects it.
+  if (e.outcome.note !== null && holdsToken(e.outcome.note, d.modelToken)) return e.outcome;
+  const note = e.outcome.note === null || e.outcome.note === ""
+    ? reason
+    : `${reason}\n\n${e.outcome.note}`;
+  return { ...e.outcome, note: note.slice(0, NOTE_MAX) };
 }
 
 // ---------------------------------------------------------------- what the sandbox sees
@@ -182,7 +270,13 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const outcome = await session(d, sandbox, d.config.agent.build, fill);
       const out = join(d.workDir, "out");
       // The guest wrote what comes back: an archive it broke is the session's failure.
-      await sandbox.copyOut(sandbox.work, out, keepBuild).catch((e: unknown) => {
+      // Prune git-ignored, untracked paths decided by the host's base-commit rules
+      // before tar runs in the guest so ignored directories (e.g. node_modules)
+      // never count against the VM archive bound.
+      await (async () => {
+        const copyKeep = await buildCopyOutKeep(git, sandbox);
+        await sandbox.copyOut(sandbox.work, out, copyKeep);
+      })().catch((e: unknown) => {
         throw new StepFailed("model", e, outcome);
       });
       await clearKept(git.dir, keepBuild);
@@ -199,7 +293,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       }
       // After the size check, so every file read here is one the bounds allow or one git merged.
       if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
-        throw new StepFailed("model", "the session left conflict markers", { ...outcome, note: MARKERS_NOTE });
+        throw new StepFailed("model", "the session left conflict markers", { ...outcome, note: MARKERS_NOTE }, false, true);
       }
       return { outcome, changed };
     });
@@ -216,7 +310,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       try {
         await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
       } catch (e) {
-        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, { ...outcome, note: WORKFLOW_NOTE });
+        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, { ...outcome, note: WORKFLOW_NOTE }, false, true);
         throw e;
       }
       const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
@@ -224,7 +318,13 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    return { ...buildResult(inputs, null, null, e.outcome), failed_step: e.step, ...(e.leak ? LEAKED : {}) };
+    const reason = formatStepReason(d, e);
+    d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
+    return {
+      ...buildResult(inputs, null, null, outcomeWithStepReason(d, e, reason)),
+      failed_step: e.step,
+      ...(e.leak ? LEAKED : {}),
+    };
   }
 }
 
@@ -262,7 +362,10 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
     if (e.step === "push" || e.step === "workflow") throw e; // a review pushes nothing
-    return { sha, verdict: null, findings: [], failed_step: e.step, note: e.outcome?.note ?? null, usage: e.outcome?.usage ?? null, leak: false };
+    const reason = formatStepReason(d, e);
+    d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
+    const outcome = outcomeWithStepReason(d, e, reason);
+    return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome?.note ?? null, usage: outcome?.usage ?? null, leak: false };
   }
 }
 
@@ -498,6 +601,91 @@ async function ignoredPaths(git: Git): Promise<Set<string>> {
     ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
   }
   return ignored;
+}
+
+const PRUNE_MAX_DEPTH = 6;
+const PRUNE_MAX_DIRS = 500;
+const PRUNE_MAX_PATHS = 200;
+
+// Walks the guest work tree level by level without descending into ignored
+// directories, deciding every prune with the host's base-commit checkout
+// (`git ls-files` for tracked paths, `git check-ignore --no-index` for the
+// base commit's ignore rules). Tracked paths and their ancestors are never
+// pruned; guest .gitignore changes decide nothing here.
+export async function buildCopyOutKeep(git: Git, sandbox: Sandbox): Promise<Keep> {
+  if (!sandbox.listDirs) return keepBuild;
+  const tracked = new Set(
+    (await git.run(["ls-files", "-z"])).split("\0").filter((p) => p !== ""),
+  );
+  const trackedAncestors = new Set<string>();
+  for (const p of tracked) {
+    const segs = p.split("/");
+    for (let i = 1; i < segs.length; i++) trackedAncestors.add(segs.slice(0, i).join("/"));
+  }
+
+  const pruned: string[] = [];
+  let frontier: string[] = [""];
+  let visitedDirs = 0;
+
+  for (let depth = 0; depth < PRUNE_MAX_DEPTH && frontier.length > 0 && pruned.length < PRUNE_MAX_PATHS; depth++) {
+    let entries;
+    try {
+      entries = await sandbox.listDirs(sandbox.work, frontier);
+    } catch {
+      // Pre-pruning is best-effort (e.g. a directory listing over SSH_OUTPUT_MAX):
+      // stop walking and still attempt copyOut with whatever paths were already pruned.
+      break;
+    }
+    const candidates: { path: string; dir: boolean; query: string }[] = [];
+    const nextFrontier: string[] = [];
+
+    for (const entry of entries) {
+      if (!keepBuild(entry.path)) continue;
+      if (tracked.has(entry.path)) continue;
+      if (trackedAncestors.has(entry.path)) {
+        if (entry.dir && visitedDirs < PRUNE_MAX_DIRS) {
+          visitedDirs++;
+          nextFrontier.push(entry.path);
+        }
+        continue;
+      }
+      candidates.push({
+        path: entry.path,
+        dir: entry.dir,
+        query: entry.dir ? `${entry.path}/` : entry.path,
+      });
+    }
+
+    if (candidates.length > 0) {
+      const ignored = await git.checkIgnored(candidates.map((c) => c.query));
+      for (const c of candidates) {
+        if (ignored.has(c.query)) {
+          if (pruned.length < PRUNE_MAX_PATHS) pruned.push(c.path);
+        } else if (c.dir && visitedDirs < PRUNE_MAX_DIRS) {
+          visitedDirs++;
+          nextFrontier.push(c.path);
+        }
+      }
+    }
+
+    frontier = nextFrontier;
+  }
+
+  if (pruned.length === 0) return keepBuild;
+  const prunedSet = new Set(pruned);
+  const isPruned = (rel: string): boolean => {
+    let cur = rel;
+    for (;;) {
+      if (prunedSet.has(cur)) return true;
+      const slash = cur.lastIndexOf("/");
+      if (slash < 0) return false;
+      cur = cur.slice(0, slash);
+    }
+  };
+  return Object.assign(
+    (rel: string) => keepBuild(rel) && !isPruned(rel),
+    { ...(keepBuild.prune === undefined ? {} : { prune: keepBuild.prune }), prunePaths: pruned },
+  );
 }
 
 // ---------------------------------------------------------------- conflict markers

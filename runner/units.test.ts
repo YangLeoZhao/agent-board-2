@@ -827,3 +827,37 @@ describe("Git.clone neutralizes in-tree .gitattributes (#204)", () => {
     }
   });
 });
+
+describe("StdoutTail drops the cut first line when trimmed (#243)", () => {
+  test("keeps all output below limit and drops the partial first line once trimmed", async () => {
+    const { StdoutTail } = await import("./sandbox.ts");
+    const under = new StdoutTail(32);
+    under.push(Buffer.from("line1\nline2\n"));
+    expect(under.finish()).toBe("line1\nline2\n");
+
+    const trimmed = new StdoutTail(20);
+    trimmed.push(Buffer.from("SECRET_ENCODED_TOKEN\n"));
+    trimmed.push(Buffer.from("after-cut\n"));
+    // Last 20 bytes start inside SECRET_ENCODED_TOKEN; the cut line is dropped.
+    expect(trimmed.finish()).toBe("after-cut\n");
+
+    const noNewline = new StdoutTail(10);
+    noNewline.push(Buffer.from("0123456789abcdef"));
+    expect(noNewline.finish()).toBe("");
+  });
+
+  test("retains a complete result line starting exactly at the trim boundary", async () => {
+    const { StdoutTail } = await import("./sandbox.ts");
+    const resultLine = `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" })}\n`;
+    // Single-chunk trim falling right after '\n'.
+    const exactSingle = new StdoutTail(resultLine.length);
+    exactSingle.push(Buffer.from(`prefix-before-boundary\n${resultLine}`));
+    expect(exactSingle.finish()).toBe(resultLine);
+
+    // Multi-chunk trim where a dropped whole chunk ends with '\n'.
+    const exactMulti = new StdoutTail(resultLine.length);
+    exactMulti.push(Buffer.from("prefix-before-boundary\n"));
+    exactMulti.push(Buffer.from(resultLine));
+    expect(exactMulti.finish()).toBe(resultLine);
+  });
+});
