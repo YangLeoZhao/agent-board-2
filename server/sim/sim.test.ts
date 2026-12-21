@@ -1,10 +1,14 @@
 import { readFileSync, readdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { TICKET_ACTIONS } from "./check.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
-import { runSeed, runSeeds } from "./world.ts";
+import { runSeed, type runSeeds } from "./world.ts";
+
+type Summary = Awaited<ReturnType<typeof runSeeds>>;
 
 describe("simulation harness", () => {
   it("rejects invalid CLI arguments including --steps and --start", () => {
@@ -39,20 +43,67 @@ describe("simulation harness", () => {
     }
   });
 
-  // Seeds 1..1,000 in four chunks, one test each, in this process. Side by side as child processes
-  // (#218) they shared CI's two cores with plants.test.ts: a chunk that takes about 70 s alone took
-  // over 360 s there and failed a correct pull request. Each chunk keeps a limit that names a slow range.
+  // Seeds 1..1,000 in four 250-seed chunks, run side by side in worker threads bounded by the
+  // machine's parallelism (#248). Each chunk keeps a limit that names a slow range; the four
+  // aggregate checks below run after all four chunks finish.
   const CHUNK = 250;
   const CHUNK_TIMEOUT_MS = 360_000;
+  const STARTS = [1, 251, 501, 751] as const;
+  const WORKER = new URL("./chunk-worker.ts", import.meta.url);
   const fired = new Map<string, number>();
   const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
   const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
   let seeds = 0;
   let webhookReads = 0;
 
-  for (let start = 1; start <= 1000; start += CHUNK) {
+  let chunkPromises: Map<number, Promise<Summary>> | null = null;
+  function chunkResult(start: number): Promise<Summary> {
+    if (chunkPromises === null) {
+      chunkPromises = new Map();
+      const maxWorkers = Math.min(STARTS.length, Math.max(1, availableParallelism()));
+      let active = 0;
+      const queue: (() => void)[] = [];
+      const runInWorker = (startSeed: number): Promise<Summary> =>
+        new Promise((resolve, reject) => {
+          const launch = () => {
+            active++;
+            const w = new Worker(WORKER, { workerData: { count: CHUNK, startSeed } });
+            let settled = false;
+            const done = () => {
+              active--;
+              queue.shift()?.();
+            };
+            w.once("message", (s: Summary) => {
+              settled = true;
+              done();
+              resolve(s);
+            });
+            w.once("error", (err) => {
+              if (!settled) {
+                settled = true;
+                done();
+                reject(err);
+              }
+            });
+            w.once("exit", (code) => {
+              if (!settled) {
+                settled = true;
+                done();
+                reject(new Error(`sim worker for seed ${startSeed} exited with code ${code}`));
+              }
+            });
+          };
+          if (active < maxWorkers) launch();
+          else queue.push(launch);
+        });
+      for (const s of STARTS) chunkPromises.set(s, runInWorker(s));
+    }
+    return chunkPromises.get(start)!;
+  }
+
+  for (const start of STARTS) {
     it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
-      const summary = await runSeeds(CHUNK, { startSeed: start });
+      const summary = await chunkResult(start);
       expect(summary.seeds).toBe(CHUNK);
       for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
       for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];

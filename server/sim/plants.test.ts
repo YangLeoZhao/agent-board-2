@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { tempDir } from "../../core/test/temp.ts";
 import { runSeed } from "./world.ts";
 
 // Planted bugs (issue 09, and #111): each is applied to a copy of core/ and server/, never to the tree
@@ -142,8 +142,28 @@ const PLANTS: readonly Plant[] = [
     ["server/faults.ts", [['    raise: () => [],\n    ended: "ack",', '    raise: () => [],\n    ended: () => false,']]]],
 ];
 
-function sim(dir: string, ...args: string[]): string {
-  return spawnSync(process.execPath, ["server/sim/cli.ts", ...args], { cwd: dir, encoding: "utf8" }).stderr;
+const MAX_PROCS = Math.max(1, availableParallelism());
+let activeProcs = 0;
+const waiters: (() => void)[] = [];
+async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+  while (activeProcs >= MAX_PROCS) await new Promise<void>((r) => waiters.push(r));
+  activeProcs++;
+  try {
+    return await fn();
+  } finally {
+    activeProcs--;
+    waiters.shift()?.();
+  }
+}
+
+function sim(dir: string, ...args: string[]): Promise<string> {
+  return withSlot(() => new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, ["server/sim/cli.ts", ...args], { cwd: dir, stdio: ["ignore", "ignore", "pipe"] });
+    const chunks: Buffer[] = [];
+    child.stderr!.on("data", (c: Buffer) => chunks.push(c));
+    child.on("error", reject);
+    child.on("close", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  }));
 }
 
 const FAILURE = /sim seed=(\d+) step=(-?\d+) violated (\w+): ([^\n]*)/;
@@ -152,35 +172,40 @@ const caughtBy = (stderr: string, caught: RegExp) => {
   return m !== null && caught.test(`${m[3]}: ${m[4]}`) ? m : null;
 };
 
-// A copy of core/ and server/ with each file's edits applied.
-function planted(changes: readonly (readonly [file: string, edits: Edits])[]): string {
-  const dir = tempDir("sim-plant-");
-  for (const f of ["core", "server", "package.json", "factory.config.json"]) cpSync(join(ROOT, f), join(dir, f), { recursive: true });
-  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
-  for (const [file, edits] of changes) {
-    let text = readFileSync(join(dir, file), "utf8");
-    for (const [from, to] of edits) {
-      expect(text.split(from).length - 1, `${file} no longer holds exactly one: ${from}`).toBe(1);
-      text = text.replace(from, to);
+// A copy of core/ and server/ with each file's edits applied, cleaned up on exit.
+async function withPlanted<T>(changes: readonly (readonly [file: string, edits: Edits])[], fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "sim-plant-"));
+  try {
+    for (const f of ["core", "server", "package.json", "factory.config.json"]) cpSync(join(ROOT, f), join(dir, f), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+    for (const [file, edits] of changes) {
+      let text = readFileSync(join(dir, file), "utf8");
+      for (const [from, to] of edits) {
+        expect(text.split(from).length - 1, `${file} no longer holds exactly one: ${from}`).toBe(1);
+        text = text.replace(from, to);
+      }
+      writeFileSync(join(dir, file), text);
     }
-    writeFileSync(join(dir, file), text);
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  return dir;
 }
 
-describe("planted bugs", () => {
+describe.concurrent("planted bugs", () => {
   for (const [name, file, edits, caught, budget, first, also] of PLANTS) {
-    it(`catches ${name} within ${budget} seeds, and the seed reproduces it`, () => {
-      const dir = planted(also === undefined ? [[file, edits]] : [[file, edits], also]);
-      // Its known first catch, else seeds 1 to the budget; then that seed again, alone.
-      let found = sim(dir, "--seed", String(first));
-      let m = caughtBy(found, caught);
-      if (m === null) {
-        found = sim(dir, "--seeds", String(budget));
-        m = caughtBy(found, caught);
-      }
-      expect(m, found).not.toBeNull();
-      expect(sim(dir, "--seed", m![1]!)).toContain(m![0]);
+    it(`catches ${name} within ${budget} seeds, and the seed reproduces it`, async () => {
+      await withPlanted(also === undefined ? [[file, edits]] : [[file, edits], also], async (dir) => {
+        // Its known first catch, else seeds 1 to the budget; then that seed again, alone.
+        let found = await sim(dir, "--seed", String(first));
+        let m = caughtBy(found, caught);
+        if (m === null) {
+          found = await sim(dir, "--seeds", String(budget));
+          m = caughtBy(found, caught);
+        }
+        expect(m, found).not.toBeNull();
+        expect(await sim(dir, "--seed", m![1]!)).toContain(m![0]);
+      });
     }, 300_000);
   }
 
@@ -190,9 +215,10 @@ describe("planted bugs", () => {
     let n = 1;
     while ((await runSeed(n)).actions.Stop === 0 && n < 50) n++;
     expect(n, "Stop fires in none of the first 50 seeds").toBeLessThan(50);
-    const dir = planted([["core/step.ts", [['need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));', "need(false);"]]]]);
-    const out = sim(dir, "--seeds", String(n));
-    expect(out).not.toMatch(FAILURE);
-    expect(out).toMatch(/missing Ticket actions \(\d+\): (.*, )?Stop(,|$)/m);
+    await withPlanted([["core/step.ts", [['need(c.ticketAction(c.ticket(e.payload.ticket).id, "Stop"));', "need(false);"]]]], async (dir) => {
+      const out = await sim(dir, "--seeds", String(n));
+      expect(out).not.toMatch(FAILURE);
+      expect(out).toMatch(/missing Ticket actions \(\d+\): (.*, )?Stop(,|$)/m);
+    });
   }, 300_000);
 });

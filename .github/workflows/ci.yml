@@ -63,9 +63,9 @@ jobs:
         with:
           path: .ci-pass/model-check
           key: pass-model-check-${{ steps.key.outputs.hash }}
-  test:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -73,7 +73,49 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: scripts/text-budget.sh
+      - run: node_modules/.bin/tsc --noEmit
+  test-shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: scripts/vitest-tmp.sh --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+  test-lima:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: RUNNER_SANDBOX=lima scripts/vitest-tmp.sh runner/runner.test.ts runner/runner-account.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
+  # Aggregate required check: preserves the exact `test` check name for branch protection (#248).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [checks, test-shard, test-lima]
+    if: always()
+    steps:
+      - name: Require all test jobs to succeed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          SHARDS: ${{ needs.test-shard.result }}
+          LIMA: ${{ needs.test-lima.result }}
+        run: |
+          echo "checks=$CHECKS test-shard=$SHARDS test-lima=$LIMA"
+          test "$CHECKS" = "success" && test "$SHARDS" = "success" && test "$LIMA" = "success"
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
