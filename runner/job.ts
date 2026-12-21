@@ -568,7 +568,14 @@ export async function buildCopyOutKeep(git: Git, sandbox: Sandbox): Promise<Keep
   let visitedDirs = 0;
 
   for (let depth = 0; depth < PRUNE_MAX_DEPTH && frontier.length > 0 && pruned.length < PRUNE_MAX_PATHS; depth++) {
-    const entries = await sandbox.listDirs(sandbox.work, frontier);
+    let entries;
+    try {
+      entries = await sandbox.listDirs(sandbox.work, frontier);
+    } catch {
+      // Pre-pruning is best-effort (e.g. a directory listing over SSH_OUTPUT_MAX):
+      // stop walking and still attempt copyOut with whatever paths were already pruned.
+      break;
+    }
     const candidates: { path: string; dir: boolean; query: string }[] = [];
     const nextFrontier: string[] = [];
 

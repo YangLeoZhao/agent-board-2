@@ -2401,4 +2401,41 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.note).toBe(LEAK_NOTE);
     expect(res.failed_step).toBe("model");
   }, T);
+
+  test("a failing listDirs falls back to copyOut so valid archives still succeed [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/ok.ts": "export const ok = 1;\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const listFailingSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: (from, to, keep, max) => s.copyOut(from, to, keep, max),
+          exec: (argv, opts) => s.exec(argv, opts),
+          listDirs: () => Promise.reject(new Error("ssh: more than 1048576 bytes of output")),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: listFailingSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/ok.ts`], { encoding: "utf8" })).toBe("export const ok = 1;\n");
+  }, T);
 });
