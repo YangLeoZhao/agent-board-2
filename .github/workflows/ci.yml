@@ -152,6 +152,10 @@ jobs:
     needs: [checks, test-shard, test-lima]
     if: ${{ always() && !cancelled() }}
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
       - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
         uses: actions/download-artifact@v4
         with:
@@ -164,28 +168,7 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           LIMA: ${{ needs.test-lima.result }}
-        run: |
-          echo "needs: checks=$CHECKS test-shard=$SHARDS test-lima=$LIMA"
-          FAIL_JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --paginate \
-            --jq '.jobs[] | select(.name != "test" and .name != "model-check" and .name != "conformance") | select(.conclusion == "failure") | .name' 2>/dev/null || true)
-          if [ -n "$FAIL_JOBS" ] || [ "$CHECKS" = "failure" ] || [ "$SHARDS" = "failure" ] || [ "$LIMA" = "failure" ]; then
-            echo "failed jobs: ${FAIL_JOBS:-unknown}"
-            if [ -d /tmp/ci-fail ]; then
-              for f in /tmp/ci-fail/*/ci-job.log; do
-                [ -f "$f" ] || continue
-                echo "=== $(basename "$(dirname "$f")") ==="
-                tail -n 200 "$f"
-              done
-            fi
-            exit 1
-          fi
-          echo "No dependency failed (interrupted/timed out); letting aggregate job hit timeout-minutes: 1 -> cancelled (CiState error)."
-          sleep 120
-          exit 1
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
+        run: node scripts/ci-aggregate.ts
       - uses: actions/download-artifact@v4
         with:
           pattern: sim-summary-*
