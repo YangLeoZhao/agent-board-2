@@ -83,29 +83,45 @@ class StepFailed extends Error {
   }
 }
 
-const STEP_REASON_MAX = 200;
-const RUNNER_OWNED_PREFIXES = [
-  "copyIn:",
-  "copyOut:",
-  "tar:",
-  "listDirs:",
-  "the session ",
-  "the token ",
-  "the change ",
-  "review.json ",
-  "the lease ",
-  "prompt ",
-  "sandbox destroyed",
-  "the sandbox's ",
-  "the agent's ",
-  "ending the agent's ",
-  "a root command ",
-  "limactl ",
-  "GitHub ",
-  "empty command",
-  "more than ",
-  "no answer in ",
-] as const;
+// Strict allowlist of runner-owned error shapes: every match emits only fixed
+// runner-owned labels and strictly validated numeric/typed facts, never
+// archive-provided paths, link targets, or free-form subprocess stderr.
+const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] = [
+  // git (runner/git.ts)
+  [/^git ([a-z-]+): (aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/, (sub, detail) => `git ${sub}: ${detail}`],
+  [/^git ([a-z-]+):/, (sub) => `git ${sub} failed`],
+  // Lima / defaultRun / sandbox (runner/sandbox-lima.ts, runner/sandbox.ts)
+  [/^(?:.*\/)?([A-Za-z0-9._-]+): (output exceeds \d+ bytes)$/, (cmd, detail) => `${cmd}: ${detail}`],
+  [/^(copyOut: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(copyOut: archive exceeded \d+ bytes(?: \(\d+\))?)$/, (m) => m],
+  [/^copyOut: cannot prune/, () => "copyOut: invalid prune path"],
+  [/^(copyIn: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(listDirs: ssh to the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^listDirs: unsafe path/, () => "listDirs: unsafe path"],
+  [/^(ssh to the sandbox failed \(exit -?\d+\))/, (m) => m],
+  [/^(limactl [a-z-]+ failed \(exit -?\d+\))$/, (m) => m],
+  [/^(ending the agent's session in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(the agent's processes outlived its session in the sandbox \(\d+ kills\))$/, (m) => m],
+  [/^(a root command in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(sandbox destroyed|empty command|the sandbox's git init failed)$/, (m) => m],
+  // tar (runner/tar.ts) — fixed labels only, never archive-provided paths/links/types
+  [/^(tar: a header's (?:size|mode|checksum) field is not octal)$/, (m) => m],
+  [/^(tar: a header's checksum does not match|tar: an entry's data runs past the end of the archive|tar: a long name or link is longer than PATH_MAX|tar: pax headers are not supported|tar: the archive unpacks to more than MAX_DATA bytes|tar: the archive does not end in two zero blocks)$/, (m) => m],
+  [/^tar: hard link /, () => "tar: hard link target not in archive"],
+  [/^tar: unsupported entry type /, () => "tar: unsupported entry type"],
+  [/^tar: unsafe path /, () => "tar: unsafe path"],
+  [/^tar: .* passes through a non-directory$/, () => "tar: path passes through a non-directory"],
+  [/^tar:/, () => "tar: invalid archive"],
+  // job (runner/job.ts)
+  [/^(the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/, (m) => m],
+  [/^(the change is \d+ files and \d+ bytes)$/, (m) => m],
+  [/^(the lease has no [a-z_]+)$/, (m) => m],
+  [/^prompt .* is outside the factory$/, () => "prompt is outside the factory"],
+  [/^prompt .* does not match its hash$/, () => "prompt does not match its hash"],
+  // GitHub API (runner/git.ts)
+  [/^(GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3})$/, (m) => m],
+  [/^(GitHub: a pull request without a number)$/, (m) => m],
+];
 
 function jobSecrets(d: JobDeps): string[] {
   return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
@@ -115,30 +131,11 @@ function classifyStepCause(e: StepFailed): string {
   const raw = e.rawCause instanceof Error ? e.rawCause.message : String(e.rawCause);
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
-  // Runner-owned git errors: keep only bounded runner-generated reasons, never arbitrary git stderr.
-  const gitMatch = /^git ([a-z-]+): (.*)$/.exec(oneLine);
-  if (gitMatch !== null) {
-    const [, subcmd, detail] = gitMatch;
-    if (/^(aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/.test(detail!)) {
-      return `${e.step}: git ${subcmd}: ${detail}`;
+  for (const [pattern, format] of FIXED_STEP_PATTERNS) {
+    const match = pattern.exec(oneLine);
+    if (match !== null) {
+      return `${e.step}: ${format(...match.slice(1))}`;
     }
-    return `${e.step}: git ${subcmd} failed`;
-  }
-
-  // Runner-owned defaultRun stdout bound (e.g. Lima copyOut archive > MAX_ARCHIVE).
-  const exceedsMatch = /^(?:.*\/)?([A-Za-z0-9._-]+): (output exceeds \d+ bytes)$/.exec(oneLine);
-  if (exceedsMatch !== null) {
-    return `${e.step}: ${exceedsMatch[1]}: ${exceedsMatch[2]}`;
-  }
-
-  // Runner-owned ssh failure without echoing arbitrary remote command text.
-  const sshMatch = /^(ssh to the sandbox failed \(exit -?\d+\))/.exec(oneLine);
-  if (sshMatch !== null) {
-    return `${e.step}: ${sshMatch[1]}`;
-  }
-
-  if (RUNNER_OWNED_PREFIXES.some((p) => oneLine.startsWith(p))) {
-    return `${e.step}: ${oneLine}`.slice(0, STEP_REASON_MAX);
   }
 
   const code = e.rawCause instanceof Error && "code" in e.rawCause && typeof e.rawCause.code === "string"

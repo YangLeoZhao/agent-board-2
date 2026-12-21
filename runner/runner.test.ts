@@ -2310,7 +2310,7 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
           exec: (argv, opts) => s.exec(argv, opts),
           ...(s.listDirs ? { listDirs: (root, dirs) => s.listDirs!(root, dirs) } : {}),
           destroy: () => s.destroy(),
-          copyOut: () => Promise.reject(new Error(`copyOut: tar in the sandbox failed (exit 141) with ${secret}`)),
+          copyOut: () => Promise.reject(new Error("copyOut: tar in the sandbox failed (exit 141)")),
         };
       },
     };
@@ -2518,5 +2518,46 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(res.failed_step).toBe("model");
     expect(logs.some((m) => m.includes("step failed: model: ssh: output exceeds 268435456 bytes"))).toBe(true);
     expect(res.note).toContain("model: ssh: output exceeds 268435456 bytes");
+  }, T);
+
+  test("known tar: errors with guest-provided archive text emit only fixed labels (never guest text) [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const tarSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error('tar: unsafe path "../../guest-injected-payload"')),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: tar: unsafe path"))).toBe(true);
+    expect(res.note).toMatch(/^model: tar: unsafe path\n\n/);
+    const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
+    expect(combined).not.toContain("guest-injected-payload");
   }, T);
 });
