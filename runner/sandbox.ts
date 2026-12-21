@@ -14,7 +14,20 @@ export type Keep = ((rel: string) => boolean) & {
   // leave them out at the source, so they never cross its boundary; it
   // still asks the filter about every entry that does.
   readonly prune?: readonly string[];
+  // Exact relative paths (e.g. "node_modules", "sub/dist") to omit at the
+  // source without matching the same name elsewhere in the tree.
+  readonly prunePaths?: readonly string[];
 };
+
+export interface DirEntry {
+  readonly path: string; // relative path with `/` separators
+  readonly dir: boolean; // true only for a real directory, never a symlink
+}
+
+export function isSafeRelPath(rel: string): boolean {
+  if (rel === "" || rel.startsWith("/") || rel.endsWith("/") || rel.includes("\0")) return false;
+  return rel.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
+}
 
 export interface ExecResult {
   code: number | null; // null when killed by a signal
@@ -39,6 +52,10 @@ export interface Sandbox {
   // `max`: the most bytes `from`, one file, may hold. A sandbox may bound
   // what it reads by it; the caller still checks what arrives.
   copyOut(from: string, to: string, keep: Keep, max?: number): Promise<void>;
+  // Lists direct entries of each relative directory in `dirs` ("" for `root`)
+  // without following symlinks, so the host can decide which paths to prune
+  // before copyOut.
+  listDirs?(root: string, dirs: readonly string[]): Promise<DirEntry[]>;
   // Kills every process and removes everything. Safe to call twice.
   destroy(): Promise<void>;
 }
@@ -48,6 +65,44 @@ export interface Sandboxes {
 }
 
 export const STDOUT_KEEP = 4 << 20;
+
+// Keeps the last `limit` bytes of a process's stdout. When trimming occurred,
+// finish() drops the cut first line (up to and including the first `\n`) so no
+// downstream reader sees a partial line or partial encoded token across the cut.
+export class StdoutTail {
+  private readonly chunks: Buffer[] = [];
+  private bytes = 0;
+  private trimmed = false;
+  private readonly limit: number;
+
+  constructor(limit: number = STDOUT_KEEP) {
+    this.limit = limit;
+  }
+
+  push(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.bytes += chunk.length;
+    if (this.bytes > this.limit) {
+      this.trimmed = true;
+      while (this.chunks.length > 1 && this.bytes - this.chunks[0]!.length >= this.limit) {
+        this.bytes -= this.chunks.shift()!.length;
+      }
+      if (this.bytes > this.limit) {
+        const excess = this.bytes - this.limit;
+        this.chunks[0] = this.chunks[0]!.subarray(excess);
+        this.bytes = this.limit;
+      }
+    }
+  }
+
+  finish(): string {
+    const buf = Buffer.concat(this.chunks, this.bytes);
+    if (!this.trimmed) return buf.toString("utf8");
+    const nl = buf.indexOf(0x0a);
+    return nl === -1 ? "" : buf.subarray(nl + 1).toString("utf8");
+  }
+}
 
 // Copies `from` to `to` without following a symlink on either side: a link is
 // copied as a link, a FIFO or device is skipped, and a write into an existing
@@ -123,6 +178,27 @@ class LocalSandbox implements Sandbox {
     return this.destroyed ? Promise.reject(new Error("sandbox destroyed")) : copyTree(from, to, keep);
   }
 
+  async listDirs(root: string, dirs: readonly string[]): Promise<DirEntry[]> {
+    if (this.destroyed) throw new Error("sandbox destroyed");
+    const out: DirEntry[] = [];
+    for (const d of dirs) {
+      if (d !== "" && !isSafeRelPath(d)) throw new Error(`listDirs: unsafe path ${JSON.stringify(d)}`);
+      const full = d === "" ? root : join(root, d);
+      let entries;
+      try {
+        entries = await readdir(full, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const rel = d === "" ? e.name : `${d}/${e.name}`;
+        if (!isSafeRelPath(rel)) continue;
+        out.push({ path: rel, dir: e.isDirectory() });
+      }
+    }
+    return out;
+  }
+
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult> {
     if (this.destroyed) return Promise.reject(new Error("sandbox destroyed"));
     const [cmd, ...args] = argv;
@@ -131,12 +207,9 @@ class LocalSandbox implements Sandbox {
       const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
       const pid = child.pid;
       if (pid !== undefined) this.groups.add(pid);
-      let out = Buffer.alloc(0);
+      const out = new StdoutTail();
       let timedOut = false;
-      child.stdout.on("data", (b: Buffer) => {
-        out = Buffer.concat([out, b]);
-        if (out.length > STDOUT_KEEP) out = out.subarray(out.length - STDOUT_KEEP);
-      });
+      child.stdout.on("data", (b: Buffer) => out.push(b));
       const timer = setTimeout(() => {
         timedOut = true;
         if (pid !== undefined) killGroup(pid);
@@ -151,7 +224,7 @@ class LocalSandbox implements Sandbox {
           killGroup(pid); // whatever the agent left running in its group
           this.groups.delete(pid);
         }
-        resolve({ code, timedOut, stdout: out.toString("utf8") });
+        resolve({ code, timedOut, stdout: out.finish() });
       });
     });
   }

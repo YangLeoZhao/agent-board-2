@@ -36,6 +36,23 @@ export class Git {
   }
 
   run(args: readonly string[], input?: string): Promise<string> {
+    return this.runRaw(args, input, [0]);
+  }
+
+  // Returns the subset of `paths` ignored by the checkout's own ignore rules
+  // (using --no-index so the host's base-commit .gitignore rules apply even to
+  // paths that do not exist in the host tree yet).
+  async checkIgnored(paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    const input = `${paths.join("\0")}\0`;
+    // git check-ignore exits 0 when any path is ignored, 1 when none are.
+    const stdout = await this.runRaw(["check-ignore", "--no-index", "-z", "--stdin"], input, [0, 1]);
+    const ignored = new Set<string>();
+    for (const p of stdout.split("\0")) if (p !== "") ignored.add(p);
+    return ignored;
+  }
+
+  private runRaw(args: readonly string[], input: string | undefined, okCodes: readonly number[]): Promise<string> {
     const basic = Buffer.from(`x-access-token:${this.opts.token()}`).toString("base64");
     const env = {
       PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -86,7 +103,7 @@ export class Git {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         const stderr = Buffer.concat(err).toString("utf8").trim();
-        if (e === null && why === null && code === 0) resolve(Buffer.concat(out).toString("utf8"));
+        if (e === null && why === null && code !== null && okCodes.includes(code)) resolve(Buffer.concat(out).toString("utf8"));
         else reject(new Error(`git ${args[0]}: ${why ?? (stderr || e?.message || `exit ${code}`)}`));
       };
       child.on("error", (e) => done(e, null));
