@@ -107,7 +107,7 @@ jobs:
         with:
           name: sim-summary-${{ matrix.shard }}
           path: /tmp/sim-summaries/*.json
-          retention-days: 1
+          retention-days: 90
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v4
