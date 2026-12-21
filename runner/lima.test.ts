@@ -750,6 +750,18 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(() => tarOut(dir, [".."])).toThrow(/cannot prune/);
   });
 
+  test("tarOut prunePaths omits exact relative paths without dropping matching names elsewhere", () => {
+    const dir = tempDir("tar-out-paths-");
+    for (const d of ["node_modules/pkg", "sub/dist", "other/dist", "src"]) mkdirSync(join(dir, d), { recursive: true });
+    for (const f of ["node_modules/pkg/a.js", "sub/dist/out.js", "other/dist/keep.js", "src/app.ts"]) writeFileSync(join(dir, f), f);
+    const archive = execFileSync("sh", ["-c", tarOut(dir, [".git"], ["node_modules", "sub/dist"])], { maxBuffer: 1 << 24 });
+    expect(unpackTar(archive).map((e) => e.path).sort()).toEqual(["other", "other/dist", "other/dist/keep.js", "src", "src/app.ts", "sub"]);
+    expect(() => tarOut(dir, [], ["../escape"])).toThrow(/cannot prune path/);
+    expect(() => tarOut(dir, [], ["/abs"])).toThrow(/cannot prune path/);
+    expect(() => tarOut(dir, [], ["a/../b"])).toThrow(/cannot prune path/);
+    expect(() => tarOut(dir, [], [""])).toThrow(/cannot prune path/);
+  });
+
   test("copyOut bounds the guest's archive by MAX_ARCHIVE unless told otherwise", async () => {
     const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");

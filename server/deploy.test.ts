@@ -318,10 +318,17 @@ test("every Secrets Store name is one the store accepts (wrangler 4.116.0: lette
 
 test("factory.deploy.json is factory.config.json with the placeholders filled in, and the health Worker alerts where it does", () => {
   const template = JSON.parse(readFileSync(join(ROOT, "factory.config.json"), "utf8"));
-  const fill = { ...template, repo: { ...template.repo, name: CONFIG.repo.name }, alerts: { ...template.alerts, repo: CONFIG.alerts.repo, mention: CONFIG.alerts.mention } };
+  const fill = {
+    ...template,
+    repo: { ...template.repo, name: CONFIG.repo.name, required_checks: CONFIG.repo.required_checks },
+    alerts: { ...template.alerts, repo: CONFIG.alerts.repo, mention: CONFIG.alerts.mention },
+  };
   expect(CONFIG).toEqual(fill);
   expect([template.repo.name, template.alerts.repo]).toEqual(["owner/name", "owner/name"]);
   for (const v of [CONFIG.repo.name, CONFIG.alerts.repo]) expect(v).not.toBe("owner/name");
+  expect(CONFIG.repo.name).toBe("YangLeoZhao/agent-board-2");
+  expect(CONFIG.repo.required_checks).toEqual(["model-check", "conformance", "test"]);
+  expect(CONFIG.alerts.repo).toBe("YangLeoZhao/factory-sandbox");
   expect(CONFIG.alerts.mention).toMatch(/^[A-Za-z0-9-]+$/);
   const vars = HEALTH.vars as Record<string, string>;
   expect([vars.ALERTS_REPO, vars.ALERTS_MENTION]).toEqual([CONFIG.alerts.repo, CONFIG.alerts.mention]);

@@ -16,9 +16,9 @@ import type { Config, LeaseGrant } from "../core/types.ts";
 import { isWorkflowPushRefusal, LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, WORKFLOW_NOTE, type JobDeps } from "./job.ts";
 import { main, runOnce } from "./main.ts";
 import { HttpServer } from "./server.ts";
-import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
-import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, type RunCmd } from "./sandbox-lima.ts";
-import { packTar } from "./tar.ts";
+import { LocalSandboxes, STDOUT_KEEP, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, tarOut, type RunCmd } from "./sandbox-lima.ts";
+import { packTar, unpackTar, writeTree } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, world as makeWorld, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -380,22 +380,32 @@ describe("failed_step", () => {
   }, T);
 
   // The session's output is parsed on the host: one form comes out of a machine.
-  const sessionFails = async (run: (w: World) => Promise<number>, script: object, note: string | null) => {
+  const sessionFails = async (
+    run: (w: World) => Promise<number>,
+    script: object,
+    reason: RegExp,
+    modelNote: string | null,
+  ) => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, ...script });
     await run(w);
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(reason);
+    expect(w.result.note).toMatch(/duration \d+\.\ds; turns (\d+|unknown)/);
+    expect(w.result.note).toContain("last stdout:");
+    if (modelNote !== null) expect(w.result.note).toContain(`\n\n${modelNote}`);
+    expect(w.log.some((l) => /^runner: J\d+: /.test(l) && reason.test(l.replace(/^runner: J\d+: /, "")))).toBe(true);
     expect(w.head(BRANCH)).toBeNull();
   };
   test.each([
-    ["a non-zero exit", { exit: 1, result: "it broke" }, "it broke"],
-  ])("model: %s", (_, script, note) => sessionFails((w) => w.run(), script, note), T);
+    ["a non-zero exit", { exit: 1, result: "it broke" }, /^session failed: exit code 1 \(after successful result\)/, "it broke"],
+  ])("model: %s", (_, script, reason, note) => sessionFails((w) => w.run(), script, reason, note), T);
   test.each([
-    ["an error subtype", { subtype: "error_max_turns", result: "out of turns" }, "out of turns"],
-    ["no result line", { no_result: true }, null],
-    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, null],
-    ["a last line whose type is not result", { type: "assistant" }, null],
-  ])("model: %s [local]", (_, script, note) => sessionFails((w) => runLocal(w), script, note), T);
+    ["an error subtype", { subtype: "error_max_turns", result: "out of turns", num_turns: 42 }, /^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 42/, "out of turns"],
+    ["no result line", { no_result: true }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, /^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 3/, null],
+    ["a last line whose type is not result", { type: "assistant" }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+  ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note), T);
 
   // The session's wall clock is 1 s and its agent would sleep 60 s, past this
   // bound and the test's. The bound allows a boot for each machine the job
@@ -405,16 +415,47 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 60_000 }, { wall_s: 1 });
     const t0 = Date.now();
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:/);
+    expect(w.result.note).not.toContain("outlived successful result");
+    expect(w.log.some((l) => /session failed: timed out after 1 s, no result line/.test(l))).toBe(true);
     const machines = 1 + w.log.filter((l) => /^runner: the probe (passed|failed|could not run)/.test(l)).length;
     expect(Date.now() - t0).toBeLessThan(8_000 + machines * BOOT);
+  }, T);
+
+  test("model: a background child holding stdout open after a successful result is logged as outliving it [local]", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "all tests passed", num_turns: 11, hold_stdout_ms: 60_000 }, { wall_s: 1 });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\nlast stdout:/);
+    expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, is_error: true, result: "Failed to authenticate" });
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "Failed to authenticate" });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\n\nFailed to authenticate\n\nlast stdout:/);
+    expect(w.log.some((l) => /session failed: is_error;/.test(l))).toBe(true);
+  }, T);
+
+  test("model: failed session stdout tail redacts the model token in both runner log and job note [local]", async () => {
+    const w = await world();
+    const token = "model-token-for-tests";
+    const b64 = Buffer.from(token).toString("base64");
+    w.grant("build", { no_result: true, exit: 2, lines: ["harmless line", `leaked=${token}`, `encoded=${b64}`] });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", leak: false });
+    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n\[redacted\]$/);
+    expect(w.result.note).not.toContain(token);
+    expect(w.result.note).not.toContain(b64);
+    for (const line of w.log) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(b64);
+    }
+    expect(w.log.some((l) => l.includes("[redacted]") && l.includes("exit code 2"))).toBe(true);
   }, T);
 
   test("model: the change is over the byte limit", async () => {
@@ -451,7 +492,7 @@ describe("failed_step", () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n", "y.txt": "y\n" }, result: "two files" }, { max_files: 1 });
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "two files" });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 2 files and 4 bytes\n\ntwo files" });
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
@@ -718,7 +759,7 @@ describe("a review", () => {
     writeFileSync(outside, "{\"verdict\":\"approve\",\"findings\":[]}");
     w.grant("review", { links: { "../job/review.json": outside }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("judges the diff from where the branch left main, however far main has moved", async () => {
@@ -735,7 +776,7 @@ describe("a review", () => {
     const { w, head } = await reviewWorld();
     w.grant("review", { show: "job" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    const files = JSON.parse(w.result.note!) as Record<string, string>;
+    const files = JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as Record<string, string>;
     expect(Object.keys(files)).toEqual(["diff.patch", "ticket.md"]);
     expect(files["diff.patch"]!.trimEnd()).toBe(git(w.origin, "-c", "core.quotePath=false", "diff", w.main_sha, head));
     expect(files["ticket.md"]).toBe("# T12: Add a feature\n\nThe body.\n");
@@ -746,7 +787,7 @@ describe("a review", () => {
     const review = JSON.stringify({ verdict: "approve", findings: [] });
     w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("whose findings file is a directory is a failed session, and the directory is not copied [local]", async () => {
@@ -755,7 +796,7 @@ describe("a review", () => {
     const grant = w.grant("review", { write: { "../job/review.json/inside": "x" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     const sandboxes = watched(local(w), { copiedOut: (to) => void copied.push(readdirSync(to)) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal)))
-      .toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+      .toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
     expect(copied).toEqual([[]]);
   }, T);
 
@@ -804,7 +845,7 @@ function asPassed<E extends Record<string, string> | string[]>(env: E, platform:
 }
 
 describe("what the agent sees", () => {
-  const listing = (w: World) => JSON.parse(w.result.note!) as { tree: string[]; job: string[]; env: string[] };
+  const listing = (w: World) => JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as { tree: string[]; job: string[]; env: string[] };
 
   test("only on macOS, and only the one variable macOS adds itself, is left out of the environment compared", () => {
     const seen = { HOME: "/h", [DARWIN_ADDS]: "0x1F7:0x0:0x52" };
@@ -1297,7 +1338,9 @@ describe("the model account", () => {
     w.grant(kind === "build" ? "review" : "build", { write: { "x.txt": "x\n" } }, { head_at_lease: head, pr_number: 57 });
     await w.run({ until: waitFor(() => w.limitedFlags.length > 1).then(() => new Promise((r) => setTimeout(r, 1_500))) });
     expect(w.reports).toHaveLength(1);
-    expect(w.result).toMatchObject({ failed_step: "account", note: "limit reached, resets at 5pm" });
+    expect(w.result).toMatchObject({ failed_step: "account" });
+    expect(w.result.note).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 3\n\nlimit reached, resets at 5pm\n\nlast stdout:/);
+    expect(w.result.note!.slice(0, 500)).toContain("limit reached, resets at 5pm");
     expect(probes(w, "failed")).toBe(1);
     // One limited request, then the pause: no tight loop, and the offered job is not run.
     expect(w.limitedFlags).toEqual([false, true]);
@@ -1917,7 +1960,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     const w = await world();
     w.grant("build", { write: { "src/a.ts": "a".repeat(1000) }, result: "edited a" });
     const { result } = await limaJob(w, cut);
-    expect(result).toMatchObject({ pushed: null, failed_step: "model", note: "edited a" });
+    expect(result).toMatchObject({ pushed: null, failed_step: "model", note: "model: tar: an entry's data runs past the end of the archive\n\nedited a" });
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
@@ -1926,7 +1969,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
     w.grant("review", { job: { "review.json": "{}" }, result: "reviewed" }, { head_at_lease: head, pr_number: 57 });
     const { result, bounds } = await limaJob(w, cut);
-    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "reviewed" });
+    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nreviewed" });
     // review.json is fetched under a bound near its own limit, not the whole-archive one.
     expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
   }, T);
@@ -2084,5 +2127,437 @@ describe("runner report 4xx finality (#203)", () => {
     }
     expect(reportCalls).toBe(2);
     expect(logs.some((l) => l.includes("report accepted"))).toBe(true);
+  }, T);
+});
+
+describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut stdout tail", () => {
+  // Wraps LocalSandboxes so copyOut streams through tarOut() with a tight archive
+  // bound, matching LimaSandbox's copyOut path without needing a VM.
+  function tarBoundedSandboxes(w: World, maxArchive: number): Sandboxes {
+    const inner = local(w).sandboxes;
+    return {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root, dirs) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+          async copyOut(from: string, to: string, keep: Keep): Promise<void> {
+            const archive = execFileSync("sh", ["-c", tarOut(from, keep.prune ?? [], keep.prunePaths ?? [])], {
+              maxBuffer: maxArchive * 4,
+            });
+            if (archive.length > maxArchive) {
+              throw new Error(`copyOut: archive exceeded ${maxArchive} bytes (${archive.length})`);
+            }
+            const entries = unpackTar(archive).filter((e) => e.path !== ".");
+            await writeTree(entries, to, keep);
+          },
+        };
+      },
+    };
+  }
+
+  function addBaseFiles(w: World, files: Record<string, string>, forcePaths: readonly string[] = []): void {
+    const tmp = tempDir("seed-");
+    execFileSync("git", ["clone", "-q", w.origin, tmp]);
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+      writeFileSync(join(tmp, rel), text);
+    }
+    execFileSync("git", ["-C", tmp, "add", "-A"]);
+    for (const p of forcePaths) execFileSync("git", ["-C", tmp, "add", "-f", p]);
+    execFileSync("git", ["-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base files"]);
+    execFileSync("git", ["-C", tmp, "push", "-q", "origin", "HEAD:main"]);
+    w.main_sha = execFileSync("git", ["-C", w.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  }
+
+  test("prunes ignored untracked dir larger than archive bound and yields the right change [local]", async () => {
+    const w = await world();
+    addBaseFiles(w, { ".gitignore": "node_modules/\n", "src/app.ts": "export const v = 1;\n" });
+    const g = w.grant("build", {
+      write: { "src/app.ts": "export const v = 2;\n" },
+      write_pad: { "node_modules/big.bin": 200_000 },
+      result: "updated app",
+    });
+    const { config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarBoundedSandboxes(w, 64 * 1024),
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    expect("pushed" in res && res.pushed).toMatch(/^[0-9a-f]{40}$/);
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/app.ts`], { encoding: "utf8" })).toBe("export const v = 2;\n");
+    const tree = execFileSync("git", ["-C", w.origin, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" }).trim().split("\n");
+    expect(tree.some((p) => p.startsWith("node_modules"))).toBe(false);
+  }, T);
+
+  test("keeps tracked files under ignored patterns while pruning untracked ignored siblings [local]", async () => {
+    const w = await world();
+    addBaseFiles(
+      w,
+      { ".gitignore": "dist/\n*.log\n", "dist/keep.txt": "v1\n", "tracked.log": "l1\n" },
+      ["dist/keep.txt", "tracked.log"],
+    );
+    const g = w.grant("build", {
+      write: { "dist/keep.txt": "v2\n", "tracked.log": "l2\n" },
+      write_pad: { "dist/big.bin": 200_000 },
+      result: "updated tracked ignored files",
+    });
+    const { config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarBoundedSandboxes(w, 64 * 1024),
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:dist/keep.txt`], { encoding: "utf8" })).toBe("v2\n");
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:tracked.log`], { encoding: "utf8" })).toBe("l2\n");
+    const tree = execFileSync("git", ["-C", w.origin, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" }).trim().split("\n");
+    expect(tree).not.toContain("dist/big.bin");
+  }, T);
+
+  test("guest rewriting .gitignore to ignore everything loses nothing tracked [local]", async () => {
+    const w = await world();
+    addBaseFiles(w, { ".gitignore": "node_modules/\n", "src/tracked.ts": "old\n" });
+    const g = w.grant("build", {
+      write: { ".gitignore": "*\n", "src/tracked.ts": "new\n" },
+      result: "rewrote gitignore",
+    });
+    const { config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarBoundedSandboxes(w, 64 * 1024),
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/tracked.ts`], { encoding: "utf8" })).toBe("new\n");
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:.gitignore`], { encoding: "utf8" })).toBe("*\n");
+  }, T);
+
+  test("new untracked unignored file is still copied out and committed [local]", async () => {
+    const w = await world();
+    addBaseFiles(w, { ".gitignore": "node_modules/\n" });
+    const g = w.grant("build", {
+      write: { "src/brand-new.ts": "export const fresh = true;\n" },
+      write_pad: { "node_modules/big.bin": 200_000 },
+      result: "added new file",
+    });
+    const { config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarBoundedSandboxes(w, 64 * 1024),
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/brand-new.ts`], { encoding: "utf8" })).toBe("export const fresh = true;\n");
+  }, T);
+
+  test("failing copyOut logs its scrubbed StepFailed message and puts it at the start of the note [local]", async () => {
+    const w = await world();
+    const secret = "sk-ant-oat01-copyout-secret-token-1234567890";
+    const g = w.grant("build", {
+      write: { "a.txt": "changed\n" },
+      result: "All done, tests pass!",
+    });
+    const { sandboxes: inner, config } = local(w);
+    const failingSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root, dirs) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+          copyOut: () => Promise.reject(new Error("copyOut: tar in the sandbox failed (exit 141)")),
+        };
+      },
+    };
+    const logs: string[] = [];
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: failingSandboxes,
+      modelToken: secret,
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (l) => void logs.push(l),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((l) => l.includes("step failed:") && l.includes("copyOut: tar in the sandbox failed (exit 141)"))).toBe(true);
+    expect(logs.join("\n")).not.toContain(secret);
+    expect(res.note).toMatch(/^model: copyOut: tar in the sandbox failed \(exit 141\)/);
+    expect(res.note).toContain("All done, tests pass!");
+    expect(res.note).not.toContain(secret);
+  }, T);
+
+  test("stdout over 4 MiB drops the cut first line so an encoded token across the cut never reaches the note or log [local]", async () => {
+    const w = await world();
+    const token = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQ";
+    const b64 = Buffer.from(token).toString("base64");
+    // Place the base64-encoded token so STDOUT_KEEP cuts ~6% into it, leaving ~94%
+    // of the encoded token in the cut first line if it were not dropped, followed by
+    // only 2 lines so the cut line would be in scrubbedTail's last-5-lines window.
+    const cutLine = `prefix-${b64}`;
+    const afterBytes = STDOUT_KEEP - Math.floor(b64.length * 0.94);
+    const g = w.grant("build", {
+      exit: 1,
+      no_result: true,
+      stdout_cut: { cut_line: cutLine, after_bytes: afterBytes },
+      lines: ["tail-after-cut-ok"],
+    });
+    const { sandboxes, config } = local(w);
+    const logs: string[] = [];
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes,
+      modelToken: token,
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (l) => void logs.push(l),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(res.note).toContain("tail-after-cut-ok");
+    const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
+    // No 16-char slice of the base64-encoded token appears anywhere in the note or log.
+    for (let i = 0; i + 16 <= b64.length; i += 16) {
+      expect(combined).not.toContain(b64.slice(i, i + 16));
+    }
+  }, T);
+
+  test("prepending a StepFailed reason never truncates an encoded model token past sealed() [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
+    const token = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQ";
+    const b64 = Buffer.from(token).toString("base64");
+    // Place b64 at the very end of a 2000-char note so prepending "model: review.json is invalid\n\n"
+    // would slice off the tail of b64 if holdsToken were not checked before slicing.
+    const note = `${"x".repeat(2000 - b64.length)}${b64}`;
+    const g = w.grant("review", { result: note }, { head_at_lease: head, pr_number: 57 });
+    const { sandboxes, config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes,
+      modelToken: token,
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.leak).toBe(true);
+    expect(res.note).toBe(LEAK_NOTE);
+    expect(res.failed_step).toBe("model");
+  }, T);
+
+  test("a failing listDirs falls back to copyOut so valid archives still succeed [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/ok.ts": "export const ok = 1;\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const listFailingSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: (from, to, keep, max) => s.copyOut(from, to, keep, max),
+          exec: (argv, opts) => s.exec(argv, opts),
+          listDirs: () => Promise.reject(new Error("ssh: more than 1048576 bytes of output")),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: listFailingSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.failed_step).toBeNull();
+    const sha = "pushed" in res ? res.pushed! : "";
+    expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/ok.ts`], { encoding: "utf8" })).toBe("export const ok = 1;\n");
+  }, T);
+
+  test("arbitrary subprocess error text in StepFailed is not persisted to log or note [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const freeformSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error("untrusted subprocess stderr: secret-path=/tmp/foo\nline2")),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: freeformSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: step error"))).toBe(true);
+    expect(res.note).toContain("model: step error");
+    const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
+    expect(combined).not.toContain("untrusted subprocess stderr");
+    expect(combined).not.toContain("/tmp/foo");
+  }, T);
+
+  test("Lima archive size-limit error (ssh: output exceeds N bytes) is preserved in log and note [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const oversizedSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error("ssh: output exceeds 268435456 bytes")),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: oversizedSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: ssh: output exceeds 268435456 bytes"))).toBe(true);
+    expect(res.note).toContain("model: ssh: output exceeds 268435456 bytes");
+  }, T);
+
+  test("known tar: errors with guest-provided archive text emit only fixed labels (never guest text) [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const tarSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error('tar: unsafe path "../../guest-injected-payload"')),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: tarSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: tar: unsafe path"))).toBe(true);
+    expect(res.note).toMatch(/^model: tar: unsafe path\n\n/);
+    const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
+    expect(combined).not.toContain("guest-injected-payload");
   }, T);
 });

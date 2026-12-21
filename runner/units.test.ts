@@ -243,6 +243,80 @@ describe("runAgent", () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
     for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
   });
+
+  test("failed sessions record the failed condition, duration, turns, outlived result, and redacted stdout tail (#243)", async () => {
+    const secret = "sk-ant-oat01-unit-test-secret-token-9876543210";
+    const ranWith = (run: ExecResult, wallMs = 5_000) => runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, secret, wallMs);
+
+    const ok = await ranWith({ code: 0, timedOut: false, stdout: line() });
+    expect(ok.ok).toBe(true);
+    expect(ok.failure).toBeNull();
+    expect(ok.note).toBe("r");
+
+    // 1. Timed out without finishing (no result line).
+    const timedOut = await ranWith({ code: null, timedOut: true, stdout: '{"type":"system","subtype":"init"}\n' }, 2_700_000);
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.failure).toMatch(/^session failed: timed out after 2700 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n/);
+    expect(timedOut.failure).not.toContain("outlived successful result");
+    expect(timedOut.note).toBe(timedOut.failure);
+
+    // 2. Timed out after printing a successful result (process outlived result).
+    const outlived = await ranWith({ code: 0, timedOut: true, stdout: `${line({ result: "all good", num_turns: 12 })}\n` }, 2_700_000);
+    expect(outlived.ok).toBe(false);
+    expect(outlived.failure).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\); duration \d+\.\ds; turns 12\nlast stdout:\n/);
+    expect(outlived.note).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\); duration \d+\.\ds; turns 12\n\nall good\n\nlast stdout:\n/);
+
+    // 3. Non-zero exit code.
+    const exited = await ranWith({ code: 17, timedOut: false, stdout: `${line({ result: "boom", num_turns: 4 })}\n` });
+    expect(exited.ok).toBe(false);
+    expect(exited.failure).toMatch(/^session failed: exit code 17 \(after successful result\); duration \d+\.\ds; turns 4\n/);
+    expect(exited.note).toContain("\n\nboom\n\nlast stdout:\n");
+
+    // 4. Error subtype.
+    const subtype = await ranWith({ code: 0, timedOut: false, stdout: `${line({ subtype: "error_max_turns", result: "out of turns", num_turns: 150 })}\n` });
+    expect(subtype.ok).toBe(false);
+    expect(subtype.failure).toMatch(/^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 150\n/);
+    expect(subtype.note).toContain("\n\nout of turns\n\nlast stdout:\n");
+
+    // 5. is_error: true with subtype: "success"; model message stays within 500 chars for account alerts.
+    const resetMsg = "Usage limit reached. Your limit will reset at 7pm (UTC).";
+    const noisyStdout = `${Array.from({ length: 6 }, (_, i) => `stdout-line-${i}-${"x".repeat(150)}`).join("\n")}\n${line({ is_error: true, result: resetMsg, num_turns: 1 })}\n`;
+    const isErr = await ranWith({ code: 0, timedOut: false, stdout: noisyStdout });
+    expect(isErr.ok).toBe(false);
+    expect(isErr.failure).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 1\n/);
+    expect(isErr.note?.slice(0, 500)).toContain(resetMsg);
+    expect(isErr.note).toContain("\n\nlast stdout:\n");
+
+    // 6. No result line + trailing output after an earlier successful result.
+    const trailing = await ranWith({ code: 0, timedOut: false, stdout: `${line({ num_turns: 7 })}\n{"type":"system","subtype":"status"}\n` });
+    expect(trailing.ok).toBe(false);
+    expect(trailing.failure).toMatch(/^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 7\n/);
+
+    // 7. Secret redaction in stdout tail (raw, base64, split across >5 lines, and across 160-char truncation).
+    const b64 = Buffer.from(secret).toString("base64");
+    const leakRaw = await ranWith({ code: 1, timedOut: false, stdout: `normal line\nsecret=${secret}\nb64=${b64}\n` });
+    expect(leakRaw.failure).toContain("last stdout:\n[redacted]");
+    expect(leakRaw.failure).not.toContain(secret);
+    expect(leakRaw.failure).not.toContain(b64);
+    expect(leakRaw.note).not.toContain(secret);
+    expect(leakRaw.note).not.toContain(b64);
+
+    // Base64 token wrapped across 6 lines so line 1 is outside the 5-line tail.
+    const chunks = Array.from({ length: 6 }, (_, i) => b64.slice(i * 11, (i + 1) * 11));
+    const wrapped = await ranWith({ code: 1, timedOut: false, stdout: `${chunks.join("\n")}\n` });
+    expect(wrapped.failure).toContain("last stdout:\n[redacted]");
+    for (const c of chunks) if (c.length > 0) expect(wrapped.failure).not.toContain(c);
+    for (const c of chunks) if (c.length > 0) expect(wrapped.note).not.toContain(c);
+
+    // Base64 token straddling the 160-char line truncation boundary.
+    const straddle = await ranWith({ code: 1, timedOut: false, stdout: `${"a".repeat(150)}${b64}\n` });
+    expect(straddle.failure).toContain("last stdout:\n[redacted]");
+    expect(straddle.failure).not.toContain(b64.slice(0, 10));
+    expect(straddle.note).not.toContain(b64.slice(0, 10));
+  });
 });
 
 describe("sleep", () => {
@@ -751,5 +825,39 @@ describe("Git.clone neutralizes in-tree .gitattributes (#204)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("StdoutTail drops the cut first line when trimmed (#243)", () => {
+  test("keeps all output below limit and drops the partial first line once trimmed", async () => {
+    const { StdoutTail } = await import("./sandbox.ts");
+    const under = new StdoutTail(32);
+    under.push(Buffer.from("line1\nline2\n"));
+    expect(under.finish()).toBe("line1\nline2\n");
+
+    const trimmed = new StdoutTail(20);
+    trimmed.push(Buffer.from("SECRET_ENCODED_TOKEN\n"));
+    trimmed.push(Buffer.from("after-cut\n"));
+    // Last 20 bytes start inside SECRET_ENCODED_TOKEN; the cut line is dropped.
+    expect(trimmed.finish()).toBe("after-cut\n");
+
+    const noNewline = new StdoutTail(10);
+    noNewline.push(Buffer.from("0123456789abcdef"));
+    expect(noNewline.finish()).toBe("");
+  });
+
+  test("retains a complete result line starting exactly at the trim boundary", async () => {
+    const { StdoutTail } = await import("./sandbox.ts");
+    const resultLine = `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" })}\n`;
+    // Single-chunk trim falling right after '\n'.
+    const exactSingle = new StdoutTail(resultLine.length);
+    exactSingle.push(Buffer.from(`prefix-before-boundary\n${resultLine}`));
+    expect(exactSingle.finish()).toBe(resultLine);
+
+    // Multi-chunk trim where a dropped whole chunk ends with '\n'.
+    const exactMulti = new StdoutTail(resultLine.length);
+    exactMulti.push(Buffer.from("prefix-before-boundary\n"));
+    exactMulti.push(Buffer.from(resultLine));
+    expect(exactMulti.finish()).toBe(resultLine);
   });
 });

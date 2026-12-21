@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 
 interface Script {
   write?: Record<string, string>; // files in the tree
+  write_pad?: Record<string, number>; // write files filled with this many bytes
   remove?: string[];
   job?: Record<string, string>; // files in the job directory, `../job`
   job_pad?: number; // spaces appended to each of those, past what an argument can hold
@@ -32,7 +33,14 @@ interface Script {
   no_result?: boolean;
   type?: string; // the result line's `type`
   usage?: object;
+  num_turns?: number;
+  lines?: string[]; // extra stdout lines printed before the result line
+  // Emit a large stdout stream: `before` bytes, then `cut_line`, then `\n`,
+  // then `after_bytes` of filler lines (`x...\n`), so a test can place a line
+  // right across the STDOUT_KEEP cut boundary.
+  stdout_cut?: { cut_line: string; after_bytes: number };
   after?: string; // a line printed after the result line
+  hold_stdout_ms?: number; // spawn a background child holding stdout open after the result line
 }
 
 const argv = process.argv.slice(2);
@@ -48,6 +56,10 @@ if (script.pidfile !== undefined) writeFileSync(script.pidfile, String(process.p
 for (const [path, text] of Object.entries(script.write ?? {})) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
+}
+for (const [path, bytes] of Object.entries(script.write_pad ?? {})) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, Buffer.alloc(bytes, "a"));
 }
 for (const path of script.remove ?? []) rmSync(path, { recursive: true });
 for (const [name, text] of Object.entries(script.job ?? {})) {
@@ -82,13 +94,38 @@ if (script.show === "env") {
 }
 if (script.show === "job") result = JSON.stringify(Object.fromEntries(walk(job).map((f) => [f, readFileSync(join(job, f), "utf8")])));
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
+if (script.stdout_cut !== undefined) {
+  const write = (s: string) => new Promise<void>((resolve) => {
+    if (process.stdout.write(s)) resolve();
+    else process.stdout.once("drain", resolve);
+  });
+  await write(`${script.stdout_cut.cut_line}\n`);
+  const chunk = "p".repeat(65_536);
+  let rem = Math.max(0, script.stdout_cut.after_bytes - 1);
+  while (rem > 0) {
+    const n = Math.min(rem, chunk.length);
+    await write(n === chunk.length ? chunk : "p".repeat(n));
+    rem -= n;
+  }
+  await write("\n");
+}
+for (const line of script.lines ?? []) console.log(line);
 if (script.no_result !== true) {
   console.log(JSON.stringify({
-    type: script.type ?? "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: 3,
+    type: script.type ?? "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: script.num_turns ?? 3,
     usage: script.usage ?? { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
   }));
 }
 if (script.after !== undefined) console.log(script.after);
+if (script.hold_stdout_ms !== undefined) {
+  const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${Math.max(0, Math.floor(script.hold_stdout_ms))})`], {
+    stdio: ["ignore", "inherit", "ignore"],
+  });
+  holder.unref();
+}
+if (script.stdout_cut !== undefined) {
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+}
 process.exit(script.exit ?? 0);
 
 // Every way git could run something: hooks, an fsmonitor, a clean filter

@@ -16,8 +16,38 @@ export const run: Exec = (cmd, args, opts = {}) =>
 
 export const LABEL = "com.agentboard2.runner";
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
+export const SANDBOX_REPO = "YangLeoZhao/factory-sandbox";
 const PROBES_REPO = "YangLeoZhao/agent-board-2";
 export const PROBES_STALE_MS = 3 * 60 * 60 * 1000; // probes.yml's 150-minute timeout and 30 minutes' margin
+
+export function checkRehearsalRepo(repo: string): string | null {
+  return repo === SANDBOX_REPO
+    ? null
+    : `e2e: refusing to run the rehearsal against ${repo} (only ${SANDBOX_REPO} is allowed); the rehearsal is retired until a sandbox deployment exists again`;
+}
+
+// Also verify the live Worker's GET /factory repo so a sandbox checkout pointed at a non-sandbox
+// FACTORY_URL refuses before any scenario or owner mutation; fails closed if unverified (#240).
+export async function checkDeployedRepo(
+  owner: Pick<Owner, "info">,
+): Promise<{ readonly refuse: string | null; readonly commit: string | null }> {
+  let info: { readonly repo: string | null; readonly commit: string | null };
+  try {
+    info = await owner.info();
+  } catch (e) {
+    return {
+      refuse: `e2e: could not verify the Worker's repo from GET /factory (${(e as Error).message}); refusing to run the rehearsal (only ${SANDBOX_REPO} is allowed)`,
+      commit: null,
+    };
+  }
+  if (info.repo === null || info.repo === "") {
+    return {
+      refuse: `e2e: GET /factory did not report a repo; refusing to run the rehearsal (only ${SANDBOX_REPO} is allowed)`,
+      commit: info.commit,
+    };
+  }
+  return { refuse: checkRehearsalRepo(info.repo), commit: info.commit };
+}
 
 export interface RealOptions {
   readonly url: string; // the Worker
@@ -40,6 +70,8 @@ export class RealWorld implements World {
   private readonly exec: Exec;
 
   constructor(o: RealOptions) {
+    const refused = checkRehearsalRepo(o.repo);
+    if (refused !== null) throw new Error(refused);
     this.o = o;
     this.exec = o.exec ?? run;
     this.configText = o.configText;
