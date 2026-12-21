@@ -88,12 +88,14 @@ async function sandbox() {
   return s;
 }
 
-test("exec keeps the last STDOUT_KEEP bytes of output", async () => {
+test("exec keeps the last STDOUT_KEEP bytes of output and drops a cut first line", async () => {
   const s = await sandbox();
-  const r = await s.exec([process.execPath, "-e", `process.stdout.write("x".repeat(${STDOUT_KEEP} + 10) + "end")`], { cwd: s.work, env: {}, timeoutMs: 60_000 });
+  const tail = `${"y".repeat(STDOUT_KEEP - 20)}end`;
+  const r = await s.exec([process.execPath, "-e", `process.stdout.write("x".repeat(100) + "\\n" + "${"y".repeat(100)}".repeat(${Math.floor((STDOUT_KEEP - 20) / 100)}) + "y".repeat(${(STDOUT_KEEP - 20) % 100}) + "end")`], { cwd: s.work, env: {}, timeoutMs: 60_000 });
   expect(r).toMatchObject({ code: 0, timedOut: false });
-  expect(r.stdout.length).toBe(STDOUT_KEEP);
-  expect(r.stdout.endsWith("xend")).toBe(true);
+  expect(r.stdout.length).toBeLessThanOrEqual(STDOUT_KEEP);
+  expect(r.stdout).toBe(tail);
+  expect(r.stdout.endsWith("yend")).toBe(true);
 });
 
 test("exec says when the wall clock ended a command", async () => {
