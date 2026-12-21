@@ -66,13 +66,14 @@ export interface Sandboxes {
 
 export const STDOUT_KEEP = 4 << 20;
 
-// Keeps the last `limit` bytes of a process's stdout. When trimming occurred,
-// finish() drops the cut first line (up to and including the first `\n`) so no
-// downstream reader sees a partial line or partial encoded token across the cut.
+// Keeps the last `limit` bytes of a process's stdout. When trimming cuts
+// inside a line (the byte immediately before the retained window is not `\n`),
+// finish() drops that cut first line (up to and including the first `\n`) so
+// no downstream reader sees a partial line or partial encoded token.
 export class StdoutTail {
   private readonly chunks: Buffer[] = [];
   private bytes = 0;
-  private trimmed = false;
+  private cutFirstLine = false;
   private readonly limit: number;
 
   constructor(limit: number = STDOUT_KEEP) {
@@ -84,21 +85,25 @@ export class StdoutTail {
     this.chunks.push(chunk);
     this.bytes += chunk.length;
     if (this.bytes > this.limit) {
-      this.trimmed = true;
+      let lastDropped = -1;
       while (this.chunks.length > 1 && this.bytes - this.chunks[0]!.length >= this.limit) {
-        this.bytes -= this.chunks.shift()!.length;
+        const dropped = this.chunks.shift()!;
+        this.bytes -= dropped.length;
+        lastDropped = dropped[dropped.length - 1]!;
       }
       if (this.bytes > this.limit) {
         const excess = this.bytes - this.limit;
+        lastDropped = this.chunks[0]![excess - 1]!;
         this.chunks[0] = this.chunks[0]!.subarray(excess);
         this.bytes = this.limit;
       }
+      this.cutFirstLine = lastDropped !== 0x0a;
     }
   }
 
   finish(): string {
     const buf = Buffer.concat(this.chunks, this.bytes);
-    if (!this.trimmed) return buf.toString("utf8");
+    if (!this.cutFirstLine) return buf.toString("utf8");
     const nl = buf.indexOf(0x0a);
     return nl === -1 ? "" : buf.subarray(nl + 1).toString("utf8");
   }

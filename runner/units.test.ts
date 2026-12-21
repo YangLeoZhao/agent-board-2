@@ -845,4 +845,19 @@ describe("StdoutTail drops the cut first line when trimmed (#243)", () => {
     noNewline.push(Buffer.from("0123456789abcdef"));
     expect(noNewline.finish()).toBe("");
   });
+
+  test("retains a complete result line starting exactly at the trim boundary", async () => {
+    const { StdoutTail } = await import("./sandbox.ts");
+    const resultLine = `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" })}\n`;
+    // Single-chunk trim falling right after '\n'.
+    const exactSingle = new StdoutTail(resultLine.length);
+    exactSingle.push(Buffer.from(`prefix-before-boundary\n${resultLine}`));
+    expect(exactSingle.finish()).toBe(resultLine);
+
+    // Multi-chunk trim where a dropped whole chunk ends with '\n'.
+    const exactMulti = new StdoutTail(resultLine.length);
+    exactMulti.push(Buffer.from("prefix-before-boundary\n"));
+    exactMulti.push(Buffer.from(resultLine));
+    expect(exactMulti.finish()).toBe(resultLine);
+  });
 });

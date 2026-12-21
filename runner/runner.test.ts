@@ -2438,4 +2438,46 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     const sha = "pushed" in res ? res.pushed! : "";
     expect(execFileSync("git", ["-C", w.origin, "show", `${sha}:src/ok.ts`], { encoding: "utf8" })).toBe("export const ok = 1;\n");
   }, T);
+
+  test("arbitrary subprocess error text in StepFailed is not persisted to log or note [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const freeformSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error("untrusted subprocess stderr: secret-path=/tmp/foo\nline2")),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: freeformSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: step error"))).toBe(true);
+    expect(res.note).toContain("model: step error");
+    const combined = `${res.note ?? ""}\n${logs.join("\n")}`;
+    expect(combined).not.toContain("untrusted subprocess stderr");
+    expect(combined).not.toContain("/tmp/foo");
+  }, T);
 });

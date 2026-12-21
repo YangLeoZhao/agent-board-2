@@ -65,6 +65,7 @@ class StepFailed extends Error {
   readonly outcome: Outcome | null;
   readonly leak: boolean;
   readonly keepNote: boolean;
+  readonly rawCause: unknown;
 
   constructor(
     step: BuildFailedStep,
@@ -78,16 +79,59 @@ class StepFailed extends Error {
     this.outcome = outcome;
     this.leak = leak;
     this.keepNote = keepNote;
+    this.rawCause = cause;
   }
 }
+
+const STEP_REASON_MAX = 200;
+const RUNNER_OWNED_PREFIXES = [
+  "copyOut:",
+  "tar:",
+  "listDirs:",
+  "the session ",
+  "the token ",
+  "the change ",
+  "review.json ",
+  "the lease ",
+  "prompt ",
+  "sandbox destroyed",
+  "the sandbox's ",
+  "more than ",
+  "no answer in ",
+] as const;
 
 function jobSecrets(d: JobDeps): string[] {
   return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
 }
 
-function scrubStepMessage(d: JobDeps, message: string): string {
-  const cleaned = scrubSecrets(message, jobSecrets(d));
-  return holdsToken(cleaned, d.modelToken) ? "[redacted]" : cleaned;
+function classifyStepCause(e: StepFailed): string {
+  const raw = e.rawCause instanceof Error ? e.rawCause.message : String(e.rawCause);
+  const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
+
+  // Runner-owned git errors: keep only bounded runner-generated reasons, never arbitrary git stderr.
+  const gitMatch = /^git ([a-z-]+): (.*)$/.exec(oneLine);
+  if (gitMatch !== null) {
+    const [, subcmd, detail] = gitMatch;
+    if (/^(aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/.test(detail!)) {
+      return `${e.step}: git ${subcmd}: ${detail}`;
+    }
+    return `${e.step}: git ${subcmd} failed`;
+  }
+
+  if (RUNNER_OWNED_PREFIXES.some((p) => oneLine.startsWith(p))) {
+    return `${e.step}: ${oneLine}`.slice(0, STEP_REASON_MAX);
+  }
+
+  const code = e.rawCause instanceof Error && "code" in e.rawCause && typeof e.rawCause.code === "string"
+    ? e.rawCause.code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)
+    : "";
+  return code !== "" ? `${e.step}: step error (${code})` : `${e.step}: step error`;
+}
+
+function formatStepReason(d: JobDeps, e: StepFailed): string {
+  const classified = classifyStepCause(e);
+  const cleaned = scrubSecrets(classified, jobSecrets(d));
+  return holdsToken(cleaned, d.modelToken) ? `${e.step}: [redacted]` : cleaned;
 }
 
 function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome | null {
@@ -258,7 +302,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    const reason = scrubStepMessage(d, e.message);
+    const reason = formatStepReason(d, e);
     d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
     return {
       ...buildResult(inputs, null, null, outcomeWithStepReason(d, e, reason)),
@@ -302,7 +346,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
     if (e.step === "push" || e.step === "workflow") throw e; // a review pushes nothing
-    const reason = scrubStepMessage(d, e.message);
+    const reason = formatStepReason(d, e);
     d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
     const outcome = outcomeWithStepReason(d, e, reason);
     return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome?.note ?? null, usage: outcome?.usage ?? null, leak: false };
