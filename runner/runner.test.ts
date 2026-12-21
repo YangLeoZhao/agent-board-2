@@ -1,72 +1,19 @@
 // The runner end to end: `main` against local git repositories, a fake server
-// and the scripted agent. No model and no network.
+// and the scripted agent. No model and no network. Split across runner.test.ts,
+// runner-account.test.ts, and runner-lease.test.ts so CI shards run them side by side (#248).
 
 import { execFileSync } from "node:child_process";
-import { getEventListeners } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { parseConfig } from "../core/config.ts";
-import { isSealedLeak } from "../core/step.ts";
-import { holdsToken, LEAK_NOTE, readToken } from "./account.ts";
+import type { Config } from "../core/types.ts";
+import { LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
-import { AUTHOR } from "./git.ts";
-import type { Config, LeaseGrant } from "../core/types.ts";
-import { isWorkflowPushRefusal, LeaseLost, MARKERS_NOTE, REVIEW_MAX, runJob, WORKFLOW_NOTE, type JobDeps } from "./job.ts";
-import { main, runOnce } from "./main.ts";
-import { HttpServer } from "./server.ts";
-import { LocalSandboxes, type ExecResult, type Sandbox, type Sandboxes } from "./sandbox.ts";
-import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, type RunCmd } from "./sandbox-lima.ts";
-import { packTar } from "./tar.ts";
-import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, PROBE_PASSES, REPO, world, world as makeWorld, type World } from "./test/world.ts";
+import { MARKERS_NOTE, REVIEW_MAX, runJob } from "./job.ts";
+import { STDOUT_KEEP, type Keep } from "./sandbox.ts";
+import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
-
-// A Lima job spends most of its time booting the machine (~24s on
-// Leo's Mac, measured by lima-check); the local sandbox starts at
-// once. Whole-job time bounds allow for the boot when the suite runs
-// against Lima. What the bounds assert is unchanged: the wall clock
-// kills the session, a lost lease kills the sandbox within one
-// heartbeat of the reply, the report is retried until answered.
-const LIMA = process.env.RUNNER_SANDBOX === "lima";
-const BOOT = LIMA ? 40_000 : 0;
-// A test about the local sandbox's own processes, directories or environment
-// runs with it whichever sandbox the suite is given: under Lima those live in
-// the guest, and lima.test.ts and scripts/lima-check assert them there. Its
-// name ends in LOCAL_MARK, which CI selects to run it with RUNNER_SANDBOX=lima.
-const LOCAL_MARK = "[local]";
-function forcesLocal(): void {
-  const name = expect.getState().currentTestName ?? "";
-  if (!name.endsWith(LOCAL_MARK)) throw new Error(`forces the local sandbox, so its name must end in ${LOCAL_MARK}: ${name}`);
-}
-function runLocal(w: World, opts: Omit<NonNullable<Parameters<World["run"]>[0]>, "env"> = {}): Promise<number> {
-  forcesLocal();
-  return w.run({ ...opts, env: { RUNNER_UNSAFE_LOCAL: "1" } });
-}
-const T = 30_000 + BOOT;
-const BRANCH = "factory/T12-1";
-
-// Author, committer, parents and the whole message of a pushed commit.
-function commitOf(w: World, sha: string) {
-  const [author, committer, parents, message] = git(w.origin, "log", "-1", "--format=%an <%ae>%x00%cn <%ce>%x00%P%x00%B", sha).split("\0");
-  return { author, committer, parents: parents!.split(" "), message };
-}
-
-const FACTORY = `${AUTHOR.name} <${AUTHOR.email}>`;
-const MESSAGE = "T12: Add a feature\n\nTicket: T12\nJob: J40";
-
-const show = (w: World, sha: string, path: string) => git(w.origin, "show", `${sha}:${path}`);
-
-const basic = (token: string) => `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-// The Authorization header of every request to the git server whose URL names `service`.
-const gitAuth = (w: World, service: string) => w.gitHttp.requests.filter((r) => r.url.includes(service)).map((r) => r.auth);
-
-// No process of the job and no file of it is left: only the empty sandboxes directory.
-async function nothingLeft(w: World, ...pidfiles: string[]) {
-  for (const f of pidfiles) expect(await dies(Number(readFileSync(f, "utf8"))), f).toBe(true);
-  expect(readdirSync(w.work)).toEqual(["sandboxes"]);
-  expect(readdirSync(join(w.work, "sandboxes"))).toEqual([]);
-}
+import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
 
 describe("a build", () => {
   test("that changes files pushes one commit and reports its SHA and the PR", async () => {
@@ -380,22 +327,32 @@ describe("failed_step", () => {
   }, T);
 
   // The session's output is parsed on the host: one form comes out of a machine.
-  const sessionFails = async (run: (w: World) => Promise<number>, script: object, note: string | null) => {
+  const sessionFails = async (
+    run: (w: World) => Promise<number>,
+    script: object,
+    reason: RegExp,
+    modelNote: string | null,
+  ) => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, ...script });
     await run(w);
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(reason);
+    expect(w.result.note).toMatch(/duration \d+\.\ds; turns (\d+|unknown)/);
+    expect(w.result.note).toContain("last stdout:");
+    if (modelNote !== null) expect(w.result.note).toContain(`\n\n${modelNote}`);
+    expect(w.log.some((l) => /^runner: J\d+: /.test(l) && reason.test(l.replace(/^runner: J\d+: /, "")))).toBe(true);
     expect(w.head(BRANCH)).toBeNull();
   };
   test.each([
-    ["a non-zero exit", { exit: 1, result: "it broke" }, "it broke"],
-  ])("model: %s", (_, script, note) => sessionFails((w) => w.run(), script, note), T);
+    ["a non-zero exit", { exit: 1, result: "it broke" }, /^session failed: exit code 1 \(after successful result\)/, "it broke"],
+  ])("model: %s", (_, script, reason, note) => sessionFails((w) => w.run(), script, reason, note), T);
   test.each([
-    ["an error subtype", { subtype: "error_max_turns", result: "out of turns" }, "out of turns"],
-    ["no result line", { no_result: true }, null],
-    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, null],
-    ["a last line whose type is not result", { type: "assistant" }, null],
-  ])("model: %s [local]", (_, script, note) => sessionFails((w) => runLocal(w), script, note), T);
+    ["an error subtype", { subtype: "error_max_turns", result: "out of turns", num_turns: 42 }, /^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 42/, "out of turns"],
+    ["no result line", { no_result: true }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, /^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 3/, null],
+    ["a last line whose type is not result", { type: "assistant" }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+  ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note), T);
 
   // The session's wall clock is 1 s and its agent would sleep 60 s, past this
   // bound and the test's. The bound allows a boot for each machine the job
@@ -405,16 +362,47 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 60_000 }, { wall_s: 1 });
     const t0 = Date.now();
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:/);
+    expect(w.result.note).not.toContain("outlived successful result");
+    expect(w.log.some((l) => /session failed: timed out after 1 s, no result line/.test(l))).toBe(true);
     const machines = 1 + w.log.filter((l) => /^runner: the probe (passed|failed|could not run)/.test(l)).length;
     expect(Date.now() - t0).toBeLessThan(8_000 + machines * BOOT);
+  }, T);
+
+  test("model: a background child holding stdout open after a successful result is logged as outliving it [local]", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "all tests passed", num_turns: 11, hold_stdout_ms: 60_000 }, { wall_s: 1 });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\nlast stdout:/);
+    expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, is_error: true, result: "Failed to authenticate" });
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "Failed to authenticate" });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\n\nFailed to authenticate\n\nlast stdout:/);
+    expect(w.log.some((l) => /session failed: is_error;/.test(l))).toBe(true);
+  }, T);
+
+  test("model: failed session stdout tail redacts the model token in both runner log and job note [local]", async () => {
+    const w = await world();
+    const token = "model-token-for-tests";
+    const b64 = Buffer.from(token).toString("base64");
+    w.grant("build", { no_result: true, exit: 2, lines: ["harmless line", `leaked=${token}`, `encoded=${b64}`] });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", leak: false });
+    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n\[redacted\]$/);
+    expect(w.result.note).not.toContain(token);
+    expect(w.result.note).not.toContain(b64);
+    for (const line of w.log) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(b64);
+    }
+    expect(w.log.some((l) => l.includes("[redacted]") && l.includes("exit code 2"))).toBe(true);
   }, T);
 
   test("model: the change is over the byte limit", async () => {
@@ -451,7 +439,7 @@ describe("failed_step", () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n", "y.txt": "y\n" }, result: "two files" }, { max_files: 1 });
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "two files" });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 2 files and 4 bytes\n\ntwo files" });
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
@@ -718,7 +706,7 @@ describe("a review", () => {
     writeFileSync(outside, "{\"verdict\":\"approve\",\"findings\":[]}");
     w.grant("review", { links: { "../job/review.json": outside }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("judges the diff from where the branch left main, however far main has moved", async () => {
@@ -735,7 +723,7 @@ describe("a review", () => {
     const { w, head } = await reviewWorld();
     w.grant("review", { show: "job" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    const files = JSON.parse(w.result.note!) as Record<string, string>;
+    const files = JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as Record<string, string>;
     expect(Object.keys(files)).toEqual(["diff.patch", "ticket.md"]);
     expect(files["diff.patch"]!.trimEnd()).toBe(git(w.origin, "-c", "core.quotePath=false", "diff", w.main_sha, head));
     expect(files["ticket.md"]).toBe("# T12: Add a feature\n\nThe body.\n");
@@ -746,7 +734,7 @@ describe("a review", () => {
     const review = JSON.stringify({ verdict: "approve", findings: [] });
     w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("whose findings file is a directory is a failed session, and the directory is not copied [local]", async () => {
@@ -755,7 +743,7 @@ describe("a review", () => {
     const grant = w.grant("review", { write: { "../job/review.json/inside": "x" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     const sandboxes = watched(local(w), { copiedOut: (to) => void copied.push(readdirSync(to)) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal)))
-      .toMatchObject({ verdict: null, failed_step: "model", note: "my note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+      .toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
     expect(copied).toEqual([[]]);
   }, T);
 
@@ -804,7 +792,7 @@ function asPassed<E extends Record<string, string> | string[]>(env: E, platform:
 }
 
 describe("what the agent sees", () => {
-  const listing = (w: World) => JSON.parse(w.result.note!) as { tree: string[]; job: string[]; env: string[] };
+  const listing = (w: World) => JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as { tree: string[]; job: string[]; env: string[] };
 
   test("only on macOS, and only the one variable macOS adds itself, is left out of the environment compared", () => {
     const seen = { HOME: "/h", [DARWIN_ADDS]: "0x1F7:0x0:0x52" };
@@ -924,1165 +912,3 @@ describe("what the agent sees", () => {
   }, T);
 });
 
-describe("the lease", () => {
-  // The agent would sleep past the test's own timeout: only the lease's loss can end it.
-  test("one heartbeat answered with a lost lease kills everything the agent started and removes the job; nothing is pushed or reported", async () => {
-    const w = await world();
-    const pidfile = join(w.dir, "agent.pid");
-    const child = join(w.dir, "child.pid");
-    // Under Lima nothing is mounted: the agent's files stay in the guest, so
-    // the job's machine is watched instead, by its instance directory.
-    const limaHome = join(userInfo().homedir, ".lima");
-    const machines = () => { try { return readdirSync(limaHome).filter((s) => s.startsWith("factory-")); } catch { return []; } };
-    const started = LIMA ? () => machines().length > 0 : () => existsSync(child);
-    let beatsAtLoss = 0;
-    w.heartbeat = () => {
-      if (beatsAtLoss > 0 || !started()) return { live: true, github: null };
-      beatsAtLoss = w.heartbeats;
-      return { live: false };
-    };
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
-    await w.run({ until: waitFor(() => w.leases > 1) }); // the runner is back for its next lease
-    expect(beatsAtLoss).toBeGreaterThan(0);
-    expect(w.heartbeats).toBe(beatsAtLoss); // a lost lease is not beaten again
-    if (LIMA) expect(machines()).toEqual([]);
-    else await nothingLeft(w, pidfile, child);
-    expect(w.reports).toEqual([]);
-    expect(w.head(BRANCH)).toBeNull();
-  }, T);
-
-  // The local job unwinds well inside a heartbeat; this sandbox's destroy
-  // takes longer than two, as a machine's teardown can.
-  test("no heartbeat follows the lost lease, however long the job takes to unwind [local]", async () => {
-    const w = await world();
-    const child = join(w.dir, "child.pid");
-    let beatsAtLoss = 0;
-    w.heartbeat = () => {
-      if (beatsAtLoss > 0 || !existsSync(child)) return { live: true, github: null };
-      beatsAtLoss = w.heartbeats;
-      return { live: false };
-    };
-    w.grant("build", { write: { "x.txt": "x\n" }, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
-    const { sandboxes: inner, config } = local(w);
-    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
-    const sandboxes: Sandboxes = {
-      async create() {
-        const s = await inner.create();
-        const slow: Sandbox = Object.create(s);
-        slow.destroy = () => new Promise((r) => setTimeout(r, 2_500)).then(() => s.destroy());
-        return slow;
-      },
-    };
-    await runOnce({
-      server: new HttpServer(runner.server, "runner-credential", config), config, configHash: "c".repeat(64), runner, sandboxes,
-      modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
-    }, new AbortController().signal);
-    expect(beatsAtLoss).toBeGreaterThan(0);
-    expect(w.heartbeats).toBe(beatsAtLoss);
-    expect(w.reports).toEqual([]);
-    await nothingLeft(w, child);
-  }, T);
-
-  test("a lease lost while the report is retried ends the retries", async () => {
-    const w = await world();
-    // Every report is refused until the lease is lost; one sent after it would be accepted.
-    w.failReports = Number.POSITIVE_INFINITY;
-    w.heartbeat = () => {
-      if (w.reportAttempts === 0) return { live: true, github: null };
-      w.failReports = 0;
-      return { live: false };
-    };
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
-    await w.run({ until: waitFor(() => w.leases > 1 || w.reports.length > 0) });
-    expect(w.failReports).toBe(0);
-    expect(w.reports).toEqual([]);
-  }, T);
-
-  // The pause is 5 s: the test looks well inside it.
-  test("a lease request that fails is not repeated at once", async () => {
-    const w = await world();
-    w.failLeases = 1;
-    await w.run({ until: waitFor(() => w.log.some((l) => l.startsWith("runner: lease:"))).then(() => new Promise((r) => setTimeout(r, 300))) });
-    expect(w.leases).toBe(1);
-  }, T);
-
-  test.each(["build", "review"] as const)("a %s whose lease is lost ends in LeaseLost, never in a result [local]", async (kind) => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    const pidfile = join(w.dir, "agent.pid");
-    const grant = w.grant(kind, { pidfile, sleep_ms: 60_000 }, { pr_number: 57, head_at_lease: head });
-    const lost = new AbortController();
-    void waitFor(() => existsSync(pidfile)).then(() => lost.abort());
-    await expect(runJob(jobDeps(w, grant, local(w), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    await nothingLeft(w, pidfile);
-  }, T);
-
-  test("a job leaves no listener on its signal, which lives on with the runner's stop [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", {});
-    const signal = AbortSignal.any([new AbortController().signal, new AbortController().signal]);
-    expect(await runJob(jobDeps(w, grant, local(w), signal))).toMatchObject({ failed_step: null });
-    expect(getEventListeners(signal, "abort")).toEqual([]);
-  }, T);
-
-  // The lookup is answered only once the runner is back for its next lease:
-  // a runner still waiting on it after the loss never comes back.
-  test("a lease lost while GitHub is asked for the branch's PR opens no PR and reports nothing", async () => {
-    const w = await world();
-    let release = () => {};
-    w.pullsGate = new Promise((r) => (release = r));
-    w.heartbeat = () => (w.githubAuth.length === 0 ? { live: true, github: null } : { live: false });
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
-    await w.run({ until: waitFor(() => w.leases > 1).then(release) });
-    expect(w.githubAuth).toHaveLength(1); // the lookup, and no POST after it
-    expect(w.pulls).toEqual([]);
-    expect(w.reports).toEqual([]);
-  }, T);
-
-  test("a lease lost while the PR is being opened ends in LeaseLost [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
-    const lost = new AbortController();
-    const pulls = { findOrOpen: () => (lost.abort(), Promise.resolve(99)) };
-    await expect(runJob({ ...jobDeps(w, grant, local(w), lost.signal), pulls })).rejects.toBeInstanceOf(LeaseLost);
-  }, T);
-
-  test("a lease lost as the agent's work is copied out ends in LeaseLost, even when nothing changed [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", {});
-    const lost = new AbortController();
-    await expect(runJob(jobDeps(w, grant, watched(local(w), { copiedOut: () => lost.abort() }), lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-  }, T);
-
-  test("heartbeats that fail leave the job running, and nothing goes unhandled", async () => {
-    const w = await world();
-    const unhandled: unknown[] = [];
-    const record = (e: unknown) => void unhandled.push(e);
-    process.on("unhandledRejection", record);
-    onTestFinished(() => void process.off("unhandledRejection", record));
-    w.failHeartbeats = true;
-    w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 2500 }, { heartbeat_s: 1 });
-    await w.run();
-    expect(w.result.failed_step).toBeNull();
-    expect(w.heartbeats).toBeGreaterThan(0);
-    expect(unhandled).toEqual([]);
-  }, T);
-
-  test("stopping the runner stops the job in flight: nothing is pushed or reported [local]", async () => {
-    const w = await world();
-    const pidfile = join(w.dir, "agent.pid");
-    const child = join(w.dir, "child.pid");
-    w.grant("build", { write: { "x.txt": "x\n" }, pidfile, child, sleep_ms: 60_000 }, { heartbeat_s: 1 });
-    expect(await runLocal(w, { until: waitFor(() => existsSync(child)) })).toBe(0);
-    await nothingLeft(w, pidfile, child);
-    expect(w.reports).toEqual([]);
-    expect(w.head(BRANCH)).toBeNull();
-  }, T);
-
-  test("a sandbox made after the lease is lost runs nothing [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
-    const lost = new AbortController();
-    const ran: string[][] = [];
-    const sandboxes = watched(local(w), { created: () => lost.abort(), ran });
-    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    expect(ran).toEqual([]);
-  }, T);
-
-  test("a sandbox that cannot yet be destroyed when the lease is lost is destroyed after, and the runner lives on [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
-    const lost = new AbortController();
-    const unhandled: unknown[] = [];
-    const record = (e: unknown) => void unhandled.push(e);
-    process.on("unhandledRejection", record);
-    onTestFinished(() => void process.off("unhandledRejection", record));
-    let destroys = 0;
-    const { sandboxes: inner, config } = local(w);
-    const sandboxes: Sandboxes = {
-      async create() {
-        const s = await inner.create();
-        const busy: Sandbox = Object.create(s);
-        busy.destroy = () => (++destroys === 1 ? Promise.reject(new Error("busy")) : s.destroy());
-        lost.abort();
-        return busy;
-      },
-    };
-    await expect(runJob(jobDeps(w, grant, { sandboxes, config }, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    await new Promise((r) => setImmediate(r));
-    expect(unhandled).toEqual([]);
-    expect(destroys).toBe(2);
-    await nothingLeft(w);
-  }, T);
-
-  test("the report is sent again until it is answered, heartbeating meanwhile", async () => {
-    const w = await world();
-    w.failReports = 2;
-    w.grant("build", { write: { "x.txt": "x\n" } }, { heartbeat_s: 1 });
-    await w.run();
-    expect(w.reportAttempts).toBe(3);
-    expect(w.result.failed_step).toBeNull();
-    expect(w.heartbeats).toBeGreaterThan(0);
-  }, T);
-});
-
-describe("failed_step, from the job alone", () => {
-  test("clone: the sandbox's own git cannot be set up [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
-    const sandboxes = watched(local(w), { exec: (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined) });
-    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "clone" });
-  }, T);
-});
-
-describe("host git, when a commit the lease names is on no branch any more", () => {
-  test("a review of a head that was force-pushed away", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" } }, { head_at_lease: head, pr_number: 57 });
-    git(w.origin, "update-ref", `refs/heads/${BRANCH}`, w.main_sha);
-    await w.run();
-    expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
-  }, T);
-
-  test("a review whose main was force-pushed back", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
-    const old = w.main_sha;
-    w.main_sha = w.commit("main", { "README.md": "moved\n" });
-    w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" } }, { head_at_lease: head, pr_number: 57 });
-    git(w.origin, "update-ref", "refs/heads/main", old);
-    await w.run();
-    expect(w.result).toMatchObject({ sha: head, verdict: "approve", failed_step: null });
-  }, T);
-
-  test("a conflict build whose main was force-pushed back, and merges cleanly, commits on both parents", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
-    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
-    const old = w.main_sha;
-    const main = w.commit("main", { "README.md": "theirs\n" });
-    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
-    git(w.origin, "update-ref", "refs/heads/main", old);
-    await w.run();
-    expect(w.result.failed_step).toBeNull();
-    expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
-  }, T);
-});
-
-describe("start-up", () => {
-  async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {
-    const os = opts?.os ?? new FakeOs();
-    expect(await w.run({ ...opts, os, until: Promise.resolve() })).toBe(1);
-    expect(w.log.join("\n")).toMatch(reason);
-    expect(os.awake).toEqual([]);
-  }
-
-  test.each(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])("refuses with %s in its environment", async (key) => {
-    await refused(await world(), { env: { RUNNER_UNSAFE_LOCAL: "1", [key]: "x" } }, new RegExp(`${key} set`));
-  });
-
-  test("refuses a command template with an unknown placeholder", async () => {
-    const w = await world();
-    w.config((c) => c.agent.review.push("{token}"));
-    await refused(w, {}, /config\.agent\.review\[\d+\]: \{token\} is not one of/);
-  });
-
-  test.each([
-    ["an unknown key", { extra: "x" }, /runner config: extra: unknown key$/m],
-    ["a missing key", { github_api: undefined }, /runner config: github_api: must be a non-empty string$/m],
-    ["an empty value", { git_url: "" }, /runner config: git_url: must be a non-empty string$/m],
-  ])("refuses a runner.json with %s", async (_, runner, reason) => {
-    await refused(await world(), { runner }, reason);
-  });
-
-  test.each([["a leading blank line", "\nrunner-credential\n"], ["a leading space", " runner-credential\n"], ["a byte-order mark", "\uFEFFrunner-credential\n"]])(
-    "reads a credential file with %%s", async (_, text) => {
-      const w = await world();
-      const file = join(w.dir, "credential-file");
-      writeFileSync(file, text);
-      w.grant("build", {});
-      await w.run({ runner: { credential_file: file } });
-      expect(w.result.failed_step).toBeNull();
-    }, T);
-
-  test.each([["empty", ""], ["only a newline", "\n"]])("refuses a credential file that is %s", async (_, text) => {
-    const w = await world();
-    const file = join(w.dir, "credential-file");
-    writeFileSync(file, text);
-    await refused(w, { runner: { credential_file: file } }, /credential_file: must hold printable ASCII with no spaces/);
-  });
-
-  test("refuses a credential with a space inside, and writes it nowhere", async () => {
-    const w = await world();
-    const file = join(w.dir, "credential-file");
-    writeFileSync(file, "runner credential\n");
-    await refused(w, { runner: { credential_file: file } }, /credential_file: must hold printable ASCII with no spaces/);
-    expect(w.log.join("\n")).not.toContain("runner credential");
-  });
-
-  test("refuses more than one argument", async () => {
-    const w = await world();
-    const log: string[] = [];
-    expect(await main([w.runnerConfig(), "extra"], { RUNNER_UNSAFE_LOCAL: "1" }, new FakeOs(), AbortSignal.abort(), (l) => void log.push(l))).toBe(1);
-    expect(log.join("\n")).toMatch(/usage: main\.ts <runner\.json>/);
-  });
-
-  test("refuses while V1's runner is loaded in launchd", async () => {
-    await refused(await world(), { os: new FakeOs(true) }, /com\.agentboard\.runner loaded/);
-  });
-
-  test("refuses the local sandbox without RUNNER_UNSAFE_LOCAL=1", async () => {
-    await refused(await world(), { env: {} }, /RUNNER_UNSAFE_LOCAL=1/);
-  });
-
-  test("holds a caffeinate assertion for its own process while it runs, and releases it when it stops", async () => {
-    const w = await world();
-    const os = new FakeOs();
-    let awakeDuringJob: number[] = [];
-    let releasedDuringJob = -1;
-    w.grant("build", {});
-    const until = (async () => {
-      while (w.reports.length === 0) await new Promise((r) => setTimeout(r, 10));
-      awakeDuringJob = [...os.awake];
-      releasedDuringJob = os.released;
-    })();
-    expect(await w.run({ os, until })).toBe(0);
-    expect(awakeDuringJob).toEqual([process.pid]);
-    expect(releasedDuringJob).toBe(0);
-    expect(os.released).toBe(1);
-  }, T);
-});
-
-describe("the model account", () => {
-  // Obviously fake. FAKE has characters each encoding changes, and `?` and
-  // `~` at every alignment, so its base64 has `/` and `+` and differs from
-  // base64url. REAL is shaped like a real token: 108 of [A-Za-z0-9_-], whose
-  // percent- and JSON-encodings are the token itself unless every byte is escaped.
-  const FAKE = "fake-model-token/for+tests=\"x\"\\???~~~&";
-  const REAL = `fake-oat01-${"aB3-zY9_qW7xKm2-Lp0".repeat(6)}`.slice(0, 108);
-  const TOKENS = ["model-token-for-tests", "new-model-token", FAKE, REAL];
-  const leaky = (w: World, token = FAKE) => {
-    const file = join(w.dir, "leaky-token");
-    writeFileSync(file, `${token}\n`, { mode: 0o600 });
-    return { token_file: file };
-  };
-  // Every test here also checks that no log line holds any token, in any form.
-  const world = async () => {
-    const w = await makeWorld();
-    onTestFinished(() => {
-      for (const t of TOKENS) expect(holdsToken(w.log.join("\n"), t), `the log holds ${t.slice(0, 10)}`).toBe(false);
-    });
-    return w;
-  };
-  const probes = (w: World, outcome: "passed" | "failed") => w.log.filter((l) => l === `runner: the probe ${outcome}`).length;
-  const failsProbe = (c: Config) => void (c.agent.probe[c.agent.probe.length - 1] = "Reply with the single word ok.");
-
-  test.each(["build", "review"] as const)("a failed %s session followed by a passing probe is reported as model", async (kind) => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    w.grant(kind, { exit: 1 }, kind === "review" ? { head_at_lease: head, pr_number: 57 } : {});
-    await w.run({ until: waitFor(() => w.reports.length > 0 && w.limitedFlags.length > 1) });
-    expect(w.result.failed_step).toBe("model");
-    expect(probes(w, "passed")).toBe(1);
-    expect(w.limitedFlags).toEqual([false, false]);
-  }, T);
-
-  test.each(["build", "review"] as const)("a failed %s session followed by a failing probe is account: the runner is then limited, pauses, and takes no job", async (kind) => {
-    const w = await world();
-    w.config((c) => { failsProbe(c); c.agent.probe_s = 3600; });
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    w.grant(kind, { exit: 1, result: "limit reached, resets at 5pm" }, kind === "review" ? { head_at_lease: head, pr_number: 57 } : {});
-    w.grant(kind === "build" ? "review" : "build", { write: { "x.txt": "x\n" } }, { head_at_lease: head, pr_number: 57 });
-    await w.run({ until: waitFor(() => w.limitedFlags.length > 1).then(() => new Promise((r) => setTimeout(r, 1_500))) });
-    expect(w.reports).toHaveLength(1);
-    expect(w.result).toMatchObject({ failed_step: "account", note: "limit reached, resets at 5pm" });
-    expect(probes(w, "failed")).toBe(1);
-    // One limited request, then the pause: no tight loop, and the offered job is not run.
-    expect(w.limitedFlags).toEqual([false, true]);
-    expect(w.log).toContain("runner: J40: offered while limited, not taken");
-  }, T);
-
-  test("a session that succeeds is never followed by a probe", async () => {
-    const w = await world();
-    w.grant("build", { write: { "x.txt": "x\n" } });
-    await w.run();
-    expect(w.result.failed_step).toBeNull();
-    expect(w.log.filter((l) => l.includes("probe"))).toEqual([]);
-  }, T);
-
-  // The probe passes only in a HOME the failed session never touched.
-  test("the probe after a failed session runs in a fresh sandbox: settings the session left in its HOME cannot decide it", async () => {
-    const w = await world();
-    w.config((c) => {
-      c.agent.build = ["sh", "-c", 'mkdir -p "$HOME/.claude" && echo x > "$HOME/.claude/settings.json"; exit 1'];
-      c.agent.probe = ["sh", "-c", `[ -e "$HOME/.claude/settings.json" ] && exit 1; exec ${c.agent.review[0]} -- ${PROBE_PASSES}`];
-    });
-    w.grant("build", {});
-    await w.run();
-    expect(w.result.failed_step).toBe("model");
-    expect(probes(w, "passed")).toBe(1);
-  }, T);
-
-  test("the probe after a failed session runs in a fresh sandbox, on the job's model and the token file's token, with nothing of the session's", async () => {
-    const w = await world();
-    const inside = LIMA ? "/home/agent" : join(w.work, "sandboxes");
-    w.config((c) => {
-      c.agent.review = ["sh", "-c", 'mkdir -p "$HOME/.claude" && touch "$HOME/.claude/x" left-behind; exit 1'];
-      c.agent.probe = ["sh", "-c", [
-        '[ "$CLAUDE_CODE_OAUTH_TOKEN" = model-token-for-tests ] && [ "$0" = review-model ]',
-        '[ ! -e left-behind ] && [ -z "$(ls -A "$HOME")" ]',
-        `case "$PWD" in ${inside}/*) exec ${c.agent.build[0]} -- ${PROBE_PASSES} ;; esac; exit 1`,
-      ].join(" && "), "{model}"];
-      c.models.review = "review-model";
-      c.prices["review-model"] = c.prices[c.models.build]!;
-    });
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    w.grant("review", {}, { head_at_lease: head, pr_number: 57 }).inputs.model = "review-model";
-    await w.run();
-    expect(w.result.failed_step).toBe("model");
-    expect(probes(w, "passed")).toBe(1);
-  }, T);
-
-  // One machine at a time: the session's is gone before the probe's is made.
-  test("the session's sandbox is destroyed before the probe's is made, and the probe's after the probe [local]", async () => {
-    const w = await world();
-    const grant = w.grant("build", { exit: 1 });
-    const events: string[] = [];
-    const sandboxes = watched(local(w), {
-      created: () => void events.push(`made ${events.filter((e) => e.startsWith("made")).length}`),
-      destroyed: (n) => void events.push(`destroyed ${n}`),
-    });
-    expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ failed_step: "model" });
-    expect(events.slice(0, 4)).toEqual(["made 0", "destroyed 0", "made 1", "destroyed 1"]);
-  }, T);
-
-  test.each(["cannot be made", "cannot run the probe"])("a probe whose fresh sandbox %s decides nothing: the job is model, not account [local]", async (what) => {
-    const w = await world();
-    const grant = w.grant("build", { exit: 1 });
-    let made = 0;
-    const inner = watched(local(w), {
-      exec: (argv, n) => {
-        if (n === 1 && what === "cannot run the probe") throw new Error("ssh refused");
-        return undefined;
-      },
-    });
-    const sandboxes: Sandboxes = { create: () => (made++ === 1 && what === "cannot be made" ? Promise.reject(new Error("limactl start failed")) : inner.sandboxes.create()) };
-    expect(await runJob(jobDeps(w, grant, { ...inner, sandboxes }, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(made).toBe(2);
-  }, T);
-
-  // A probe is a real model call: none starts after the loss, and one under
-  // way is killed with its machine at once, not at its own wall clock.
-  test.each(["as the probe's sandbox is made", "while the probe runs"])("a lease lost %s ends the probe and its sandbox at once [local]", async (when) => {
-    const w = await world();
-    w.config((c) => void (c.agent.probe = ["sh", "-c", `sleep 30; exec ${c.agent.build[0]} -- ${PROBE_PASSES}`]));
-    const grant = w.grant("build", { exit: 1 });
-    const lost = new AbortController();
-    let made = 0;
-    let probes = 0;
-    const destroyed: number[] = [];
-    const sandboxes = watched(local(w), {
-      created: () => void (made++ === 1 && when === "as the probe's sandbox is made" && lost.abort()),
-      destroyed: (n) => void destroyed.push(n),
-      exec: (argv) => {
-        if (argv[0] === "sh" && argv[2]?.startsWith("sleep 30") === true) {
-          probes++;
-          if (when === "while the probe runs") setTimeout(() => lost.abort(), 200);
-        }
-        return undefined;
-      },
-    });
-    const start = Date.now();
-    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    expect(Date.now() - start).toBeLessThan(10_000);
-    expect({ made, probes }).toEqual({ made: 2, probes: when === "while the probe runs" ? 1 : 0 });
-    expect(destroyed).toContain(1);
-  }, T);
-
-  test.each(["the session", "the probe"])("a lease lost during %s makes no sandbox for a probe, and gives no result [local]", async (when) => {
-    const w = await world();
-    const grant = w.grant("build", { exit: 1 });
-    const lost = new AbortController();
-    let made = 0;
-    let probes = 0;
-    const sandboxes = watched(local(w), {
-      created: () => void made++,
-      exec: (argv) => {
-        const probe = argv.at(-1) === PROBE_PASSES;
-        if (probe) probes++;
-        if (when === "the session" ? argv.at(-1) !== JSON.stringify({ exit: 1 }) : !probe) return undefined;
-        lost.abort(); // what it was running is killed as the lease is lost
-        return { code: null, timedOut: false, stdout: "" };
-      },
-    });
-    await expect(runJob(jobDeps(w, grant, sandboxes, lost.signal))).rejects.toBeInstanceOf(LeaseLost);
-    expect({ made, probes }).toEqual(when === "the session" ? { made: 1, probes: 0 } : { made: 2, probes: 1 });
-  }, T);
-
-  test("the agent gets the token file's token, without its newline, through the runner", async () => {
-    const w = await world();
-    w.config((c) => void (c.agent.build = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = model-token-for-tests ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`]));
-    w.grant("build", {});
-    await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: null });
-  }, T);
-
-  // A probe that could not run (no machine) says nothing about the account.
-  test("while limited, a probe that could not run does not clear the limit [local]", async () => {
-    const w = await world();
-    w.config((c) => { failsProbe(c); c.agent.probe_s = 1; });
-    w.grant("build", { exit: 1 });
-    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
-    const { sandboxes: inner, config } = local(w);
-    let made = 0;
-    // The job's machine and its probe's; after that, none can be made.
-    const sandboxes: Sandboxes = { create: () => (made++ < 2 ? inner.create() : Promise.reject(new Error("limactl start failed"))) };
-    const d: Parameters<typeof runOnce>[0] = {
-      server: new HttpServer(runner.server, "runner-credential", config), config, configHash: "a".repeat(64), runner, sandboxes,
-      modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
-    };
-    const stop = new AbortController();
-    onTestFinished(() => stop.abort());
-    while (w.log.filter((l) => l.startsWith("runner: the probe could not run")).length < 2) await runOnce(d, stop.signal);
-    await runOnce(d, stop.signal);
-    expect(w.result.failed_step).toBe("account");
-    expect(d.limited).not.toBeNull();
-    expect(w.limitedFlags.slice(1).every((f) => f)).toBe(true);
-    expect(w.log).not.toContain("runner: the model account passed its probe: no longer limited");
-  }, T);
-
-  const spoilt: [string, (file: string, dir: string) => void][] = [
-    ["is group-readable", (file: string) => (writeFileSync(file, "new-model-token\n"), chmodSync(file, 0o640))],
-    ["is a symlink to a good file", (file: string, dir: string) => {
-      writeFileSync(join(dir, "other-token"), "new-model-token\n", { mode: 0o600 });
-      rmSync(file);
-      symlinkSync(join(dir, "other-token"), file);
-    }],
-    ["is a directory", (file: string) => (rmSync(file), mkdirSync(file, { mode: 0o700 }))],
-  ];
-  test.each(spoilt)("while limited, a token file that %s is not used: the runner stays limited and lives, and recovers once the file is good [local]", async (_, spoil) => {
-    const w = await world();
-    w.config((c) => {
-      c.agent.probe_s = 1;
-      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`];
-    });
-    w.grant("build", { exit: 1 });
-    const file = join(w.dir, "model-token");
-    const refusals = () => w.log.filter((l) => l.startsWith("runner: Error: token_file:")).length;
-    let passedWhileBad = -1;
-    const fixed = waitFor(() => probes(w, "failed") >= 2)
-      .then(() => spoil(file, w.dir))
-      .then(() => waitFor(() => refusals() >= 2))
-      .then(() => {
-        passedWhileBad = probes(w, "passed");
-        rmSync(file, { recursive: true, force: true });
-        writeFileSync(file, "new-model-token\n", { mode: 0o600 });
-      });
-    await runLocal(w, { until: fixed.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
-    expect(w.result.failed_step).toBe("account");
-    expect(passedWhileBad).toBe(0);
-    expect(probes(w, "passed")).toBe(1);
-  }, 30_000 + 6 * BOOT);
-
-  test("while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request", async () => {
-    const w = await world();
-    // The probe passes only on the token the file holds once it is replaced,
-    // and only on the model of the job that failed, not the config's build model.
-    w.config((c) => {
-      c.agent.probe_s = 1;
-      c.agent.probe = ["sh", "-c", `[ "$CLAUDE_CODE_OAUTH_TOKEN" = new-model-token ] && [ "$0" = review-model ] && exec ${c.agent.build[0]} -- ${PROBE_PASSES}; exit 1`, "{model}"];
-      c.models.review = "review-model";
-      c.prices["review-model"] = c.prices[c.models.build]!;
-    });
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    w.grant("review", { exit: 1 }, { head_at_lease: head, pr_number: 57 }).inputs.model = "review-model";
-    const replaced = waitFor(() => probes(w, "failed") >= 3).then(() => writeFileSync(join(w.dir, "model-token"), "new-model-token\n"));
-    await w.run({ until: replaced.then(() => waitFor(() => w.limitedFlags.at(-1) === false)) });
-    expect(w.result.failed_step).toBe("account");
-    expect(probes(w, "passed")).toBe(1);
-    const flags = w.limitedFlags;
-    expect(flags[0]).toBe(false);
-    expect(flags.length).toBeGreaterThanOrEqual(4); // the job's, then one per probe on the timer
-    expect(flags.slice(1, -1).every((f) => f)).toBe(true);
-    expect(flags.at(-1)).toBe(false);
-  }, 30_000 + 6 * BOOT);
-
-  const wrap = (b64: string, n: number) => b64.replace(new RegExp(`(.{${n}})`, "g"), "$1\n");
-  const every = (t: string, f: (c: string) => string) => [...t].map(f).join("");
-  const pct = (c: string) => `%${c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()}`;
-  const forms: [string, string, string][] = [
-    ["raw", FAKE, FAKE],
-    ["URL-encoded", FAKE, encodeURIComponent(FAKE)],
-    ["URL-encoded, lower-case", FAKE, encodeURIComponent(FAKE).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase())],
-    ["base64-encoded", FAKE, Buffer.from(FAKE).toString("base64")],
-    ["base64-encoded after one byte", FAKE, Buffer.from(`a${FAKE}`).toString("base64")],
-    ["base64-encoded after two bytes", FAKE, Buffer.from(`ab${FAKE}`).toString("base64")],
-    ["base64url-encoded", FAKE, Buffer.from(FAKE).toString("base64url")],
-    ["JSON-escaped", FAKE, JSON.stringify({ t: FAKE })],
-    ["holding \\u text, JSON-escaped", "fake-\\u0041-token", JSON.stringify({ t: "fake-\\u0041-token" })],
-    ["real-shaped, raw", REAL, REAL],
-    ["real-shaped, base64 wrapped at 76 as the base64 tool does", REAL, wrap(Buffer.from(`${REAL}\n`).toString("base64"), 76)],
-    ["real-shaped, base64 wrapped at 64 as openssl does, after one byte", REAL, wrap(Buffer.from(`x${REAL}`).toString("base64"), 64)],
-    ["real-shaped, base64 with CRLF line ends", REAL, wrap(Buffer.from(`xy${REAL}`).toString("base64"), 76).replace(/\n/g, "\r\n")],
-    ["real-shaped, every byte percent-encoded", REAL, every(REAL, pct)],
-    ["real-shaped, - as %2d", REAL, REAL.replace(/-/g, "%2d")],
-    ["real-shaped, double percent-encoded", REAL, every(REAL, pct).replace(/%/g, "%25")],
-    ["real-shaped, every byte JSON \\u-escaped", REAL, every(REAL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)],
-    ["real-shaped, - as \\u002D in a percent-encoded URL", REAL, encodeURIComponent(REAL.replace(/-/g, "\\u002D"))],
-  ];
-
-  // Search both the JSON wire form and every parsed string value: JSON.stringify
-  // double-escapes backslashes, which would hide a \u-escaped token in a report string.
-  const collectStrings = (v: unknown, out: string[] = []): string[] => {
-    if (typeof v === "string") out.push(v);
-    else if (Array.isArray(v)) for (const x of v) collectStrings(x, out);
-    else if (v !== null && typeof v === "object") for (const x of Object.values(v)) collectStrings(x, out);
-    return out;
-  };
-  const reportsHoldToken = (reports: unknown, token: string): boolean =>
-    holdsToken(JSON.stringify(reports), token) || collectStrings(reports).some((s) => holdsToken(s, token));
-
-  // Encoding and searching are the host's, after the copy-out: one form per
-  // path (a tree, a note) comes out of a machine, the rest run on the host.
-  type Run = (w: World, opts: { runner: Record<string, string> }) => Promise<number>;
-  const [inMachine, ...onHost] = forms;
-  const treeHolds = async (run: Run, token: string, form: string) => {
-    const w = await world();
-    w.grant("build", { write: { "src/b.ts": `export const x = 1;\n${form}\n` }, result: "I added b" });
-    await run(w, { runner: leaky(w, token) });
-    expect(w.result).toEqual({ pushed: null, pr_number: null, failed_step: "model", note: LEAK_NOTE, usage: expect.anything(), leak: true });
-    expect(w.head(BRANCH)).toBeNull();
-    expect(w.pulls).toEqual([]);
-    expect(reportsHoldToken(w.reports, token)).toBe(false);
-    expect(holdsToken(w.log.join("\n"), token)).toBe(false);
-  };
-  const noteHolds = async (run: Run, token: string, form: string) => {
-    const w = await world();
-    w.grant("build", { write: { "src/b.ts": "new\n" }, result: `done: ${form}` });
-    await run(w, { runner: leaky(w, token) });
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-    expect(w.head(BRANCH)).toBeNull();
-    expect(reportsHoldToken(w.reports, token)).toBe(false);
-    expect(holdsToken(w.log.join("\n"), token)).toBe(false);
-  };
-
-  test("reportsHoldToken catches a \\u-escaped token in a report string that JSON.stringify hides", () => {
-    const escaped = [...REAL].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
-    const planted = [{ job: 1, token: 1, result: { note: `leaked: ${escaped}` } }];
-    expect(holdsToken(JSON.stringify(planted), REAL)).toBe(false);
-    expect(reportsHoldToken(planted, REAL)).toBe(true);
-  });
-
-  test.each([inMachine!])("a tree that holds the token %s is not committed, and nothing reported holds it", (_, token, form) => treeHolds((w, o) => w.run(o), token, form), T);
-  test.each(onHost)("a tree that holds the token %s is not committed, and nothing reported holds it [local]", (_, token, form) => treeHolds((w, o) => runLocal(w, o), token, form), T);
-  test.each([inMachine!])("a note that holds the token %s is not sent, and nothing is committed", (_, token, form) => noteHolds((w, o) => w.run(o), token, form), T);
-  test.each(onHost)("a note that holds the token %s is not sent, and nothing is committed [local]", (_, token, form) => noteHolds((w, o) => runLocal(w, o), token, form), T);
-
-  test("a tree that holds only short text like the token's prefix is committed [local]", async () => {
-    const w = await world();
-    const shortPrefix = REAL.slice(0, 16);
-    const unrelated = `sk-ant-oat01-${"x".repeat(95)}`;
-    w.grant("build", { write: { "src/b.ts": `${shortPrefix}\n${unrelated}\n` } });
-    await runLocal(w, { runner: leaky(w, REAL) });
-    expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
-  }, T);
-
-  test("a file named with the token, or a link to it, is not committed [local]", async () => {
-    for (const script of [{ write: { [`d/${encodeURIComponent(FAKE)}`]: "x\n" } }, { links: { "l": `/x/${encodeURIComponent(FAKE)}` } }]) {
-      const w = await world();
-      w.grant("build", script);
-      await runLocal(w, { runner: leaky(w) });
-      expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-      expect(w.head(BRANCH)).toBeNull();
-    }
-  }, 2 * T);
-
-  test("the note of a failed session that holds the token is not sent", async () => {
-    const w = await world();
-    w.grant("build", { exit: 1, result: FAKE });
-    await w.run({ runner: leaky(w) });
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-  }, T);
-
-  test("a finding that holds the token is not sent: the review fails as model", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
-    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: `see ${Buffer.from(FAKE).toString("base64")}` }] };
-    w.grant("review", { job: { "review.json": JSON.stringify(review) } }, { head_at_lease: head, pr_number: 57 });
-    await w.run({ runner: leaky(w) });
-    expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, leak: true });
-  }, T);
-
-  test("a rework build leak carries the ticket's pr_number and satisfies isSealedLeak (#204) [local]", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "x.txt": "x\n" });
-    w.grant("build", { write: { "src/b.ts": `export const x = "${FAKE}";\n` }, result: "done" }, { pr_number: 57, head_at_lease: head });
-    await runLocal(w, { runner: leaky(w) });
-    expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: "model", note: LEAK_NOTE, leak: true });
-    expect(isSealedLeak(w.result)).toBe(true);
-  }, T);
-
-  test("re-reads token_file at each job start and uses that same token for the job and its search (#204) [local]", async () => {
-    const w = await world();
-    const oldToken = `sk-ant-oat01-${"o".repeat(80)}`;
-    const newToken = `sk-ant-oat01-${"n".repeat(80)}`;
-    const { token_file } = leaky(w, oldToken);
-    w.grant("build", { write: { "src/a.ts": "ok\n" } });
-    const origPush = w.reports.push.bind(w.reports);
-    let resolveDone!: () => void;
-    const done = new Promise<void>((r) => { resolveDone = r; });
-    w.reports.push = (...items) => {
-      const len = origPush(...items);
-      if (len === 1) {
-        writeFileSync(token_file, `${newToken}\n`, { mode: 0o600 });
-        // Job 2 writes ONLY newToken (never oldToken): catching it fails if runOnce did not re-read token_file for its search.
-        w.grant("build", { write: { "src/b.ts": `${newToken}\n` } }, { job: 41, token: 92 });
-      }
-      if (len === 2) {
-        // Job 3 uses show: "env" alone: catching it (while search uses newToken) proves the agent also received newToken.
-        w.grant("build", { show: "env" }, { job: 42, token: 93 });
-      }
-      if (len === 3) resolveDone();
-      return len;
-    };
-    await runLocal(w, { runner: { token_file }, until: done });
-    expect(w.reports).toHaveLength(3);
-    expect(w.reports[0]).toMatchObject({ failed_step: null, leak: false });
-    expect(w.reports[1]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-    expect(w.reports[2]).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
-    expect(JSON.stringify(w.reports)).not.toContain(newToken);
-    expect(JSON.stringify(w.reports)).not.toContain(oldToken);
-  }, 3 * T);
-
-  describe("start-up", () => {
-    async function refused(w: World, opts: Parameters<World["run"]>[0], reason: RegExp) {
-      const os = new FakeOs();
-      expect(await w.run({ ...opts, os, until: Promise.resolve() })).toBe(1);
-      expect(w.log.join("\n")).toMatch(reason);
-      expect(w.log.join("\n")).not.toContain("model-token-for-tests");
-      expect(os.awake).toEqual([]);
-    }
-    const tokenFile = (w: World, mode: number) => {
-      const file = join(w.dir, "token-mode");
-      writeFileSync(file, "model-token-for-tests\n", { mode });
-      chmodSync(file, mode);
-      return { token_file: file };
-    };
-
-    test.each(["640", "604", "620", "602", "610", "601"])("refuses a token file of mode %s", async (mode) => {
-      const w = await world();
-      await refused(w, { runner: tokenFile(w, parseInt(mode, 8)) }, new RegExp(`token_file: mode ${mode} gives group or others access`));
-    });
-
-    test("refuses a token file that is a symlink, even to a good one", async () => {
-      const w = await world();
-      const link = join(w.dir, "token-link");
-      symlinkSync(tokenFile(w, 0o600).token_file, link);
-      await refused(w, { runner: { token_file: link } }, /token_file: is a symlink/);
-    });
-
-    test("refuses a token file that is not a regular file", async () => {
-      const w = await world();
-      const dir = join(w.dir, "token-dir");
-      mkdirSync(dir, { mode: 0o700 });
-      await refused(w, { runner: { token_file: dir } }, /token_file: is not a regular file/);
-    });
-
-    test("refuses a token file that is not one token, and quotes none of it", async () => {
-      const w = await world();
-      const file = join(w.dir, "token-words");
-      writeFileSync(file, "model token\u00e9 for tests\n", { mode: 0o600 });
-      await refused(w, { runner: { token_file: file } }, /token_file: must hold printable ASCII/);
-      expect(w.log.join("\n")).not.toMatch(/model token|for tests/);
-    });
-
-    test("refuses an empty token file", async () => {
-      const w = await world();
-      const file = join(w.dir, "token-empty");
-      writeFileSync(file, "\n", { mode: 0o600 });
-      await refused(w, { runner: { token_file: file } }, /token_file: must hold printable ASCII/);
-    });
-
-    test("refuses a token file owned by another user, and reads one of its own", async () => {
-      const w = await world();
-      const { token_file } = tokenFile(w, 0o600);
-      const uid = process.getuid!();
-      await expect(readToken(token_file, uid + 1)).rejects.toThrow(`token_file: is owned by uid ${uid}, not the runner's ${uid + 1}`);
-      expect(await readToken(token_file, uid)).toBe("model-token-for-tests");
-    });
-
-    test.each(["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_ANYTHING"])("refuses with %s in its environment", async (key) => {
-      await refused(await world(), { env: { RUNNER_UNSAFE_LOCAL: "1", [key]: "1" } }, new RegExp(`${key} set`));
-    });
-
-    test.each([
-      ["a --settings flag", (c: Config) => void c.agent.build.splice(1, 0, "--settings", "/x.json")],
-      ["--settings=", (c: Config) => void c.agent.review.splice(1, 0, "--settings=/x.json")],
-      ["an apiKeyHelper", (c: Config) => void c.agent.probe.splice(1, 0, "--apiKeyHelper")],
-    ])("refuses a template with %s, which could give the agent an apiKeyHelper", async (_, edit) => {
-      const w = await world();
-      w.config(edit);
-      await refused(w, {}, /could give the agent an apiKeyHelper/);
-    });
-  });
-});
-
-describe("local sandbox under RUNNER_SANDBOX=lima", () => {
-  function withLimaEnv(fn: () => Promise<void>): Promise<void> {
-    const prev = process.env["RUNNER_SANDBOX"];
-    process.env["RUNNER_SANDBOX"] = "lima";
-    return fn().finally(() => {
-      if (prev === undefined) delete process.env["RUNNER_SANDBOX"];
-      else process.env["RUNNER_SANDBOX"] = prev;
-    });
-  }
-  // What the world has written: these tests are about that file.
-  const onDisk = (w: World) => JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
-
-  test("runLocal(w) uses the host agent even when RUNNER_SANDBOX=lima is set [local]", () => withLimaEnv(async () => {
-    const w = await world();
-    w.config((c) => { c.repo.main = "main"; });
-    expect(onDisk(w).agent.build[0]).toBe(LIMA_FAKE_AGENT);
-    w.grant("build", { write: { "x.txt": "x\n" } });
-    expect(await runLocal(w)).toBe(0);
-    const after = onDisk(w);
-    expect(after.agent.build[0]).toBe(FAKE_AGENT);
-    expect(after.agent.review[0]).toBe(FAKE_AGENT);
-    expect(after.agent.probe[0]).toBe(FAKE_AGENT);
-    expect(w.result.failed_step).toBeNull();
-  }), T);
-
-  test("local(w) uses the host agent even when RUNNER_SANDBOX=lima is set [local]", () => withLimaEnv(async () => {
-    const w = await world();
-    expect(onDisk(w).agent.build[0]).toBe(LIMA_FAKE_AGENT);
-    const grant = w.grant("build", {});
-    const l = local(w);
-    for (const c of [onDisk(w), l.config]) expect([c.agent.build[0], c.agent.review[0], c.agent.probe[0]]).toEqual([FAKE_AGENT, FAKE_AGENT, FAKE_AGENT]);
-    expect(await runJob(jobDeps(w, grant, l, new AbortController().signal))).toMatchObject({ failed_step: null });
-  }), T);
-
-  test("no test in runner.test.ts makes LocalSandboxes but through the helper, or hands a host path to dump_job", () => {
-    const src = readFileSync(new URL(import.meta.url), "utf8");
-    const localCtor = [...src.matchAll(/new LocalSandboxes\(/g)];
-    expect(localCtor).toHaveLength(1);
-    for (const m of src.matchAll(/dump_job:\s*\{[^}]*to:\s*([^},\s]+)/g)) {
-      expect(m[1]).toMatch(/^"[^/]/);
-    }
-  });
-
-  // Each test or describe, from its start to the next's, with comments dropped.
-  // This and the test above run in CI's step with RUNNER_SANDBOX=lima.
-  test("a test that forces the local sandbox is marked, takes its config from the helper, and reads none itself", () => {
-    const src = readFileSync(new URL(import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
-    const starts = [...src.matchAll(/^ *(?:test(?:\.each)?|describe)\(/gm)].map((m) => m.index);
-    const parts = starts.map((at, i) => src.slice(at, starts[i + 1]));
-    const forces = /(?<!function |[\w.])(?:runLocal|local)\(/;
-    const reads = /factory\.config\.json|factory_config/;
-    const head = (t: string) => t.slice(0, t.indexOf("=>"));
-    const forcing = parts.filter((t) => t.trimStart().startsWith("test") && forces.test(t));
-    expect(forcing.length).toBeGreaterThan(20);
-    expect(forcing.filter((t) => !head(t).includes(`${LOCAL_MARK}"`)).map(head)).toEqual([]);
-    expect(parts.filter((t) => forces.test(t) && reads.test(t)).map(head)).toEqual([]);
-    // Each keeper is one test, unmarked and not forcing the local sandbox, with its row where it names one.
-    const lost = IN_A_MACHINE.filter(([title, ...rows]) => {
-      const found = parts.filter((t) => head(t).includes(`"${title}"`));
-      return found.length !== 1 || forces.test(found[0]!) || !rows.every((r) => found[0]!.includes(`"${r}"`));
-    });
-    expect(lost.map(([title]) => title)).toEqual([]);
-  });
-});
-
-// The tests that must run in the sandbox the suite is given, never [local]:
-// each is the only one that takes its behaviour through a real machine.
-const IN_A_MACHINE: [string, ...string[]][] = [
-  // the token through the fence into the session, and a tree holding it out by copy-out
-  ["a tree that holds the token %s is not committed, and nothing reported holds it"],
-  // the token in, and a note holding it out on the session's stdout
-  ["a note that holds the token %s is not sent, and nothing is committed"],
-  // the probe's fresh machine, again and again on the timer
-  ["while limited, the probe repeats on the timer with the token file read again and the failed job's model, and the first pass clears the limit on the next lease request"],
-  // the session's exit status and result line out of the machine
-  ["model: %s", "a non-zero exit"],
-  // a tree with markers in and out, refused
-  ["a file left unresolved, while the session changed another, reported with the runner's note and not the session's"],
-  // a tree with markers in, resolved out, and pushed
-  ["a file resolved"],
-  // the wall clock kills a session in the machine
-  ["model: the wall clock runs out"],
-  // the probe's machine is fresh: nothing of the session's HOME or work
-  ["the probe after a failed session runs in a fresh sandbox: settings the session left in its HOME cannot decide it"],
-  ["the probe after a failed session runs in a fresh sandbox, on the job's model and the token file's token, with nothing of the session's"],
-];
-
-// The local sandboxes and the config they run, together: the config is read
-// only once it names the host's agent. Under RUNNER_SANDBOX=lima, a test that
-// read it itself before this would hand the host the image's agent path.
-interface Local { sandboxes: Sandboxes; config: Config }
-function local(w: World): Local {
-  forcesLocal();
-  w.useLocalAgent();
-  const parsed = parseConfig(JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")));
-  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
-  return { sandboxes: new LocalSandboxes(join(w.work, "sandboxes"), { RUNNER_UNSAFE_LOCAL: "1" }), config: parsed.config };
-}
-
-// runJob's dependencies as main would give them, for a test that runs a job alone.
-function jobDeps(w: World, grant: LeaseGrant, { sandboxes, config }: Local, signal: AbortSignal): JobDeps {
-  return {
-    grant, config, modelToken: "model-token-for-tests", promptRoot: w.factory, sandboxes, signal,
-    workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${REPO}.git`, githubToken: () => w.githubToken,
-    pulls: { findOrOpen: () => Promise.reject(new Error("this job opens no PR")) },
-  };
-}
-
-interface Watch {
-  created?: () => void; // after each sandbox is made
-  exec?: (argv: readonly string[], sandbox: number) => ExecResult | undefined; // sees each command first, with the index of the sandbox it runs in (0 for the first made), and may answer in its place
-  ran?: string[][]; // the commands the sandbox itself ran
-  copiedOut?: (to: string) => void; // after each copy out of the sandbox
-  ignoreKeep?: boolean; // the sandbox copies everything out, whatever it is asked to keep
-  destroyed?: (sandbox: number) => void; // on each destroy(), with the sandbox's index
-}
-
-function watched({ sandboxes: inner, config }: Local, watch: Watch): Local {
-  let made = 0;
-  const sandboxes: Sandboxes = {
-    async create(): Promise<Sandbox> {
-      const s = await inner.create();
-      const index = made++;
-      watch.created?.();
-      return {
-        work: s.work, job: s.job, path: s.path, home: s.home,
-        copyIn: (from, to, keep) => s.copyIn(from, to, keep),
-        copyOut: (from, to, keep, max) => s.copyOut(from, to, watch.ignoreKeep === true ? () => true : keep, max).then(() => watch.copiedOut?.(to)),
-        exec: (argv, opts) => Promise.resolve(watch.exec?.(argv, index) ?? s.exec(argv, opts).then((r) => (watch.ran?.push([...argv]), r))),
-        destroy: () => (watch.destroyed?.(index), s.destroy()),
-      };
-    },
-  };
-  return { sandboxes, config };
-}
-
-async function waitFor(done: () => boolean): Promise<void> {
-  while (!done()) await new Promise((r) => setTimeout(r, 10));
-}
-
-// Whether `pid` is gone, or a zombie: an orphan's parent may not reap it.
-// The kill is sent before the job ends; dying takes the kernel a moment.
-async function dies(pid: number): Promise<boolean> {
-  for (let i = 0; i < 500; i++) {
-    let stat = "";
-    try {
-      stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
-    } catch {
-      // ps exits 1 when there is no such process
-    }
-    if (stat === "" || stat.startsWith("Z")) return true;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  return false;
-}
-
-// copyOut as the Lima sandbox does it, unpacking an archive the guest chose,
-// with the session itself run in the local sandbox: runJob end to end.
-describe("a copy-out archive from the Lima sandbox", () => {
-  async function limaJob(w: World, archive: Buffer) {
-    const bounds: (number | undefined)[] = [];
-    const run: RunCmd = (argv, opts) => {
-      const cmd = argv.at(-1)!;
-      if (cmd.startsWith("test -d")) return Promise.resolve({ code: 0, stdout: Buffer.from(cmd.includes("review.json") ? "file\n" : "dir\n") });
-      bounds.push(opts?.maxStdout);
-      return Promise.resolve({ code: 0, stdout: archive });
-    };
-    const { sandboxes: inner, config } = local(w);
-    const sandboxes: Sandboxes = {
-      async create(): Promise<Sandbox> {
-        const s = await inner.create();
-        const lima = new LimaSandbox("factory-test", {
-          limactl: "limactl", run, sshConfig: "", hostHome: w.dir, startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: () => Promise.resolve(),
-        });
-        return { work: s.work, job: s.job, path: s.path, home: s.home, copyIn: (f, t, k) => s.copyIn(f, t, k), exec: (a, o) => s.exec(a, o), destroy: () => s.destroy(), copyOut: (f, t, k, m) => lima.copyOut(f, t, k, m) };
-      },
-    };
-    const result = await runJob(jobDeps(w, w.grants.at(-1)!, { sandboxes, config }, new AbortController().signal));
-    return { result, bounds };
-  }
-  // GNU tar's shape: the root, then ./-prefixed entries; src/a.ts is 1,000 bytes cut to 600.
-  const whole = packTar([{ path: "./", type: "dir", mode: 0o755 }, { path: "./src/a.ts", type: "file", mode: 0o644, data: Buffer.alloc(1000, 0x61) }]);
-  const cut = whole.subarray(0, 1024 + 600);
-
-  test("cut short fails a build as the session's, with its note, and pushes nothing [local]", async () => {
-    const w = await world();
-    w.grant("build", { write: { "src/a.ts": "a".repeat(1000) }, result: "edited a" });
-    const { result } = await limaJob(w, cut);
-    expect(result).toMatchObject({ pushed: null, failed_step: "model", note: "edited a" });
-    expect(w.head(BRANCH)).toBeNull();
-  }, T);
-
-  test("cut short fails a review as the session's [local]", async () => {
-    const w = await world();
-    const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
-    w.grant("review", { job: { "review.json": "{}" }, result: "reviewed" }, { head_at_lease: head, pr_number: 57 });
-    const { result, bounds } = await limaJob(w, cut);
-    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "reviewed" });
-    // review.json is fetched under a bound near its own limit, not the whole-archive one.
-    expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
-  }, T);
-});
-
-describe("workflow-file push refusal (#90, probe 17)", () => {
-  // Real recorded output from probe 17 on main (run 48788191511).
-  const PROBE_17_OUTPUT = [
-    "To https://github.com/YangLeoZhao/factory-sandbox.git",
-    " ! [remote rejected] HEAD -> probe/mxizy6fh/17-workflow-push (refusing to allow a GitHub App to create or update workflow `.github/workflows/probe-17.yml` without `workflows` permission)",
-    "error: failed to push some refs to 'https://github.com/YangLeoZhao/factory-sandbox.git'",
-  ].join("\n");
-
-  test("isWorkflowPushRefusal matches probe 17's recorded GitHub refusal and rejects other push errors", () => {
-    expect(isWorkflowPushRefusal(new Error(`git push: ${PROBE_17_OUTPUT}`))).toBe(true);
-    expect(isWorkflowPushRefusal(new Error("git push: ! [rejected] HEAD -> factory/T12-1 (stale info)"))).toBe(false);
-    expect(isWorkflowPushRefusal(new Error("git push: fatal: unable to access 'https://github.com/o/r.git/': 403"))).toBe(false);
-    expect(isWorkflowPushRefusal(new Error("git push: ! [remote rejected] HEAD -> workflow/branch (pre-receive hook declined)"))).toBe(false);
-  });
-
-  function installPreReceive(origin: string, script: string): void {
-    const hook = join(origin, "hooks", "pre-receive");
-    mkdirSync(dirname(hook), { recursive: true });
-    writeFileSync(hook, `#!/bin/sh\n${script}\n`);
-    chmodSync(hook, 0o755);
-  }
-
-  test("a build push refused by GitHub for .github/workflows/ reports failed_step: workflow with owner note [local]", async () => {
-    const w = await world();
-    installPreReceive(
-      w.origin,
-      "echo 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission' >&2; exit 1",
-    );
-    w.grant("build", { write: { ".github/workflows/ci.yml": "name: ci\n" }, result: "updated ci" });
-    const result = await runJob(jobDeps(w, w.grants.at(-1)!, local(w), new AbortController().signal));
-    expect(result).toMatchObject({
-      pushed: null,
-      pr_number: null,
-      failed_step: "workflow",
-      note: WORKFLOW_NOTE,
-    });
-    expect(w.head(BRANCH)).toBeNull();
-  }, T);
-
-  test("an ordinary remote push rejection still reports failed_step: push [local]", async () => {
-    const w = await world();
-    installPreReceive(w.origin, "echo 'temporary server error' >&2; exit 1");
-    w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "edited a" });
-    const result = await runJob(jobDeps(w, w.grants.at(-1)!, local(w), new AbortController().signal));
-    expect(result).toMatchObject({ pushed: null, pr_number: null, failed_step: "push" });
-  }, T);
-});
-
-describe("runner report 4xx finality (#203)", () => {
-  test("a 4xx answer to /runner/report is treated as final, logged with status and reason, and not retried [local]", async () => {
-    const { createServer } = await import("node:http");
-    const { HttpServer } = await import("./server.ts");
-    const { runOnce } = await import("./main.ts");
-    const w = await world();
-    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
-    let reportCalls = 0;
-    const server = createServer((req, res) => {
-      if (req.url === "/runner/lease") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(g));
-        return;
-      }
-      if (req.url === "/runner/heartbeat") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ live: true, github: null }));
-        return;
-      }
-      if (req.url === "/runner/report") {
-        reportCalls++;
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "body does not have this call's fields" }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    const { sandboxes, config } = local(w);
-    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
-    const logs: string[] = [];
-    try {
-      await runOnce({
-        server: new HttpServer(`http://127.0.0.1:${port}`, "cred", config),
-        config,
-        configHash: "c".repeat(64),
-        runner: { ...runner, server: `http://127.0.0.1:${port}` },
-        sandboxes,
-        modelToken: "sk-ant-oat01-fake-token",
-        log: (l) => void logs.push(l),
-        version: "a".repeat(40),
-      }, new AbortController().signal);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-    expect(reportCalls).toBe(1);
-    expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
-  }, T);
-
-  test("retryable 429 on /runner/report is retried and succeeds on the next attempt [local]", async () => {
-    const { createServer } = await import("node:http");
-    const { HttpServer } = await import("./server.ts");
-    const { runOnce } = await import("./main.ts");
-    const w = await world();
-    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
-    let reportCalls = 0;
-    const server = createServer((req, res) => {
-      if (req.url === "/runner/lease") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(g));
-        return;
-      }
-      if (req.url === "/runner/heartbeat") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ live: true, github: null }));
-        return;
-      }
-      if (req.url === "/runner/report") {
-        reportCalls++;
-        if (reportCalls === 1) {
-          res.writeHead(429, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "rate limited" }));
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ accepted: true }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    const { sandboxes, config } = local(w);
-    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
-    const logs: string[] = [];
-    try {
-      await runOnce({
-        server: new HttpServer(`http://127.0.0.1:${port}`, "cred", config),
-        config,
-        configHash: "c".repeat(64),
-        runner: { ...runner, server: `http://127.0.0.1:${port}` },
-        sandboxes,
-        modelToken: "sk-ant-oat01-fake-token",
-        log: (l) => void logs.push(l),
-        version: "a".repeat(40),
-      }, new AbortController().signal);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-    expect(reportCalls).toBe(2);
-    expect(logs.some((l) => l.includes("report accepted"))).toBe(true);
-  }, T);
-});

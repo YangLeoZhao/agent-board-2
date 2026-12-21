@@ -41,6 +41,8 @@ const launched = await inTmp(() => launchBrowser()).catch((e: unknown) => {
 });
 const browser = typeof launched === "string" ? null : launched;
 const test = browser === null ? vitest.skip : vitest;
+// With every test skipped, afterAll never runs: nothing needs the directory, so it goes now.
+if (browser === null) rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
 if (typeof launched === "string") vitest.skip(launched, () => undefined);
 
 afterAll(async () => {

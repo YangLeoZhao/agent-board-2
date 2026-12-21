@@ -51,6 +51,8 @@ test("each host git gets exactly this argv, environment and nothing else of the 
     ["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"],
     ["cat-file", "-e", `${w.main_sha}^{commit}`],
     ["checkout", "-q", "--no-track", "-B", "factory/T12-1", w.main_sha],
+    ["ls-files", "-z"],
+    ["check-ignore", "--no-index", "-z", "--stdin"],
     ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
     ["add", "-A"],
     ["commit", "-q", "-F", "-"],

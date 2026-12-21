@@ -80,7 +80,7 @@ export class LocalStack implements World {
   static async start(): Promise<LocalStack> {
     const c = JSON.parse(readFileSync(join(ROOT, "factory.deploy.json"), "utf8"));
     const gh = await new FakeGitHub({
-      repo: c.repo.name, owner: c.alerts.mention,
+      repo: c.repo.name, owner: c.alerts.mention, checks: c.repo.required_checks,
       installations: { [VARS.BUILDER_INSTALLATION_ID!]: "factory-builder-ylz[bot]", [VARS.REVIEWER_INSTALLATION_ID!]: VARS.REVIEWER_BOT_LOGIN! },
     }).start();
     const s = new LocalStack(gh, mkdtempSync(join(tmpdir(), "e2e-local-")));

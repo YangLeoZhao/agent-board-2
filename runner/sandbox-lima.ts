@@ -23,7 +23,7 @@ import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promise
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { STDOUT_KEEP, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { isSafeRelPath, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 
 export const AGENT = "agent";
@@ -394,7 +394,7 @@ export class LimaSandbox implements Sandbox {
     const maxStdout = max === undefined ? this.deps.maxArchive : fileArchiveBound(max);
     const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
-      const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [])), { maxStdout, timeoutMs: SSH_MS });
+      const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [], keep.prunePaths ?? [])), { maxStdout, timeoutMs: SSH_MS });
       if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
       const entries = unpackTar(r.stdout).filter((e) => e.path !== ".");
       await writeTree(entries, to, keep);
@@ -406,6 +406,27 @@ export class LimaSandbox implements Sandbox {
     if (entry === undefined) throw new Error(`copyOut: ${from} is not in the sandbox`);
     entry.path = basename(to);
     await writeTree([entry], dirname(to), () => true);
+  }
+
+  async listDirs(root: string, dirs: readonly string[]): Promise<DirEntry[]> {
+    if (this.destroyed) throw new Error("sandbox destroyed");
+    if (dirs.length === 0) return [];
+    const args: string[] = [];
+    for (const d of dirs) {
+      if (d === "") args.push(".");
+      else if (isSafeRelPath(d)) args.push(`./${d}`);
+      else throw new Error(`listDirs: unsafe path ${JSON.stringify(d)}`);
+    }
+    const out: DirEntry[] = [];
+    const BATCH = 100;
+    for (let i = 0; i < args.length; i += BATCH) {
+      const batch = args.slice(i, i + BATCH).map(quote).join(" ");
+      const cmd = `cd ${quote(root)} && find ${batch} -mindepth 1 -maxdepth 1 -printf '%y\\t%p\\0' 2>/dev/null || true`;
+      const r = await this.deps.run(this.sshArgv(cmd), { timeoutMs: SSH_MS, maxStdout: SSH_OUTPUT_MAX });
+      if (r.code !== 0) throw new Error(`listDirs: ssh to the sandbox failed (exit ${r.code})`);
+      out.push(...parseFindEntries(r.stdout.toString("utf8")));
+    }
+    return out;
   }
 
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult> {
@@ -426,12 +447,9 @@ export class LimaSandbox implements Sandbox {
       child.stdin.end(remote.input);
       const pid = child.pid;
       if (pid !== undefined) this.groups.add(pid);
-      let out = Buffer.alloc(0);
+      const out = new StdoutTail();
       let timedOut = false;
-      child.stdout.on("data", (b: Buffer) => {
-        out = Buffer.concat([out, b]);
-        if (out.length > STDOUT_KEEP) out = out.subarray(out.length - STDOUT_KEEP);
-      });
+      child.stdout.on("data", (b: Buffer) => out.push(b));
       // The guest's `timeout` is the real limit; this timer is the backstop
       // for an ssh that never comes back.
       const timer = setTimeout(() => {
@@ -445,7 +463,7 @@ export class LimaSandbox implements Sandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         if (pid !== undefined) this.groups.delete(pid);
-        const result = { code, timedOut: timedOut || code === 124 || code === 137, stdout: out.toString("utf8") };
+        const result = { code, timedOut: timedOut || code === 124 || code === 137, stdout: out.finish() };
         // A sandbox being destroyed is torn down whole: nothing to end.
         if (this.destroyed) return resolve(result);
         this.endSession().then(() => resolve(result), reject);
@@ -475,16 +493,40 @@ export class LimaSandbox implements Sandbox {
 }
 
 // The guest command that archives a directory for copyOut, leaving out
-// every component named in `prune` at any depth. --no-wildcards makes each
-// a literal name: `.git` drops `.git` and `sub/.git`, never `foo.git` or
-// `.gitignore`. Leaving out is only ever narrower than the host's filter,
-// which still judges every entry that arrives.
-export function tarOut(from: string, prune: readonly string[]): string {
+// every component named in `prune` at any depth and every exact relative path
+// in `prunePaths` (anchored with `./`). --no-wildcards makes each a literal
+// name: `.git` drops `.git` and `sub/.git`, never `foo.git` or `.gitignore`,
+// and `./sub/dist` drops only `sub/dist`, never `other/dist`. Leaving out is
+// only ever narrower than the host's filter, which still judges every entry
+// that arrives.
+export function tarOut(from: string, prune: readonly string[], prunePaths: readonly string[] = []): string {
   for (const name of prune) {
     if (name === "" || name === "." || name === ".." || name.includes("/")) throw new Error(`copyOut: cannot prune ${JSON.stringify(name)}`);
   }
-  const excludes = prune.map((name) => `--exclude=${quote(name)} `).join("");
-  return `tar -cf - ${prune.length > 0 ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
+  for (const rel of prunePaths) {
+    if (!isSafeRelPath(rel)) throw new Error(`copyOut: cannot prune path ${JSON.stringify(rel)}`);
+  }
+  const hasAny = prune.length > 0 || prunePaths.length > 0;
+  const excludes = [
+    ...prune.map((name) => `--exclude=${quote(name)} `),
+    ...prunePaths.map((rel) => `--exclude=${quote(`./${rel}`)} `),
+  ].join("");
+  return `tar -cf - ${hasAny ? "--no-wildcards " : ""}${excludes}-C ${quote(from)} .`;
+}
+
+export function parseFindEntries(raw: string): DirEntry[] {
+  const out: DirEntry[] = [];
+  for (const rec of raw.split("\0")) {
+    if (rec === "") continue;
+    const tab = rec.indexOf("\t");
+    if (tab < 0) continue;
+    const type = rec.slice(0, tab);
+    const rawPath = rec.slice(tab + 1);
+    const path = rawPath.startsWith("./") ? rawPath.slice(2) : rawPath;
+    if (!isSafeRelPath(path)) continue;
+    out.push({ path, dir: type === "d" });
+  }
+  return out;
 }
 
 // Ends a user's login sessions and kills every process of its uid until
