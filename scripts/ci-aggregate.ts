@@ -178,12 +178,13 @@ async function main(): Promise<void> {
   if (outcome.kind === "pass") return;
   if (outcome.kind === "fail") {
     printFailureLogs(logs);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   // outcome.kind === "error": sleep past this job's timeout-minutes: 1 so GitHub concludes
   // `test` as `cancelled`, which server/github/ci.ts maps to CiState "error" (not "fail").
   await new Promise((r) => setTimeout(r, 120_000));
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
