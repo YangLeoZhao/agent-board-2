@@ -243,6 +243,70 @@ describe("runAgent", () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
     for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
   });
+
+  test("failed sessions record the failed condition, duration, turns, outlived result, and redacted stdout tail (#243)", async () => {
+    const secret = "sk-ant-oat01-unit-test-secret-token-9876543210";
+    const ranWith = (run: ExecResult, wallMs = 5_000) => runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, secret, wallMs);
+
+    const ok = await ranWith({ code: 0, timedOut: false, stdout: line() });
+    expect(ok.ok).toBe(true);
+    expect(ok.failure).toBeNull();
+    expect(ok.note).toBe("r");
+
+    // 1. Timed out without finishing (no result line).
+    const timedOut = await ranWith({ code: null, timedOut: true, stdout: '{"type":"system","subtype":"init"}\n' }, 2_700_000);
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.failure).toMatch(/^session failed: timed out after 2700 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n/);
+    expect(timedOut.failure).not.toContain("outlived successful result");
+    expect(timedOut.note).toBe(timedOut.failure);
+
+    // 2. Timed out after printing a successful result (process outlived result).
+    const outlived = await ranWith({ code: 0, timedOut: true, stdout: `${line({ result: "all good", num_turns: 12 })}\n` }, 2_700_000);
+    expect(outlived.ok).toBe(false);
+    expect(outlived.failure).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\); duration \d+\.\ds; turns 12\nlast stdout:\n/);
+    expect(outlived.note).toBe(`${outlived.failure}\n\nall good`);
+
+    // 3. Non-zero exit code.
+    const exited = await ranWith({ code: 17, timedOut: false, stdout: `${line({ result: "boom", num_turns: 4 })}\n` });
+    expect(exited.ok).toBe(false);
+    expect(exited.failure).toMatch(/^session failed: exit code 17 \(after successful result\); duration \d+\.\ds; turns 4\n/);
+    expect(exited.note?.endsWith("\n\nboom")).toBe(true);
+
+    // 4. Error subtype.
+    const subtype = await ranWith({ code: 0, timedOut: false, stdout: `${line({ subtype: "error_max_turns", result: "out of turns", num_turns: 150 })}\n` });
+    expect(subtype.ok).toBe(false);
+    expect(subtype.failure).toMatch(/^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 150\n/);
+    expect(subtype.note?.endsWith("\n\nout of turns")).toBe(true);
+
+    // 5. is_error: true with subtype: "success".
+    const isErr = await ranWith({ code: 0, timedOut: false, stdout: `${line({ is_error: true, result: "auth failed", num_turns: 1 })}\n` });
+    expect(isErr.ok).toBe(false);
+    expect(isErr.failure).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 1\n/);
+    expect(isErr.note?.endsWith("\n\nauth failed")).toBe(true);
+
+    // 6. No result line + trailing output after an earlier successful result.
+    const trailing = await ranWith({ code: 0, timedOut: false, stdout: `${line({ num_turns: 7 })}\n{"type":"system","subtype":"status"}\n` });
+    expect(trailing.ok).toBe(false);
+    expect(trailing.failure).toMatch(/^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 7\n/);
+
+    // 7. Secret redaction in stdout tail (raw, base64, and split across lines).
+    const b64 = Buffer.from(secret).toString("base64");
+    const leakRaw = await ranWith({ code: 1, timedOut: false, stdout: `normal line\nsecret=${secret}\nb64=${b64}\n` });
+    expect(leakRaw.failure).toContain("normal line");
+    expect(leakRaw.failure).toContain("[redacted]");
+    expect(leakRaw.failure).not.toContain(secret);
+    expect(leakRaw.failure).not.toContain(b64);
+    expect(leakRaw.note).not.toContain(secret);
+    expect(leakRaw.note).not.toContain(b64);
+
+    const split = await ranWith({ code: 1, timedOut: false, stdout: `${b64.slice(0, 20)}\n${b64.slice(20)}\n` });
+    expect(split.failure).toContain("[redacted]");
+    expect(split.failure).not.toContain(b64.slice(0, 20));
+    expect(split.note).not.toContain(b64.slice(0, 20));
+  });
 });
 
 describe("sleep", () => {

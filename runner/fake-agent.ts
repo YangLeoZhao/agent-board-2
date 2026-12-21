@@ -32,7 +32,10 @@ interface Script {
   no_result?: boolean;
   type?: string; // the result line's `type`
   usage?: object;
+  num_turns?: number;
+  lines?: string[]; // extra stdout lines printed before the result line
   after?: string; // a line printed after the result line
+  hold_stdout_ms?: number; // spawn a background child holding stdout open after the result line
 }
 
 const argv = process.argv.slice(2);
@@ -82,13 +85,20 @@ if (script.show === "env") {
 }
 if (script.show === "job") result = JSON.stringify(Object.fromEntries(walk(job).map((f) => [f, readFileSync(join(job, f), "utf8")])));
 console.log(JSON.stringify({ type: "system", subtype: "init" }));
+for (const line of script.lines ?? []) console.log(line);
 if (script.no_result !== true) {
   console.log(JSON.stringify({
-    type: script.type ?? "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: 3,
+    type: script.type ?? "result", subtype: script.subtype ?? "success", is_error: script.is_error ?? false, result, num_turns: script.num_turns ?? 3,
     usage: script.usage ?? { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
   }));
 }
 if (script.after !== undefined) console.log(script.after);
+if (script.hold_stdout_ms !== undefined) {
+  const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${Math.max(0, Math.floor(script.hold_stdout_ms))})`], {
+    stdio: ["ignore", "inherit", "ignore"],
+  });
+  holder.unref();
+}
 process.exit(script.exit ?? 0);
 
 // Every way git could run something: hooks, an fsmonitor, a clean filter
