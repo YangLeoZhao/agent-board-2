@@ -3,46 +3,140 @@
 // `test` job, #248).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
-import type { Summary } from "./sim-chunk.ts";
-
-const dir = process.argv[2];
-if (!dir) {
-  console.error("usage: node server/sim/check-aggregate.ts <summary-dir>");
-  process.exit(1);
-}
 
 const STARTS = [1, 251, 501, 751] as const;
-const fired = new Map<string, number>();
-const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
-const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
-let seeds = 0;
-let webhookReads = 0;
+const CHUNK_SEEDS = 250;
+const COMPARE_KEYS = [
+  "lagged",
+  "refused",
+  "emptyDiffs",
+  "vouched",
+  "unverified",
+  "truncated",
+  "updateKeptUnverified",
+] as const;
+const REVIEW_KEYS = ["moved", "dismissed", "left", "movedNear", "keptPush"] as const;
 
-for (const start of STARTS) {
-  const summary = JSON.parse(readFileSync(join(dir, `sim-${start}.json`), "utf8")) as Summary;
-  for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
-  for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
-  webhookReads += summary.webhookReads;
-  for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += summary.reviews[k];
-  seeds += summary.seeds;
-}
+export type AggregateResult =
+  | { readonly ok: true; readonly seeds: number; readonly actions: number; readonly webhookReads: number }
+  | { readonly ok: false; readonly failures: readonly string[] };
 
-const failures: string[] = [];
-if (seeds !== 1000) failures.push(`expected 1000 seeds, got ${seeds}`);
-for (const a of TICKET_ACTIONS) {
-  if ((fired.get(a) ?? 0) <= 0) failures.push(`Ticket action ${a} fired 0 times`);
-}
-for (const [k, n] of Object.entries(compare)) {
-  if (n <= 0) failures.push(`compare ${k} counted 0 times`);
-}
-if (webhookReads <= 0) failures.push("webhookReads counted 0 times");
-for (const [k, n] of Object.entries(reviews)) {
-  if (n <= 0) failures.push(`the approval ${k} 0 times`);
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-if (failures.length > 0) {
-  for (const f of failures) console.error(`sim aggregate check failed: ${f}`);
-  process.exit(1);
+function readCount(obj: Record<string, unknown>, key: string, label: string, failures: string[]): number | null {
+  const v = obj[key];
+  if (typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v) || v < 0) {
+    failures.push(`${label}.${key} must be a finite non-negative integer, got ${String(v)}`);
+    return null;
+  }
+  return v;
 }
-console.log(`sim aggregate ok: ${seeds} seeds, ${TICKET_ACTIONS.length}/${TICKET_ACTIONS.length} Ticket actions, webhookReads=${webhookReads}`);
+
+export function checkAggregate(dir: string): AggregateResult {
+  const fired = new Map<string, number>();
+  const compare: Record<(typeof COMPARE_KEYS)[number], number> = {
+    lagged: 0,
+    refused: 0,
+    emptyDiffs: 0,
+    vouched: 0,
+    unverified: 0,
+    truncated: 0,
+    updateKeptUnverified: 0,
+  };
+  const reviews: Record<(typeof REVIEW_KEYS)[number], number> = {
+    moved: 0,
+    dismissed: 0,
+    left: 0,
+    movedNear: 0,
+    keptPush: 0,
+  };
+  const failures: string[] = [];
+  let seeds = 0;
+  let webhookReads = 0;
+
+  for (const start of STARTS) {
+    const file = `sim-${start}.json`;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    } catch (e) {
+      failures.push(`${file} unreadable or invalid JSON: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    if (!isPlainObject(raw)) {
+      failures.push(`${file} must be a JSON object`);
+      continue;
+    }
+
+    const s = readCount(raw, "seeds", file, failures);
+    if (s !== null) {
+      if (s !== CHUNK_SEEDS) failures.push(`${file}.seeds expected ${CHUNK_SEEDS}, got ${s}`);
+      seeds += s;
+    }
+
+    const w = readCount(raw, "webhookReads", file, failures);
+    if (w !== null) webhookReads += w;
+
+    if (!isPlainObject(raw.actions)) {
+      failures.push(`${file}.actions must be an object`);
+    } else {
+      for (const a of Object.keys(raw.actions)) {
+        const n = readCount(raw.actions, a, `${file}.actions`, failures);
+        if (n !== null) fired.set(a, (fired.get(a) ?? 0) + n);
+      }
+    }
+
+    if (!isPlainObject(raw.compare)) {
+      failures.push(`${file}.compare must be an object`);
+    } else {
+      for (const k of COMPARE_KEYS) {
+        const n = readCount(raw.compare, k, `${file}.compare`, failures);
+        if (n !== null) compare[k] += n;
+      }
+    }
+
+    if (!isPlainObject(raw.reviews)) {
+      failures.push(`${file}.reviews must be an object`);
+    } else {
+      for (const k of REVIEW_KEYS) {
+        const n = readCount(raw.reviews, k, `${file}.reviews`, failures);
+        if (n !== null) reviews[k] += n;
+      }
+    }
+  }
+
+  if (seeds !== 1000) failures.push(`expected 1000 seeds, got ${seeds}`);
+  for (const a of TICKET_ACTIONS) {
+    if (!((fired.get(a) ?? 0) > 0)) failures.push(`Ticket action ${a} fired 0 times`);
+  }
+  for (const k of COMPARE_KEYS) {
+    if (!(compare[k] > 0)) failures.push(`compare ${k} counted 0 times`);
+  }
+  if (!(webhookReads > 0)) failures.push("webhookReads counted 0 times");
+  for (const k of REVIEW_KEYS) {
+    if (!(reviews[k] > 0)) failures.push(`the approval ${k} 0 times`);
+  }
+
+  if (failures.length > 0) return { ok: false, failures };
+  return { ok: true, seeds, actions: TICKET_ACTIONS.length, webhookReads };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const dir = process.argv[2];
+  if (!dir) {
+    console.error("usage: node server/sim/check-aggregate.ts <summary-dir>");
+    process.exit(1);
+  }
+  const result = checkAggregate(dir);
+  if (!result.ok) {
+    for (const f of result.failures) console.error(`sim aggregate check failed: ${f}`);
+    process.exit(1);
+  }
+  console.log(
+    `sim aggregate ok: ${result.seeds} seeds, ${result.actions}/${result.actions} Ticket actions, webhookReads=${result.webhookReads}`,
+  );
+}

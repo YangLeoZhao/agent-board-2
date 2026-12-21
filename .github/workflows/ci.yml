@@ -139,16 +139,20 @@ jobs:
   # Aggregate required check: preserves the exact `test` check name for branch protection (#248).
   # - On dependency failure: prints failed shard logs into `test` stdout so rework's ciLogsText
   #   fetches the real failure output, then exits 1 (conclusion: failure -> CiState "fail").
-  # - On dependency cancellation/timeout without any failure: sleeps past this job's 2-minute
-  #   timeout so GitHub concludes `test` as timed_out (CiState "error", preserving rework budget).
+  # - On dependency cancellation/timeout without any failure: inspects individual upstream job
+  #   conclusions via the Actions Jobs API and sleeps past this job's 1-minute timeout so GitHub
+  #   concludes `test` as cancelled (CiState "error", preserving rework budget).
   # - On all green: verifies the 1,000-seed simulation aggregate assertions across all 4 chunks.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 1
+    permissions:
+      actions: read
+      contents: read
     needs: [checks, test-shard, test-lima]
     if: ${{ always() && !cancelled() }}
     steps:
-      - if: ${{ needs.checks.result == 'failure' || needs.test-shard.result == 'failure' || needs.test-lima.result == 'failure' }}
+      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
         uses: actions/download-artifact@v4
         with:
           pattern: ci-fail-*
@@ -156,12 +160,16 @@ jobs:
       - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
         name: Report dependency failure or interruption
         env:
+          GH_TOKEN: ${{ github.token }}
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           LIMA: ${{ needs.test-lima.result }}
         run: |
-          echo "checks=$CHECKS test-shard=$SHARDS test-lima=$LIMA"
-          if [ "$CHECKS" = "failure" ] || [ "$SHARDS" = "failure" ] || [ "$LIMA" = "failure" ]; then
+          echo "needs: checks=$CHECKS test-shard=$SHARDS test-lima=$LIMA"
+          FAIL_JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select(.name != "test" and .name != "model-check" and .name != "conformance") | select(.conclusion == "failure") | .name' 2>/dev/null || true)
+          if [ -n "$FAIL_JOBS" ] || [ "$CHECKS" = "failure" ] || [ "$SHARDS" = "failure" ] || [ "$LIMA" = "failure" ]; then
+            echo "failed jobs: ${FAIL_JOBS:-unknown}"
             if [ -d /tmp/ci-fail ]; then
               for f in /tmp/ci-fail/*/ci-job.log; do
                 [ -f "$f" ] || continue
@@ -171,8 +179,8 @@ jobs:
             fi
             exit 1
           fi
-          echo "Dependency interrupted without failure; letting aggregate job time out as an environment error."
-          sleep 180
+          echo "No dependency failed (interrupted/timed out); letting aggregate job hit timeout-minutes: 1 -> cancelled (CiState error)."
+          sleep 120
           exit 1
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

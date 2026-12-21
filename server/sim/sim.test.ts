@@ -1,5 +1,10 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { TICKET_ACTIONS } from "./check.ts";
+import { checkAggregate } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
@@ -81,5 +86,100 @@ describe("SimGitHub rules", () => {
     expect(gh.haltedWriteCalls).toEqual([]);
     await gh.rerunCi(rerun);
     expect(gh.haltedWriteCalls.map((c) => c.method)).toEqual(["rerunCi"]);
+  });
+});
+
+describe("checkAggregate", () => {
+  const dirs: string[] = [];
+  const makeDir = (): string => {
+    const d = mkdtempSync(join(tmpdir(), "sim-agg-"));
+    dirs.push(d);
+    return d;
+  };
+  const validChunk = () => {
+    const actions: Record<string, number> = {};
+    for (const a of TICKET_ACTIONS) actions[a] = 1;
+    return {
+      seeds: 250,
+      webhookReads: 1,
+      actions,
+      compare: {
+        lagged: 1,
+        refused: 1,
+        emptyDiffs: 1,
+        vouched: 1,
+        unverified: 1,
+        truncated: 1,
+        updateKeptUnverified: 1,
+      },
+      reviews: { moved: 1, dismissed: 1, left: 1, movedNear: 1, keptPush: 1 },
+    };
+  };
+  const writeAll = (dir: string, override?: (start: number, chunk: Record<string, unknown>) => void) => {
+    for (const start of [1, 251, 501, 751]) {
+      const chunk = validChunk() as Record<string, unknown>;
+      override?.(start, chunk);
+      writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(chunk));
+    }
+  };
+
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("passes when all four 250-seed chunks have valid positive totals", () => {
+    const dir = makeDir();
+    writeAll(dir);
+    const res = checkAggregate(dir);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.seeds).toBe(1000);
+  });
+
+  it("rejects missing shard summary files", () => {
+    const dir = makeDir();
+    for (const start of [1, 251, 501]) {
+      writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(validChunk()));
+    }
+    const res = checkAggregate(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures.some((f) => f.includes("sim-751.json"))).toBe(true);
+  });
+
+  it("rejects missing, null, string, or negative counters instead of letting NaN pass", () => {
+    const dir = makeDir();
+    writeAll(dir, (start, chunk) => {
+      if (start === 251) {
+        delete (chunk.compare as Record<string, unknown>).lagged;
+        (chunk.reviews as Record<string, unknown>).moved = null;
+        chunk.webhookReads = "10";
+        (chunk.actions as Record<string, unknown>)[TICKET_ACTIONS[0]!] = -1;
+      }
+    });
+    const res = checkAggregate(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.failures.some((f) => f.includes("sim-251.json.compare.lagged"))).toBe(true);
+      expect(res.failures.some((f) => f.includes("sim-251.json.reviews.moved"))).toBe(true);
+      expect(res.failures.some((f) => f.includes("sim-251.json.webhookReads"))).toBe(true);
+      expect(res.failures.some((f) => f.includes(`sim-251.json.actions.${TICKET_ACTIONS[0]}`))).toBe(true);
+    }
+  });
+
+  it("rejects a zero aggregate counter and exits non-zero from the CLI", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      (chunk.compare as Record<string, unknown>).truncated = 0;
+    });
+    const res = checkAggregate(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures.some((f) => f.includes("compare truncated counted 0 times"))).toBe(true);
+
+    let failed = false;
+    try {
+      execFileSync(process.execPath, ["server/sim/check-aggregate.ts", dir], { stdio: "pipe" });
+    } catch {
+      failed = true;
+    }
+    expect(failed).toBe(true);
   });
 });
