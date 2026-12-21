@@ -51,13 +51,20 @@ const JSON_COLS: Record<Table, readonly string[]> = {
   effects: ["payload"],
   faults: ["detail"],
 };
+function sets(cols: Record<Table, readonly string[]>): Record<Table, ReadonlySet<string>> {
+  const out = {} as Record<Table, ReadonlySet<string>>;
+  for (const t of Object.keys(cols) as Table[]) out[t] = new Set(cols[t]);
+  return out;
+}
+const BOOL_SET = sets(BOOL);
+const JSON_SET = sets(JSON_COLS);
 
 function encode(table: Table, row: object): [string[], SqlValue[]] {
   const cols = Object.keys(row);
   const vals = Object.values(row).map((v: unknown, i): SqlValue => {
     const c = cols[i]!;
-    if (BOOL[table].includes(c)) return v ? 1 : 0;
-    if (JSON_COLS[table].includes(c)) return v === null ? null : JSON.stringify(v);
+    if (BOOL_SET[table].has(c)) return v ? 1 : 0;
+    if (JSON_SET[table].has(c)) return v === null ? null : JSON.stringify(v);
     return v as SqlValue;
   });
   return [cols, vals];
@@ -66,7 +73,7 @@ function encode(table: Table, row: object): [string[], SqlValue[]] {
 function decode<R>(table: Table, row: SqlRow): R {
   const out: Record<string, unknown> = {};
   for (const [c, v] of Object.entries(row)) {
-    out[c] = BOOL[table].includes(c) ? v === 1 : JSON_COLS[table].includes(c) ? JSON.parse(v as string) : v;
+    out[c] = BOOL_SET[table].has(c) ? v === 1 : JSON_SET[table].has(c) ? JSON.parse(v as string) : v;
   }
   return out as R;
 }
