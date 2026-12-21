@@ -3,6 +3,10 @@ on:
   push:
     branches: [main, staging]
   pull_request:
+  schedule:
+    # Nightly full 1,000-seed run on main (#248).
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -99,6 +103,7 @@ jobs:
       - run: npm ci
       - env:
           SIM_SUMMARY_DIR: /tmp/sim-summaries
+          SIM_CHUNK_SEEDS: ${{ github.event_name == 'pull_request' && '63' || '250' }}
         run: |
           set -o pipefail
           scripts/vitest-tmp.sh --shard=${{ matrix.shard }}/${{ strategy.job-total }} 2>&1 | tee /tmp/ci-job.log
@@ -175,7 +180,9 @@ jobs:
           pattern: sim-summary-*
           path: /tmp/sim-summaries
           merge-multiple: true
-      - name: Verify 1,000-seed simulation aggregates
+      - name: Verify simulation aggregates
+        env:
+          SIM_CHUNK_SEEDS: ${{ github.event_name == 'pull_request' && '63' || '250' }}
         run: node server/sim/check-aggregate.ts /tmp/sim-summaries
   conformance:
     runs-on: ubuntu-latest

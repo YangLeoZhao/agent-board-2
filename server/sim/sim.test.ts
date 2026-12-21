@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TICKET_ACTIONS } from "./check.ts";
-import { checkAggregate } from "./check-aggregate.ts";
+import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
@@ -130,9 +130,23 @@ describe("checkAggregate", () => {
   it("passes when all four 250-seed chunks have valid positive totals", () => {
     const dir = makeDir();
     writeAll(dir);
-    const res = checkAggregate(dir);
+    const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.seeds).toBe(1000);
+  });
+
+  it("supports PR seed count (63/chunk = 252) and rejects invalid SIM_CHUNK_SEEDS", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      chunk.seeds = 63;
+    });
+    const res = checkAggregate(dir, 63);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.seeds).toBe(252);
+    expect(checkAggregate(dir, 250).ok).toBe(false);
+    expect(() => parseExpectedChunkSeeds("0")).toThrow(/SIM_CHUNK_SEEDS/);
+    expect(() => parseExpectedChunkSeeds("251")).toThrow(/SIM_CHUNK_SEEDS/);
+    expect(() => parseExpectedChunkSeeds("abc")).toThrow(/SIM_CHUNK_SEEDS/);
   });
 
   it("rejects missing shard summary files", () => {
@@ -140,7 +154,7 @@ describe("checkAggregate", () => {
     for (const start of [1, 251, 501]) {
       writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(validChunk()));
     }
-    const res = checkAggregate(dir);
+    const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.failures.some((f) => f.includes("sim-751.json"))).toBe(true);
   });
@@ -155,7 +169,7 @@ describe("checkAggregate", () => {
         (chunk.actions as Record<string, unknown>)[TICKET_ACTIONS[0]!] = -1;
       }
     });
-    const res = checkAggregate(dir);
+    const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.failures.some((f) => f.includes("sim-251.json.compare.lagged"))).toBe(true);
@@ -170,13 +184,16 @@ describe("checkAggregate", () => {
     writeAll(dir, (_start, chunk) => {
       (chunk.compare as Record<string, unknown>).truncated = 0;
     });
-    const res = checkAggregate(dir);
+    const res = checkAggregate(dir, 250);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.failures.some((f) => f.includes("compare truncated counted 0 times"))).toBe(true);
 
     let failed = false;
     try {
-      execFileSync(process.execPath, ["server/sim/check-aggregate.ts", dir], { stdio: "pipe" });
+      execFileSync(process.execPath, ["server/sim/check-aggregate.ts", dir], {
+        stdio: "pipe",
+        env: { ...process.env, SIM_CHUNK_SEEDS: "250" },
+      });
     } catch {
       failed = true;
     }

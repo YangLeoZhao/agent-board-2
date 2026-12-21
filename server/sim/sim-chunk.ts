@@ -17,9 +17,21 @@ export interface Summary {
 }
 
 const WORKER = new URL("./chunk-worker.ts", import.meta.url);
-const SUBCHUNK = 125;
-const CHUNK = 250;
+const DEFAULT_CHUNK = 250;
 const CHUNK_TIMEOUT_MS = 360_000;
+
+export function chunkSeeds(env: Record<string, string | undefined> = process.env): number {
+  const raw = env["SIM_CHUNK_SEEDS"];
+  if (raw === undefined || raw === "") return DEFAULT_CHUNK;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`SIM_CHUNK_SEEDS must be an integer in 1..${DEFAULT_CHUNK}, got ${JSON.stringify(raw)}`);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > DEFAULT_CHUNK) {
+    throw new Error(`SIM_CHUNK_SEEDS must be an integer in 1..${DEFAULT_CHUNK}, got ${raw}`);
+  }
+  return n;
+}
 
 function runWorker(count: number, startSeed: number): Promise<Summary> {
   return new Promise((resolve, reject) => {
@@ -71,12 +83,20 @@ function mergeTwo(a: Summary, b: Summary): Summary {
 }
 
 export function registerSimChunk(start: number): void {
-  it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
-    const [a, b] = availableParallelism() >= 2
-      ? await Promise.all([runWorker(SUBCHUNK, start), runWorker(SUBCHUNK, start + SUBCHUNK)])
-      : [await runWorker(SUBCHUNK, start), await runWorker(SUBCHUNK, start + SUBCHUNK)];
-    const summary = mergeTwo(a, b);
-    expect(summary.seeds).toBe(CHUNK);
+  const chunk = chunkSeeds();
+  const first = Math.ceil(chunk / 2);
+  const second = chunk - first;
+  it(`passes seeds ${start}-${start + chunk - 1}`, async () => {
+    let summary: Summary;
+    if (second === 0) {
+      summary = await runWorker(first, start);
+    } else {
+      const [a, b] = availableParallelism() >= 2
+        ? await Promise.all([runWorker(first, start), runWorker(second, start + first)])
+        : [await runWorker(first, start), await runWorker(second, start + first)];
+      summary = mergeTwo(a, b);
+    }
+    expect(summary.seeds).toBe(chunk);
     const dir = process.env["SIM_SUMMARY_DIR"];
     if (dir !== undefined && dir !== "") {
       mkdirSync(dir, { recursive: true });

@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { TICKET_ACTIONS } from "./check.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
-const CHUNK_SEEDS = 250;
+const DEFAULT_CHUNK_SEEDS = 250;
 const COMPARE_KEYS = [
   "lagged",
   "refused",
@@ -36,7 +36,19 @@ function readCount(obj: Record<string, unknown>, key: string, label: string, fai
   return v;
 }
 
-export function checkAggregate(dir: string): AggregateResult {
+export function parseExpectedChunkSeeds(raw: string | undefined = process.env["SIM_CHUNK_SEEDS"]): number {
+  if (raw === undefined || raw === "") return DEFAULT_CHUNK_SEEDS;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`SIM_CHUNK_SEEDS must be an integer in 1..${DEFAULT_CHUNK_SEEDS}, got ${JSON.stringify(raw)}`);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > DEFAULT_CHUNK_SEEDS) {
+    throw new Error(`SIM_CHUNK_SEEDS must be an integer in 1..${DEFAULT_CHUNK_SEEDS}, got ${raw}`);
+  }
+  return n;
+}
+
+export function checkAggregate(dir: string, expectedChunkSeeds: number = parseExpectedChunkSeeds()): AggregateResult {
   const fired = new Map<string, number>();
   const compare: Record<(typeof COMPARE_KEYS)[number], number> = {
     lagged: 0,
@@ -74,7 +86,7 @@ export function checkAggregate(dir: string): AggregateResult {
 
     const s = readCount(raw, "seeds", file, failures);
     if (s !== null) {
-      if (s !== CHUNK_SEEDS) failures.push(`${file}.seeds expected ${CHUNK_SEEDS}, got ${s}`);
+      if (s !== expectedChunkSeeds) failures.push(`${file}.seeds expected ${expectedChunkSeeds}, got ${s}`);
       seeds += s;
     }
 
@@ -109,7 +121,8 @@ export function checkAggregate(dir: string): AggregateResult {
     }
   }
 
-  if (seeds !== 1000) failures.push(`expected 1000 seeds, got ${seeds}`);
+  const expectedTotal = expectedChunkSeeds * STARTS.length;
+  if (seeds !== expectedTotal) failures.push(`expected ${expectedTotal} seeds, got ${seeds}`);
   for (const a of TICKET_ACTIONS) {
     if (!((fired.get(a) ?? 0) > 0)) failures.push(`Ticket action ${a} fired 0 times`);
   }
