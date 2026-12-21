@@ -85,6 +85,7 @@ class StepFailed extends Error {
 
 const STEP_REASON_MAX = 200;
 const RUNNER_OWNED_PREFIXES = [
+  "copyIn:",
   "copyOut:",
   "tar:",
   "listDirs:",
@@ -96,6 +97,12 @@ const RUNNER_OWNED_PREFIXES = [
   "prompt ",
   "sandbox destroyed",
   "the sandbox's ",
+  "the agent's ",
+  "ending the agent's ",
+  "a root command ",
+  "limactl ",
+  "GitHub ",
+  "empty command",
   "more than ",
   "no answer in ",
 ] as const;
@@ -116,6 +123,18 @@ function classifyStepCause(e: StepFailed): string {
       return `${e.step}: git ${subcmd}: ${detail}`;
     }
     return `${e.step}: git ${subcmd} failed`;
+  }
+
+  // Runner-owned defaultRun stdout bound (e.g. Lima copyOut archive > MAX_ARCHIVE).
+  const exceedsMatch = /^(?:.*\/)?([A-Za-z0-9._-]+): (output exceeds \d+ bytes)$/.exec(oneLine);
+  if (exceedsMatch !== null) {
+    return `${e.step}: ${exceedsMatch[1]}: ${exceedsMatch[2]}`;
+  }
+
+  // Runner-owned ssh failure without echoing arbitrary remote command text.
+  const sshMatch = /^(ssh to the sandbox failed \(exit -?\d+\))/.exec(oneLine);
+  if (sshMatch !== null) {
+    return `${e.step}: ${sshMatch[1]}`;
   }
 
   if (RUNNER_OWNED_PREFIXES.some((p) => oneLine.startsWith(p))) {

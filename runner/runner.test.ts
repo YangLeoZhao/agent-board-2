@@ -2480,4 +2480,43 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
     expect(combined).not.toContain("untrusted subprocess stderr");
     expect(combined).not.toContain("/tmp/foo");
   }, T);
+
+  test("Lima archive size-limit error (ssh: output exceeds N bytes) is preserved in log and note [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "src/a.ts": "changed\n" }, result: "done" });
+    const { sandboxes: inner, config } = local(w);
+    const logs: string[] = [];
+    const oversizedSandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work,
+          job: s.job,
+          path: s.path,
+          home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          copyOut: () => Promise.reject(new Error("ssh: output exceeds 268435456 bytes")),
+          exec: (argv, opts) => s.exec(argv, opts),
+          ...(s.listDirs ? { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) } : {}),
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes: oversizedSandboxes,
+      modelToken: "model-token-for-tests",
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+      log: (m) => logs.push(m),
+    });
+    expect(res.failed_step).toBe("model");
+    expect(logs.some((m) => m.includes("step failed: model: ssh: output exceeds 268435456 bytes"))).toBe(true);
+    expect(res.note).toContain("model: ssh: output exceeds 268435456 bytes");
+  }, T);
 });
