@@ -2374,4 +2374,31 @@ describe("issue #243 follow-up: copyOut pruning, StepFailed logging, and cut std
       expect(combined).not.toContain(b64.slice(i, i + 16));
     }
   }, T);
+
+  test("prepending a StepFailed reason never truncates an encoded model token past sealed() [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
+    const token = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQ";
+    const b64 = Buffer.from(token).toString("base64");
+    // Place b64 at the very end of a 2000-char note so prepending "model: review.json is invalid\n\n"
+    // would slice off the tail of b64 if holdsToken were not checked before slicing.
+    const note = `${"x".repeat(2000 - b64.length)}${b64}`;
+    const g = w.grant("review", { result: note }, { head_at_lease: head, pr_number: 57 });
+    const { sandboxes, config } = local(w);
+    const res = await runJob({
+      grant: g,
+      config,
+      sandboxes,
+      modelToken: token,
+      promptRoot: w.factory,
+      workDir: tempDir("job-"),
+      gitUrl: w.origin,
+      githubToken: () => "ghs_test",
+      pulls: { findOrOpen: async () => 1 },
+      signal: new AbortController().signal,
+    });
+    expect(res.leak).toBe(true);
+    expect(res.note).toBe(LEAK_NOTE);
+    expect(res.failed_step).toBe("model");
+  }, T);
 });

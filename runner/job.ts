@@ -90,8 +90,11 @@ function scrubStepMessage(d: JobDeps, message: string): string {
   return holdsToken(cleaned, d.modelToken) ? "[redacted]" : cleaned;
 }
 
-function outcomeWithStepReason(e: StepFailed, reason: string): Outcome | null {
+function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome | null {
   if (e.outcome === null || !e.outcome.ok || e.keepNote) return e.outcome;
+  // Never slice a note that already holds the model token: truncating could
+  // break an encoded token before sealed() inspects it.
+  if (e.outcome.note !== null && holdsToken(e.outcome.note, d.modelToken)) return e.outcome;
   const note = e.outcome.note === null || e.outcome.note === ""
     ? reason
     : `${reason}\n\n${e.outcome.note}`;
@@ -258,7 +261,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     const reason = scrubStepMessage(d, e.message);
     d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
     return {
-      ...buildResult(inputs, null, null, outcomeWithStepReason(e, reason)),
+      ...buildResult(inputs, null, null, outcomeWithStepReason(d, e, reason)),
       failed_step: e.step,
       ...(e.leak ? LEAKED : {}),
     };
@@ -301,7 +304,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     if (e.step === "push" || e.step === "workflow") throw e; // a review pushes nothing
     const reason = scrubStepMessage(d, e.message);
     d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
-    const outcome = outcomeWithStepReason(e, reason);
+    const outcome = outcomeWithStepReason(d, e, reason);
     return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome?.note ?? null, usage: outcome?.usage ?? null, leak: false };
   }
 }
