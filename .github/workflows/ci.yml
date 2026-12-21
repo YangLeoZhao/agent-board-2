@@ -73,15 +73,23 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: scripts/text-budget.sh
-      - run: node_modules/.bin/tsc --noEmit
+      - run: |
+          set -o pipefail
+          { scripts/text-budget.sh && node_modules/.bin/tsc --noEmit; } 2>&1 | tee /tmp/ci-job.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fail-checks
+          path: /tmp/ci-job.log
+          retention-days: 1
+          if-no-files-found: ignore
   test-shard:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -89,7 +97,25 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: scripts/vitest-tmp.sh --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - env:
+          SIM_SUMMARY_DIR: /tmp/sim-summaries
+        run: |
+          set -o pipefail
+          scripts/vitest-tmp.sh --shard=${{ matrix.shard }}/${{ strategy.job-total }} 2>&1 | tee /tmp/ci-job.log
+      - if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-summary-${{ matrix.shard }}
+          path: /tmp/sim-summaries/*.json
+          retention-days: 1
+          if-no-files-found: ignore
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fail-shard-${{ matrix.shard }}
+          path: /tmp/ci-job.log
+          retention-days: 1
+          if-no-files-found: ignore
   test-lima:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -100,22 +126,65 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: RUNNER_SANDBOX=lima scripts/vitest-tmp.sh runner/runner.test.ts runner/runner-account.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
+      - run: |
+          set -o pipefail
+          RUNNER_SANDBOX=lima scripts/vitest-tmp.sh runner/runner.test.ts runner/runner-account.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima ' 2>&1 | tee /tmp/ci-job.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-fail-lima
+          path: /tmp/ci-job.log
+          retention-days: 1
+          if-no-files-found: ignore
   # Aggregate required check: preserves the exact `test` check name for branch protection (#248).
+  # - On dependency failure: prints failed shard logs into `test` stdout so rework's ciLogsText
+  #   fetches the real failure output, then exits 1 (conclusion: failure -> CiState "fail").
+  # - On dependency cancellation/timeout without any failure: sleeps past this job's 2-minute
+  #   timeout so GitHub concludes `test` as timed_out (CiState "error", preserving rework budget).
+  # - On all green: verifies the 1,000-seed simulation aggregate assertions across all 4 chunks.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 2
     needs: [checks, test-shard, test-lima]
-    if: always()
+    if: ${{ always() && !cancelled() }}
     steps:
-      - name: Require all test jobs to succeed
+      - if: ${{ needs.checks.result == 'failure' || needs.test-shard.result == 'failure' || needs.test-lima.result == 'failure' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-fail-*
+          path: /tmp/ci-fail
+      - if: ${{ needs.checks.result != 'success' || needs.test-shard.result != 'success' || needs.test-lima.result != 'success' }}
+        name: Report dependency failure or interruption
         env:
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           LIMA: ${{ needs.test-lima.result }}
         run: |
           echo "checks=$CHECKS test-shard=$SHARDS test-lima=$LIMA"
-          test "$CHECKS" = "success" && test "$SHARDS" = "success" && test "$LIMA" = "success"
+          if [ "$CHECKS" = "failure" ] || [ "$SHARDS" = "failure" ] || [ "$LIMA" = "failure" ]; then
+            if [ -d /tmp/ci-fail ]; then
+              for f in /tmp/ci-fail/*/ci-job.log; do
+                [ -f "$f" ] || continue
+                echo "=== $(basename "$(dirname "$f")") ==="
+                tail -n 200 "$f"
+              done
+            fi
+            exit 1
+          fi
+          echo "Dependency interrupted without failure; letting aggregate job time out as an environment error."
+          sleep 180
+          exit 1
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sim-summary-*
+          path: /tmp/sim-summaries
+          merge-multiple: true
+      - name: Verify 1,000-seed simulation aggregates
+        run: node server/sim/check-aggregate.ts /tmp/sim-summaries
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
