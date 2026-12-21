@@ -326,6 +326,7 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
   if (outcome.ok) return outcome;
+  if (outcome.failure !== null) d.log?.(`runner: J${d.grant.job}: ${outcome.failure}`);
   // After a lost lease the probe makes nothing, and step() gives no result.
   await sandbox.destroy().catch(() => {});
   const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);

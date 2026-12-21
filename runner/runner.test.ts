@@ -380,22 +380,32 @@ describe("failed_step", () => {
   }, T);
 
   // The session's output is parsed on the host: one form comes out of a machine.
-  const sessionFails = async (run: (w: World) => Promise<number>, script: object, note: string | null) => {
+  const sessionFails = async (
+    run: (w: World) => Promise<number>,
+    script: object,
+    reason: RegExp,
+    modelNote: string | null,
+  ) => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, ...script });
     await run(w);
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(reason);
+    expect(w.result.note).toMatch(/duration \d+\.\ds; turns (\d+|unknown)/);
+    expect(w.result.note).toContain("last stdout:");
+    if (modelNote !== null) expect(w.result.note).toContain(`\n\n${modelNote}`);
+    expect(w.log.some((l) => /^runner: J\d+: /.test(l) && reason.test(l.replace(/^runner: J\d+: /, "")))).toBe(true);
     expect(w.head(BRANCH)).toBeNull();
   };
   test.each([
-    ["a non-zero exit", { exit: 1, result: "it broke" }, "it broke"],
-  ])("model: %s", (_, script, note) => sessionFails((w) => w.run(), script, note), T);
+    ["a non-zero exit", { exit: 1, result: "it broke" }, /^session failed: exit code 1 \(after successful result\)/, "it broke"],
+  ])("model: %s", (_, script, reason, note) => sessionFails((w) => w.run(), script, reason, note), T);
   test.each([
-    ["an error subtype", { subtype: "error_max_turns", result: "out of turns" }, "out of turns"],
-    ["no result line", { no_result: true }, null],
-    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, null],
-    ["a last line whose type is not result", { type: "assistant" }, null],
-  ])("model: %s [local]", (_, script, note) => sessionFails((w) => runLocal(w), script, note), T);
+    ["an error subtype", { subtype: "error_max_turns", result: "out of turns", num_turns: 42 }, /^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 42/, "out of turns"],
+    ["no result line", { no_result: true }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+    ["a result line that is not the last line", { after: JSON.stringify({ type: "system", subtype: "status" }) }, /^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 3/, null],
+    ["a last line whose type is not result", { type: "assistant" }, /^session failed: no result line; duration \d+\.\ds; turns unknown/, null],
+  ])("model: %s [local]", (_, script, reason, note) => sessionFails((w) => runLocal(w), script, reason, note), T);
 
   // The session's wall clock is 1 s and its agent would sleep 60 s, past this
   // bound and the test's. The bound allows a boot for each machine the job
@@ -405,16 +415,47 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 60_000 }, { wall_s: 1 });
     const t0 = Date.now();
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: null });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s, no result line; duration \d+\.\ds; turns unknown\nlast stdout:/);
+    expect(w.result.note).not.toContain("outlived successful result");
+    expect(w.log.some((l) => /session failed: timed out after 1 s, no result line/.test(l))).toBe(true);
     const machines = 1 + w.log.filter((l) => /^runner: the probe (passed|failed|could not run)/.test(l)).length;
     expect(Date.now() - t0).toBeLessThan(8_000 + machines * BOOT);
+  }, T);
+
+  test("model: a background child holding stdout open after a successful result is logged as outliving it [local]", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "all tests passed", num_turns: 11, hold_stdout_ms: 60_000 }, { wall_s: 1 });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\nlast stdout:/);
+    expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
   }, T);
 
   test("model: the session says success but is_error is true", async () => {
     const w = await world();
     w.grant("build", { write: { "x.txt": "x\n" }, is_error: true, result: "Failed to authenticate" });
     await w.run();
-    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "Failed to authenticate" });
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+    expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\n\nFailed to authenticate\n\nlast stdout:/);
+    expect(w.log.some((l) => /session failed: is_error;/.test(l))).toBe(true);
+  }, T);
+
+  test("model: failed session stdout tail redacts the model token in both runner log and job note [local]", async () => {
+    const w = await world();
+    const token = "model-token-for-tests";
+    const b64 = Buffer.from(token).toString("base64");
+    w.grant("build", { no_result: true, exit: 2, lines: ["harmless line", `leaked=${token}`, `encoded=${b64}`] });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", leak: false });
+    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n\[redacted\]$/);
+    expect(w.result.note).not.toContain(token);
+    expect(w.result.note).not.toContain(b64);
+    for (const line of w.log) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(b64);
+    }
+    expect(w.log.some((l) => l.includes("[redacted]") && l.includes("exit code 2"))).toBe(true);
   }, T);
 
   test("model: the change is over the byte limit", async () => {
@@ -1297,7 +1338,9 @@ describe("the model account", () => {
     w.grant(kind === "build" ? "review" : "build", { write: { "x.txt": "x\n" } }, { head_at_lease: head, pr_number: 57 });
     await w.run({ until: waitFor(() => w.limitedFlags.length > 1).then(() => new Promise((r) => setTimeout(r, 1_500))) });
     expect(w.reports).toHaveLength(1);
-    expect(w.result).toMatchObject({ failed_step: "account", note: "limit reached, resets at 5pm" });
+    expect(w.result).toMatchObject({ failed_step: "account" });
+    expect(w.result.note).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 3\n\nlimit reached, resets at 5pm\n\nlast stdout:/);
+    expect(w.result.note!.slice(0, 500)).toContain("limit reached, resets at 5pm");
     expect(probes(w, "failed")).toBe(1);
     // One limited request, then the pause: no tight loop, and the offered job is not run.
     expect(w.limitedFlags).toEqual([false, true]);
