@@ -428,8 +428,7 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, result: "all tests passed", num_turns: 11, hold_stdout_ms: 60_000 }, { wall_s: 1 });
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\nlast stdout:/);
-    expect(w.result.note).toContain("\n\nall tests passed");
+    expect(w.result.note).toMatch(/^session failed: timed out after 1 s \(process outlived successful result\); duration \d+\.\ds; turns 11\n\nall tests passed\n\nlast stdout:/);
     expect(w.log.some((l) => /timed out after 1 s \(process outlived successful result\)/.test(l))).toBe(true);
   }, T);
 
@@ -438,8 +437,7 @@ describe("failed_step", () => {
     w.grant("build", { write: { "x.txt": "x\n" }, is_error: true, result: "Failed to authenticate" });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
-    expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\nlast stdout:/);
-    expect(w.result.note).toContain("\n\nFailed to authenticate");
+    expect(w.result.note).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 3\n\nFailed to authenticate\n\nlast stdout:/);
     expect(w.log.some((l) => /session failed: is_error;/.test(l))).toBe(true);
   }, T);
 
@@ -450,9 +448,7 @@ describe("failed_step", () => {
     w.grant("build", { no_result: true, exit: 2, lines: ["harmless line", `leaked=${token}`, `encoded=${b64}`] });
     await runLocal(w);
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model", leak: false });
-    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:/);
-    expect(w.result.note).toContain("harmless line");
-    expect(w.result.note).toContain("[redacted]");
+    expect(w.result.note).toMatch(/^session failed: exit code 2, no result line; duration \d+\.\ds; turns unknown\nlast stdout:\n\[redacted\]$/);
     expect(w.result.note).not.toContain(token);
     expect(w.result.note).not.toContain(b64);
     for (const line of w.log) {
@@ -1343,8 +1339,8 @@ describe("the model account", () => {
     await w.run({ until: waitFor(() => w.limitedFlags.length > 1).then(() => new Promise((r) => setTimeout(r, 1_500))) });
     expect(w.reports).toHaveLength(1);
     expect(w.result).toMatchObject({ failed_step: "account" });
-    expect(w.result.note).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 3\nlast stdout:/);
-    expect(w.result.note).toContain("\n\nlimit reached, resets at 5pm");
+    expect(w.result.note).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 3\n\nlimit reached, resets at 5pm\n\nlast stdout:/);
+    expect(w.result.note!.slice(0, 500)).toContain("limit reached, resets at 5pm");
     expect(probes(w, "failed")).toBe(1);
     // One limited request, then the pause: no tight loop, and the offered job is not run.
     expect(w.limitedFlags).toEqual([false, true]);

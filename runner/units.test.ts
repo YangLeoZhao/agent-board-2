@@ -267,45 +267,55 @@ describe("runAgent", () => {
     const outlived = await ranWith({ code: 0, timedOut: true, stdout: `${line({ result: "all good", num_turns: 12 })}\n` }, 2_700_000);
     expect(outlived.ok).toBe(false);
     expect(outlived.failure).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\); duration \d+\.\ds; turns 12\nlast stdout:\n/);
-    expect(outlived.note).toBe(`${outlived.failure}\n\nall good`);
+    expect(outlived.note).toMatch(/^session failed: timed out after 2700 s \(process outlived successful result\); duration \d+\.\ds; turns 12\n\nall good\n\nlast stdout:\n/);
 
     // 3. Non-zero exit code.
     const exited = await ranWith({ code: 17, timedOut: false, stdout: `${line({ result: "boom", num_turns: 4 })}\n` });
     expect(exited.ok).toBe(false);
     expect(exited.failure).toMatch(/^session failed: exit code 17 \(after successful result\); duration \d+\.\ds; turns 4\n/);
-    expect(exited.note?.endsWith("\n\nboom")).toBe(true);
+    expect(exited.note).toContain("\n\nboom\n\nlast stdout:\n");
 
     // 4. Error subtype.
     const subtype = await ranWith({ code: 0, timedOut: false, stdout: `${line({ subtype: "error_max_turns", result: "out of turns", num_turns: 150 })}\n` });
     expect(subtype.ok).toBe(false);
     expect(subtype.failure).toMatch(/^session failed: result subtype error_max_turns; duration \d+\.\ds; turns 150\n/);
-    expect(subtype.note?.endsWith("\n\nout of turns")).toBe(true);
+    expect(subtype.note).toContain("\n\nout of turns\n\nlast stdout:\n");
 
-    // 5. is_error: true with subtype: "success".
-    const isErr = await ranWith({ code: 0, timedOut: false, stdout: `${line({ is_error: true, result: "auth failed", num_turns: 1 })}\n` });
+    // 5. is_error: true with subtype: "success"; model message stays within 500 chars for account alerts.
+    const resetMsg = "Usage limit reached. Your limit will reset at 7pm (UTC).";
+    const noisyStdout = `${Array.from({ length: 6 }, (_, i) => `stdout-line-${i}-${"x".repeat(150)}`).join("\n")}\n${line({ is_error: true, result: resetMsg, num_turns: 1 })}\n`;
+    const isErr = await ranWith({ code: 0, timedOut: false, stdout: noisyStdout });
     expect(isErr.ok).toBe(false);
     expect(isErr.failure).toMatch(/^session failed: is_error; duration \d+\.\ds; turns 1\n/);
-    expect(isErr.note?.endsWith("\n\nauth failed")).toBe(true);
+    expect(isErr.note?.slice(0, 500)).toContain(resetMsg);
+    expect(isErr.note).toContain("\n\nlast stdout:\n");
 
     // 6. No result line + trailing output after an earlier successful result.
     const trailing = await ranWith({ code: 0, timedOut: false, stdout: `${line({ num_turns: 7 })}\n{"type":"system","subtype":"status"}\n` });
     expect(trailing.ok).toBe(false);
     expect(trailing.failure).toMatch(/^session failed: no result line \(earlier successful result before trailing output\); duration \d+\.\ds; turns 7\n/);
 
-    // 7. Secret redaction in stdout tail (raw, base64, and split across lines).
+    // 7. Secret redaction in stdout tail (raw, base64, split across >5 lines, and across 160-char truncation).
     const b64 = Buffer.from(secret).toString("base64");
     const leakRaw = await ranWith({ code: 1, timedOut: false, stdout: `normal line\nsecret=${secret}\nb64=${b64}\n` });
-    expect(leakRaw.failure).toContain("normal line");
-    expect(leakRaw.failure).toContain("[redacted]");
+    expect(leakRaw.failure).toContain("last stdout:\n[redacted]");
     expect(leakRaw.failure).not.toContain(secret);
     expect(leakRaw.failure).not.toContain(b64);
     expect(leakRaw.note).not.toContain(secret);
     expect(leakRaw.note).not.toContain(b64);
 
-    const split = await ranWith({ code: 1, timedOut: false, stdout: `${b64.slice(0, 20)}\n${b64.slice(20)}\n` });
-    expect(split.failure).toContain("[redacted]");
-    expect(split.failure).not.toContain(b64.slice(0, 20));
-    expect(split.note).not.toContain(b64.slice(0, 20));
+    // Base64 token wrapped across 6 lines so line 1 is outside the 5-line tail.
+    const chunks = Array.from({ length: 6 }, (_, i) => b64.slice(i * 11, (i + 1) * 11));
+    const wrapped = await ranWith({ code: 1, timedOut: false, stdout: `${chunks.join("\n")}\n` });
+    expect(wrapped.failure).toContain("last stdout:\n[redacted]");
+    for (const c of chunks) if (c.length > 0) expect(wrapped.failure).not.toContain(c);
+    for (const c of chunks) if (c.length > 0) expect(wrapped.note).not.toContain(c);
+
+    // Base64 token straddling the 160-char line truncation boundary.
+    const straddle = await ranWith({ code: 1, timedOut: false, stdout: `${"a".repeat(150)}${b64}\n` });
+    expect(straddle.failure).toContain("last stdout:\n[redacted]");
+    expect(straddle.failure).not.toContain(b64.slice(0, 10));
+    expect(straddle.note).not.toContain(b64.slice(0, 10));
   });
 });
 

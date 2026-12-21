@@ -64,10 +64,11 @@ export async function runAgent(
   const result = lastResult(run.stdout);
   const ok = !run.timedOut && run.code === 0 && result?.["subtype"] === "success" && result["is_error"] !== true;
   const rawNote = typeof result?.["result"] === "string" ? result["result"] : null;
-  const failure = ok ? null : formatFailure(run, result, wallMs, durationMs, token);
+  const diag = ok ? null : formatFailure(run, result, wallMs, durationMs, token);
+  const failure = diag === null ? null : `${diag.summary}\n${diag.tailBlock}`;
   const note = ok
     ? (rawNote === null ? null : rawNote.slice(0, NOTE_MAX))
-    : (rawNote !== null && rawNote !== "" ? `${failure}\n\n${rawNote}` : failure!).slice(0, NOTE_MAX);
+    : formatFailedNote(diag!.summary, diag!.tailBlock, rawNote);
   return {
     ok,
     note,
@@ -75,6 +76,15 @@ export async function runAgent(
     result,
     failure,
   };
+}
+
+// Places the short failure summary first, then the model's message (so 500-char
+// account-alert notes keep reset times), then the scrubbed stdout tail, all within NOTE_MAX.
+function formatFailedNote(summary: string, tailBlock: string, rawNote: string | null): string {
+  if (rawNote === null || rawNote === "") return `${summary}\n${tailBlock}`.slice(0, NOTE_MAX);
+  const budget = NOTE_MAX - summary.length - tailBlock.length - 4;
+  if (budget <= 0) return `${summary}\n\n${rawNote}`.slice(0, NOTE_MAX);
+  return `${summary}\n\n${rawNote.slice(0, budget)}\n\n${tailBlock}`.slice(0, NOTE_MAX);
 }
 
 // Formats why a failed session was judged not ok, with duration, turn count,
@@ -85,7 +95,7 @@ function formatFailure(
   wallMs: number,
   durationMs: number,
   token: string,
-): string {
+): { readonly summary: string; readonly tailBlock: string } {
   const resultOk = result !== null && result["subtype"] === "success" && result["is_error"] !== true;
   const earlierOk = resultOk ? null : lastSuccessfulResult(run.stdout);
   const reasons: string[] = [];
@@ -114,8 +124,11 @@ function formatFailure(
   const durationS = (durationMs / 1000).toFixed(1);
   const tail = scrubbedTail(run.stdout, token);
   const summary = `session failed: ${reasons.join(", ")}${suffix}; duration ${durationS}s; turns ${turns === null ? "unknown" : turns}`;
-  const full = tail === null ? `${summary}\nlast stdout: (empty)` : `${summary}\nlast stdout:\n${tail}`;
-  return holdsToken(full, token) ? `${summary}\nlast stdout: [redacted]` : full;
+  const tailBlock = tail === null ? "last stdout: (empty)" : `last stdout:\n${tail}`;
+  return {
+    summary,
+    tailBlock: holdsToken(`${summary}\n${tailBlock}`, token) ? "last stdout: [redacted]" : tailBlock,
+  };
 }
 
 function readTurns(result: Record<string, unknown> | null): number | null {
@@ -139,10 +152,12 @@ function lastSuccessfulResult(stdout: string): Record<string, unknown> | null {
 }
 
 function scrubbedTail(stdout: string, token: string): string | null {
-  const lines = stdout.split(/\r?\n/).filter((l) => l.length > 0).slice(-TAIL_LINES);
+  const lines = stdout.split(/\r?\n/).filter((l) => l.length > 0);
   if (lines.length === 0) return null;
-  const safe = lines.map((line) => {
-    if (holdsToken(line, token)) return "[redacted]";
+  // Check the full untruncated stdout before slicing lines or line lengths so
+  // wrapped or truncated fragments of the model token cannot escape redaction.
+  if (holdsToken(stdout, token)) return "[redacted]";
+  const safe = lines.slice(-TAIL_LINES).map((line) => {
     const cleaned = scrubSecrets(line, [token]);
     const bounded = cleaned.length > TAIL_LINE_MAX ? `${cleaned.slice(0, TAIL_LINE_MAX)}...` : cleaned;
     return holdsToken(bounded, token) ? "[redacted]" : bounded;
