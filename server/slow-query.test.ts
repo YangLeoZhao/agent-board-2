@@ -79,16 +79,34 @@ describe("slow-query (#292)", () => {
     expect(slowFaults(w)[1]).toMatchObject({ resolved_seq: null, detail: { ms: SLOW_QUERY_MS + 100 } });
   });
 
-  test("a slow call measured between the acknowledgement and the sweep that resolves the fault raises a new one in that sweep (review round 1)", async () => {
+  test("a slow call before the acknowledgement is the old fault's: it raises nothing after it (review round 3)", async () => {
     const { w, slow } = await world();
     slow.ms = SLOW_QUERY_MS;
     await w.alarm();
     await w.alarm();
     const [f] = slowFaults(w);
     slow.ms = SLOW_QUERY_MS + 1;
-    await w.alarm(); // measured after this sweep, while the first is open
+    await w.alarm(); // measured after this sweep, while the fault is open
+    await w.send("FaultAcked", { fault: f!.id }, "owner:leo"); // a new window starts
+    await w.alarm();
+    await w.alarm();
+    await w.alarm();
+    expect(slowFaults(w).map((x) => x.resolved_seq === null)).toEqual([false]);
+  });
+
+  test("a slow call after the acknowledgement raises a new fault, in the sweep after the one that resolves the old (review rounds 1 and 3)", async () => {
+    const { w, slow } = await world();
+    slow.ms = SLOW_QUERY_MS;
+    await w.alarm();
+    await w.alarm();
+    const [f] = slowFaults(w);
     await w.send("FaultAcked", { fault: f!.id }, "owner:leo");
-    await w.alarm(); // resolves the first and raises the second
+    slow.on = "SELECT 'probe'";
+    slow.ms = SLOW_QUERY_MS + 1;
+    w.factory.x.db.exec("SELECT 'probe'"); // after the acknowledgement, before the sweep that resolves it
+    await w.alarm(); // resolves the old fault only: its issue is closed before a new one is opened
+    expect(slowFaults(w).map((x) => x.resolved_seq === null)).toEqual([false]);
+    await w.alarm();
     expect(slowFaults(w).map((x) => [x.resolved_seq === null, x.detail.ms])).toEqual([[false, SLOW_QUERY_MS], [true, SLOW_QUERY_MS + 1]]);
   });
 
@@ -228,6 +246,8 @@ describe("timedSql (#292)", () => {
     // review round 1: hex, blobs, exponents, double-quoted text, comments, and an unclosed quote show nothing
     expect(statementText(`SELECT 0xDEADBEEF, X'C0FFEE', 1e+10, .5, "s3cret" -- note: hunter2\nFROM t /* pin 9876 */ WHERE a = 'open`))
       .toBe("SELECT ?, ?, ?, ?, ? FROM t WHERE a = ?");
+    // review round 3: a quote inside a backtick or bracket identifier is the identifier's
+    expect(statementText("SELECT `a\"b`, [c\"d] FROM t WHERE x = 'v\"secret-tail'")).toBe("SELECT `a\"b`, [c\"d] FROM t WHERE x = ?");
     expect(statementText(`SELECT ${"x, ".repeat(200)}y`)).toHaveLength(STATEMENT_MAX);
   });
 });

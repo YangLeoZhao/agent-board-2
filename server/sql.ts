@@ -127,11 +127,14 @@ export function durableSql(storage: DurableStorage): Sql {
 
 // The text of a statement as it is shown (#292): its comments dropped and its literals replaced by `?`
 // (quoted text, blobs, and numbers in any form), so that neither a parameter nor a value written into
-// the text appears; its spaces collapsed; cut to STATEMENT_MAX.
+// the text appears; its spaces collapsed; cut to STATEMENT_MAX. Read left to right, so a quote inside a
+// `backtick` or [bracket] identifier is the identifier's. Only the code's statements come here: SQL that
+// someone else wrote is recorded under a label (timedSql `labelled`).
 export const STATEMENT_MAX = 200;
 export const statementText = (query: string): string =>
   query
-    .replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (m) => (m[0] === "'" || m[0] === '"' ? "?" : " "))
+    .replace(/`(?:[^`]|``)*`?|\[[^\]]*\]?|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+      (m) => (m[0] === "`" || m[0] === "[" ? m : m[0] === "'" || m[0] === '"' ? "?" : " "))
     .replace(/\b[xX]\?/g, "?")
     .replace(/(?<![\w$])\.?\d(?:[eE][+-]\d|[\w.])*/g, "?")
     .replace(/\s+/g, " ")

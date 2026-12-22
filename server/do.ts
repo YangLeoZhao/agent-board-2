@@ -195,6 +195,7 @@ export class Factory {
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
     const answer = apply(this.x.db, this.x.env, e);
+    this.acked(e, answer);
     this.trip(); // and a report may have, before a woken poll leases
     this.wake();
     await this.schedule();
@@ -239,6 +240,14 @@ export class Factory {
     } else {
       this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
     }
+  }
+
+  // An acknowledged slow-query fault starts a new window of database calls (#292): a call before it is the
+  // fault's, a slow call after it raises a new one.
+  private acked(e: Incoming, answer: Answer): void {
+    if (e.kind !== "FaultAcked" || answer.rejected !== null) return;
+    const fault = (e.payload as EventPayloads["FaultAcked"]).fault;
+    if (this.x.db.exec("SELECT 1 FROM faults WHERE id = ? AND class = 'slow-query'", [fault]).length > 0) this.calls.take();
   }
 
   // A timer's event. Each is offered only when step's guards for it hold.
@@ -391,14 +400,8 @@ export class Factory {
           // A failed issue read is retried on the next sweep; a failure to record the acknowledgement is not swallowed.
           const closed = await this.x.alerts.isClosed(f.issue_number!).catch(() => false);
           if (closed) {
-            apply(this.x.db, this.x.env, {
-              ts: this.now(),
-              actor: "github",
-              ticket_id: null,
-              dedup: null,
-              kind: "FaultAcked",
-              payload: { fault: f.id },
-            });
+            const e: Incoming = { ts: this.now(), actor: "github", ticket_id: null, dedup: null, kind: "FaultAcked", payload: { fault: f.id } };
+            this.acked(e, apply(this.x.db, this.x.env, e));
           }
         } finally {
           this.checkingAcks.delete(f.id);
@@ -539,7 +542,10 @@ export class Factory {
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
   private tables(): Tables {
     const { db } = this.x;
-    const calls = this.calls.take(); // since the previous sweep; the sweep's own reads count towards the next
+    // The calls since the previous sweep; the sweep's own reads count towards the next. A sweep that resolves an
+    // acknowledged slow-query fault leaves them to the next, which raises after the old fault's issue is closed.
+    const resolving = db.exec("SELECT 1 FROM faults WHERE class = 'slow-query' AND resolved_seq IS NULL AND acked_seq IS NOT NULL").length > 0;
+    const calls = resolving ? undefined : this.calls.take();
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
     const outside = `SELECT 'T' || id FROM tickets WHERE ${UNSETTLED} AND park_reason = 'merged-outside'`;
     // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
@@ -572,7 +578,7 @@ export class Factory {
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
-      calls,
+      ...(calls === undefined ? {} : { calls }),
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
