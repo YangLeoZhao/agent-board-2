@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { COMPARE_FILE_LIMIT, diffFingerprint, type CompareFile } from "./fingerprint.ts";
+import {
+  COMPARE_FILE_LIMIT,
+  EMPTY_SETTLE_MS,
+  EmptyCompares,
+  diffFingerprint,
+  type CompareFacts,
+  type CompareFile,
+} from "./fingerprint.ts";
 
 describe("server/github/fingerprint", () => {
   test("equal before and after a clean merge of main that shifts hunk line numbers and file order", () => {
@@ -100,5 +107,21 @@ describe("server/github/fingerprint", () => {
         files: [{ status: "added", filename: "sub", sha: null, additions: 0, deletions: 0, changes: 0 }],
       }),
     ).toBeNull();
+  });
+
+  test("EmptyCompares forgets its oldest comparison past 1000", () => {
+    const empties = new EmptyCompares();
+    const empty = (head_sha: string): CompareFacts => ({
+      open: true,
+      main_sha: "main",
+      head_sha,
+      files: 0,
+      sameTree: false,
+    });
+    expect(empties.judge(empty("a"), 0)).toBe("wait");
+    for (let i = 0; i < 1000; i++) expect(empties.judge(empty(`other-${i}`), 0)).toBe("wait");
+    // The last one first: judging A again inserts it anew and evicts the oldest kept.
+    expect(empties.judge(empty("other-999"), EMPTY_SETTLE_MS)).toBe("unverified");
+    expect(empties.judge(empty("a"), EMPTY_SETTLE_MS)).toBe("wait");
   });
 });
