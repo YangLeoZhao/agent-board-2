@@ -139,8 +139,9 @@ interface Pull {
   owners: string[];
   ownersHiddenReads: number;
   unknownReads: number;
-  // The head it merged at, which outlives its branch.
+  // The head it merged at, which outlives its branch, and the squash commit SHA.
   mergedHead: string | null;
+  mergeSha: string | null;
 }
 
 const hash = (v: unknown) => createHash("sha1").update(JSON.stringify(v)).digest("hex");
@@ -517,6 +518,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         ownersHiddenReads: q.ownersHiddenReads,
         unknownReads: 1,
         mergedHead: null,
+        mergeSha: null,
       });
       startCi(head.sha);
       return { status: 201, body: { number } };
@@ -573,7 +575,7 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         return { status: 201, body: { id } };
       }
       if (req.method === "PUT" && rest === "/merge") {
-        if (p.merged) return { status: 405, body: { message: "Pull Request is not mergeable" } };
+        if (p.merged) return { status: 200, body: { sha: p.mergeSha, merged: true, message: "Pull Request successfully merged" } };
         const refusal =
           body.sha !== head.sha && !q.mergeIgnoresSha
             ? { status: 409, body: { message: "Head branch was modified. Review and try the merge again." } }
@@ -585,10 +587,10 @@ export async function fakeSandbox(quirks: Partial<Quirks> = {}, answer?: (req: S
         const files = q.squashTreeDiffers ? { ...head.files, "extra.txt": "x" } : head.files;
         const c = commit(files, [main.sha], null, null);
         refs.set("main", c.sha);
-        Object.assign(p, { merged: true, state: "closed", mergedHead: head.sha });
+        Object.assign(p, { merged: true, state: "closed", mergedHead: head.sha, mergeSha: c.sha });
         if (q.deletesMergedBranches) refs.delete(p.branch);
         for (const other of pulls.values()) other.unknownReads = 1;
-        return refusal ?? { status: 200, body: { sha: c.sha, merged: true } };
+        return refusal ?? { status: 200, body: { sha: c.sha, merged: true, message: "Pull Request successfully merged" } };
       }
     }
     if (req.method === "DELETE" && (x = /^\/pulls\/comments\/(\d+)$/.exec(r))) {

@@ -35,12 +35,25 @@ describe("scrub", () => {
     expect(scrub(`x ${PKCS8.slice(0, 400)}`, [])).toBe(`x ${SCRUBBED}`);
   });
 
-  test("blanks every field named token, at any depth", () => {
-    expect(scrub({ token: "anything", expires_at: "2026-12-06T00:00:00Z" }, [])).toEqual({
+  test("blanks every field named token or *_token, at any depth, and token query params in URLs", () => {
+    expect(scrub({ token: "anything", temp_clone_token: "clone-secret", expires_at: "2026-12-06T00:00:00Z" }, [])).toEqual({
       token: SCRUBBED,
+      temp_clone_token: SCRUBBED,
       expires_at: "2026-12-06T00:00:00Z",
     });
     expect(scrub({ a: [{ b: { token: "deep" } }] }, [])).toEqual({ a: [{ b: { token: SCRUBBED } }] });
+    expect(
+      scrub(
+        {
+          download_url: "https://raw.githubusercontent.com/o/r/main/f?token=ABC123XYZ",
+          other: "https://example.test/x?a=1&token=SECRET999&b=2",
+        },
+        [],
+      ),
+    ).toEqual({
+      download_url: `https://raw.githubusercontent.com/o/r/main/f?token=${SCRUBBED}`,
+      other: `https://example.test/x?a=1&token=${SCRUBBED}&b=2`,
+    });
   });
 
   test("scrubs object keys too", () => {

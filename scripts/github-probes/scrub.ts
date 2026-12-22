@@ -15,12 +15,13 @@ function text(s: string, secrets: readonly string[]): string {
   let out = s;
   for (const secret of secrets) if (secret) out = out.split(secret).join(SCRUBBED);
   for (const shape of SHAPES) out = out.replace(shape, SCRUBBED);
+  out = out.replace(/([?&]token=)[^&"\s]+/gi, `$1${SCRUBBED}`);
   return out;
 }
 
 export function scrub<T>(value: T, secrets: readonly string[]): T {
   const walk = (v: unknown, key: string | null): unknown => {
-    if (typeof v === "string") return key === "token" ? SCRUBBED : text(v, secrets);
+    if (typeof v === "string") return key !== null && /(?:^|_)token$/i.test(key) ? SCRUBBED : text(v, secrets);
     if (Array.isArray(v)) return v.map((x) => walk(x, null));
     if (v && typeof v === "object")
       return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k, secrets), walk(x, k)]));

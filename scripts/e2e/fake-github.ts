@@ -597,6 +597,7 @@ export class FakeGitHub {
     if (method === "PUT" && (m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
       const pull = pullOf(m[1]!);
       if (pull === undefined) return { status: 404, body: { message: "Not Found" } };
+      if (pull.merged) return { status: 200, body: { sha: pull.merge_commit_sha, merged: true, message: RECORDED.merged.message } };
       const refused = this.mergeRefusal(pull, String(body?.sha));
       if (refused !== null) return { status: refused.status, body: { message: refused.message } };
       const sha = this.squash(pull, who);

@@ -1,14 +1,14 @@
 {
   "repo": "YangLeoZhao/factory-sandbox",
-  "run": "mxgwe5ss",
+  "run": "mxwfnyte",
   "results": [
     {
       "name": "01-merge-names-head",
       "assumption": "A merge call naming a SHA that is not the head is refused.",
       "status": "pass",
       "observed": {
-        "head": "84b91b5e671b7b01f2da690f6ad5c267d43743ce",
-        "named": "9728f213e7e492457c85de0ee36f91fc925a8efb",
+        "head": "545bf5cbab3c15a54c6ec61f1037b38731a0c704",
+        "named": "020abe2dcabe509eced5ff176ebbe11a173f15b1",
         "merge": {
           "status": 409,
           "message": "Head branch was modified. Review and try the merge again."
@@ -17,15 +17,15 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:48:14.428Z",
-      "finished": "2026-12-10T01:48:39.099Z"
+      "started": "2026-12-20T22:44:17.899Z",
+      "finished": "2026-12-20T22:44:47.411Z"
     },
     {
       "name": "02-merge-behind-main",
       "assumption": "A merge of a head that is behind main is refused.",
       "status": "pass",
       "observed": {
-        "main": "98ae866edd2a3d59fb10dd76368a251b23dcffcb",
+        "main": "36839ba3d8345ce7b32875db5fb24c1b433b15a7",
         "mergeable_state": "behind",
         "merge": {
           "status": 405,
@@ -35,8 +35,8 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:48:39.105Z",
-      "finished": "2026-12-10T01:49:37.429Z"
+      "started": "2026-12-20T22:44:47.438Z",
+      "finished": "2026-12-20T22:45:41.745Z"
     },
     {
       "name": "03-merge-needs-approval",
@@ -56,8 +56,8 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:49:37.442Z",
-      "finished": "2026-12-10T01:50:03.011Z"
+      "started": "2026-12-20T22:45:41.761Z",
+      "finished": "2026-12-20T22:46:12.018Z"
     },
     {
       "name": "04-author-cannot-approve",
@@ -76,54 +76,188 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:50:03.017Z",
-      "finished": "2026-12-10T01:50:27.240Z"
+      "started": "2026-12-20T22:46:12.025Z",
+      "finished": "2026-12-20T22:47:02.503Z"
     },
     {
       "name": "05-commit-dismisses-approval",
       "assumption": "A new commit dismisses earlier approvals.",
       "status": "pass",
       "observed": {
-        "approved_at": "b6c183c3bfeb718d6f04189fb137fe61e1bc27b7",
-        "new_head": "9982e3bbdcb6f7a1b20135f1d7b97558852a4aca",
+        "approved_at": "d1c1f2a973070ff30679a4ce7764776dd45c9712",
+        "new_head": "66e72ed72b6eb0e0506d69a3cbfce2229a36a582",
         "review_state": "DISMISSED"
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:50:27.246Z",
-      "finished": "2026-12-10T01:50:39.710Z"
+      "started": "2026-12-20T22:47:02.513Z",
+      "finished": "2026-12-20T22:47:15.812Z"
     },
     {
       "name": "06-branch-update-dismissal",
-      "assumption": "Whether a clean merge of main into the branch dismisses a code owner's approval sets how often design §6.5 asks the owner twice.",
+      "assumption": "With stale approvals dismissed on new commits, which head GitHub reports an approval on after the branch moves (GitHub's merge of main, the same with the diff's context moved, a merge of main pushed with git, a content push) sets how often design §6.5 asks the owner twice.",
       "status": "answered",
       "observed": {
-        "dismissed": false,
-        "review_state": "APPROVED",
-        "approved_at": "0ebae603a165ff8aea65484e1dad5791b0308f0a",
-        "main": "99f066c15fd4f4213158c55660edee44a6d00f99",
-        "updated_head": "af1138728d6a1d36df576b3310c5f59bce5a3658"
+        "approved_at": "6deca3e797fc8e0eee55edd89f05c0140fb274ef",
+        "api_update": {
+          "rules": {
+            "protection": {
+              "status": 403,
+              "message": "Resource not accessible by integration"
+            },
+            "dismiss_stale_reviews": null,
+            "require_code_owner_reviews": null,
+            "require_last_push_approval": null,
+            "required_approving_review_count": null,
+            "rulesets": {
+              "status": 200,
+              "rules": []
+            }
+          },
+          "before": {
+            "state": "APPROVED",
+            "commit_id": "6deca3e797fc8e0eee55edd89f05c0140fb274ef"
+          },
+          "review_by": "factory-reviewer-lyz[bot]",
+          "head_by": {
+            "author": "factory-builder-ylz[bot]",
+            "committer": "web-flow"
+          },
+          "head": "cb3ce15aa07240ae6e6979d691254ea8ec2eda98",
+          "commit_id": "cb3ce15aa07240ae6e6979d691254ea8ec2eda98",
+          "state": "APPROVED",
+          "submitted_at": "2026-12-20T22:47:44Z",
+          "on_head": true,
+          "on_old_head": false,
+          "review_decision": "APPROVED",
+          "review_decision_error": null
+        },
+        "api_update_near": {
+          "rules": {
+            "protection": {
+              "status": 403,
+              "message": "Resource not accessible by integration"
+            },
+            "dismiss_stale_reviews": null,
+            "require_code_owner_reviews": null,
+            "require_last_push_approval": null,
+            "required_approving_review_count": null,
+            "rulesets": {
+              "status": 200,
+              "rules": []
+            }
+          },
+          "before": {
+            "state": "APPROVED",
+            "commit_id": "cb3ce15aa07240ae6e6979d691254ea8ec2eda98"
+          },
+          "review_by": "factory-reviewer-lyz[bot]",
+          "head_by": {
+            "author": "factory-builder-ylz[bot]",
+            "committer": "web-flow"
+          },
+          "head": "c9ee3d4b10e0ffc16765c5893521f4bf90ddfd6f",
+          "commit_id": "c9ee3d4b10e0ffc16765c5893521f4bf90ddfd6f",
+          "state": "APPROVED",
+          "submitted_at": "2026-12-20T22:47:44Z",
+          "on_head": true,
+          "on_old_head": false,
+          "review_decision": "APPROVED",
+          "review_decision_error": null
+        },
+        "git_merge": {
+          "rules": {
+            "protection": {
+              "status": 403,
+              "message": "Resource not accessible by integration"
+            },
+            "dismiss_stale_reviews": null,
+            "require_code_owner_reviews": null,
+            "require_last_push_approval": null,
+            "required_approving_review_count": null,
+            "rulesets": {
+              "status": 200,
+              "rules": []
+            }
+          },
+          "before": {
+            "state": "APPROVED",
+            "commit_id": "c9ee3d4b10e0ffc16765c5893521f4bf90ddfd6f"
+          },
+          "review_by": "factory-reviewer-lyz[bot]",
+          "head_by": {
+            "author": null,
+            "committer": null
+          },
+          "head": "f2ff74046adca175ab84839eeec9978ef3107b63",
+          "commit_id": "f2ff74046adca175ab84839eeec9978ef3107b63",
+          "state": "APPROVED",
+          "submitted_at": "2026-12-20T22:47:44Z",
+          "on_head": true,
+          "on_old_head": false,
+          "review_decision": "APPROVED",
+          "review_decision_error": null
+        },
+        "git_push": {
+          "exit_code": 0,
+          "output": "To https://github.com/YangLeoZhao/factory-sandbox.git\n   c9ee3d4..f2ff740  HEAD -> probe/mxwfnyte/06"
+        },
+        "content_push": {
+          "rules": {
+            "protection": {
+              "status": 403,
+              "message": "Resource not accessible by integration"
+            },
+            "dismiss_stale_reviews": null,
+            "require_code_owner_reviews": null,
+            "require_last_push_approval": null,
+            "required_approving_review_count": null,
+            "rulesets": {
+              "status": 200,
+              "rules": []
+            }
+          },
+          "before": {
+            "state": "APPROVED",
+            "commit_id": "f2ff74046adca175ab84839eeec9978ef3107b63"
+          },
+          "review_by": "factory-reviewer-lyz[bot]",
+          "head_by": {
+            "author": "factory-builder-ylz[bot]",
+            "committer": "web-flow"
+          },
+          "head": "f4d712bfc38335ccc421487292dcaac44bd63bf3",
+          "commit_id": "f2ff74046adca175ab84839eeec9978ef3107b63",
+          "state": "DISMISSED",
+          "submitted_at": "2026-12-20T22:47:44Z",
+          "on_head": false,
+          "on_old_head": true,
+          "review_decision": "REVIEW_REQUIRED",
+          "review_decision_error": null
+        }
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:50:39.717Z",
-      "finished": "2026-12-10T01:52:12.822Z"
+      "started": "2026-12-20T22:47:15.823Z",
+      "finished": "2026-12-20T22:49:38.659Z"
     },
     {
       "name": "07-merge-branch-answers",
       "assumption": "\"Merge a branch\" returns the new commit at once, and reports a conflict as a distinct answer.",
       "status": "pass",
       "observed": {
-        "main": "b182c5e6f7977307713d8d7194f31feb412973b7",
+        "main": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
         "clean": {
           "status": 201,
           "message": null,
-          "sha": "5bd744f8b606d1758da86e5188c54ad6c80d9a28",
+          "sha": "0b641a872053863d40913aa32385ed4067d46622",
           "commit_read": 200,
           "parents": [
-            "21dcac057677faed53650647bd346b3f9c5599c7",
-            "b182c5e6f7977307713d8d7194f31feb412973b7"
-          ]
+            "41499bb49b802a770ad1c7c4dab53beb10aae44f",
+            "afe4aac6fb5c7e2957627e4282e943761a0165ca"
+          ],
+          "committer_login": "web-flow",
+          "verified": true
         },
         "nothing_to_merge": {
           "status": 204,
@@ -132,90 +266,176 @@
         "conflict": {
           "status": 409,
           "message": "Merge conflict"
+        },
+        "invalid": {
+          "status": 404,
+          "message": "Head does not exist"
         }
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:52:12.836Z",
-      "finished": "2026-12-10T01:52:46.418Z"
+      "started": "2026-12-20T22:49:38.700Z",
+      "finished": "2026-12-20T22:50:14.924Z"
     },
     {
       "name": "08-squash-tree-equals-head",
       "assumption": "A squash merge of an up-to-date head produces a tree identical to the head's.",
       "status": "pass",
       "observed": {
-        "head": "62d02bd6e11aa6cac66ad7b0bff52cfa3ce445f1",
-        "merged": "a744075971f82adc879b51fdbdf6e8884e7e9371",
-        "head_tree": "cb0499f6567ac89425e4f2d7df0ac2e5b2a5f548",
-        "merged_tree": "cb0499f6567ac89425e4f2d7df0ac2e5b2a5f548"
+        "head": "a60d6c4f8e2df67b4527d1c99cb67ffd0226f07a",
+        "merged": "01fd723de2d42bc60bac4f92cb9d445dccaa61d9",
+        "head_tree": "18cdac43edf764d6826be587943c24f47835d929",
+        "merged_tree": "18cdac43edf764d6826be587943c24f47835d929"
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:52:46.432Z",
-      "finished": "2026-12-10T01:53:17.529Z"
+      "started": "2026-12-20T22:50:14.935Z",
+      "finished": "2026-12-20T22:50:41.057Z"
     },
     {
       "name": "09-rerun-failed-jobs",
       "assumption": "Rerunning failed jobs turns the check to pending and then to a final state, on the same SHA, under new check-run ids.",
       "status": "pass",
       "observed": {
-        "head": "dd2413dcec98dcc6aa09ab9080db64ed99a38cb5",
+        "head": "bcf38af73c9e66c4a51b93e5bed7aa436d681f7c",
         "first": {
-          "id": 148830533538,
+          "id": 156417872699,
           "conclusion": "failure"
         },
-        "workflow_run": 48452066705,
+        "workflow_run": 50690957062,
         "rerun": 201,
+        "before_workflow_runs": [
+          {
+            "id": 50690957062,
+            "check_suite_id": 136972117211,
+            "status": "completed",
+            "conclusion": "failure",
+            "run_attempt": 1
+          }
+        ],
+        "while_running_workflow_runs": [
+          {
+            "id": 50690957062,
+            "check_suite_id": 136972117211,
+            "status": "queued",
+            "conclusion": null,
+            "run_attempt": 2
+          }
+        ],
+        "rerun_while_running": {
+          "status": 403,
+          "message": "This workflow is already running"
+        },
+        "after_workflow_runs": [
+          {
+            "id": 50690957062,
+            "check_suite_id": 136972117211,
+            "status": "completed",
+            "conclusion": "failure",
+            "run_attempt": 2
+          }
+        ],
         "finished": true,
         "seen": [
           {
-            "id": 148830533538,
+            "id": 156417872699,
+            "check_suite_id": 136972117211,
             "status": "completed",
             "conclusion": "failure",
-            "head_sha": "dd2413dcec98dcc6aa09ab9080db64ed99a38cb5"
+            "head_sha": "bcf38af73c9e66c4a51b93e5bed7aa436d681f7c"
           },
           {
-            "id": 148830853587,
+            "id": 156418112085,
+            "check_suite_id": 136972117211,
             "status": "queued",
             "conclusion": null,
-            "head_sha": "dd2413dcec98dcc6aa09ab9080db64ed99a38cb5"
+            "head_sha": "bcf38af73c9e66c4a51b93e5bed7aa436d681f7c"
           },
           {
-            "id": 148830853587,
+            "id": 156418112085,
+            "check_suite_id": 136972117211,
             "status": "in_progress",
             "conclusion": null,
-            "head_sha": "dd2413dcec98dcc6aa09ab9080db64ed99a38cb5"
+            "head_sha": "bcf38af73c9e66c4a51b93e5bed7aa436d681f7c"
           },
           {
-            "id": 148830853587,
+            "id": 156418112085,
+            "check_suite_id": 136972117211,
             "status": "completed",
             "conclusion": "failure",
-            "head_sha": "dd2413dcec98dcc6aa09ab9080db64ed99a38cb5"
+            "head_sha": "bcf38af73c9e66c4a51b93e5bed7aa436d681f7c"
           }
         ]
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:53:17.539Z",
-      "finished": "2026-12-10T01:54:59.092Z"
+      "started": "2026-12-20T22:50:41.072Z",
+      "finished": "2026-12-20T22:52:30.129Z"
     },
     {
       "name": "10-fingerprint-stability",
       "assumption": "The fingerprint is equal before and after a clean branch update, and differs after any content change.",
       "status": "pass",
       "observed": {
-        "updated_head": "97f1883ea32d41f904298f7cb997436242eb5b65",
+        "updated_head": "041396cdfd49993829b717f114b875e7f9bbb626",
         "before": "74129ad9ebc89e83e39e594eb8aaf48e646489fd1c9e5dc95465ffcfcde34021",
         "after_update": "74129ad9ebc89e83e39e594eb8aaf48e646489fd1c9e5dc95465ffcfcde34021",
         "after_near_edit": "7b3259147cb08a44e2694478c8796f8ce197f3c840efbe83c65af1a3e3ad9cce",
         "near_edit_keeps_fingerprint": false,
-        "near_edit_head": "3e1c3224bf4bf3821612e4dc4023bd9dd422a38a",
-        "after_change": "a0c7e67c6503119bebd741d0629ecda167ee07ddf50f557a1a0fadc7cb22f9f1"
+        "near_edit_head": "d209b76f829347fcedf2f747af0678dc7efe71a7",
+        "after_change": "a0c7e67c6503119bebd741d0629ecda167ee07ddf50f557a1a0fadc7cb22f9f1",
+        "compare_lagged": false,
+        "settle_window_ms": 30000,
+        "lag_within_window": true,
+        "wrong_merge_base_seen": false,
+        "files_missing_seen": false,
+        "lag": [
+          {
+            "compare": "by-sha",
+            "reads": 1,
+            "waited_ms": 375,
+            "first_empty": null,
+            "missing_files": 0,
+            "wrong_merge_base": 0
+          },
+          {
+            "compare": "by-name",
+            "reads": 1,
+            "waited_ms": 261,
+            "first_empty": null,
+            "missing_files": 0,
+            "wrong_merge_base": 0
+          },
+          {
+            "compare": "by-name",
+            "reads": 1,
+            "waited_ms": 400,
+            "first_empty": null,
+            "missing_files": 0,
+            "wrong_merge_base": 0
+          },
+          {
+            "compare": "by-name",
+            "reads": 1,
+            "waited_ms": 376,
+            "first_empty": null,
+            "missing_files": 0,
+            "wrong_merge_base": 0
+          },
+          {
+            "compare": "by-name",
+            "reads": 1,
+            "waited_ms": 359,
+            "first_empty": null,
+            "missing_files": 0,
+            "wrong_merge_base": 0
+          }
+        ]
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:54:59.131Z",
-      "finished": "2026-12-10T01:56:17.440Z"
+      "started": "2026-12-20T22:52:30.185Z",
+      "finished": "2026-12-20T22:54:04.760Z"
     },
     {
       "name": "11-codeowners-paths",
@@ -261,8 +481,8 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T01:56:17.479Z",
-      "finished": "2026-12-10T02:00:17.203Z"
+      "started": "2026-12-20T22:54:04.807Z",
+      "finished": "2026-12-20T22:57:55.582Z"
     },
     {
       "name": "12-token-scope",
@@ -287,18 +507,22 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T02:00:17.357Z",
-      "finished": "2026-12-10T02:00:19.831Z"
+      "started": "2026-12-20T22:57:55.750Z",
+      "finished": "2026-12-20T22:57:57.535Z"
     },
     {
       "name": "13-cancelled-not-failure",
       "assumption": "A cancelled workflow run reports a conclusion other than `failure`.",
-      "status": "error",
-      "observed": null,
-      "error": "no workflow run for check suite 130983712328",
+      "status": "pass",
+      "observed": {
+        "workflow_run": 50691670549,
+        "cancel": 202,
+        "conclusion": "cancelled"
+      },
+      "error": null,
       "cleanup": [],
-      "started": "2026-12-10T02:00:19.839Z",
-      "finished": "2026-12-10T02:00:31.911Z"
+      "started": "2026-12-20T22:57:57.544Z",
+      "finished": "2026-12-20T22:58:11.726Z"
     },
     {
       "name": "14-conversation-resolution",
@@ -322,8 +546,8 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T02:00:31.927Z",
-      "finished": "2026-12-10T02:00:58.221Z"
+      "started": "2026-12-20T22:58:11.748Z",
+      "finished": "2026-12-20T22:59:03.900Z"
     },
     {
       "name": "15-github-owner-path",
@@ -347,8 +571,48 @@
       },
       "error": null,
       "cleanup": [],
-      "started": "2026-12-10T02:00:58.246Z",
-      "finished": "2026-12-10T02:01:45.238Z"
+      "started": "2026-12-20T22:59:03.924Z",
+      "finished": "2026-12-20T23:00:02.165Z"
+    },
+    {
+      "name": "16-merge-already-merged",
+      "assumption": "Merging a pull request that is already merged returns a refusal status while the PR reads back as merged.",
+      "status": "answered",
+      "observed": {
+        "first": {
+          "status": 200,
+          "message": "Pull Request successfully merged"
+        },
+        "again": {
+          "status": 200,
+          "message": "Pull Request successfully merged"
+        },
+        "merged": true,
+        "state": "closed"
+      },
+      "error": null,
+      "cleanup": [],
+      "started": "2026-12-20T23:00:02.214Z",
+      "finished": "2026-12-20T23:00:31.979Z"
+    },
+    {
+      "name": "17-git-push-workflow",
+      "assumption": "A git push of a workflow file by the builder App is refused when it lacks the workflows permission.",
+      "status": "pass",
+      "observed": {
+        "exit_code": 1,
+        "output": "To https://github.com/YangLeoZhao/factory-sandbox.git\n ! [remote rejected] HEAD -> probe/mxwfnyte/17-workflow-push (refusing to allow a GitHub App to create or update workflow `.github/workflows/probe-17.yml` without `workflows` permission)\nerror: failed to push some refs to 'https://github.com/YangLeoZhao/factory-sandbox.git'",
+        "permissions": {
+          "actions": "read",
+          "contents": "write",
+          "metadata": "read",
+          "pull_requests": "write"
+        }
+      },
+      "error": null,
+      "cleanup": [],
+      "started": "2026-12-20T23:00:32.007Z",
+      "finished": "2026-12-20T23:00:37.037Z"
     }
   ]
 }
