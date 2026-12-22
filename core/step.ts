@@ -8,7 +8,7 @@
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
-import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
+import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import { LEAK_NOTE } from "./types.ts";
@@ -744,10 +744,6 @@ function openTicket(c: Ctx, pr: number): TicketRow {
   const t = Object.values(c.tickets).find((x) => x.pr === "open" && x.pr_number === pr);
   if (t === undefined) throw new Rejected("invalid");
   return t;
-}
-
-function prClosed(o: Observation, main: string): boolean {
-  return o.state === "closed" || o.merged || o.base_ref !== main;
 }
 
 // How long after a BuildPush a PR observation still on the pre-push head is treated as
