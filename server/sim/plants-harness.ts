@@ -193,10 +193,12 @@ async function withPlanted<T>(changes: readonly (readonly [file: string, edits: 
 }
 
 
-export function registerPlantsGroup(group: 0 | 1 | 2): void {
+export const PLANTS_GROUPS = 5;
+
+export function registerPlantsGroup(group: 0 | 1 | 2 | 3 | 4): void {
   describe.concurrent("planted bugs", () => {
     for (let i = 0; i < PLANTS.length; i++) {
-      if (i % 3 !== group) continue;
+      if (i % PLANTS_GROUPS !== group) continue;
       const [name, file, edits, caught, budget, first, also] = PLANTS[i]!;
       it(`catches ${name} within ${budget} seeds, and the seed reproduces it`, async () => {
         await withPlanted(also === undefined ? [[file, edits]] : [[file, edits], also], async (dir) => {
