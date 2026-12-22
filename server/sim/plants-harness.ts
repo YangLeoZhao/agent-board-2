@@ -151,6 +151,8 @@ export const PLANTS: readonly Plant[] = [
     [["return !s.upToDate || s.halted ? null : {", "return s.halted ? null : {"], [' || (s.ci === "error" && s.envs < s.maxEnv)', ""]],
     /^ConflictAnswered: .*parked \(budget-env\)/, 5, 1,
     ["server/sim/world.ts", [["const conflictAtOpen = opts.conflictAtOpen ?? false;", "const conflictAtOpen = opts.conflictAtOpen ?? true;"]]]],
+  ["an update after a CI error not charged when its diff changed", "core/step.ts",
+    [['lagging || (may && e.payload.outcome === "updated" && t.ci === "error")', "lagging"]], /^ErrorCharged: .*OtherPush/, 175, 9],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());
