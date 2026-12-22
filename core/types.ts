@@ -74,18 +74,6 @@ export const FAULT_CLASSES = [
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
-// §3.12. Computed from the row, not stored.
-export const FAULT_STATES = ["open", "acked", "resolved"] as const;
-export type FaultState = (typeof FAULT_STATES)[number];
-
-// §3.6. Computed, not stored.
-export const RUNNER_STATES = ["idle", "working", "limited", "offline", "disabled"] as const;
-export type RunnerState = (typeof RUNNER_STATES)[number];
-
-// §3.3. Computed from the ticket.
-export const APPROVAL_STATES = ["current", "stale", "withdrawn"] as const;
-export type ApprovalState = (typeof APPROVAL_STATES)[number];
-
 // §3.2, the codes `waitingOn` returns.
 export const WAITING_ON = [
   "nothing", "owner:approve", "owner:github-review", "owner:resume",
@@ -157,12 +145,8 @@ export interface FactoryRow {
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
-export interface MergeRec {
-  tested: boolean;
-  reviewed: boolean;
-  owner: boolean;
-  approved: boolean;
-}
+import type { MergeRec } from "./ticket.ts";
+export type { MergeRec };
 
 export interface TicketRow {
   id: TicketId;
