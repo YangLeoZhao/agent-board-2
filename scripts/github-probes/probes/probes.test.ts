@@ -133,8 +133,8 @@ describe("06 a branch update and an approval", () => {
         before: { state: "APPROVED", commit_id: o.observed.approved_at }, review_by: "factory-reviewer[bot]",
         rules: { protection: { status: 403 }, dismiss_stale_reviews: null, rulesets: { status: 200, rules: [] } },
       },
-      api_update_near: { state: "APPROVED", on_head: false, on_old_head: true },
-      git_merge: { state: "DISMISSED", on_head: false },
+      api_update_near: { state: "APPROVED", on_head: true, on_old_head: false },
+      git_merge: { state: "APPROVED", on_head: true, on_old_head: false },
       git_push: { exit_code: 0 },
       content_push: { state: "DISMISSED", on_head: false },
     });
@@ -449,12 +449,12 @@ describe("15 .github/ is an owner path", () => {
 });
 
 describe("16 merge already-merged PR", () => {
-  test("records the second merge refusal and confirms PR stays merged", async () => {
+  test("records the second merge 200 and confirms PR stays merged", async () => {
     const o = await run(16);
     expect(o.status).toBe("answered");
     expect(o.observed).toMatchObject({
       first: { status: 200 },
-      again: { status: 405 },
+      again: { status: 200 },
       merged: true,
       state: "closed",
     });

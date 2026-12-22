@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -133,7 +133,7 @@ jobs:
       - run: npm ci
       - run: |
           set -o pipefail
-          RUNNER_SANDBOX=lima scripts/vitest-tmp.sh runner/runner.test.ts runner/runner-account.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima ' 2>&1 | tee /tmp/ci-job.log
+          RUNNER_SANDBOX=lima scripts/vitest-tmp.sh runner/runner.test.ts runner/runner-account.test.ts runner/runner-account-probe.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima ' 2>&1 | tee /tmp/ci-job.log
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
