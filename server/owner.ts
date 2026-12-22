@@ -14,7 +14,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
-import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type PriceTable } from "./metrics.ts";
+import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -136,16 +136,21 @@ function latestTicketEvents(db: Sql, id: number, page: number) {
   return { events: latest, has_older_events };
 }
 
-// The last 24 hours (server/metrics.ts), in two reads by index: the tickets with an event in the window,
+// The last 24 hours (server/metrics.ts), in reads by key or index: the tickets with an event in the window,
 // walking `events` back by its key a page at a time to the first older event; then their whole timelines
-// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind.
+// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind. Then the
+// faults raised in the window, walking `faults` back by its key (ids rise with `raised_seq`) to the first
+// raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
 function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const from = now - WINDOW_MS;
   const ids = new Set<number>();
+  let first: Seq | null = null; // the window's first event
   for (let below = Number.MAX_SAFE_INTEGER; ; ) {
     const page = db.exec(`SELECT seq, ts, ticket_id FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ${EVENTS_PAGE}`, [below]);
     const older = page.findIndex((e) => (e.ts as number) < from);
-    for (const e of older < 0 ? page : page.slice(0, older)) if (e.ticket_id !== null) ids.add(e.ticket_id as number);
+    const inWindow = older < 0 ? page : page.slice(0, older);
+    for (const e of inWindow) if (e.ticket_id !== null) ids.add(e.ticket_id as number);
+    if (inWindow.length > 0) first = inWindow.at(-1)!.seq as Seq;
     if (older >= 0 || page.length < EVENTS_PAGE) break;
     below = page.at(-1)!.seq as number;
   }
@@ -163,7 +168,26 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const timeline = rows.map((e) => ({
     ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
   }) as unknown as MetricsEvent);
-  return metrics(timeline, now, table);
+  return metrics(timeline, faultsSince(db, first), now, table);
+}
+
+// The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.
+function faultsSince(db: Sql, first: Seq | null): MetricsFault[] {
+  if (first === null) return [];
+  const faults: Pick<FaultRow, "class" | "raised_seq" | "acked_seq" | "resolved_seq">[] = [];
+  for (let below = Number.MAX_SAFE_INTEGER; ; ) {
+    const page = db.exec(`SELECT id, class, raised_seq, acked_seq, resolved_seq FROM faults WHERE id < ? ORDER BY id DESC LIMIT ${EVENTS_PAGE}`, [below]);
+    const older = page.findIndex((f) => (f.raised_seq as number) < first);
+    faults.push(...(older < 0 ? page : page.slice(0, older)) as unknown as typeof faults);
+    if (older >= 0 || page.length < EVENTS_PAGE) break;
+    below = page.at(-1)!.id as number;
+  }
+  if (faults.length === 0) return [];
+  const seqs = new Set(faults.flatMap((f) => [f.raised_seq, f.acked_seq, f.resolved_seq].filter((s) => s !== null)));
+  const ts = new Map(db.exec("SELECT seq, ts FROM events WHERE seq IN (SELECT value FROM json_each(?))", [JSON.stringify([...seqs])])
+    .map((e) => [e.seq as Seq, e.ts as Ts]));
+  const at = (s: Seq | null) => (s === null ? null : ts.get(s)!);
+  return faults.map((f) => ({ class: f.class, raised_at: at(f.raised_seq)!, acked_at: at(f.acked_seq), resolved_at: at(f.resolved_seq) }));
 }
 
 function read(f: Factory, path: string, query: URLSearchParams): Response {
