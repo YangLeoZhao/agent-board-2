@@ -70,7 +70,6 @@ interface Deps {
   configHash: Hash;
   runner: RunnerConfig;
   sandboxes: Sandboxes;
-  modelToken: string;
   log: (line: string) => void;
   limited?: Limited | null;
   version?: string | null;
@@ -122,7 +121,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   const configHash = createHash("sha256").update(rawConfig).digest("hex");
   const helpers = templateRefusals(parsed.config.agent);
   if (helpers.length > 0) throw new Error(helpers.join("; "));
-  const modelToken = await readToken(runner.token_file);
+  await readToken(runner.token_file);
   let sandboxes: Sandboxes;
   if (env["RUNNER_SANDBOX"] === "lima") {
     const lima = new LimaSandboxes({ log });
@@ -136,7 +135,7 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
-  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, modelToken, log, version };
+  return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, log, version };
 }
 
 function runnerConfig(v: unknown): RunnerConfig {
@@ -230,7 +229,6 @@ async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promis
   if (Date.now() >= limited.probeAt) {
     const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
     if (token !== null && (await probe(d.sandboxes, d.config, limited.model, token, d.log, stop)) === true) {
-      d.modelToken = token;
       d.limited = null;
       return d.log("runner: the model account passed its probe: no longer limited");
     }
