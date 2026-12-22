@@ -107,7 +107,9 @@ const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
   /^step error(?: \([A-Za-z0-9_-]{1,32}\))?$/,
   /^\[redacted\]$/,
 ];
-const SYNTHETIC_REASONS = new Set([LEAK_NOTE, "lease expired", "build made no changes"]);
+const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
+const EXACT_RUNNER_NOTES = new Set([LEAK_NOTE, MARKERS_NOTE]);
+const SYNTHETIC_REASONS = new Set([LEAK_NOTE, MARKERS_NOTE, "lease expired", "build made no changes"]);
 
 function isStepReason(line: string): boolean {
   const m = STEP_PREFIX_RE.exec(line);
@@ -143,7 +145,7 @@ export function parseNote(
     return { reason: cleanOneLine(firstLine, REASON_MAX), duration: sessionMatch[1]!, turns };
   }
 
-  if (isStepReason(firstLine) || firstLine === LEAK_NOTE) {
+  if (isStepReason(firstLine) || EXACT_RUNNER_NOTES.has(firstLine)) {
     return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
   }
 
