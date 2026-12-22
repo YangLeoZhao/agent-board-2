@@ -120,8 +120,9 @@ export const PLANTS: readonly Plant[] = [
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
     /^OwnerMerge/, 2000, 296],
   // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
-  ["a successful update answered as an error after a long lag", "server/github/calls.ts",
-    [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
+  ["a successful update answered as an error after a long lag", "server/sim/github.ts",
+    [["if (updateMade(effect, { githubCreated: true, parents: [done.head, done.main] })) {",
+      "if (reading.diff_fp !== null && updateMade(effect, { githubCreated: true, parents: [done.head, done.main] })) {"]],
     /^UpdateKept/, 550, 17],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
