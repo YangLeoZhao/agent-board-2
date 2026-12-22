@@ -177,4 +177,56 @@ describe("server/github/auth", () => {
     expect(err!.message).not.toContain(seenJwt);
     expect(err!.message).not.toContain(seenJwt.split(".")[2]!);
   });
+
+  test("AppAuth caches parsed key for the same PEM and reparses when privateKeyPem changes", async () => {
+    const second = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const now = Date.parse("2026-12-08T00:00:00Z");
+    const jwts: string[] = [];
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const h = init?.headers as Record<string, string>;
+      jwts.push((h.authorization ?? "").replace(/^Bearer /, ""));
+      return jsonResponse({ token: `ghs_${jwts.length}`, expires_at: new Date(now + 3600_000).toISOString() }, 201);
+    };
+
+    let currentPem = privateKey;
+    let reads = 0;
+    const auth = new AppAuth(
+      {
+        appId: "100",
+        installationId: "42",
+        privateKeyPem: async () => {
+          reads++;
+          return currentPem;
+        },
+      },
+      { api: "https://api.example", clock: { now: () => now }, fetch: fakeFetch },
+    );
+
+    const verifyJwt = (jwt: string, pub: string): boolean => {
+      const [h, p, s] = jwt.split(".");
+      return verify("sha256", Buffer.from(`${h}.${p}`), pub, Buffer.from(s!, "base64url"));
+    };
+
+    await auth.mint();
+    await auth.mint();
+    expect(reads).toBe(2);
+    expect(verifyJwt(jwts[0]!, publicKey)).toBe(true);
+    expect(verifyJwt(jwts[1]!, publicKey)).toBe(true);
+
+    // Invalid PEM throws and is not cached.
+    currentPem = "not a pem";
+    await expect(auth.mint()).rejects.toThrow();
+    expect(reads).toBe(3);
+
+    // Changed valid PEM is picked up on the next mint.
+    currentPem = second.privateKey;
+    await auth.mint();
+    expect(reads).toBe(4);
+    expect(verifyJwt(jwts[2]!, second.publicKey)).toBe(true);
+    expect(verifyJwt(jwts[2]!, publicKey)).toBe(false);
+  });
 });

@@ -8,7 +8,7 @@
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
 import * as L from "./lease.ts";
-import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, type ReadingAction, type Rule } from "./observe.ts";
+import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
 import { LEAK_NOTE } from "./types.ts";
@@ -286,7 +286,6 @@ interface Extra {
   readonly merge_sha?: Sha;
   readonly runs?: readonly number[];
   readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
-  readonly haltReason?: HaltReason;
   readonly edit?: { readonly title: string; readonly body: string };
 }
 
@@ -362,7 +361,7 @@ class Ctx {
     const before = this.snap(t0, job0);
     const s1 = callTicket(action, abstract(t0, this.factory, job0), args);
     if (s1 === null) return false;
-    this.halt(s1.halted, x.haltReason ?? "baseline");
+    this.halt(s1.halted, "baseline");
     let t = writeBack(t0, s1);
     t = this.concrete(action, t0, t, s1, args, x);
     t = this.normalize(action, t0, t);
@@ -427,7 +426,7 @@ class Ctx {
     const redMain = (mainSha: Sha | null = this.factory.main_sha, upToDate = true) =>
       this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha, s1.upToDate),
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
@@ -644,6 +643,10 @@ function readSinceGrant(t: TicketRow): boolean {
   return t.slot_seq !== null && t.observed_seq !== null && t.observed_seq > t.slot_seq;
 }
 
+function baselineKnown(f: FactoryRow): boolean {
+  return f.baseline_sha === f.main_sha && (f.baseline === "green" || f.baseline === "red");
+}
+
 function settle(c: Ctx, id: TicketId): void {
   for (let applied = 0; ; applied++) {
     const t = c.ticket(id);
@@ -660,10 +663,7 @@ function settle(c: Ctx, id: TicketId): void {
       choice = on[0];
     }
     if (choice === undefined) {
-      if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
-        c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
-        continue;
-      }
+      if (c.factory.baseline === "red" && c.ticketAction(id, "Baseline")) continue;
       return;
     }
     if (applied === SETTLE_LIMIT) throw new Error(`settle: T${id} took more than ${SETTLE_LIMIT} actions`);
@@ -687,7 +687,7 @@ function settle(c: Ctx, id: TicketId): void {
         break;
       case "CiFailTwice":
         if (f.main_sha === null) return;
-        if (f.baseline_sha !== f.main_sha || (f.baseline !== "green" && f.baseline !== "red")) {
+        if (!baselineKnown(f)) {
           if (f.baseline_sha !== f.main_sha || f.baseline !== "probing") {
             c.factory = { ...f, baseline: "probing", baseline_sha: f.main_sha };
             c.emit("ProbeMain", null, { main_sha: f.main_sha });
@@ -697,7 +697,7 @@ function settle(c: Ctx, id: TicketId): void {
         if (f.baseline === "green") {
           c.ticketAction(id, "CiBlame");
         } else {
-          c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+          c.ticketAction(id, "Baseline");
           taintPendingCi(c);
         }
         break;
@@ -740,7 +740,7 @@ function grant(c: Ctx): void {
 
 // ---------------------------------------------------------------- events
 
-function need(ok: boolean, reason: EventRejection = "not-enabled"): void {
+function need(ok: boolean, reason: EventRejection = "not-enabled"): asserts ok {
   if (!ok) throw new Rejected(reason);
 }
 
@@ -750,8 +750,8 @@ function openTicket(c: Ctx, pr: number): TicketRow {
   return t;
 }
 
-function prClosed(o: Observation, main: string): boolean {
-  return o.state === "closed" || o.merged || o.base_ref !== main;
+function staleRead(o: Observation, before: Sha | null, after: Sha, main: string): boolean {
+  return o.head_sha === before && o.head_sha !== after && !prClosed(o, main);
 }
 
 // How long after a BuildPush a PR observation still on the pre-push head is treated as
@@ -763,7 +763,7 @@ export const PUSH_LAG_MS = 120_000;
 function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
   if (t.pr !== "open" || t.observed_at !== null || t.head_sha === null || t.ci_since === null) return false;
   if (c.e.ts - t.ci_since >= PUSH_LAG_MS) return false;
-  if (prClosed(o, c.cfg.repo.main) || o.head_sha === t.head_sha) return false;
+  const after = t.head_sha;
   return Object.values(c.jobs).some(
     (j) =>
       j.ticket_id === t.id &&
@@ -771,8 +771,8 @@ function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
       j.outcome === "pushed" &&
       j.result !== null &&
       "pushed" in j.result &&
-      j.result.pushed === t.head_sha &&
-      j.head_at_lease === o.head_sha,
+      j.result.pushed === after &&
+      staleRead(o, j.head_at_lease, after, c.cfg.repo.main),
   );
 }
 
@@ -871,8 +871,8 @@ function apply(c: Ctx): void {
     case "FaultAcked": {
       const f = c.faults[e.payload.fault];
       need(f !== undefined, "invalid");
-      need(f!.acked_seq === null);
-      c.faults[f!.id] = { ...f!, acked_seq: e.seq };
+      need(f.acked_seq === null);
+      c.faults[f.id] = { ...f, acked_seq: e.seq };
       return;
     }
     case "RunnerRegistered": {
@@ -903,13 +903,13 @@ function apply(c: Ctx): void {
       const r = c.runners[e.payload.runner];
       need(r !== undefined, "invalid");
       // A runner asks for work every 25 seconds: only a change of its flag is an event.
-      if (e.kind !== "RunnerDisabled") need(r!.limited === (e.kind === "RunnerRecovered"));
-      c.runners[r!.id] =
+      if (e.kind !== "RunnerDisabled") need(r.limited === (e.kind === "RunnerRecovered"));
+      c.runners[r.id] =
         e.kind === "RunnerDisabled"
-          ? { ...r!, enabled: false }
+          ? { ...r, enabled: false }
           : e.kind === "RunnerLimited"
-            ? { ...r!, limited: true, limited_since: r!.limited_since ?? e.ts }
-            : { ...r!, limited: false, limited_since: null };
+            ? { ...r, limited: true, limited_since: r.limited_since ?? e.ts }
+            : { ...r, limited: false, limited_since: null };
       return;
     }
     // ------------------------------------------------ runners and timers
@@ -969,9 +969,8 @@ function apply(c: Ctx): void {
         o !== null &&
         t.pr === "open" &&
         o.pr_number === t.pr_number &&
-        o.head_sha === t.head_sha &&
         !matched &&
-        !prClosed(o, c.cfg.repo.main);
+        staleRead(o, t.head_sha, pushed, c.cfg.repo.main);
       const x: Extra =
         m.action === "BuildPush"
           ? {
@@ -1023,9 +1022,9 @@ function apply(c: Ctx): void {
     case "FaultResolved": {
       const f = c.faults[e.payload.fault];
       need(f !== undefined, "invalid");
-      need(f!.resolved_seq === null);
-      c.faults[f!.id] = { ...f!, resolved_seq: e.seq };
-      c.emit("Notify", null, { fault: f!.id });
+      need(f.resolved_seq === null);
+      c.faults[f.id] = { ...f, resolved_seq: e.seq };
+      c.emit("Notify", null, { fault: f.id });
       return;
     }
     // ------------------------------------------------ GitHub
@@ -1063,9 +1062,7 @@ function apply(c: Ctx): void {
         may &&
         e.payload.outcome === "updated" &&
         e.payload.sha !== null &&
-        o.head_sha === t0.head_sha &&
-        o.head_sha !== e.payload.sha &&
-        !prClosed(o, c.cfg.repo.main);
+        staleRead(o, t0.head_sha, e.payload.sha, c.cfg.repo.main);
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
       // A diff nobody could fingerprint (truncated, or unverified: #195) is never the same diff.
       if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp !== null && o.diff_fp === t.diff_fp) {
@@ -1095,18 +1092,17 @@ function apply(c: Ctx): void {
       const { outcome, merge_sha, observation: o } = e.payload;
       if (outcome === "merged") {
         need(merge_sha !== null, "invalid");
-        need(c.ticketAction(t0.id, "MergeOk", [], { merge_sha: merge_sha! }));
+        need(c.ticketAction(t0.id, "MergeOk", [], { merge_sha }));
         if (o !== null) c.read(t0.id, o);
       } else {
         need(o !== null, "invalid");
         // The PR's own changes first; then the answer; then the owner and CI, now that they are enabled again.
         // In this order a dismissed owner approval costs one MergeError and sends the ticket to `owner`;
         // read first, it would be dropped while `merging`, and the merge retried until the environment budget ran out.
-        c.reading(t0.id, o!, PR_RULES);
-        const s = abstract(c.ticket(t0.id), c.factory, null);
-        need(c.ticketAction(t0.id, T.MergeRefused(s) !== null ? "MergeRefused" : "MergeError"));
-        c.reading(t0.id, o!, LATER_RULES);
-        c.read(t0.id, o!);
+        c.reading(t0.id, o, PR_RULES);
+        need(c.ticketAction(t0.id, "MergeRefused") || c.ticketAction(t0.id, "MergeError"));
+        c.reading(t0.id, o, LATER_RULES);
+        c.read(t0.id, o);
       }
       settled.push(t0.id);
       break;
@@ -1114,8 +1110,8 @@ function apply(c: Ctx): void {
     case "EffectFailed": {
       if (e.payload.kind !== "RerunCi") return; // a fault only: the fault conditions see the failed effect
       need(e.ticket_id !== null, "invalid");
-      need(c.ticketAction(c.ticket(e.ticket_id!).id, "CIDone", ["error"]));
-      settled.push(e.ticket_id!);
+      need(c.ticketAction(c.ticket(e.ticket_id).id, "CIDone", ["error"]));
+      settled.push(e.ticket_id);
       break;
     }
   }
@@ -1196,8 +1192,7 @@ export function waitingOn(t: TicketRow, f: FactoryRow, job: JobRow | null, seen:
   }
   if (t.phase === "build" || t.phase === "review") return w("job:running");
   if (t.phase === "ci") {
-    const known = f.baseline_sha === f.main_sha && (f.baseline === "green" || f.baseline === "red");
-    return w(t.ci === "fail" && t.ci_retried && !known ? "baseline-probe" : "ci");
+    return w(t.ci === "fail" && t.ci_retried && !baselineKnown(f) ? "baseline-probe" : "ci");
   }
   if (t.phase === "queued") return w("merge-slot");
   return w("github:merge");

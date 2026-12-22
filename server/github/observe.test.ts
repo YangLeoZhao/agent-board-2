@@ -603,4 +603,172 @@ describe("server/github/observe", () => {
     const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
     await expect(obs.observeMain()).rejects.toThrow();
   });
+
+  test("codeownersCache drops the oldest entry past 1000 while keeping the newest cached", async () => {
+    let currentMain = "main0";
+    const codeownersReads = new Map<string, number>();
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const path = `${url.pathname}${url.search}`;
+      const method = init?.method ?? "GET";
+      if (path === "/app/installations/1/access_tokens" && method === "POST") {
+        return new Response(
+          JSON.stringify({ token: "ghs_test", expires_at: "2099-01-01T00:00:00Z" }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/repos/o/r/pulls/42") {
+        return new Response(
+          JSON.stringify({
+            state: "open",
+            merged: false,
+            merge_commit_sha: null,
+            base: { ref: "main" },
+            head: { sha: "head111", ref: "factory/T1-1" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/repos/o/r/git/ref/heads/main") {
+        return new Response(JSON.stringify({ object: { sha: currentMain } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path.startsWith("/repos/o/r/compare/")) {
+        return new Response(
+          JSON.stringify({
+            behind_by: 0,
+            files: [{ status: "modified", filename: "src/app.ts", patch: "@@ -1 +1 @@\n-a\n+b" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path.startsWith("/repos/o/r/contents/.github/CODEOWNERS?ref=")) {
+        const ref = url.searchParams.get("ref")!;
+        codeownersReads.set(ref, (codeownersReads.get(ref) ?? 0) + 1);
+        return new Response("src/ @owner\n", { status: 200, headers: { "content-type": "text/plain" } });
+      }
+      if (path.startsWith("/repos/o/r/commits/head111/check-runs")) {
+        return new Response(JSON.stringify({ check_runs: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/repos/o/r/commits/head111/status") {
+        return new Response(JSON.stringify({ statuses: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path.startsWith("/repos/o/r/pulls/42/reviews")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ message: `unmocked ${method} ${path}` }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const auth = new AppAuth(
+      { appId: "1", installationId: "1", privateKeyPem: privateKey },
+      { api: "https://api.example", fetch: fakeFetch, clock: { now: () => Date.now() } },
+    );
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: [] });
+
+    for (let i = 0; i <= 1000; i++) {
+      currentMain = `main${i}`;
+      await obs.observePr(42);
+    }
+    expect(codeownersReads.get("main0")).toBe(1);
+    expect(codeownersReads.get("main1000")).toBe(1);
+
+    // Newest commit stays cached.
+    currentMain = "main1000";
+    await obs.observePr(42);
+    expect(codeownersReads.get("main1000")).toBe(1);
+
+    // Oldest commit was evicted and is read again.
+    currentMain = "main0";
+    await obs.observePr(42);
+    expect(codeownersReads.get("main0")).toBe(2);
+  });
+
+  test("mainRerunTriggered drops the oldest entry past 1000 while keeping the newest cached", async () => {
+    let currentMain = "main0";
+    const reruns = new Map<string, number>();
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const path = `${url.pathname}${url.search}`;
+      const method = init?.method ?? "GET";
+      if (path === "/app/installations/1/access_tokens" && method === "POST") {
+        return new Response(
+          JSON.stringify({ token: "ghs_test", expires_at: "2099-01-01T00:00:00Z" }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/repos/o/r/git/ref/heads/main") {
+        return new Response(JSON.stringify({ object: { sha: currentMain } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === `/repos/o/r/commits/${currentMain}/check-runs?filter=all&per_page=100`) {
+        return new Response(
+          JSON.stringify({
+            check_runs: [
+              { id: 1, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 77 } },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === `/repos/o/r/commits/${currentMain}/status`) {
+        return new Response(JSON.stringify({ statuses: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/repos/o/r/actions/runs?check_suite_id=77") {
+        return new Response(
+          JSON.stringify({ workflow_runs: [{ id: 9001, status: "completed", run_attempt: 1 }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/repos/o/r/actions/runs/9001/rerun-failed-jobs" && method === "POST") {
+        reruns.set(currentMain, (reruns.get(currentMain) ?? 0) + 1);
+        return new Response(JSON.stringify({}), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ message: `unmocked ${method} ${path}` }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const auth = new AppAuth(
+      { appId: "1", installationId: "1", privateKeyPem: privateKey },
+      { api: "https://api.example", fetch: fakeFetch, clock: { now: () => Date.now() } },
+    );
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+
+    for (let i = 0; i <= 1000; i++) {
+      currentMain = `main${i}`;
+      await obs.observeMain();
+    }
+    expect(reruns.get("main0")).toBe(1);
+    expect(reruns.get("main1000")).toBe(1);
+
+    // Current (newest) main commit does not trigger a duplicate rerun.
+    currentMain = "main1000";
+    await obs.observeMain();
+    expect(reruns.get("main1000")).toBe(1);
+
+    // Oldest entry was evicted past 1000.
+    currentMain = "main0";
+    await obs.observeMain();
+    expect(reruns.get("main0")).toBe(2);
+  });
 });
