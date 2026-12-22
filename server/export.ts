@@ -326,19 +326,36 @@ export interface Snapshot extends Rows {
   readonly manifest: Manifest;
 }
 
-// The snapshot a bucket's manifest names: every chunk read and checked against its hash, and
-// the events exactly 1..seq. Anything else refuses, before anything is written.
-export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = LATEST_MIGRATION): Promise<Snapshot> {
+async function requireManifest(bucket: Pick<ObjectBucket, "get">, latest: number): Promise<Manifest> {
   const m = await readManifest(bucket);
   if (m === null) throw new Error(`no ${MANIFEST_KEY}: not an export, or one written before exports were snapshots (issue #192), which the commit before them restores`);
   if (m.migration !== latest) {
     throw new Error(`the export is at migration ${m.migration} and this code at ${latest}: restore it with a commit whose last migration in server/migrations.ts is ${m.migration}; the factory's next start migrates it`);
   }
+  return m;
+}
+
+// The snapshot a bucket's manifest names: every chunk read and checked against its hash, and
+// the events exactly 1..seq. Anything else refuses, before anything is written.
+export async function readSnapshot(bucket: Pick<ObjectBucket, "get">, latest = LATEST_MIGRATION): Promise<Snapshot> {
+  const m = await requireManifest(bucket, latest);
   const tables: [string, SqlRow[]][] = [];
   for (const c of m.chunks) tables.push([c.table, await readChunk(bucket, c)]);
   const seq = tables.reduce((n, [t, rows]) => n + (t === "events" ? rows.length : 0), 0);
   if (seq !== m.seq) throw new Error(`the export's events end at ${seq}, its manifest says ${m.seq}`);
   return { manifest: m, tables, sequence: m.sequence, counts: m.rows };
+}
+
+// Same checks as `readSnapshot`, retaining no parsed rows and returning only the manifest.
+export async function verifySnapshot(bucket: Pick<ObjectBucket, "get">, latest = LATEST_MIGRATION): Promise<Manifest> {
+  const m = await requireManifest(bucket, latest);
+  let seq = 0;
+  for (const c of m.chunks) {
+    const rows = await readChunk(bucket, c);
+    if (c.table === "events") seq += rows.length;
+  }
+  if (seq !== m.seq) throw new Error(`the export's events end at ${seq}, its manifest says ${m.seq}`);
+  return m;
 }
 
 // One chunk a manifest names, read and checked: its hash, its row count, and for events their seqs.

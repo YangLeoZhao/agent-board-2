@@ -11,7 +11,7 @@
 // A failure before 3 changes no row; 3 is all or nothing.
 import type { AlertPort } from "../core/ports.ts";
 import type { Actor, Ts } from "../core/types.ts";
-import { exportSnapshot, readSnapshot, under, type ObjectBucket } from "./export.ts";
+import { exportSnapshot, under, verifySnapshot, type ObjectBucket } from "./export.ts";
 import type { Migration } from "./migrations.ts";
 import type { Sql } from "./sql.ts";
 import { historyCount, startAfresh, type Env, type FreshPoint, type HistoryCount } from "./store.ts";
@@ -133,8 +133,8 @@ export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, no
 
   // 2. Read back: the manifest as written, and each chunk it names; one lost or changed refuses.
   try {
-    const back = await readSnapshot(under(bucket, archive), c.migrations.at(-1)?.version ?? 0);
-    if (JSON.stringify(back.manifest) !== JSON.stringify(done.manifest)) throw new Error("its manifest is not the one written");
+    const back = await verifySnapshot(under(bucket, archive), c.migrations.at(-1)?.version ?? 0);
+    if (JSON.stringify(back) !== JSON.stringify(done.manifest)) throw new Error("its manifest is not the one written");
   } catch (err) {
     throw new Refused([`the archive cannot be trusted: ${(err as Error).message}; nothing was changed`]);
   }
