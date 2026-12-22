@@ -643,6 +643,10 @@ function readSinceGrant(t: TicketRow): boolean {
   return t.slot_seq !== null && t.observed_seq !== null && t.observed_seq > t.slot_seq;
 }
 
+function baselineKnown(f: FactoryRow): boolean {
+  return f.baseline_sha === f.main_sha && (f.baseline === "green" || f.baseline === "red");
+}
+
 function settle(c: Ctx, id: TicketId): void {
   for (let applied = 0; ; applied++) {
     const t = c.ticket(id);
@@ -683,7 +687,7 @@ function settle(c: Ctx, id: TicketId): void {
         break;
       case "CiFailTwice":
         if (f.main_sha === null) return;
-        if (f.baseline_sha !== f.main_sha || (f.baseline !== "green" && f.baseline !== "red")) {
+        if (!baselineKnown(f)) {
           if (f.baseline_sha !== f.main_sha || f.baseline !== "probing") {
             c.factory = { ...f, baseline: "probing", baseline_sha: f.main_sha };
             c.emit("ProbeMain", null, { main_sha: f.main_sha });
@@ -1187,8 +1191,7 @@ export function waitingOn(t: TicketRow, f: FactoryRow, job: JobRow | null, seen:
   }
   if (t.phase === "build" || t.phase === "review") return w("job:running");
   if (t.phase === "ci") {
-    const known = f.baseline_sha === f.main_sha && (f.baseline === "green" || f.baseline === "red");
-    return w(t.ci === "fail" && t.ci_retried && !known ? "baseline-probe" : "ci");
+    return w(t.ci === "fail" && t.ci_retried && !baselineKnown(f) ? "baseline-probe" : "ci");
   }
   if (t.phase === "queued") return w("merge-slot");
   return w("github:merge");
