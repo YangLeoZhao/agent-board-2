@@ -58,10 +58,15 @@ export function sameRuns(a: readonly number[], b: readonly number[] | null): boo
   return x.every((v, i) => v === y[i]);
 }
 
+// A PR that was closed, merged by someone else, or retargeted off `main`.
+export function prClosed(o: Observation, main: string): boolean {
+  return o.state === "closed" || o.merged || o.base_ref !== main;
+}
+
 export const RULES: readonly Rule[] = [
   // 1. Closed, merged by someone else, or retargeted. A reopened PR stays abandoned: the rule needs `pr = open`.
   (t, o, main) =>
-    t.pr === "open" && (o.state === "closed" || o.merged || o.base_ref !== main)
+    t.pr === "open" && prClosed(o, main)
       ? { action: "OtherClose", merge_sha: o.merged ? (o.merge_sha ?? o.head_sha) : null }
       : null,
   // 2. The head moved.
