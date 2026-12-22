@@ -100,7 +100,7 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
     }
   }
   if (fault.class === "builds-failing" && Array.isArray(detail.tickets)) {
-    lines.push("", "Last failed build attempt of each ticket:");
+    lines.push("", "Last failed attempt of each ticket:");
     for (const t of detail.tickets as Record<string, unknown>[]) {
       if (t === null || typeof t !== "object" || !Number.isSafeInteger(t.ticket)) continue;
       const a = attemptsFromJson(t.attempts)[0];

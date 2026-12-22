@@ -13,7 +13,7 @@ import type {
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
-import { buildParks, parkedBuildAttempts, type BuildPark } from "./diagnose.ts";
+import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
@@ -505,8 +505,8 @@ export class Factory {
 
   // The tripwire's parks (#259), and the latest of them when they are enough to raise it: its runner's
   // builds-failing faults raised since are what the `since` rule needs (faults.ts).
-  private parks(): { parks: BuildPark[]; last: BuildPark | null } {
-    const parks = buildParks(this.x.db, BUILDS_FAILING_TICKETS);
+  private parks(): { parks: FailedPark[]; last: FailedPark | null } {
+    const parks = failedParks(this.x.db, BUILDS_FAILING_TICKETS);
     const last = parks.length === BUILDS_FAILING_TICKETS && parks[0]!.runner !== null ? parks[0]! : null;
     return { parks, last };
   }
@@ -554,7 +554,7 @@ export class Factory {
       },
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
-      buildParks: parks,
+      failedParks: parks,
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",

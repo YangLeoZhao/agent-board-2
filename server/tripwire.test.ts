@@ -34,6 +34,20 @@ async function parkEnv(w: World, runner = 1, result = ENV_FAIL): Promise<TicketI
   return t;
 }
 
+// Approve the ticket, then build, pass CI and have every review ask for changes until it parks on the work budget.
+async function parkChanges(w: World): Promise<TicketId> {
+  const t = await w.create();
+  await w.approve(t);
+  for (let i = 0; w.ticket(t).phase !== "parked" && i < 10; i++) {
+    await w.lease(t);
+    await w.push(t, `${"c".repeat(39)}${i}` as never);
+    await w.ciPass(t);
+    await w.lease(t);
+    await w.review(t, "changes");
+  }
+  return t;
+}
+
 // A lease poll from the runner, answered 204 when it waited for the whole wait and got nothing.
 async function poll(w: World, api: RunnerApi, runner: number): Promise<number> {
   const until = w.clock.now() + LEASE_WAIT_MS;
@@ -49,7 +63,7 @@ async function poll(w: World, api: RunnerApi, runner: number): Promise<number> {
 }
 
 describe("the builds-failing tripwire", () => {
-  test("two budget-env parks in a row raise it on the runner of the last attempt, alert it, and refuse that runner's next poll", async () => {
+  test("two parks by failed jobs in a row raise it on the runner of the last attempt, alert it, and refuse that runner's next poll", async () => {
     const { w, api } = await world();
     const t1 = await parkEnv(w, 2);
     expect(w.ticket(t1)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
@@ -130,7 +144,7 @@ describe("the builds-failing tripwire", () => {
     migrated(Number.MAX_SAFE_INTEGER); // the history before the deploy
     await parkEnv(w);
     await parkEnv(w);
-    migrated(w.clock.now()); // the deploy applies migration 6
+    migrated(w.clock.now() + 1); // the deploy applies migration 6, after those events
     await w.alarm();
     expect(tripped(w)).toEqual([]);
     const c = await parkEnv(w);
@@ -140,14 +154,54 @@ describe("the builds-failing tripwire", () => {
     expect(open(w).map((f) => f.detail.tickets)).toMatchObject([[{ ticket: c }, { ticket: d }]]);
   });
 
-  test("budget-work parks do not count", async () => {
+  test("a park in the very millisecond migration 6 was applied counts", async () => {
+    const { w } = await world();
+    const migrated = (ts: number) => w.db.exec("UPDATE schema_migrations SET applied_at = ? WHERE version = 6", [ts]);
+    migrated(Number.MAX_SAFE_INTEGER);
+    const a = await parkEnv(w);
+    migrated(w.db.exec("SELECT ts FROM events WHERE ticket_id = ? ORDER BY seq DESC LIMIT 1", [a])[0]!.ts as number);
+    const b = await parkEnv(w);
+    expect(open(w).map((f) => f.detail.tickets)).toMatchObject([[{ ticket: a }, { ticket: b }]]);
+  });
+
+  test("a park by a failed build on the work budget (BuildFail) counts; a park because a review asked for changes does not", async () => {
     const { w } = await world();
     const a = await parkEnv(w, 1, MODEL_FAIL);
-    const b = await parkEnv(w, 1, MODEL_FAIL);
-    expect([w.ticket(a).park_reason, w.ticket(b).park_reason]).toEqual(["budget-work", "budget-work"]);
-    await parkEnv(w);
+    const r1 = await parkChanges(w);
+    const r2 = await parkChanges(w);
+    expect([a, r1, r2].map((t) => w.ticket(t).park_reason)).toEqual(["budget-work", "budget-work", "budget-work"]);
     await w.alarm();
-    expect(tripped(w)).toEqual([]);
+    expect(tripped(w)).toEqual([]); // the review parks are not failed jobs, and each build in them pushed
+    const b = await parkEnv(w, 1, MODEL_FAIL);
+    expect(open(w)).toEqual([]); // the pushes of r1 and r2 lie between a and b
+    const c = await parkEnv(w, 1, MODEL_FAIL);
+    expect(w.ticket(c).park_reason).toBe("budget-work");
+    expect(open(w).map((f) => f.detail.tickets)).toMatchObject([[{ ticket: b }, { ticket: c }]]);
+    expect((open(w)[0]!.detail.tickets as { attempts: { failed_step: string }[] }[])[1]!.attempts[0]!.failed_step).toBe("model");
+    expect(faultAction(open(w)[0]!)).toContain("ran out of attempts on failed jobs");
+  });
+
+  test("a review job that fails on the environment until its ticket parks counts, on the review's runner", async () => {
+    const { w } = await world();
+    const a = await parkEnv(w);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t); // a build that pushed: only parks after it count
+    await w.ciPass(t);
+    const b = await parkEnv(w);
+    expect(open(w)).toEqual([]);
+    for (let i = 0; w.ticket(t).phase === "review" && i < 10; i++) {
+      const token = await w.lease(t, 2);
+      const j = w.state.jobs[w.ticket(t).job_id!]!;
+      await w.send("JobReported", {
+        job: j.id, token, runner: 2, observation: null, diff: null,
+        result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false },
+      }, "runner:2");
+    }
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
+    expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R2", [{ ticket: b }, { ticket: t }]]]);
+    void a;
   });
 
   test("a lease that expires counts as a failed attempt of the runner it was granted to", async () => {
@@ -205,11 +259,11 @@ describe("the builds-failing tripwire", () => {
   });
 
   test("the condition names the latest park as its start, and the runner of its last attempt", () => {
-    const buildParks = [{ ticket: 5, seq: 40, runner: 3, attempt: null }, { ticket: 4, seq: 20, runner: 1, attempt: null }];
-    expect(CONDITIONS["builds-failing"].raise({ buildParks } as never, 0, ENV.config.timers)).toEqual([
+    const failedParks = [{ ticket: 5, seq: 40, runner: 3, attempt: null }, { ticket: 4, seq: 20, runner: 1, attempt: null }];
+    expect(CONDITIONS["builds-failing"].raise({ failedParks } as never, 0, ENV.config.timers)).toEqual([
       { subject: "R3", detail: { runner: 3, tickets: [{ ticket: 4, attempts: [] }, { ticket: 5, attempts: [] }] }, since: 40 },
     ]);
-    expect(CONDITIONS["builds-failing"].raise({ buildParks: buildParks.slice(0, 1) } as never, 0, ENV.config.timers)).toEqual([]);
+    expect(CONDITIONS["builds-failing"].raise({ failedParks: failedParks.slice(0, 1) } as never, 0, ENV.config.timers)).toEqual([]);
     expect(BUILDS_FAILING_TICKETS).toBe(2);
   });
 });

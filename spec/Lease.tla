@@ -12,9 +12,10 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS Jobs, Runners,
           MaxGen,  \* leases per job before it parks
           Fenced,  \* the server checks the report's token
+          MaxTrip, \* tripwire pauses (#259), a bound on the environment like Ticket's MaxStop
           NoJob, NoRunner
 ASSUME NoJob \notin Jobs /\ NoRunner \notin Runners
-ASSUME MaxGen \in Nat /\ MaxGen > 0 /\ Fenced \in BOOLEAN
+ASSUME MaxGen \in Nat /\ MaxGen > 0 /\ Fenced \in BOOLEAN /\ MaxTrip \in Nat
 
 MaxTok == Cardinality(Jobs) * MaxGen  \* every lease gets a new token
 Outs == {"ok", "fail", "leak"}
@@ -30,9 +31,10 @@ VARIABLES
     rtok,    \* rtok[r]: the token runner r works under
     paused,  \* paused[r]: runner r leaked the token or tripped the tripwire, and awaits Ack
     net,     \* reports sent; a set, so delivery may repeat and reorder
-    stale    \* ghost: the server accepted a report from a dead lease
+    stale,   \* ghost: the server accepted a report from a dead lease
+    nTrip    \* model-only: Trip steps taken, bounded by MaxTrip
 
-vars == <<st, gen, tok, holder, next, rjob, rtok, paused, net, stale>>
+vars == <<st, gen, tok, holder, next, rjob, rtok, paused, net, stale, nTrip>>
 
 TypeOK ==
     /\ st \in [Jobs -> {"queued", "leased", "succeeded", "parked"}]
@@ -45,6 +47,7 @@ TypeOK ==
     /\ paused \in [Runners -> BOOLEAN]
     /\ net \subseteq Msgs
     /\ stale \in BOOLEAN
+    /\ nTrip \in 0..MaxTrip
 
 Init ==
     /\ st = [j \in Jobs |-> "queued"] /\ gen = [j \in Jobs |-> 0]
@@ -52,7 +55,7 @@ Init ==
     /\ next = 1
     /\ rjob = [r \in Runners |-> NoJob] /\ rtok = [r \in Runners |-> 0]
     /\ paused = [r \in Runners |-> FALSE]
-    /\ net = {} /\ stale = FALSE
+    /\ net = {} /\ stale = FALSE /\ nTrip = 0
 
 Lease(r, j) ==
     /\ rjob[r] = NoJob /\ ~paused[r] /\ st[j] = "queued"
@@ -63,7 +66,7 @@ Lease(r, j) ==
     /\ rjob' = [rjob EXCEPT ![r] = j]
     /\ rtok' = [rtok EXCEPT ![r] = next]
     /\ next' = next + 1
-    /\ UNCHANGED <<paused, net, stale>>
+    /\ UNCHANGED <<paused, net, stale, nTrip>>
 
 Forget(r) == rjob' = [rjob EXCEPT ![r] = NoJob] /\ rtok' = [rtok EXCEPT ![r] = 0]
 
@@ -72,19 +75,19 @@ Finish(r, o) ==
     /\ rjob[r] # NoJob
     /\ net' = net \cup {[job |-> rjob[r], tok |-> rtok[r], out |-> o]}
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, paused, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, stale, nTrip>>
 
 \* The runner dies without a report.
 Crash(r) ==
     /\ rjob[r] # NoJob
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale, nTrip>>
 
 \* A heartbeat answer tells the runner its lease is gone, and it stops.
 LeaseLost(r) ==
     /\ rjob[r] # NoJob /\ tok[rjob[r]] # rtok[r]
     /\ Forget(r)
-    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, paused, net, stale, nTrip>>
 
 Retry(j) == st' = [st EXCEPT ![j] = IF gen[j] < MaxGen THEN "queued" ELSE "parked"]
 
@@ -95,14 +98,14 @@ Release(j) == tok' = [tok EXCEPT ![j] = 0] /\ holder' = [holder EXCEPT ![j] = No
 Expire(j) ==
     /\ st[j] = "leased"
     /\ Retry(j) /\ Release(j)
-    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale>>
+    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale, nTrip>>
 
 \* The ticket no longer wants this job: a human held it, or its PR closed.
 \* A running runner learns of it from its next heartbeat (LeaseLost).
 Cancel(j) ==
     /\ st[j] \in {"queued", "leased"}
     /\ st' = [st EXCEPT ![j] = "parked"] /\ Release(j)
-    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale>>
+    /\ UNCHANGED <<gen, next, rjob, rtok, paused, net, stale, nTrip>>
 
 Accepts(m) == st[m.job] = "leased" /\ (Fenced => tok[m.job] = m.tok)
 
@@ -115,21 +118,23 @@ Deliver(m) ==
     /\ IF m.out = "fail" THEN Retry(m.job) ELSE st' = [st EXCEPT ![m.job] = "succeeded"]
     /\ paused' = IF m.out = "leak" THEN [paused EXCEPT ![holder[m.job]] = TRUE] ELSE paused
     /\ Release(m.job)
-    /\ UNCHANGED <<gen, next, rjob, rtok, net>>
+    /\ UNCHANGED <<gen, next, rjob, rtok, net, nTrip>>
 
-\* The tripwire (#259): two tickets in a row ran out of build attempts with no
+\* The tripwire (#259): two tickets in a row ran out of attempts on failed jobs, with no
 \* successful build between them, so the server pauses the runner of the last
-\* failed attempt until Ack. Its count lives in the server, not here.
+\* failed attempt until Ack. Its count lives in the server, not here; nTrip
+\* bounds how often the environment trips it, as each trip needs new parks.
 Trip(r) ==
-    /\ ~paused[r]
+    /\ ~paused[r] /\ nTrip < MaxTrip
     /\ paused' = [paused EXCEPT ![r] = TRUE]
+    /\ nTrip' = nTrip + 1
     /\ UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
 
 \* The owner acknowledged the runner's fault (for a leak, after rotating its token).
 Ack(r) ==
     /\ paused[r]
     /\ paused' = [paused EXCEPT ![r] = FALSE]
-    /\ UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
+    /\ UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale, nTrip>>
 
 Settled(j) == st[j] \in {"succeeded", "parked"}
 
@@ -147,10 +152,8 @@ Next ==
 \* Fairness over whole action classes, not per runner or per message: the
 \* server and the runners keep working, but crashes never have to happen.
 \* Provided the owner acknowledges any paused runner, every job settles.
-\* Lease is strongly fair: a runner that polls while Trip and Ack take turns
-\* is still leased a job whenever it is unpaused, as runners poll forever.
 Spec == /\ Init /\ [][Next]_vars
-        /\ SF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+        /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
         /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
         /\ WF_vars(\E j \in Jobs: Expire(j))
         /\ WF_vars(\E m \in Msgs: Deliver(m))
@@ -158,7 +161,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 \* Negative control: without fairness on Expire, a crashed runner's lease never expires.
 SpecNoExpire == /\ Init /\ [][Next]_vars
-                /\ SF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+                /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
                 /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
                 /\ WF_vars(\E m \in Msgs: Deliver(m))
                 /\ WF_vars(\E r \in Runners: Ack(r))

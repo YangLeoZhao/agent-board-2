@@ -1,6 +1,6 @@
 // Schema migrations (issue #136, #165, #166, design §8).
 import { describe, expect, test } from "vitest";
-import { BUILD_ENV_PARK, BUILT } from "./diagnose.ts";
+import { FAILED_JOB_PARK, BUILT } from "./diagnose.ts";
 import { Factory } from "./do.ts";
 import { dumpAll, exportSnapshot, restoreSnapshot } from "./export.ts";
 import { MemoryBucket } from "./test/bucket.ts";
@@ -23,7 +23,7 @@ const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'buil
 const V5_SCHEMA = SCHEMA
   .replaceAll(FAULT_CLASSES_6, "'config-mismatch', 'export-failed', 'token-leak')")
   .replace(/-- the tripwire's last successful build[^\n]*\nCREATE INDEX built ON [^\n]*\n/, "")
-  .replace(/-- the tickets parked in build on budget-env[^\n]*\nCREATE INDEX build_env_parks ON [^\n]*\n/, "");
+  .replace(/-- the tickets a failed job parked on a budget[^\n]*\nCREATE INDEX failed_job_parks ON [^\n]*\n/, "");
 const V4_SCHEMA = V5_SCHEMA
   .replace(
     "  rev_at        INTEGER NOT NULL DEFAULT 0,\n  pinned        INTEGER NOT NULL DEFAULT 0,\n",
@@ -526,7 +526,7 @@ describe("schema migrations (#136, #165, #166)", () => {
   test("migration 6 upgrades a v5 database: faults.class accepts builds-failing, and the tripwire's indexes serve its reads (#259)", async () => {
     expect(V5_SCHEMA).not.toBe(SCHEMA);
     expect(V5_SCHEMA).not.toContain("builds-failing");
-    expect(V5_SCHEMA).not.toContain("build_env_parks");
+    expect(V5_SCHEMA).not.toContain("failed_job_parks");
     const db = memory();
     await makeFactory(db, V5_SCHEMA, MIGRATIONS.filter((m) => m.version <= 5)).start();
     expect(currentVersion(db)).toBe(5);
@@ -541,6 +541,6 @@ describe("schema migrations (#136, #165, #166)", () => {
     verifySchema(db, SCHEMA);
     const plan = (q: string) => db.exec(`EXPLAIN QUERY PLAN ${q}`).map((r) => String(r.detail));
     expect(plan(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > 1 AND settled_seq < 9 LIMIT 1`).join()).toContain("INDEX built");
-    expect(plan(`SELECT seq FROM events WHERE ${BUILD_ENV_PARK} AND seq < 9 AND ts > 0 ORDER BY seq DESC LIMIT 1`).join()).toContain("INDEX build_env_parks");
+    expect(plan(`SELECT seq FROM events WHERE ${FAILED_JOB_PARK} AND seq < 9 AND ts >= 0 ORDER BY seq DESC LIMIT 1`).join()).toContain("INDEX failed_job_parks");
   });
 });

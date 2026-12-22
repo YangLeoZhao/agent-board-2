@@ -249,8 +249,8 @@ CREATE TABLE events (
 CREATE INDEX ticket_events ON events (ticket_id, seq);
 CREATE INDEX violations ON events (seq) WHERE kind = 'InvariantViolated';
 CREATE INDEX account_reports ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.result.failed_step') = 'account';
--- the tickets parked in build on budget-env (server/diagnose.ts BUILD_ENV_PARK)
-CREATE INDEX build_env_parks ON events (seq) WHERE kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') = 'budget-env' AND instr(actions, '"BuildEnvFail"') > 0;
+-- the tickets a failed job parked on a budget (server/diagnose.ts FAILED_JOB_PARK)
+CREATE INDEX failed_job_parks ON events (seq) WHERE kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') IN ('budget-work', 'budget-env') AND (instr(actions, '"BuildFail"') > 0 OR instr(actions, '"BuildEnvFail"') > 0 OR instr(actions, '"ReviewEnvFail"') > 0);
 CREATE INDEX runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL;
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;

@@ -5,7 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
-import { attemptsToJson, type BuildPark, type FailedAttempt } from "./diagnose.ts";
+import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
@@ -34,13 +34,13 @@ export interface Tables {
   readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
   // Failed build attempts of the ticket's current approval, for `parked` build-budget alerts (#251).
   readonly failedAttempts?: (ticket: TicketId) => readonly FailedAttempt[];
-  // The latest BUILDS_FAILING_TICKETS tickets, newest first, parked in build on budget-env in a row, with no
-  // successful build between them (#259, diagnose.ts buildParks); `faults` then holds the builds-failing faults
+  // The latest BUILDS_FAILING_TICKETS tickets, newest first, that a failed job parked in a row, with no
+  // successful build between them (#259, diagnose.ts failedParks); `faults` then holds the builds-failing faults
   // of the latest one's runner raised since its park.
-  readonly buildParks?: readonly BuildPark[];
+  readonly failedParks?: readonly FailedPark[];
 }
 
-// The tripwire (#259): this many tickets in a row parked in build on budget-env, with no build
+// The tripwire (#259): this many tickets in a row parked by a failed job (BuildFail, BuildEnvFail or ReviewEnvFail), with no build
 // that pushed or found nothing to change between them, pause the runner of the last failed attempt.
 export const BUILDS_FAILING_TICKETS = 2;
 
@@ -204,7 +204,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // Spec Lease `Trip`: the runner is paused (core/step.ts isRunnerPaused) until the owner acknowledges.
   // `since` the latest park: acknowledged, it is not raised again for the same tickets, but one more park is a new start.
   "builds-failing": {
-    raise: (v) => tripCandidates(v.buildParks ?? []),
+    raise: (v) => tripCandidates(v.failedParks ?? []),
     ended: "ack",
   },
 };
@@ -238,7 +238,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
 }
 
 // The builds-failing candidate for the latest parks, newest first: on the runner of the latest one's last failed attempt.
-function tripCandidates(parks: readonly BuildPark[]): Candidate[] {
+function tripCandidates(parks: readonly FailedPark[]): Candidate[] {
   const last = parks[0];
   if (parks.length < BUILDS_FAILING_TICKETS || last === undefined || last.runner === null) return [];
   // Each ticket with its last failed attempt and that attempt's reason line (#251).
@@ -256,7 +256,7 @@ function buildsFailingAction(f: Pick<FaultRow, "detail"> & { readonly id?: Fault
   const r = Number.isSafeInteger(f.detail.runner) ? `R${f.detail.runner}` : "R?";
   const ts = tripTickets(f.detail);
   const fid = f.id !== undefined ? String(f.id) : "<fault>";
-  return `Tickets ${ts.map((t) => `T${t}`).join(" and ")} ran out of build attempts in a row (budget-env) with no successful build between them: ` +
+  return `Tickets ${ts.map((t) => `T${t}`).join(" and ")} ran out of attempts on failed jobs in a row, with no successful build between them: ` +
     `the runner or its build machine is likely broken, not the tickets. Runner ${r} takes no work until acknowledged ` +
     `(if it is the only runner, every ticket's jobs wait in the queue until then). ` +
     `Diagnose: ${ts.map((t) => `\`scripts/factory diagnose ${t}\``).join(", ")}. Fix the runner, then run \`scripts/factory ack ${fid}\` to resume.`;
@@ -295,7 +295,7 @@ function fresh(cls: FaultClass, k: Candidate, faults: readonly FaultRow[]): bool
 // The tripwire alone, run as each event from outside is applied (server/do.ts submit), so that the
 // pause holds before the next lease is granted, not only from the next alarm's sweep. `faults`: the
 // candidate runner's builds-failing faults, open or raised since the latest park.
-export function tripEvents(parks: readonly BuildPark[], faults: readonly FaultRow[]): FaultEvent[] {
+export function tripEvents(parks: readonly FailedPark[], faults: readonly FaultRow[]): FaultEvent[] {
   return tripCandidates(parks).filter((k) => fresh("builds-failing", k, faults))
     .map((k) => ({ kind: "FaultRaised", payload: { class: "builds-failing", subject: k.subject, detail: k.detail } }));
 }

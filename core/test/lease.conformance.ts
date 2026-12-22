@@ -25,6 +25,9 @@ const noJob = mvName(cfg.get("NoJob"));
 const noRunner = mvName(cfg.get("NoRunner"));
 
 const VARS = ["gen", "holder", "net", "next", "paused", "rjob", "rtok", "st", "stale", "tok"];
+// Model-only: nTrip bounds how often TLC lets the environment Trip (#259); the code has no such count.
+const COUNTERS = ["nTrip"];
+const maxTrip = num(cfg.get("MaxTrip"));
 const orNull = (none: string) => (v: TlaValue) => (mvName(v) === none ? null : mvName(v));
 
 function decode(v: TlaState): LeaseState {
@@ -56,13 +59,13 @@ function table(impl: Impl): Action<LeaseState>[] {
     { name: "Expire", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Expire(K, s, j) },
     { name: "Cancel", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Cancel(K, s, j) },
     { name: "Deliver", params: [L.msgs(K)], fn: (s: LeaseState, m: Msg) => impl.Deliver(K, s, m) },
-    { name: "Trip", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Trip(K, s, r) },
+    { name: "Trip", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Trip(K, s, r), bound: (v) => num(v.get("nTrip")) < maxTrip },
     { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
   ];
 }
 
 const check = (impl: Impl): Promise<Report> =>
-  conform({ graph, decode, actions: table(impl), init: [L.Init(K)], stutter: ["Done"] });
+  conform({ graph, decode, actions: table(impl), init: [L.Init(K)], ignore: COUNTERS, stutter: ["Done"] });
 
 // Deliberate mistakes. The check must report each one.
 const MUTANTS: { name: string; action: string; impl: Impl }[] = [
@@ -112,10 +115,12 @@ describe("Lease conformance", () => {
   test("core/lease.ts makes exactly the transitions of TLC's graph", async () => {
     const r = await check(L);
     const mb = Math.round(process.resourceUsage().maxRSS / 1024);
-    console.log(`Lease: ${r.states} states, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
+    console.log(`Lease: ${r.states} states, ${r.distinct} distinct without nTrip, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.states).toBeGreaterThan(0);
-    expect(r.distinct).toBe(r.states); // Lease has no model-only variables
+    // nTrip is Lease's one model-only variable: dropping it merges states, and its bound is reached.
+    expect(r.distinct).toBeLessThan(r.states);
+    expect(r.bounded.Trip).toBeGreaterThan(0);
     expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost", "Trip"]);
     expect(r.labels).not.toHaveProperty("Next");
   });
