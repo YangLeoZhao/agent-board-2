@@ -14,7 +14,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
-import { WINDOW_MS, metrics, type Metrics, type MetricsEvent } from "./metrics.ts";
+import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type PriceTable } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -138,8 +138,8 @@ function latestTicketEvents(db: Sql, id: number, page: number) {
 
 // The last 24 hours (server/metrics.ts), in two reads by index: the tickets with an event in the window,
 // walking `events` back by its key a page at a time to the first older event; then their whole timelines
-// through `ticket_events`, the ids bound as one JSON parameter.
-function metricsNow(db: Sql, now: Ts): Metrics {
+// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind.
+function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const from = now - WINDOW_MS;
   const ids = new Set<number>();
   for (let below = Number.MAX_SAFE_INTEGER; ; ) {
@@ -152,11 +152,18 @@ function metricsNow(db: Sql, now: Ts): Metrics {
   const rows = db.exec(
     `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
-      CASE kind WHEN 'TicketCreated' THEN json_extract(payload, '$.title') END AS title
+      CASE kind WHEN 'TicketCreated' THEN json_extract(payload, '$.title') END AS title,
+      CASE WHEN kind = 'JobReported' THEN CASE
+        WHEN json_type(payload, '$.result.pushed') IS NOT NULL THEN 'build'
+        WHEN json_type(payload, '$.result.verdict') IS NOT NULL THEN 'review' END END AS job_kind,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.usage') END AS usage
      FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) ORDER BY ticket_id, seq`,
     [JSON.stringify([...ids])],
   );
-  return metrics(rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string) }) as unknown as MetricsEvent), now);
+  const timeline = rows.map((e) => ({
+    ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
+  }) as unknown as MetricsEvent);
+  return metrics(timeline, now, table);
 }
 
 function read(f: Factory, path: string, query: URLSearchParams): Response {
@@ -212,7 +219,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const open = query.get("open") === "1"; // the open ones only, through their index
     return json(200, { faults: Object.values(byId<FaultRow>(db, "faults", open ? "resolved_seq IS NULL" : "")).map((f) => ({ ...f, action: faultAction(f) })) });
   }
-  if (path === "/metrics") return json(200, metricsNow(db, now));
+  if (path === "/metrics") return json(200, metricsNow(db, now, { models: f.x.env.config.models, prices: f.x.env.config.prices }));
   if (path === "/events") {
     const after = query.get("after") ?? "0";
     if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });

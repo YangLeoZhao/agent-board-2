@@ -1,7 +1,7 @@
 // GET /metrics: the last 24 hours of the factory's work, computed from the event log on
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
-// tickets with an event in the window in, plain JSON out; the window's end is passed in.
-import type { Seq, TicketId, Ts } from "../core/types.ts";
+// tickets with an event in the window in, plain JSON out; the window's end and the price table are passed in.
+import type { Price, Seq, TicketId, Ts, Usage } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -16,7 +16,19 @@ export interface MetricsEvent {
   readonly phase: string | null; // from `ticket_after`: null keeps the phase before
   readonly park_reason: string | null; // from `ticket_after`
   readonly title: string | null; // from a TicketCreated payload
+  // From a JobReported payload's result: a build's carries `pushed`, a review's `verdict`.
+  readonly job_kind: "build" | "review" | null;
+  readonly usage: Usage | null;
 }
+
+// The config's `models` and `prices` (design §3.13): a price is in millionths of a dollar per million tokens.
+export interface PriceTable {
+  readonly models: { readonly build: string; readonly review: string };
+  readonly prices: Readonly<Record<string, Price>>;
+}
+
+export const TOKENS = ["input", "output", "cache_read", "cache_write"] as const;
+export type Tokens = Record<(typeof TOKENS)[number], number>;
 
 export const STATES = ["waiting_runner", "job_running", "ci", "owner", "slot", "other"] as const;
 export type State = (typeof STATES)[number];
@@ -37,6 +49,12 @@ export interface Spread {
   readonly n: number;
 }
 
+export interface CostSpread {
+  readonly median: number | null;
+  readonly max: number | null;
+  readonly n: number;
+}
+
 export interface TicketMetrics {
   readonly id: TicketId;
   readonly title: string | null;
@@ -44,6 +62,10 @@ export interface TicketMetrics {
   readonly cycle_ms: number | null;
   readonly time: Times;
   readonly counts: Counts;
+  readonly tokens: Tokens;
+  readonly turns: number;
+  readonly cost_usd: number;
+  readonly jobs_without_usage: number;
 }
 
 export interface Metrics {
@@ -55,6 +77,10 @@ export interface Metrics {
     readonly env_failures: Counts["env_failures"];
     readonly ci_runs: { readonly total: number; readonly per_merge: number | null };
     readonly unattended_merges: number;
+    // The estimate (design §11): over the merged tickets, and over every ticket in the window.
+    readonly cost_per_merge: CostSpread;
+    readonly cost_total_usd: number;
+    readonly jobs_without_usage: number;
   };
   readonly tickets: readonly TicketMetrics[];
 }
@@ -93,6 +119,30 @@ function tally(c: Counts, e: MetricsEvent): void {
   }
 }
 
+// A ticket's reported jobs, each priced at the list price of the model the config names for its kind.
+// A job's report is accepted once (`Deliver`), and each retry is a job of its own; a report without
+// usage counts as zero and is counted. Costs are summed in the price's units times tokens, then divided once.
+function cost(es: readonly MetricsEvent[], table: PriceTable): Pick<TicketMetrics, "tokens" | "turns" | "cost_usd" | "jobs_without_usage"> {
+  const tokens: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  let turns = 0;
+  let units = 0;
+  let jobs_without_usage = 0;
+  for (const e of es) {
+    if (e.kind !== "JobReported" || e.job_kind === null || !e.actions.includes("Deliver")) continue;
+    if (e.usage === null) {
+      jobs_without_usage++;
+      continue;
+    }
+    const price = table.prices[table.models[e.job_kind]]!; // parseConfig: every model in `models` has a price
+    for (const k of TOKENS) {
+      tokens[k] += e.usage[k];
+      units += e.usage[k] * price[k];
+    }
+    turns += e.usage.turns;
+  }
+  return { tokens, turns, cost_usd: units / 1e12, jobs_without_usage };
+}
+
 interface Walked {
   readonly row: TicketMetrics;
   readonly merged_at: Ts | null;
@@ -105,7 +155,7 @@ interface Walked {
 // was in after the earlier one, from its first approval (or its first event, if it has none) to its merge
 // (or its last event). A merged ticket's cycle time is the sum of those intervals, so the times per state
 // add up to it exactly; with a clock that never goes back it is MergeOk's ts less the first Approve's.
-function walk(es: readonly MetricsEvent[], from: Ts, window: Counts): Walked {
+function walk(es: readonly MetricsEvent[], from: Ts, window: Counts, table: PriceTable): Walked {
   const start = Math.max(0, es.findIndex((e) => e.actions.includes("Approve")));
   const mergeAt = es.findIndex((e) => e.actions.includes("MergeOk"));
   const end = mergeAt < 0 ? es.length - 1 : mergeAt;
@@ -136,7 +186,7 @@ function walk(es: readonly MetricsEvent[], from: Ts, window: Counts): Walked {
   const unattended = mergeAt >= 0 &&
     es.slice(0, mergeAt + 1).every((e) => !e.actor.startsWith("owner:") || e.kind === "TicketCreated" || e.kind === "Approved");
   return {
-    row: { id: es[0]!.ticket_id, title, outcome, cycle_ms, time, counts },
+    row: { id: es[0]!.ticket_id, title, outcome, cycle_ms, time, counts, ...cost(es, table) },
     merged_at: outcome === "merged" && mergeAt >= 0 ? es[mergeAt]!.ts : null,
     parked_at: outcome === "parked" ? parked_at : null,
     park_reason,
@@ -144,16 +194,21 @@ function walk(es: readonly MetricsEvent[], from: Ts, window: Counts): Walked {
   };
 }
 
-function spread(values: readonly number[]): Spread {
-  if (values.length === 0) return { median_ms: null, max_ms: null, n: 0 };
+function summary(values: readonly number[]): CostSpread {
+  if (values.length === 0) return { median: null, max: null, n: 0 };
   const v = [...values].sort((a, b) => a - b);
   const mid = v.length >> 1;
-  return { median_ms: v.length % 2 === 1 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2, max_ms: v.at(-1)!, n: v.length };
+  return { median: v.length % 2 === 1 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2, max: v.at(-1)!, n: v.length };
+}
+
+function spread(values: readonly number[]): Spread {
+  const { median, max, n } = summary(values);
+  return { median_ms: median, max_ms: max, n };
 }
 
 // The tickets with an event in [to - WINDOW_MS, ...], each with its whole timeline. Counts and the merged
 // tickets' spreads are of tickets merged or parked in the window; `totals` of the actions in the window.
-export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
+export function metrics(events: readonly MetricsEvent[], to: Ts, table: PriceTable): Metrics {
   const from = to - WINDOW_MS;
   const byTicket = new Map<TicketId, MetricsEvent[]>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
@@ -164,7 +219,7 @@ export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
   const window = zeroCounts();
   const walked = [...byTicket.values()]
     .filter((es) => es.some((e) => e.ts >= from))
-    .map((es) => walk(es, from, window))
+    .map((es) => walk(es, from, window, table))
     .sort((a, b) => a.row.id - b.row.id);
   const merged = walked.filter((w) => w.merged_at !== null && w.merged_at >= from);
   const parked: Record<string, number> = {};
@@ -184,6 +239,9 @@ export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
       env_failures: window.env_failures,
       ci_runs: { total: ciRuns, per_merge: merged.length === 0 ? null : ciRuns / merged.length },
       unattended_merges: merged.filter((w) => w.unattended).length,
+      cost_per_merge: summary(merged.map((w) => w.row.cost_usd)),
+      cost_total_usd: walked.reduce((s, w) => s + w.row.cost_usd, 0),
+      jobs_without_usage: walked.reduce((s, w) => s + w.row.jobs_without_usage, 0),
     },
     tickets: walked.map((w) => w.row),
   };

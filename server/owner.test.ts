@@ -612,6 +612,11 @@ describe("reads", () => {
     w.clock.t = NOW;
     filler(600, NOW);
     const t = await w.create();
+    // T90: the build reports usage, the review none; both are read in the timelines' read.
+    const usage = { input: 1_000, output: 2_000, cache_read: 1_000_000, cache_write: 10_000, turns: 30 };
+    const send = w.send.bind(w);
+    w.send = ((kind: string, payload: any, actor?: string) =>
+      send(kind as any, kind === "JobReported" && "pushed" in payload.result ? { ...payload, result: { ...payload.result, usage } } : payload, actor)) as typeof w.send;
     await w.toMerging(t);
     await w.alarm();
     expect(w.ticket(t).phase).toBe("merged");
@@ -627,6 +632,15 @@ describe("reads", () => {
     expect(merged.time.owner).toBe(0);
     expect(r.body.counts).toEqual({ merged: 1, parked: {}, in_flight: 1 });
     expect(r.body.totals.unattended_merges).toBe(1);
+    // At the config's list price of its build model, in millionths of a dollar per million tokens.
+    const price = ENV.config.prices[ENV.config.models.build]!;
+    const usd = (usage.input * price.input + usage.output * price.output + usage.cache_read * price.cache_read + usage.cache_write * price.cache_write) / 1e12;
+    const { input, output, cache_read, cache_write, turns } = usage;
+    expect(merged).toMatchObject({ tokens: { input, output, cache_read, cache_write }, turns, jobs_without_usage: 1 });
+    expect(merged.cost_usd).toBeCloseTo(usd, 12);
+    expect(r.body.tickets[0]).toMatchObject({ cost_usd: 0, jobs_without_usage: 0 });
+    expect(r.body.totals.cost_per_merge).toEqual({ median: merged.cost_usd, max: merged.cost_usd, n: 1 });
+    expect(r.body.totals).toMatchObject({ cost_total_usd: merged.cost_usd, jobs_without_usage: 1 });
     // Two pages of the walk reach the first event older than the window; then one read of the timelines.
     const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
     const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
