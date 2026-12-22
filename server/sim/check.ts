@@ -705,7 +705,8 @@ function checkErrorCharged(seed: number, seq: number, e: Incoming, trace: readon
   if (e.kind !== "BranchAnswered" || e.payload.outcome !== "updated") return;
   const mine = trace.filter((a) => a.spec === "Ticket" && a.ticket === e.payload.ticket);
   const b = mine[0]?.before;
-  const t = mine.at(-1)?.after.ticket;
+  // As the new head replaces the errored one: CI may already have ended on it too, and that is charged by its own action.
+  const t = (mine.find((a) => a.after.ticket!.ci !== "error") ?? mine.at(-1))?.after.ticket;
   if (b?.ticket == null || t == null || b.factory.halted || b.ticket.phase !== "ci" || b.ticket.ci !== "error") return;
   if (t.env_used !== b.ticket.env_used + 1) {
     fail(seed, -1, "ErrorCharged", `event ${seq} updated T${t.id} after a CI error (${mine.map((a) => a.action).join(", ")}): env ${b.ticket.env_used}->${t.env_used}/${t.max_env}`);
