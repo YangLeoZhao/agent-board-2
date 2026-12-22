@@ -6,7 +6,7 @@ import { RUNNER_PROTOCOL, type BuildResult, type FaultRow, type TicketId } from 
 import { BUILDS_FAILING_TICKETS, CONDITIONS, faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
-import { ENV, World, credential } from "./test/world.ts";
+import { ENV, World, credential, gate } from "./test/world.ts";
 
 const ENV_FAIL: BuildResult = { pushed: null, pr_number: null, failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false };
 const MODEL_FAIL: BuildResult = { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false };
@@ -124,6 +124,38 @@ describe("the builds-failing tripwire", () => {
     await w.lease(t3, 1); // a grant to R1 sent straight to the server, still before any alarm, is refused
     expect(w.state.jobs[job]!.state).toBe("queued");
     expect(await poll(w, api, 1)).toBe(204);
+  });
+
+  test("a lease that expires and parks the second ticket within the event of a poll's grant pauses that runner before the grant applies", async () => {
+    const { w, api } = await world();
+    const t1 = await parkEnv(w);
+    const t3 = await w.create();
+    await w.approve(t3); // queued first: the poll asks for it
+    const t2 = await w.create();
+    await w.approve(t2);
+    while (w.ticket(t2).env_used < w.ticket(t2).max_env) await report(w, t2, 1, ENV_FAIL); // one attempt left
+    const minting = gate();
+    w.github.gates.mintToken = minting.promise;
+    const body = JSON.stringify({ limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL });
+    const reply = api.handle(new Request("http://factory/runner/lease", { method: "POST", headers: { authorization: `Bearer ${credential(1)}` }, body }));
+    for (let i = 0; i < 50 && w.github.count("mintToken") === 0; i++) await new Promise((r) => setTimeout(r, 1));
+    expect(w.github.count("mintToken")).toBe(1); // R1 was free and not paused: the poll is making t3's token
+    await w.lease(t2, 1); // t2's last attempt goes to R1 meanwhile, and expires before any alarm
+    w.clock.advance(ENV.config.timers.lease_ttl_s * 1000 + 1);
+    expect(tripped(w)).toEqual([]);
+
+    // The grant's own event expires that lease in `submit`, parking t2: R1 is paused before the grant applies.
+    const before = w.events().length;
+    minting.open();
+    expect((await reply).status).toBe(204);
+    expect(w.state.jobs[w.ticket(t3).job_id!]!.state).toBe("queued");
+    expect(w.ticket(t2).park_reason).toBe("budget-env");
+    const taken = w.events().slice(before);
+    const grant = taken.findIndex((e) => e.kind === "LeaseGranted");
+    expect(taken[grant]!.rejected).not.toBe(null);
+    const raised = taken.slice(0, grant).filter((e) => e.kind === "FaultRaised").map((e) => (e.payload as { class: string }).class);
+    expect(raised).toContain("builds-failing"); // in the same `submit`: no alarm has run
+    expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R1", [{ ticket: t1 }, { ticket: t2 }]]]);
   });
 
   test("a successful build after the second park, before the sweep runs, does not undo the streak", async () => {
