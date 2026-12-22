@@ -307,7 +307,7 @@
       "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-16.txt?ref=probe/mxwfnyte/16",
       "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/16/probes/probe-16.txt",
       "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/c273a6d06157559098534cd5b8ae2be568b832d0",
-      "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/16/probes/probe-16.txt?token=CXFQFU63AP2XGYAOBQLNXADLFBPC7AVPNFXHG5DBNRWGC5DJN5XF62LE2MAAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+      "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/16/probes/probe-16.txt?token=[scrubbed]",
       "type": "file",
       "content": "bXh1cXJ2bm8K\n",
       "encoding": "base64",
@@ -338,7 +338,7 @@
         "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-16.txt?ref=probe/mxwfnyte/16",
         "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/16/probes/probe-16.txt",
         "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/23d33a6cb2f4f618808909aa30edd3dac595892c",
-        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/16/probes/probe-16.txt?token=CXFQFU3WOA47NUCMRJWPAYDLFBPDBAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/16/probes/probe-16.txt?token=[scrubbed]",
         "type": "file",
         "_links": {
           "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-16.txt?ref=probe/mxwfnyte/16",
