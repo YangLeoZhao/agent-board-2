@@ -62,13 +62,17 @@ export async function runAgent(
   fill: Fill,
   token: string,
   wallMs: number,
+  timing?: (name: string, ms: number) => void,
 ): Promise<Outcome> {
   const startedAt = Date.now();
+  const commands = timing === undefined ? null : new CommandTimings(timing);
   const run = await sandbox.exec(fillTemplate(template, fill), {
     cwd: sandbox.work,
     env: agentEnv(token, sandbox),
     timeoutMs: wallMs,
+    ...(commands === null ? {} : { onStdout: (chunk: Buffer) => { try { commands.push(chunk); } catch {} } }),
   });
+  try { commands?.flush(); } catch {}
   const durationMs = Math.max(0, Date.now() - startedAt);
   const result = lastResult(run.stdout);
   const results = resultLines(run.stdout);
@@ -86,6 +90,107 @@ export async function runAgent(
     result,
     failure,
   };
+}
+
+export const TIMING_LINE_MAX = 64 * 1024;
+export const TIMING_PENDING_MAX = 128;
+
+class CommandTimings {
+  private text = "";
+  private dropping = false;
+  private readonly started = new Map<string, { at: number; name: string }>();
+  private readonly emit: (name: string, ms: number) => void;
+
+  constructor(emit: (name: string, ms: number) => void) {
+    this.emit = emit;
+  }
+
+  push(chunk: Buffer): void {
+    let part = chunk.toString("utf8");
+    for (;;) {
+      const nl = part.indexOf("\n");
+      if (nl === -1) {
+        if (!this.dropping) {
+          if (this.text.length + part.length > TIMING_LINE_MAX) {
+            this.text = "";
+            this.dropping = true;
+          } else {
+            this.text += part;
+          }
+        }
+        return;
+      }
+      const head = part.slice(0, nl);
+      part = part.slice(nl + 1);
+      if (this.dropping) {
+        this.dropping = false;
+        this.text = "";
+        continue;
+      }
+      if (this.text.length + head.length <= TIMING_LINE_MAX) {
+        this.line(this.text + head);
+      }
+      this.text = "";
+    }
+  }
+
+  flush(): void {
+    if (!this.dropping && this.text !== "") this.line(this.text);
+    this.text = "";
+    this.dropping = false;
+  }
+
+  private line(line: string): void {
+    let event: Record<string, unknown>;
+    try {
+      const value: unknown = JSON.parse(line);
+      if (!isRecord(value)) return;
+      event = value;
+    } catch {
+      return;
+    }
+    const message = event["message"];
+    if (!isRecord(message) || !Array.isArray(message["content"])) return;
+    for (const item of message["content"]) {
+      if (!isRecord(item)) continue;
+      if (event["type"] === "assistant" && item["type"] === "tool_use" && item["name"] === "Bash") {
+        const id = item["id"];
+        const input = item["input"];
+        if (typeof id === "string" && isRecord(input) && typeof input["command"] === "string") {
+          if (!this.started.has(id) && this.started.size >= TIMING_PENDING_MAX) {
+            const oldest = this.started.keys().next().value;
+            if (oldest !== undefined) this.started.delete(oldest);
+          }
+          this.started.set(id, { at: performance.now(), name: bashName(input["command"]) });
+        }
+      }
+      if (event["type"] === "user" && item["type"] === "tool_result" && typeof item["tool_use_id"] === "string") {
+        const start = this.started.get(item["tool_use_id"]);
+        if (start === undefined) continue;
+        this.started.delete(item["tool_use_id"]);
+        this.emit(start.name, Math.round(Math.max(0, performance.now() - start.at)));
+      }
+    }
+  }
+}
+
+export function bashName(command: string): string {
+  const names: string[] = [];
+  const add = (name: string, pattern: RegExp) => {
+    if (pattern.test(command) && !names.includes(name)) names.push(name);
+  };
+  add("npm-ci", /(^|[;&|]\s*)npm\s+ci(?:\s|$)/);
+  add("npm-install", /(^|[;&|]\s*)npm\s+(?:install|i)(?:\s|$)/);
+  add("npm-test", /(^|[;&|]\s*)npm\s+(?:run\s+)?test(?:\s|$)/);
+  add("tsc", /(^|[;&|]\s*)(?:npx\s+)?tsc(?:\s|$)/);
+  add("tlc", /(^|[;&|]\s*)(?:\.\/)?scripts\/tlc\.sh(?:\s|$)/);
+  add("text-budget", /(^|[;&|]\s*)(?:\.\/)?scripts\/text-budget\.sh(?:\s|$)/);
+  add("conformance", /(^|[;&|]\s*)(?:(?:\.\/)?scripts\/conformance\.sh|(?:npx\s+)?vitest\b[^\n;&|]*conform)/);
+  add("simulation", /(^|[;&|]\s*)(?:npx\s+)?vitest\b[^\n;&|]*(?:server\/sim|sim\.test)/);
+  if (!names.includes("simulation") && !names.includes("conformance")) {
+    add("vitest", /(^|[;&|]\s*)(?:npx\s+)?vitest(?:\s|$)/);
+  }
+  return names.length === 0 ? "bash-other" : names.join("+");
 }
 
 // Places the short failure summary first, then the model's message (so 500-char
