@@ -25,8 +25,6 @@ export interface GitHubObserverConfig {
   readonly repo: string;
   readonly defaultBranch?: string;
   readonly requiredChecks: readonly string[];
-  // Auth used when observeMain reruns a failed main check suite once. Defaults to `auth`.
-  readonly rerunAuth?: AppAuth;
   // The clock an empty compare's settling is timed by (fingerprint.ts EmptyCompares). Defaults to auth's.
   readonly now?: () => number;
 }
@@ -76,7 +74,6 @@ const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED
 
 export class GitHubObserver {
   private readonly auth: AppAuth;
-  private readonly rerunAuth: AppAuth;
   private readonly owner: string;
   private readonly repo: string;
   private readonly defaultBranch: string;
@@ -90,7 +87,6 @@ export class GitHubObserver {
 
   constructor(auth: AppAuth, config: GitHubObserverConfig) {
     this.auth = auth;
-    this.rerunAuth = config.rerunAuth ?? auth;
     this.owner = config.owner;
     this.repo = config.repo;
     this.defaultBranch = config.defaultBranch ?? "main";
@@ -322,7 +318,7 @@ export class GitHubObserver {
       pendingRerun = true;
       const key = `${main_sha}:${suiteId}`;
       if (this.mainRerunTriggered.has(key)) continue;
-      await rerunFailedJobs(this.rerunAuth, this.repoPath(`/actions/runs/${run.id}`));
+      await rerunFailedJobs(this.auth, this.repoPath(`/actions/runs/${run.id}`));
       this.mainRerunTriggered.add(key);
     }
 
@@ -333,7 +329,7 @@ export class GitHubObserver {
     suiteId: number,
   ): Promise<{ readonly id: number; readonly status?: string; readonly run_attempt?: number }> {
     const runsPath = this.repoPath(`/actions/runs?check_suite_id=${suiteId}`);
-    const body = await this.rerunAuth.call<GitHubWorkflowRuns>("GET", runsPath);
+    const body = await this.auth.call<GitHubWorkflowRuns>("GET", runsPath);
     const run = body?.workflow_runs?.[0];
     if (!run || typeof run.id !== "number") {
       throw new GitHubApiError("GET", runsPath, 200, `no workflow run for check suite ${suiteId}`);

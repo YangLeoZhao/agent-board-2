@@ -868,7 +868,7 @@ event and job.
 ```json
 {
   "repo": {"name": "owner/name", "main": "main", "required_checks": ["ci"], "merge_method": "squash"},
-  "budgets": {"max_work": 2, "max_env": 3},
+  "budgets": {"max_work": 2, "max_env": 2},
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
   "agent": {
     "max_turns": 150,
@@ -932,8 +932,8 @@ properties do not depend on their size, because a budget only ever decides
 between "retry" and "park".
 
 The worst case for one approval is `max_work + 1` builds, as many reviews, and
-`max_env` retries: with the values above, at most 9 job runs, each under its
-own time and turn limits. A push to the PR by someone else can add a review on top.
+`max_env` retries (a first run plus `max_env` retries; the config sets 2): at most
+8 job runs, each under its own time and turn limits. A push to the PR by someone else can add a review on top.
 
 ### 3.14 Identities
 

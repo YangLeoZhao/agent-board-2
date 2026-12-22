@@ -165,7 +165,6 @@ export class GitHubAdapter implements GitHubPort {
       repo: config.repo,
       ...(config.defaultBranch !== undefined ? { defaultBranch: config.defaultBranch } : {}),
       requiredChecks: config.requiredChecks,
-      rerunAuth: config.reviewerAuth,
     });
   }
 
