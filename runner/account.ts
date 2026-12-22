@@ -113,7 +113,7 @@ export function holdsToken(data: string | Uint8Array, token: string): boolean {
   if (token.length > TOKEN_WINDOW) {
     for (let i = 0; i <= token.length - TOKEN_WINDOW; i++) windows.push(token.slice(i, i + TOKEN_WINDOW));
   }
-  const views = [text, percentDecode(text), percentDecode(percentDecode(text)), jsonUnescape(text), percentDecode(jsonUnescape(text)), jsonUnescape(percentDecode(text))];
+  const views = [...new Set([text, percentDecode(text), percentDecode(percentDecode(text)), jsonUnescape(text), percentDecode(jsonUnescape(text)), jsonUnescape(percentDecode(text))])];
   return views.some((v) => {
     if (v.includes(token) || v.includes(utf16le)) return true;
     if (windows.some((w) => v.includes(w))) return true;
