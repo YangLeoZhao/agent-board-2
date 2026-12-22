@@ -111,13 +111,13 @@ test("guard [local]", () => {
   return repo;
 }
 
-function runChanged(repo: string, ...args: string[]) {
+function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
   const res = spawnSync("bash", ["scripts/test.sh", "--changed", ...args], {
     cwd: repo,
     encoding: "utf8",
-    env: { ...GIT_ENV, MARKER_FILE: marker },
+    env: { ...GIT_ENV, MARKER_FILE: marker, ...extraEnv },
   });
   const markers = existsSync(marker)
     ? readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)
@@ -210,12 +210,52 @@ test("new", () => {
     writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // committed\n");
     git(repo, "add", "src/a.ts");
     git(repo, "commit", "-q", "-m", "edit a");
-    const r = runChanged(repo, "HEAD~1");
+    const r = runChanged(repo, ["HEAD~1"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: related (1 files)");
     expect(r.markers).toEqual(["test:a"]);
 
-    const bad = runChanged(repo, "nonexistent-ref");
+    const bad = runChanged(repo, ["nonexistent-ref"]);
     expect(bad.status).not.toBe(0);
+  }, 30_000);
+
+  test("a changed .ts file with no importing test runs tsc and vitest related (0 tests) and exits 0", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "b.ts"), "export const b: number = 3;\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain("No affected test files found, exiting with code 0");
+    expect(r.markers).toEqual([]);
+
+    // tsc --noEmit still catches type errors even when no test imports the file.
+    writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
+    const bad = runChanged(repo);
+    expect(bad.status).not.toBe(0);
+  }, 30_000);
+
+  test("a failed git diff or git ls-files listing fails instead of succeeding as a no-op", () => {
+    const repo = makeScratchRepo();
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const binDir = tempDir("fake-git-");
+    const wrapper = join(binDir, "git");
+    writeFileSync(
+      wrapper,
+      `#!/usr/bin/env bash
+if [[ \${1-} == "\${FAIL_GIT_CMD-}" ]]; then
+  echo "simulated git \${1-} failure" >&2
+  exit 128
+fi
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const pathWithFake = `${binDir}:${process.env.PATH ?? ""}`;
+
+    for (const cmd of ["diff", "ls-files"]) {
+      const r = runChanged(repo, [], { PATH: pathWithFake, FAIL_GIT_CMD: cmd });
+      expect(r.status).not.toBe(0);
+      expect(r.stdout).not.toContain("nothing to run");
+    }
   }, 30_000);
 });

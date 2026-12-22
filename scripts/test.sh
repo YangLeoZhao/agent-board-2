@@ -9,7 +9,12 @@ run_lima_guard() {
 }
 
 sim_dir=""
-trap '[[ -n ${sim_dir-} ]] && rm -rf "$sim_dir"' EXIT
+list_dir=""
+cleanup() {
+  if [[ -n ${sim_dir-} ]]; then rm -rf "$sim_dir"; fi
+  if [[ -n ${list_dir-} ]]; then rm -rf "$list_dir"; fi
+}
+trap cleanup EXIT
 
 run_full() {
   scripts/text-budget.sh
@@ -27,6 +32,10 @@ run_changed() {
   fi
   local base=${1-HEAD}
   git rev-parse --verify -q "${base}^{commit}" >/dev/null
+  list_dir=$(mktemp -d)
+  git diff --name-status -z "$base" -- >"$list_dir/diff"
+  git ls-files --others --exclude-standard -z >"$list_dir/untracked"
+
   local -a changed=()
   local need_full=0
   local has_runner=0
@@ -51,7 +60,7 @@ run_changed() {
         fi
         ;;
     esac
-  done < <(git diff --name-status -z "$base" --)
+  done <"$list_dir/diff"
 
   # Untracked, non-ignored files.
   while IFS= read -r -d '' p; do
@@ -59,7 +68,7 @@ run_changed() {
     if [[ $p != *.ts || ! -f $p || -L $p ]]; then
       need_full=1
     fi
-  done < <(git ls-files --others --exclude-standard -z)
+  done <"$list_dir/untracked"
 
   if [[ ${#changed[@]} -eq 0 ]]; then
     echo "test.sh: changed (0 files): nothing to run"
