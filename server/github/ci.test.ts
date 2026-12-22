@@ -87,6 +87,39 @@ describe("server/github/ci", () => {
     expect(evaluateCi("s", ["ci"], [], [status(1, "ci", "error")]).state).toBe("error");
     expect(evaluateCi("s", ["ci"], [], [status(1, "ci", "success")]).state).toBe("pass");
   });
+
+  test("takes the commit status with the higher id when statuses share a context", () => {
+    const res = evaluateCi("s", ["ci"], [], [
+      { ...status(2, "ci", "success"), updated_at: "2026-01-01T00:02:00Z" },
+      { ...status(1, "ci", "failure"), updated_at: "2026-01-01T00:01:00Z" },
+    ]);
+    expect(res.state).toBe("pass");
+    expect(res.runs).toEqual([2]);
+  });
+
+  test("takes a status newer than the check run of the same name", () => {
+    const res = evaluateCi(
+      "s",
+      ["ci"],
+      [{ ...run(10, "ci", "completed", "failure", 50), completed_at: "2026-01-01T00:01:00Z" }],
+      [{ ...status(20, "ci", "success"), updated_at: "2026-01-01T00:02:00Z" }],
+    );
+    expect(res.state).toBe("pass");
+    expect(res.runs).toEqual([20]);
+    expect(res.failingSuites).toEqual([]);
+  });
+
+  test("takes a check run newer than the status of the same name", () => {
+    const res = evaluateCi(
+      "s",
+      ["ci"],
+      [{ ...run(10, "ci", "completed", "failure", 50), completed_at: "2026-01-01T00:02:00Z" }],
+      [{ ...status(20, "ci", "success"), updated_at: "2026-01-01T00:01:00Z" }],
+    );
+    expect(res.state).toBe("fail");
+    expect(res.runs).toEqual([10]);
+    expect(res.failingSuites).toEqual([50]);
+  });
 });
 
 describe("scripts/ci-aggregate upstream classification", () => {
