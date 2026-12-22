@@ -377,6 +377,12 @@ describe("export and restore (issues #24, #192)", () => {
     await expect(verifySnapshot(wrongMigration)).rejects.toThrow(
       new RegExp(`at migration ${LATEST_MIGRATION - 1} and this code at ${LATEST_MIGRATION}: restore it with a commit`),
     );
+
+    const wrongSeq = bucket.copy();
+    wrongSeq.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, seq: m.seq + 1 }));
+    await expect(verifySnapshot(wrongSeq)).rejects.toThrow(
+      new RegExp(`names events to ${m.seq}, its seq is ${m.seq + 1}`),
+    );
   });
 
   test("the first export after the deploy: an old-layout export gets its manifest at the object's first alarm, its objects left as they were", async () => {
