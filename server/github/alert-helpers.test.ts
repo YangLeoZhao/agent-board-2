@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
+import { isOwnIssue, nextRepeatAt, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 
 describe("server/github/alert-helpers", () => {
   describe("splitRepo", () => {
@@ -66,6 +66,20 @@ describe("server/github/alert-helpers", () => {
       expect(isOwnIssue({ ...own, user: {} }, title, bot)).toBe(false);
       expect(isOwnIssue({ ...own, user: null }, title, bot)).toBe(false);
       expect(isOwnIssue({ number: 1, title }, title, bot)).toBe(false);
+    });
+  });
+
+  describe("nextRepeatAt", () => {
+    const raisedAt = 1_000;
+    const repeatS = [60, 300];
+
+    test.each([
+      ["at the raise", raisedAt, raisedAt + 60_000],
+      ["at the first offset", raisedAt + 60_000, raisedAt + 300_000],
+      ["exactly at the last offset", raisedAt + 300_000, raisedAt + 600_000],
+      ["between multiples of the last offset", raisedAt + 700_000, raisedAt + 900_000],
+    ])("returns the next due time when last notified %s", (_case, lastNotifiedAt, expected) => {
+      expect(nextRepeatAt(raisedAt, lastNotifiedAt, repeatS)).toBe(expected);
     });
   });
 });
