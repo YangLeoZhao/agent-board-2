@@ -167,7 +167,10 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   const seenGithubTokens = new Set<string>([g.github.token]);
   const beating = new AbortController();
   const beats = every(g.heartbeat_s * 1000, beating.signal, async () => {
-    const r = await d.server.heartbeat({ job: g.job, token: g.token }).catch(() => null);
+    const r = await d.server.heartbeat({ job: g.job, token: g.token }).catch((e: unknown) => {
+      d.log(`runner: J${g.job}: heartbeat: ${String(e)}`);
+      return null;
+    });
     if (r === null) return;
     if (!r.live) {
       d.log(`runner: J${g.job}: lease lost, killing the sandbox`);

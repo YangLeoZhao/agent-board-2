@@ -16,6 +16,7 @@ import { runSeed } from "./sim/world.ts";
 import { apply } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
+import { toml } from "./test/workerd.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
 const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
@@ -26,10 +27,6 @@ const NEW_EVENT_KIND = OLD_EVENT_KIND.replace(")", ", 'TicketSuperseded')");
 const NEXT_SCHEMA = SCHEMA.replaceAll(OLD_TICKET_PARK, NEW_TICKET_PARK).replace(OLD_EVENT_KIND, NEW_EVENT_KIND);
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const TOML = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
-// A key's value, in the first table at or after `section`.
-const toml = (key: string, section = ""): unknown =>
-  JSON.parse(TOML.slice(TOML.indexOf(section)).match(new RegExp(`^${key} = (.*?)( #.*)?$`, "m"))![1]!);
 const BINDINGS = "[[durable_objects.bindings]]";
 const CLASS = toml("class_name", BINDINGS) as string;
 const NOW = 4_102_444_800_000; // 2100: an alarm set from the virtual clock never fires during the test
