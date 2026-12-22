@@ -9,7 +9,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import type { Config } from "../core/types.ts";
 import { LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
-import { MARKERS_NOTE, REVIEW_MAX, runJob } from "./job.ts";
+import { MARKERS_NOTE, REVIEW_MAX, runJob, UNRESOLVED_MERGE_NOTE } from "./job.ts";
 import { STDOUT_KEEP, type Keep } from "./sandbox.ts";
 import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
@@ -517,7 +517,7 @@ describe("failed_step", () => {
 // The refusal is host git on the copied-out tree: two tests run the session in
 // a machine, the rest on the host.
 async function conflictBuild(
-  run: (w: World) => Promise<number>, ours: Record<string, string>, theirs: Record<string, string>, script: object | ((main: string) => object), base: Record<string, string> = {},
+  run: (w: World) => Promise<number>, ours: Record<string, string | null>, theirs: Record<string, string | null>, script: object | ((main: string) => object), base: Record<string, string> = {},
 ) {
   const w = await world();
   w.main_sha = w.commit("main", { "base.txt": "base\n", ...base });
@@ -564,6 +564,42 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     const c = await conflictBuild((w) => runLocal(w), OURS, THEIRS, { remove: ["base.txt"] });
     pushed(c);
     expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toBe("");
+  }, T);
+
+  test("modify/delete conflict resolved by keeping the file pushes a two-parent merge commit [local]", async () => {
+    const c = await conflictBuild((w) => runLocal(w), OURS, { "base.txt": null }, {});
+    pushed(c);
+    expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours");
+  }, T);
+
+  test("unresolved merge entry left after git add -A fails push with the runner's reason [local]", async () => {
+    const w = await world();
+    const s1 = w.main_sha;
+    git(w.seed, "checkout", "-q", "-B", BRANCH, s1);
+    git(w.seed, "update-index", "--add", "--cacheinfo", `160000,${s1},submod`);
+    git(w.seed, "commit", "-q", "-m", "ours gitlink");
+    git(w.seed, "push", "-q", "origin", BRANCH);
+    const head = w.head(BRANCH)!;
+    git(w.seed, "checkout", "-q", "-B", "main", s1);
+    const s2 = w.commit("main", { "other.txt": "other\n" });
+    git(w.seed, "update-index", "--add", "--cacheinfo", `160000,${s2},submod`);
+    git(w.seed, "commit", "-q", "-m", "theirs gitlink");
+    git(w.seed, "push", "-q", "origin", "main");
+    const main = w.head("main")!;
+    w.main_sha = main;
+    w.grant("build", { result: "I resolved every conflict" }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "push", note: UNRESOLVED_MERGE_NOTE, leak: false });
+    expect(w.head(BRANCH)).toBe(head);
+  }, T);
+
+  test("non-conflict rebuild with no changes still reports no-change [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    w.grant("build", {}, { pr_number: 57, head_at_lease: head, context: { cause: "build-failed" } });
+    await runLocal(w);
+    expect(w.result).toMatchObject({ pushed: null, pr_number: 57, failed_step: null });
+    expect(w.head(BRANCH)).toBe(head);
   }, T);
 
   test("a file that holds marker-like text and was not conflicted, untouched or written by the session [local]", async () => {
