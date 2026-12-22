@@ -44,6 +44,16 @@ describe("server/github/codeowners", () => {
     expect(ownersForFile(rules, "file with space.txt")).toEqual(["@space"]);
   });
 
+  test("negation patterns are skipped", () => {
+    expect(parseCodeowners("!docs/x @a")).toEqual([]);
+  });
+
+  test("dots in patterns are literal", () => {
+    const rules = parseCodeowners("*.md @a");
+    expect(ownersForFile(rules, "bin/cmd")).toEqual([]);
+    expect(ownersForFile(rules, "bin/c.md")).toEqual(["@a"]);
+  });
+
   test("isOwnerLane and normalizeOwner", () => {
     const rules = parseCodeowners("/.github/ @YangLeoZhao\n/owned/ @YangLeoZhao\n");
     expect(isOwnerLane(rules, ["src/a.ts", "README.md"])).toBe(false);
