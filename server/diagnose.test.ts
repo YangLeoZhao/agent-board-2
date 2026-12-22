@@ -281,6 +281,22 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
       expect(diag.attempts[0]!.failed_step).toBe("no-change");
       expect(diag.text).toContain("build made no changes");
     }
+    // A second unrelated ticket parking with BuildNoChange within 24h must still get a fix-ticket body, not outside-fix advice.
+    await w.send("TicketCreated", { title: "Other no-change ticket", body: "Do other thing." });
+    await w.approve(2);
+    for (let i = 0; i < 10 && w.ticket(2).phase !== "parked"; i++) {
+      const token = await w.lease(2, 1);
+      const job = w.ticket(2).job_id!;
+      await w.send("JobReported", {
+        job,
+        token,
+        runner: 1,
+        observation: null,
+        diff: null,
+        result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false },
+      }, "runner:1");
+    }
+    expect(diagnoseTicket(w.db, 2, w.clock.now())?.outcome).toBe("ticket");
   });
 
   test("does not offer a build-fix ticket when budget-env/budget-work parked the ticket during review", async () => {

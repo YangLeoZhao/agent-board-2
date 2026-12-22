@@ -323,7 +323,7 @@ function findMatchingParkedTicket(
   now: Ts,
 ): { readonly other: TicketId; readonly failed_step: string; readonly reason: string } | null {
   const final = attempts.at(-1);
-  if (final === undefined) return null;
+  if (final === undefined || final.failed_step === "no-change") return null;
   const finalReason = normalizeReason(final.reason);
   if (finalReason === "") return null;
 
