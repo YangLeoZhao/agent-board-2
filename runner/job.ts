@@ -113,7 +113,7 @@ const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] 
   [/^tar: .* passes through a non-directory$/, () => "tar: path passes through a non-directory"],
   [/^tar:/, () => "tar: invalid archive"],
   // job (runner/job.ts)
-  [/^(the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/, (m) => m],
+  [/^(the session failed|the token is in the session's output|the session left conflict markers|the session left the merge unresolved|review\.json is invalid)$/, (m) => m],
   [/^(the change is \d+ files and \d+ bytes)$/, (m) => m],
   [/^(the lease has no [a-z_]+)$/, (m) => m],
   [/^prompt .* is outside the factory$/, () => "prompt is outside the factory"],
@@ -302,10 +302,21 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       }
       return { outcome, changed };
     });
-    if (changed.files === 0) return buildResult(inputs, null, null, outcome);
+    const hasMerge = inputs.context.cause === "conflict" && (await hasMergeHead(git));
+    if (changed.files === 0 && !hasMerge) return buildResult(inputs, null, null, outcome);
 
     return await step(d, "push", async () => {
-      await git.run(["add", "-A"]);
+      try {
+        await git.run(["add", "-A"]);
+      } catch (e) {
+        if (hasMerge && (await hasUnmerged(git))) {
+          throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, { ...outcome, note: UNRESOLVED_MERGE_NOTE }, false, true);
+        }
+        throw e;
+      }
+      if (hasMerge && (await hasUnmerged(git))) {
+        throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, { ...outcome, note: UNRESOLVED_MERGE_NOTE }, false, true);
+      }
       const t = inputs.ticket;
       const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${d.grant.job}\n`;
       await git.run(["commit", "-q", "-F", "-"], message);
@@ -412,6 +423,14 @@ async function mergeMain(git: Git, main: string): Promise<Markers> {
     if (label.test((await regularText(git.dir, attr[i]!)) ?? "")) files.set(attr[i]!, marker(size > 0 ? size : 7));
   }
   return { label, files };
+}
+
+async function hasMergeHead(git: Git): Promise<boolean> {
+  return git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(() => true, () => false);
+}
+
+async function hasUnmerged(git: Git): Promise<boolean> {
+  return (await git.run(["ls-files", "-u"])).length > 0;
 }
 
 // Writes the job's data files into the sandbox, and gives the sandbox's tree
@@ -733,6 +752,7 @@ export async function buildCopyOutKeep(git: Git, sandbox: Sandbox): Promise<Keep
 // The note of a build refused for its markers, in place of the session's own,
 // which may claim the conflict was resolved.
 export const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
+export const UNRESOLVED_MERGE_NOTE = "the session left the merge unresolved";
 
 interface Markers {
   label: RegExp;
