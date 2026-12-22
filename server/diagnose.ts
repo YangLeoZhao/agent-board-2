@@ -76,12 +76,21 @@ function cleanOneLine(s: string, max: number): string {
 
 // Known first-line shapes written by the runner itself (`runner/agent.ts` and `runner/job.ts`).
 // Any other first line (e.g. model-written text) is rejected and rendered as `no reason recorded`.
+const KNOWN_SUBTYPES = new Set([
+  "error_max_turns",
+  "error_during_execution",
+  "error_max_budget_usd",
+  "error_max_structured_output_retries",
+]);
 const SESSION_CLAUSE =
-  "(?:timed out after \\d+ s|exit code -?\\d+|exit code null \\(killed by signal\\)|no result line|result subtype (?:[A-Za-z0-9_.:/@\\[\\]-]{1,80}|Bearer \\[redacted\\])|is_error)";
+  "(?:timed out after \\d+(?:\\.\\d+)? s|exit code -?\\d+|exit code null \\(killed by signal\\)|no result line|result subtype (?:error_max_turns|error_during_execution|error_max_budget_usd|error_max_structured_output_retries|unknown)|is_error)";
 const SESSION_SUFFIX =
   "(?: \\((?:process outlived successful result|after successful result|earlier successful result before trailing output)\\))?";
 const SESSION_LINE_RE = new RegExp(
   `^session failed: ${SESSION_CLAUSE}(?:, ${SESSION_CLAUSE})*${SESSION_SUFFIX}; duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
+);
+const SESSION_ENVELOPE_RE = new RegExp(
+  `^session failed: (.+?)(${SESSION_SUFFIX}); duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
 );
 const STEP_PREFIX_RE = /^(clone|model|push|workflow|account|review|report): (.+)$/;
 const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
@@ -121,6 +130,58 @@ function isAcceptedReason(line: string): boolean {
   return SESSION_LINE_RE.test(line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
 }
 
+function parseSessionLine(
+  line: string,
+  usageTurns: number | null,
+): { readonly reason: string; readonly duration: string; readonly turns: number | null } | null {
+  const m = SESSION_ENVELOPE_RE.exec(line);
+  if (m === null) return null;
+  let rest = m[1]!;
+  const suffix = m[2]!;
+  const duration = m[3]!;
+  const rawTurns = m[4]!;
+  const clauses: string[] = [];
+
+  const timeout = /^timed out after \d+(?:\.\d+)? s(?=, |$)/.exec(rest);
+  if (timeout !== null) {
+    clauses.push(timeout[0]);
+    rest = rest.slice(timeout[0].length);
+    if (rest.startsWith(", ")) {
+      rest = rest.slice(2);
+      if (rest === "") return null;
+    }
+  }
+  const exit = /^(?:exit code -?\d+|exit code null \(killed by signal\))(?=, |$)/.exec(rest);
+  if (exit !== null) {
+    clauses.push(exit[0]);
+    rest = rest.slice(exit[0].length);
+    if (rest.startsWith(", ")) {
+      rest = rest.slice(2);
+      if (rest === "") return null;
+    }
+  }
+  if (rest === "no result line" || rest === "is_error") {
+    clauses.push(rest);
+    rest = "";
+  } else if (rest.startsWith("result subtype ")) {
+    const hasIsError = rest.endsWith(", is_error");
+    const sub = hasIsError ? rest.slice("result subtype ".length, -", is_error".length) : rest.slice("result subtype ".length);
+    if (sub.length > REASON_MAX) return null;
+    clauses.push(KNOWN_SUBTYPES.has(sub) ? `result subtype ${sub}` : "result subtype unknown");
+    if (hasIsError) clauses.push("is_error");
+    rest = "";
+  }
+  if (rest !== "" || clauses.length === 0) return null;
+
+  let turns: number | null = usageTurns;
+  if (rawTurns !== "unknown") {
+    const n = Number(rawTurns);
+    if (Number.isSafeInteger(n) && n >= 0) turns = n;
+  }
+  const reason = `session failed: ${clauses.join(", ")}${suffix}; duration ${duration}; turns ${rawTurns}`;
+  return { reason: cleanOneLine(reason, REASON_MAX), duration, turns };
+}
+
 // Parse only the first line of `result.note`; nothing after the first newline is read.
 export function parseNote(
   note: string | null,
@@ -135,15 +196,8 @@ export function parseNote(
     return { reason: null, duration: null, turns: usageTurns };
   }
 
-  const sessionMatch = SESSION_LINE_RE.exec(firstLine);
-  if (sessionMatch !== null) {
-    let turns: number | null = usageTurns;
-    if (sessionMatch[2] !== "unknown") {
-      const n = Number(sessionMatch[2]);
-      if (Number.isSafeInteger(n) && n >= 0) turns = n;
-    }
-    return { reason: cleanOneLine(firstLine, REASON_MAX), duration: sessionMatch[1]!, turns };
-  }
+  const session = parseSessionLine(firstLine, usageTurns);
+  if (session !== null) return session;
 
   if (isStepReason(firstLine) || EXACT_RUNNER_NOTES.has(firstLine)) {
     return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };

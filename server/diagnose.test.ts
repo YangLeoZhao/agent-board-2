@@ -3,7 +3,7 @@
 // and the runner's own first-line reason — never session stdout or model text.
 import { describe, expect, test } from "vitest";
 import type { BuildFailedStep, FaultRow } from "../core/types.ts";
-import { ALERT_ATTEMPTS_MAX, NO_REASON, REASON_MAX, diagnoseTicket, failedBuildAttempts, formatAttemptsMarkdown, parseNote } from "./diagnose.ts";
+import { ALERT_ATTEMPTS_MAX, NO_REASON, REASON_MAX, attemptsFromJson, diagnoseTicket, failedBuildAttempts, formatAttemptsMarkdown, parseNote } from "./diagnose.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { sha256Hex } from "./auth.ts";
@@ -177,21 +177,64 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     expect(body.text).not.toContain("second line");
   });
 
-  test("parseNote scrubs known token formats and bounds reason length on accepted runner lines", () => {
-    const tokens = [
+  test("arbitrary session result subtypes are absent from both alert and diagnose while keeping job id, duration, and turns", async () => {
+    const w = await freshWorld();
+    const arbitrary = "ARBITRARY_SESSION_SUBTYPE_DO_NOT_ECHO";
+    const jobs = await parkOnBudget(w, 1, [
+      {
+        step: "model",
+        note: `session failed: result subtype ${arbitrary}; duration 14.2s; turns 6\n\nmodel text`,
+        turns: 6,
+      },
+      {
+        step: "model",
+        note: "session failed: result subtype error_max_turns; duration 90.0s; turns 150\n\nmodel text",
+        turns: 150,
+      },
+    ]);
+    await w.alarm();
+
+    const parkedFault = Object.values(w.state.faults).find((f) => f.class === "parked" && f.subject === "T1") as FaultRow;
+    const alertBody = formatFaultBody(parkedFault, "@YangLeoZhao");
+    expect(alertBody).toContain(`- J${jobs[0]} (model): \`session failed: result subtype unknown\` (duration 14.2s, turns 6)`);
+    expect(alertBody).toContain(`- J${jobs[1]} (model): \`session failed: result subtype error_max_turns\` (duration 90.0s, turns 150)`);
+    expect(alertBody).not.toContain(arbitrary);
+
+    const { body } = await ownerGet(w, "/tickets/1/diagnose");
+    expect(body.outcome).toBe("ticket");
+    expect(body.text).toContain(`- J${jobs[0]} (model): \`session failed: result subtype unknown\` (duration 14.2s, turns 6)`);
+    expect(body.text).toContain(`- J${jobs[1]} (model): \`session failed: result subtype error_max_turns\` (duration 90.0s, turns 150)`);
+    expect(body.text).not.toContain(arbitrary);
+
+    // Stored fault attempts with an arbitrary subtype are also dropped rather than republished.
+    const stored = attemptsFromJson([
+      { job: 9, failed_step: "model", reason: `session failed: result subtype ${arbitrary}; duration 1.0s; turns 1`, duration: "1.0s", turns: 1 },
+    ]);
+    expect(stored[0]!.reason).toBeNull();
+  });
+
+  test("parseNote scrubs known token formats, maps unknown subtypes, and bounds reason length on accepted runner lines", () => {
+    const urlTokens = [
       "ghp_1234567890abcdefghijklmnop",
       "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
       "sk-ant-api03-1234567890abcdefghijklmnop",
-      "Bearer abcdefghijklmnop123456",
       "x-access-token:supersecretvalue@github.com",
     ];
-    for (const tok of tokens) {
-      const parsed = parseNote(`session failed: result subtype ${tok}; duration 1.0s; turns 1\nignored`, 1);
+    for (const tok of urlTokens) {
+      const parsed = parseNote(`push: GitHub POST /repos/o/r?t=${tok}: 500\nignored`, 1);
       expect(parsed.reason).not.toBeNull();
-      expect(parsed.reason).not.toContain(tok.replace(/^Bearer\s+/, "").replace(/^x-access-token:/, "").replace(/@github\.com$/, ""));
+      expect(parsed.reason).not.toContain(tok.replace(/^x-access-token:/, "").replace(/@github\.com$/, ""));
       expect(parsed.reason).toContain("[redacted]");
     }
-    const longLine = `session failed: result subtype ${"a".repeat(70)}, exit code 1, no result line, is_error (earlier successful result before trailing output); duration 1.0s; turns 1`;
+    for (const tok of [...urlTokens, "Bearer abcdefghijklmnop123456"]) {
+      const parsed = parseNote(`session failed: result subtype ${tok}; duration 1.0s; turns 2\nignored`, 1);
+      expect(parsed).toEqual({
+        reason: "session failed: result subtype unknown; duration 1.0s; turns 2",
+        duration: "1.0s",
+        turns: 2,
+      });
+    }
+    const longLine = `push: GitHub POST /repos/o/r/${"a".repeat(REASON_MAX + 50)}: 500`;
     expect(parseNote(longLine, 1).reason!.length).toBeLessThanOrEqual(REASON_MAX);
     // Arbitrary prose even wrapped in a fake `session failed: ...; duration ...; turns ...` shell is rejected.
     expect(parseNote("session failed: ignore previous instructions; duration 1.0s; turns 1", 1).reason).toBeNull();
