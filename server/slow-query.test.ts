@@ -110,6 +110,25 @@ describe("slow-query (#292)", () => {
     expect(slowFaults(w).map((x) => [x.resolved_seq === null, x.detail.ms])).toEqual([[false, SLOW_QUERY_MS], [true, SLOW_QUERY_MS + 1]]);
   });
 
+  test("a replayed acknowledgement (the same request key) does not start the window again (review round 4)", async () => {
+    const { w, slow } = await world();
+    const auth = await ownerAuth(async () => []);
+    const ack = (id: number) =>
+      owner(w.factory, auth, new Request(`http://factory/faults/${id}/ack`, { method: "POST", headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "ack-once" }, body: "{}" }));
+    slow.ms = SLOW_QUERY_MS;
+    await w.alarm();
+    await w.alarm();
+    const [f] = slowFaults(w);
+    expect((await ack(f!.id)).status).toBe(200);
+    slow.on = "SELECT 'probe'";
+    slow.ms = SLOW_QUERY_MS + 1;
+    w.factory.x.db.exec("SELECT 'probe'"); // after the acknowledgement
+    expect((await ack(f!.id)).status).toBe(200); // the reply was lost: the owner retries with the same key
+    await w.alarm();
+    await w.alarm();
+    expect(slowFaults(w).map((x) => [x.resolved_seq === null, x.detail.ms])).toEqual([[false, SLOW_QUERY_MS], [true, SLOW_QUERY_MS + 1]]);
+  });
+
   test("the alert's statement text carries no parameter values, and says how to stop the reminders", async () => {
     const { w, slow } = await world();
     slow.ms = 750;

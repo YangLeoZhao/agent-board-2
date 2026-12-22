@@ -9,7 +9,7 @@
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  Actor, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
@@ -194,8 +194,9 @@ export class Factory {
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
+    const last = e.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
     const answer = apply(this.x.db, this.x.env, e);
-    this.acked(e, answer);
+    this.acked(e, answer, last);
     this.trip(); // and a report may have, before a woken poll leases
     this.wake();
     await this.schedule();
@@ -243,11 +244,16 @@ export class Factory {
   }
 
   // An acknowledged slow-query fault starts a new window of database calls (#292): a call before it is the
-  // fault's, a slow call after it raises a new one.
-  private acked(e: Incoming, answer: Answer): void {
-    if (e.kind !== "FaultAcked" || answer.rejected !== null) return;
+  // fault's, a slow call after it raises a new one. Only an event applied now, after `last`: a replay of an
+  // earlier acknowledgement (its dedup key again) is answered with that event, and changes nothing.
+  private acked(e: Incoming, answer: Answer, last: Seq): void {
+    if (e.kind !== "FaultAcked" || answer.rejected !== null || answer.seq <= last) return;
     const fault = (e.payload as EventPayloads["FaultAcked"]).fault;
     if (this.x.db.exec("SELECT 1 FROM faults WHERE id = ? AND class = 'slow-query'", [fault]).length > 0) this.calls.take();
+  }
+
+  private lastSeq(): Seq {
+    return this.x.db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
   }
 
   // A timer's event. Each is offered only when step's guards for it hold.
@@ -401,7 +407,8 @@ export class Factory {
           const closed = await this.x.alerts.isClosed(f.issue_number!).catch(() => false);
           if (closed) {
             const e: Incoming = { ts: this.now(), actor: "github", ticket_id: null, dedup: null, kind: "FaultAcked", payload: { fault: f.id } };
-            this.acked(e, apply(this.x.db, this.x.env, e));
+            const last = this.lastSeq();
+            this.acked(e, apply(this.x.db, this.x.env, e), last);
           }
         } finally {
           this.checkingAcks.delete(f.id);
