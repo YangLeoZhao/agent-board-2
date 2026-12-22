@@ -1,6 +1,7 @@
 // GET /metrics: the last 24 hours of the factory's work, computed from the event log on
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
-// tickets with an event in the window in, plain JSON out; the window's end and the price table are passed in.
+// tickets with an event in the window and the faults raised in it in, plain JSON out; the window's end and the
+// price table are passed in.
 import type { Price, Seq, TicketId, Ts, Usage } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -19,6 +20,14 @@ export interface MetricsEvent {
   // From a JobReported payload's result: a build's carries `pushed`, a review's `verdict`.
   readonly job_kind: "build" | "review" | null;
   readonly usage: Usage | null;
+}
+
+// A fault, with the timestamps of its raised, acked and resolved events (null: not yet).
+export interface MetricsFault {
+  readonly class: string;
+  readonly raised_at: Ts;
+  readonly acked_at: Ts | null;
+  readonly resolved_at: Ts | null;
 }
 
 // The config's `models` and `prices` (design §3.13): a price is in millionths of a dollar per million tokens.
@@ -83,6 +92,14 @@ export interface Metrics {
     readonly jobs_without_usage: number;
   };
   readonly tickets: readonly TicketMetrics[];
+  // Time to awareness (design §11): of the faults raised in the window, from raised to acknowledged.
+  readonly alerts: {
+    readonly raised: { readonly count: number; readonly by_class: Record<string, number> };
+    readonly acknowledged: number;
+    readonly time_to_ack: Spread;
+    readonly resolved_without_ack: number;
+    readonly open: number; // neither acknowledged nor resolved
+  };
 }
 
 function stateOf(phase: string | null, leased: boolean): State {
@@ -206,9 +223,24 @@ function spread(values: readonly number[]): Spread {
   return { median_ms: median, max_ms: max, n };
 }
 
+// The faults raised in the window; one raised before it is left out. A negative time to ack counts as zero.
+function alerts(faults: readonly MetricsFault[], from: Ts): Metrics["alerts"] {
+  const raised = faults.filter((f) => f.raised_at >= from);
+  const by_class: Record<string, number> = {};
+  for (const f of raised) by_class[f.class] = (by_class[f.class] ?? 0) + 1;
+  const acked = raised.filter((f) => f.acked_at !== null);
+  return {
+    raised: { count: raised.length, by_class },
+    acknowledged: acked.length,
+    time_to_ack: spread(acked.map((f) => Math.max(0, f.acked_at! - f.raised_at))),
+    resolved_without_ack: raised.filter((f) => f.acked_at === null && f.resolved_at !== null).length,
+    open: raised.filter((f) => f.acked_at === null && f.resolved_at === null).length,
+  };
+}
+
 // The tickets with an event in [to - WINDOW_MS, ...], each with its whole timeline. Counts and the merged
 // tickets' spreads are of tickets merged or parked in the window; `totals` of the actions in the window.
-export function metrics(events: readonly MetricsEvent[], to: Ts, table: PriceTable): Metrics {
+export function metrics(events: readonly MetricsEvent[], faults: readonly MetricsFault[], to: Ts, table: PriceTable): Metrics {
   const from = to - WINDOW_MS;
   const byTicket = new Map<TicketId, MetricsEvent[]>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
@@ -244,5 +276,6 @@ export function metrics(events: readonly MetricsEvent[], to: Ts, table: PriceTab
       jobs_without_usage: walked.reduce((s, w) => s + w.row.jobs_without_usage, 0),
     },
     tickets: walked.map((w) => w.row),
+    alerts: alerts(faults, from),
   };
 }
