@@ -771,4 +771,98 @@ describe("server/github/observe", () => {
     await obs.observeMain();
     expect(reruns.get("main0")).toBe(2);
   });
+
+  test("mainRerunTriggered keeps recent entries when eviction happens at cap (does not clear the set)", async () => {
+    let currentMain = "main0";
+    let suites = [77];
+    const reruns = new Map<string, number>();
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const path = `${url.pathname}${url.search}`;
+      const method = init?.method ?? "GET";
+      if (path === "/app/installations/1/access_tokens" && method === "POST") {
+        return new Response(
+          JSON.stringify({ token: "ghs_test", expires_at: "2099-01-01T00:00:00Z" }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === "/repos/o/r/git/ref/heads/main") {
+        return new Response(JSON.stringify({ object: { sha: currentMain } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === `/repos/o/r/commits/${currentMain}/check-runs?filter=all&per_page=100`) {
+        const check_runs = suites.length === 1
+          ? [
+              { id: 1, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: suites[0]! } },
+              { id: 2, name: "lint", status: "completed", conclusion: "success", check_suite: { id: suites[0]! } },
+            ]
+          : suites.map((suiteId, idx) => ({
+              id: idx + 1,
+              name: idx === 0 ? "ci" : "lint",
+              status: "completed",
+              conclusion: "failure",
+              check_suite: { id: suiteId },
+            }));
+        return new Response(
+          JSON.stringify({ check_runs }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === `/repos/o/r/commits/${currentMain}/status`) {
+        return new Response(JSON.stringify({ statuses: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const suiteMatch = path.match(/^\/repos\/o\/r\/actions\/runs\?check_suite_id=(\d+)$/);
+      if (suiteMatch) {
+        const suiteId = Number(suiteMatch[1]);
+        return new Response(
+          JSON.stringify({ workflow_runs: [{ id: 9000 + suiteId, status: "completed", run_attempt: 1 }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const rerunMatch = path.match(/^\/repos\/o\/r\/actions\/runs\/(\d+)\/rerun-failed-jobs$/);
+      if (rerunMatch && method === "POST") {
+        const key = `${currentMain}:${Number(rerunMatch[1]) - 9000}`;
+        reruns.set(key, (reruns.get(key) ?? 0) + 1);
+        return new Response(JSON.stringify({}), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ message: `unmocked ${method} ${path}` }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const auth = new AppAuth(
+      { appId: "1", installationId: "1", privateKeyPem: privateKey },
+      { api: "https://api.example", fetch: fakeFetch, clock: { now: () => Date.now() } },
+    );
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci", "lint"] });
+
+    // Fill 999 entries (main0..main998, suite 77).
+    for (let i = 0; i < 999; i++) {
+      currentMain = `main${i}`;
+      await obs.observeMain();
+    }
+    // Current main has two failing suites: suite 77 is entry #1000, suite 78 triggers eviction at cap.
+    currentMain = "main999";
+    suites = [77, 78];
+    await obs.observeMain();
+    expect(reruns.get("main999:77")).toBe(1);
+    expect(reruns.get("main999:78")).toBe(1);
+
+    // Re-observing current main must not rerun either suite (would fail if eviction cleared the whole set).
+    await obs.observeMain();
+    expect(reruns.get("main999:77")).toBe(1);
+    expect(reruns.get("main999:78")).toBe(1);
+
+    // A recent earlier main also survives eviction.
+    currentMain = "main998";
+    suites = [77];
+    await obs.observeMain();
+    expect(reruns.get("main998:77")).toBe(1);
+  });
 });
