@@ -536,7 +536,9 @@ export class RebuildChecker {
           this.fresh.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [row.config_hash]);
           const queuedBefore = Object.values(byId<TicketRow>(this.fresh, "tickets", "phase = 'queued'"));
           const e = { ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup, kind: row.kind, payload: JSON.parse(row.payload) } as Incoming;
-          for (const a of preview(this.fresh, this.env, e).trace) {
+          const { trace } = preview(this.fresh, this.env, e);
+          checkErrorCharged(seed, row.seq, e, trace);
+          for (const a of trace) {
             checkBudget(seed, row.seq, a);
             if (a.spec === "Ticket" && a.action === "SlotGrant" && a.ticket !== null) {
               const grantedSeq = a.before.ticket?.queued_seq ?? null;
@@ -673,7 +675,7 @@ export class SnapshotChecker {
 
 // BudgetCharged (design §12, spec Rework and EnvRetry): each rework and each environment retry is
 // charged one, or parks the ticket when its budget is spent; Approve starts both again; nothing else
-// changes them. `UpdateBranch` reworks only on a conflict.
+// changes them. `UpdateBranch` reworks only on a conflict, and else costs an environment retry only after a CI error.
 const WORK = new Set(["BuildFail", "CiBlame"]);
 const ENV = new Set(["BuildEnvFail", "ReviewEnvFail", "CiEnv", "UpdateError", "MergeError"]);
 function checkBudget(seed: number, seq: number, a: Applied): void {
@@ -688,11 +690,26 @@ function checkBudget(seed: number, seq: number, a: Applied): void {
   }
   const work = WORK.has(a.action) || (a.action === "BuildNoChange" && b.pr !== "open") ||
     (a.action === "ReviewChanges" && b.job_fresh) || (a.action === "UpdateBranch" && a.args[0] === "conflict");
-  const env = ENV.has(a.action);
+  const env = ENV.has(a.action) || (a.action === "UpdateBranch" && a.args[0] !== "conflict" && b.ci === "error");
   const charged = (used: "work_used" | "env_used", max: "max_work" | "max_env", on: boolean): boolean =>
     !on ? t[used] === b[used] : b[used] < b[max] ? t[used] === b[used] + 1 && t.phase !== "parked" : t[used] === b[used] && t.phase === "parked";
   if (!charged("work_used", "max_work", work) || !charged("env_used", "max_env", env)) {
     say(work || env ? "was not charged one" : "changed a budget");
+  }
+}
+
+// ErrorCharged (#303): a branch update made after a CI error costs an environment retry, whatever the actions its
+// answer becomes. checkBudget judges each action alone, and OtherPush, which a changed diff becomes, is free: the
+// spec bounds it as someone else's push, so neither it nor conformance can see the factory's own update taken for one.
+function checkErrorCharged(seed: number, seq: number, e: Incoming, trace: readonly Applied[]): void {
+  if (e.kind !== "BranchAnswered" || e.payload.outcome !== "updated") return;
+  const mine = trace.filter((a) => a.spec === "Ticket" && a.ticket === e.payload.ticket);
+  const b = mine[0]?.before;
+  // As the new head replaces the errored one: CI may already have ended on it too, and that is charged by its own action.
+  const t = (mine.find((a) => a.after.ticket!.ci !== "error") ?? mine.at(-1))?.after.ticket;
+  if (b?.ticket == null || t == null || b.factory.halted || b.ticket.phase !== "ci" || b.ticket.ci !== "error") return;
+  if (t.env_used !== b.ticket.env_used + 1) {
+    fail(seed, -1, "ErrorCharged", `event ${seq} updated T${t.id} after a CI error (${mine.map((a) => a.action).join(", ")}): env ${b.ticket.env_used}->${t.env_used}/${t.max_env}`);
   }
 }
 
