@@ -12,7 +12,7 @@ import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
-import { fillTemplate, runAgent } from "./agent.ts";
+import { fillTemplate, NOTE_MAX, runAgent } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
@@ -352,6 +352,27 @@ describe("runAgent", () => {
     expect(straddle.failure).toContain("last stdout:\n[redacted]");
     expect(straddle.failure).not.toContain(b64.slice(0, 10));
     expect(straddle.note).not.toContain(b64.slice(0, 10));
+  });
+
+  test("a failed session's note stays within NOTE_MAX however long the message and output (T73)", async () => {
+    const ranWith = (run: ExecResult) => runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, "sk-ant-oat01-unit-test-secret-token-9876543210", 5_000);
+    const message = `model-message-start ${"m".repeat(10_000 - 20)}`;
+    const longLines = Array.from({ length: 8 }, (_, i) => `stdout-line-${i}-${"y".repeat(3_000)}`).join("\n");
+    const cases = {
+      a: { stdout: `${longLines}\n${line({ is_error: true, result: message })}\n`, message: true },
+      b: { stdout: `ok\n${line({ is_error: true, result: message })}\n`, message: true },
+      c: { stdout: `${longLines}\n`, message: false },
+    };
+    for (const [name, { stdout, message: hasMessage }] of Object.entries(cases)) {
+      const r = await ranWith({ code: 1, timedOut: false, stdout });
+      expect(r.ok, name).toBe(false);
+      expect(r.note!.length, name).toBeLessThanOrEqual(NOTE_MAX);
+      expect(r.note, name).toMatch(/^session failed:/);
+      if (hasMessage) expect(r.note, name).toContain("model-message-start");
+    }
   });
 });
 

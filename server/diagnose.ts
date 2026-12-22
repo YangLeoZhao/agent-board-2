@@ -6,7 +6,7 @@
 // session stdout or model-written notes. Only job id, failed_step, duration,
 // turns, and the runner's own first-line reason are kept; anything after the
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
-import { LEAK_NOTE, type BuildResult, type Json, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
+import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
@@ -280,29 +280,91 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
   const out: FailedAttempt[] = [];
   for (const r of rows) {
     if (r.job_kind !== "build") continue;
-    const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
-    const job = typeof payload.job === "number" ? payload.job : null;
-    if (job === null) continue;
-    if (r.kind === "LeaseExpired") {
-      out.push({ job, failed_step: "expired", reason: "lease expired", duration: null, turns: null });
-      continue;
-    }
-    const result = payload.result as BuildResult | undefined;
-    if (result === undefined) continue;
-    const isNoChange = result.failed_step === null && result.pushed === null;
-    if (result.failed_step === null && !isNoChange) continue;
-    const note = result.leak ? LEAK_NOTE : result.note;
-    const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
-    const parsed = parseNote(note, usageTurns);
-    out.push({
-      job,
-      failed_step: result.failed_step ?? "no-change",
-      reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
-      duration: parsed.duration,
-      turns: parsed.turns,
-    });
+    const a = attemptOf(r.kind as string, JSON.parse(r.payload as string) as Record<string, unknown>);
+    if (a !== null) out.push(a);
   }
   return out.slice(-MAX_ATTEMPTS);
+}
+
+// A job's JobReported or LeaseExpired as a failed attempt, or null if it did not fail. A review
+// that failed is one with no verdict (ReviewEnvFail): `no-verdict` when no step failed.
+function attemptOf(kind: string, payload: Record<string, unknown>): FailedAttempt | null {
+  const job = typeof payload.job === "number" ? payload.job : null;
+  if (job === null) return null;
+  if (kind === "LeaseExpired") return { job, failed_step: "expired", reason: "lease expired", duration: null, turns: null };
+  const result = payload.result as BuildResult | ReviewResult | undefined;
+  if (result === undefined) return null;
+  if (!("pushed" in result)) {
+    if (result.failed_step === null && result.verdict !== null) return null;
+    const parsed = parseNote(result.leak ? LEAK_NOTE : result.note, typeof result.usage?.turns === "number" ? result.usage.turns : null);
+    return { job, failed_step: result.failed_step ?? "no-verdict", reason: parsed.reason, duration: parsed.duration, turns: parsed.turns };
+  }
+  const isNoChange = result.failed_step === null && result.pushed === null;
+  if (result.failed_step === null && !isNoChange) return null;
+  const note = result.leak ? LEAK_NOTE : result.note;
+  const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
+  const parsed = parseNote(note, usageTurns);
+  return {
+    job,
+    failed_step: result.failed_step ?? "no-change",
+    reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
+    duration: parsed.duration,
+    turns: parsed.turns,
+  };
+}
+
+// The tripwire's reads (#259), each through a partial index of schema.sql, word for word:
+// `built`, the build jobs that pushed or found nothing to change, and `failed_job_parks`, the accepted
+// reports and lease expiries of a failed job (BuildFail, BuildEnvFail, ReviewEnvFail) that parked a ticket
+// on a budget. A park because a review asked for changes, or for CI, a branch update or a merge, is not one.
+export const BUILT = "kind = 'build' AND outcome IN ('pushed', 'no-change')";
+export const FAILED_JOB_PARK =
+  "kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') IN ('budget-work', 'budget-env') AND (instr(actions, '\"BuildFail\"') > 0 OR instr(actions, '\"BuildEnvFail\"') > 0 OR instr(actions, '\"ReviewEnvFail\"') > 0)";
+
+export interface FailedPark {
+  readonly ticket: TicketId;
+  readonly seq: number; // the event that parked it
+  readonly runner: RunnerId | null; // the runner of its last failed attempt
+  readonly attempt: FailedAttempt | null; // that attempt, with the reason line of #251
+  readonly job: number | null; // its job, and whether that job was a review (`diagnose` reads builds only)
+  readonly review: boolean;
+}
+
+// The latest `n` tickets, newest first, that a failed job parked in a row: no build job that
+// pushed or found nothing to change settled between one park and the next. A success after the
+// latest park does not undo the streak (the sweep may run after it). A ticket stopped or archived since still counts.
+// Only parks from when migration 6 was applied on count (`TRIPWIRE_FROM`, inclusive: an expiry offered as the object starts shares its millisecond): an incident from before the tripwire
+// existed does not pause a runner on the deploy. A new database records every migration at its creation.
+export const TRIPWIRE_FROM = "SELECT applied_at FROM schema_migrations WHERE version = 6";
+
+export function failedParks(db: Sql, n: number): FailedPark[] {
+  const applied = db.exec(TRIPWIRE_FROM)[0]?.applied_at;
+  const from = typeof applied === "number" ? applied : 0;
+  const out: FailedPark[] = [];
+  while (out.length < n) {
+    const seen = out.map((p) => p.ticket);
+    const later = out.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER;
+    const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
+    const r = db.exec(
+      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${FAILED_JOB_PARK} AND seq < ? AND ts >= ?${not} ORDER BY seq DESC LIMIT 1`,
+      [later, from, ...seen],
+    )[0];
+    if (r === undefined) break;
+    if (out.length > 0 && db.exec(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? LIMIT 1`, [r.seq as number, later]).length > 0) break;
+    const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
+    const ticket = r.ticket_id as TicketId;
+    // A lease expiry names no runner: the lease it ended was granted to one, among the ticket's events.
+    const granted = () =>
+      db.exec(
+        "SELECT json_extract(payload, '$.runner') AS runner FROM events WHERE ticket_id = ? AND seq < ? AND kind = 'LeaseGranted' AND rejected IS NULL AND json_extract(payload, '$.job') = ? AND json_extract(payload, '$.token') = ? ORDER BY seq DESC LIMIT 1",
+        [ticket, r.seq as number, payload.job as number, payload.token as number],
+      )[0]?.runner;
+    const runner = r.kind === "JobReported" ? payload.runner : granted();
+    const job = typeof payload.job === "number" ? payload.job : null;
+    const review = job !== null && db.exec("SELECT kind FROM jobs WHERE id = ?", [job])[0]?.kind === "review";
+    out.push({ ticket, seq: r.seq as number, runner: typeof runner === "number" ? runner : null, attempt: attemptOf(r.kind as string, payload), job, review });
+  }
+  return out;
 }
 
 export function attemptsToJson(attempts: readonly FailedAttempt[]): Json {
@@ -347,7 +409,7 @@ function inlineCode(s: string): string {
   return `${fence}${pad}${s}${pad}${fence}`;
 }
 
-function formatAttemptLine(a: FailedAttempt, markdown: boolean): string {
+export function formatAttemptLine(a: FailedAttempt, markdown: boolean): string {
   const meta: string[] = [];
   if (a.duration !== null) meta.push(`duration ${a.duration}`);
   if (a.turns !== null) meta.push(`turns ${a.turns}`);

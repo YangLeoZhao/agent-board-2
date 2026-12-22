@@ -14,7 +14,7 @@
 // Every HTTP call runs through AppAuth (60s AbortSignal.timeout).
 import type { AlertPort } from "../../core/ports.ts";
 import { FAULT_CLASSES, type FaultRow } from "../../core/types.ts";
-import { attemptsFromJson, formatAttemptsMarkdown } from "../diagnose.ts";
+import { attemptsFromJson, formatAttemptLine, formatAttemptsMarkdown } from "../diagnose.ts";
 import { boundAccountNote, faultAction } from "../faults.ts";
 import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
@@ -97,6 +97,14 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
     const attempts = attemptsFromJson(detail.attempts);
     if (attempts.length > 0) {
       lines.push("", formatAttemptsMarkdown(attempts));
+    }
+  }
+  if (fault.class === "builds-failing" && Array.isArray(detail.tickets)) {
+    lines.push("", "Last failed attempt of each ticket:");
+    for (const t of detail.tickets as Record<string, unknown>[]) {
+      if (t === null || typeof t !== "object" || !Number.isSafeInteger(t.ticket)) continue;
+      const a = attemptsFromJson(t.attempts)[0];
+      lines.push(a === undefined ? `- T${t.ticket}: no attempt recorded` : `- T${t.ticket}: ${formatAttemptLine(a, true).slice(2)}`);
     }
   }
   if (fault.class === "model-account") {

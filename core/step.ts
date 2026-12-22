@@ -183,10 +183,13 @@ export function callTicket(action: TicketAction, s: T.TicketState, args: readonl
 const jobName = (id: JobId): L.Job => `J${id}`;
 const runnerName = (id: RunnerId): L.Runner => `R${id}`;
 
-// A runner that reported a token leak receives no further leases until the owner acknowledges it.
+// A runner that reported a token leak, or tripped the tripwire (#259, spec Lease `Trip`),
+// receives no further leases until the owner acknowledges the fault.
 export function isRunnerPaused(faults: Readonly<Record<FaultId, FaultRow>>, runner: RunnerId): boolean {
   return Object.values(faults).some(
     (f) => f.class === "token-leak" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner,
+  ) || Object.values(faults).some(
+    (f) => f.class === "builds-failing" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner,
   );
 }
 
@@ -201,7 +204,7 @@ export function isSealedLeak(r: BuildResult | ReviewResult): boolean {
 }
 
 // The Lease state of one job. `runner` is the runner the action names, if any;
-// `runnerBusy` says it holds another job; `runnerPaused` says it has an unacked token-leak fault.
+// `runnerBusy` says it holds another job; `runnerPaused` says it has an unacked pausing fault.
 export function leaseAbstract(
   job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean, runnerPaused = false,
 ): { k: L.LeaseConst; s: L.LeaseState; j: L.Job } {

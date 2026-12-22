@@ -386,6 +386,8 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
 
     await w.approve(1);
     expect(w.ticket(1).phase).toBe("build");
+    // T1 and T2 parked on failed builds in a row, so the tripwire (#259) paused the only runner: the owner acknowledges it.
+    for (const f of Object.values(w.state.faults)) if (f.class === "builds-failing" && f.acked_seq === null) await w.send("FaultAcked", { fault: f.id });
     await parkOnBudget(w, 3, [
       { step: "model", note: "session failed: timed out after 1800 s; duration 1800.0s; turns 3" },
     ]);

@@ -188,6 +188,8 @@ CREATE UNIQUE INDEX runner_job ON jobs (runner_id) WHERE state = 'leased';
 -- reviews before builds, then oldest first ('review' sorts after 'build')
 CREATE INDEX waiting_jobs ON jobs (kind DESC, created_seq) WHERE state = 'queued';
 CREATE INDEX expiring ON jobs (expires_at) WHERE state = 'leased';
+-- the tripwire's last successful build (server/diagnose.ts BUILT)
+CREATE INDEX built ON jobs (settled_seq) WHERE kind = 'build' AND outcome IN ('pushed', 'no-change');
 CREATE TRIGGER jobs_kind_insert BEFORE INSERT ON jobs
   WHEN NEW.kind NOT IN ('build', 'review')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.kind'); END;
@@ -247,6 +249,8 @@ CREATE TABLE events (
 CREATE INDEX ticket_events ON events (ticket_id, seq);
 CREATE INDEX violations ON events (seq) WHERE kind = 'InvariantViolated';
 CREATE INDEX account_reports ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'JobReported' AND rejected IS NULL AND json_extract(payload, '$.result.failed_step') = 'account';
+-- the tickets a failed job parked on a budget (server/diagnose.ts FAILED_JOB_PARK)
+CREATE INDEX failed_job_parks ON events (seq) WHERE kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') IN ('budget-work', 'budget-env') AND (instr(actions, '"BuildFail"') > 0 OR instr(actions, '"BuildEnvFail"') > 0 OR instr(actions, '"ReviewEnvFail"') > 0);
 CREATE INDEX runner_recoveries ON events (json_extract(payload, '$.runner'), seq DESC) WHERE kind = 'RunnerRecovered' AND rejected IS NULL;
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
@@ -308,10 +312,10 @@ CREATE TABLE faults (
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
 CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 
 CREATE TABLE schema_migrations (
