@@ -59,3 +59,17 @@ test("a push to main brings main's reading forward to the next alarm", async () 
   expect(w.github.count("observeMain")).toBe(reads + 1);
   expect(w.alarms.at(-1)).toBeLessThanOrEqual(w.clock.now() + ALARM_MS);
 });
+
+test("an issues delivery from the alerts repo checks the alert issues at once, not at the next sweep", async () => {
+  const w = await new World().start();
+  await w.send("Halted", { reason: "baseline", note: null });
+  await w.alarm(); // the alert issue is opened
+  await w.alarm(); // and checked while still open: the next check waits a sweep
+  const f = Object.values(w.state.faults)[0]!;
+  w.alerts.issues.get("ALERT: halted factory")!.open = false;
+  await w.alarm();
+  expect(w.state.faults[f.id]!.acked_seq).toBeNull(); // within the sweep: not checked
+  expect(await deliver(w, "issues", { action: "closed", issue: { number: f.issue_number }, repository: { full_name: ENV.config.alerts.repo } })).toBe(200);
+  await w.alarm();
+  expect(w.state.faults[f.id]!.acked_seq).not.toBeNull();
+});
