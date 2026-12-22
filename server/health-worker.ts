@@ -26,7 +26,6 @@ export interface HealthCheckConfig {
   readonly now: () => number;
   readonly staleMs?: number;
   readonly repeatS?: readonly number[];
-  readonly accessHeaders?: { readonly clientId: string; readonly clientSecret: string };
   readonly fetchFn?: FetchFn;
 }
 
@@ -62,21 +61,11 @@ async function probeFactory(
   now: number,
   staleMs: number,
   fetchFn: FetchFn,
-  accessHeaders?: { readonly clientId: string; readonly clientSecret: string },
 ): Promise<{ ok: true; tickAt: number } | { ok: false; reason: string; tickAt: number | null }> {
   const url = `${factoryUrl.replace(/\/+$/, "")}/healthz`;
   let res: Response;
   try {
-    const headers: Record<string, string> = {};
-    if (accessHeaders !== undefined) {
-      headers["CF-Access-Client-Id"] = accessHeaders.clientId;
-      headers["CF-Access-Client-Secret"] = accessHeaders.clientSecret;
-    }
-    res = await fetchFn(url, {
-      method: "GET",
-      ...(Object.keys(headers).length > 0 ? { headers } : {}),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    res = await fetchFn(url, { method: "GET", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   } catch (err) {
     return { ok: false, reason: `healthz unreachable: ${err instanceof Error ? err.message : String(err)}`, tickAt: null };
   }
@@ -113,7 +102,7 @@ export async function checkHealth(cfg: HealthCheckConfig): Promise<HealthCheckRe
   const creator = `&creator=${encodeURIComponent(cfg.botLogin)}`;
   const label = `&labels=${encodeURIComponent(HEALTH_ALERT_LABEL)}`;
 
-  const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn, cfg.accessHeaders);
+  const probe = await probeFactory(cfg.factoryUrl, now, staleMs, fetchFn);
   const openRaw = await cfg.auth.call<unknown>(
     "GET",
     repoPath(`/issues?state=open${label}${creator}&per_page=10`),
