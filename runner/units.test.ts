@@ -873,7 +873,6 @@ describe("config_hash on /runner/lease (#68)", () => {
           report: async () => ({ accepted: true }),
         },
         sandboxes: {} as never,
-        modelToken: "tok",
         limited: { model: "claude-opus-4-6", probeAt: Date.now() + 60_000 },
         log: (line) => logs.push(line),
       },

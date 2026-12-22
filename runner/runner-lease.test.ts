@@ -70,7 +70,7 @@ describe("the lease", () => {
     };
     await runOnce({
       server: new HttpServer(runner.server, "runner-credential", config), config, configHash: "c".repeat(64), runner, sandboxes,
-      modelToken: "model-token-for-tests", log: (l) => void w.log.push(l),
+      log: (l) => void w.log.push(l),
     }, new AbortController().signal);
     expect(beatsAtLoss).toBeGreaterThan(0);
     expect(w.heartbeats).toBe(beatsAtLoss);
@@ -593,7 +593,6 @@ describe("runner report 4xx finality (#203)", () => {
         configHash: "c".repeat(64),
         runner: { ...runner, server: `http://127.0.0.1:${port}` },
         sandboxes,
-        modelToken: "sk-ant-oat01-fake-token",
         log: (l) => void logs.push(l),
         version: "a".repeat(40),
       }, new AbortController().signal);
@@ -648,7 +647,6 @@ describe("runner report 4xx finality (#203)", () => {
         configHash: "c".repeat(64),
         runner: { ...runner, server: `http://127.0.0.1:${port}` },
         sandboxes,
-        modelToken: "sk-ant-oat01-fake-token",
         log: (l) => void logs.push(l),
         version: "a".repeat(40),
       }, new AbortController().signal);
