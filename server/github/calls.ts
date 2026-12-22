@@ -131,12 +131,11 @@ export function tokenScopeForJob(repo: string, kind: JobKind): TokenScope {
 }
 
 // A head that is GitHub's own merge of the update's head and main: the update was made and its answer
-// lost. It is `updated` even when the reading has no fingerprint, as after a compare lag longer than
-// EMPTY_SETTLE_MS (#201): step takes an unfingerprinted diff as a plain reading (OtherPush), never as
-// the same diff, so a lag costs a review but spends no environment retry on an update that worked.
+// lost. This holds regardless of whether the reading has a fingerprint (e.g. after a compare lag
+// longer than EMPTY_SETTLE_MS, #201): step takes an unfingerprinted diff as a plain reading
+// (OtherPush), never as the same diff, so a lag costs a review but spends no environment retry.
 export function updateMade(
   effect: { readonly head_sha: Sha; readonly main_sha: Sha },
-  _reading: Observation,
   head: { readonly githubCreated: boolean; readonly parents: readonly Sha[] },
 ): boolean {
   return head.githubCreated && head.parents.length === 2 && head.parents.includes(effect.head_sha) && head.parents.includes(effect.main_sha);
@@ -294,7 +293,7 @@ export class GitHubAdapter implements GitHubPort {
       const githubCreated =
         commit.commit?.verification?.verified === true &&
         commit.committer?.login === "web-flow";
-      if (updateMade(effect, before, { githubCreated, parents })) {
+      if (updateMade(effect, { githubCreated, parents })) {
         return { outcome: "updated", sha: before.head_sha, observation: before };
       }
       return { outcome: "error", sha: null, observation: before };

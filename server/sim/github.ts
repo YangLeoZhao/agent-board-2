@@ -453,10 +453,10 @@ export class SimGitHub implements GitHubPort {
     this.writeFails(key, pr.pr_number);
     const done = this.updatedFrom.get(pr.head_sha);
     if (pr.state === "open" && !pr.merged && done?.head === effect.head_sha && done.main === effect.main_sha) {
-      // A retry finds the update made: the adapter's own decision (calls.ts updateMade), on a reading that a
-      // compare lag past the window leaves unverified.
+      // A retry finds the update made: the adapter's own decision (calls.ts updateMade), returning a
+      // reading that a compare lag past the window leaves unverified.
       const reading = this.reading(pr);
-      if (updateMade(effect, reading, { githubCreated: true, parents: [done.head, done.main] })) {
+      if (updateMade(effect, { githubCreated: true, parents: [done.head, done.main] })) {
         if (reading.diff_fp === null) this.compareCounts.updateKeptUnverified++;
         return { outcome: "updated", sha: pr.head_sha, observation: reading };
       }
