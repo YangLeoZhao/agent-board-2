@@ -1,17 +1,101 @@
 #!/usr/bin/env bash
-# Runs the full test check, identical locally (`npm test`) and in CI (issue #218).
+# Runs the full test check, identical locally (`npm test`) and in CI (issue #218),
+# or `--changed [base]` for type check + vitest related on changed `.ts` files (#310).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+run_lima_guard() {
+  RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts runner/runner-account.test.ts runner/runner-account-probe.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
+}
+
+sim_dir=""
+trap '[[ -n ${sim_dir-} ]] && rm -rf "$sim_dir"' EXIT
+
+run_full() {
+  scripts/text-budget.sh
+  node_modules/.bin/tsc --noEmit
+  sim_dir=$(mktemp -d)
+  SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh
+  node server/sim/check-aggregate.ts "$sim_dir"
+  run_lima_guard
+}
+
+run_changed() {
+  if [[ $# -gt 1 ]]; then
+    echo "usage: scripts/test.sh --changed [base]" >&2
+    exit 2
+  fi
+  local base=${1-HEAD}
+  git rev-parse --verify -q "${base}^{commit}" >/dev/null
+  local -a changed=()
+  local need_full=0
+  local has_runner=0
+  local st p old_p
+
+  # Tracked changes against $base: any deletion, rename, type change, or non-.ts path falls back to full.
+  while IFS= read -r -d '' st; do
+    case $st in
+      R*|C*)
+        IFS= read -r -d '' old_p || break
+        IFS= read -r -d '' p || break
+        changed+=("$p")
+        need_full=1
+        ;;
+      *)
+        IFS= read -r -d '' p || break
+        changed+=("$p")
+        if [[ $st != M && $st != A ]]; then
+          need_full=1
+        elif [[ $p != *.ts || ! -f $p || -L $p ]]; then
+          need_full=1
+        fi
+        ;;
+    esac
+  done < <(git diff --name-status -z "$base" --)
+
+  # Untracked, non-ignored files.
+  while IFS= read -r -d '' p; do
+    changed+=("$p")
+    if [[ $p != *.ts || ! -f $p || -L $p ]]; then
+      need_full=1
+    fi
+  done < <(git ls-files --others --exclude-standard -z)
+
+  if [[ ${#changed[@]} -eq 0 ]]; then
+    echo "test.sh: changed (0 files): nothing to run"
+    return 0
+  fi
+
+  if [[ $need_full -eq 1 ]]; then
+    echo "test.sh: full (${#changed[@]} files)"
+    run_full
+    return 0
+  fi
+
+  for p in "${changed[@]}"; do
+    if [[ $p == runner/* ]]; then
+      has_runner=1
+      break
+    fi
+  done
+
+  echo "test.sh: related (${#changed[@]} files)"
+  node_modules/.bin/tsc --noEmit
+  scripts/vitest-tmp.sh related --run "${changed[@]}"
+  if [[ $has_runner -eq 1 ]]; then
+    run_lima_guard
+  fi
+}
+
+if [[ ${1-} == --changed ]]; then
+  shift
+  run_changed "$@"
+  exit 0
+fi
+
 if [[ $# -gt 0 ]]; then
   node_modules/.bin/tsc --noEmit
   exec node_modules/.bin/vitest run "$@"
 fi
-scripts/text-budget.sh
-node_modules/.bin/tsc --noEmit
-sim_dir=$(mktemp -d)
-trap 'rm -rf "$sim_dir"' EXIT
-SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh
-node server/sim/check-aggregate.ts "$sim_dir"
-# The tests that force the local sandbox, run as scripts/lima-check runs
-# them (issue #124), and the guards that fail on one without the [local] mark.
-RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts runner/runner-account.test.ts runner/runner-account-probe.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
+
+run_full
