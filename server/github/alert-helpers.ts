@@ -36,3 +36,12 @@ export function normalizeMention(mention: string): string {
 export function isOwnIssue(issue: GitHubIssue, title: string, botLogin: string): boolean {
   return issue.pull_request === undefined && issue.title === title && issue.user?.login === botLogin;
 }
+
+// When the next repeat alert is due: at each offset of `repeatS` from the raise,
+// then every last offset, after the latest point `lastNotifiedAt` already covered.
+export function nextRepeatAt(raisedAt: number, lastNotifiedAt: number, repeatS: readonly number[]): number {
+  const last = repeatS[repeatS.length - 1]!;
+  const sent = Math.max(0, (lastNotifiedAt - raisedAt) / 1000);
+  const next = sent < last ? Math.min(...repeatS.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
+  return raisedAt + next * 1000;
+}

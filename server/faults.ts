@@ -7,6 +7,7 @@ import type {
 } from "../core/types.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
+import { nextRepeatAt } from "./github/alert-helpers.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
 
@@ -318,8 +319,5 @@ export function tripEvents(parks: readonly FailedPark[], faults: readonly FaultR
 // gone out yet is due at the first offset all the same.
 export function alertDue(f: FaultRow, raisedAt: Ts, repeat_s: readonly number[]): Ts | null {
   if (f.acked_seq !== null || f.resolved_seq !== null) return null;
-  const last = repeat_s[repeat_s.length - 1]!;
-  const sent = f.notified_at === null ? 0 : (f.notified_at - raisedAt) / 1000; // the latest point already covered
-  const next = sent < last ? Math.min(...repeat_s.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
-  return raisedAt + next * 1000;
+  return nextRepeatAt(raisedAt, f.notified_at ?? raisedAt, repeat_s);
 }
