@@ -659,10 +659,7 @@ function settle(c: Ctx, id: TicketId): void {
       choice = on[0];
     }
     if (choice === undefined) {
-      if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
-        c.ticketAction(id, "Baseline");
-        continue;
-      }
+      if (c.factory.baseline === "red" && c.ticketAction(id, "Baseline")) continue;
       return;
     }
     if (applied === SETTLE_LIMIT) throw new Error(`settle: T${id} took more than ${SETTLE_LIMIT} actions`);
@@ -1102,8 +1099,7 @@ function apply(c: Ctx): void {
         // In this order a dismissed owner approval costs one MergeError and sends the ticket to `owner`;
         // read first, it would be dropped while `merging`, and the merge retried until the environment budget ran out.
         c.reading(t0.id, o!, PR_RULES);
-        const s = abstract(c.ticket(t0.id), c.factory, null);
-        need(c.ticketAction(t0.id, T.MergeRefused(s) !== null ? "MergeRefused" : "MergeError"));
+        need(c.ticketAction(t0.id, "MergeRefused") || c.ticketAction(t0.id, "MergeError"));
         c.reading(t0.id, o!, LATER_RULES);
         c.read(t0.id, o!);
       }
