@@ -28,11 +28,19 @@ export function fillTemplate(template: readonly string[], fill: Fill): string[] 
   });
 }
 
+// The Bash tool's default command limit; below the build wall limit (limits.build.wall_s, 2700 s).
+const BASH_DEFAULT_TIMEOUT_MS = 900_000;
+// The Bash tool's maximum command limit; below the build wall limit (limits.build.wall_s, 2700 s).
+const BASH_MAX_TIMEOUT_MS = 1_500_000;
+
 // The agent's whole environment. Nothing is inherited from the host.
 export function agentEnv(token: string, sandbox: Sandbox): Record<string, string> {
   return {
     CLAUDE_CODE_OAUTH_TOKEN: token,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    BASH_DEFAULT_TIMEOUT_MS: String(BASH_DEFAULT_TIMEOUT_MS),
+    BASH_MAX_TIMEOUT_MS: String(BASH_MAX_TIMEOUT_MS),
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     PATH: sandbox.path,
     HOME: sandbox.home,
     LANG: "C.UTF-8",
