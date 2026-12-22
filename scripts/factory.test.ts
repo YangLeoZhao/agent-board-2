@@ -405,3 +405,37 @@ describe("import", () => {
     expect(r.err).toContain("Unknown: it may still finish. Do not run import again.");
   });
 });
+
+describe("diagnose (#251)", () => {
+  test("prints the fix-ticket body, outside-fix line, or not-parked message from GET /tickets/:id/diagnose", async () => {
+    routes = {
+      "GET /tickets/7/diagnose": [200, { outcome: "ticket", text: "T7 (Fix foo) failed to build 2 times.\n\nFind the cause and fix it; change nothing else; say in the pull request what to file again." }],
+    };
+    const r1 = await run(["diagnose", "7"]);
+    expect(r1.code).toBe(0);
+    expect(r1.out).toContain("T7 (Fix foo) failed to build 2 times.");
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /tickets/7/diagnose"]);
+
+    seen = [];
+    routes = {
+      "GET /tickets/8/diagnose": [200, { outcome: "outside", text: "A factory ticket would fail the same way: fix this outside the factory (runner step)." }],
+    };
+    const r2 = await run(["diagnose", "8"]);
+    expect(r2.code).toBe(0);
+    expect(r2.out.trim()).toBe("A factory ticket would fail the same way: fix this outside the factory (runner step).");
+
+    seen = [];
+    routes = {
+      "GET /tickets/9/diagnose": [200, { outcome: "not-parked", message: "T9 (Idle) is in phase hold, not parked; nothing to diagnose." }],
+    };
+    const r3 = await run(["diagnose", "9"]);
+    expect(r3.code).toBe(0);
+    expect(r3.out.trim()).toBe("T9 (Idle) is in phase hold, not parked; nothing to diagnose.");
+
+    seen = [];
+    routes = { "GET /tickets/999/diagnose": [404, { error: "no such ticket" }] };
+    const r4 = await run(["diagnose", "999"]);
+    expect(r4.code).toBe(1);
+    expect(r4.err).toContain("no such ticket");
+  });
+});
