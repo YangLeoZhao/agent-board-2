@@ -32,7 +32,7 @@ class Recorder implements Sql {
 }
 
 // The partial indexes of live rows. `runners` holds machines, not history.
-const LIVE = /^SCAN \w+ USING (COVERING )?INDEX (unsettled|open_fault|waiting_jobs|unraised|violations)$|^SCAN runners$/;
+const LIVE = /^SCAN \w+ USING (COVERING )?INDEX (unsettled|open_fault|waiting_jobs|expiring|unraised|violations)$|^SCAN runners$/;
 
 // The steps of the query plans of the statements `run` gives, that scan a table other than through a live index.
 function scans(r: Recorder, run: () => void): string[] {
@@ -115,8 +115,9 @@ test("the fault read reaches tickets, jobs, faults and failed effects only throu
   expect(v!.tickets.map((t) => t.id)).toEqual([again, live]);
   expect(v!.jobs.map((j) => j.id)).toEqual([w.ticket(again).job_id, w.ticket(live).job_id]);
   expect(v!.faults.map((f) => [f.class, f.subject])).toEqual([["stuck", `T${live}`]]);
+  expect(v!.leased).toBe(false);
   expect(v!.effects).toEqual([]);
-  expect(["unsettled", "waiting_jobs", "open_fault", "unraised"].map((i) => entries(r, i))).toEqual([2, 2, 1, 0]);
+  expect(["unsettled", "waiting_jobs", "expiring", "open_fault", "unraised"].map((i) => entries(r, i))).toEqual([2, 2, 0, 1, 0]);
   // What the read marked is written outside `step`, and rebuilt from the source.
   const into = memory();
   init(into, SCHEMA, { ...w.state.factory, tick_at: 0, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1 });

@@ -540,6 +540,7 @@ export class Factory {
       factory: factoryRow(db),
       tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
       jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
+      leased: db.exec("SELECT 1 FROM jobs WHERE state = 'leased' LIMIT 1").length > 0,
       runners: Object.values(byId<RunnerRow>(db, "runners")),
       faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))${tripped}`, trip)),
       effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
