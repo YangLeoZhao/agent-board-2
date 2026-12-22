@@ -898,7 +898,7 @@ event and job.
     "diff": {"max_files": 60, "max_bytes": 400000}
   },
   "timers": {
-    "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600,
+    "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600, "ci_start_s": 600,
     "sweep_active_s": 60, "sweep_job_s": 300,
     "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
   },
@@ -1122,7 +1122,7 @@ review rules; the fakes keep, move and dismiss (`REVIEW_ACROSS`).
 | A flaky test | `fail`, then `pass` on the rerun | `CIDone` fail, `CiRetry`, `CIDone` pass, `CiPass` | none |
 | The change is wrong | `fail` twice, and main is green | `CiRetry`, `CiBlame` | one rework |
 | Main is broken | `fail` twice (or any `fail` once main is known red) | `CiRetry`, `Baseline` | none. The factory halts and alerts; `Baseline` drops the result (`ci = none`). After the owner resumes, `UpdateBranch` brings main in if main moved (otherwise `CiAgain` asks for CI once more) |
-| CI itself broke: timed out, cancelled, never started | `error` | `CiEnv` | one environment retry |
+| CI itself broke: timed out, cancelled, never started | `error` | `CiEnv`; behind main, `UpdateBranch` instead (#303) | one environment retry; a conflict, one rework |
 
 Main is also read on its own schedule. If it turns red while no ticket is
 failing, `MainObserved` halts the factory before any ticket is tested against
@@ -1294,7 +1294,7 @@ a bound. Nothing is retried without a budget, and nothing fails silently.
 | Flaky test | first CI failure on a head | `CiRetry` | once per head |
 | The change breaks tests | second failure, main green | `CiBlame` | `max_work` |
 | Main is broken | second failure and main red, or main read directly | halt with `baseline` | waits for the owner |
-| CI hangs or is cancelled | `error` conclusion, or the CI timeout | `CiEnv` | `max_env` |
+| CI hangs or is cancelled | `error` conclusion, or the CI timeout (`ci_start_s` for a head behind main with no run) | `CiEnv`, or `UpdateBranch` if behind main | `max_env`; a conflict, `max_work` |
 | Head moves under a job, a review, or the queue | observation | `OtherPush`, then `Unqueue` | |
 | Main moves under the slot holder | observation, or the merge refused | `UpdateBranch`, or `MergeRefused` | one re-test per turn, plus one per outside merge |
 | Merge refused for an unmodelled reason | the answer plus a fresh reading | `MergeError` | `max_env` |

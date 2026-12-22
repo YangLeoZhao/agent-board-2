@@ -244,7 +244,7 @@ export function Baseline(s: TicketState): TicketState | null {
 
 export function CiEnv(s: TicketState): TicketState | null {
   if (!(s.phase === "ci" && s.pr === "open" && s.ci === "error")) return null;
-  if (s.envs < s.maxEnv) return s.halted ? null : { ...s, envs: s.envs + 1, ci: "pending" };
+  if (s.envs < s.maxEnv) return !s.upToDate || s.halted ? null : { ...s, envs: s.envs + 1, ci: "pending" };
   return { ...s, ...EndJob("parked") };
 }
 
@@ -283,7 +283,7 @@ export function SlotGrant(s: TicketState): TicketState | null {
 // The guard UpdateBranch and UpdateError share.
 const MayUpdate = (s: TicketState): boolean =>
   ((s.phase === "merge" && s.ci === "pass" && s.revOk && OwnerDone(s)) ||
-    (s.phase === "ci" && (s.ci === "none" || (s.ci === "fail" && !s.ciRetried)))) &&
+    (s.phase === "ci" && (s.ci === "none" || (s.ci === "fail" && !s.ciRetried) || (s.ci === "error" && s.envs < s.maxEnv)))) &&
   s.pr === "open" && !s.upToDate && !s.halted;
 
 export function UpdateBranch(s: TicketState, outcome: UpdateOutcome): TicketState | null {
@@ -294,6 +294,7 @@ export function UpdateBranch(s: TicketState, outcome: UpdateOutcome): TicketStat
     upToDate: true, ...NewHead(), pinned: false,
     ownerOk: outcome === "clean-kept" && s.ownerOk,
     ...Go("ci", s.slot),
+    envs: s.ci === "error" ? s.envs + 1 : s.envs,
   };
 }
 

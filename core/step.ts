@@ -1069,7 +1069,9 @@ function apply(c: Ctx): void {
         c.ticketAction(t.id, "UpdateBranch", [ownerStands(t, o) ? "clean-kept" : "clean-dismissed"], {
           head_sha: e.payload.sha ?? o.head_sha, diff_fp: o.diff_fp, main_sha: o.main_sha,
         });
-      } else if (lagging) {
+      } else if (lagging || (may && e.payload.outcome === "updated" && t.ci === "error")) {
+        // After a CI error the new head costs an environment retry, as UpdateBranch's does (#303), also when its
+        // diff is not the reviewed one and the reading below takes it as OtherPush.
         c.ticketAction(t.id, "UpdateError");
       } else if (may && e.payload.outcome === "conflict") {
         c.ticketAction(t.id, "UpdateBranch", ["conflict"], { main_sha: o.main_sha });

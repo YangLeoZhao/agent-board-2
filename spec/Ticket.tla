@@ -333,11 +333,12 @@ Baseline ==
                    nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRevoke,
                    mrec, breach>>
 
-\* CI itself broke: run it again on the environment budget, or park.
+\* CI itself broke: run it again on the environment budget, or park. A head
+\* behind main gets no rerun: UpdateBranch brings main in, on the same budget.
 CiEnv ==
     /\ phase = "ci" /\ pr = "open" /\ ci = "error"
     /\ IF envs < MaxEnv
-       THEN /\ ~halted /\ envs' = envs + 1 /\ ci' = "pending"
+       THEN /\ upToDate /\ ~halted /\ envs' = envs + 1 /\ ci' = "pending"
             /\ UNCHANGED <<phase, job, jobFresh, slot>>
        ELSE EndJob("parked") /\ UNCHANGED <<envs, ci>>
     /\ UNCHANGED <<approved, specOk, pr, ciRetried, upToDate, ownerLane, ownerOk,
@@ -390,16 +391,20 @@ SlotGrant ==
                    envs, cnt, mrec, breach>>
 
 \* Ready for a branch update: either the slot holder before merging, or a
-\* ticket in ci recovering from Baseline whose head is behind main. Waiting
-\* tickets in queued/owner never update.
+\* ticket in ci whose head is behind main and has no result to judge: after
+\* Baseline, a first failure, or a CI error (GitHub starts no CI for a PR that
+\* conflicts with main). Waiting tickets in queued/owner never update.
 NeedsUpdate ==
     /\ pr = "open" /\ ~upToDate
     /\ \/ phase = "merge" /\ ci = "pass" /\ revOk /\ OwnerDone
        \/ phase = "ci" /\ ci = "none"
        \/ phase = "ci" /\ ci = "fail" /\ ~ciRetried
+       \/ phase = "ci" /\ ci = "error" /\ envs < MaxEnv
 
 \* Bring main into the PR: a new head with the same own diff, so the review
 \* stands, and CI runs again. GitHub may dismiss the owner's approval.
+\* After a CI error the new run costs an environment retry, as CiEnv's does:
+\* uncharged, errors and a moving main could repeat for ever.
 UpdateBranch ==
     /\ NeedsUpdate
     /\ HaltGates => ~halted
@@ -407,11 +412,12 @@ UpdateBranch ==
     /\ \/ /\ upToDate' = TRUE /\ NewHead /\ pinned' = FALSE
           /\ ownerOk' \in {ownerOk, FALSE}
           /\ Go("ci", slot)
+          /\ envs' = IF ci = "error" THEN envs + 1 ELSE envs
           /\ UNCHANGED work
        \/ /\ Rework  \* a conflict: a build resolves it
-          /\ UNCHANGED <<upToDate, ci, ciRetried, pinned, ownerOk>>
-    /\ UNCHANGED <<approved, specOk, pr, ownerLane, revOk, revAt, halted, envs,
-                   cnt, mrec>>
+          /\ UNCHANGED <<upToDate, ci, ciRetried, pinned, ownerOk, envs>>
+    /\ UNCHANGED <<approved, specOk, pr, ownerLane, revOk, revAt, halted, cnt,
+                   mrec>>
 
 \* GitHub fails to update the branch for a reason the factory does not model.
 \* That is an environment failure: try again on that budget, then park.

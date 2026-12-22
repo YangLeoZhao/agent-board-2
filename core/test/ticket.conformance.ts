@@ -203,6 +203,18 @@ const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = 
     impl: { ...T, CiEnv: (s) => { const n = T.CiEnv({ ...s, maxEnv: s.maxWork }); return n && { ...n, maxEnv: s.maxEnv }; } },
   },
   {
+    name: "UpdateBranch that leaves a CI error on a behind head alone",
+    action: "UpdateBranch",
+    config: budgets,
+    impl: { ...T, UpdateBranch: (s, o) => (s.ci === "error" ? null : T.UpdateBranch(s, o)) },
+  },
+  {
+    name: "UpdateBranch that does not charge the new run after a CI error",
+    action: "UpdateBranch",
+    config: budgets,
+    impl: { ...T, UpdateBranch: (s, o) => { const n = T.UpdateBranch(s, o); return n && { ...n, envs: s.envs }; } },
+  },
+  {
     name: "MergeError that sets envs to 1",
     action: "MergeError",
     config: budgets,
