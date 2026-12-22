@@ -12,7 +12,7 @@ import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
-import { fillTemplate, NOTE_MAX, runAgent } from "./agent.ts";
+import { bashName, fillTemplate, NOTE_MAX, runAgent } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
@@ -233,6 +233,34 @@ describe("runAgent", () => {
   } satisfies Sandbox, ["agent"], fill, "t", 1000);
   const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
   const line = (over: object = {}) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "r", num_turns: 5, usage, ...over });
+
+  test("records only allowlisted Bash command categories from stream-json", async () => {
+    expect(bashName("npm ci && npm test")).toBe("npm-ci+npm-test");
+    expect(bashName("npm install")).toBe("npm-install");
+    expect(bashName("npx tsc --noEmit; scripts/tlc.sh")).toBe("tsc+tlc");
+    expect(bashName("npx vitest run server/metrics.test.ts")).toBe("vitest");
+    expect(bashName("npx vitest run server/sim/sim.test.ts")).toBe("simulation");
+    expect(bashName("scripts/text-budget.sh")).toBe("text-budget");
+    expect(bashName("cat $HOME/private-token")).toBe("bash-other");
+    const events = [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Bash", input: { command: "npm ci" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "secret output is ignored" }] } },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\n";
+    const seen: Array<[string, number]> = [];
+    const sandbox = {
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: async (_argv, opts) => {
+        opts.onStdout?.(Buffer.from(events.slice(0, 17)));
+        opts.onStdout?.(Buffer.from(events.slice(17)));
+        return { code: 0, timedOut: false, stdout: line() };
+      },
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox;
+    await runAgent(sandbox, ["agent"], fill, "t", 1000, (name, ms) => seen.push([name, ms]));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![0]).toBe("npm-ci");
+    expect(seen[0]![1]).toBeGreaterThanOrEqual(0);
+  });
 
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
     expect((await ran({ code: 0, timedOut: false, stdout: line() })).ok).toBe(true);
