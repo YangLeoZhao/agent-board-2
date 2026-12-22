@@ -1,7 +1,7 @@
 // GitHub App authentication: RS256 JWTs and cached installation access tokens
 // over `fetch`, with a 60-second per-request deadline (core/ports.ts).
 
-import { createPrivateKey, sign } from "node:crypto";
+import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import type { Clock } from "../../core/ports.ts";
 import type { GitHubGrant } from "../../core/types.ts";
 
@@ -48,11 +48,12 @@ export class GitHubApiError extends Error {
 const b64url = (data: string | Buffer): string => Buffer.from(data).toString("base64url");
 
 // RS256 App JWT: backdated 60s against clock skew, valid for 9 minutes (under GitHub's 10-minute cap).
-export function signAppJwt(appId: string, privateKeyPem: string, nowS: number): string {
+export function signAppJwt(appId: string, privateKey: string | KeyObject, nowS: number): string {
   const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const payload = b64url(JSON.stringify({ iat: nowS - 60, exp: nowS + 540, iss: appId }));
   const unsigned = `${header}.${payload}`;
-  const sig = sign("sha256", Buffer.from(unsigned), createPrivateKey(privateKeyPem));
+  const key = typeof privateKey === "string" ? createPrivateKey(privateKey) : privateKey;
+  const sig = sign("sha256", Buffer.from(unsigned), key);
   return `${unsigned}.${b64url(sig)}`;
 }
 
@@ -70,6 +71,7 @@ export class AppAuth {
   private readonly fetchFn: typeof fetch;
   private cached: { token: string; expiresAt: number } | null = null;
   private inflight: Promise<string> | null = null;
+  private parsedKey: { pem: string; key: KeyObject } | null = null;
 
   constructor(creds: AppCredentials, opts: AuthOptions) {
     this.creds = creds;
@@ -99,11 +101,20 @@ export class AppAuth {
     return this.inflight;
   }
 
+  private async signingKey(): Promise<KeyObject> {
+    const src = this.creds.privateKeyPem;
+    const pem = typeof src === "string" ? src : await src();
+    if (this.parsedKey === null || this.parsedKey.pem !== pem) {
+      const key = createPrivateKey(pem);
+      this.parsedKey = { pem, key };
+    }
+    return this.parsedKey.key;
+  }
+
   // Mints a fresh installation token (optionally scoped to repositories/permissions).
   async mint(scope?: TokenScope): Promise<GitHubGrant> {
     const nowS = Math.floor(this.clock.now() / 1000);
-    const pem = this.creds.privateKeyPem;
-    const jwt = signAppJwt(this.creds.appId, typeof pem === "string" ? pem : await pem(), nowS);
+    const jwt = signAppJwt(this.creds.appId, await this.signingKey(), nowS);
     const path = `/app/installations/${encodeURIComponent(this.creds.installationId)}/access_tokens`;
     const res = await this.raw("POST", path, jwt, scope);
     if (res.status !== 201) throw new GitHubApiError("POST", path, res.status);
