@@ -36,14 +36,7 @@ export interface CiEvaluation {
   readonly failingSuites: number[];
 }
 
-const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
-const ERROR_CONCLUSIONS = new Set([
-  "timed_out",
-  "cancelled",
-  "startup_failure",
-  "stale",
-  "action_required",
-]);
+export const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
 interface Entry {
   readonly id: number;
@@ -63,7 +56,6 @@ function classifyCheckRun(c: GitHubCheckRun): ObservedCiState {
   if (c.status !== "completed") return "pending";
   if (c.conclusion === "failure") return "fail";
   if (c.conclusion !== null && PASS_CONCLUSIONS.has(c.conclusion)) return "pass";
-  if (c.conclusion !== null && ERROR_CONCLUSIONS.has(c.conclusion)) return "error";
   return "error";
 }
 

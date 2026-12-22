@@ -10,7 +10,12 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-TMPDIR=$tmp node_modules/.bin/vitest run --maxWorkers=100% "$@"
+if [[ ${1-} == related ]]; then
+  shift
+  TMPDIR=$tmp node_modules/.bin/vitest related --maxWorkers=100% "$@"
+else
+  TMPDIR=$tmp node_modules/.bin/vitest run --maxWorkers=100% "$@"
+fi
 status=$?
 left=$(ls -A "$tmp")
 if [[ -n $left ]]; then

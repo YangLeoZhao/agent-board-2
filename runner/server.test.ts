@@ -98,6 +98,14 @@ describe("HttpServer's status codes", () => {
     expect(await (await serving(204)).lease({ limited: false, config_hash: "c" })).toBeNull();
   });
 
+  test.each([
+    [1, "runner protocol mismatch: runner=1 server=2"],
+    [null, "runner protocol mismatch: runner=unknown server=2"],
+  ])("a 409 for a protocol mismatch with runner_protocol %j gives both protocols as its reason", async (runner_protocol, reason) => {
+    const s = await serving(409, { error: "runner protocol mismatch", runner_protocol, server_protocol: 2 });
+    await expect(s.lease({ limited: false, config_hash: "c" })).rejects.toMatchObject({ status: 409, reason });
+  });
+
   test.each([500, 401, 404])("a %i is no answer, even with a body that reads as one", async (status) => {
     const s = await serving(status, { accepted: true, live: true, github: null });
     await expect(s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false } }))
