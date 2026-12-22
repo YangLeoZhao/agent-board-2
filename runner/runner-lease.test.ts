@@ -385,7 +385,7 @@ describe("local sandbox under RUNNER_SANDBOX=lima", () => {
     expect(await runJob(jobDeps(w, grant, l, new AbortController().signal))).toMatchObject({ failed_step: null });
   }), T);
 
-  const RUNNER_TEST_FILES = ["runner.test.ts", "runner-account.test.ts", "runner-lease.test.ts"] as const;
+  const RUNNER_TEST_FILES = ["runner.test.ts", "runner-account.test.ts", "runner-account-probe.test.ts", "runner-lease.test.ts"] as const;
 
   test("no test in runner.test.ts makes LocalSandboxes but through the helper, or hands a host path to dump_job", () => {
     const testSrcs = RUNNER_TEST_FILES.map((f) => readFileSync(new URL(`./${f}`, import.meta.url), "utf8"));
