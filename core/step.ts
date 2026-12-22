@@ -286,7 +286,6 @@ interface Extra {
   readonly merge_sha?: Sha;
   readonly runs?: readonly number[];
   readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
-  readonly haltReason?: HaltReason;
   readonly edit?: { readonly title: string; readonly body: string };
 }
 
@@ -362,7 +361,7 @@ class Ctx {
     const before = this.snap(t0, job0);
     const s1 = callTicket(action, abstract(t0, this.factory, job0), args);
     if (s1 === null) return false;
-    this.halt(s1.halted, x.haltReason ?? "baseline");
+    this.halt(s1.halted, "baseline");
     let t = writeBack(t0, s1);
     t = this.concrete(action, t0, t, s1, args, x);
     t = this.normalize(action, t0, t);
@@ -427,7 +426,7 @@ class Ctx {
     const redMain = (mainSha: Sha | null = this.factory.main_sha, upToDate = true) =>
       this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
-      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
+      head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha, s1.upToDate),
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
@@ -661,7 +660,7 @@ function settle(c: Ctx, id: TicketId): void {
     }
     if (choice === undefined) {
       if (c.factory.baseline === "red" && T.Baseline(abstract(t, c.factory, c.jobOf(t))) !== null) {
-        c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+        c.ticketAction(id, "Baseline");
         continue;
       }
       return;
@@ -697,7 +696,7 @@ function settle(c: Ctx, id: TicketId): void {
         if (f.baseline === "green") {
           c.ticketAction(id, "CiBlame");
         } else {
-          c.ticketAction(id, "Baseline", [], { haltReason: "baseline" });
+          c.ticketAction(id, "Baseline");
           taintPendingCi(c);
         }
         break;
