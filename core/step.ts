@@ -425,7 +425,6 @@ class Ctx {
       this.factory.baseline === "red" && (this.factory.baseline_sha === mainSha || !upToDate);
     const newHead = (sha: Sha, fp: Hash | null): Partial<TicketRow> => ({
       head_sha: sha, diff_fp: fp, ci_since: ts, ci_seen: null, ci_red: redMain(x.main_sha ?? this.factory.main_sha, s1.upToDate),
-      rev_fp: null, rev_job_id: null, pinned_sha: null,
     });
     const rerun = (r: TicketRow): TicketRow => {
       this.emit("RerunCi", r.id, { ticket: r.id, sha: r.head_sha!, runs: [...(r.ci_seen ?? [])] });
@@ -437,11 +436,10 @@ class Ctx {
         if (t0.pr === "closed") {
           t = {
             ...t, pr_number: null, head_sha: null, diff_fp: null, owner_reviews: null, observed_at: null,
-            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, pinned_sha: null, merge_sha: null,
+            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, merge_sha: null,
           };
         }
         if (t0.pr === "closed" || t0.branch === null) t = { ...t, pr_gen: t.pr_gen + 1, branch: `factory/T${t.id}-${t.pr_gen + 1}` };
-        t = { ...t, rev_fp: null, rev_job_id: null };
         break;
       }
       case "Edit": {
@@ -455,9 +453,6 @@ class Ctx {
         break;
       case "BuildPush":
         t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null) };
-        break;
-      case "ReviewApprove":
-        if (s1.revOk && !t0.rev_ok) t = { ...t, rev_fp: t.diff_fp, rev_job_id: t0.job_id };
         break;
       case "CIDone":
         if (x.runs !== undefined) t = { ...t, ci_seen: [...x.runs] };
@@ -483,20 +478,16 @@ class Ctx {
         break;
       case "UpdateBranch":
         if (args[0] !== "conflict") {
-          t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null), rev_fp: t0.rev_fp, rev_job_id: t0.rev_job_id };
+          t = { ...t, ...newHead(x.head_sha!, x.diff_fp ?? null) };
         } else {
           t = { ...t, ci_red: false };
         }
         break;
       case "RequestMerge":
-        t = { ...t, pinned_sha: t.head_sha, effect_id: this.emit("MergePr", t.id, { ticket: t.id, pr: t.pr_number!, sha: t.head_sha!, method: this.cfg.repo.merge_method }) };
+        t = { ...t, effect_id: this.emit("MergePr", t.id, { ticket: t.id, pr: t.pr_number!, sha: t.head_sha!, method: this.cfg.repo.merge_method }) };
         break;
       case "MergeOk":
         t = { ...t, merge_sha: x.merge_sha! };
-        break;
-      case "MergeRefused":
-      case "MergeError":
-        t = { ...t, pinned_sha: null };
         break;
       case "OtherPush":
         if (x.reading?.action === "OtherPush") t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp) };
@@ -829,8 +820,8 @@ function apply(c: Ctx): void {
         max_work: 0, max_env: 0, work_used: 0, env_used: 0,
         pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
         owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
-        ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0, rev_fp: null,
-        rev_job_id: null, pinned: false, pinned_sha: null, merge_sha: null, merge_rec: null,
+        ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0,
+        pinned: false, merge_sha: null, merge_rec: null,
       };
       return;
     }

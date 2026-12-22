@@ -213,10 +213,7 @@ export interface TicketRow {
   ci_seen: number[] | null; // check-run ids
   rev_ok: boolean;
   rev_at: number;
-  rev_fp: Hash | null;
-  rev_job_id: JobId | null;
   pinned: boolean;
-  pinned_sha: Sha | null;
   merge_sha: Sha | null;
   merge_rec: MergeRec | null;
 }
