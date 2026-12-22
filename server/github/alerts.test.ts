@@ -25,6 +25,7 @@ class MockIssuesServer {
   issues: MockIssue[] = [];
   nextNumber = 10;
   paginateOpenIssues = false;
+  goneIssues = new Set<number>(); // answer 410 Gone for these issue numbers
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -84,6 +85,7 @@ class MockIssuesServer {
     const issueMatch = /^\/repos\/owner\/alerts\/issues\/(\d+)$/.exec(url);
     if (issueMatch) {
       const num = Number(issueMatch[1]);
+      if (this.goneIssues.has(num)) return send(410, { message: "gone" });
       const issue = this.issues.find((i) => i.number === num);
       if (!issue) return send(404, { message: "not found" });
       if (req.method === "GET") return send(200, { number: issue.number, title: issue.title, state: issue.state });
@@ -246,6 +248,14 @@ describe("GitHubAlerts (issue #24)", () => {
 
     // Deleted/missing alert issue (404) is treated as closed so the sweep stops retrying.
     expect(await alerts.isClosed(9999)).toBe(true);
+  });
+
+  test("isClosed returns true when GitHub answers 410 for the issue", async () => {
+    const { alerts, mock } = await makeAlerts();
+    const { issue_number } = await alerts.notify(sampleFault());
+    expect(await alerts.isClosed(issue_number!)).toBe(false);
+    mock.goneIssues.add(issue_number!);
+    expect(await alerts.isClosed(issue_number!)).toBe(true);
   });
 
   test("end-to-end: parking opens one alert, repeats at 15 min, stops on GitHub issue close within 60s, and unacked resolution closes its own issue (S7)", async () => {
