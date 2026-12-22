@@ -1,7 +1,7 @@
-// Planted bugs split across plants.test.ts, plants-2.test.ts, and plants-3.test.ts so CI
+// Planted bugs split across plants.test.ts and plants-2..5.test.ts so CI
 // shards and local workers run them side by side (#248). Same plants, same budgets, same checks.
 import { describe, expect, it } from "vitest";
-import { FAILURE, PLANTS, registerPlantsGroup, sim, withPlanted } from "./plants-harness.ts";
+import { FAILURE, PLANTS, PLANTS_GROUPS, registerPlantsGroup, sim, withPlanted } from "./plants-harness.ts";
 import { runSeed } from "./world.ts";
 
 registerPlantsGroup(0);
@@ -20,8 +20,11 @@ describe("planted bugs (action count)", () => {
     });
   }, 300_000);
 
-  it("covers every plant across the three plant test files", () => {
-    const count = [0, 1, 2].reduce((sum, g) => sum + PLANTS.filter((_, i) => i % 3 === g).length, 0);
+  it("covers every plant across the plant test files", () => {
+    const count = Array.from({ length: PLANTS_GROUPS }, (_, g) => g).reduce(
+      (sum, g) => sum + PLANTS.filter((_, i) => i % PLANTS_GROUPS === g).length,
+      0,
+    );
     expect(count).toBe(PLANTS.length);
   });
 });
