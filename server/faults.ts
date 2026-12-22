@@ -319,15 +319,17 @@ export type FaultEvent =
 // subject; one that the owner acknowledged is not raised again for the same start.
 export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): FaultEvent[] {
   const out: FaultEvent[] = [];
+  const acked = new Set<FaultId>(); // resolved here by acknowledgement: no longer open for a new start (#292)
   for (const f of v.faults) {
     if (f.resolved_seq !== null) continue;
     const ended = CONDITIONS[f.class].ended;
     if (ended === "ack" ? f.acked_seq !== null : ended(f, v)) out.push({ kind: "FaultResolved", payload: { fault: f.id } });
+    if (ended === "ack" && f.acked_seq !== null) acked.add(f.id);
   }
   const raised = new Set<string>();
   for (const [cls, c] of Object.entries(CONDITIONS) as [FaultClass, Condition][]) {
     for (const k of c.raise(v, now, timers)) {
-      if (!fresh(cls, k, v.faults) || raised.has(`${cls} ${k.subject}`)) continue;
+      if (!fresh(cls, k, v.faults, acked) || raised.has(`${cls} ${k.subject}`)) continue;
       raised.add(`${cls} ${k.subject}`);
       out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });
     }
@@ -336,9 +338,9 @@ export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): Fault
 }
 
 // None open for its class and subject, and none raised since its start (one acknowledged is not raised again).
-function fresh(cls: FaultClass, k: Candidate, faults: readonly FaultRow[]): boolean {
+function fresh(cls: FaultClass, k: Candidate, faults: readonly FaultRow[], resolving: ReadonlySet<FaultId> = new Set()): boolean {
   const same = faults.filter((f) => f.class === cls && f.subject === k.subject);
-  return !same.some((f) => f.resolved_seq === null) && !same.some((f) => k.since !== undefined && f.raised_seq > k.since);
+  return !same.some((f) => f.resolved_seq === null && !resolving.has(f.id)) && !same.some((f) => k.since !== undefined && f.raised_seq > k.since);
 }
 
 // The tripwire alone, run as each event from outside is applied (server/do.ts submit), so that the

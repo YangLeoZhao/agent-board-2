@@ -70,6 +70,19 @@ describe("slow-query (#292)", () => {
     expect(slowFaults(w)[1]).toMatchObject({ resolved_seq: null, detail: { ms: SLOW_QUERY_MS + 100 } });
   });
 
+  test("a slow call measured between the acknowledgement and the sweep that resolves the fault raises a new one in that sweep (review round 1)", async () => {
+    const { w, slow } = await world();
+    slow.ms = SLOW_QUERY_MS;
+    await w.alarm();
+    await w.alarm();
+    const [f] = slowFaults(w);
+    slow.ms = SLOW_QUERY_MS + 1;
+    await w.alarm(); // measured after this sweep, while the first is open
+    await w.send("FaultAcked", { fault: f!.id }, "owner:leo");
+    await w.alarm(); // resolves the first and raises the second
+    expect(slowFaults(w).map((x) => [x.resolved_seq === null, x.detail.ms])).toEqual([[false, SLOW_QUERY_MS], [true, SLOW_QUERY_MS + 1]]);
+  });
+
   test("the alert's statement text carries no parameter values, and says how to stop the reminders", async () => {
     const { w, slow } = await world();
     slow.ms = 750;
@@ -150,6 +163,9 @@ describe("timedSql (#292)", () => {
   test("the statement text: literals become ?, spaces collapse, cut to STATEMENT_MAX", () => {
     expect(statementText("SELECT *\n  FROM runners WHERE token_hash = 'secret''s' AND id = 42 AND x > 1.5")).toBe("SELECT * FROM runners WHERE token_hash = ? AND id = ? AND x > ?");
     expect(statementText("SELECT t2.a FROM t2")).toBe("SELECT t2.a FROM t2");
+    // review round 1: hex, blobs, exponents, double-quoted text, comments, and an unclosed quote show nothing
+    expect(statementText(`SELECT 0xDEADBEEF, X'C0FFEE', 1e+10, .5, "s3cret" -- note: hunter2\nFROM t /* pin 9876 */ WHERE a = 'open`))
+      .toBe("SELECT ?, ?, ?, ?, ? FROM t WHERE a = ?");
     expect(statementText(`SELECT ${"x, ".repeat(200)}y`)).toHaveLength(STATEMENT_MAX);
   });
 });

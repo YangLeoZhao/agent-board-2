@@ -124,11 +124,18 @@ export function durableSql(storage: DurableStorage): Sql {
   };
 }
 
-// The text of a statement as it is shown (#292): its literals replaced by `?`, so that neither a
-// parameter nor a value written into the text appears, its spaces collapsed, cut to STATEMENT_MAX.
+// The text of a statement as it is shown (#292): its comments dropped and its literals replaced by `?`
+// (quoted text, blobs, and numbers in any form), so that neither a parameter nor a value written into
+// the text appears; its spaces collapsed; cut to STATEMENT_MAX.
 export const STATEMENT_MAX = 200;
 export const statementText = (query: string): string =>
-  query.replace(/'(?:[^']|'')*'/g, "?").replace(/\b\d+(?:\.\d+)?\b/g, "?").replace(/\s+/g, " ").trim().slice(0, STATEMENT_MAX);
+  query
+    .replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (m) => (m[0] === "'" || m[0] === '"' ? "?" : " "))
+    .replace(/\b[xX]\?/g, "?")
+    .replace(/(?<![\w$])\.?\d(?:[eE][+-]\d|[\w.])*/g, "?")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, STATEMENT_MAX);
 
 // The costliest calls since the last `take`: the one that took longest, and the one that read most rows.
 export interface DbCalls {
