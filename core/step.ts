@@ -750,6 +750,10 @@ function openTicket(c: Ctx, pr: number): TicketRow {
   return t;
 }
 
+function staleRead(o: Observation, before: Sha | null, after: Sha, main: string): boolean {
+  return o.head_sha === before && o.head_sha !== after && !prClosed(o, main);
+}
+
 // How long after a BuildPush a PR observation still on the pre-push head is treated as
 // GitHub read-after-write lag; after this window, a real rollback to the old head counts as OtherPush.
 export const PUSH_LAG_MS = 120_000;
@@ -759,7 +763,7 @@ export const PUSH_LAG_MS = 120_000;
 function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
   if (t.pr !== "open" || t.observed_at !== null || t.head_sha === null || t.ci_since === null) return false;
   if (c.e.ts - t.ci_since >= PUSH_LAG_MS) return false;
-  if (prClosed(o, c.cfg.repo.main) || o.head_sha === t.head_sha) return false;
+  const after = t.head_sha;
   return Object.values(c.jobs).some(
     (j) =>
       j.ticket_id === t.id &&
@@ -767,8 +771,8 @@ function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
       j.outcome === "pushed" &&
       j.result !== null &&
       "pushed" in j.result &&
-      j.result.pushed === t.head_sha &&
-      j.head_at_lease === o.head_sha,
+      j.result.pushed === after &&
+      staleRead(o, j.head_at_lease, after, c.cfg.repo.main),
   );
 }
 
@@ -965,9 +969,8 @@ function apply(c: Ctx): void {
         o !== null &&
         t.pr === "open" &&
         o.pr_number === t.pr_number &&
-        o.head_sha === t.head_sha &&
         !matched &&
-        !prClosed(o, c.cfg.repo.main);
+        staleRead(o, t.head_sha, pushed, c.cfg.repo.main);
       const x: Extra =
         m.action === "BuildPush"
           ? {
@@ -1059,9 +1062,7 @@ function apply(c: Ctx): void {
         may &&
         e.payload.outcome === "updated" &&
         e.payload.sha !== null &&
-        o.head_sha === t0.head_sha &&
-        o.head_sha !== e.payload.sha &&
-        !prClosed(o, c.cfg.repo.main);
+        staleRead(o, t0.head_sha, e.payload.sha, c.cfg.repo.main);
       // An answer whose action is no longer enabled, or whose update changed the diff, is a plain reading.
       // A diff nobody could fingerprint (truncated, or unverified: #195) is never the same diff.
       if (may && e.payload.outcome === "updated" && !lagging && o.diff_fp !== null && o.diff_fp === t.diff_fp) {
