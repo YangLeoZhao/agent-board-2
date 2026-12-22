@@ -1,0 +1,190 @@
+// GET /metrics: the last 24 hours of the factory's work, computed from the event log on
+// every call (design §11). Nothing is stored. This is the pure part: the timelines of the
+// tickets with an event in the window in, plain JSON out; the window's end is passed in.
+import type { Seq, TicketId, Ts } from "../core/types.ts";
+
+export const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+// One event of a ticket's timeline, as the route reads it.
+export interface MetricsEvent {
+  readonly seq: Seq;
+  readonly ts: Ts;
+  readonly ticket_id: TicketId;
+  readonly kind: string;
+  readonly actor: string;
+  readonly actions: readonly string[];
+  readonly phase: string | null; // from `ticket_after`: null keeps the phase before
+  readonly park_reason: string | null; // from `ticket_after`
+  readonly title: string | null; // from a TicketCreated payload
+}
+
+export const STATES = ["waiting_runner", "job_running", "ci", "owner", "slot", "other"] as const;
+export type State = (typeof STATES)[number];
+export type Times = Record<State, number>;
+
+// Reworks by cause, named as the job causes are (jobs.cause), and environment failures by action.
+export const REWORKS = ["review-changes", "build-failed", "no-change", "ci-failed", "conflict"] as const;
+export const ENV_FAILURES = ["BuildEnvFail", "ReviewEnvFail", "Expire"] as const;
+export interface Counts {
+  reworks: Record<(typeof REWORKS)[number], number>;
+  env_failures: Record<(typeof ENV_FAILURES)[number], number>;
+  ci_runs: number; // times the phase became `ci`
+}
+
+export interface Spread {
+  readonly median_ms: number | null;
+  readonly max_ms: number | null;
+  readonly n: number;
+}
+
+export interface TicketMetrics {
+  readonly id: TicketId;
+  readonly title: string | null;
+  readonly outcome: "merged" | "parked" | "in_flight";
+  readonly cycle_ms: number | null;
+  readonly time: Times;
+  readonly counts: Counts;
+}
+
+export interface Metrics {
+  readonly window: { readonly from: Ts; readonly to: Ts };
+  readonly counts: { readonly merged: number; readonly parked: Record<string, number>; readonly in_flight: number };
+  readonly merged: { readonly cycle: Spread; readonly time: Record<State, Spread> };
+  readonly totals: {
+    readonly reworks: Counts["reworks"];
+    readonly env_failures: Counts["env_failures"];
+    readonly ci_runs: { readonly total: number; readonly per_merge: number | null };
+    readonly unattended_merges: number;
+  };
+  readonly tickets: readonly TicketMetrics[];
+}
+
+function stateOf(phase: string | null, leased: boolean): State {
+  if (leased) return "job_running";
+  switch (phase) {
+    case "build": case "review": return "waiting_runner";
+    case "ci": return "ci";
+    case "owner": case "hold": return "owner";
+    case "queued": case "merge": case "merging": return "slot";
+    default: return "other";
+  }
+}
+
+const zeroTimes = (): Times => ({ waiting_runner: 0, job_running: 0, ci: 0, owner: 0, slot: 0, other: 0 });
+const zeroCounts = (): Counts => ({
+  reworks: { "review-changes": 0, "build-failed": 0, "no-change": 0, "ci-failed": 0, conflict: 0 },
+  env_failures: { BuildEnvFail: 0, ReviewEnvFail: 0, Expire: 0 },
+  ci_runs: 0,
+});
+
+const REWORK_OF: Readonly<Record<string, (typeof REWORKS)[number]>> = {
+  ReviewChanges: "review-changes", BuildFail: "build-failed", BuildNoChange: "no-change", CiBlame: "ci-failed",
+};
+
+// The reworks and environment failures one event's actions count for. `UpdateBranch` is one action for a
+// clean update and a conflict (spec/Ticket.tla): a conflict reworks, so the ticket is in `build` after it,
+// or parked on its work budget; a clean update leaves it in `ci`.
+function tally(c: Counts, e: MetricsEvent): void {
+  for (const a of e.actions) {
+    const r = REWORK_OF[a];
+    if (r !== undefined) c.reworks[r]++;
+    if (a === "UpdateBranch" && (e.phase === "build" || (e.phase === "parked" && e.park_reason === "budget-work"))) c.reworks.conflict++;
+    if ((ENV_FAILURES as readonly string[]).includes(a)) c.env_failures[a as (typeof ENV_FAILURES)[number]]++;
+  }
+}
+
+interface Walked {
+  readonly row: TicketMetrics;
+  readonly merged_at: Ts | null;
+  readonly parked_at: Ts | null;
+  readonly park_reason: string | null;
+  readonly unattended: boolean;
+}
+
+// One ticket's whole timeline. Each interval between two consecutive events goes to the state the ticket
+// was in after the earlier one, from its first approval (or its first event, if it has none) to its merge
+// (or its last event). A merged ticket's cycle time is the sum of those intervals, so the times per state
+// add up to it exactly; with a clock that never goes back it is MergeOk's ts less the first Approve's.
+function walk(es: readonly MetricsEvent[], from: Ts, window: Counts): Walked {
+  const start = Math.max(0, es.findIndex((e) => e.actions.includes("Approve")));
+  const mergeAt = es.findIndex((e) => e.actions.includes("MergeOk"));
+  const end = mergeAt < 0 ? es.length - 1 : mergeAt;
+  const time = zeroTimes();
+  const counts = zeroCounts();
+  let phase: string | null = null;
+  let leased = false;
+  let parked_at: Ts | null = null;
+  let park_reason: string | null = null;
+  let title: string | null = null;
+  for (const [i, e] of es.entries()) {
+    const before = phase;
+    for (const a of e.actions) {
+      if (a === "Lease") leased = true;
+      if (a === "Deliver" || a === "Expire" || a === "Cancel") leased = false;
+    }
+    if (e.phase !== null) phase = e.phase;
+    if (phase === "ci" && before !== "ci") counts.ci_runs++;
+    if (phase === "parked" && before !== "parked") [parked_at, park_reason] = [e.ts, e.park_reason];
+    if (e.kind === "TicketCreated" && title === null) title = e.title;
+    tally(counts, e);
+    if (e.ts >= from) tally(window, e);
+    if (i >= start && i < end) time[stateOf(phase, leased)] += Math.max(0, es[i + 1]!.ts - e.ts);
+  }
+  const outcome = phase === "merged" ? "merged" : phase === "parked" ? "parked" : "in_flight";
+  const cycle_ms = outcome === "merged" ? STATES.reduce((s, k) => s + time[k], 0) : null;
+  // Unattended: the owner's only events up to the merge are the ticket's creation and its approvals.
+  const unattended = mergeAt >= 0 &&
+    es.slice(0, mergeAt + 1).every((e) => !e.actor.startsWith("owner:") || e.kind === "TicketCreated" || e.kind === "Approved");
+  return {
+    row: { id: es[0]!.ticket_id, title, outcome, cycle_ms, time, counts },
+    merged_at: outcome === "merged" && mergeAt >= 0 ? es[mergeAt]!.ts : null,
+    parked_at: outcome === "parked" ? parked_at : null,
+    park_reason,
+    unattended,
+  };
+}
+
+function spread(values: readonly number[]): Spread {
+  if (values.length === 0) return { median_ms: null, max_ms: null, n: 0 };
+  const v = [...values].sort((a, b) => a - b);
+  const mid = v.length >> 1;
+  return { median_ms: v.length % 2 === 1 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2, max_ms: v.at(-1)!, n: v.length };
+}
+
+// The tickets with an event in [to - WINDOW_MS, ...], each with its whole timeline. Counts and the merged
+// tickets' spreads are of tickets merged or parked in the window; `totals` of the actions in the window.
+export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
+  const from = to - WINDOW_MS;
+  const byTicket = new Map<TicketId, MetricsEvent[]>();
+  for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
+    const es = byTicket.get(e.ticket_id) ?? [];
+    es.push(e);
+    byTicket.set(e.ticket_id, es);
+  }
+  const window = zeroCounts();
+  const walked = [...byTicket.values()]
+    .filter((es) => es.some((e) => e.ts >= from))
+    .map((es) => walk(es, from, window))
+    .sort((a, b) => a.row.id - b.row.id);
+  const merged = walked.filter((w) => w.merged_at !== null && w.merged_at >= from);
+  const parked: Record<string, number> = {};
+  for (const w of walked) {
+    if (w.parked_at !== null && w.parked_at >= from) parked[w.park_reason ?? "unknown"] = (parked[w.park_reason ?? "unknown"] ?? 0) + 1;
+  }
+  const ciRuns = merged.reduce((s, w) => s + w.row.counts.ci_runs, 0);
+  return {
+    window: { from, to },
+    counts: { merged: merged.length, parked, in_flight: walked.filter((w) => w.row.outcome === "in_flight").length },
+    merged: {
+      cycle: spread(merged.map((w) => w.row.cycle_ms!)),
+      time: Object.fromEntries(STATES.map((k) => [k, spread(merged.map((w) => w.row.time[k]))])) as Record<State, Spread>,
+    },
+    totals: {
+      reworks: window.reworks,
+      env_failures: window.env_failures,
+      ci_runs: { total: ciRuns, per_merge: merged.length === 0 ? null : ciRuns / merged.length },
+      unattended_merges: merged.filter((w) => w.unattended).length,
+    },
+    tickets: walked.map((w) => w.row),
+  };
+}
