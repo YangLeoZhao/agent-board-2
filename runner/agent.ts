@@ -92,8 +92,12 @@ export async function runAgent(
   };
 }
 
+export const TIMING_LINE_MAX = 64 * 1024;
+export const TIMING_PENDING_MAX = 128;
+
 class CommandTimings {
   private text = "";
+  private dropping = false;
   private readonly started = new Map<string, { at: number; name: string }>();
   private readonly emit: (name: string, ms: number) => void;
 
@@ -102,15 +106,38 @@ class CommandTimings {
   }
 
   push(chunk: Buffer): void {
-    this.text += chunk.toString("utf8");
-    const lines = this.text.split("\n");
-    this.text = lines.pop()!;
-    for (const line of lines) this.line(line);
+    let part = chunk.toString("utf8");
+    for (;;) {
+      const nl = part.indexOf("\n");
+      if (nl === -1) {
+        if (!this.dropping) {
+          if (this.text.length + part.length > TIMING_LINE_MAX) {
+            this.text = "";
+            this.dropping = true;
+          } else {
+            this.text += part;
+          }
+        }
+        return;
+      }
+      const head = part.slice(0, nl);
+      part = part.slice(nl + 1);
+      if (this.dropping) {
+        this.dropping = false;
+        this.text = "";
+        continue;
+      }
+      if (this.text.length + head.length <= TIMING_LINE_MAX) {
+        this.line(this.text + head);
+      }
+      this.text = "";
+    }
   }
 
   flush(): void {
-    if (this.text !== "") this.line(this.text);
+    if (!this.dropping && this.text !== "") this.line(this.text);
     this.text = "";
+    this.dropping = false;
   }
 
   private line(line: string): void {
@@ -130,14 +157,18 @@ class CommandTimings {
         const id = item["id"];
         const input = item["input"];
         if (typeof id === "string" && isRecord(input) && typeof input["command"] === "string") {
-          this.started.set(id, { at: Date.now(), name: bashName(input["command"]) });
+          if (!this.started.has(id) && this.started.size >= TIMING_PENDING_MAX) {
+            const oldest = this.started.keys().next().value;
+            if (oldest !== undefined) this.started.delete(oldest);
+          }
+          this.started.set(id, { at: performance.now(), name: bashName(input["command"]) });
         }
       }
       if (event["type"] === "user" && item["type"] === "tool_result" && typeof item["tool_use_id"] === "string") {
         const start = this.started.get(item["tool_use_id"]);
         if (start === undefined) continue;
         this.started.delete(item["tool_use_id"]);
-        this.emit(start.name, Math.max(0, Date.now() - start.at));
+        this.emit(start.name, Math.round(Math.max(0, performance.now() - start.at)));
       }
     }
   }

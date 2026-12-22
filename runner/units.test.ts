@@ -12,7 +12,7 @@ import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
-import { bashName, fillTemplate, NOTE_MAX, runAgent } from "./agent.ts";
+import { bashName, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
@@ -256,10 +256,51 @@ describe("runAgent", () => {
       },
       copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
     } satisfies Sandbox;
-    await runAgent(sandbox, ["agent"], fill, "t", 1000, (name, ms) => seen.push([name, ms]));
+    const out = await runAgent(sandbox, ["agent"], fill, "t", 1000, (name, ms) => seen.push([name, ms]));
+    expect(out.ok).toBe(true);
     expect(seen).toHaveLength(1);
     expect(seen[0]![0]).toBe("npm-ci");
     expect(seen[0]![1]).toBeGreaterThanOrEqual(0);
+  });
+
+  test("skips oversized stream-json lines, bounds unmatched starts, and resumes without affecting the result", async () => {
+    const oversized = JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "big", name: "Bash", input: { command: `npm ci # ${"x".repeat(TIMING_LINE_MAX)}` } }] },
+    });
+    expect(oversized.length).toBeGreaterThan(TIMING_LINE_MAX);
+    const unmatched: string[] = [];
+    for (let i = 0; i <= TIMING_PENDING_MAX; i++) {
+      unmatched.push(JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: `u${i}`, name: "Bash", input: { command: "npm test" } }] },
+      }));
+    }
+    const later = [
+      // u0 was evicted when u{TIMING_PENDING_MAX} arrived; u{TIMING_PENDING_MAX} survives.
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "u0", content: "evicted" }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `u${TIMING_PENDING_MAX}`, content: "kept" }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "after", name: "Bash", input: { command: "npx tsc --noEmit" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "after", content: "ok" }] } },
+    ].map((event) => JSON.stringify(event));
+    const stream = [oversized, ...unmatched, ...later].join("\n") + "\n";
+    const seen: Array<[string, number]> = [];
+    const sandbox = {
+      work: "/w", job: "/j", path: "/bin", home: "/h",
+      exec: async (_argv, opts) => {
+        // Feed in chunks so oversized line spans multiple chunks.
+        const mid = Math.floor(TIMING_LINE_MAX / 2);
+        opts.onStdout?.(Buffer.from(stream.slice(0, mid)));
+        opts.onStdout?.(Buffer.from(stream.slice(mid, TIMING_LINE_MAX + 100)));
+        opts.onStdout?.(Buffer.from(stream.slice(TIMING_LINE_MAX + 100)));
+        return { code: 0, timedOut: false, stdout: line() };
+      },
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox;
+    const out = await runAgent(sandbox, ["agent"], fill, "t", 1000, (name, ms) => seen.push([name, ms]));
+    expect(out.ok).toBe(true);
+    expect(out.note).toBe("r");
+    expect(seen.map(([name]) => name)).toEqual(["npm-test", "tsc"]);
   });
 
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {

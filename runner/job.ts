@@ -230,7 +230,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
 // It starts no work after the loss either: the step before it ended in
 // LeaseLost, and the first one begins with a git call, which refuses.
 async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   try {
     const v = await fn();
     if (d.signal.aborted) throw new LeaseLost();
@@ -239,7 +239,7 @@ async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>):
     if (d.signal.aborted) throw new LeaseLost();
     throw e instanceof StepFailed ? e : new StepFailed(name, e);
   } finally {
-    timing(d, `step-${name}`, Date.now() - startedAt);
+    timing(d, `step-${name}`, performance.now() - startedAt);
   }
 }
 
@@ -438,7 +438,7 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
     fill,
     d.modelToken,
     d.grant.inputs.limits.wall_s * 1000,
-    (name, ms) => timing(d, `command-${name}`, ms),
+    (name, ms) => timing(d, `command-est-${name}`, ms),
   );
   if (outcome.ok) return outcome;
   if (outcome.failure !== null) d.log?.(`runner: J${d.grant.job}: ${outcome.failure}`);
@@ -449,17 +449,17 @@ async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[]
 }
 
 async function timed<T>(d: JobDeps, name: string, fn: () => Promise<T>): Promise<T> {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   try {
     return await fn();
   } finally {
-    timing(d, name, Date.now() - startedAt);
+    timing(d, name, performance.now() - startedAt);
   }
 }
 
 function timing(d: JobDeps, name: string, ms: number): void {
   try {
-    d.log?.(`runner: J${d.grant.job}: timing ${name} ${Math.max(0, ms)} ms`);
+    d.log?.(`runner: J${d.grant.job}: timing ${name} ${Math.round(Math.max(0, ms))} ms`);
   } catch {
     // Timing must not change a job's result.
   }
