@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { UNLOGGED, type Table } from "../../server/store.ts";
 import { LocalStack } from "./local.ts";
 import { envFor, replays, snapshotOf, type Taken } from "./replay.ts";
-import { made } from "./scenarios/common.ts";
+import { made, runnerOnline } from "./scenarios/common.ts";
 import { SCENARIOS } from "./scenarios/index.ts";
 import { counted } from "./world.ts";
 
@@ -40,6 +40,7 @@ export function registerScenarioGroup(ids: readonly string[], extra?: (getStack:
     test(`§${s.id} ${s.title}`, async () => {
       counted.asserts = 0;
       try {
+        await runnerOnline(stack);
         await s.run(stack);
       } catch (e) {
         const gh = stack.gh.requests.slice(-40).map((r) => `${r.method} ${r.path} (${r.who})`).join("\n");

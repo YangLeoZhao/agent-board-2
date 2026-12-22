@@ -90,6 +90,9 @@ export class Owner {
   async factory(): Promise<any> {
     return (await this.ok("GET", "/factory")).factory;
   }
+  async runners(): Promise<{ id: number; name: string; enabled: boolean; last_seen_at: number | null }[]> {
+    return (await this.ok("GET", "/factory")).runners;
+  }
   async info(): Promise<{ readonly repo: string | null; readonly commit: string | null }> {
     const b = await this.ok("GET", "/factory");
     return {
@@ -113,7 +116,8 @@ export class Owner {
   // that is the limited state working, so the wait is long, not a failure. A ticket waiting on the
   // owner (parked, held, in `owner`, or the factory halted) cannot get there unless the owner acts,
   // so the wait ends at once, unless `ownerActs`: the scenario is the owner about to act (#207). A parked
-  // ticket ends it even then: no scenario's action unparks one while it waits.
+  // ticket ends it even then: no scenario's action unparks one while it waits. Nor does anything move a
+  // merged ticket (spec MergedStays) or an archived one: either ends it at once too (#237).
   async until(id: number, what: string, done: (t: Ticket) => boolean, timeoutMs: number, ownerActs = false): Promise<Ticket> {
     const end = Date.now() + timeoutMs;
     let last: Ticket | null = null;
@@ -122,6 +126,7 @@ export class Owner {
     while (Date.now() < end) {
       last = await this.ticket(id);
       if (done(last)) return last;
+      if (last.phase === "merged" || last.archived) throw new Error(`T${id}: not ${what}, and nothing moves it now: ${where(last)}${last.archived ? " (archived)" : ""}`);
       if (last.phase === "parked" || (!ownerActs && last.waiting.on.startsWith("owner:"))) throw new Error(`T${id}: not ${what}, and only the owner can move it: ${where(last)}`);
       await new Promise((r) => setTimeout(r, 250));
     }

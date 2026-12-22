@@ -30,6 +30,27 @@ export async function actions(o: Owner, id: number): Promise<string[]> {
 
 export const waitingOn = (o: Owner, id: number, on: string, ms: number): Promise<Ticket> => o.until(id, `waiting on ${on}`, (t) => t.waiting.on === on, ms);
 
+// How long a killed runner's lease may take to run out and be seen expired: the lease ends at most lease_ttl_s
+// after its last heartbeat and the server's alarm fires then; twice that and half a minute for the reads. Not
+// the world's patience, which is for a model's usage limit (#237).
+export const leaseBoundMs = (w: World): number => (2 * JSON.parse(w.configText).timers.lease_ttl_s + 30) * 1000;
+
+// A runner is online as the server counts one (server/owner.ts ONLINE_MS): enabled, and seen within two minutes.
+// A scenario starts only with one, and fails at once, saying so, when none comes within `ms` (#237).
+export const RUNNER_ONLINE_MS = 120_000;
+export async function runnerOnline(w: World, ms = 60_000): Promise<void> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const rs = await w.owner.runners();
+    if (rs.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at > Date.now() - RUNNER_ONLINE_MS)) return;
+    if (Date.now() > end) {
+      const seen = rs.map((r) => `${r.name}${r.enabled ? "" : " (disabled)"} last seen ${r.last_seen_at === null ? "never" : new Date(r.last_seen_at).toISOString()}`);
+      throw new Error(`no runner online after ${ms} ms: ${seen.join(", ") || "no runners"}`);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
 export async function eventually(what: string, holds: () => Promise<boolean>, ms: number): Promise<void> {
   const end = Date.now() + ms;
   while (!(await holds())) {

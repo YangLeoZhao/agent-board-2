@@ -108,9 +108,9 @@ test("the runner is killed and started as the job scripts/runner-service install
   }
   expect(LABEL).toBe(INSTALLED);
   expect(calls).toEqual([
-    `sudo launchctl kill SIGKILL system/${LABEL}`,
-    `sudo launchctl bootout system/${LABEL}`,
-    `sudo launchctl bootstrap system ${PLIST}`,
+    `sudo -n launchctl kill SIGKILL system/${LABEL}`,
+    `sudo -n launchctl bootout system/${LABEL}`,
+    `sudo -n launchctl bootstrap system ${PLIST}`,
     "bash scripts/deploy/deploy.sh deploy https://factory.example",
     "git -C /checkout rev-parse HEAD",
   ]);
@@ -152,6 +152,50 @@ test("main.ts stops with one clear line when node_modules is missing (#188)", ()
   } finally {
     rmSync(bare, { recursive: true, force: true });
   }
+});
+// #237: the password is asked for once, on the terminal, and the credential kept fresh without a prompt until stopped.
+test("sudo is asked for once and kept fresh with sudo -n -v until stopped, which leaves no timer", async () => {
+  const seen: string[] = [];
+  const logged: string[] = [];
+  let fail = false;
+  const s = new RealWorld({
+    url: "u", token: "t", repo: SANDBOX_REPO, clone, checkout: "/checkout", configText: "{}", log: (l) => logged.push(l),
+    exec: (cmd, args) => {
+      seen.push([cmd, ...args].join(" "));
+      if (fail) throw new Error("Command failed: sudo -n -v\nsudo: a password is required");
+      return "";
+    },
+  });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const held = s.holdSudo(20);
+  expect(seen).toEqual(["sudo -v"]);
+  await sleep(110);
+  expect(seen.length).toBeGreaterThanOrEqual(3);
+  expect(new Set(seen.slice(1))).toEqual(new Set(["sudo -n -v"]));
+  fail = true;
+  await sleep(70);
+  held.stop();
+  expect(logged.filter((l) => l.includes("sudo: the credential was not kept fresh")).length).toBe(1);
+  const n = seen.length;
+  await sleep(70);
+  expect(seen.length).toBe(n);
+});
+
+test("killRunner and startRunner fail fast with sudo -n when the credential has expired (#237)", async () => {
+  const seen: string[] = [];
+  const expired = new RealWorld({
+    url: "u", token: "t", repo: SANDBOX_REPO, clone, checkout: "/checkout", configText: "{}", log: () => {},
+    exec: (cmd, args) => {
+      seen.push([cmd, ...args].join(" "));
+      throw new Error("Command failed: sudo -n launchctl\nsudo: a password is required");
+    },
+  });
+  await expect(expired.killRunner()).rejects.toThrow(/sudo: a password is required/);
+  await expect(expired.startRunner()).rejects.toThrow(/sudo: a password is required/);
+  expect(seen).toEqual([
+    `sudo -n launchctl kill SIGKILL system/${LABEL}`,
+    `sudo -n launchctl bootstrap system ${PLIST}`,
+  ]);
 });
 
 test("the rehearsal refuses any repository except the sandbox (#240)", () => {
