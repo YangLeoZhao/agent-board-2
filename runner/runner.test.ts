@@ -820,21 +820,27 @@ describe("what the agent sees", () => {
     expect(asPassed(seen.env)).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: "model-token-for-tests", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", TERM: "dumb", LANG: "C.UTF-8",
       PATH: [dirname(process.execPath), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].join(":"), HOME: seen.env["HOME"],
+      // Long commands run in the foreground (T69), the maximum within the build wall limit of 2700 s.
+      BASH_DEFAULT_TIMEOUT_MS: "900000", BASH_MAX_TIMEOUT_MS: "1500000", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     });
+    expect(Number(seen.env["BASH_MAX_TIMEOUT_MS"])).toBeLessThan(2700 * 1000);
     // HOME is an empty directory of its own, outside the tree that is copied back.
     expect(seen.home).toEqual([]);
     expect(relative(seen.cwd, seen.env["HOME"]!).startsWith("..")).toBe(true);
     expect(seen.stdin_null).toBe(true);
   }, T);
 
-  test("a build's sandbox has no settings or MCP file, and the agent's environment is exactly six variables", async () => {
+  test("a build's sandbox has no settings or MCP file, and the agent's environment is exactly nine variables", async () => {
     const w = await world();
     w.grant("build", { list: true });
     await w.run();
     const seen = listing(w);
     expect(seen.tree).toEqual([".claude/", ".claude/commands/", ".claude/commands/x.md", "CLAUDE.md", "README.md", "src/", "src/a.ts", "sub/", "sub/CLAUDE.md"]);
     expect(seen.job).toEqual(["context.json", "ticket.md"]);
-    expect(asPassed(seen.env)).toEqual(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM"]);
+    expect(asPassed(seen.env)).toEqual([
+      "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM",
+    ]);
   }, T);
 
   test("a review's sandbox has no CLAUDE.md and no .claude/ directory", async () => {
