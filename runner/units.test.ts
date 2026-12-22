@@ -244,6 +244,42 @@ describe("runAgent", () => {
     for (const num_turns of [-1, 1.5, "5"]) expect((await ran({ code: 0, timedOut: false, stdout: line({ num_turns }) })).usage).toBeNull();
   });
 
+  test("usage and turns are summed over every result line; the last line still decides ok and the note (T65)", async () => {
+    const late = line({ result: "late", num_turns: 1, usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 } });
+    const two = await ran({ code: 0, timedOut: false, stdout: `${line({ num_turns: 50 })}\n{"type":"system","subtype":"status"}\nnot json\n${late}\n` });
+    expect(two.ok).toBe(true);
+    expect(two.note).toBe("late");
+    expect(two.result?.["result"]).toBe("late");
+    expect(two.usage).toEqual({ input: 11, output: 22, cache_read: 33, cache_write: 44, turns: 51 });
+    expect(two.failure).toBeNull();
+
+    const failed = await ran({ code: 1, timedOut: false, stdout: `${line({ num_turns: 50 })}\n${line({ num_turns: 1 })}\n` });
+    expect(failed.ok).toBe(false);
+    expect(failed.usage).toEqual({ input: 2, output: 4, cache_read: 6, cache_write: 8, turns: 51 });
+    expect(failed.failure).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 1; session printed 2 result lines\nlast stdout:/);
+    expect(failed.failure!.match(/session printed/g)).toHaveLength(1);
+
+    const one = await ran({ code: 3, timedOut: false, stdout: `{"type":"system","subtype":"init"}\n${line()}\n` });
+    expect(one.usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
+    expect(one.failure).not.toContain("session printed");
+
+    const none = await ran({ code: 1, timedOut: false, stdout: '{"type":"system","subtype":"init"}\nplain text\n' });
+    expect(none.usage).toBeNull();
+    expect(none.result).toBeNull();
+    expect(none.failure).toMatch(/^session failed: exit code 1, no result line; duration \d+\.\ds; turns unknown\n/);
+    expect(none.failure).not.toContain("session printed");
+  });
+
+  test("a kept stdout whose first line is cut does not throw, and the cut line is not summed (T65)", async () => {
+    const cut = line({ num_turns: 99 }).slice(7);
+    const r = await ran({ code: 0, timedOut: false, stdout: `${cut}\n${line()}\n` });
+    expect(r.ok).toBe(true);
+    expect(r.usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });
+    const onlyCut = await ran({ code: 0, timedOut: false, stdout: cut });
+    expect(onlyCut.ok).toBe(false);
+    expect(onlyCut.usage).toBeNull();
+  });
+
   test("failed sessions record the failed condition, duration, turns, outlived result, and redacted stdout tail (#243)", async () => {
     const secret = "sk-ant-oat01-unit-test-secret-token-9876543210";
     const ranWith = (run: ExecResult, wallMs = 5_000) => runAgent({
