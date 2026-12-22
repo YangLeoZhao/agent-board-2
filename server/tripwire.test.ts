@@ -98,6 +98,18 @@ describe("the builds-failing tripwire", () => {
     }
   });
 
+  test("a successful build after the second park, before the sweep runs, does not undo the streak", async () => {
+    const { w } = await world();
+    const a = await parkEnv(w);
+    const b = await parkEnv(w);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 2);
+    await w.push(t);
+    await w.alarm();
+    expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R1", [{ ticket: a }, { ticket: b }]]]);
+  });
+
   test("budget-work parks do not count", async () => {
     const { w } = await world();
     const a = await parkEnv(w, 1, MODEL_FAIL);

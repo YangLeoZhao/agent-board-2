@@ -321,20 +321,21 @@ export interface BuildPark {
   readonly attempt: FailedAttempt | null; // that attempt, with the reason line of #251
 }
 
-// The latest `n` tickets, newest first, that parked in build on budget-env since the last build
-// job that pushed or found nothing to change. A ticket stopped or archived since still counts.
+// The latest `n` tickets, newest first, that parked in build on budget-env in a row: no build job that
+// pushed or found nothing to change settled between one park and the next. A success after the
+// latest park does not undo the streak (the sweep may run after it). A ticket stopped or archived since still counts.
 export function buildParks(db: Sql, n: number): BuildPark[] {
-  const built = db.exec(`SELECT MAX(settled_seq) AS seq FROM jobs WHERE ${BUILT}`)[0]?.seq;
-  const since = typeof built === "number" ? built : 0;
   const out: BuildPark[] = [];
   while (out.length < n) {
     const seen = out.map((p) => p.ticket);
+    const later = out.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER;
     const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
     const r = db.exec(
-      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${BUILD_ENV_PARK} AND seq > ?${not} ORDER BY seq DESC LIMIT 1`,
-      [since, ...seen],
+      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${BUILD_ENV_PARK} AND seq < ?${not} ORDER BY seq DESC LIMIT 1`,
+      [later, ...seen],
     )[0];
     if (r === undefined) break;
+    if (out.length > 0 && db.exec(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? LIMIT 1`, [r.seq as number, later]).length > 0) break;
     const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
     const ticket = r.ticket_id as TicketId;
     // A lease expiry names no runner: the lease it ended was granted to one, among the ticket's events.
