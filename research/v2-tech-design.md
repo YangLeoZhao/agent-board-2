@@ -817,6 +817,7 @@ stack alerts.
 | `config-mismatch` | a runner's `config_hash` on `/runner/lease` differs from the server's or a queued job's | the runner asks for work with the matching hash or is disabled, or the mismatched job leaves `queued` |
 | `export-failed` | the scheduled export to object storage fails (§8) | the next scheduled export succeeds |
 | `token-leak` | the server accepts a sealed report with `leak: true` (§3.7), once per job: subject `J<id>`, detail the job, ticket and runner; the ticket parks (`token-leak`) and that runner is paused from new leases (other tickets' jobs wait in the queue if it is the only runner) | the owner rotates the token on the runner (re-read per job) and runs `scripts/factory ack <fault>` |
+| `builds-failing` | two tickets in a row park because a job failed (`BuildFail`, `BuildEnvFail`, `ReviewEnvFail`; not a review's changes, not CI), at or after migration 6, with no build job that ended `pushed` or `no-change` between them (#259): subject `R<id>`, the runner of the later ticket's last failed attempt, detail each ticket's last failed attempt; that runner is paused from new leases (spec Lease `Trip`) | the owner fixes the runner and runs `scripts/factory ack <fault>`; not raised again for the same tickets, but a further such park raises it again |
 
 **States.** `open`, `acked`, `resolved`. An open fault is alerted at once,
 again after 15 minutes, and again every 60 minutes until it is acknowledged or

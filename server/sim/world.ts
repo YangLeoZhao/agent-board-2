@@ -121,6 +121,9 @@ export interface SimOptions {
   drainSteps?: number | undefined;
   onStep?: ((step: number, handle: SimStepHandle) => Promise<void>) | undefined;
   onEnd?: ((db: Sql) => Promise<void>) | undefined; // the end state, after every check
+  // #259: every runner's builds fail on the environment in the chaos (a broken factory), so the tripwire pauses them.
+  brokenBuilds?: boolean | undefined;
+  onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
 }
 
 export interface SeedResult {
@@ -213,7 +216,9 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
 const SIM_BUDGETS = { max_work: 2, max_env: 3 };
 
 async function run(seed: number, opts: SimOptions, at: { step: number }): Promise<SeedResult> {
-  const chaosSteps = opts.steps ?? 110;
+  // A broken factory needs a longer chaos for tickets to run out of build attempts in a row and be polled for after.
+  const brokenBuilds = opts.brokenBuilds ?? false;
+  const chaosSteps = opts.steps ?? (brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
   const clock = new SimClock(1_000_000);
@@ -350,6 +355,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   };
   await registerRunner("r1");
   await registerRunner("r2");
+  for (const r of runners) r.broken = brokenBuilds;
 
   const observePr = github.observePr.bind(github);
   github.observePr = (n: number) => (asked.delete(n), observePr(n));
@@ -411,8 +417,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const runnerHasLeasedJob = (id: RunnerId): boolean =>
     rawDb.exec("SELECT 1 FROM jobs WHERE state = 'leased' AND runner_id = ? LIMIT 1", [id]).length > 0;
   const runnerPaused = (id: RunnerId): boolean =>
-    rawDb.exec("SELECT 1 FROM faults WHERE class = 'token-leak' AND acked_seq IS NULL AND resolved_seq IS NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
-  // Runners whose token-leak fault was acknowledged and that have not yet received a post-ack lease (#229).
+    rawDb.exec("SELECT 1 FROM faults WHERE class IN ('token-leak', 'builds-failing') AND acked_seq IS NULL AND resolved_seq IS NULL AND json_extract(detail, '$.runner') = ? LIMIT 1", [id]).length > 0;
+  // Runners whose token-leak or builds-failing (#259) fault was acknowledged and that have not yet received a post-ack lease (#229).
   const pendingPostAck = new Set<RunnerId>();
   const canPollWork = (id: RunnerId): boolean =>
     !isHalted() && hasMainSha() && hasQueuedJob() && runnerEnabled(id) && !runnerHasLeasedJob(id) && !runnerPaused(id);
@@ -546,8 +552,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
         } else if (!sr.limited && runnerPaused(sr.id) && hasMainSha() && hasQueuedJob() && !runnerHasLeasedJob(sr.id)) {
           await pollHalted(sr);
           if (sr.active !== null || runnerHasLeasedJob(sr.id)) {
-            fail(seed, at.step, "PausedLease", `paused runner ${sr.id} received a lease before its token-leak fault was acknowledged`);
+            fail(seed, at.step, "PausedLease", `paused runner ${sr.id} received a lease before its pausing fault was acknowledged`);
           }
+          opts.onPausedPoll?.(sr.id);
         }
       } else if (sub < 0.74 && sr.active !== null) {
         await sr.finish(runnerApi);
@@ -744,8 +751,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     if (github.mainCi !== "pass") github.setMainCi("pass");
     // Main is green on GitHub now, and the owner resumes. An invariant halt has already failed the seed.
     if (factoryRow(rawDb).halted) await ownerCmd("POST", "/factory/resume", {});
-    // Acknowledge any open token-leak faults so paused runners can drain queued jobs.
-    for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class = 'token-leak' AND acked_seq IS NULL"))) {
+    // Acknowledge any open token-leak or builds-failing faults so paused runners can drain queued jobs.
+    for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class IN ('token-leak', 'builds-failing') AND acked_seq IS NULL"))) {
       const res = await ownerCmd("POST", `/faults/${f.id}/ack`, {});
       if (res.status === 200 && typeof f.detail.runner === "number") pendingPostAck.add(f.detail.runner);
     }

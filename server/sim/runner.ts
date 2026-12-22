@@ -37,6 +37,8 @@ export class SimRunner {
   // Set once per seed when drain exercises edit-and-re-approve on an open PR so only that ticket runs BuildNoChange.
   noChangeTicket: TicketId | null = null;
 
+  broken = false; // SimOptions.brokenBuilds (#259)
+
   constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub, configHash: Hash) {
     this.id = id;
     this.name = name;
@@ -227,6 +229,10 @@ export class SimRunner {
     if (this.noChangeTicket === grant.inputs.ticket.id && grant.inputs.pr_number !== null) {
       this.noChangeTicket = null;
       return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false };
+    }
+    // A broken factory (#259): every build in the chaos fails on the environment.
+    if (this.broken && !forceSuccess) {
+      return { pushed: null, pr_number: null, failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false };
     }
     if (!forceSuccess) {
       const r = this.rng.next();

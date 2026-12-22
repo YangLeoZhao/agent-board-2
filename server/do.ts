@@ -13,8 +13,8 @@ import type {
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
-import { parkedBuildAttempts } from "./diagnose.ts";
-import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
+import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
@@ -188,7 +188,9 @@ export class Factory {
   async submit(e: Incoming): Promise<Answer> {
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
+    this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
     const answer = apply(this.x.db, this.x.env, e);
+    this.trip(); // and a report may have, before a woken poll leases
     this.wake();
     await this.schedule();
     return answer;
@@ -501,6 +503,22 @@ export class Factory {
     });
   }
 
+  // The tripwire's parks (#259), and the latest of them when they are enough to raise it: its runner's
+  // builds-failing faults raised since are what the `since` rule needs (faults.ts).
+  private parks(): { parks: FailedPark[]; last: FailedPark | null } {
+    const parks = failedParks(this.x.db, BUILDS_FAILING_TICKETS);
+    const last = parks.length === BUILDS_FAILING_TICKETS && parks[0]!.runner !== null ? parks[0]! : null;
+    return { parks, last };
+  }
+
+  private trip(): void {
+    const { parks, last } = this.parks();
+    if (last === null) return;
+    const faults = Object.values(byId<FaultRow>(this.x.db, "faults",
+      "id IN (SELECT id FROM faults WHERE class = 'builds-failing' AND subject = ? AND (resolved_seq IS NULL OR raised_seq > ?))", [`R${last.runner}`, last.seq]));
+    for (const e of tripEvents(parks, faults)) this.offer(e.kind, e.payload as never, null);
+  }
+
   // What the fault conditions read: the rows that can raise or end a fault, not the history.
   // Each table is reached through a partial index of those rows (schema.sql), or by key:
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
@@ -515,12 +533,15 @@ export class Factory {
         AND raised_seq > COALESCE(effects.result_seq, effects.created_seq) LIMIT 1) AS raised
       FROM effects WHERE state = 'failed' AND fault_id IS NULL ORDER BY id`);
     for (const r of failed) if (r.raised !== null) db.exec("UPDATE effects SET fault_id = ? WHERE id = ?", [r.raised!, r.id!]);
+    const { parks, last } = this.parks();
+    const tripped = last === null ? "" : " OR id IN (SELECT id FROM faults WHERE class = 'builds-failing' AND subject = ? AND raised_seq > ?)";
+    const trip = last === null ? [] : [`R${last.runner}`, last.seq];
     return {
       factory: factoryRow(db),
       tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
       jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
       runners: Object.values(byId<RunnerRow>(db, "runners")),
-      faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))`)),
+      faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))${tripped}`, trip)),
       effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
       ts: (seq) => this.eventTs(seq),
       lastEvent: (ticket) => {
@@ -533,6 +554,7 @@ export class Factory {
       },
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
+      failedParks: parks,
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
