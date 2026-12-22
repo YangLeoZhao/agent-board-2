@@ -153,12 +153,13 @@ export class GitHubAlerts implements AlertPort {
     return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
   }
 
+  // The open issues this App opened (callers still filter with isOwnIssue).
+  private async openOwnIssues(): Promise<GitHubIssue[]> {
+    return this.auth.paginate<GitHubIssue>(this.repoPath(`/issues?state=open&per_page=100&creator=${encodeURIComponent(this.botLogin)}`));
+  }
+
   private async findOpenIssueByTitle(title: string): Promise<number | null> {
-    const creator = `&creator=${encodeURIComponent(this.botLogin)}`;
-    const issues = await this.auth.paginate<GitHubIssue>(
-      this.repoPath(`/issues?state=open&per_page=100${creator}`),
-      (body) => (Array.isArray(body) ? (body as GitHubIssue[]) : []),
-    );
+    const issues = await this.openOwnIssues();
     const match = issues.find((i) => isOwnIssue(i, title, this.botLogin));
     return match ? match.number : null;
   }
@@ -221,7 +222,7 @@ export class GitHubAlerts implements AlertPort {
 
   // For an import (server/import.ts RecoveryReads): the open alert issues this App opened.
   async openAlerts(): Promise<{ number: number; title: string }[]> {
-    const issues = await this.auth.paginate<GitHubIssue>(this.repoPath(`/issues?state=open&per_page=100&creator=${encodeURIComponent(this.botLogin)}`));
+    const issues = await this.openOwnIssues();
     // Only titles a fault's notify adopts (alertTitle): not the watchdog's "ALERT: factory down".
     const adoptable = (t: string) => FAULT_CLASSES.some((c) => t.startsWith(`ALERT: ${c} `));
     return issues.filter((i) => isOwnIssue(i, i.title, this.botLogin) && adoptable(i.title)).map((i) => ({ number: i.number, title: i.title }));
