@@ -203,14 +203,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // Spec Lease `Trip`: the runner is paused (core/step.ts isRunnerPaused) until the owner acknowledges.
   // `since` the latest park: acknowledged, it is not raised again for the same tickets, but one more park is a new start.
   "builds-failing": {
-    raise: (v) => {
-      const parks = v.buildParks ?? [];
-      const last = parks[0];
-      if (parks.length < BUILDS_FAILING_TICKETS || last === undefined || last.runner === null) return [];
-      // Each ticket with its last failed attempt and that attempt's reason line (#251).
-      const tickets = [...parks].reverse().map((p) => ({ ticket: p.ticket, attempts: attemptsToJson(p.attempt === null ? [] : [p.attempt]) }));
-      return [{ subject: `R${last.runner}`, detail: { runner: last.runner, tickets }, since: last.seq }];
-    },
+    raise: (v) => tripCandidates(v.buildParks ?? []),
     ended: "ack",
   },
 };
@@ -241,6 +234,15 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     `Nothing was pushed or sent. Ticket T${id("ticket")} is parked (token-leak) and runner R${id("runner")} is paused from new leases until acknowledged ` +
     `(if it is the only runner, other tickets' jobs wait in the queue until then). ` +
     `Recover: rotate the token on runner R${id("runner")}, then run \`scripts/factory ack ${fid}\`.`;
+}
+
+// The builds-failing candidate for the latest parks, newest first: on the runner of the latest one's last failed attempt.
+function tripCandidates(parks: readonly BuildPark[]): Candidate[] {
+  const last = parks[0];
+  if (parks.length < BUILDS_FAILING_TICKETS || last === undefined || last.runner === null) return [];
+  // Each ticket with its last failed attempt and that attempt's reason line (#251).
+  const tickets = [...parks].reverse().map((p) => ({ ticket: p.ticket, attempts: attemptsToJson(p.attempt === null ? [] : [p.attempt]) }));
+  return [{ subject: `R${last.runner}`, detail: { runner: last.runner, tickets }, since: last.seq }];
 }
 
 // The tickets of a builds-failing fault's detail, as written by its condition above.
@@ -275,14 +277,26 @@ export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): Fault
   const raised = new Set<string>();
   for (const [cls, c] of Object.entries(CONDITIONS) as [FaultClass, Condition][]) {
     for (const k of c.raise(v, now, timers)) {
-      const same = v.faults.filter((f) => f.class === cls && f.subject === k.subject);
-      if (same.some((f) => f.resolved_seq === null) || raised.has(`${cls} ${k.subject}`)) continue;
-      if (same.some((f) => k.since !== undefined && f.raised_seq > k.since)) continue;
+      if (!fresh(cls, k, v.faults) || raised.has(`${cls} ${k.subject}`)) continue;
       raised.add(`${cls} ${k.subject}`);
       out.push({ kind: "FaultRaised", payload: { class: cls, subject: k.subject, detail: k.detail } });
     }
   }
   return out;
+}
+
+// None open for its class and subject, and none raised since its start (one acknowledged is not raised again).
+function fresh(cls: FaultClass, k: Candidate, faults: readonly FaultRow[]): boolean {
+  const same = faults.filter((f) => f.class === cls && f.subject === k.subject);
+  return !same.some((f) => f.resolved_seq === null) && !same.some((f) => k.since !== undefined && f.raised_seq > k.since);
+}
+
+// The tripwire alone, run as each event from outside is applied (server/do.ts submit), so that the
+// pause holds before the next lease is granted, not only from the next alarm's sweep. `faults`: the
+// candidate runner's builds-failing faults, open or raised since the latest park.
+export function tripEvents(parks: readonly BuildPark[], faults: readonly FaultRow[]): FaultEvent[] {
+  return tripCandidates(parks).filter((k) => fresh("builds-failing", k, faults))
+    .map((k) => ({ kind: "FaultRaised", payload: { class: "builds-failing", subject: k.subject, detail: k.detail } }));
 }
 
 // The alert schedule: at the raise, then at each offset of `repeat_s` from it,

@@ -98,6 +98,20 @@ describe("the builds-failing tripwire", () => {
     }
   });
 
+  test("the report that parks the second ticket pauses its runner at once, before any alarm: the next lease is refused", async () => {
+    const { w, api } = await world();
+    await parkEnv(w);
+    const t3 = await w.create();
+    await w.approve(t3); // queued before the second park, so a woken poll could take it
+    const t2 = await parkEnv(w);
+    expect(w.ticket(t2).park_reason).toBe("budget-env");
+    expect(open(w).map((f) => f.subject)).toEqual(["R1"]); // no alarm has run since
+    const job = w.ticket(t3).job_id!;
+    await w.lease(t3, 1); // a grant to R1 sent straight to the server, still before any alarm, is refused
+    expect(w.state.jobs[job]!.state).toBe("queued");
+    expect(await poll(w, api, 1)).toBe(204);
+  });
+
   test("a successful build after the second park, before the sweep runs, does not undo the streak", async () => {
     const { w } = await world();
     const a = await parkEnv(w);
