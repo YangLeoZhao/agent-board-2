@@ -14,7 +14,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
-import { WINDOW_MS, metrics, type Metrics, type MetricsEvent } from "./metrics.ts";
+import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -136,16 +136,22 @@ function latestTicketEvents(db: Sql, id: number, page: number) {
   return { events: latest, has_older_events };
 }
 
-// The last 24 hours (server/metrics.ts), in two reads by index: the tickets with an event in the window,
+// The last 24 hours (server/metrics.ts), in reads by index: the tickets with an event in the window,
 // walking `events` back by its key a page at a time to the first older event; then their whole timelines
-// through `ticket_events`, the ids bound as one JSON parameter.
+// through `ticket_events`, the ids bound as one JSON parameter. Then the faults raised in the window,
+// walking `faults` back by its key (ids rise with `raised_seq`) to the first raised before the window's
+// first event, and the timestamps of their events by key, the seqs bound as one JSON parameter.
 function metricsNow(db: Sql, now: Ts): Metrics {
   const from = now - WINDOW_MS;
   const ids = new Set<number>();
+  let first: number | null = null; // the window's first event
   for (let below = Number.MAX_SAFE_INTEGER; ; ) {
     const page = db.exec(`SELECT seq, ts, ticket_id FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ${EVENTS_PAGE}`, [below]);
     const older = page.findIndex((e) => (e.ts as number) < from);
-    for (const e of older < 0 ? page : page.slice(0, older)) if (e.ticket_id !== null) ids.add(e.ticket_id as number);
+    for (const e of older < 0 ? page : page.slice(0, older)) {
+      first = e.seq as number;
+      if (e.ticket_id !== null) ids.add(e.ticket_id as number);
+    }
     if (older >= 0 || page.length < EVENTS_PAGE) break;
     below = page.at(-1)!.seq as number;
   }
@@ -156,7 +162,23 @@ function metricsNow(db: Sql, now: Ts): Metrics {
      FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) ORDER BY ticket_id, seq`,
     [JSON.stringify([...ids])],
   );
-  return metrics(rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string) }) as unknown as MetricsEvent), now);
+  const faults: MetricsFault[] = [];
+  for (let below = Number.MAX_SAFE_INTEGER; first !== null; ) {
+    const page = db.exec(
+      `SELECT id, class, raised_seq, acked_seq, resolved_seq FROM faults WHERE id < ? ORDER BY id DESC LIMIT ${EVENTS_PAGE}`,
+      [below],
+    ) as unknown as MetricsFault[];
+    const older = page.findIndex((f) => f.raised_seq < first!);
+    faults.push(...(older < 0 ? page : page.slice(0, older)));
+    if (older >= 0 || page.length < EVENTS_PAGE) break;
+    below = page.at(-1)!.id;
+  }
+  const seqs = faults.flatMap((f) => [f.raised_seq, f.acked_seq, f.resolved_seq].filter((s) => s !== null));
+  const tsOf = new Map(
+    seqs.length === 0 ? [] : db.exec("SELECT seq, ts FROM events WHERE seq IN (SELECT value FROM json_each(?))", [JSON.stringify(seqs)])
+      .map((e) => [e.seq as number, e.ts as number] as const),
+  );
+  return metrics(rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string) }) as unknown as MetricsEvent), now, faults, tsOf);
 }
 
 function read(f: Factory, path: string, query: URLSearchParams): Response {

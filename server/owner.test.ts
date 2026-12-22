@@ -2,6 +2,7 @@
 // who may knock. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { specHash } from "../core/step.ts";
+import type { FaultClass } from "../core/types.ts";
 import type { JsonWebKey } from "./auth.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
@@ -627,13 +628,57 @@ describe("reads", () => {
     expect(merged.time.owner).toBe(0);
     expect(r.body.counts).toEqual({ merged: 1, parked: {}, in_flight: 1 });
     expect(r.body.totals.unattended_merges).toBe(1);
-    // Two pages of the walk reach the first event older than the window; then one read of the timelines.
+    // Two pages of the walk reach the first event older than the window; then one read of the timelines,
+    // and the two reads of the alerts (T91).
     const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
     const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
-    expect([walks.length, timelines.length, seen.length]).toEqual([2, 1, 3]);
+    expect([walks.length, timelines.length, seen.length]).toEqual([2, 1, 5]);
     const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
     expect(plans.filter((d) => /^SCAN events\b/.test(d))).toEqual([]);
     expect(plans.some((d) => /^SEARCH events USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
     expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
+  });
+
+  // T91: time to awareness. The faults raised in the window, walking `faults` back by its key to the first raised
+  // before the window's first event; then the timestamps of their events by `events`' key.
+  test("GET /metrics reports the alerts raised in the window, reading faults and their events by key, with no SCAN", async () => {
+    const inner = memory();
+    const seen: [string, readonly SqlValue[]][] = [];
+    let log = false;
+    const w = await new World({ ...inner, exec: (q, p = []) => (log && seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
+    const raise = (cls: FaultClass, subject: string) => w.send("FaultRaised", { class: cls, subject, detail: {} }, "timer");
+    w.clock.t = NOW - WINDOW_MS - 3_600_000;
+    await raise("stuck", "factory"); // 1: before the window
+    w.clock.t = NOW - 7_200_000;
+    await raise("stuck", "T1"); // 2: acknowledged after 30 minutes
+    await raise("no-runner", "factory"); // 3: resolved without acknowledgement
+    await raise("stuck", "T2"); // 4: open
+    w.clock.advance(1_800_000);
+    expect((await call(w, "POST", "/faults/2/ack")).status).toBe(200);
+    expect((await call(w, "POST", "/faults/1/ack")).status).toBe(200);
+    await w.send("FaultResolved", { fault: 3 }, "timer");
+    w.clock.t = NOW;
+    log = true;
+    const r = await call(w, "GET", "/metrics");
+    log = false;
+    expect(r.status).toBe(200);
+    const f2 = w.db.exec("SELECT raised_seq, acked_seq FROM faults WHERE id = 2")[0]!;
+    const tsOf = (seq: unknown) => w.events().find((e) => e.seq === seq)!.ts;
+    const toAck = tsOf(f2.acked_seq) - tsOf(f2.raised_seq);
+    expect(toAck).toBeGreaterThanOrEqual(1_800_000);
+    expect(r.body.alerts).toEqual({
+      raised: { count: 3, by_class: { stuck: 2, "no-runner": 1 } },
+      acknowledged: 1,
+      time_to_ack: { median_ms: toAck, max_ms: toAck, n: 1 },
+      resolved_without_ack: 1,
+      open: 1,
+    });
+    const faults = seen.filter(([q]) => /FROM faults WHERE id < \?/.test(q));
+    const times = seen.filter(([q]) => /FROM events WHERE seq IN/.test(q));
+    expect([faults.length, times.length]).toEqual([1, 1]);
+    const plans = [...faults, ...times].flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
+    expect(plans.filter((d) => /^SCAN (faults|events)\b/.test(d))).toEqual([]);
+    expect(plans.some((d) => /^SEARCH faults USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
+    expect(plans.some((d) => /^SEARCH events USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
   });
 });

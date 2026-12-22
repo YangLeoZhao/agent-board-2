@@ -1,7 +1,7 @@
 // GET /metrics, the pure part: small hand-written timelines in, the last day out.
 // For every merged ticket the times per state add up exactly to its cycle time.
 import { expect, test } from "vitest";
-import { STATES, WINDOW_MS, metrics, type Metrics, type MetricsEvent } from "./metrics.ts";
+import { STATES, WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault } from "./metrics.ts";
 
 const M = 60_000;
 const H = 60 * M;
@@ -206,6 +206,35 @@ test("an empty window", () => {
       time: Object.fromEntries(STATES.map((k) => [k, { median_ms: null, max_ms: null, n: 0 }])),
     },
     totals: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 0, per_merge: null }, unattended_merges: 0 },
+    alerts: { raised: { count: 0, by_class: {} }, acknowledged: 0, time_to_ack: { median_ms: null, max_ms: null, n: 0 }, resolved_without_ack: 0, open: 0 },
     tickets: [],
+  });
+});
+
+test("alerts: time to awareness over the faults raised in the window; one raised before it is left out", () => {
+  // [raised, acked, resolved] in minutes after T (null: not yet); seqs 100 + 10 * id + 0, 1, 2.
+  const at: Record<number, readonly [number, number | null, number | null]> = {
+    1: [0, 30, null], // acknowledged, still open
+    2: [10, 20, 90], // acknowledged, then resolved
+    3: [20, null, 40], // resolved without acknowledgement
+    4: [30, null, null], // open
+  };
+  const classOf: Record<number, MetricsFault["class"]> = { 1: "stuck", 2: "stuck", 3: "no-runner", 4: "parked", 5: "stuck" };
+  const tsOf = new Map<number, number>();
+  const fault = (id: number, [r, a, z]: readonly [number, number | null, number | null], t0: number): MetricsFault => {
+    const s = 100 + 10 * id;
+    tsOf.set(s, t0 + r * M);
+    if (a !== null) tsOf.set(s + 1, t0 + a * M);
+    if (z !== null) tsOf.set(s + 2, t0 + z * M);
+    return { id, class: classOf[id]!, raised_seq: s, acked_seq: a === null ? null : s + 1, resolved_seq: z === null ? null : s + 2 };
+  };
+  const before = fault(5, [0, 600, null], TO - WINDOW_MS - 2 * H); // raised before the window, acked in it
+  const faults = [before, ...Object.entries(at).map(([id, t]) => fault(Number(id), t, T))];
+  expect(metrics([], TO, faults, tsOf).alerts).toEqual({
+    raised: { count: 4, by_class: { stuck: 2, "no-runner": 1, parked: 1 } },
+    acknowledged: 2,
+    time_to_ack: { median_ms: 20 * M, max_ms: 30 * M, n: 2 },
+    resolved_without_ack: 1,
+    open: 1,
   });
 });

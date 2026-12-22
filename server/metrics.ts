@@ -1,7 +1,8 @@
 // GET /metrics: the last 24 hours of the factory's work, computed from the event log on
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
-// tickets with an event in the window in, plain JSON out; the window's end is passed in.
-import type { Seq, TicketId, Ts } from "../core/types.ts";
+// tickets with an event in the window, and the faults raised in it with their events' timestamps,
+// in; plain JSON out; the window's end is passed in.
+import type { FaultRow, Seq, TicketId, Ts } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -37,6 +38,18 @@ export interface Spread {
   readonly n: number;
 }
 
+// One fault, as the route reads it; the timestamps of its events are passed beside it, by seq.
+export type MetricsFault = Pick<FaultRow, "id" | "class" | "raised_seq" | "acked_seq" | "resolved_seq">;
+
+// Time to awareness (design §11): from a fault raised to its acknowledgement, over the faults raised in the window.
+export interface Alerts {
+  readonly raised: { readonly count: number; readonly by_class: Record<string, number> };
+  readonly acknowledged: number;
+  readonly time_to_ack: Spread;
+  readonly resolved_without_ack: number;
+  readonly open: number; // neither acknowledged nor resolved
+}
+
 export interface TicketMetrics {
   readonly id: TicketId;
   readonly title: string | null;
@@ -56,6 +69,7 @@ export interface Metrics {
     readonly ci_runs: { readonly total: number; readonly per_merge: number | null };
     readonly unattended_merges: number;
   };
+  readonly alerts: Alerts;
   readonly tickets: readonly TicketMetrics[];
 }
 
@@ -151,9 +165,33 @@ function spread(values: readonly number[]): Spread {
   return { median_ms: v.length % 2 === 1 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2, max_ms: v.at(-1)!, n: v.length };
 }
 
+// The faults whose raising event is in the window; a negative time to acknowledge counts as zero.
+function alerts(faults: readonly MetricsFault[], tsOf: ReadonlyMap<Seq, Ts>, from: Ts): Alerts {
+  const inWindow = faults.filter((f) => (tsOf.get(f.raised_seq) ?? -Infinity) >= from);
+  const by_class: Record<string, number> = {};
+  for (const f of inWindow) by_class[f.class] = (by_class[f.class] ?? 0) + 1;
+  const acked = inWindow.filter((f) => f.acked_seq !== null);
+  const toAck = acked.flatMap((f) => {
+    const at = tsOf.get(f.acked_seq!);
+    return at === undefined ? [] : [Math.max(0, at - tsOf.get(f.raised_seq)!)];
+  });
+  return {
+    raised: { count: inWindow.length, by_class },
+    acknowledged: acked.length,
+    time_to_ack: spread(toAck),
+    resolved_without_ack: inWindow.filter((f) => f.acked_seq === null && f.resolved_seq !== null).length,
+    open: inWindow.filter((f) => f.acked_seq === null && f.resolved_seq === null).length,
+  };
+}
+
 // The tickets with an event in [to - WINDOW_MS, ...], each with its whole timeline. Counts and the merged
 // tickets' spreads are of tickets merged or parked in the window; `totals` of the actions in the window.
-export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
+export function metrics(
+  events: readonly MetricsEvent[],
+  to: Ts,
+  faults: readonly MetricsFault[] = [],
+  tsOf: ReadonlyMap<Seq, Ts> = new Map(),
+): Metrics {
   const from = to - WINDOW_MS;
   const byTicket = new Map<TicketId, MetricsEvent[]>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
@@ -185,6 +223,7 @@ export function metrics(events: readonly MetricsEvent[], to: Ts): Metrics {
       ci_runs: { total: ciRuns, per_merge: merged.length === 0 ? null : ciRuns / merged.length },
       unattended_merges: merged.filter((w) => w.unattended).length,
     },
+    alerts: alerts(faults, tsOf, from),
     tickets: walked.map((w) => w.row),
   };
 }
