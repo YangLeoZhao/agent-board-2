@@ -92,7 +92,6 @@ const CASES: readonly Case[] = [
   unique("tickets", "pr_of", "tickets.pr_number", "UPDATE tickets SET pr = 'open', pr_number = 9 WHERE id = 1", { pr: "open", pr_number: 9 }, { pr: "closed", pr_number: 9 }),
   fk("tickets", "job_id", { phase: "build", job_id: 99, ...OK }, { phase: "build", job_id: 1, ...OK }),
   fk("tickets", "effect_id", { effect_id: 99 }, { effect_id: 1 }),
-  fk("tickets", "rev_job_id", { rev_job_id: 99 }, { rev_job_id: 1 }),
 
   check("jobs", "max_gen >= 1", { max_gen: 0 }, { max_gen: 2 }),
   check("jobs", "(state = 'leased') = (token IS NOT NULL)", { state: "leased", ...LIVE }, { state: "leased", token: 1, runner_id: 1, ...LIVE }),
@@ -236,7 +235,7 @@ test("every constraint and trigger in the schema has a case", () => {
     for (const c of body.matchAll(/^ {2}(\w+) .*\bREFERENCES\b/gm)) found.add(`${table}.${c[1]} REFERENCES`);
   }
   for (const m of SCHEMA.matchAll(/CREATE UNIQUE INDEX (\w+)/g)) found.add(m[1]!);
-  expect(found.size).toBe(21 + 5 + 2 + 5);
+  expect(found.size).toBe(21 + 4 + 2 + 5);
   expect(new Set(CASES.map((c) => c.constraint))).toEqual(found);
 
   const expectedTriggers = [

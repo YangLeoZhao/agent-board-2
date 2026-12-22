@@ -94,6 +94,9 @@ function upsert(db: Sql, table: Table, row: { id: number }): void {
 export const UNSETTLED =
   "phase NOT IN ('idle', 'merged') AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside')";
 
+// The partial index `working` (server/schema.sql), word for word.
+export const WORKING = "phase NOT IN ('idle', 'hold', 'parked', 'merged')";
+
 export function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
   const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`}`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
@@ -145,7 +148,7 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
   const named = [e.ticket_id, num(p.ticket)].filter((id) => id !== null);
   const job = num(p.job);
-  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED} AND phase NOT IN ('hold', 'parked')
+  const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${WORKING}
     UNION ALL SELECT value FROM json_each(?) UNION ALL SELECT id FROM tickets WHERE pr = 'open' AND pr_number = ?
     UNION ALL SELECT ticket_id FROM jobs WHERE id = ?)`, [JSON.stringify(named), num(p.pr_number), job]);
   const ts = Object.values(tickets);

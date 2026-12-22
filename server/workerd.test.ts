@@ -132,7 +132,7 @@ export class EnumUpgradeFactory extends factoryObject((env) => ({ ...wire(env), 
       db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('T1', 'body', ?, 1, 1)", ["s".repeat(64)]);
       db.exec("INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, outcome, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'succeeded', 'pushed', 1, 1)");
       db.exec("INSERT INTO effects (kind, ticket_id, payload, due, created_seq) VALUES ('Notify', 1, '{}', 2000, 1)");
-      db.exec("UPDATE tickets SET effect_id = 1, rev_job_id = 1 WHERE id = 1");
+      db.exec("UPDATE tickets SET effect_id = 1 WHERE id = 1");
       try { db.exec("UPDATE tickets SET phase = 'parked', park_reason = 'superseded' WHERE id = 1"); } catch (e) { refusedBefore.ticket = { constraint: e instanceof ConstraintError, message: e.message }; }
       try { db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'TicketSuperseded', 'owner:leo', '{}', ?)", ["c".repeat(64)]); } catch (e) { refusedBefore.event = { constraint: e instanceof ConstraintError, message: e.message }; }
     }
@@ -143,7 +143,7 @@ export class EnumUpgradeFactory extends factoryObject((env) => ({ ...wire(env), 
     const db = this.factory.x.db;
     const tryExec = (q, p = []) => { try { db.exec(q, p); return { ok: true }; } catch (e) { return { ok: false, constraint: e instanceof ConstraintError, message: e.message }; } };
     const beforeCounts = {
-      tickets: db.exec("SELECT id, title, phase, park_reason, effect_id, rev_job_id FROM tickets ORDER BY id"),
+      tickets: db.exec("SELECT id, title, phase, park_reason, effect_id FROM tickets ORDER BY id"),
       jobs: db.exec("SELECT id, ticket_id, kind, state FROM jobs ORDER BY id"),
       events: db.exec("SELECT seq, kind, actor FROM events ORDER BY seq"),
     };
@@ -420,7 +420,7 @@ describe("the object in workerd", () => {
     expect(body.refusedBefore.ticket).toMatchObject({ constraint: true, message: expect.stringContaining("invalid tickets.park_reason") });
     expect(body.refusedBefore.event).toMatchObject({ constraint: true, message: expect.stringContaining("invalid events.kind") });
     // Existing rows (including FK parent+child rows) survived migration intact.
-    expect(body.beforeCounts.tickets).toEqual([{ id: 1, title: "T1", phase: "idle", park_reason: null, effect_id: 1, rev_job_id: 1 }]);
+    expect(body.beforeCounts.tickets).toEqual([{ id: 1, title: "T1", phase: "idle", park_reason: null, effect_id: 1 }]);
     expect(body.beforeCounts.jobs).toEqual([{ id: 1, ticket_id: 1, kind: "build", state: "succeeded" }]);
     expect(body.beforeCounts.events).toEqual([{ seq: 1, kind: "TicketCreated", actor: "owner:leo" }]);
     // After migration, both new enum values are accepted and unlisted values are still refused.

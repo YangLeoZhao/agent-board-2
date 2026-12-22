@@ -231,10 +231,7 @@ state of the attempt to change it. It has at most one open pull request at a tim
 | `ci_seen` | json? | The check-run ids of the last result consumed. A result is never consumed twice | |
 | `rev_ok` | bool | The factory's review approved the current diff | `revOk` |
 | `rev_at` | int | The `approval_no` under which that review ran | `revAt` |
-| `rev_fp` | hash? | The `diff_fp` that review approved | |
-| `rev_job_id` | int? | The review job that approved it | |
 | `pinned` | bool | A merge call is out for exactly `head_sha` | `pinned` |
-| `pinned_sha` | sha? | The SHA that call named | |
 | `merge_sha` | sha? | The merge commit on main, once merged | |
 | `merge_rec` | json? | The gate facts at the moment of merge | `mrec` |
 
