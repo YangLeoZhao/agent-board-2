@@ -2,7 +2,7 @@
 // For every merged ticket the times per state add up exactly to its cycle time.
 import { expect, test } from "vitest";
 import type { Usage } from "../core/types.ts";
-import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type PriceTable } from "./metrics.ts";
+import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 
 const M = 60_000;
 const H = 60 * M;
@@ -23,7 +23,8 @@ const TABLE: PriceTable = {
     small: { input: 1_000_000, output: 5_000_000, cache_read: 100_000, cache_write: 1_250_000 },
   },
 };
-const metrics = (events: readonly MetricsEvent[], to: number, table: PriceTable = TABLE): Metrics => metricsAt(events, to, table);
+const metrics = (events: readonly MetricsEvent[], to: number, table: PriceTable = TABLE, faults: readonly MetricsFault[] = []): Metrics =>
+  metricsAt(events, faults, to, table);
 
 // [minutes after t0, kind, actions, phase after (null: unchanged), park_reason, a report's usage]
 type Step = readonly [number, string, readonly string[], string | null, (string | undefined)?, Usage?];
@@ -64,6 +65,7 @@ function sums(m: Metrics, events: readonly MetricsEvent[]): void {
 const NO_REWORKS = { "review-changes": 0, "build-failed": 0, "no-change": 0, "ci-failed": 0, conflict: 0 };
 const NO_ENV = { BuildEnvFail: 0, ReviewEnvFail: 0, Expire: 0 };
 const NO_TOKENS = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+const NO_ALERTS = { raised: { count: 0, by_class: {} }, acknowledged: 0, time_to_ack: { median_ms: null, max_ms: null, n: 0 }, resolved_without_ack: 0, open: 0 };
 const NO_COST = { cost_per_merge: { median: null, max: null, n: 0 }, cost_total_usd: 0, jobs_without_usage: 0 };
 
 test("a straight path: each interval goes to the state after its earlier event", () => {
@@ -226,6 +228,7 @@ test("an empty window", () => {
     },
     totals: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 0, per_merge: null }, unattended_merges: 0, ...NO_COST },
     tickets: [],
+    alerts: NO_ALERTS,
   });
 });
 
@@ -306,4 +309,27 @@ test("the cost per merge is over the merged tickets; the window's total is over 
   expect(max).toBeCloseTo(BUILD_USD + REVIEW_USD, 12);
   expect(m.totals.cost_total_usd).toBeCloseTo(REVIEW_USD + (BUILD_USD + REVIEW_USD) + BUILD_USD, 12);
   expect(m.totals.jobs_without_usage).toBe(1);
+});
+
+// T92: time to awareness, over the faults raised in the window.
+test("alerts: an acknowledged fault, one resolved without acknowledgement, one still open, and one raised before the window", () => {
+  const faults: MetricsFault[] = [
+    { class: "parked", raised_at: TO - WINDOW_MS - H, acked_at: T, resolved_at: null }, // raised before the window: left out
+    { class: "parked", raised_at: T, acked_at: T + 30 * M, resolved_at: T + 40 * M }, // acknowledged, then resolved
+    { class: "stuck", raised_at: T, acked_at: T + 10 * M, resolved_at: null }, // acknowledged
+    { class: "wait-owner", raised_at: T + H, acked_at: null, resolved_at: T + 2 * H }, // resolved without acknowledgement
+    { class: "stuck", raised_at: T + 2 * H, acked_at: null, resolved_at: null }, // still open
+  ];
+  expect(metrics([], TO, TABLE, faults).alerts).toEqual({
+    raised: { count: 4, by_class: { parked: 1, stuck: 2, "wait-owner": 1 } },
+    acknowledged: 2,
+    time_to_ack: { median_ms: 20 * M, max_ms: 30 * M, n: 2 },
+    resolved_without_ack: 1,
+    open: 1,
+  });
+});
+
+test("alerts: no fault raised in the window", () => {
+  const before: MetricsFault = { class: "halted", raised_at: TO - WINDOW_MS - 1, acked_at: null, resolved_at: null };
+  expect(metrics([], TO, TABLE, [before]).alerts).toEqual(NO_ALERTS);
 });
