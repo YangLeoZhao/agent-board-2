@@ -80,6 +80,7 @@ export class ${CLASS} extends factoryObject(wire) {
     const run = (fn) => { try { return { rows: fn() }; } catch (e) { return { error: { constraint: e instanceof ConstraintError, message: e.message } }; } };
     switch (q.op) {
       case "exec": return Response.json(run(() => db.exec(q.query, q.params)));
+      case "calls": return Response.json(this.factory.dbCalls());
       case "rollback": return Response.json(run(() => db.transaction(() => { db.exec(q.query); throw new Error("boom"); })));
       case "submit": now += 1000; return Response.json(await this.factory.submit({ ts: now, ...q.event }));
       case "alarm":
@@ -353,6 +354,19 @@ describe("durableSql in workerd", () => {
   test("transactionSync rolls back when fn throws", async () => {
     expect((await call({ op: "rollback", query: "INSERT INTO runners (name, token_hash) VALUES ('r2', 'h')" })).error.message).toBe("boom");
     expect((await exec("SELECT name FROM runners ORDER BY id")).rows).toEqual([{ name: "r1" }]);
+  });
+
+  // The clock check of #292: workerd counts the rows a statement read on its cursor, and timedSql
+  // keeps them with the statement's text, its values not shown. Below SLOW_QUERY_ROWS, so no later alarm raises it.
+  test("the rows a call read reach the record of the costliest calls (#292)", async () => {
+    await exec("CREATE TABLE big (x INTEGER)");
+    await exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000) INSERT INTO big SELECT i FROM n");
+    expect((await exec("SELECT count(*) AS c FROM big WHERE x > ?", [7])).rows).toEqual([{ c: 39993 }]);
+    const calls = await call({ op: "calls" });
+    expect(calls.slowest_rows_read).toBeGreaterThanOrEqual(40000);
+    expect(["SELECT count(*) AS c FROM big WHERE x > ?", "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + ? FROM n WHERE i < ?) INSERT INTO big SELECT i FROM n"]).toContain(calls.rows_read_statement);
+    expect(calls.slowest_ms).toBeGreaterThanOrEqual(0);
+    await exec("DROP TABLE big");
   });
 
   test("INTEGER columns come back as numbers", async () => {

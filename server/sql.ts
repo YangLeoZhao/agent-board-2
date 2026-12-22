@@ -11,6 +11,8 @@ export interface Sql {
   exec(query: string, params?: readonly SqlValue[]): SqlRow[];
   iterate(query: string, params?: readonly SqlValue[]): Iterable<SqlRow>;
   transaction<R>(fn: () => R): R;
+  // The rows SQLite read for the latest statement, where the platform counts them (a Durable Object's cursor).
+  rowsRead?(): number | null;
 }
 
 export class ConstraintError extends Error {}
@@ -70,7 +72,7 @@ export function nodeSql(db: DatabaseSync): Sql {
 // The part of a Durable Object's `ctx.storage` this uses. Its SQL API refuses
 // BEGIN and COMMIT: a transaction is `transactionSync`.
 export interface DurableStorage {
-  readonly sql: { exec(query: string, ...bindings: SqlValue[]): Iterable<SqlRow> & { toArray(): SqlRow[] } };
+  readonly sql: { exec(query: string, ...bindings: SqlValue[]): Iterable<SqlRow> & { toArray(): SqlRow[]; readonly rowsRead?: number } };
   transactionSync<R>(fn: () => R): R;
 }
 
@@ -80,22 +82,27 @@ export function durableSql(storage: DurableStorage): Sql {
     if (/SQLITE_CONSTRAINT/.test((err as Error).message)) throw new ConstraintError((err as Error).message);
     throw err;
   };
+  let last: { readonly rowsRead?: number } | null = null; // the latest statement's cursor
   return {
     exec(query, params = []) {
+      last = null;
       try {
-        return storage.sql.exec(query, ...params).toArray();
+        const cursor = (last = storage.sql.exec(query, ...params));
+        return cursor.toArray();
       } catch (err) {
         return wrapErr(err);
       }
     },
     iterate(query, params = []) {
+      last = null;
       try {
-        const cursor = storage.sql.exec(query, ...params);
+        const cursor = (last = storage.sql.exec(query, ...params));
         return {
           [Symbol.iterator]() {
             const it = cursor[Symbol.iterator]();
             return {
               next() {
+                last = cursor; // the walk is the latest statement again
                 try {
                   return it.next();
                 } catch (err) {
@@ -103,6 +110,7 @@ export function durableSql(storage: DurableStorage): Sql {
                 }
               },
               return() {
+                last = cursor;
                 return it.return ? it.return() : { done: true as const, value: undefined };
               },
             };
@@ -113,5 +121,122 @@ export function durableSql(storage: DurableStorage): Sql {
       }
     },
     transaction: (fn) => storage.transactionSync(fn),
+    rowsRead: () => last?.rowsRead ?? null,
+  };
+}
+
+// The text of a statement as it is shown (#292): its comments dropped and its literals replaced by `?`
+// (quoted text, blobs, and numbers in any form), so that neither a parameter nor a value written into
+// the text appears; its spaces collapsed; cut to STATEMENT_MAX. Read left to right, so a quote inside a
+// `backtick` or [bracket] identifier is the identifier's. Only the code's statements come here: SQL that
+// someone else wrote is recorded under a label (timedSql `labelled`).
+export const STATEMENT_MAX = 200;
+export const statementText = (query: string): string =>
+  query
+    .replace(/`(?:[^`]|``)*`?|\[[^\]]*\]?|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+      (m) => (m[0] === "`" || m[0] === "[" ? m : m[0] === "'" || m[0] === '"' ? "?" : " "))
+    .replace(/\b[xX]\?/g, "?")
+    .replace(/(?<![\w$])\.?\d(?:[eE][+-]\d|[\w.])*/g, "?")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, STATEMENT_MAX);
+
+// The costliest calls since the last `take`: the one that took longest, and the one that read most rows.
+export interface DbCalls {
+  readonly slowest_ms: number;
+  readonly statement: string | null;
+  readonly slowest_rows_read: number | null;
+  readonly rows_read_statement: string | null;
+}
+
+export interface TimedSql extends Sql {
+  peek(): DbCalls; // the record so far
+  take(): DbCalls; // the record, which then starts again
+  // The same database, its calls timed and recorded under `label` in place of their text: for SQL that
+  // someone outside the code wrote (the owner's read-only query), whose text is never shown.
+  labelled(label: string): Sql;
+}
+
+// Every call through `inner` timed in milliseconds by `now` (#292), kept in memory only. It changes
+// nothing a call does or returns; the text is made when the record is read.
+export function timedSql(inner: Sql, now: () => number): TimedSql {
+  interface Rec { readonly n: number; readonly query: string | null; readonly label: string | null }
+  const none: Rec = { n: -1, query: null, label: null };
+  let ms = none;
+  let rows = none;
+  const record = (query: string, label: string | null, t: number) => {
+    if (t > ms.n) ms = { n: t, query, label };
+    const r = inner.rowsRead?.() ?? null;
+    if (r !== null && r > rows.n) rows = { n: r, query, label };
+  };
+  const shown = (r: Rec) => r.label ?? (r.query === null ? null : statementText(r.query));
+  const peek = (): DbCalls => ({
+    slowest_ms: Math.max(ms.n, 0),
+    statement: shown(ms),
+    slowest_rows_read: rows.query === null ? null : rows.n,
+    rows_read_statement: shown(rows),
+  });
+  const view = (label: string | null): Sql => ({
+    exec(query, params) {
+      const t0 = now();
+      try {
+        return inner.exec(query, params);
+      } finally {
+        record(query, label, now() - t0);
+      }
+    },
+    // A cursor reads as it is walked: its time is the call's and each step's, recorded when it ends.
+    iterate(query, params) {
+      let spent = 0;
+      let open = true;
+      const time = <R>(fn: () => R): R => {
+        const t0 = now();
+        try {
+          return fn();
+        } finally {
+          spent += now() - t0;
+        }
+      };
+      const end = () => {
+        if (open) record(query, label, spent);
+        open = false;
+      };
+      const rowsOf = time(() => inner.iterate(query, params));
+      return {
+        [Symbol.iterator]() {
+          const it = time(() => rowsOf[Symbol.iterator]());
+          return {
+            next() {
+              try {
+                const r = time(() => it.next());
+                if (r.done === true) end();
+                return r;
+              } catch (err) {
+                end();
+                throw err;
+              }
+            },
+            return() {
+              const r = it.return ? it.return() : { done: true as const, value: undefined };
+              end();
+              return r;
+            },
+          };
+        },
+      };
+    },
+    transaction: (fn) => inner.transaction(fn),
+    rowsRead: () => inner.rowsRead?.() ?? null,
+  });
+  return {
+    ...view(null),
+    labelled: (label) => view(label),
+    peek,
+    take() {
+      const r = peek();
+      ms = none;
+      rows = none;
+      return r;
+    },
   };
 }

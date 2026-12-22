@@ -49,6 +49,9 @@ const STRUCTURED_KEYS: readonly string[] = [
   "runner_version",
   "server_commit",
   "error",
+  "ms",
+  "rows_read",
+  "statement",
 ];
 
 export function alertTitle(fault: Pick<FaultRow, "class" | "subject">): string {

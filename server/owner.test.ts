@@ -596,8 +596,8 @@ describe("reads", () => {
   });
 
   // T87: the last day from the event log, in two reads by index: the walk back by `seq` stops at the first
-  // event older than the window, and the timelines are read through `ticket_events`.
-  test("GET /metrics answers the last day, walking events back only to the window, with no SCAN events", async () => {
+  // event older than the window, and the timelines are read through `ticket_events`. T92: the faults by key.
+  test("GET /metrics answers the last day, walking events back only to the window, with no SCAN events or faults", async () => {
     const inner = memory();
     const seen: [string, readonly SqlValue[]][] = [];
     let log = false;
@@ -605,6 +605,9 @@ describe("reads", () => {
     w.clock.t = NOW - WINDOW_MS - 3_600_000;
     const early = await w.create(); // began before the window
     await w.approve(early);
+    // T92: a fault raised before the window, acknowledged in it, is left out of the alerts.
+    const fault = (n: number) => w.send("FaultRaised", { class: "effect-failed", subject: `effect:${n}`, detail: {} }, "timer");
+    await fault(1);
     const filler = (n: number, ts: number) => w.db.exec(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
        INSERT INTO events (ts, kind, actor, payload, config_hash) SELECT ?, 'MainObserved', 'github', '{}', 'c' FROM n`, [ts]);
@@ -621,6 +624,17 @@ describe("reads", () => {
     await w.alarm();
     expect(w.ticket(t).phase).toBe("merged");
     await call(w, "POST", `/tickets/${early}/stop`);
+    // T92: in the window, a fault acknowledged about ten minutes after it was raised, one resolved without
+    // acknowledgement, and one still open, beside the world's own open no-runner and stuck faults; the fault
+    // raised before the window is acknowledged in it.
+    const faultId = (n: number) => w.db.exec("SELECT id FROM faults WHERE subject = ?", [`effect:${n}`])[0]!.id as number;
+    await fault(2);
+    await fault(3);
+    await fault(4);
+    w.clock.t += 600_000;
+    expect((await call(w, "POST", `/faults/${faultId(1)}/ack`)).status).toBe(200);
+    expect((await call(w, "POST", `/faults/${faultId(2)}/ack`)).status).toBe(200);
+    await w.send("FaultResolved", { fault: faultId(3) }, "timer");
     log = true;
     const r = await call(w, "GET", "/metrics");
     log = false;
@@ -641,12 +655,28 @@ describe("reads", () => {
     expect(r.body.tickets[0]).toMatchObject({ cost_usd: 0, jobs_without_usage: 0 });
     expect(r.body.totals.cost_per_merge).toEqual({ median: merged.cost_usd, max: merged.cost_usd, n: 1 });
     expect(r.body.totals).toMatchObject({ cost_total_usd: merged.cost_usd, jobs_without_usage: 1 });
-    // Two pages of the walk reach the first event older than the window; then one read of the timelines.
+    const [ack] = w.db.exec("SELECT a.ts - r.ts AS ms FROM faults f JOIN events r ON r.seq = f.raised_seq JOIN events a ON a.seq = f.acked_seq WHERE f.id = ?", [faultId(2)]);
+    expect(ack!.ms).toBeGreaterThanOrEqual(600_000);
+    expect(r.body.alerts).toEqual({
+      raised: { count: 5, by_class: { "effect-failed": 3, "no-runner": 1, stuck: 1 } },
+      acknowledged: 1,
+      time_to_ack: { median_ms: ack!.ms, max_ms: ack!.ms, n: 1 },
+      resolved_without_ack: 1,
+      open: 3,
+    });
+    // Two pages of the walk reach the first event older than the window; then one read of the timelines,
+    // one page of faults back to the first raised before the window, and one read of their events' timestamps.
     const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
     const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
-    expect([walks.length, timelines.length, seen.length]).toEqual([2, 1, 3]);
+    const faults = seen.filter(([q]) => /FROM faults WHERE id < \?/.test(q));
+    const stamps = seen.filter(([q]) => /FROM events WHERE seq IN/.test(q));
+    expect([walks.length, timelines.length, faults.length, stamps.length, seen.length]).toEqual([2, 1, 1, 1, 5]);
+    const before = w.db.exec("SELECT raised_seq, acked_seq FROM faults WHERE id = ?", [faultId(1)])[0]!;
+    const read = JSON.parse(stamps[0]![1][0] as string) as number[];
+    expect([read.includes(before.raised_seq as number), read.includes(before.acked_seq as number)]).toEqual([false, false]);
     const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
-    expect(plans.filter((d) => /^SCAN events\b/.test(d))).toEqual([]);
+    expect(plans.filter((d) => /^SCAN (events|faults)\b/.test(d))).toEqual([]);
+    expect(plans.some((d) => /^SEARCH faults USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
     expect(plans.some((d) => /^SEARCH events USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
     expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
   });
