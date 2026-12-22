@@ -96,7 +96,7 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
   if (fault.class === "parked" && (detail.reason === "budget-env" || detail.reason === "budget-work")) {
     const attempts = attemptsFromJson(detail.attempts);
     if (attempts.length > 0) {
-      lines.push("", formatAttemptsMarkdown(attempts, quoteNote));
+      lines.push("", formatAttemptsMarkdown(attempts));
     }
   }
   if (fault.class === "model-account") {

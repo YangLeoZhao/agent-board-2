@@ -1,15 +1,20 @@
 // Stage B of #247 (#251): extract failed build attempts for a parked ticket (for
 // the `parked` fault alert) and diagnose whether a failure belongs to the ticket
 // or should be fixed outside the factory (`GET /tickets/:id/diagnose`).
+//
+// Security rule (#251 amendment): neither the alert nor `diagnose` carries raw
+// session stdout or model-written notes. Only job id, failed_step, duration,
+// turns, and the runner's own first-line reason are kept; anything after the
+// first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
 export const REASON_MAX = 240;
-export const TAIL_MAX = 400;
 export const MAX_ATTEMPTS = 10;
 export const ALERT_ATTEMPTS_MAX = 2500;
 export const REPEAT_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const NO_REASON = "no reason recorded";
 
 export interface FailedAttempt {
   readonly job: number;
@@ -17,7 +22,6 @@ export interface FailedAttempt {
   readonly reason: string | null;
   readonly duration: string | null;
   readonly turns: number | null;
-  readonly tail: string | null;
 }
 
 export type Diagnosis =
@@ -70,51 +74,80 @@ function cleanOneLine(s: string, max: number): string {
   return safeSlice(cleaned, max);
 }
 
-function cleanTail(s: string, max: number): string | null {
-  const normalized = scrubText(s).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
-  if (normalized === "" || normalized === "(empty)") return null;
-  return safeSlice(normalized, max);
+// Known first-line shapes written by the runner itself (`runner/agent.ts` and `runner/job.ts`).
+// Any other first line (e.g. model-written text) is rejected and rendered as `no reason recorded`.
+const SESSION_CLAUSE =
+  "(?:timed out after \\d+ s|exit code -?\\d+|exit code null \\(killed by signal\\)|no result line|result subtype (?:[A-Za-z0-9_.:/@\\[\\]-]{1,80}|Bearer \\[redacted\\])|is_error)";
+const SESSION_SUFFIX =
+  "(?: \\((?:process outlived successful result|after successful result|earlier successful result before trailing output)\\))?";
+const SESSION_LINE_RE = new RegExp(
+  `^session failed: ${SESSION_CLAUSE}(?:, ${SESSION_CLAUSE})*${SESSION_SUFFIX}; duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
+);
+const STEP_PREFIX_RE = /^(clone|model|push|workflow|account|review|report): (.+)$/;
+const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
+  /^git [a-z-]+: (?:aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/,
+  /^git [a-z-]+ failed$/,
+  /^[A-Za-z0-9._-]+: output exceeds \d+ bytes$/,
+  /^copyOut: (?:tar in the sandbox failed \(exit -?\d+\)|archive exceeded \d+ bytes(?: \(\d+\))?|invalid prune path)$/,
+  /^copyIn: tar in the sandbox failed \(exit -?\d+\)$/,
+  /^listDirs: (?:ssh to the sandbox failed \(exit -?\d+\)|unsafe path)$/,
+  /^ssh to the sandbox failed \(exit -?\d+\)$/,
+  /^limactl [a-z-]+ failed \(exit -?\d+\)$/,
+  /^ending the agent's session in the sandbox failed \(exit -?\d+\)$/,
+  /^the agent's processes outlived its session in the sandbox \(\d+ kills\)$/,
+  /^a root command in the sandbox failed \(exit -?\d+\)$/,
+  /^(?:sandbox destroyed|empty command|the sandbox's git init failed)$/,
+  /^tar: (?:a header's (?:size|mode|checksum) field is not octal|a header's checksum does not match|an entry's data runs past the end of the archive|a long name or link is longer than PATH_MAX|pax headers are not supported|the archive unpacks to more than MAX_DATA bytes|the archive does not end in two zero blocks|hard link target not in archive|unsupported entry type|unsafe path|path passes through a non-directory|invalid archive)$/,
+  /^(?:the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/,
+  /^the change is \d+ files and \d+ bytes$/,
+  /^the lease has no [a-z_]+$/,
+  /^prompt (?:is outside the factory|does not match its hash)$/,
+  /^GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3}$/,
+  /^GitHub: a pull request without a number$/,
+  /^step error(?: \([A-Za-z0-9_-]{1,32}\))?$/,
+  /^\[redacted\]$/,
+];
+const SYNTHETIC_REASONS = new Set([LEAK_NOTE, "lease expired", "build made no changes"]);
+
+function isStepReason(line: string): boolean {
+  const m = STEP_PREFIX_RE.exec(line);
+  if (m === null) return false;
+  return STEP_CAUSE_PATTERNS.some((p) => p.test(m[2]!));
 }
 
-// Parse the structured fields the runner writes into `result.note` since #244 and #245:
-//   - session failed: <reasons>; duration <N.N>s; turns <M|unknown>
-//     [optional model message]
-//     last stdout:\n<tail>
-//   - <step>: <classified cause>
+function isAcceptedReason(line: string): boolean {
+  return SESSION_LINE_RE.test(line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
+}
+
+// Parse only the first line of `result.note`; nothing after the first newline is read.
 export function parseNote(
   note: string | null,
   usageTurns: number | null,
-): { readonly reason: string | null; readonly duration: string | null; readonly turns: number | null; readonly tail: string | null } {
-  if (note === null || note.trim() === "") {
-    return { reason: null, duration: null, turns: usageTurns, tail: null };
+): { readonly reason: string | null; readonly duration: string | null; readonly turns: number | null } {
+  if (note === null || note === "") {
+    return { reason: null, duration: null, turns: usageTurns };
   }
-  const normalized = note.replace(/\r\n?/g, "\n");
-  const firstLineRaw = normalized.split("\n")[0] ?? "";
-  const reason = firstLineRaw.trim() === "" ? null : cleanOneLine(firstLineRaw, REASON_MAX);
+  const nl = note.indexOf("\n");
+  const firstLine = scrubText((nl === -1 ? note : note.slice(0, nl)).replace(/\r$/, "")).trim();
+  if (firstLine === "") {
+    return { reason: null, duration: null, turns: usageTurns };
+  }
 
-  let duration: string | null = null;
-  let turns: number | null = usageTurns;
-  const sessionMatch = /^session failed: .+; duration (\d+(?:\.\d+)?s); turns (\d+|unknown)\b/.exec(firstLineRaw.trim());
+  const sessionMatch = SESSION_LINE_RE.exec(firstLine);
   if (sessionMatch !== null) {
-    duration = sessionMatch[1]!;
+    let turns: number | null = usageTurns;
     if (sessionMatch[2] !== "unknown") {
       const n = Number(sessionMatch[2]);
       if (Number.isSafeInteger(n) && n >= 0) turns = n;
     }
+    return { reason: cleanOneLine(firstLine, REASON_MAX), duration: sessionMatch[1]!, turns };
   }
 
-  let tail: string | null = null;
-  const tailMarker = "\nlast stdout:\n";
-  const redactedMarker = "\nlast stdout: [redacted]";
-  const tailIdx = normalized.lastIndexOf(tailMarker);
-  const redactedIdx = normalized.lastIndexOf(redactedMarker);
-  if (redactedIdx !== -1 && redactedIdx > tailIdx) {
-    tail = "[redacted]";
-  } else if (tailIdx !== -1) {
-    tail = cleanTail(normalized.slice(tailIdx + tailMarker.length), TAIL_MAX);
+  if (isStepReason(firstLine) || firstLine === LEAK_NOTE) {
+    return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
   }
 
-  return { reason, duration, turns, tail };
+  return { reason: null, duration: null, turns: usageTurns };
 }
 
 // Strip per-run duration/turns from a reason so two tickets hitting the same
@@ -195,7 +228,7 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
     const job = typeof payload.job === "number" ? payload.job : null;
     if (job === null) continue;
     if (r.kind === "LeaseExpired") {
-      out.push({ job, failed_step: "expired", reason: "lease expired", duration: null, turns: null, tail: null });
+      out.push({ job, failed_step: "expired", reason: "lease expired", duration: null, turns: null });
       continue;
     }
     const result = payload.result as BuildResult | undefined;
@@ -211,7 +244,6 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
       reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
       duration: parsed.duration,
       turns: parsed.turns,
-      tail: result.leak ? null : parsed.tail,
     });
   }
   return out.slice(-MAX_ATTEMPTS);
@@ -224,7 +256,6 @@ export function attemptsToJson(attempts: readonly FailedAttempt[]): Json {
     reason: a.reason,
     duration: a.duration,
     turns: a.turns,
-    tail: a.tail,
   }));
 }
 
@@ -235,13 +266,14 @@ export function attemptsFromJson(raw: unknown): FailedAttempt[] {
     if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
     if (typeof o.job !== "number" || typeof o.failed_step !== "string") continue;
+    const rawReason = typeof o.reason === "string" ? scrubText(o.reason).trim() : null;
+    const reason = rawReason !== null && isAcceptedReason(rawReason) ? cleanOneLine(rawReason, REASON_MAX) : null;
     out.push({
       job: o.job,
       failed_step: o.failed_step,
-      reason: typeof o.reason === "string" ? cleanOneLine(o.reason, REASON_MAX) : null,
+      reason,
       duration: typeof o.duration === "string" ? cleanOneLine(o.duration, 32) : null,
       turns: typeof o.turns === "number" && Number.isSafeInteger(o.turns) && o.turns >= 0 ? o.turns : null,
-      tail: typeof o.tail === "string" ? cleanTail(o.tail, TAIL_MAX) : null,
     });
   }
   return out.slice(-MAX_ATTEMPTS);
@@ -265,29 +297,21 @@ function formatAttemptLine(a: FailedAttempt, markdown: boolean): string {
   if (a.turns !== null) meta.push(`turns ${a.turns}`);
   const metaStr = meta.length > 0 ? ` (${meta.join(", ")})` : "";
   const norm = normalizeReason(a.reason);
-  const reasonStr = norm !== "" ? (markdown ? inlineCode(norm) : norm) : "(no reason recorded)";
+  const reasonStr = norm !== "" ? (markdown ? inlineCode(norm) : norm) : NO_REASON;
   return `- J${a.job} (${a.failed_step}): ${reasonStr}${metaStr}`;
 }
 
-export function formatAttemptsMarkdown(attempts: readonly FailedAttempt[], quote: (text: string) => string): string {
+export function formatAttemptsMarkdown(attempts: readonly FailedAttempt[]): string {
   const blocks: string[] = ["Failed build attempts:"];
   let len = blocks[0]!.length;
   for (const a of attempts) {
-    const head = formatAttemptLine(a, true);
-    const tailBlock = a.tail !== null ? `\n${quote(a.tail)}` : "";
-    const entry = `${head}${tailBlock}`;
-    if (len + entry.length + 1 > ALERT_ATTEMPTS_MAX) {
-      if (len + head.length + 1 <= ALERT_ATTEMPTS_MAX) {
-        blocks.push(head);
-        len += head.length + 1;
-      } else {
-        blocks.push("- (truncated)");
-        break;
-      }
-      continue;
+    const line = formatAttemptLine(a, true);
+    if (len + line.length + 1 > ALERT_ATTEMPTS_MAX) {
+      blocks.push("- (truncated)");
+      break;
     }
-    blocks.push(entry);
-    len += entry.length + 1;
+    blocks.push(line);
+    len += line.length + 1;
   }
   return blocks.join("\n");
 }
@@ -298,8 +322,6 @@ function findMatchingParkedTicket(
   attempts: readonly FailedAttempt[],
   now: Ts,
 ): { readonly other: TicketId; readonly failed_step: string; readonly reason: string } | null {
-  // Match only the parking (final) attempt of this ticket against the parking (final)
-  // attempt of another ticket parked in the last 24h, so unrelated earlier retries do not match.
   const final = attempts.at(-1);
   if (final === undefined) return null;
   const finalReason = normalizeReason(final.reason);
@@ -315,19 +337,15 @@ function findMatchingParkedTicket(
      LIMIT 50`,
     [ticket, cutoff],
   );
-
   for (const r of others) {
     const otherId = r.id as number;
     if (!parkedInBuild(db, r.phase_seq as number)) continue;
     const otherFinal = failedBuildAttempts(db, otherId).at(-1);
-    if (otherFinal === undefined) continue;
-    if (otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+    if (otherFinal !== undefined && otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
       return { other: otherId, failed_step: final.failed_step, reason: finalReason };
     }
   }
 
-  // Also check `parked` faults raised in the last 24h so reapproving another ticket
-  // does not hide its recent matching park.
   const faults = db.exec(
     `SELECT f.detail
      FROM faults AS f
@@ -344,8 +362,7 @@ function findMatchingParkedTicket(
     if (otherId === null || otherId === ticket) continue;
     if (detail.reason !== "budget-env" && detail.reason !== "budget-work") continue;
     const otherFinal = attemptsFromJson(detail.attempts).at(-1);
-    if (otherFinal === undefined) continue;
-    if (otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+    if (otherFinal !== undefined && otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
       return { other: otherId, failed_step: final.failed_step, reason: finalReason };
     }
   }
@@ -378,7 +395,6 @@ export function diagnoseTicket(db: Sql, ticket: TicketId, now: Ts): Diagnosis | 
 
   const attempts = failedBuildAttempts(db, t.id);
 
-  // Outside cause 1: every failed attempt failed in a runner step outside the model's session.
   if (attempts.length > 0 && attempts.every(isRunnerSideAttempt)) {
     const last = attempts[attempts.length - 1]!;
     const detail = `${last.failed_step}${last.reason !== null ? ` — ${normalizeReason(last.reason)}` : ""}`;
@@ -395,7 +411,6 @@ export function diagnoseTicket(db: Sql, ticket: TicketId, now: Ts): Diagnosis | 
     };
   }
 
-  // Outside cause 2: the same failed_step and reason parked another ticket in the last 24 hours.
   const shared = findMatchingParkedTicket(db, t.id, attempts, now);
   if (shared !== null) {
     const outside_reason = `the same failure (${shared.failed_step}: ${shared.reason}) also parked T${shared.other} in the last 24 hours`;
@@ -412,10 +427,7 @@ export function diagnoseTicket(db: Sql, ticket: TicketId, now: Ts): Diagnosis | 
   }
 
   const recordedLines = attempts.length > 0
-    ? attempts.map((a) => {
-        const line = formatAttemptLine(a, false);
-        return a.tail !== null ? `${line}\n  last stdout:\n${a.tail.split("\n").map((l) => `    ${l}`).join("\n")}` : line;
-      }).join("\n")
+    ? attempts.map((a) => `${formatAttemptLine(a, true)}\n  full output: scripts/factory get jobs/${a.job}`).join("\n")
     : `- parked with ${t.park_reason} (no failed build job records found)`;
 
   const k = attempts.length > 0 ? attempts.length : t.env_used + t.work_used;
