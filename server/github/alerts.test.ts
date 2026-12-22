@@ -254,9 +254,9 @@ describe("GitHubAlerts (issue #24)", () => {
     const t = await w.create();
     await w.approve(t);
     await w.lease(t);
-    // Exhaust env budget so the ticket genuinely parks and raises a `parked` fault.
-    const maxEnv = w.factory.x.env.config.budgets.max_env;
-    for (let i = 0; i < maxEnv; i++) {
+    // Exhaust the work budget (a model failure is BuildFail) so the ticket genuinely parks and raises a `parked` fault.
+    const builds = w.factory.x.env.config.budgets.max_work + 1;
+    for (let i = 0; i < builds; i++) {
       const j = Object.values(w.state.jobs).find((x) => x.state === "leased")!;
       await w.send(
         "JobReported",
