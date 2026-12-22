@@ -13,6 +13,7 @@ import {
   r2Bucket,
   restoreSnapshot,
   tablesOf,
+  verifySnapshot,
   EXPORT_REFUSALS,
   type Manifest,
   runReadOnlySql,
@@ -352,6 +353,30 @@ describe("export and restore (issues #24, #192)", () => {
     without.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, chunks: m.chunks.filter((c) => c.table !== "jobs"), rows: rest }));
     await refused(without, /the manifest does not count jobs/);
     await expect(restoreSnapshot(bucket, w.db, SCHEMA)).rejects.toThrow(/not empty/);
+  });
+
+  test("verifySnapshot accepts a good export and rejects a missing chunk, changed chunk, or wrong migration", async () => {
+    const w = await busy();
+    const bucket = new MemoryBucket();
+    const res = await exportSnapshot(w.db, bucket, 100, 2);
+    const m = res.manifest;
+    const key = (table: string) => `chunks/${m.chunks.find((c) => c.table === table)!.sha256}.ndjson`;
+
+    expect(await verifySnapshot(bucket)).toEqual(m);
+
+    const missing = bucket.copy();
+    missing.objects.delete(key("events"));
+    await expect(verifySnapshot(missing)).rejects.toThrow(/is missing/);
+
+    const changed = bucket.copy();
+    changed.objects.set(key("tickets"), changed.objects.get(key("tickets"))!.replace('"t1"', '"t2"'));
+    await expect(verifySnapshot(changed)).rejects.toThrow(/does not match its hash/);
+
+    const wrongMigration = bucket.copy();
+    wrongMigration.objects.set(MANIFEST_KEY, JSON.stringify({ ...m, migration: LATEST_MIGRATION - 1 }));
+    await expect(verifySnapshot(wrongMigration)).rejects.toThrow(
+      new RegExp(`at migration ${LATEST_MIGRATION - 1} and this code at ${LATEST_MIGRATION}: restore it with a commit`),
+    );
   });
 
   test("the first export after the deploy: an old-layout export gets its manifest at the object's first alarm, its objects left as they were", async () => {
