@@ -8,25 +8,34 @@ import { owner } from "./owner.ts";
 import { durableSql, nodeSql, statementText, STATEMENT_MAX, timedSql, type DurableStorage, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { memory } from "./test/harness.ts";
-import { World } from "./test/world.ts";
+import { ENV, World } from "./test/world.ts";
+import { factoryObject, OWNER_QUERY, type DurableState } from "./do.ts";
+import { SCHEMA } from "./test/harness.ts";
+import { row } from "./store.ts";
 
 // The alarm's own write, after the sweep: its time and its id are the values that must not be shown.
 const TICK = "UPDATE factory SET tick_at = ? WHERE id = 1";
 
 // A World whose next TICK takes `slow.ms` on its injected clock.
-async function world(): Promise<{ w: World; slow: { ms: number } }> {
-  const slow = { ms: 0 };
+async function world(): Promise<{ w: World; slow: { ms: number; on: string } }> {
+  const slow = { ms: 0, on: TICK };
   const db = memory();
   let w: World | undefined;
+  const lag = (q: string) => {
+    if (q === slow.on && slow.ms > 0 && w !== undefined) {
+      w.clock.advance(slow.ms);
+      slow.ms = 0;
+    }
+  };
   const timed: Sql = {
     exec(q: string, p?: readonly SqlValue[]): SqlRow[] {
-      if (q === TICK && slow.ms > 0 && w !== undefined) {
-        w.clock.advance(slow.ms);
-        slow.ms = 0;
-      }
+      lag(q);
       return db.exec(q, p);
     },
-    iterate: (q, p) => db.iterate(q, p),
+    iterate: (q, p) => {
+      lag(q);
+      return db.iterate(q, p);
+    },
     transaction: (fn) => db.transaction(fn),
   };
   w = await new World(timed).start(1);
@@ -117,6 +126,59 @@ describe("slow-query (#292)", () => {
     expect(raise({ ...calls, slowest_rows_read: SLOW_QUERY_ROWS }).map((k) => k.detail)).toEqual([{ rows_read: SLOW_QUERY_ROWS, statement: "SELECT * FROM events" }]);
     expect(faultAction({ class: "slow-query", detail: { rows_read: SLOW_QUERY_ROWS, statement: "SELECT * FROM events" } })).toContain(`read ${SLOW_QUERY_ROWS} rows: SELECT * FROM events.`);
     expect(CONDITIONS["slow-query"].raise({} as never, 0, {} as never)).toEqual([]); // no record yet
+  });
+});
+
+describe("review round 2 (#292)", () => {
+  test("the owner's read-only query is timed under a fixed label: its text reaches neither GET /factory nor the alert", async () => {
+    const { w, slow } = await world();
+    const auth = await ownerAuth(async () => []);
+    const send = (path: string, init: RequestInit = {}) =>
+      owner(w.factory, auth, new Request(`http://factory${path}`, { headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "q" }, ...init }));
+    const sql = "SELECT 'harmless-sentinel' AS s, id AS sentinel_column FROM factory -- sentinel comment";
+    await w.alarm(); // a fresh window
+    slow.on = sql;
+    slow.ms = SLOW_QUERY_MS;
+    expect((await send("/factory/sql", { method: "POST", body: JSON.stringify({ sql, params: [] }) })).status).toBe(200);
+    const shown = (await (await send("/factory")).json() as { db: unknown }).db;
+    expect(shown).toMatchObject({ slowest_ms: SLOW_QUERY_MS, statement: OWNER_QUERY });
+    expect(JSON.stringify(shown)).not.toContain("sentinel");
+    await w.alarm();
+    const f = slowFaults(w)[0]!;
+    expect(f.detail).toEqual({ ms: SLOW_QUERY_MS, statement: OWNER_QUERY });
+    expect(formatFaultBody(f, "@owner")).not.toContain("sentinel");
+    expect(faultAction(f)).not.toContain("sentinel");
+  });
+
+  test("the production object hands its wiring the timed database: the GitHub adapter's reads are timed too", async () => {
+    const raw = new DatabaseSync(":memory:");
+    const w = new World();
+    let wired: Sql | undefined;
+    let lag = false; // only the wiring's own read below is slow
+    const ctx: DurableState = {
+      storage: {
+        sql: {
+          exec: (q: string, ...b: SqlValue[]) => {
+            if (lag && q === "SELECT * FROM tickets WHERE id = ?") w.clock.advance(SLOW_QUERY_MS);
+            const rows = raw.prepare(q).all(...b) as SqlRow[];
+            return { toArray: () => rows, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+          },
+        },
+        transactionSync: (fn) => fn(),
+        setAlarm: async () => {},
+      },
+      blockConcurrencyWhile: (fn) => fn(),
+      waitUntil: () => {},
+    };
+    const Obj = factoryObject((_env, db) => {
+      wired = db;
+      return { github: w.github, alerts: w.alerts, clock: w.clock, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64) };
+    });
+    const obj = new Obj(ctx, {});
+    await obj.factory.settled();
+    lag = true;
+    expect(row(wired!, "tickets", 1)).toBeUndefined(); // what prNumberForTicket does (server/prod/wiring.ts)
+    expect(obj.factory.dbCalls()).toMatchObject({ slowest_ms: SLOW_QUERY_MS, statement: "SELECT * FROM tickets WHERE id = ?" });
   });
 });
 

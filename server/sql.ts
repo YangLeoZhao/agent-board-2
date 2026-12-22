@@ -110,6 +110,7 @@ export function durableSql(storage: DurableStorage): Sql {
                 }
               },
               return() {
+                last = cursor;
                 return it.return ? it.return() : { done: true as const, value: undefined };
               },
             };
@@ -148,31 +149,37 @@ export interface DbCalls {
 export interface TimedSql extends Sql {
   peek(): DbCalls; // the record so far
   take(): DbCalls; // the record, which then starts again
+  // The same database, its calls timed and recorded under `label` in place of their text: for SQL that
+  // someone outside the code wrote (the owner's read-only query), whose text is never shown.
+  labelled(label: string): Sql;
 }
 
 // Every call through `inner` timed in milliseconds by `now` (#292), kept in memory only. It changes
 // nothing a call does or returns; the text is made when the record is read.
 export function timedSql(inner: Sql, now: () => number): TimedSql {
-  let ms = { n: -1, query: null as string | null };
-  let rows = { n: -1, query: null as string | null };
-  const record = (query: string, t: number) => {
-    if (t > ms.n) ms = { n: t, query };
+  interface Rec { readonly n: number; readonly query: string | null; readonly label: string | null }
+  const none: Rec = { n: -1, query: null, label: null };
+  let ms = none;
+  let rows = none;
+  const record = (query: string, label: string | null, t: number) => {
+    if (t > ms.n) ms = { n: t, query, label };
     const r = inner.rowsRead?.() ?? null;
-    if (r !== null && r > rows.n) rows = { n: r, query };
+    if (r !== null && r > rows.n) rows = { n: r, query, label };
   };
+  const shown = (r: Rec) => r.label ?? (r.query === null ? null : statementText(r.query));
   const peek = (): DbCalls => ({
     slowest_ms: Math.max(ms.n, 0),
-    statement: ms.query === null ? null : statementText(ms.query),
+    statement: shown(ms),
     slowest_rows_read: rows.query === null ? null : rows.n,
-    rows_read_statement: rows.query === null ? null : statementText(rows.query),
+    rows_read_statement: shown(rows),
   });
-  return {
+  const view = (label: string | null): Sql => ({
     exec(query, params) {
       const t0 = now();
       try {
         return inner.exec(query, params);
       } finally {
-        record(query, now() - t0);
+        record(query, label, now() - t0);
       }
     },
     // A cursor reads as it is walked: its time is the call's and each step's, recorded when it ends.
@@ -188,7 +195,7 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
         }
       };
       const end = () => {
-        if (open) record(query, spent);
+        if (open) record(query, label, spent);
         open = false;
       };
       const rowsOf = time(() => inner.iterate(query, params));
@@ -207,8 +214,9 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
               }
             },
             return() {
+              const r = it.return ? it.return() : { done: true as const, value: undefined };
               end();
-              return it.return ? it.return() : { done: true as const, value: undefined };
+              return r;
             },
           };
         },
@@ -216,11 +224,15 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
     },
     transaction: (fn) => inner.transaction(fn),
     rowsRead: () => inner.rowsRead?.() ?? null,
+  });
+  return {
+    ...view(null),
+    labelled: (label) => view(label),
     peek,
     take() {
       const r = peek();
-      ms = { n: -1, query: null };
-      rows = { n: -1, query: null };
+      ms = none;
+      rows = none;
       return r;
     },
   };

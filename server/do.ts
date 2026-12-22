@@ -37,6 +37,9 @@ export const EXPORT_INTERVAL_MS = 3_600_000;
 // at the first export after a start.
 export const EXPORT_VERIFY_MS = 86_400_000;
 
+// What a slow call of the owner's read-only query is shown as, in place of its text (#292).
+export const OWNER_QUERY = "the owner's read-only query (POST /factory/sql)";
+
 export interface Wiring {
   readonly github: GitHubPort;
   readonly alerts: AlertPort;
@@ -346,6 +349,11 @@ export class Factory {
     return this.calls.peek();
   }
 
+  // The database for the owner's read-only query (POST /factory/sql): timed, its text never shown (#292).
+  ownerQueryDb(): Sql {
+    return this.calls.labelled(OWNER_QUERY);
+  }
+
   // A webhook asked for a ticket's reading, or moved main's: the alarm comes for it now.
   async observeSoon(): Promise<void> {
     await this.schedule();
@@ -622,7 +630,13 @@ export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
     constructor(ctx: DurableState, env: E) {
       this.ctx = ctx;
       const db = durableSql(ctx.storage);
-      this.factory = new Factory(db, wire(env, db), (at) => ctx.storage.setAlarm(at));
+      // The wiring's own reads (the GitHub adapter's callbacks) go through the Factory's timed database too (#292).
+      const timed: Sql = {
+        exec: (q, p) => this.factory.x.db.exec(q, p),
+        iterate: (q, p) => this.factory.x.db.iterate(q, p),
+        transaction: (fn) => this.factory.x.db.transaction(fn),
+      };
+      this.factory = new Factory(db, wire(env, timed), (at) => ctx.storage.setAlarm(at));
       void ctx.blockConcurrencyWhile(() => this.factory.start());
     }
 
