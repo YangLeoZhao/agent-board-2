@@ -140,6 +140,11 @@ export const PLANTS: readonly Plant[] = [
       "f.class === \"token-leak\" && f.detail.runner === runner"]],
     /^PauseLifted/, 120, 17,
     ["server/faults.ts", [['    raise: () => [],\n    ended: "ack",', '    raise: () => [],\n    ended: () => false,']]]],
+  // #259: the tripwire's pause removed, in a sim where every build fails on the environment (SimOptions.brokenBuilds).
+  ["a builds-failing runner pause removed", "core/step.ts",
+    [['(f) => f.class === "builds-failing" && f.acked_seq === null', '(f) => f.class === ("none" as string) && f.acked_seq === null']],
+    /^PausedLease/, 35, 15,
+    ["server/sim/world.ts", [["const brokenBuilds = opts.brokenBuilds ?? false;", "const brokenBuilds = opts.brokenBuilds ?? true;"]]]],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());

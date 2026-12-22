@@ -73,6 +73,18 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE INDEX recent_merged ON tickets (phase_seq DESC) WHERE archived = 0 AND phase = 'merged'",
     ],
   },
+  {
+    version: 6,
+    description: "faults.class gains builds-failing, and the tripwire's built and build_env_parks indexes (#259)",
+    statements: [
+      "DROP TRIGGER faults_class_insert",
+      "CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "DROP TRIGGER faults_class_update",
+      "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "CREATE INDEX built ON jobs (settled_seq) WHERE kind = 'build' AND outcome IN ('pushed', 'no-change')",
+      `CREATE INDEX build_env_parks ON events (seq) WHERE kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') = 'budget-env' AND instr(actions, '"BuildEnvFail"') > 0`,
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

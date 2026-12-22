@@ -28,7 +28,7 @@ VARIABLES
     next,    \* the next token
     rjob,    \* rjob[r]: the job runner r works on, NoJob when idle
     rtok,    \* rtok[r]: the token runner r works under
-    paused,  \* paused[r]: runner r reported a token leak and awaits acknowledgement
+    paused,  \* paused[r]: runner r leaked the token or tripped the tripwire, and awaits Ack
     net,     \* reports sent; a set, so delivery may repeat and reorder
     stale    \* ghost: the server accepted a report from a dead lease
 
@@ -117,7 +117,15 @@ Deliver(m) ==
     /\ Release(m.job)
     /\ UNCHANGED <<gen, next, rjob, rtok, net>>
 
-\* The owner rotated the runner's token and acknowledged its leak fault.
+\* The tripwire (#259): two tickets in a row ran out of build attempts with no
+\* successful build between them, so the server pauses the runner of the last
+\* failed attempt until Ack. Its count lives in the server, not here.
+Trip(r) ==
+    /\ ~paused[r]
+    /\ paused' = [paused EXCEPT ![r] = TRUE]
+    /\ UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
+
+\* The owner acknowledged the runner's fault (for a leak, after rotating its token).
 Ack(r) ==
     /\ paused[r]
     /\ paused' = [paused EXCEPT ![r] = FALSE]
@@ -131,7 +139,7 @@ Done == (\A j \in Jobs: Settled(j)) /\ UNCHANGED vars
 Next ==
     \/ \E r \in Runners, j \in Jobs: Lease(r, j)
     \/ \E r \in Runners, o \in Outs: Finish(r, o)
-    \/ \E r \in Runners: Crash(r) \/ LeaseLost(r) \/ Ack(r)
+    \/ \E r \in Runners: Crash(r) \/ LeaseLost(r) \/ Trip(r) \/ Ack(r)
     \/ \E j \in Jobs: Expire(j) \/ Cancel(j)
     \/ \E m \in Msgs: Deliver(m)
     \/ Done
@@ -139,8 +147,10 @@ Next ==
 \* Fairness over whole action classes, not per runner or per message: the
 \* server and the runners keep working, but crashes never have to happen.
 \* Provided the owner acknowledges any paused runner, every job settles.
+\* Lease is strongly fair: a runner that polls while Trip and Ack take turns
+\* is still leased a job whenever it is unpaused, as runners poll forever.
 Spec == /\ Init /\ [][Next]_vars
-        /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+        /\ SF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
         /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
         /\ WF_vars(\E j \in Jobs: Expire(j))
         /\ WF_vars(\E m \in Msgs: Deliver(m))
@@ -148,7 +158,7 @@ Spec == /\ Init /\ [][Next]_vars
 
 \* Negative control: without fairness on Expire, a crashed runner's lease never expires.
 SpecNoExpire == /\ Init /\ [][Next]_vars
-                /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+                /\ SF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
                 /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
                 /\ WF_vars(\E m \in Msgs: Deliver(m))
                 /\ WF_vars(\E r \in Runners: Ack(r))

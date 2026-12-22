@@ -6,7 +6,7 @@
 // session stdout or model-written notes. Only job id, failed_step, duration,
 // turns, and the runner's own first-line reason are kept; anything after the
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
-import { LEAK_NOTE, type BuildResult, type Json, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
+import { LEAK_NOTE, type BuildResult, type Json, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
@@ -280,29 +280,73 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
   const out: FailedAttempt[] = [];
   for (const r of rows) {
     if (r.job_kind !== "build") continue;
-    const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
-    const job = typeof payload.job === "number" ? payload.job : null;
-    if (job === null) continue;
-    if (r.kind === "LeaseExpired") {
-      out.push({ job, failed_step: "expired", reason: "lease expired", duration: null, turns: null });
-      continue;
-    }
-    const result = payload.result as BuildResult | undefined;
-    if (result === undefined) continue;
-    const isNoChange = result.failed_step === null && result.pushed === null;
-    if (result.failed_step === null && !isNoChange) continue;
-    const note = result.leak ? LEAK_NOTE : result.note;
-    const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
-    const parsed = parseNote(note, usageTurns);
-    out.push({
-      job,
-      failed_step: result.failed_step ?? "no-change",
-      reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
-      duration: parsed.duration,
-      turns: parsed.turns,
-    });
+    const a = attemptOf(r.kind as string, JSON.parse(r.payload as string) as Record<string, unknown>);
+    if (a !== null) out.push(a);
   }
   return out.slice(-MAX_ATTEMPTS);
+}
+
+// A build job's JobReported or LeaseExpired as a failed attempt, or null if it did not fail.
+function attemptOf(kind: string, payload: Record<string, unknown>): FailedAttempt | null {
+  const job = typeof payload.job === "number" ? payload.job : null;
+  if (job === null) return null;
+  if (kind === "LeaseExpired") return { job, failed_step: "expired", reason: "lease expired", duration: null, turns: null };
+  const result = payload.result as BuildResult | undefined;
+  if (result === undefined) return null;
+  const isNoChange = result.failed_step === null && result.pushed === null;
+  if (result.failed_step === null && !isNoChange) return null;
+  const note = result.leak ? LEAK_NOTE : result.note;
+  const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
+  const parsed = parseNote(note, usageTurns);
+  return {
+    job,
+    failed_step: result.failed_step ?? "no-change",
+    reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
+    duration: parsed.duration,
+    turns: parsed.turns,
+  };
+}
+
+// The tripwire's reads (#259), each through a partial index of schema.sql, word for word:
+// `built`, the build jobs that pushed or found nothing to change, and `build_env_parks`, the
+// accepted reports and lease expiries that parked a ticket in build on its environment budget.
+export const BUILT = "kind = 'build' AND outcome IN ('pushed', 'no-change')";
+export const BUILD_ENV_PARK =
+  "kind IN ('JobReported', 'LeaseExpired') AND rejected IS NULL AND json_extract(ticket_after, '$.park_reason') = 'budget-env' AND instr(actions, '\"BuildEnvFail\"') > 0";
+
+export interface BuildPark {
+  readonly ticket: TicketId;
+  readonly seq: number; // the event that parked it
+  readonly runner: RunnerId | null; // the runner of its last failed attempt
+  readonly attempt: FailedAttempt | null; // that attempt, with the reason line of #251
+}
+
+// The latest `n` tickets, newest first, that parked in build on budget-env since the last build
+// job that pushed or found nothing to change. A ticket stopped or archived since still counts.
+export function buildParks(db: Sql, n: number): BuildPark[] {
+  const built = db.exec(`SELECT MAX(settled_seq) AS seq FROM jobs WHERE ${BUILT}`)[0]?.seq;
+  const since = typeof built === "number" ? built : 0;
+  const out: BuildPark[] = [];
+  while (out.length < n) {
+    const seen = out.map((p) => p.ticket);
+    const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
+    const r = db.exec(
+      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${BUILD_ENV_PARK} AND seq > ?${not} ORDER BY seq DESC LIMIT 1`,
+      [since, ...seen],
+    )[0];
+    if (r === undefined) break;
+    const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
+    const ticket = r.ticket_id as TicketId;
+    // A lease expiry names no runner: the lease it ended was granted to one, among the ticket's events.
+    const granted = () =>
+      db.exec(
+        "SELECT json_extract(payload, '$.runner') AS runner FROM events WHERE ticket_id = ? AND seq < ? AND kind = 'LeaseGranted' AND rejected IS NULL AND json_extract(payload, '$.job') = ? AND json_extract(payload, '$.token') = ? ORDER BY seq DESC LIMIT 1",
+        [ticket, r.seq as number, payload.job as number, payload.token as number],
+      )[0]?.runner;
+    const runner = r.kind === "JobReported" ? payload.runner : granted();
+    out.push({ ticket, seq: r.seq as number, runner: typeof runner === "number" ? runner : null, attempt: attemptOf(r.kind as string, payload) });
+  }
+  return out;
 }
 
 export function attemptsToJson(attempts: readonly FailedAttempt[]): Json {
@@ -347,7 +391,7 @@ function inlineCode(s: string): string {
   return `${fence}${pad}${s}${pad}${fence}`;
 }
 
-function formatAttemptLine(a: FailedAttempt, markdown: boolean): string {
+export function formatAttemptLine(a: FailedAttempt, markdown: boolean): string {
   const meta: string[] = [];
   if (a.duration !== null) meta.push(`duration ${a.duration}`);
   if (a.turns !== null) meta.push(`turns ${a.turns}`);

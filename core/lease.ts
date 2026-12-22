@@ -31,7 +31,7 @@ export interface LeaseState {
   readonly next: number; // the next token
   readonly rjob: Fn<Runner, Job | null>; // null is NoJob
   readonly rtok: Fn<Runner, number>;
-  readonly paused: Fn<Runner, boolean>; // runner reported a token leak and awaits Ack
+  readonly paused: Fn<Runner, boolean>; // runner leaked the token or tripped the tripwire, and awaits Ack
   readonly net: readonly Msg[]; // a set, kept sorted by msgOrder
   readonly stale: boolean; // ghost: a report from a dead lease was accepted
 }
@@ -149,7 +149,13 @@ export function Deliver(k: LeaseConst, s: LeaseState, m: Msg): LeaseState | null
   };
 }
 
-// The owner rotated the runner's token and acknowledged its leak fault.
+// The tripwire (#259): two tickets in a row ran out of build attempts, so the server pauses the runner.
+export function Trip(_k: LeaseConst, s: LeaseState, r: Runner): LeaseState | null {
+  if (at(s.paused, r)) return null;
+  return { ...s, paused: except(s.paused, r, true) }; // UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>
+}
+
+// The owner acknowledged the runner's fault (for a leak, after rotating its token).
 export function Ack(_k: LeaseConst, s: LeaseState, r: Runner): LeaseState | null {
   if (!at(s.paused, r)) return null;
   return { ...s, paused: except(s.paused, r, false) }; // UNCHANGED <<st, gen, tok, holder, next, rjob, rtok, net, stale>>

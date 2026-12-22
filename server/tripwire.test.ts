@@ -1,0 +1,173 @@
+// The tripwire (#259, spec Lease `Trip`): two tickets in a row that park in build on budget-env,
+// with no build between them that pushed or found nothing to change, pause the runner of the
+// last failed attempt until the owner acknowledges the builds-failing fault.
+import { describe, expect, test } from "vitest";
+import { RUNNER_PROTOCOL, type BuildResult, type FaultRow, type TicketId } from "../core/types.ts";
+import { BUILDS_FAILING_TICKETS, CONDITIONS, faultAction } from "./faults.ts";
+import { formatFaultBody } from "./github/alerts.ts";
+import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
+import { ENV, World, credential } from "./test/world.ts";
+
+const ENV_FAIL: BuildResult = { pushed: null, pr_number: null, failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false };
+const MODEL_FAIL: BuildResult = { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false };
+const NO_CHANGE: BuildResult = { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false };
+
+async function world(): Promise<{ w: World; api: RunnerApi }> {
+  const w = await new World().start(2);
+  await w.send("MainObserved", w.github.main, "github");
+  return { w, api: new RunnerApi(w.factory) };
+}
+
+const tripped = (w: World): FaultRow[] => Object.values(w.state.faults).filter((f) => f.class === "builds-failing");
+const open = (w: World) => tripped(w).filter((f) => f.resolved_seq === null);
+
+async function report(w: World, t: TicketId, runner: number, result: BuildResult): Promise<void> {
+  const token = await w.lease(t, runner);
+  await w.send("JobReported", { job: w.ticket(t).job_id!, token, runner, result, observation: null, diff: null }, `runner:${runner}`);
+}
+
+// Approve the ticket and fail its build on the environment until it parks on budget-env.
+async function parkEnv(w: World, runner = 1, result = ENV_FAIL): Promise<TicketId> {
+  const t = await w.create();
+  await w.approve(t);
+  for (let i = 0; w.ticket(t).phase === "build" && i < 10; i++) await report(w, t, runner, result);
+  return t;
+}
+
+// A lease poll from the runner, answered 204 when it waited for the whole wait and got nothing.
+async function poll(w: World, api: RunnerApi, runner: number): Promise<number> {
+  const until = w.clock.now() + LEASE_WAIT_MS;
+  const alarms = w.alarms.length;
+  const body = JSON.stringify({ limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL });
+  const reply = api.handle(new Request("http://factory/runner/lease", { method: "POST", headers: { authorization: `Bearer ${credential(runner)}` }, body }));
+  for (let i = 0; i < 50 && w.alarms.length === alarms; i++) await new Promise((r) => setTimeout(r, 1));
+  if (w.alarms.length > alarms) {
+    w.clock.t = until;
+    await w.alarm();
+  }
+  return (await reply).status;
+}
+
+describe("the builds-failing tripwire", () => {
+  test("two budget-env parks in a row raise it on the runner of the last attempt, alert it, and refuse that runner's next poll", async () => {
+    const { w, api } = await world();
+    const t1 = await parkEnv(w, 2);
+    expect(w.ticket(t1)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
+    await w.alarm();
+    expect(tripped(w)).toEqual([]); // one ticket is the ticket's problem
+    const t2 = await parkEnv(w, 1);
+    await w.alarm();
+    expect(open(w)).toHaveLength(1);
+    const f = open(w)[0]!;
+    expect(f.subject).toBe("R1");
+    expect(f.detail).toMatchObject({ runner: 1, tickets: [{ ticket: t1 }, { ticket: t2 }] });
+    expect((f.detail.tickets as { attempts: { reason: string }[] }[])[1]!.attempts[0]!.reason).toBe("clone: git fetch failed");
+    expect(w.alerts.sent.map((s) => s.fault.class)).toContain("builds-failing");
+
+    const action = faultAction(f)!;
+    for (const s of [`T${t1} and T${t2}`, "takes no work until acknowledged", `scripts/factory diagnose ${t1}`, `scripts/factory diagnose ${t2}`, `scripts/factory ack ${f.id}`])
+      expect(action).toContain(s);
+    expect(formatFaultBody(f, "@owner")).toContain(`- T${t2}: J`);
+
+    const t3 = await w.create();
+    await w.approve(t3);
+    expect(await poll(w, api, 1)).toBe(204);
+    expect(w.state.jobs[w.ticket(t3).job_id!]!.state).toBe("queued");
+    expect(await poll(w, api, 2)).toBe(200); // only the runner of the last attempt is paused
+  });
+
+  test("a build that pushed, or found nothing to change, between the two parks keeps it from being raised", async () => {
+    for (const between of ["pushed", "no-change"] as const) {
+      const { w } = await world();
+      await parkEnv(w);
+      const t = await w.create();
+      await w.approve(t);
+      if (between === "pushed") {
+        await w.lease(t);
+        await w.push(t);
+      } else {
+        await report(w, t, 1, NO_CHANGE);
+      }
+      expect(Object.values(w.state.jobs).filter((j) => j.ticket_id === t).map((j) => j.outcome)).toContain(between);
+      await parkEnv(w);
+      await w.alarm();
+      expect(tripped(w)).toEqual([]);
+      await parkEnv(w); // two in a row since that build
+      await w.alarm();
+      expect(open(w)).toHaveLength(1);
+    }
+  });
+
+  test("budget-work parks do not count", async () => {
+    const { w } = await world();
+    const a = await parkEnv(w, 1, MODEL_FAIL);
+    const b = await parkEnv(w, 1, MODEL_FAIL);
+    expect([w.ticket(a).park_reason, w.ticket(b).park_reason]).toEqual(["budget-work", "budget-work"]);
+    await parkEnv(w);
+    await w.alarm();
+    expect(tripped(w)).toEqual([]);
+  });
+
+  test("a lease that expires counts as a failed attempt of the runner it was granted to", async () => {
+    const { w } = await world();
+    await parkEnv(w);
+    const t = await w.create();
+    await w.approve(t);
+    for (let i = 0; w.ticket(t).phase === "build" && i < 10; i++) {
+      await w.lease(t, 2);
+      w.clock.advance(ENV.config.timers.lease_ttl_s * 1000 + 1);
+      await w.alarm();
+    }
+    expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
+    await w.alarm();
+    expect(open(w).map((f) => f.subject)).toEqual(["R2"]);
+    expect((open(w)[0]!.detail.tickets as { attempts: { failed_step: string }[] }[])[1]!.attempts[0]!.failed_step).toBe("expired");
+  });
+
+  test("a ticket stopped or archived after it parked still counts", async () => {
+    const { w } = await world();
+    const a = await parkEnv(w);
+    await w.send("TicketArchived", { ticket: a }, "owner:leo");
+    const b = await parkEnv(w);
+    await w.approve(b); // re-approved: no longer parked, but it parked
+    await w.send("Stopped", { ticket: b }, "owner:leo");
+    expect(w.ticket(b).phase).not.toBe("parked");
+    await w.alarm();
+    expect(open(w)).toHaveLength(1);
+    expect(open(w)[0]!.detail).toMatchObject({ tickets: [{ ticket: a }, { ticket: b }] });
+  });
+
+  test("acknowledging lifts the pause and it is not raised again for the same tickets; a third park raises it again", async () => {
+    const { w, api } = await world();
+    await parkEnv(w);
+    const t2 = await parkEnv(w);
+    await w.alarm();
+    const f = open(w)[0]!;
+    await w.send("FaultAcked", { fault: f.id }, "owner:leo");
+    await w.alarm();
+    expect(w.state.faults[f.id]!.resolved_seq).not.toBe(null);
+    expect(open(w)).toEqual([]);
+    for (let i = 0; i < 3; i++) await w.alarm();
+    expect(tripped(w)).toHaveLength(1); // not raised again for the same two tickets
+    const t = await w.create();
+    await w.approve(t);
+    expect(await poll(w, api, 1)).toBe(200); // the pause is lifted
+
+    // That build fails on the environment too: the third park in a row raises it again, for the latest two.
+    const token = w.state.jobs[w.ticket(t).job_id!]!.token!;
+    await w.send("JobReported", { job: w.ticket(t).job_id!, token, runner: 1, result: ENV_FAIL, observation: null, diff: null }, "runner:1");
+    for (let i = 0; w.ticket(t).phase === "build" && i < 10; i++) await report(w, t, 1, ENV_FAIL);
+    await w.alarm();
+    expect(open(w)).toHaveLength(1);
+    expect(open(w)[0]!.detail).toMatchObject({ tickets: [{ ticket: t2 }, { ticket: t }] });
+  });
+
+  test("the condition names the latest park as its start, and the runner of its last attempt", () => {
+    const buildParks = [{ ticket: 5, seq: 40, runner: 3, attempt: null }, { ticket: 4, seq: 20, runner: 1, attempt: null }];
+    expect(CONDITIONS["builds-failing"].raise({ buildParks } as never, 0, ENV.config.timers)).toEqual([
+      { subject: "R3", detail: { runner: 3, tickets: [{ ticket: 4, attempts: [] }, { ticket: 5, attempts: [] }] }, since: 40 },
+    ]);
+    expect(CONDITIONS["builds-failing"].raise({ buildParks: buildParks.slice(0, 1) } as never, 0, ENV.config.timers)).toEqual([]);
+    expect(BUILDS_FAILING_TICKETS).toBe(2);
+  });
+});

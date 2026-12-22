@@ -13,8 +13,8 @@ import type {
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
-import { parkedBuildAttempts } from "./diagnose.ts";
-import { alertDue, faultEvents, type Tables } from "./faults.ts";
+import { buildParks, parkedBuildAttempts } from "./diagnose.ts";
+import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
@@ -515,12 +515,17 @@ export class Factory {
         AND raised_seq > COALESCE(effects.result_seq, effects.created_seq) LIMIT 1) AS raised
       FROM effects WHERE state = 'failed' AND fault_id IS NULL ORDER BY id`);
     for (const r of failed) if (r.raised !== null) db.exec("UPDATE effects SET fault_id = ? WHERE id = ?", [r.raised!, r.id!]);
+    // The tripwire's parks, and the faults raised on their runner since the latest: one acknowledged is not raised again (faults.ts).
+    const parks = buildParks(db, BUILDS_FAILING_TICKETS);
+    const last = parks.length === BUILDS_FAILING_TICKETS && parks[0]!.runner !== null ? parks[0]! : null;
+    const tripped = last === null ? "" : " OR id IN (SELECT id FROM faults WHERE class = 'builds-failing' AND subject = ? AND raised_seq > ?)";
+    const trip = last === null ? [] : [`R${last.runner}`, last.seq];
     return {
       factory: factoryRow(db),
       tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
       jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
       runners: Object.values(byId<RunnerRow>(db, "runners")),
-      faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))`)),
+      faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))${tripped}`, trip)),
       effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),
       ts: (seq) => this.eventTs(seq),
       lastEvent: (ticket) => {
@@ -533,6 +538,7 @@ export class Factory {
       },
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
+      buildParks: parks,
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",

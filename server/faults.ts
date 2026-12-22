@@ -5,7 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
-import { attemptsToJson, type FailedAttempt } from "./diagnose.ts";
+import { attemptsToJson, type BuildPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
@@ -34,7 +34,14 @@ export interface Tables {
   readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
   // Failed build attempts of the ticket's current approval, for `parked` build-budget alerts (#251).
   readonly failedAttempts?: (ticket: TicketId) => readonly FailedAttempt[];
+  // The latest BUILDS_FAILING_TICKETS tickets, newest first, parked in build on budget-env since the
+  // last successful build (#259); `faults` then holds the builds-failing faults of the latest one's runner raised since.
+  readonly buildParks?: readonly BuildPark[];
 }
+
+// The tripwire (#259): this many tickets in a row parked in build on budget-env, with no build
+// that pushed or found nothing to change between them, pause the runner of the last failed attempt.
+export const BUILDS_FAILING_TICKETS = 2;
 
 interface Candidate {
   readonly subject: string;
@@ -193,6 +200,19 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     raise: () => [],
     ended: "ack",
   },
+  // Spec Lease `Trip`: the runner is paused (core/step.ts isRunnerPaused) until the owner acknowledges.
+  // `since` the latest park: acknowledged, it is not raised again for the same tickets, but one more park is a new start.
+  "builds-failing": {
+    raise: (v) => {
+      const parks = v.buildParks ?? [];
+      const last = parks[0];
+      if (parks.length < BUILDS_FAILING_TICKETS || last === undefined || last.runner === null) return [];
+      // Each ticket with its last failed attempt and that attempt's reason line (#251).
+      const tickets = [...parks].reverse().map((p) => ({ ticket: p.ticket, attempts: attemptsToJson(p.attempt === null ? [] : [p.attempt]) }));
+      return [{ subject: `R${last.runner}`, detail: { runner: last.runner, tickets }, since: last.seq }];
+    },
+    ended: "ack",
+  },
 };
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
@@ -213,6 +233,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
   if (f.class === "export-failed" && typeof f.detail.error === "string" && Object.hasOwn(EXPORT_REFUSALS, f.detail.error)) {
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }
+  if (f.class === "builds-failing") return buildsFailingAction(f);
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
   const fid = f.id !== undefined ? String(f.id) : "<fault>";
@@ -220,6 +241,22 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     `Nothing was pushed or sent. Ticket T${id("ticket")} is parked (token-leak) and runner R${id("runner")} is paused from new leases until acknowledged ` +
     `(if it is the only runner, other tickets' jobs wait in the queue until then). ` +
     `Recover: rotate the token on runner R${id("runner")}, then run \`scripts/factory ack ${fid}\`.`;
+}
+
+// The tickets of a builds-failing fault's detail, as written by its condition above.
+export function tripTickets(detail: { readonly [key: string]: Json }): TicketId[] {
+  const ts = Array.isArray(detail.tickets) ? detail.tickets : [];
+  return ts.flatMap((t) => (t !== null && typeof t === "object" && !Array.isArray(t) && Number.isSafeInteger(t.ticket) ? [t.ticket as TicketId] : []));
+}
+
+function buildsFailingAction(f: Pick<FaultRow, "detail"> & { readonly id?: FaultId }): string {
+  const r = Number.isSafeInteger(f.detail.runner) ? `R${f.detail.runner}` : "R?";
+  const ts = tripTickets(f.detail);
+  const fid = f.id !== undefined ? String(f.id) : "<fault>";
+  return `Tickets ${ts.map((t) => `T${t}`).join(" and ")} ran out of build attempts in a row (budget-env) with no successful build between them: ` +
+    `the runner or its build machine is likely broken, not the tickets. Runner ${r} takes no work until acknowledged ` +
+    `(if it is the only runner, every ticket's jobs wait in the queue until then). ` +
+    `Diagnose: ${ts.map((t) => `\`scripts/factory diagnose ${t}\``).join(", ")}. Fix the runner, then run \`scripts/factory ack ${fid}\` to resume.`;
 }
 
 export type FaultEvent =

@@ -45,7 +45,7 @@ function decode(v: TlaState): LeaseState {
   };
 }
 
-type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Ack">;
+type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Trip" | "Ack">;
 
 function table(impl: Impl): Action<LeaseState>[] {
   return [
@@ -56,6 +56,7 @@ function table(impl: Impl): Action<LeaseState>[] {
     { name: "Expire", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Expire(K, s, j) },
     { name: "Cancel", params: [K.jobs], fn: (s: LeaseState, j: string) => impl.Cancel(K, s, j) },
     { name: "Deliver", params: [L.msgs(K)], fn: (s: LeaseState, m: Msg) => impl.Deliver(K, s, m) },
+    { name: "Trip", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Trip(K, s, r) },
     { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
   ];
 }
@@ -90,6 +91,17 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
       },
     },
   },
+  {
+    name: "Trip also takes the runner's job away (a wrong field)",
+    action: "Trip",
+    impl: {
+      ...L,
+      Trip: (k, s, r) => {
+        const n = L.Trip(k, s, r);
+        return n && { ...n, rjob: { ...n.rjob, [r]: null } };
+      },
+    },
+  },
 ];
 
 describe("Lease conformance", () => {
@@ -104,7 +116,7 @@ describe("Lease conformance", () => {
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.states).toBeGreaterThan(0);
     expect(r.distinct).toBe(r.states); // Lease has no model-only variables
-    expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost"]);
+    expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost", "Trip"]);
     expect(r.labels).not.toHaveProperty("Next");
   });
 
