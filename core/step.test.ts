@@ -662,6 +662,35 @@ describe("6.6 CI fails: four different causes", () => {
     expect(run.ticket(t)).toMatchObject({ phase: "ci", ci: "pending", env_used: 1 });
   });
 
+  test("CI never ran on a behind head: main is brought in, not CI rerun (#303)", () => {
+    for (const outcome of ["updated", "conflict"] as const) {
+      const { run, t } = inCi();
+      run.send("MainObserved", { main_sha: sha("m1"), ci: "pass" });
+      run.send("PrObserved", run.read(t, { main_sha: sha("m1"), behind_by: 1 }));
+      const out = run.send("CiTimedOut", { ticket: t, head_sha: run.ticket(t).head_sha! }, t);
+      expect(out.actions).toEqual(["CIDone"]);
+      expect(kinds(out)).toEqual(["UpdateBranch"]);
+      const head = outcome === "updated" ? sha("up") : run.ticket(t).head_sha!;
+      const r = run.send("BranchAnswered", {
+        ticket: t, outcome, sha: outcome === "updated" ? head : null,
+        observation: run.read(t, { main_sha: sha("m1"), head_sha: head, behind_by: outcome === "updated" ? 0 : 1, ci: { sha: head, state: "pending", runs: [] } }),
+      });
+      expect(r.actions).toEqual(["UpdateBranch"]);
+      // The new CI run costs an environment retry; a conflict costs a rework, and no environment retry.
+      expect(run.ticket(t)).toMatchObject(outcome === "updated"
+        ? { phase: "ci", ci: "pending", up_to_date: true, env_used: 1, work_used: 0 }
+        : { phase: "build", env_used: 0, work_used: 1 });
+    }
+  });
+
+  test("a CI error on a behind head with the environment budget spent parks", () => {
+    const { run, t } = inCi();
+    for (let i = 1; i <= run.state.config.budgets.max_env; i++) run.ci(t, "error", [i]);
+    const r = run.ci(t, "error", [99], { main_sha: sha("m1"), behind_by: 1 });
+    expect(r.actions).toEqual(["MainAdvances", "CIDone", "CiEnv"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
+  });
+
   test("a red main seen on its own halts the factory before any ticket is tested", () => {
     const run = new Run();
     expect(run.send("MainObserved", { main_sha: sha("m9"), ci: "fail" }).actions).toEqual(["Halt"]);

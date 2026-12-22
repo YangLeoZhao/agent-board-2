@@ -316,11 +316,15 @@ export class Factory {
   }
 
   // When a ticket's CI times out: ci_timeout_s from the later of its CI starting and the last
-  // rerun sent for its head (its `started_at`). Never while a rerun for its head waits to be sent (a halt holds it back).
+  // rerun sent for its head (its `started_at`). A head behind main on which no CI run was seen has only ci_start_s:
+  // GitHub starts none for a PR that conflicts with main, and an update from main answers it (#303).
+  // Never while a rerun for its head waits to be sent (a halt holds it back).
   private ciDeadline(t: TicketRow): Ts {
     const reruns = this.x.db.exec("SELECT state, started_at FROM effects WHERE kind = 'RerunCi' AND ticket_id = ? AND json_extract(payload, '$.sha') = ?", [t.id, t.head_sha]);
     if (reruns.some((r) => r.state === "pending" || r.state === "running")) return Infinity;
-    return Math.max(t.ci_since!, ...reruns.map((r) => r.started_at as Ts)) + this.x.env.config.timers.ci_timeout_s * 1000;
+    const { ci_timeout_s, ci_start_s } = this.x.env.config.timers;
+    const wait = t.up_to_date || this.observer.ciStarted(t) ? ci_timeout_s : Math.min(ci_start_s, ci_timeout_s);
+    return Math.max(t.ci_since!, ...reruns.map((r) => r.started_at as Ts)) + wait * 1000;
   }
 
   // Resolves when no work is out, then throws what failed. The object waits for it after each alarm (`waitUntil`).
@@ -338,7 +342,7 @@ export class Factory {
     }
   }
 
-  // CI pending on the same head for ci_timeout_s is an error, once a fresh reading shows
+  // CI pending on the same head past its deadline (ciDeadline) is an error, once a fresh reading shows
   // it still pending. If the PR cannot be read, the timeout waits for its next reading.
   private ciTimeouts(now: Ts): void {
     const due = (t: TicketRow) => t.ci === "pending" && now >= this.ciDeadline(t);

@@ -145,6 +145,12 @@ export const PLANTS: readonly Plant[] = [
     [['(f) => f.class === "builds-failing" && f.acked_seq === null', '(f) => f.class === ("none" as string) && f.acked_seq === null']],
     /^PausedLease/, 35, 15,
     ["server/sim/world.ts", [["const brokenBuilds = opts.brokenBuilds ?? false;", "const brokenBuilds = opts.brokenBuilds ?? true;"]]]],
+  // #303: main not brought in after a CI error, in a sim where every PR opens conflicting and gets no CI run
+  // (SimOptions.conflictAtOpen): the ticket waits out its environment budget and parks.
+  ["a CI error on a behind head rerun instead of updated", "core/ticket.ts",
+    [["return !s.upToDate || s.halted ? null : {", "return s.halted ? null : {"], [' || (s.ci === "error" && s.envs < s.maxEnv)', ""]],
+    /^ConflictAnswered: .*parked \(budget-env\)/, 5, 1,
+    ["server/sim/world.ts", [["const conflictAtOpen = opts.conflictAtOpen ?? false;", "const conflictAtOpen = opts.conflictAtOpen ?? true;"]]]],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());

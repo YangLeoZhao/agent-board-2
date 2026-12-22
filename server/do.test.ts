@@ -464,6 +464,51 @@ describe("the CI timeout", () => {
     expect(w.events("CiTimedOut").map((e) => e.ticket_id)).toEqual([u]);
   });
 
+  // #303: a head behind main whose CI never started has only ci_start_s. `runs` are what GitHub shows, still pending.
+  async function open(behind: boolean, runs: number[]): Promise<[World, TicketId, number, number]> {
+    const [w, t, full] = await pending();
+    w.sync(t, { behind_by: behind ? 1 : 0, ...(behind ? { main_sha: sha("m9") } : {}), ci: { sha: w.ticket(t).head_sha!, state: "pending", runs } });
+    return [w, t, w.ticket(t).ci_since! + ENV.config.timers.ci_start_s * S, full];
+  }
+  const alarmAt = async (w: World, at: number) => { w.clock.t = at; await w.alarm(); return w.events("CiTimedOut").length; };
+
+  test("a behind head with no CI run times out at ci_start_s, by an alarm set for it, and main is brought in", async () => {
+    const [w, t, start] = await open(true, []);
+    expect(await alarmAt(w, start - 10 * S)).toBe(0);
+    expect(w.ticket(t).up_to_date).toBe(false);
+    expect(w.alarms.at(-1)).toBe(start);
+    expect(await alarmAt(w, start - 1)).toBe(0);
+    expect(await alarmAt(w, start)).toBe(1);
+    expect(w.effect("UpdateBranch")).toHaveLength(1);
+    expect(w.effect("RerunCi")).toEqual([]);
+  });
+
+  test("an up-to-date head with no CI run keeps ci_timeout_s", async () => {
+    const [w, , start, full] = await open(false, []);
+    for (const at of [start, start + MIN, full - 1]) expect(await alarmAt(w, at)).toBe(0);
+    expect(await alarmAt(w, full)).toBe(1);
+  });
+
+  test("a behind head whose pending run was seen keeps ci_timeout_s, across a restart too", async () => {
+    const [w, , start, full] = await open(true, [7]);
+    for (const at of [start - 1, start, start + MIN]) expect(await alarmAt(w, at)).toBe(0);
+    await w.restart().start();
+    expect(await alarmAt(w, start + 2 * MIN)).toBe(0);
+    const reads = w.github.count("observePr");
+    expect(await alarmAt(w, start + 2 * MIN + S)).toBe(0); // and it is not read again at every alarm
+    expect(w.github.count("observePr")).toBe(reads);
+    expect(await alarmAt(w, full - 1)).toBe(0);
+    expect(await alarmAt(w, full)).toBe(1);
+  });
+
+  test("a run that the reading at ci_start_s first shows stops the timeout", async () => {
+    const [w, t, start, full] = await open(true, []);
+    expect(await alarmAt(w, start - 1)).toBe(0);
+    w.sync(t, { behind_by: 1, main_sha: sha("m9"), ci: { sha: w.ticket(t).head_sha!, state: "pending", runs: [7] } });
+    expect(await alarmAt(w, start)).toBe(0);
+    expect(await alarmAt(w, full)).toBe(1);
+  });
+
   test("the alarm is set for the timeout", async () => {
     const [w, , at] = await pending();
     w.github.failures.observePr = 1000;

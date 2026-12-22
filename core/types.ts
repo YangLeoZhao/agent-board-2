@@ -528,6 +528,7 @@ export interface Config {
     heartbeat_s: number;
     lease_ttl_s: number;
     ci_timeout_s: number;
+    ci_start_s: number; // ci_timeout_s for a head behind main whose CI never started (#303)
     sweep_active_s: number;
     sweep_job_s: number;
     wait_owner_s: number;

@@ -28,7 +28,7 @@
     "diff": {"max_files": 60, "max_bytes": 400000}
   },
   "timers": {
-    "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600,
+    "heartbeat_s": 30, "lease_ttl_s": 120, "ci_timeout_s": 3600, "ci_start_s": 600,
     "sweep_active_s": 60, "sweep_job_s": 300,
     "wait_owner_s": 14400, "wait_approve_s": 86400, "no_runner_s": 600, "stuck_s": 3600
   },

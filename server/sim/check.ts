@@ -673,7 +673,7 @@ export class SnapshotChecker {
 
 // BudgetCharged (design §12, spec Rework and EnvRetry): each rework and each environment retry is
 // charged one, or parks the ticket when its budget is spent; Approve starts both again; nothing else
-// changes them. `UpdateBranch` reworks only on a conflict.
+// changes them. `UpdateBranch` reworks only on a conflict, and else costs an environment retry only after a CI error.
 const WORK = new Set(["BuildFail", "CiBlame"]);
 const ENV = new Set(["BuildEnvFail", "ReviewEnvFail", "CiEnv", "UpdateError", "MergeError"]);
 function checkBudget(seed: number, seq: number, a: Applied): void {
@@ -688,7 +688,7 @@ function checkBudget(seed: number, seq: number, a: Applied): void {
   }
   const work = WORK.has(a.action) || (a.action === "BuildNoChange" && b.pr !== "open") ||
     (a.action === "ReviewChanges" && b.job_fresh) || (a.action === "UpdateBranch" && a.args[0] === "conflict");
-  const env = ENV.has(a.action);
+  const env = ENV.has(a.action) || (a.action === "UpdateBranch" && a.args[0] !== "conflict" && b.ci === "error");
   const charged = (used: "work_used" | "env_used", max: "max_work" | "max_env", on: boolean): boolean =>
     !on ? t[used] === b[used] : b[used] < b[max] ? t[used] === b[used] + 1 && t.phase !== "parked" : t[used] === b[used] && t.phase === "parked";
   if (!charged("work_used", "max_work", work) || !charged("env_used", "max_env", env)) {

@@ -41,10 +41,10 @@ approve -> build -> ci -> review -> queued -> merge -> merged
 - **CI failures are classified by mechanism.** The first failure on a head is
   run again for free. A second failure is the change's fault only if main is
   green; if main is red the result is dropped and the factory halts. A run
-  that never judged the code (timed out, cancelled) costs an environment retry.
+  that never judged the code costs an environment retry (behind main: an update).
 - **The merge slot** (`spec/Queue.tla`). One ticket at a time is at the front.
   Only it updates a reviewed branch from main and calls the merge, so a waiting
-  ticket spends no CI however often main moves (a ticket recovering from red main may update once).
+  ticket spends no CI however often main moves (one still in ci may update, see above).
 - **Humans** approve, edit the spec, stop a ticket, or halt and resume the
   factory. Edit and stop cancel the job in flight and hold the ticket. While
   a merge call is out they wait for its answer. A new approval needs a new review.
