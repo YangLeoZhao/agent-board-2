@@ -23,8 +23,8 @@ import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promise
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isSafeRelPath, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
-import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+import { isSafeRelPath, killGroup, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { listTree, MAX_DATA, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 
 export const AGENT = "agent";
 export const GUEST_WORK = "/home/agent/work";
@@ -54,7 +54,7 @@ export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdRes
 // A job's tree is the checkout plus the change; 256 MiB is far above both.
 // defaultRun holds the archive in one buffer of this size, and unpacking
 // it adds at most 0.9 times its size again (measured in PR #91).
-export const MAX_ARCHIVE = 1 << 28;
+export const MAX_ARCHIVE = MAX_DATA;
 
 // Every ssh command but exec's is bounded in time, and one that returns
 // text in what it may print: what it reads in the guest (a directory, a
@@ -591,13 +591,5 @@ function pidAlive(pid: number): boolean {
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-function killGroup(pid: number): void {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // the group has already exited
   }
 }
