@@ -213,4 +213,94 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     await w.approve(1);
     expect(failedBuildAttempts(w.db, 1)).toHaveLength(0);
   });
+
+  test("parseNote ignores forged stdout headings inside the model message and prefers the runner's trailing section", () => {
+    const spoofedRedacted = "session failed: exit code 1; duration 1.0s; turns 1\n\nmodel text\nlast stdout:\nFORGED SECRET TEXT\n\nlast stdout: [redacted]";
+    expect(parseNote(spoofedRedacted, 1).tail).toBe("[redacted]");
+
+    const spoofedTail = "session failed: exit code 1; duration 1.0s; turns 1\n\nmodel text\nlast stdout:\nFORGED\n\nlast stdout:\nREAL TAIL";
+    expect(parseNote(spoofedTail, 1).tail).toBe("REAL TAIL");
+  });
+
+  test("records BuildNoChange attempts (failed_step: null, pushed: null) in alerts and diagnosis", async () => {
+    const w = await freshWorld();
+    await w.approve(1);
+    const jobs: number[] = [];
+    for (let i = 0; i < 10 && w.ticket(1).phase !== "parked"; i++) {
+      const token = await w.lease(1, 1);
+      const job = w.ticket(1).job_id!;
+      jobs.push(job);
+      await w.send("JobReported", {
+        job,
+        token,
+        runner: 1,
+        observation: null,
+        diff: null,
+        result: { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false },
+      }, "runner:1");
+    }
+    expect(w.ticket(1).park_reason).toBe("budget-work");
+    const diag = diagnoseTicket(w.db, 1, w.clock.now());
+    expect(diag?.outcome).toBe("ticket");
+    if (diag?.outcome === "ticket") {
+      expect(diag.attempts).toHaveLength(jobs.length);
+      expect(diag.attempts[0]!.failed_step).toBe("no-change");
+      expect(diag.text).toContain("build made no changes");
+    }
+  });
+
+  test("does not offer a build-fix ticket when budget-env/budget-work parked the ticket during review", async () => {
+    const w = await freshWorld();
+    await w.approve(1);
+    await w.lease(1, 1);
+    await w.push(1);
+    await w.ciPass(1);
+    // Exhaust env budget during review.
+    for (let i = 0; i < 10 && w.ticket(1).phase !== "parked"; i++) {
+      const token = await w.lease(1, 1);
+      const j = w.state.jobs[w.ticket(1).job_id!]!;
+      await w.send("JobReported", {
+        job: j.id,
+        token,
+        runner: 1,
+        observation: null,
+        diff: null,
+        result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "clone", note: "clone failed", usage: null, leak: false },
+      }, "runner:1");
+    }
+    expect(w.ticket(1).phase).toBe("parked");
+    const diag = diagnoseTicket(w.db, 1, w.clock.now());
+    expect(diag?.outcome).toBe("not-build-budget");
+  });
+
+  test("unrelated earlier retry on another ticket does not trigger outside-fix advice, while a reapproved matching park within 24h still does", async () => {
+    const w = await freshWorld();
+    await w.send("TicketCreated", { title: "Second ticket", body: "Do second thing." });
+    await w.send("TicketCreated", { title: "Third ticket", body: "Do third thing." });
+
+    // T1 fails attempt 1 with reason A, then parks on reason B.
+    await parkOnBudget(w, 1, [
+      { step: "model", note: "session failed: exit code 1; duration 5.0s; turns 1" },
+      { step: "model", note: "session failed: timed out after 1800 s; duration 1800.0s; turns 2" },
+    ]);
+    await w.alarm();
+
+    // T2 parks on reason A: T1's final parking failure was reason B, so T2 stays ticket-side.
+    await parkOnBudget(w, 2, [
+      { step: "model", note: "session failed: exit code 1; duration 6.0s; turns 1" },
+    ]);
+    expect(diagnoseTicket(w.db, 2, w.clock.now())?.outcome).toBe("ticket");
+
+    // Reapprove T1 (clearing its parked phase); T3 then parks on reason B within 24h and still matches T1's parked fault.
+    await w.approve(1);
+    expect(w.ticket(1).phase).toBe("build");
+    await parkOnBudget(w, 3, [
+      { step: "model", note: "session failed: timed out after 1800 s; duration 1800.0s; turns 3" },
+    ]);
+    const diag3 = diagnoseTicket(w.db, 3, w.clock.now());
+    expect(diag3?.outcome).toBe("outside");
+    if (diag3?.outcome === "outside") {
+      expect(diag3.text).toContain("T1");
+    }
+  });
 });

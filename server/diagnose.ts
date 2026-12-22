@@ -104,11 +104,14 @@ export function parseNote(
   }
 
   let tail: string | null = null;
-  const tailIdx = normalized.indexOf("\nlast stdout:\n");
-  if (tailIdx !== -1) {
-    tail = cleanTail(normalized.slice(tailIdx + "\nlast stdout:\n".length), TAIL_MAX);
-  } else if (normalized.includes("\nlast stdout: [redacted]")) {
+  const tailMarker = "\nlast stdout:\n";
+  const redactedMarker = "\nlast stdout: [redacted]";
+  const tailIdx = normalized.lastIndexOf(tailMarker);
+  const redactedIdx = normalized.lastIndexOf(redactedMarker);
+  if (redactedIdx !== -1 && redactedIdx > tailIdx) {
     tail = "[redacted]";
+  } else if (tailIdx !== -1) {
+    tail = cleanTail(normalized.slice(tailIdx + tailMarker.length), TAIL_MAX);
   }
 
   return { reason, duration, turns, tail };
@@ -150,6 +153,23 @@ export function isRunnerSideAttempt(a: Pick<FailedAttempt, "failed_step" | "reas
   return false;
 }
 
+const BUILD_PARK_ACTIONS = new Set(["BuildFail", "BuildEnvFail", "BuildNoChange"]);
+
+function parkedInBuild(db: Sql, phaseSeq: number): boolean {
+  const r = db.exec("SELECT actions FROM events WHERE seq = ?", [phaseSeq])[0];
+  if (r === undefined || typeof r.actions !== "string") return false;
+  const actions = JSON.parse(r.actions) as unknown;
+  return Array.isArray(actions) && actions.some((a) => typeof a === "string" && BUILD_PARK_ACTIONS.has(a));
+}
+
+export function parkedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
+  const t = row<TicketRow>(db, "tickets", ticket);
+  if (t === undefined || t.phase !== "parked") return [];
+  if (t.park_reason !== "budget-env" && t.park_reason !== "budget-work") return [];
+  if (!parkedInBuild(db, t.phase_seq)) return [];
+  return failedBuildAttempts(db, ticket);
+}
+
 // Read all failed build attempts of a ticket's current approval from SQLite.
 export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
   const approved = db.exec(
@@ -179,14 +199,16 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
       continue;
     }
     const result = payload.result as BuildResult | undefined;
-    if (result === undefined || result.failed_step === null) continue;
+    if (result === undefined) continue;
+    const isNoChange = result.failed_step === null && result.pushed === null;
+    if (result.failed_step === null && !isNoChange) continue;
     const note = result.leak ? LEAK_NOTE : result.note;
     const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
     const parsed = parseNote(note, usageTurns);
     out.push({
       job,
-      failed_step: result.failed_step,
-      reason: parsed.reason,
+      failed_step: result.failed_step ?? "no-change",
+      reason: parsed.reason ?? (isNoChange ? "build made no changes" : null),
       duration: parsed.duration,
       turns: parsed.turns,
       tail: result.leak ? null : parsed.tail,
@@ -276,17 +298,16 @@ function findMatchingParkedTicket(
   attempts: readonly FailedAttempt[],
   now: Ts,
 ): { readonly other: TicketId; readonly failed_step: string; readonly reason: string } | null {
-  const keys = new Map<string, { readonly failed_step: string; readonly reason: string }>();
-  for (const a of attempts) {
-    const norm = normalizeReason(a.reason);
-    if (norm === "") continue;
-    keys.set(`${a.failed_step}\0${norm}`, { failed_step: a.failed_step, reason: norm });
-  }
-  if (keys.size === 0) return null;
+  // Match only the parking (final) attempt of this ticket against the parking (final)
+  // attempt of another ticket parked in the last 24h, so unrelated earlier retries do not match.
+  const final = attempts.at(-1);
+  if (final === undefined) return null;
+  const finalReason = normalizeReason(final.reason);
+  if (finalReason === "") return null;
 
   const cutoff = now - REPEAT_WINDOW_MS;
   const others = db.exec(
-    `SELECT t.id
+    `SELECT t.id, t.phase_seq
      FROM tickets AS t
      JOIN events AS e ON e.seq = t.phase_seq
      WHERE t.id != ? AND t.phase = 'parked' AND t.park_reason IN ('budget-env', 'budget-work') AND e.ts >= ?
@@ -297,11 +318,35 @@ function findMatchingParkedTicket(
 
   for (const r of others) {
     const otherId = r.id as number;
-    for (const a of failedBuildAttempts(db, otherId)) {
-      const norm = normalizeReason(a.reason);
-      if (norm === "") continue;
-      const match = keys.get(`${a.failed_step}\0${norm}`);
-      if (match !== undefined) return { other: otherId, ...match };
+    if (!parkedInBuild(db, r.phase_seq as number)) continue;
+    const otherFinal = failedBuildAttempts(db, otherId).at(-1);
+    if (otherFinal === undefined) continue;
+    if (otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+      return { other: otherId, failed_step: final.failed_step, reason: finalReason };
+    }
+  }
+
+  // Also check `parked` faults raised in the last 24h so reapproving another ticket
+  // does not hide its recent matching park.
+  const faults = db.exec(
+    `SELECT f.detail
+     FROM faults AS f
+     JOIN events AS e ON e.seq = f.raised_seq
+     WHERE f.class = 'parked' AND e.ts >= ?
+     ORDER BY e.ts DESC
+     LIMIT 50`,
+    [cutoff],
+  );
+  for (const r of faults) {
+    if (typeof r.detail !== "string") continue;
+    const detail = JSON.parse(r.detail) as Record<string, unknown>;
+    const otherId = typeof detail.ticket === "number" ? detail.ticket : null;
+    if (otherId === null || otherId === ticket) continue;
+    if (detail.reason !== "budget-env" && detail.reason !== "budget-work") continue;
+    const otherFinal = attemptsFromJson(detail.attempts).at(-1);
+    if (otherFinal === undefined) continue;
+    if (otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+      return { other: otherId, failed_step: final.failed_step, reason: finalReason };
     }
   }
   return null;
@@ -320,14 +365,14 @@ export function diagnoseTicket(db: Sql, ticket: TicketId, now: Ts): Diagnosis | 
       message: `T${t.id} (${t.title}) is in phase ${t.phase}, not parked; nothing to diagnose.`,
     };
   }
-  if (t.park_reason !== "budget-env" && t.park_reason !== "budget-work") {
+  if ((t.park_reason !== "budget-env" && t.park_reason !== "budget-work") || !parkedInBuild(db, t.phase_seq)) {
     return {
       ticket: t.id,
       title: t.title,
       phase: "parked",
       park_reason: t.park_reason,
       outcome: "not-build-budget",
-      message: `T${t.id} (${t.title}) is parked (${t.park_reason ?? "unknown"}), not on a build budget; nothing to diagnose.`,
+      message: `T${t.id} (${t.title}) is parked (${t.park_reason ?? "unknown"}), not on a build failure budget; nothing to diagnose.`,
     };
   }
 
