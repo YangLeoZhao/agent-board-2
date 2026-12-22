@@ -163,6 +163,18 @@ describe("the lease", () => {
     expect(unhandled).toEqual([]);
   }, T);
 
+  test("a heartbeat that fails is logged with its error, and the job runs on", async () => {
+    const w = await world();
+    w.failHeartbeats = true;
+    const g = w.grant("build", { write: { "x.txt": "x\n" }, sleep_ms: 2500 }, { heartbeat_s: 1 });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    const beats = w.log.filter((l) => l.startsWith(`runner: J${g.job}: heartbeat: `));
+    expect(beats.length).toBeGreaterThan(0);
+    // the error alone: no request body, no token
+    expect(new Set(beats)).toEqual(new Set([`runner: J${g.job}: heartbeat: ServerHttpError: server heartbeat: 500`]));
+  }, T);
+
   test("stopping the runner stops the job in flight: nothing is pushed or reported [local]", async () => {
     const w = await world();
     const pidfile = join(w.dir, "agent.pid");
