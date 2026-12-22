@@ -740,7 +740,7 @@ function grant(c: Ctx): void {
 
 // ---------------------------------------------------------------- events
 
-function need(ok: boolean, reason: EventRejection = "not-enabled"): void {
+function need(ok: boolean, reason: EventRejection = "not-enabled"): asserts ok {
   if (!ok) throw new Rejected(reason);
 }
 
@@ -871,8 +871,8 @@ function apply(c: Ctx): void {
     case "FaultAcked": {
       const f = c.faults[e.payload.fault];
       need(f !== undefined, "invalid");
-      need(f!.acked_seq === null);
-      c.faults[f!.id] = { ...f!, acked_seq: e.seq };
+      need(f.acked_seq === null);
+      c.faults[f.id] = { ...f, acked_seq: e.seq };
       return;
     }
     case "RunnerRegistered": {
@@ -903,13 +903,13 @@ function apply(c: Ctx): void {
       const r = c.runners[e.payload.runner];
       need(r !== undefined, "invalid");
       // A runner asks for work every 25 seconds: only a change of its flag is an event.
-      if (e.kind !== "RunnerDisabled") need(r!.limited === (e.kind === "RunnerRecovered"));
-      c.runners[r!.id] =
+      if (e.kind !== "RunnerDisabled") need(r.limited === (e.kind === "RunnerRecovered"));
+      c.runners[r.id] =
         e.kind === "RunnerDisabled"
-          ? { ...r!, enabled: false }
+          ? { ...r, enabled: false }
           : e.kind === "RunnerLimited"
-            ? { ...r!, limited: true, limited_since: r!.limited_since ?? e.ts }
-            : { ...r!, limited: false, limited_since: null };
+            ? { ...r, limited: true, limited_since: r.limited_since ?? e.ts }
+            : { ...r, limited: false, limited_since: null };
       return;
     }
     // ------------------------------------------------ runners and timers
@@ -1022,9 +1022,9 @@ function apply(c: Ctx): void {
     case "FaultResolved": {
       const f = c.faults[e.payload.fault];
       need(f !== undefined, "invalid");
-      need(f!.resolved_seq === null);
-      c.faults[f!.id] = { ...f!, resolved_seq: e.seq };
-      c.emit("Notify", null, { fault: f!.id });
+      need(f.resolved_seq === null);
+      c.faults[f.id] = { ...f, resolved_seq: e.seq };
+      c.emit("Notify", null, { fault: f.id });
       return;
     }
     // ------------------------------------------------ GitHub
@@ -1092,17 +1092,17 @@ function apply(c: Ctx): void {
       const { outcome, merge_sha, observation: o } = e.payload;
       if (outcome === "merged") {
         need(merge_sha !== null, "invalid");
-        need(c.ticketAction(t0.id, "MergeOk", [], { merge_sha: merge_sha! }));
+        need(c.ticketAction(t0.id, "MergeOk", [], { merge_sha }));
         if (o !== null) c.read(t0.id, o);
       } else {
         need(o !== null, "invalid");
         // The PR's own changes first; then the answer; then the owner and CI, now that they are enabled again.
         // In this order a dismissed owner approval costs one MergeError and sends the ticket to `owner`;
         // read first, it would be dropped while `merging`, and the merge retried until the environment budget ran out.
-        c.reading(t0.id, o!, PR_RULES);
+        c.reading(t0.id, o, PR_RULES);
         need(c.ticketAction(t0.id, "MergeRefused") || c.ticketAction(t0.id, "MergeError"));
-        c.reading(t0.id, o!, LATER_RULES);
-        c.read(t0.id, o!);
+        c.reading(t0.id, o, LATER_RULES);
+        c.read(t0.id, o);
       }
       settled.push(t0.id);
       break;
@@ -1110,8 +1110,8 @@ function apply(c: Ctx): void {
     case "EffectFailed": {
       if (e.payload.kind !== "RerunCi") return; // a fault only: the fault conditions see the failed effect
       need(e.ticket_id !== null, "invalid");
-      need(c.ticketAction(c.ticket(e.ticket_id!).id, "CIDone", ["error"]));
-      settled.push(e.ticket_id!);
+      need(c.ticketAction(c.ticket(e.ticket_id).id, "CIDone", ["error"]));
+      settled.push(e.ticket_id);
       break;
     }
   }
