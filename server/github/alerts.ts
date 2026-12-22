@@ -14,6 +14,7 @@
 // Every HTTP call runs through AppAuth (60s AbortSignal.timeout).
 import type { AlertPort } from "../../core/ports.ts";
 import { FAULT_CLASSES, type FaultRow } from "../../core/types.ts";
+import { attemptsFromJson, formatAttemptsMarkdown } from "../diagnose.ts";
 import { boundAccountNote, faultAction } from "../faults.ts";
 import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./alert-helpers.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
@@ -92,6 +93,12 @@ export function formatFaultBody(fault: FaultRow, mention: string): string {
     `- raised_seq: \`${fault.raised_seq}\``,
     ...formatStructuredDetail(detail),
   );
+  if (fault.class === "parked" && (detail.reason === "budget-env" || detail.reason === "budget-work")) {
+    const attempts = attemptsFromJson(detail.attempts);
+    if (attempts.length > 0) {
+      lines.push("", formatAttemptsMarkdown(attempts, quoteNote));
+    }
+  }
   if (fault.class === "model-account") {
     const note = boundAccountNote(typeof detail.note === "string" ? detail.note : null);
     if (note !== null) {

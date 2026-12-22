@@ -8,6 +8,7 @@
 import { ownerRefusal, waitingOn } from "../core/step.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
+import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
@@ -137,7 +138,7 @@ function latestTicketEvents(db: Sql, id: number, page: number) {
 function read(f: Factory, path: string, query: URLSearchParams): Response {
   const { db } = f.x;
   const now = f.x.clock.now();
-  const [, top, idText, more] = path.split("/");
+  const [, top, idText, more, extra] = path.split("/");
   const id = idOf(idText);
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
@@ -147,6 +148,10 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     // an index. The live tickets' part still walks unarchived history; its index waits for #227's migration.
     const listed = `archived = 0 AND (phase != 'merged' OR id IN (SELECT id FROM tickets WHERE phase = 'merged' AND archived = 0 ORDER BY id DESC LIMIT ${RECENT_MERGED}))`;
     return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
+  }
+  if (top === "tickets" && id !== null && more === "diagnose" && extra === undefined) {
+    const diag = diagnoseTicket(db, id, now);
+    return diag === null ? json(404, { error: "no such ticket" }) : json(200, diag);
   }
   if (top === "tickets" && id !== null && more === undefined) {
     const t = row<TicketRow>(db, "tickets", id);

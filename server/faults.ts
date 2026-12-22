@@ -5,6 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
+import { attemptsToJson, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
@@ -31,6 +32,8 @@ export interface Tables {
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
   // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
   readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
+  // Failed build attempts of the ticket's current approval, for `parked` build-budget alerts (#251).
+  readonly failedAttempts?: (ticket: TicketId) => readonly FailedAttempt[];
 }
 
 interface Candidate {
@@ -70,7 +73,14 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     raise: (v) =>
       v.tickets
         .filter((t) => t.phase === "parked" && !t.archived)
-        .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, reason: t.park_reason } })),
+        .map((t) => {
+          const detail: { [key: string]: Json } = { ticket: t.id, reason: t.park_reason };
+          if (t.park_reason === "budget-env" || t.park_reason === "budget-work") {
+            const attempts = v.failedAttempts?.(t.id) ?? [];
+            if (attempts.length > 0) detail.attempts = attemptsToJson(attempts);
+          }
+          return { subject: T(t.id), detail };
+        }),
     ended: (f, v) => {
       const t = ticketOf(f, v);
       return t?.phase !== "parked" || t.archived;
