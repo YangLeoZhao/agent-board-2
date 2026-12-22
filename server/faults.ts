@@ -242,7 +242,9 @@ function tripCandidates(parks: readonly FailedPark[]): Candidate[] {
   const last = parks[0];
   if (parks.length < BUILDS_FAILING_TICKETS || last === undefined || last.runner === null) return [];
   // Each ticket with its last failed attempt and that attempt's reason line (#251).
-  const tickets = [...parks].reverse().map((p) => ({ ticket: p.ticket, attempts: attemptsToJson(p.attempt === null ? [] : [p.attempt]) }));
+  const tickets = [...parks].reverse().map((p) => ({
+    ticket: p.ticket, job: p.job, review: p.review, attempts: attemptsToJson(p.attempt === null ? [] : [p.attempt]),
+  }));
   return [{ subject: `R${last.runner}`, detail: { runner: last.runner, tickets }, since: last.seq }];
 }
 
@@ -252,6 +254,15 @@ export function tripTickets(detail: { readonly [key: string]: Json }): TicketId[
   return ts.flatMap((t) => (t !== null && typeof t === "object" && !Array.isArray(t) && Number.isSafeInteger(t.ticket) ? [t.ticket as TicketId] : []));
 }
 
+// What to read for each ticket: `diagnose` for a failed build; a failed review's job, since `diagnose` reads builds only.
+function tripReads(detail: { readonly [key: string]: Json }): string[] {
+  const ts = Array.isArray(detail.tickets) ? detail.tickets : [];
+  return ts.flatMap((t) => {
+    if (t === null || typeof t !== "object" || Array.isArray(t) || !Number.isSafeInteger(t.ticket)) return [];
+    return [t.review === true && Number.isSafeInteger(t.job) ? `\`scripts/factory get jobs/${t.job}\`` : `\`scripts/factory diagnose ${t.ticket}\``];
+  });
+}
+
 function buildsFailingAction(f: Pick<FaultRow, "detail"> & { readonly id?: FaultId }): string {
   const r = Number.isSafeInteger(f.detail.runner) ? `R${f.detail.runner}` : "R?";
   const ts = tripTickets(f.detail);
@@ -259,7 +270,7 @@ function buildsFailingAction(f: Pick<FaultRow, "detail"> & { readonly id?: Fault
   return `Tickets ${ts.map((t) => `T${t}`).join(" and ")} ran out of attempts on failed jobs in a row, with no successful build between them: ` +
     `the runner or its build machine is likely broken, not the tickets. Runner ${r} takes no work until acknowledged ` +
     `(if it is the only runner, every ticket's jobs wait in the queue until then). ` +
-    `Diagnose: ${ts.map((t) => `\`scripts/factory diagnose ${t}\``).join(", ")}. Fix the runner, then run \`scripts/factory ack ${fid}\` to resume.`;
+    `Diagnose: ${tripReads(f.detail).join(", ")}. Fix the runner, then run \`scripts/factory ack ${fid}\` to resume.`;
 }
 
 export type FaultEvent =

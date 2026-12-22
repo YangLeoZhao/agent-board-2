@@ -326,6 +326,8 @@ export interface FailedPark {
   readonly seq: number; // the event that parked it
   readonly runner: RunnerId | null; // the runner of its last failed attempt
   readonly attempt: FailedAttempt | null; // that attempt, with the reason line of #251
+  readonly job: number | null; // its job, and whether that job was a review (`diagnose` reads builds only)
+  readonly review: boolean;
 }
 
 // The latest `n` tickets, newest first, that a failed job parked in a row: no build job that
@@ -358,7 +360,9 @@ export function failedParks(db: Sql, n: number): FailedPark[] {
         [ticket, r.seq as number, payload.job as number, payload.token as number],
       )[0]?.runner;
     const runner = r.kind === "JobReported" ? payload.runner : granted();
-    out.push({ ticket, seq: r.seq as number, runner: typeof runner === "number" ? runner : null, attempt: attemptOf(r.kind as string, payload) });
+    const job = typeof payload.job === "number" ? payload.job : null;
+    const review = job !== null && db.exec("SELECT kind FROM jobs WHERE id = ?", [job])[0]?.kind === "review";
+    out.push({ ticket, seq: r.seq as number, runner: typeof runner === "number" ? runner : null, attempt: attemptOf(r.kind as string, payload), job, review });
   }
   return out;
 }

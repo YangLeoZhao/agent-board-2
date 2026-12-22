@@ -200,7 +200,14 @@ describe("the builds-failing tripwire", () => {
       }, "runner:2");
     }
     expect(w.ticket(t)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
-    expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R2", [{ ticket: b }, { ticket: t }]]]);
+    expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R2", [{ ticket: b, review: false }, { ticket: t, review: true }]]]);
+    // `diagnose` reads failed builds only: for the review's ticket the alert points to its failed job.
+    const job = (open(w)[0]!.detail.tickets as { job: number }[])[1]!.job;
+    expect(w.state.jobs[job]!.kind).toBe("review");
+    const action = faultAction(open(w)[0]!)!;
+    expect(action).toContain(`scripts/factory diagnose ${b}`);
+    expect(action).toContain(`scripts/factory get jobs/${job}`);
+    expect(action).not.toContain(`scripts/factory diagnose ${t}`);
     void a;
   });
 
@@ -259,9 +266,9 @@ describe("the builds-failing tripwire", () => {
   });
 
   test("the condition names the latest park as its start, and the runner of its last attempt", () => {
-    const failedParks = [{ ticket: 5, seq: 40, runner: 3, attempt: null }, { ticket: 4, seq: 20, runner: 1, attempt: null }];
+    const failedParks = [{ ticket: 5, seq: 40, runner: 3, attempt: null, job: 9, review: true }, { ticket: 4, seq: 20, runner: 1, attempt: null, job: 7, review: false }];
     expect(CONDITIONS["builds-failing"].raise({ failedParks } as never, 0, ENV.config.timers)).toEqual([
-      { subject: "R3", detail: { runner: 3, tickets: [{ ticket: 4, attempts: [] }, { ticket: 5, attempts: [] }] }, since: 40 },
+      { subject: "R3", detail: { runner: 3, tickets: [{ ticket: 4, job: 7, review: false, attempts: [] }, { ticket: 5, job: 9, review: true, attempts: [] }] }, since: 40 },
     ]);
     expect(CONDITIONS["builds-failing"].raise({ failedParks: failedParks.slice(0, 1) } as never, 0, ENV.config.timers)).toEqual([]);
     expect(BUILDS_FAILING_TICKETS).toBe(2);
