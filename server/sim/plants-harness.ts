@@ -55,7 +55,7 @@ export const PLANTS: readonly Plant[] = [
   ["a rework not charged", "core/ticket.ts",
     [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 1],
   ["a CI environment retry not charged", "core/ticket.ts",
-    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 9],
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 15],
   ["a merge call or branch update that never gives up", "server/effects.ts",
     [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
       ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 1],
@@ -107,7 +107,7 @@ export const PLANTS: readonly Plant[] = [
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
     [["return r?.state === \"approved\" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r?.state === \"approved\" && o.diff_fp !== null;"],
       ["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));", "const fresh = true;"]],
-    /^OwnerMerge: owner-lane PR/, 420, 63,
+    /^OwnerMerge: owner-lane PR/, 420, 117,
     ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],
   // #180: the rule before the first-sighting record restored: a review GitHub reports on the head is taken for its diff.
   // The adversary keeps an approval across a person's push and moves it onto the new head, which the factory never saw
@@ -118,7 +118,7 @@ export const PLANTS: readonly Plant[] = [
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
-    /^OwnerMerge/, 2000, 296],
+    /^OwnerMerge/, 2000, 211],
   // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
   ["a successful update answered as an error after a long lag", "server/github/calls.ts",
     [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
