@@ -211,6 +211,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       repo: f.x.env.config.repo.name,
       commit: f.commit,
       runners,
+      db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       ...(exp === null ? {} : { export: exp }),
     });
   }
@@ -273,7 +274,7 @@ async function readOnlyQuery(f: Factory, req: Request): Promise<Response> {
     return json(400, { error: "params must be an array of string, number, or null" });
   }
   try {
-    const result = runReadOnlySql(f.x.db, body.sql, rawParams as SqlValue[]);
+    const result = runReadOnlySql(f.ownerQueryDb(), body.sql, rawParams as SqlValue[]);
     return json(200, result);
   } catch (err) {
     if (err instanceof ReadOnlySqlError) return json(400, { error: err.message });

@@ -18,9 +18,11 @@ import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 5, 4, 3, and 2 left them.
+// The schemas as migrations 6, 5, 4, 3, and 2 left them.
+const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V5_SCHEMA = SCHEMA
+const V6_SCHEMA = SCHEMA.replaceAll(FAULT_CLASSES_7, FAULT_CLASSES_6);
+const V5_SCHEMA = V6_SCHEMA
   .replaceAll(FAULT_CLASSES_6, "'config-mismatch', 'export-failed', 'token-leak')")
   .replace(/-- the tripwire's last successful build[^\n]*\nCREATE INDEX built ON [^\n]*\n/, "")
   .replace(/-- the tickets a failed job parked on a budget[^\n]*\nCREATE INDEX failed_job_parks ON [^\n]*\n/, "");
@@ -542,5 +544,23 @@ describe("schema migrations (#136, #165, #166)", () => {
     const plan = (q: string) => db.exec(`EXPLAIN QUERY PLAN ${q}`).map((r) => String(r.detail));
     expect(plan(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > 1 AND settled_seq < 9 LIMIT 1`).join()).toContain("INDEX built");
     expect(plan(`SELECT seq FROM events WHERE ${FAILED_JOB_PARK} AND seq < 9 AND ts >= 0 ORDER BY seq DESC LIMIT 1`).join()).toContain("INDEX failed_job_parks");
+  });
+
+  test("migration 7 upgrades a v6 database: faults.class accepts slow-query (#292)", async () => {
+    expect(V6_SCHEMA).not.toBe(SCHEMA);
+    expect(V6_SCHEMA).not.toContain("slow-query");
+    const db = memory();
+    await makeFactory(db, V6_SCHEMA, MIGRATIONS.filter((m) => m.version <= 6)).start();
+    expect(currentVersion(db)).toBe(6);
+    db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)", ["a".repeat(64)]);
+    const fault = "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('slow-query', 'factory', '{}', 1)";
+    expect(() => db.exec(fault)).toThrow(ConstraintError);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(7);
+    expect(LATEST_MIGRATION).toBe(7);
+    expect(() => db.exec(fault)).not.toThrow();
+    expect(() => db.exec("UPDATE faults SET class = 'bogus'")).toThrow(ConstraintError);
+    verifySchema(db, SCHEMA);
   });
 });

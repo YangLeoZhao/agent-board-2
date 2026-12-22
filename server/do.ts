@@ -9,7 +9,7 @@
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  Actor, EffectRow, EventPayloads, FaultId, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
@@ -19,7 +19,7 @@ import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPla
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
-import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
+import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
@@ -36,6 +36,9 @@ export const EXPORT_INTERVAL_MS = 3_600_000;
 // How often an export reads back every chunk it names, not only those it wrote (export.ts): also
 // at the first export after a start.
 export const EXPORT_VERIFY_MS = 86_400_000;
+
+// What a slow call of the owner's read-only query is shown as, in place of its text (#292).
+export const OWNER_QUERY = "the owner's read-only query (POST /factory/sql)";
 
 export interface Wiring {
   readonly github: GitHubPort;
@@ -77,9 +80,11 @@ export class Factory {
   private lastExportError: string | null = null;
   private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
+  private readonly calls: TimedSql; // every database call, timed (#292)
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
-    this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
+    this.calls = timedSql(db, () => w.clock.now());
+    this.x = { db: this.calls, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
     this.migrations = w.migrations ?? MIGRATIONS;
     this.recovery = w.recovery ?? null;
@@ -189,7 +194,9 @@ export class Factory {
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
+    const last = e.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
     const answer = apply(this.x.db, this.x.env, e);
+    this.acked(e, answer, last);
     this.trip(); // and a report may have, before a woken poll leases
     this.wake();
     await this.schedule();
@@ -234,6 +241,19 @@ export class Factory {
     } else {
       this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
     }
+  }
+
+  // An acknowledged slow-query fault starts a new window of database calls (#292): a call before it is the
+  // fault's, a slow call after it raises a new one. Only an event applied now, after `last`: a replay of an
+  // earlier acknowledgement (its dedup key again) is answered with that event, and changes nothing.
+  private acked(e: Incoming, answer: Answer, last: Seq): void {
+    if (e.kind !== "FaultAcked" || answer.rejected !== null || answer.seq <= last) return;
+    const fault = (e.payload as EventPayloads["FaultAcked"]).fault;
+    if (this.x.db.exec("SELECT 1 FROM faults WHERE id = ? AND class = 'slow-query'", [fault]).length > 0) this.calls.take();
+  }
+
+  private lastSeq(): Seq {
+    return this.x.db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
   }
 
   // A timer's event. Each is offered only when step's guards for it hold.
@@ -339,6 +359,16 @@ export class Factory {
     return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError, verified_at: this.verifiedAt };
   }
 
+  // The costliest database calls since the last fault sweep (#292), for `GET /factory`.
+  dbCalls(): DbCalls {
+    return this.calls.peek();
+  }
+
+  // The database for the owner's read-only query (POST /factory/sql): timed, its text never shown (#292).
+  ownerQueryDb(): Sql {
+    return this.calls.labelled(OWNER_QUERY);
+  }
+
   // A webhook asked for a ticket's reading, or moved main's: the alarm comes for it now.
   async observeSoon(): Promise<void> {
     await this.schedule();
@@ -376,14 +406,9 @@ export class Factory {
           // A failed issue read is retried on the next sweep; a failure to record the acknowledgement is not swallowed.
           const closed = await this.x.alerts.isClosed(f.issue_number!).catch(() => false);
           if (closed) {
-            apply(this.x.db, this.x.env, {
-              ts: this.now(),
-              actor: "github",
-              ticket_id: null,
-              dedup: null,
-              kind: "FaultAcked",
-              payload: { fault: f.id },
-            });
+            const e: Incoming = { ts: this.now(), actor: "github", ticket_id: null, dedup: null, kind: "FaultAcked", payload: { fault: f.id } };
+            const last = this.lastSeq();
+            this.acked(e, apply(this.x.db, this.x.env, e), last);
           }
         } finally {
           this.checkingAcks.delete(f.id);
@@ -524,6 +549,10 @@ export class Factory {
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
   private tables(): Tables {
     const { db } = this.x;
+    // The calls since the previous sweep; the sweep's own reads count towards the next. A sweep that resolves an
+    // acknowledged slow-query fault leaves them to the next, which raises after the old fault's issue is closed.
+    const resolving = db.exec("SELECT 1 FROM faults WHERE class = 'slow-query' AND resolved_seq IS NULL AND acked_seq IS NOT NULL").length > 0;
+    const calls = resolving ? undefined : this.calls.take();
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
     const outside = `SELECT 'T' || id FROM tickets WHERE ${UNSETTLED} AND park_reason = 'merged-outside'`;
     // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
@@ -556,6 +585,7 @@ export class Factory {
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
+      ...(calls === undefined ? {} : { calls }),
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",
@@ -613,7 +643,13 @@ export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
     constructor(ctx: DurableState, env: E) {
       this.ctx = ctx;
       const db = durableSql(ctx.storage);
-      this.factory = new Factory(db, wire(env, db), (at) => ctx.storage.setAlarm(at));
+      // The wiring's own reads (the GitHub adapter's callbacks) go through the Factory's timed database too (#292).
+      const timed: Sql = {
+        exec: (q, p) => this.factory.x.db.exec(q, p),
+        iterate: (q, p) => this.factory.x.db.iterate(q, p),
+        transaction: (fn) => this.factory.x.db.transaction(fn),
+      };
+      this.factory = new Factory(db, wire(env, timed), (at) => ctx.storage.setAlarm(at));
       void ctx.blockConcurrencyWhile(() => this.factory.start());
     }
 
