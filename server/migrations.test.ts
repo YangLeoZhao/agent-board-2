@@ -541,6 +541,6 @@ describe("schema migrations (#136, #165, #166)", () => {
     verifySchema(db, SCHEMA);
     const plan = (q: string) => db.exec(`EXPLAIN QUERY PLAN ${q}`).map((r) => String(r.detail));
     expect(plan(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > 1 AND settled_seq < 9 LIMIT 1`).join()).toContain("INDEX built");
-    expect(plan(`SELECT seq FROM events WHERE ${BUILD_ENV_PARK} AND seq < 9 ORDER BY seq DESC LIMIT 1`).join()).toContain("INDEX build_env_parks");
+    expect(plan(`SELECT seq FROM events WHERE ${BUILD_ENV_PARK} AND seq < 9 AND ts > 0 ORDER BY seq DESC LIMIT 1`).join()).toContain("INDEX build_env_parks");
   });
 });

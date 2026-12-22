@@ -324,15 +324,21 @@ export interface BuildPark {
 // The latest `n` tickets, newest first, that parked in build on budget-env in a row: no build job that
 // pushed or found nothing to change settled between one park and the next. A success after the
 // latest park does not undo the streak (the sweep may run after it). A ticket stopped or archived since still counts.
+// Only parks after migration 6 was applied count (`TRIPWIRE_FROM`): an incident from before the tripwire
+// existed does not pause a runner on the deploy. A new database records every migration at its creation.
+export const TRIPWIRE_FROM = "SELECT applied_at FROM schema_migrations WHERE version = 6";
+
 export function buildParks(db: Sql, n: number): BuildPark[] {
+  const applied = db.exec(TRIPWIRE_FROM)[0]?.applied_at;
+  const from = typeof applied === "number" ? applied : 0;
   const out: BuildPark[] = [];
   while (out.length < n) {
     const seen = out.map((p) => p.ticket);
     const later = out.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER;
     const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
     const r = db.exec(
-      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${BUILD_ENV_PARK} AND seq < ?${not} ORDER BY seq DESC LIMIT 1`,
-      [later, ...seen],
+      `SELECT seq, kind, ticket_id, payload FROM events WHERE ${BUILD_ENV_PARK} AND seq < ? AND ts > ?${not} ORDER BY seq DESC LIMIT 1`,
+      [later, from, ...seen],
     )[0];
     if (r === undefined) break;
     if (out.length > 0 && db.exec(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? LIMIT 1`, [r.seq as number, later]).length > 0) break;

@@ -34,8 +34,9 @@ export interface Tables {
   readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
   // Failed build attempts of the ticket's current approval, for `parked` build-budget alerts (#251).
   readonly failedAttempts?: (ticket: TicketId) => readonly FailedAttempt[];
-  // The latest BUILDS_FAILING_TICKETS tickets, newest first, parked in build on budget-env since the
-  // last successful build (#259); `faults` then holds the builds-failing faults of the latest one's runner raised since.
+  // The latest BUILDS_FAILING_TICKETS tickets, newest first, parked in build on budget-env in a row, with no
+  // successful build between them (#259, diagnose.ts buildParks); `faults` then holds the builds-failing faults
+  // of the latest one's runner raised since its park.
   readonly buildParks?: readonly BuildPark[];
 }
 

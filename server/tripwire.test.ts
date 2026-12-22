@@ -124,6 +124,22 @@ describe("the builds-failing tripwire", () => {
     expect(open(w).map((f) => [f.subject, f.detail.tickets])).toMatchObject([["R1", [{ ticket: a }, { ticket: b }]]]);
   });
 
+  test("parks from before migration 6 was applied do not count: an old incident does not pause a runner on the deploy", async () => {
+    const { w } = await world();
+    const migrated = (ts: number) => w.db.exec("UPDATE schema_migrations SET applied_at = ? WHERE version = 6", [ts]);
+    migrated(Number.MAX_SAFE_INTEGER); // the history before the deploy
+    await parkEnv(w);
+    await parkEnv(w);
+    migrated(w.clock.now()); // the deploy applies migration 6
+    await w.alarm();
+    expect(tripped(w)).toEqual([]);
+    const c = await parkEnv(w);
+    await w.alarm();
+    expect(tripped(w)).toEqual([]); // one park since the deploy
+    const d = await parkEnv(w);
+    expect(open(w).map((f) => f.detail.tickets)).toMatchObject([[{ ticket: c }, { ticket: d }]]);
+  });
+
   test("budget-work parks do not count", async () => {
     const { w } = await world();
     const a = await parkEnv(w, 1, MODEL_FAIL);
