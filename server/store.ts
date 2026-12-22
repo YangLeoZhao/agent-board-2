@@ -7,7 +7,7 @@
 // InvariantViolated through `step`, which halts the factory.
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type {
-  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, Seq, TicketId, TicketRow, Ts,
+  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, RunnerRow, Seq, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
 import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
@@ -517,8 +517,8 @@ export function startAfresh(
     const was = historyCount(db);
     if (JSON.stringify(was) !== JSON.stringify(e.expect)) throw new Error(`fresh start: the history moved, from ${JSON.stringify(e.expect)} to ${JSON.stringify(was)}`);
     const old = factoryRow(db);
-    const s = load(db, env);
-    const runners = Object.values(s.runners);
+    const runners = Object.values(byId<RunnerRow>(db, "runners"));
+    const next = nextIds(db);
     db.exec("PRAGMA defer_foreign_keys = ON");
     const tables = db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'");
     for (const t of tables) db.exec(`DROP TABLE ${t.name as string}`);
@@ -532,7 +532,7 @@ export function startAfresh(
       ts: e.ts, actor: e.actor, ticket_id: null, dedup: null, kind: "HistoryStarted",
       payload: {
         archive: e.archive, export_prefix: e.export_prefix, previous: { last_seq: was.last_seq, tickets: was.tickets },
-        next: { ticket: s.next.ticket, job: s.next.job, effect: s.next.effect, fault: s.next.fault, token: old.next_token },
+        next: { ticket: next.ticket, job: next.job, effect: next.effect, fault: next.fault, token: old.next_token },
         runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since }) => ({ id, name, token_hash, enabled, limited, limited_since })),
       },
     };
