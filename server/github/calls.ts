@@ -23,6 +23,7 @@ import type {
   TicketId,
 } from "../../core/types.ts";
 import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
+import { PASS_CONCLUSIONS } from "./ci.ts";
 import { GitHubObserver, rerunFailedJobs } from "./observe.ts";
 
 export { parseDiffChangedLines };
@@ -78,8 +79,6 @@ interface GitHubWorkflowRunRow {
   readonly check_suite_id?: number;
   readonly status?: string | null;
 }
-
-const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
 function isRateLimit403(res: GitHubResponse<unknown>): boolean {
   return (
