@@ -14,6 +14,7 @@ const USAGE = `usage: scripts/factory <command>
   get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
   create <title> <body-file|->        edit <id> <version> <title> <body-file|->
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
+  diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256
@@ -174,8 +175,19 @@ with an archive other than ${was ?? "none"}.`);
   return 1;
 }
 
+async function diagnose(call, id) {
+  const res = await call("GET", `tickets/${encodeURIComponent(id)}/diagnose`);
+  if (res === null) return console.error("no answer"), 1;
+  if (res.status === 404 && res.body?.error === "no such read") {
+    return console.error("The deployed Worker has no diagnose route. Deploy the current main first: scripts/deploy/deploy.sh deploy"), 1;
+  }
+  if (res.status !== 200) return console.error(`${res.status} ${JSON.stringify(res.body)}`), 1;
+  console.log(res.body.text ?? res.body.message ?? JSON.stringify(res.body));
+  return 0;
+}
+
 const [name, ...args] = process.argv.slice(2);
-const own = { "fresh-start": () => [], import: (_prefix) => [] }; // the commands that confirm, below
+const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
@@ -203,7 +215,7 @@ if (Object.hasOwn(own, name)) {
       return null;
     }
   };
-  process.exitCode = name === "import" ? await importHistory(call, args[0]) : await freshStart(call);
+  process.exitCode = name === "import" ? await importHistory(call, args[0]) : name === "diagnose" ? await diagnose(call, args[0]) : await freshStart(call);
 } else {
   const [method, path, body] = command(...args);
   const headers = { authorization: `Bearer ${token}` };
