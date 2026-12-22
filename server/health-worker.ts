@@ -5,7 +5,7 @@
 // `ALERT: factory down` issue open while `tick_at` is more than 5 minutes old
 // (or `/healthz` fails), reminds on the normal repeat schedule, honors owner
 // close until the factory is seen healthy again, and closes it on recovery.
-import { isOwnIssue, normalizeMention, splitRepo, type GitHubIssue } from "./github/alert-helpers.ts";
+import { isOwnIssue, nextRepeatAt, normalizeMention, splitRepo, type GitHubIssue } from "./github/alert-helpers.ts";
 import { AppAuth } from "./github/auth.ts";
 
 export type FetchFn = typeof fetch;
@@ -55,13 +55,6 @@ function hasLabel(issue: GitHubIssue, name: string): boolean {
 
 function withRecoveredLabels(issue: GitHubIssue): string[] {
   return Array.from(new Set([...labelNames(issue), HEALTH_ALERT_LABEL, HEALTH_RECOVERED_LABEL]));
-}
-
-function nextRepeatAt(raisedAt: number, lastNotifiedAt: number, repeatS: readonly number[]): number {
-  const last = repeatS[repeatS.length - 1]!;
-  const sent = Math.max(0, (lastNotifiedAt - raisedAt) / 1000);
-  const next = sent < last ? Math.min(...repeatS.filter((r) => r > sent)) : last * (Math.floor(sent / last) + 1);
-  return raisedAt + next * 1000;
 }
 
 async function probeFactory(
