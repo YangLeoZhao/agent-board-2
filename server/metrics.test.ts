@@ -1,7 +1,8 @@
 // GET /metrics, the pure part: small hand-written timelines in, the last day out.
 // For every merged ticket the times per state add up exactly to its cycle time.
 import { expect, test } from "vitest";
-import { STATES, WINDOW_MS, metrics, type Metrics, type MetricsEvent } from "./metrics.ts";
+import type { Usage } from "../core/types.ts";
+import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type PriceTable } from "./metrics.ts";
 
 const M = 60_000;
 const H = 60 * M;
@@ -14,13 +15,25 @@ const ACTOR: Record<string, string> = {
   PrObserved: "github", BranchAnswered: "github", MergeAnswered: "github",
 };
 
-// [minutes after t0, kind, actions, phase after (null: unchanged), park_reason]
-type Step = readonly [number, string, readonly string[], string | null, string?];
+// Two models, at prices in millionths of a dollar per million tokens (core/config.ts).
+const TABLE: PriceTable = {
+  models: { build: "big", review: "small" },
+  prices: {
+    big: { input: 4_000_000, output: 20_000_000, cache_read: 200_000, cache_write: 5_000_000 },
+    small: { input: 1_000_000, output: 5_000_000, cache_read: 100_000, cache_write: 1_250_000 },
+  },
+};
+const metrics = (events: readonly MetricsEvent[], to: number, table: PriceTable = TABLE): Metrics => metricsAt(events, to, table);
+
+// [minutes after t0, kind, actions, phase after (null: unchanged), park_reason, a report's usage]
+type Step = readonly [number, string, readonly string[], string | null, (string | undefined)?, Usage?];
 let seq = 0;
 function life(id: number, t0: number, steps: readonly Step[]): MetricsEvent[] {
-  return steps.map(([at, kind, actions, phase, park_reason]) => ({
+  return steps.map(([at, kind, actions, phase, park_reason, usage]) => ({
     seq: ++seq, ts: t0 + at * M, ticket_id: id, kind, actor: ACTOR[kind] ?? "server", actions, phase,
     park_reason: park_reason ?? null, title: kind === "TicketCreated" ? `ticket ${id}` : null,
+    job_kind: kind !== "JobReported" ? null : actions.some((a) => a.startsWith("Review")) ? "review" : "build",
+    usage: usage ?? null,
   }));
 }
 
@@ -50,6 +63,8 @@ function sums(m: Metrics, events: readonly MetricsEvent[]): void {
 
 const NO_REWORKS = { "review-changes": 0, "build-failed": 0, "no-change": 0, "ci-failed": 0, conflict: 0 };
 const NO_ENV = { BuildEnvFail: 0, ReviewEnvFail: 0, Expire: 0 };
+const NO_TOKENS = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+const NO_COST = { cost_per_merge: { median: null, max: null, n: 0 }, cost_total_usd: 0, jobs_without_usage: 0 };
 
 test("a straight path: each interval goes to the state after its earlier event", () => {
   const es = life(1, T, [...opened, ...toMerged(3)]);
@@ -60,11 +75,15 @@ test("a straight path: each interval goes to the state after its earlier event",
     id: 1, title: "ticket 1", outcome: "merged", cycle_ms: 49 * M,
     time: { waiting_runner: 4 * M, job_running: 20 * M, ci: 20 * M, owner: 0, slot: 5 * M, other: 0 },
     counts: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: 1 },
+    tokens: NO_TOKENS, turns: 0, cost_usd: 0, jobs_without_usage: 2,
   }]);
   expect(m.counts).toEqual({ merged: 1, parked: {}, in_flight: 0 });
   expect(m.merged.cycle).toEqual({ median_ms: 49 * M, max_ms: 49 * M, n: 1 });
   expect(m.merged.time.job_running).toEqual({ median_ms: 20 * M, max_ms: 20 * M, n: 1 });
-  expect(m.totals).toEqual({ reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 1, per_merge: 1 }, unattended_merges: 1 });
+  expect(m.totals).toEqual({
+    reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 1, per_merge: 1 }, unattended_merges: 1,
+    cost_per_merge: { median: 0, max: 0, n: 1 }, cost_total_usd: 0, jobs_without_usage: 2,
+  });
 });
 
 test("a rework loop: each cause is counted, a clean branch update is not a conflict, and CI runs are counted", () => {
@@ -205,7 +224,86 @@ test("an empty window", () => {
       cycle: { median_ms: null, max_ms: null, n: 0 },
       time: Object.fromEntries(STATES.map((k) => [k, { median_ms: null, max_ms: null, n: 0 }])),
     },
-    totals: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 0, per_merge: null }, unattended_merges: 0 },
+    totals: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 0, per_merge: null }, unattended_merges: 0, ...NO_COST },
     tickets: [],
   });
+});
+
+// T90: the estimated cost, from each accepted report's usage at the list price of its kind's model.
+const BUILD: Usage = { input: 1_000, output: 2_000, cache_read: 1_000_000, cache_write: 10_000, turns: 30 };
+const REVIEW: Usage = { input: 500, output: 1_000, cache_read: 200_000, cache_write: 4_000, turns: 8 };
+const BUILD_USD = (1_000 * 4 + 2_000 * 20 + 1_000_000 * 0.2 + 10_000 * 5) / 1e6; // 0.294, at "big"
+const REVIEW_USD = (500 * 1 + 1_000 * 5 + 200_000 * 0.1 + 4_000 * 1.25) / 1e6; // 0.0305, at "small"
+
+// The build, CI, review and merge of `toMerged`, with usage in both reports.
+const toMergedWithUsage = (at: number): Step[] => toMerged(at).map((s) =>
+  s[1] !== "JobReported" ? s : [s[0], s[1], s[2], s[3], undefined, s[2].includes("BuildPush") ? BUILD : REVIEW]);
+
+test("a ticket with one build and one review: each job is priced at its own model's list price", () => {
+  const es = life(10, T, [...opened, ...toMergedWithUsage(3)]);
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.tickets[0]).toMatchObject({
+    tokens: { input: 1_500, output: 3_000, cache_read: 1_200_000, cache_write: 14_000 }, turns: 38, jobs_without_usage: 0,
+  });
+  expect(m.tickets[0]!.cost_usd).toBeCloseTo(BUILD_USD + REVIEW_USD, 12);
+  expect(m.tickets[0]!.cost_usd).toBe(0.3245);
+  expect(m.totals.cost_per_merge).toEqual({ median: m.tickets[0]!.cost_usd, max: m.tickets[0]!.cost_usd, n: 1 });
+  expect(m.totals.cost_total_usd).toBe(m.tickets[0]!.cost_usd);
+  expect(m.totals.jobs_without_usage).toBe(0);
+  // The price table decides: with one model for both kinds, the review costs the build model's price.
+  const one = metrics(es, TO, { models: { build: "big", review: "big" }, prices: TABLE.prices });
+  expect(one.tickets[0]!.cost_usd).toBeCloseTo(BUILD_USD + (500 * 4 + 1_000 * 20 + 200_000 * 0.2 + 4_000 * 5) / 1e6, 12);
+});
+
+test("a retried build: every attempt's report is counted, and the times still add up", () => {
+  const es = life(11, T, [
+    ...opened,
+    [3, "LeaseGranted", ["Lease"], null],
+    [10, "JobReported", ["Deliver", "BuildFail"], "build", undefined, BUILD],
+    [12, "LeaseGranted", ["Lease"], null],
+    [20, "JobReported", ["Deliver", "BuildNoChange"], "build", undefined, BUILD],
+    ...toMergedWithUsage(21),
+  ]);
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.tickets[0]).toMatchObject({ outcome: "merged", turns: 3 * 30 + 8, jobs_without_usage: 0 });
+  expect(m.tickets[0]!.tokens.input).toBe(3 * 1_000 + 500);
+  expect(m.tickets[0]!.cost_usd).toBeCloseTo(3 * BUILD_USD + REVIEW_USD, 12);
+});
+
+test("a report without usage counts as zero and is counted; a refused report is not a job's", () => {
+  const es = life(12, T, [
+    ...opened,
+    [3, "LeaseGranted", ["Lease"], null],
+    [10, "JobReported", ["Deliver", "BuildPush"], "ci"], // no usage
+    [11, "JobReported", [], null, undefined, BUILD], // refused (a stale token): no action
+    [30, "PrObserved", ["CIDone", "CiPass"], "review"],
+    [32, "LeaseGranted", ["Lease"], null],
+    [42, "JobReported", ["Deliver", "ReviewApprove"], "queued", undefined, REVIEW],
+    [43, "PrObserved", ["SlotGrant"], "merge"],
+    [44, "PrObserved", ["RequestMerge"], "merging"],
+    [47, "MergeAnswered", ["MergeOk"], "merged"],
+  ]);
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.tickets[0]).toMatchObject({ tokens: { input: 500, output: 1_000, cache_read: 200_000, cache_write: 4_000 }, turns: 8, jobs_without_usage: 1 });
+  expect(m.tickets[0]!.cost_usd).toBeCloseTo(REVIEW_USD, 12);
+  expect(m.totals.jobs_without_usage).toBe(1);
+});
+
+test("the cost per merge is over the merged tickets; the window's total is over every ticket in it", () => {
+  const cheap = life(13, T, [...opened, ...toMergedWithUsage(3).map((s) => (s[5] === BUILD ? [s[0], s[1], s[2], s[3]] as Step : s))]);
+  const dear = life(14, T, [...opened, ...toMergedWithUsage(3)]);
+  const open = life(15, T, [...opened, [3, "LeaseGranted", ["Lease"], null], [10, "JobReported", ["Deliver", "BuildFail"], "build", undefined, BUILD]]);
+  const es = [...cheap, ...dear, ...open];
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.tickets.map((r) => r.outcome)).toEqual(["merged", "merged", "in_flight"]);
+  const { median, max, n } = m.totals.cost_per_merge;
+  expect(n).toBe(2);
+  expect(median).toBeCloseTo((REVIEW_USD + BUILD_USD + REVIEW_USD) / 2, 12);
+  expect(max).toBeCloseTo(BUILD_USD + REVIEW_USD, 12);
+  expect(m.totals.cost_total_usd).toBeCloseTo(REVIEW_USD + (BUILD_USD + REVIEW_USD) + BUILD_USD, 12);
+  expect(m.totals.jobs_without_usage).toBe(1);
 });
