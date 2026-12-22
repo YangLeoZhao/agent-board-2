@@ -18,7 +18,7 @@ focused change is quicker to review, and other improvements belong in their own 
 
 Add or update tests for the behaviour you change. Change an existing test only when the ticket
 changes what it checks: a test loosened until it passes hides the bug it was written to catch.
-Run the checks the project's CI runs, its tests and type checks, and fix what fails.
+Check your work as the project's instruction files say; if they do not say, run the tests and type checks its CI runs. Fix what fails.
 
 Leave your work in the working tree. The runner commits it, pushes it and opens the pull
 request; you have no access to GitHub. If the ticket needs no change, or cannot be done as
