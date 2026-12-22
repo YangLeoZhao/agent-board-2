@@ -17,8 +17,8 @@ describe("6.1 the straight path", () => {
 
     expect(run.approve(t).actions).toEqual(["Approve"]);
     const j1 = run.jobOf(t);
-    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 0, max_work: 2, env_used: 0, max_env: 1, branch: `factory/T${t}-1` });
-    expect(j1).toMatchObject({ kind: "build", cause: "approve", state: "queued", max_gen: 2, inputs: { context: { cause: "approve" } } });
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 0, max_work: 2, env_used: 0, max_env: 2, branch: `factory/T${t}-1` });
+    expect(j1).toMatchObject({ kind: "build", cause: "approve", state: "queued", max_gen: 3, inputs: { context: { cause: "approve" } } });
 
     run.lease(t);
     expect(run.last!.actions).toEqual(["Lease"]);

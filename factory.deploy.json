@@ -1,6 +1,6 @@
 {
   "repo": {"name": "YangLeoZhao/agent-board-2", "main": "main", "required_checks": ["model-check", "conformance", "test"], "merge_method": "squash"},
-  "budgets": {"max_work": 2, "max_env": 1},
+  "budgets": {"max_work": 2, "max_env": 2},
   "models": {"build": "claude-opus-5-5", "review": "claude-opus-5-5", "effort": "high"},
   "agent": {
     "max_turns": 150,
