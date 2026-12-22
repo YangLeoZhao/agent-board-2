@@ -138,7 +138,7 @@ if [[ -d $tree/node_modules ]]; then
 fi
 mkdir -p "$tree/.home" "$tree/.tmp"
 path=$(tr ':' '\n' <<< "$PATH" | grep -v -e "^$repo/" -e "^$repo\$" -e '^\.' -e '^$' | paste -sd: -)
-mkdir -p "$tree/.home"; printf "%s\n" "${files[@]}" > "$tree/.home/keyed-files"
+printf "%s\n" "${files[@]}" > "$tree/.home/keyed-files"
 env=(env -i "PATH=$path" "HOME=$tree/.home" "TMPDIR=$tree/.tmp" LANG=C.UTF-8 "KEYED_FILES=$tree/.home/keyed-files"
   "CI=${CI:-}" "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "GITHUB_STEP_SUMMARY=$tree/.summary")
 cd "$tree"  # before the strict chown, after which only $user may enter it
