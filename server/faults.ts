@@ -8,6 +8,7 @@ import type {
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
+import type { DbCalls } from "./sql.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
 
@@ -40,11 +41,28 @@ export interface Tables {
   // successful build between them (#259, diagnose.ts failedParks); `faults` then holds the builds-failing faults
   // of the latest one's runner raised since its park.
   readonly failedParks?: readonly FailedPark[];
+  // The costliest database calls since the previous sweep (#292, sql.ts timedSql).
+  readonly calls?: DbCalls;
 }
 
 // The tripwire (#259): this many tickets in a row parked by a failed job (BuildFail, BuildEnvFail or ReviewEnvFail), with no build
 // that pushed or found nothing to change between them, pause the runner of the last failed attempt.
 export const BUILDS_FAILING_TICKETS = 2;
+
+// A database call this long, or reading this many rows, raises `slow-query` (#292). A Durable Object may
+// not see time pass during a synchronous call, so the rows it read are measured beside the milliseconds.
+export const SLOW_QUERY_MS = 500;
+export const SLOW_QUERY_ROWS = 50_000;
+
+// The slow call of the sweep's window: the slowest one if slow, else the one that read most rows if too many.
+function slowCall(c: DbCalls | undefined): { [key: string]: Json } | null {
+  if (c === undefined) return null;
+  if (c.statement !== null && c.slowest_ms >= SLOW_QUERY_MS) return { ms: c.slowest_ms, statement: c.statement };
+  if (c.rows_read_statement !== null && c.slowest_rows_read !== null && c.slowest_rows_read >= SLOW_QUERY_ROWS) {
+    return { rows_read: c.slowest_rows_read, statement: c.rows_read_statement };
+  }
+  return null;
+}
 
 interface Candidate {
   readonly subject: string;
@@ -211,6 +229,15 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     raise: (v) => tripCandidates(v.failedParks ?? []),
     ended: "ack",
   },
+  // Each sweep reads the calls since the one before, so a measurement is seen once: one fault while it is open,
+  // and a slow call after the acknowledgement raises a new one.
+  "slow-query": {
+    raise: (v) => {
+      const d = slowCall(v.calls);
+      return d === null ? [] : factory(d);
+    },
+    ended: "ack",
+  },
 };
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),
@@ -232,6 +259,13 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }
   if (f.class === "builds-failing") return buildsFailingAction(f);
+  if (f.class === "slow-query") {
+    const cost = typeof f.detail.ms === "number" ? `took ${f.detail.ms} ms` : `read ${Number.isSafeInteger(f.detail.rows_read) ? f.detail.rows_read : "?"} rows`;
+    const fid = f.id !== undefined ? String(f.id) : "<fault>";
+    return `A database call ${cost}: ${typeof f.detail.statement === "string" ? f.detail.statement : "?"}. ` +
+      "The factory does one thing at a time, so every ticket waited for it; a call slows as the history grows. " +
+      `Find what it reads too much of (an index, or a bound). \`scripts/factory ack ${fid}\` stops the reminders.`;
+  }
   if (f.class !== "token-leak") return null;
   const id = (k: string) => (Number.isSafeInteger(f.detail[k]) ? String(f.detail[k]) : "?");
   const fid = f.id !== undefined ? String(f.id) : "<fault>";

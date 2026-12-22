@@ -19,7 +19,7 @@ import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPla
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
-import { durableSql, type DurableStorage, type Sql } from "./sql.ts";
+import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
@@ -77,9 +77,11 @@ export class Factory {
   private lastExportError: string | null = null;
   private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
+  private readonly calls: TimedSql; // every database call, timed (#292)
 
   constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
-    this.x = { db, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
+    this.calls = timedSql(db, () => w.clock.now());
+    this.x = { db: this.calls, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
     this.migrations = w.migrations ?? MIGRATIONS;
     this.recovery = w.recovery ?? null;
@@ -339,6 +341,11 @@ export class Factory {
     return { last_ok_at: this.lastExportOkAt, last_error: this.lastExportError, verified_at: this.verifiedAt };
   }
 
+  // The costliest database calls since the last fault sweep (#292), for `GET /factory`.
+  dbCalls(): DbCalls {
+    return this.calls.peek();
+  }
+
   // A webhook asked for a ticket's reading, or moved main's: the alarm comes for it now.
   async observeSoon(): Promise<void> {
     await this.schedule();
@@ -524,6 +531,7 @@ export class Factory {
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
   private tables(): Tables {
     const { db } = this.x;
+    const calls = this.calls.take(); // since the previous sweep; the sweep's own reads count towards the next
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
     const outside = `SELECT 'T' || id FROM tickets WHERE ${UNSETTLED} AND park_reason = 'merged-outside'`;
     // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
@@ -556,6 +564,7 @@ export class Factory {
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
+      calls,
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",

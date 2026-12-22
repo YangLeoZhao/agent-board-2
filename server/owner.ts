@@ -180,6 +180,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       repo: f.x.env.config.repo.name,
       commit: f.commit,
       runners,
+      db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       ...(exp === null ? {} : { export: exp }),
     });
   }
