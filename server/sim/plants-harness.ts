@@ -55,7 +55,7 @@ export const PLANTS: readonly Plant[] = [
   ["a rework not charged", "core/ticket.ts",
     [['return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") }', 'return s.work < s.maxWork ? { work: s.work, ...StartJob("build") }']], /^BudgetCharged/, 25, 1],
   ["a CI environment retry not charged", "core/ticket.ts",
-    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 9],
+    [['{ ...s, envs: s.envs + 1, ci: "pending" }', '{ ...s, ci: "pending" }']], /^BudgetCharged: event \d+ CiEnv/, 25, 15],
   ["a merge call or branch update that never gives up", "server/effects.ts",
     [["ev = await call(x, e, answers && attempts > delays.length + 1);", "ev = await call(x, e, false);"],
       ["if (answers && attempts === delays.length + 1 && !(err instanceof Deferred)) ev", "if (false) ev"]], /^AnswerBound/, 25, 1],
@@ -107,7 +107,7 @@ export const PLANTS: readonly Plant[] = [
   ["an owner's approval not bound to the diff it was accepted for", "core/observe.ts",
     [["return r?.state === \"approved\" && a !== null && o.diff_fp !== null && r.id === a.id && o.diff_fp === a.fp;", "return r?.state === \"approved\" && o.diff_fp !== null;"],
       ["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));", "const fresh = true;"]],
-    /^OwnerMerge: owner-lane PR/, 420, 63,
+    /^OwnerMerge: owner-lane PR/, 420, 117,
     ["server/sim/github.ts", [["owner_review: pr.owner_lane && pr.owner_review !== null ?", "owner_review: pr.owner_lane && pr.owner_review?.sha === pr.head_sha ?"]]]],
   // #180: the rule before the first-sighting record restored: a review GitHub reports on the head is taken for its diff.
   // The adversary keeps an approval across a person's push and moves it onto the new head, which the factory never saw
@@ -118,7 +118,7 @@ export const PLANTS: readonly Plant[] = [
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
-    /^OwnerMerge/, 2000, 296],
+    /^OwnerMerge/, 2000, 211],
   // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
   ["a successful update answered as an error after a long lag", "server/github/calls.ts",
     [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
@@ -145,6 +145,14 @@ export const PLANTS: readonly Plant[] = [
     [['(f) => f.class === "builds-failing" && f.acked_seq === null', '(f) => f.class === ("none" as string) && f.acked_seq === null']],
     /^PausedLease/, 35, 15,
     ["server/sim/world.ts", [["const brokenBuilds = opts.brokenBuilds ?? false;", "const brokenBuilds = opts.brokenBuilds ?? true;"]]]],
+  // #303: main not brought in after a CI error, in a sim where every PR opens conflicting and gets no CI run
+  // (SimOptions.conflictAtOpen): the ticket waits out its environment budget and parks.
+  ["a CI error on a behind head rerun instead of updated", "core/ticket.ts",
+    [["return !s.upToDate || s.halted ? null : {", "return s.halted ? null : {"], [' || (s.ci === "error" && s.envs < s.maxEnv)', ""]],
+    /^ConflictAnswered: .*parked \(budget-env\)/, 5, 1,
+    ["server/sim/world.ts", [["const conflictAtOpen = opts.conflictAtOpen ?? false;", "const conflictAtOpen = opts.conflictAtOpen ?? true;"]]]],
+  ["an update after a CI error not charged when its diff changed", "core/step.ts",
+    [['lagging || (may && e.payload.outcome === "updated" && t.ci === "error")', "lagging"]], /^ErrorCharged: .*OtherPush/, 175, 9],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());

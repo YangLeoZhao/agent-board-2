@@ -99,7 +99,7 @@ const configCheck = object({
     diff: object({ max_files: positive, max_bytes: positive }),
   }),
   timers: object({
-    heartbeat_s: positive, lease_ttl_s: positive, ci_timeout_s: positive,
+    heartbeat_s: positive, lease_ttl_s: positive, ci_timeout_s: positive, ci_start_s: positive,
     sweep_active_s: positive, sweep_job_s: positive,
     wait_owner_s: positive, wait_unverified_s: optional(positive), wait_approve_s: positive, no_runner_s: positive, stuck_s: positive,
   }),

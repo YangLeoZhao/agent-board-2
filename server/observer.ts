@@ -7,7 +7,7 @@
 // A reading is complete or it is discarded: if the port's promise rejects, no
 // event is produced, and the PR is read again at its next sweep.
 import { sweepSeconds, type StepResult } from "../core/step.ts";
-import type { FactoryRow, Seq, TicketId, TicketRow, Ts } from "../core/types.ts";
+import type { FactoryRow, Seq, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
 import type { Sql } from "./sql.ts";
 import { UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
@@ -53,6 +53,7 @@ export class Observer {
   private readonly quiet = new Map<TicketId, { readonly due: Ts; readonly until: Ts; readonly failed: boolean }>();
   private readonly out = new Set<TicketId>(); // readings whose call is out
   private readonly asked = new Map<TicketId, Ts>(); // PRs a webhook asked to read, and since when
+  private readonly started = new Map<TicketId, Sha>(); // the ticket's head on which a reading last showed a CI run
   private mainAt: Ts = -Infinity; // main is read again at this time, or never while its reading is out
   private readonly x: Ctx;
 
@@ -78,6 +79,12 @@ export class Observer {
   mayRead(t: TicketRow, now: Ts): boolean {
     const q = this.quiet.get(t.id);
     return !this.out.has(t.id) && (this.asked.has(t.id) || q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now);
+  }
+
+  // Whether a CI run has been seen on the ticket's head. A pending run is remembered here only: after a restart
+  // the reading a CI timeout takes first (do.ts ciTimeouts) finds it again.
+  ciStarted(t: TicketRow): boolean {
+    return t.ci_seen !== null || this.started.get(t.id) === t.head_sha;
   }
 
   // When main is next read on its own, if it is: while a ticket is busy.
@@ -127,6 +134,7 @@ export class Observer {
     }
     // A reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back.
     quiet(false);
+    if (o.ci.runs.length > 0) this.started.set(t.id, o.ci.sha);
     const before = row<TicketRow>(this.x.db, "tickets", t.id) ?? undefined;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o }, before);
     return true;

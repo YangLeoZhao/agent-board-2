@@ -65,6 +65,7 @@ export interface SimPr {
   // it for a merge on any commit; the merge record judges it by `fp`.
   owner_review: { state: "approved"; id: number; sha: Sha; fp: Hash } | null;
   ci: { sha: Sha; state: ObservedCiState; runs: number[] };
+  conflicts?: boolean; // #303: conflicts with main, so GitHub starts no CI for it and refuses to update it
   truncated?: boolean; // #201: GitHub cuts its compare file list before the owner path
 }
 
@@ -165,6 +166,9 @@ export class SimGitHub implements GitHubPort {
   readonly readsUnbounded: string[] = [];
   // Heads a branch update made, with the head and main it merged: a retry finds the update done (calls.ts updateBranch).
   private readonly updatedFrom = new Map<Sha, { head: Sha; main: Sha }>();
+
+  // #303: main moves under each ticket's first PR while it is built, and conflicts with it (SimOptions.conflictAtOpen).
+  conflictAtOpen = false;
 
   // Optional gate for mid-effect restart injection: holds GitHub calls in flight
   // until abortInFlight() is called, so a restarted DO sees effects in state='running'.
@@ -466,6 +470,7 @@ export class SimGitHub implements GitHubPort {
     if (pr.state !== "open" || pr.merged || pr.head_sha !== effect.head_sha) {
       return { outcome: "error", sha: null, observation: this.reading(pr) };
     }
+    if (pr.conflicts === true) return { outcome: "conflict", sha: null, observation: this.reading(pr) };
     if (this.chaos && this.rng.bool(this.updateConflictRate)) {
       return { outcome: "conflict", sha: null, observation: this.reading(pr) };
     }
@@ -504,7 +509,7 @@ export class SimGitHub implements GitHubPort {
     await this.waitGate(key);
     this.maybeFail(key);
     const pr = this.findPrFor(effect.ticket, effect.sha);
-    if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha) {
+    if (pr !== undefined && pr.state === "open" && pr.head_sha === effect.sha && pr.conflicts !== true) {
       pr.ci = { sha: pr.head_sha, state: "pending", runs: [++this.runSeq] };
     }
   }
@@ -546,6 +551,8 @@ export class SimGitHub implements GitHubPort {
     const ownerLane = !empty && (opts.ownerLane ?? false);
     const files = empty ? [] : ownerLane ? ["core/ticket.ts", "src/a.ts"] : ["src/a.ts"];
     const truncated = ownerLane && this.chaos && this.rng.bool(this.truncatedRate);
+    const conflicts = this.conflictAtOpen && !this.prByTicket.has(ticketId);
+    if (conflicts) this.advanceMain("pass");
     const existing = opts.existingPr !== undefined && opts.existingPr !== null ? this.prs.get(opts.existingPr) : undefined;
 
     // The real runner (runner/job.ts) pushes the branch and reports the PR it was given, open or not; it opens
@@ -560,6 +567,7 @@ export class SimGitHub implements GitHubPort {
       pr.files = files;
       pr.owner_lane = ownerLane;
       pr.truncated = truncated;
+      pr.conflicts = false; // the build resolved it
       pr.owner_review = null; // REVIEW_ACROSS.contentPush
       pr.ci = { sha: headSha, state: "pending", runs: [++this.runSeq] };
     } else {
@@ -577,7 +585,8 @@ export class SimGitHub implements GitHubPort {
         files,
         owner_lane: ownerLane,
         owner_review: null,
-        ci: { sha: headSha, state: "pending", runs: [++this.runSeq] },
+        ci: { sha: headSha, state: "pending", runs: conflicts ? [] : [++this.runSeq] },
+        conflicts,
         truncated,
       };
       this.prs.set(prNum, pr);
@@ -591,7 +600,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   ciComplete(pr: SimPr, outcome: "pass" | "fail" | "error"): boolean {
-    if (pr.state !== "open" || pr.ci.state !== "pending") return false;
+    if (pr.state !== "open" || pr.ci.state !== "pending" || pr.conflicts === true) return false;
     pr.ci = { sha: pr.head_sha, state: outcome, runs: pr.ci.runs };
     if (outcome === "pass") this.passedHeads.add(pr.head_sha);
     return true;
@@ -634,6 +643,7 @@ export class SimGitHub implements GitHubPort {
     const baseMain = opts.upToDate === false ? simSha(`stale-${this.headSeq}`) : this.mainSha;
     pr.head_sha = headSha;
     pr.base_main_sha = baseMain;
+    pr.conflicts = false;
     pr.diff_fp = simFp(`other-fp-${this.headSeq}`);
     this.fpOfHead.set(headSha, pr.diff_fp);
     this.maybeLag(pr, headSha);

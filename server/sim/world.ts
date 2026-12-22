@@ -123,6 +123,9 @@ export interface SimOptions {
   onEnd?: ((db: Sql) => Promise<void>) | undefined; // the end state, after every check
   // #259: every runner's builds fail on the environment in the chaos (a broken factory), so the tripwire pauses them.
   brokenBuilds?: boolean | undefined;
+  // #303: every ticket's first PR opens conflicting with main, and gets no CI run. No chaos unless `steps` asks for
+  // it: no ticket may end with that conflict unanswered (ConflictAnswered).
+  conflictAtOpen?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
 }
 
@@ -218,7 +221,8 @@ const SIM_BUDGETS = { max_work: 2, max_env: 3 };
 async function run(seed: number, opts: SimOptions, at: { step: number }): Promise<SeedResult> {
   // A broken factory needs a longer chaos for tickets to run out of build attempts in a row and be polled for after.
   const brokenBuilds = opts.brokenBuilds ?? false;
-  const chaosSteps = opts.steps ?? (brokenBuilds ? 300 : 110);
+  const conflictAtOpen = opts.conflictAtOpen ?? false;
+  const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
   const clock = new SimClock(1_000_000);
@@ -250,6 +254,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   });
   alerts.injectedKeys = github.injectedKeys;
   github.writeOutageRate = 0.1;
+  github.conflictAtOpen = conflictAtOpen;
 
   let initialFactory: FactoryRow | null = null;
   let rebuildChecker: RebuildChecker | null = null;
@@ -822,6 +827,11 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       .map((e) => `${e.kind}#${e.id}(${e.state},attempts=${e.attempts},error=${e.error})`);
     const busy = Object.values(byId<TicketRow>(rawDb, "tickets")).filter((t) => !REST_PHASES.has(t.phase)).map((t) => `T${t.id}:${t.phase}`);
     fail(seed, -1, "AtRest", `not settled after ${maxDrainSteps} drain steps: halted=${factoryRow(rawDb).halted} tickets=[${busy.join(", ")}] effects=[${left.join(", ")}]`);
+  }
+
+  if (conflictAtOpen && chaosSteps === 0) {
+    const left = Object.values(byId<TicketRow>(rawDb, "tickets")).filter((t) => t.pr_number !== null && github.prs.get(t.pr_number)?.conflicts === true);
+    if (left.length > 0) fail(seed, -1, "ConflictAnswered", left.map((t) => `T${t.id} opened conflicting and ended so, ${t.phase} (${t.park_reason})`).join(", "));
   }
 
   // Final end-of-run checks: at rest, GitHub merge ground truth, event-log rebuild.
