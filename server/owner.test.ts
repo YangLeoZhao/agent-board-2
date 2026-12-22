@@ -6,6 +6,9 @@ import type { JsonWebKey } from "./auth.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
 import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
+import { WINDOW_MS } from "./metrics.ts";
+import type { Sql, SqlValue } from "./sql.ts";
+import { memory } from "./test/harness.ts";
 import { ENV, World, credential } from "./test/world.ts";
 
 let auth: OwnerAuth;
@@ -52,7 +55,7 @@ describe("who may send a command or read", () => {
   });
 
   const ROUTES: [string, string][] = [
-    ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"],
+    ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"], ["GET", "/metrics"],
     ["POST", "/tickets"], ["PUT", "/tickets/1"], ["POST", "/tickets/1/approve"], ["POST", "/tickets/1/stop"],
     ["POST", "/tickets/1/archive"], ["POST", "/factory/halt"], ["POST", "/factory/resume"], ["POST", "/faults/1/ack"],
     ["POST", "/runners"], ["DELETE", "/runners/1"], ["GET", "/nowhere"], ["POST", "/nowhere"],
@@ -516,7 +519,7 @@ describe("reads", () => {
     await w.create();
     const before = w.state;
     const events = w.events().length;
-    for (const path of ["/tickets", "/tickets/1", "/jobs/1", "/factory", "/faults", "/events", "/healthz"]) await call(w, "GET", path);
+    for (const path of ["/tickets", "/tickets/1", "/jobs/1", "/factory", "/faults", "/events", "/metrics", "/healthz"]) await call(w, "GET", path);
     expect(w.state).toEqual(before);
     expect(w.events()).toHaveLength(events);
   });
@@ -590,5 +593,47 @@ describe("reads", () => {
     expect(plan().some((d) => /USING (?:COVERING )?INDEX listed\b/.test(d))).toBe(false);
     w.db.exec("DROP INDEX recent_merged");
     expect(plan().some((d) => /USING (?:COVERING )?INDEX recent_merged\b/.test(d))).toBe(false);
+  });
+
+  // T87: the last day from the event log, in two reads by index: the walk back by `seq` stops at the first
+  // event older than the window, and the timelines are read through `ticket_events`.
+  test("GET /metrics answers the last day, walking events back only to the window, with no SCAN events", async () => {
+    const inner = memory();
+    const seen: [string, readonly SqlValue[]][] = [];
+    let log = false;
+    const w = await new World({ ...inner, exec: (q, p = []) => (log && seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
+    w.clock.t = NOW - WINDOW_MS - 3_600_000;
+    const early = await w.create(); // began before the window
+    await w.approve(early);
+    const filler = (n: number, ts: number) => w.db.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
+       INSERT INTO events (ts, kind, actor, payload, config_hash) SELECT ?, 'MainObserved', 'github', '{}', 'c' FROM n`, [ts]);
+    filler(1_200, w.clock.now());
+    w.clock.t = NOW;
+    filler(600, NOW);
+    const t = await w.create();
+    await w.toMerging(t);
+    await w.alarm();
+    expect(w.ticket(t).phase).toBe("merged");
+    await call(w, "POST", `/tickets/${early}/stop`);
+    log = true;
+    const r = await call(w, "GET", "/metrics");
+    log = false;
+    expect(r.status).toBe(200);
+    expect(r.body.window).toEqual({ from: w.clock.now() - WINDOW_MS, to: w.clock.now() });
+    expect(r.body.tickets.map((x: any) => [x.id, x.title, x.outcome])).toEqual([[early, `t${early}`, "in_flight"], [t, `t${t}`, "merged"]]);
+    const merged = r.body.tickets[1];
+    expect(Object.values(merged.time).reduce((a: number, b: any) => a + b, 0)).toBe(merged.cycle_ms);
+    expect(merged.time.owner).toBe(0);
+    expect(r.body.counts).toEqual({ merged: 1, parked: {}, in_flight: 1 });
+    expect(r.body.totals.unattended_merges).toBe(1);
+    // Two pages of the walk reach the first event older than the window; then one read of the timelines.
+    const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
+    const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
+    expect([walks.length, timelines.length, seen.length]).toEqual([2, 1, 3]);
+    const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
+    expect(plans.filter((d) => /^SCAN events\b/.test(d))).toEqual([]);
+    expect(plans.some((d) => /^SEARCH events USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
+    expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
   });
 });
