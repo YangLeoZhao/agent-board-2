@@ -241,7 +241,7 @@ class LocalSandbox implements Sandbox {
   }
 }
 
-function killGroup(pid: number): void {
+export function killGroup(pid: number): void {
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
