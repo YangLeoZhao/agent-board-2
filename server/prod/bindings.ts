@@ -125,7 +125,17 @@ export function access(env: Readonly<Record<string, unknown>>): OwnerAuth["acces
   };
 }
 
+// One Bindings per env object, so its secrets are read once. Only a built one is kept: a missing
+// or malformed binding throws on every call.
+const built = new WeakMap<object, Bindings>();
+
 export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
+  let b = built.get(env);
+  if (b === undefined) built.set(env, (b = build(env)));
+  return b;
+}
+
+function build(env: Readonly<Record<string, unknown>>): Bindings {
   return {
     builder: app(env, "BUILDER"),
     reviewer: app(env, "REVIEWER"),

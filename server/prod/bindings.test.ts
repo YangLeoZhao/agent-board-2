@@ -102,3 +102,23 @@ test("Access is optional: with none of its three settings it is off; with some, 
   expect(refusal(() => bindings({ ...env, ACCESS_ISSUER: "https://fake-team.cloudflareaccess.com" })).message).toBe("binding ACCESS_AUD: missing");
   expect(refusal(() => bindings({ ...env, OWNER_EMAIL: "owner@example.com" })).message).toBe("binding ACCESS_ISSUER: missing");
 });
+
+test("one env gets one Bindings, so each secret is read once; another env gets its own", async () => {
+  const reads: Record<string, number> = {};
+  const counted = (name: string, v: string): StoreSecret => ({ get: async () => ((reads[name] = (reads[name] ?? 0) + 1), v) });
+  const fresh = () => ({ ...declared(), BUILDER_APP_KEY: counted("BUILDER_APP_KEY", PEM), REVIEWER_APP_KEY: counted("REVIEWER_APP_KEY", PEM), WEBHOOK_SECRET: counted("WEBHOOK_SECRET", "fake-webhook-secret") });
+  const env = fresh();
+  const b = bindings(env);
+  expect(bindings(env)).toBe(b);
+  await readSecrets(bindings(env));
+  await bindings(env).webhookSecret();
+  expect(reads).toEqual({ BUILDER_APP_KEY: 1, REVIEWER_APP_KEY: 1, WEBHOOK_SECRET: 1 });
+  expect(bindings(fresh())).not.toBe(b);
+});
+
+test("a missing binding is refused on every call, not only the first", () => {
+  const env = declared();
+  delete env.EXPORTS;
+  expect(refusal(() => bindings(env)).binding).toBe("EXPORTS");
+  expect(refusal(() => bindings(env)).binding).toBe("EXPORTS");
+});
