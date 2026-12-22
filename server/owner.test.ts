@@ -544,4 +544,51 @@ describe("reads", () => {
       expect(res.events[i].seq).toBeGreaterThan(res.events[i - 1].seq);
     }
   });
+
+  test("GET /tickets orders recent merges by phase_seq and uses listed + recent_merged indexes with no table scan (#227)", async () => {
+    const w = await world();
+    // Create ticket 1 first, then tickets 2..13, and merge 2..13 BEFORE merging ticket 1 last.
+    const lateOld = await w.create();
+    const others: number[] = [];
+    for (let i = 0; i < 12; i++) others.push(await w.create());
+    const liveIdle = await w.create();
+    const archivedMerged = await w.create();
+
+    const mergeTicket = async (id: number) => {
+      await w.toMerging(id);
+      await w.alarm();
+      expect(w.ticket(id).phase).toBe("merged");
+    };
+    for (const id of others) await mergeTicket(id);
+    await mergeTicket(archivedMerged);
+    expect((await call(w, "POST", `/tickets/${archivedMerged}/archive`)).status).toBe(200);
+    // Ticket 1 (lowest id) merges LAST (highest phase_seq).
+    await mergeTicket(lateOld);
+
+    const res = await call(w, "GET", "/tickets");
+    expect(res.status).toBe(200);
+    const ids = (res.body.tickets as { id: number }[]).map((t) => t.id);
+    // Live idle ticket + 10 most recently merged (lateOld + the last 9 of `others`), excluding archivedMerged and the earliest 3 of `others`.
+    expect(ids).toContain(liveIdle);
+    expect(ids).toContain(lateOld);
+    expect(ids).not.toContain(archivedMerged);
+    expect(ids).not.toContain(others[0]);
+    expect(ids).not.toContain(others[1]);
+    expect(ids).not.toContain(others[2]);
+    expect(ids).toHaveLength(11);
+
+    // Query plan check: both branches use their partial covering indexes, with no table scan of tickets;
+    // dropping either index makes the check fail.
+    const query = `SELECT * FROM tickets WHERE id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged'
+      UNION ALL SELECT id FROM (SELECT id FROM tickets WHERE archived = 0 AND phase = 'merged' ORDER BY phase_seq DESC LIMIT 10))`;
+    const plan = () => w.db.exec(`EXPLAIN QUERY PLAN ${query}`).map((r) => r.detail as string);
+    expect(plan().some((d) => /^SCAN tickets$/.test(d))).toBe(false);
+    expect(plan().some((d) => /USING (?:COVERING )?INDEX listed\b/.test(d))).toBe(true);
+    expect(plan().some((d) => /USING (?:COVERING )?INDEX recent_merged\b/.test(d))).toBe(true);
+
+    w.db.exec("DROP INDEX listed");
+    expect(plan().some((d) => /USING (?:COVERING )?INDEX listed\b/.test(d))).toBe(false);
+    w.db.exec("DROP INDEX recent_merged");
+    expect(plan().some((d) => /USING (?:COVERING )?INDEX recent_merged\b/.test(d))).toBe(false);
+  });
 });

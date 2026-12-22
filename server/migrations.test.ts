@@ -1,7 +1,7 @@
 // Schema migrations (issue #136, #165, #166, design §8).
 import { describe, expect, test } from "vitest";
 import { Factory } from "./do.ts";
-import { exportSnapshot, restoreSnapshot } from "./export.ts";
+import { dumpAll, exportSnapshot, restoreSnapshot } from "./export.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import {
   LATEST_MIGRATION,
@@ -17,8 +17,16 @@ import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schema as migration 2 left it.
-const V3_SCHEMA = SCHEMA
+// The schemas as migrations 4, 3, and 2 left them.
+const V4_SCHEMA = SCHEMA
+  .replace(
+    "  rev_at        INTEGER NOT NULL DEFAULT 0,\n  pinned        INTEGER NOT NULL DEFAULT 0,\n",
+    "  rev_at        INTEGER NOT NULL DEFAULT 0,\n  rev_fp        TEXT,\n  rev_job_id    INTEGER REFERENCES jobs (id),\n  pinned        INTEGER NOT NULL DEFAULT 0,\n  pinned_sha    TEXT,\n",
+  )
+  .replace("CREATE INDEX working ON tickets (id) WHERE phase NOT IN ('idle', 'hold', 'parked', 'merged');\n", "")
+  .replace("CREATE INDEX listed ON tickets (id) WHERE archived = 0 AND phase != 'merged';\n", "")
+  .replace("CREATE INDEX recent_merged ON tickets (phase_seq DESC) WHERE archived = 0 AND phase = 'merged';\n", "");
+const V3_SCHEMA = V4_SCHEMA
   .replaceAll(
     "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')",
     "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change')",
@@ -74,7 +82,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.exec(
       "INSERT INTO effects (kind, ticket_id, payload, due, created_seq) VALUES ('Notify', 1, '{}', 2000, 2)",
     );
-    db.exec("UPDATE tickets SET effect_id = 1, rev_job_id = 1 WHERE id = 1");
+    db.exec("UPDATE tickets SET effect_id = 1 WHERE id = 1");
 
     const beforeTickets = db.exec("SELECT * FROM tickets ORDER BY id");
     const beforeJobs = db.exec("SELECT * FROM jobs ORDER BY id");
@@ -459,5 +467,53 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => db.exec("UPDATE jobs SET state = 'succeeded', outcome = 'token-leak' WHERE id = 1")).not.toThrow();
     expect(() => db.exec("UPDATE tickets SET park_reason = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
     expect(() => db.exec("UPDATE jobs SET outcome = 'bogus' WHERE id = 1")).toThrow(ConstraintError);
+  });
+
+  test("migration 5 drops rev_fp, rev_job_id, pinned_sha, adds working/listed/recent_merged indexes, and restores a v4 export (#227)", async () => {
+    expect(V4_SCHEMA).not.toBe(SCHEMA);
+    const db = memory();
+    const v4Migrations = MIGRATIONS.filter((m) => m.version <= 4);
+    await makeFactory(db, V4_SCHEMA, v4Migrations).start();
+    expect(currentVersion(db)).toBe(4);
+
+    db.exec(
+      "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)",
+      ["a".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO tickets (title, body, spec_hash, created_seq, phase, phase_seq) VALUES ('T1', 'body', ?, 1, 'idle', 1)",
+      ["s".repeat(64)],
+    );
+    db.exec(
+      "INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, outcome, max_gen, created_seq) VALUES (1, 'build', 1, 'approve', '{}', 'succeeded', 'pushed', 3, 1)",
+    );
+    db.exec("UPDATE tickets SET rev_fp = ?, rev_job_id = 1, pinned_sha = ? WHERE id = 1", ["f".repeat(64), "a".repeat(40)]);
+
+    // Format-2 export written at migration 4 (still carrying the three dropped columns).
+    const bucket = new MemoryBucket();
+    const exported = await exportSnapshot(db, bucket, 2000, 10);
+    expect(exported.manifest.migration).toBe(4);
+
+    // Direct upgrade from v4 -> v5.
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
+    const cols = db.exec("SELECT name FROM pragma_table_info('tickets')").map((r) => r.name);
+    expect(cols).not.toContain("rev_fp");
+    expect(cols).not.toContain("rev_job_id");
+    expect(cols).not.toContain("pinned_sha");
+    const indexes = db.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tickets'").map((r) => r.name);
+    expect(indexes).toEqual(expect.arrayContaining(["working", "listed", "recent_merged"]));
+    expect(db.exec("SELECT id, title, phase FROM tickets")).toEqual([{ id: 1, title: "T1", phase: "idle" }]);
+
+    // Restore the v4 export (restore at v4 schema, then run migrations on start) -> matches direct upgrade.
+    const restored = memory();
+    await restoreSnapshot(bucket, restored, V4_SCHEMA, 4);
+    expect(currentVersion(restored)).toBe(4);
+    await makeFactory(restored, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(restored)).toBe(LATEST_MIGRATION);
+    // Align migration 5's applied_at timestamp before comparing whole-DB dump.
+    const appliedAt = db.exec("SELECT applied_at FROM schema_migrations WHERE version = 5")[0]!.applied_at!;
+    restored.exec("UPDATE schema_migrations SET applied_at = ? WHERE version = 5", [appliedAt]);
+    expect(dumpAll(restored)).toBe(dumpAll(db));
   });
 });

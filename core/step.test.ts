@@ -38,12 +38,12 @@ describe("6.1 the straight path", () => {
 
     const r7 = run.review(t, "approve");
     expect(r7.actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
-    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, slot: true, rev_fp: fp(sha("abc")), rev_job_id: j2.id });
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, slot: true });
     expect(r7.effects).toContainEqual(expect.objectContaining({ kind: "PostStatus", payload: expect.objectContaining({ phase: "merge", review_job: j2.id }) }));
 
     const r8 = run.send("PrObserved", run.read(t));
     expect(r8.actions).toEqual(["RequestMerge"]);
-    expect(run.ticket(t)).toMatchObject({ phase: "merging", pinned: true, pinned_sha: sha("abc") });
+    expect(run.ticket(t)).toMatchObject({ phase: "merging", pinned: true });
     expect(r8.effects).toContainEqual(expect.objectContaining({ kind: "MergePr", payload: { ticket: t, pr: 50 + t, sha: sha("abc"), method: "squash" } }));
 
     const r9 = run.send("MergeAnswered", { ticket: t, outcome: "merged", merge_sha: sha("def"), observation: null });
@@ -849,7 +849,7 @@ describe("6.9 someone else touches the PR", () => {
     }
     const r = run.send("PrObserved", run.read(b, { head_sha: sha("theirs"), diff_fp: fp("theirs"), ci: { sha: sha("theirs"), state: "pending", runs: [] } }));
     expect(r.actions).toEqual(["OtherPush", "Unqueue"]);
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", rev_ok: false, rev_fp: null, queued_seq: null });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", rev_ok: false, queued_seq: null });
     expect(run.ci(b, "pass", [9]).actions).toEqual(["CIDone", "CiPass"]);
     expect(run.ticket(b).phase).toBe("review");
   });

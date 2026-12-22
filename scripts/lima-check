@@ -36,7 +36,7 @@ step "20 create and destroy cycles"
 node runner/lima-check.ts cycles 20 || fail=1
 
 step "the runner's tests, against Lima"
-RUNNER_SANDBOX=lima npx vitest run --reporter=verbose runner/runner.test.ts runner/units.test.ts || fail=1
+RUNNER_SANDBOX=lima npx vitest run --reporter=verbose runner/runner.test.ts runner/runner-account.test.ts runner/runner-lease.test.ts runner/units.test.ts || fail=1
 
 if [ "$fail" -eq 0 ]; then echo "lima-check: PASS"; else echo "lima-check: FAIL"; fi
 exit "$fail"

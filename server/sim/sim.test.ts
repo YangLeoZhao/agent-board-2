@@ -1,10 +1,15 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { TICKET_ACTIONS } from "./check.ts";
+import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
-import { runSeed, runSeeds } from "./world.ts";
+import { registerSimChunk } from "./sim-chunk.ts";
+import { runSeed } from "./world.ts";
 
 describe("simulation harness", () => {
   it("rejects invalid CLI arguments including --steps and --start", () => {
@@ -39,57 +44,10 @@ describe("simulation harness", () => {
     }
   });
 
-  // Seeds 1..1,000 in four chunks, one test each, in this process. Side by side as child processes
-  // (#218) they shared CI's two cores with plants.test.ts: a chunk that takes about 70 s alone took
-  // over 360 s there and failed a correct pull request. Each chunk keeps a limit that names a slow range.
-  const CHUNK = 250;
-  const CHUNK_TIMEOUT_MS = 360_000;
-  const fired = new Map<string, number>();
-  const compare = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
-  const reviews = { moved: 0, dismissed: 0, left: 0, movedNear: 0, keptPush: 0 };
-  let seeds = 0;
-  let webhookReads = 0;
-
-  for (let start = 1; start <= 1000; start += CHUNK) {
-    it(`passes seeds ${start}-${start + CHUNK - 1}`, async () => {
-      const summary = await runSeeds(CHUNK, { startSeed: start });
-      expect(summary.seeds).toBe(CHUNK);
-      for (const [a, n] of Object.entries(summary.actions)) fired.set(a, (fired.get(a) ?? 0) + n);
-      for (const k of Object.keys(compare) as (keyof typeof compare)[]) compare[k] += summary.compare[k];
-      webhookReads += summary.webhookReads;
-      for (const k of Object.keys(reviews) as (keyof typeof reviews)[]) reviews[k] += summary.reviews[k];
-      seeds += summary.seeds;
-    }, CHUNK_TIMEOUT_MS);
-  }
-
-  it(`fires all ${TICKET_ACTIONS.length} Ticket actions across the 1,000 seeds`, () => {
-    expect(seeds).toBe(1000);
-    for (const a of TICKET_ACTIONS) {
-      expect(fired.get(a) ?? 0, `Ticket action ${a} fired 0 times`).toBeGreaterThan(0);
-    }
-  });
-
-  // #195: the fake's compare lags with no files, the adapter refuses those readings, vouches for a real
-  // empty diff by its tree, and reports one it cannot vouch for past the window as unverified. A move
-  // that never fires tests nothing.
-  it("lags compares, refuses, vouches for and leaves unverified their readings across the 1,000 seeds", () => {
-    expect(seeds).toBe(1000);
-    for (const [k, n] of Object.entries(compare)) expect(n, `compare ${k} counted 0 times`).toBeGreaterThan(0);
-  });
-
-  // #209: a signed delivery asks for a PR's reading, and the next alarm takes it.
-  it("reads PRs a webhook asked for across the 1,000 seeds", () => {
-    expect(seeds).toBe(1000);
-    expect(webhookReads).toBeGreaterThan(0);
-  });
-
-  // #207: across GitHub's merge of main the owner's approval moves to the new head (clean-kept), is
-  // dismissed (clean-dismissed; GitHub has done both), or is left on the old one or moved onto the new
-  // one when the diff moved; #180: a person's push keeps it, as a repository that never dismisses does.
-  it("moves, leaves and dismisses the owner's approval across branch updates and pushes in the 1,000 seeds", () => {
-    expect(seeds).toBe(1000);
-    for (const [k, n] of Object.entries(reviews)) expect(n, `the approval ${k} 0 times`).toBeGreaterThan(0);
-  });
+  // Seeds 1..1,000 are split across sim.test.ts (1-250), sim-251.test.ts (251-500),
+  // sim-501.test.ts (501-750), and sim-751.test.ts (751-1000) so CI shards run them in parallel
+  // (#248); check-aggregate.ts verifies the 1,000-seed action/compare/webhook/review totals.
+  registerSimChunk(1);
 });
 
 // The fake's two sets of rules differ only in what design §10.1 adds to the spec's MergeAllowed:
@@ -128,5 +86,117 @@ describe("SimGitHub rules", () => {
     expect(gh.haltedWriteCalls).toEqual([]);
     await gh.rerunCi(rerun);
     expect(gh.haltedWriteCalls.map((c) => c.method)).toEqual(["rerunCi"]);
+  });
+});
+
+describe("checkAggregate", () => {
+  const dirs: string[] = [];
+  const makeDir = (): string => {
+    const d = mkdtempSync(join(tmpdir(), "sim-agg-"));
+    dirs.push(d);
+    return d;
+  };
+  const validChunk = () => {
+    const actions: Record<string, number> = {};
+    for (const a of TICKET_ACTIONS) actions[a] = 1;
+    return {
+      seeds: 250,
+      webhookReads: 1,
+      actions,
+      compare: {
+        lagged: 1,
+        refused: 1,
+        emptyDiffs: 1,
+        vouched: 1,
+        unverified: 1,
+        truncated: 1,
+        updateKeptUnverified: 1,
+      },
+      reviews: { moved: 1, dismissed: 1, left: 1, movedNear: 1, keptPush: 1 },
+    };
+  };
+  const writeAll = (dir: string, override?: (start: number, chunk: Record<string, unknown>) => void) => {
+    for (const start of [1, 251, 501, 751]) {
+      const chunk = validChunk() as Record<string, unknown>;
+      override?.(start, chunk);
+      writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(chunk));
+    }
+  };
+
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("passes when all four 250-seed chunks have valid positive totals", () => {
+    const dir = makeDir();
+    writeAll(dir);
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.seeds).toBe(1000);
+  });
+
+  it("supports PR seed count (63/chunk = 252) and rejects invalid SIM_CHUNK_SEEDS", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      chunk.seeds = 63;
+    });
+    const res = checkAggregate(dir, 63);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.seeds).toBe(252);
+    expect(checkAggregate(dir, 250).ok).toBe(false);
+    expect(() => parseExpectedChunkSeeds("0")).toThrow(/SIM_CHUNK_SEEDS/);
+    expect(() => parseExpectedChunkSeeds("251")).toThrow(/SIM_CHUNK_SEEDS/);
+    expect(() => parseExpectedChunkSeeds("abc")).toThrow(/SIM_CHUNK_SEEDS/);
+  });
+
+  it("rejects missing shard summary files", () => {
+    const dir = makeDir();
+    for (const start of [1, 251, 501]) {
+      writeFileSync(join(dir, `sim-${start}.json`), JSON.stringify(validChunk()));
+    }
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures.some((f) => f.includes("sim-751.json"))).toBe(true);
+  });
+
+  it("rejects missing, null, string, or negative counters instead of letting NaN pass", () => {
+    const dir = makeDir();
+    writeAll(dir, (start, chunk) => {
+      if (start === 251) {
+        delete (chunk.compare as Record<string, unknown>).lagged;
+        (chunk.reviews as Record<string, unknown>).moved = null;
+        chunk.webhookReads = "10";
+        (chunk.actions as Record<string, unknown>)[TICKET_ACTIONS[0]!] = -1;
+      }
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.failures.some((f) => f.includes("sim-251.json.compare.lagged"))).toBe(true);
+      expect(res.failures.some((f) => f.includes("sim-251.json.reviews.moved"))).toBe(true);
+      expect(res.failures.some((f) => f.includes("sim-251.json.webhookReads"))).toBe(true);
+      expect(res.failures.some((f) => f.includes(`sim-251.json.actions.${TICKET_ACTIONS[0]}`))).toBe(true);
+    }
+  });
+
+  it("rejects a zero aggregate counter and exits non-zero from the CLI", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      (chunk.compare as Record<string, unknown>).truncated = 0;
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.failures.some((f) => f.includes("compare truncated counted 0 times"))).toBe(true);
+
+    let failed = false;
+    try {
+      execFileSync(process.execPath, ["server/sim/check-aggregate.ts", dir], {
+        stdio: "pipe",
+        env: { ...process.env, SIM_CHUNK_SEEDS: "250" },
+      });
+    } catch {
+      failed = true;
+    }
+    expect(failed).toBe(true);
   });
 });

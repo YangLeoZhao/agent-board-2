@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { classifyUpstream, type UpstreamJob } from "../../scripts/ci-aggregate.ts";
 import { evaluateCi, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
 
 const run = (
@@ -85,5 +86,99 @@ describe("server/github/ci", () => {
     expect(evaluateCi("s", ["ci"], [], [status(1, "ci", "failure")]).state).toBe("fail");
     expect(evaluateCi("s", ["ci"], [], [status(1, "ci", "error")]).state).toBe("error");
     expect(evaluateCi("s", ["ci"], [], [status(1, "ci", "success")]).state).toBe("pass");
+  });
+});
+
+describe("scripts/ci-aggregate upstream classification", () => {
+  const factoryStateFor = (kind: "pass" | "fail" | "error") => {
+    const conclusion = kind === "pass" ? "success" : kind === "fail" ? "failure" : "cancelled";
+    return evaluateCi("a".repeat(40), ["model-check", "conformance", "test"], [
+      run(1, "model-check", "completed", "success"),
+      run(2, "conformance", "completed", "success"),
+      run(3, "test", "completed", conclusion),
+    ]).state;
+  };
+
+  test("classifies a failed shard as fail and maps through evaluateCi to factory CiState fail", () => {
+    const jobs: UpstreamJob[] = [
+      { name: "checks", status: "completed", conclusion: "success" },
+      { name: "test-lima", status: "completed", conclusion: "success" },
+      { name: "test-shard (1)", status: "completed", conclusion: "success" },
+      { name: "test-shard (2)", status: "completed", conclusion: "failure" },
+      { name: "test", status: "in_progress", conclusion: null },
+    ];
+    const out = classifyUpstream({
+      jobs,
+      needs: { checks: "success", shards: "failure", lima: "success" },
+      failLogCount: 1,
+    });
+    expect(out.kind).toBe("fail");
+    expect(out.source).toBe("jobs-api");
+    expect(factoryStateFor(out.kind)).toBe("fail");
+  });
+
+  test("lets per-job Jobs API results override needs=failure when non-success shards were cancelled/timed out", () => {
+    const jobs: UpstreamJob[] = [
+      { name: "checks", status: "completed", conclusion: "success" },
+      { name: "test-lima", status: "completed", conclusion: "success" },
+      { name: "test-shard (1)", status: "completed", conclusion: "success" },
+      { name: "test-shard (2)", status: "completed", conclusion: "cancelled" },
+      { name: "test", status: "in_progress", conclusion: null },
+    ];
+    const out = classifyUpstream({
+      jobs,
+      needs: { checks: "success", shards: "failure", lima: "success" },
+      failLogCount: 0,
+    });
+    expect(out.kind).toBe("error");
+    expect(out.source).toBe("jobs-api");
+    expect(factoryStateFor(out.kind)).toBe("error");
+  });
+
+  test("handles Jobs API lookup failure explicitly: fail if ci-fail-* artifacts exist, error otherwise", () => {
+    const withArtifact = classifyUpstream({
+      jobs: null,
+      lookupError: "HTTP 500 on page 1",
+      needs: { checks: "success", shards: "failure", lima: "success" },
+      failLogCount: 1,
+    });
+    expect(withArtifact.kind).toBe("fail");
+    expect(withArtifact.source).toBe("fail-artifact");
+    expect(factoryStateFor(withArtifact.kind)).toBe("fail");
+
+    const withoutArtifact = classifyUpstream({
+      jobs: null,
+      lookupError: "HTTP 500 on page 1",
+      needs: { checks: "success", shards: "failure", lima: "success" },
+      failLogCount: 0,
+    });
+    expect(withoutArtifact.kind).toBe("error");
+    expect(withoutArtifact.source).toBe("lookup-error");
+    expect(factoryStateFor(withoutArtifact.kind)).toBe("error");
+  });
+
+  test("rejects an empty upstream job list as lookup-error instead of passing", () => {
+    const out = classifyUpstream({
+      jobs: [{ name: "test", status: "in_progress", conclusion: null }],
+      needs: { checks: "success", shards: "cancelled", lima: "success" },
+      failLogCount: 0,
+    });
+    expect(out.kind).toBe("error");
+    expect(out.source).toBe("lookup-error");
+  });
+
+  test("returns pass when every upstream dependency job succeeded", () => {
+    const jobs: UpstreamJob[] = [
+      { name: "checks", status: "completed", conclusion: "success" },
+      { name: "test-lima", status: "completed", conclusion: "success" },
+      { name: "test-shard (1)", status: "completed", conclusion: "success" },
+    ];
+    const out = classifyUpstream({
+      jobs,
+      needs: { checks: "success", shards: "success", lima: "success" },
+      failLogCount: 0,
+    });
+    expect(out.kind).toBe("pass");
+    expect(factoryStateFor(out.kind)).toBe("pass");
   });
 });

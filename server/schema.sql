@@ -90,10 +90,7 @@ CREATE TABLE tickets (
   ci_seen       TEXT,
   rev_ok        INTEGER NOT NULL DEFAULT 0,
   rev_at        INTEGER NOT NULL DEFAULT 0,
-  rev_fp        TEXT,
-  rev_job_id    INTEGER REFERENCES jobs (id),
   pinned        INTEGER NOT NULL DEFAULT 0,
-  pinned_sha    TEXT,
   merge_sha     TEXT,
   merge_rec     TEXT,
 
@@ -126,6 +123,11 @@ CREATE INDEX active_tickets ON tickets (id) WHERE archived = 0;
 -- done with, unless it was merged outside, whose fault ends only on acknowledgement
 CREATE INDEX unsettled ON tickets (id) WHERE phase NOT IN ('idle', 'merged')
   AND (phase != 'parked' OR archived = 0 OR park_reason = 'merged-outside');
+-- what loadForEvent walks (server/store.ts): active tickets only, skipping held and parked
+CREATE INDEX working ON tickets (id) WHERE phase NOT IN ('idle', 'hold', 'parked', 'merged');
+-- what GET /tickets walks (server/owner.ts): live tickets and recent merges in merge order
+CREATE INDEX listed ON tickets (id) WHERE archived = 0 AND phase != 'merged';
+CREATE INDEX recent_merged ON tickets (phase_seq DESC) WHERE archived = 0 AND phase = 'merged';
 CREATE TRIGGER tickets_phase_insert BEFORE INSERT ON tickets
   WHEN NEW.phase NOT IN ('idle', 'build', 'ci', 'review', 'owner', 'queued', 'merge', 'merging', 'merged', 'hold', 'parked')
   BEGIN SELECT RAISE(ABORT, 'invalid tickets.phase'); END;

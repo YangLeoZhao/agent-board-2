@@ -61,6 +61,18 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER jobs_outcome_update BEFORE UPDATE OF outcome ON jobs WHEN NEW.outcome IS NOT NULL AND NEW.outcome NOT IN ('pushed', 'no-change', 'model-failed', 'workflow-refused', 'token-leak', 'approve', 'changes') BEGIN SELECT RAISE(ABORT, 'invalid jobs.outcome'); END",
     ],
   },
+  {
+    version: 5,
+    description: "drop unused tickets.rev_fp, rev_job_id, pinned_sha and add working, listed, recent_merged indexes (#227)",
+    statements: [
+      "ALTER TABLE tickets DROP COLUMN rev_fp",
+      "ALTER TABLE tickets DROP COLUMN rev_job_id",
+      "ALTER TABLE tickets DROP COLUMN pinned_sha",
+      "CREATE INDEX working ON tickets (id) WHERE phase NOT IN ('idle', 'hold', 'parked', 'merged')",
+      "CREATE INDEX listed ON tickets (id) WHERE archived = 0 AND phase != 'merged'",
+      "CREATE INDEX recent_merged ON tickets (phase_seq DESC) WHERE archived = 0 AND phase = 'merged'",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
