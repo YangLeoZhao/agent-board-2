@@ -449,7 +449,10 @@ export class LimaSandbox implements Sandbox {
       if (pid !== undefined) this.groups.add(pid);
       const out = new StdoutTail();
       let timedOut = false;
-      child.stdout.on("data", (b: Buffer) => out.push(b));
+      child.stdout.on("data", (b: Buffer) => {
+        opts.onStdout?.(b);
+        out.push(b);
+      });
       // The guest's `timeout` is the real limit; this timer is the backstop
       // for an ssh that never comes back.
       const timer = setTimeout(() => {

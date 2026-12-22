@@ -211,7 +211,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   const kill = () => void sandbox?.destroy().catch(() => {});
   d.signal.addEventListener("abort", kill);
   const sandboxFor = async () => {
-    sandbox = await d.sandboxes.create();
+    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create());
     if (d.signal.aborted) kill();
     return sandbox;
   };
@@ -221,7 +221,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   } finally {
     // The signal outlives the job: it joins the runner's stop.
     d.signal.removeEventListener("abort", kill);
-    await (sandbox as Sandbox | null)?.destroy();
+    if (sandbox !== null) await timed(d, "sandbox-destroy", () => sandbox!.destroy());
     await rm(d.workDir, { recursive: true, force: true });
   }
 }
@@ -230,6 +230,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
 // It starts no work after the loss either: the step before it ended in
 // LeaseLost, and the first one begins with a git call, which refuses.
 async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
+  const startedAt = performance.now();
   try {
     const v = await fn();
     if (d.signal.aborted) throw new LeaseLost();
@@ -237,6 +238,8 @@ async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>):
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
     throw e instanceof StepFailed ? e : new StepFailed(name, e);
+  } finally {
+    timing(d, `step-${name}`, performance.now() - startedAt);
   }
 }
 
@@ -246,15 +249,17 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
   try {
     const { sandbox, fill, before, markers } = await step(d, "clone", async () => {
       const fill = await promptFill(d, d.config.models.effort);
-      await git.clone();
-      // A new PR starts from main. An existing one from exactly the head the lease saw.
-      const start = inputs.pr_number === null ? main_sha : need(head_at_lease, "head_at_lease");
-      await git.need(start);
-      await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
+      await timed(d, "clone-git", async () => {
+        await git.clone();
+        // A new PR starts from main. An existing one from exactly the head the lease saw.
+        const start = inputs.pr_number === null ? main_sha : need(head_at_lease, "head_at_lease");
+        await git.need(start);
+        await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
+      });
       const markers = inputs.context.cause === "conflict" ? await mergeMain(git, inputs.context.main_sha) : null;
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
-      await sandbox.copyIn(git.dir, sandbox.work, keepBuild);
+      await timed(d, "copy-in", () => sandbox.copyIn(git.dir, sandbox.work, keepBuild));
       const files: Record<string, string> = {
         "ticket.md": ticketText(inputs),
         "context.json": JSON.stringify(inputs.context, null, 2),
@@ -262,21 +267,21 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       if (inputs.context.cause === "ci-failed") {
         files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
       }
-      await jobFiles(d, sandbox, files);
+      await timed(d, "copy-inputs", () => jobFiles(d, sandbox, files));
       return { sandbox, fill, before, markers };
     });
 
     const { outcome, changed } = await step(d, "model", async () => {
-      const outcome = await session(d, sandbox, d.config.agent.build, fill);
+      const outcome = await timed(d, "model-session", () => session(d, sandbox, d.config.agent.build, fill));
       const out = join(d.workDir, "out");
       // The guest wrote what comes back: an archive it broke is the session's failure.
       // Prune git-ignored, untracked paths decided by the host's base-commit rules
       // before tar runs in the guest so ignored directories (e.g. node_modules)
       // never count against the VM archive bound.
-      await (async () => {
+      await timed(d, "copy-out", async () => {
         const copyKeep = await buildCopyOutKeep(git, sandbox);
         await sandbox.copyOut(sandbox.work, out, copyKeep);
-      })().catch((e: unknown) => {
+      }).catch((e: unknown) => {
         throw new StepFailed("model", e, outcome);
       });
       await clearKept(git.dir, keepBuild);
@@ -427,13 +432,37 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
 // The session's own is destroyed first: nothing more runs there, and one
 // machine at a time. A probe that could not run says nothing: `model`.
 async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
-  const outcome = await runAgent(sandbox, template, fill, d.modelToken, d.grant.inputs.limits.wall_s * 1000);
+  const outcome = await runAgent(
+    sandbox,
+    template,
+    fill,
+    d.modelToken,
+    d.grant.inputs.limits.wall_s * 1000,
+    (name, ms) => timing(d, `command-est-${name}`, ms),
+  );
   if (outcome.ok) return outcome;
   if (outcome.failure !== null) d.log?.(`runner: J${d.grant.job}: ${outcome.failure}`);
   // After a lost lease the probe makes nothing, and step() gives no result.
   await sandbox.destroy().catch(() => {});
   const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);
   throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
+}
+
+async function timed<T>(d: JobDeps, name: string, fn: () => Promise<T>): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await fn();
+  } finally {
+    timing(d, name, performance.now() - startedAt);
+  }
+}
+
+function timing(d: JobDeps, name: string, ms: number): void {
+  try {
+    d.log?.(`runner: J${d.grant.job}: timing ${name} ${Math.round(Math.max(0, ms))} ms`);
+  } catch {
+    // Timing must not change a job's result.
+  }
 }
 
 // The last search before a result leaves: a note or a finding holding the
