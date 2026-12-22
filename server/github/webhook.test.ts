@@ -119,6 +119,16 @@ describe("GitHub webhook intake", () => {
     );
     expect(closedRes.status).toBe(200);
     expect(await closedRes.json()).toEqual({ ok: true, matched: 0 });
+
+    // Closed PR is not matched by head commit either (`pr = 'open' AND head_sha = ?`)
+    const dueCalls: number[][] = [];
+    const closedShaRes = await handleWebhook(
+      webhookReq("status", { repository: { full_name: REPO }, state: "success", sha: before.head_sha }),
+      { ...cfg, onTicketDue: (ids: readonly number[]) => dueCalls.push([...ids]) },
+    );
+    expect(closedShaRes.status).toBe(200);
+    expect(await closedShaRes.json()).toEqual({ ok: true, matched: 0 });
+    expect(dueCalls).toEqual([]);
   });
 
   test("rejects non-POST with 405, malformed payloads with 400, and catches DB throws as 500", async () => {
