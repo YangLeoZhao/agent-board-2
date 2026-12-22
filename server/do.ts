@@ -13,6 +13,7 @@ import type {
 } from "../core/types.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
+import { parkedBuildAttempts } from "./diagnose.ts";
 import { alertDue, faultEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
@@ -531,6 +532,7 @@ export class Factory {
         return JSON.parse(r.payload as string);
       },
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
+      failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       accountNote: (runner) => {
         const rec = db.exec(
           "SELECT seq FROM events WHERE kind = 'RunnerRecovered' AND rejected IS NULL AND json_extract(payload, '$.runner') = ? ORDER BY seq DESC LIMIT 1",

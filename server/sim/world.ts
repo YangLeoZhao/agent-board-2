@@ -209,13 +209,17 @@ export async function runSeed(seed: number, opts: SimOptions = {}): Promise<Seed
   }
 }
 
+// The sim's own budgets, so that tuning the deployed ones (#247) never reshuffles its seeds.
+const SIM_BUDGETS = { max_work: 2, max_env: 3 };
+
 async function run(seed: number, opts: SimOptions, at: { step: number }): Promise<SeedResult> {
   const chaosSteps = opts.steps ?? 110;
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
   const clock = new SimClock(1_000_000);
   const rawDb = cachedSql(new DatabaseSync(":memory:"));
-  const baseState = initial();
+  const fixture = initial();
+  const baseState = { ...fixture, config: { ...fixture.config, budgets: SIM_BUDGETS } };
   const env: Env = { config: baseState.config, prompts: baseState.prompts };
   const alerts = new SimAlerts(rng);
 
