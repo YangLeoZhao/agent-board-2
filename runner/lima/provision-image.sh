@@ -16,7 +16,7 @@ CLAUDE_PIN="${1:?usage: provision-image.sh <pinned Claude Code version>}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git iptables openssh-server tar gzip
+  ca-certificates curl git iptables openssh-server tar gzip default-jre-headless
 
 # Node.js 22 from NodeSource (an installer host: reachable now, at build
 # time, and never from a job).
@@ -28,6 +28,19 @@ if [ "$installed" != "$CLAUDE_PIN" ]; then
   echo "provision-image: claude is $installed, not the pinned $CLAUDE_PIN" >&2
   exit 1
 fi
+
+# TLC, the model checker scripts/tlc.sh runs: the jar scripts/tla2tools.lock
+# pins (same URL and SHA-256), fetched now because a job cannot reach its host.
+TLA_URL=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+curl -fsSL --retry 3 -o /tmp/tla2tools.jar "$TLA_URL"
+if ! echo "$TLA_SHA256  /tmp/tla2tools.jar" | sha256sum -c --quiet -; then
+  echo "provision-image: tla2tools.jar does not match the pinned $TLA_SHA256" >&2
+  exit 1
+fi
+install -d -m 755 -o root -g root /opt/tla
+install -m 644 -o root -g root /tmp/tla2tools.jar /opt/tla/tla2tools.jar
+rm -f /tmp/tla2tools.jar
 
 # The agent user. Deliberately not Lima's default guest user, which has
 # passwordless sudo: this one has no sudo at all.

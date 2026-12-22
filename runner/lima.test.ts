@@ -91,6 +91,20 @@ describe("the image's sshd and the agent user", () => {
     expect(lima("build-image")).toMatch(/^for f in .* sshd-agent\.conf; do$/m);
   });
 
+  test("provision-image.sh: Java and the jar scripts/tla2tools.lock pins, checked, at /opt/tla/tla2tools.jar", () => {
+    const script = directives(lima("provision-image.sh"));
+    const [url, sha] = readFileSync(new URL("../scripts/tla2tools.lock", import.meta.url), "utf8").trim().split(/\s+/);
+    expect(script).toContain("apt-get install -y --no-install-recommends \\");
+    expect(script[script.indexOf("apt-get install -y --no-install-recommends \\") + 1]?.split(" ")).toContain("default-jre-headless");
+    expect(script).toContain(`TLA_URL=${url}`);
+    expect(script).toContain(`TLA_SHA256=${sha}`);
+    expect(script).toContain('if ! echo "$TLA_SHA256  /tmp/tla2tools.jar" | sha256sum -c --quiet -; then');
+    expect(script).toContain("install -m 644 -o root -g root /tmp/tla2tools.jar /opt/tla/tla2tools.jar");
+    expect(script.indexOf("install -m 644 -o root -g root /tmp/tla2tools.jar /opt/tla/tla2tools.jar")).toBeLessThan(script.indexOf("apt-get clean"));
+    // Fetched at build time only: a job never reaches the jar's host.
+    expect(allowedHosts(lima("allowed-hosts.txt")).some((h) => h.includes("github"))).toBe(false);
+  });
+
   // Ubuntu 24.04's own sshd_config, which includes the drop-ins first.
   const UBUNTU_MAIN = (dir: string) => `Include ${dir}/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\nX11Forwarding yes\nPrintMotd no\nAcceptEnv LANG LC_*\nSubsystem\tsftp\t/usr/lib/openssh/sftp-server\n`;
   const SSHD = "/usr/sbin/sshd";
