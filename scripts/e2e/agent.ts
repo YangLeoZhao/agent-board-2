@@ -83,7 +83,16 @@ if (existsSync(join(job, "diff.patch"))) {
       writeFileSync(rule, `${step.ci}\n`);
     }
   }
-  if (step.until_ms !== undefined) await new Promise((r) => setTimeout(r, Math.max(0, step.until_ms! - Date.now())));
+  if (step.until_ms !== undefined) {
+    // A killed or cancelled first attempt never commits `.e2e/attempts/<key>`, so the retry
+    // still sees attempt 0; record the hold once in work_dir so the retry does not sleep again.
+    const held = join(process.cwd(), "..", "..", ".e2e-held", (plan.key ?? "none").replace(/[^\w-]/g, ""));
+    if (!existsSync(held)) {
+      mkdirSync(dirname(held), { recursive: true });
+      writeFileSync(held, "1");
+      await new Promise((r) => setTimeout(r, Math.max(0, step.until_ms! - Date.now())));
+    }
+  }
   mkdirSync(dirname(counter), { recursive: true });
   writeFileSync(counter, String(attempt + 1));
   done(`build: attempt ${attempt + 1}`);

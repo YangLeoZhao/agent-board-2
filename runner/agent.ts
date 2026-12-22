@@ -4,7 +4,8 @@
 // the exit code, the `subtype` of the final `result` line, and the wall clock.
 // The line's `is_error` too: Claude Code 2.1.337 ends a run refused for its
 // token with `subtype: "success"` and `is_error: true`.
-// The final message and its token counts are recorded and decide nothing.
+// The final message is recorded and decides nothing. Token counts and turns
+// are summed over every `result` line: a session can print more than one.
 
 import type { Usage } from "../core/types.ts";
 import { holdsToken } from "./account.ts";
@@ -62,9 +63,10 @@ export async function runAgent(
   });
   const durationMs = Math.max(0, Date.now() - startedAt);
   const result = lastResult(run.stdout);
+  const results = resultLines(run.stdout);
   const ok = !run.timedOut && run.code === 0 && result?.["subtype"] === "success" && result["is_error"] !== true;
   const rawNote = typeof result?.["result"] === "string" ? result["result"] : null;
-  const diag = ok ? null : formatFailure(run, result, wallMs, durationMs, token);
+  const diag = ok ? null : formatFailure(run, result, results.length, wallMs, durationMs, token);
   const failure = diag === null ? null : `${diag.summary}\n${diag.tailBlock}`;
   const note = ok
     ? (rawNote === null ? null : rawNote.slice(0, NOTE_MAX))
@@ -72,7 +74,7 @@ export async function runAgent(
   return {
     ok,
     note,
-    usage: result === null ? null : usage(result),
+    usage: summedUsage(results),
     result,
     failure,
   };
@@ -92,6 +94,7 @@ function formatFailedNote(summary: string, tailBlock: string, rawNote: string | 
 function formatFailure(
   run: ExecResult,
   result: Record<string, unknown> | null,
+  resultCount: number,
   wallMs: number,
   durationMs: number,
   token: string,
@@ -123,7 +126,8 @@ function formatFailure(
   const turns = readTurns(result ?? earlierOk);
   const durationS = (durationMs / 1000).toFixed(1);
   const tail = scrubbedTail(run.stdout, token);
-  const summary = `session failed: ${reasons.join(", ")}${suffix}; duration ${durationS}s; turns ${turns === null ? "unknown" : turns}`;
+  const many = resultCount > 1 ? `; session printed ${resultCount} result lines` : "";
+  const summary = `session failed: ${reasons.join(", ")}${suffix}; duration ${durationS}s; turns ${turns === null ? "unknown" : turns}${many}`;
   const tailBlock = tail === null ? "last stdout: (empty)" : `last stdout:\n${tail}`;
   return {
     summary,
@@ -175,6 +179,39 @@ function lastResult(stdout: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+// Every line that parses as a `result` object, in order. Anything else, such
+// as a first line cut where the kept stdout begins, is skipped.
+function resultLines(stdout: string): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === "") continue;
+    try {
+      const v: unknown = JSON.parse(line);
+      if (isRecord(v) && v["type"] === "result") found.push(v);
+    } catch {
+      // ignore non-JSON lines
+    }
+  }
+  return found;
+}
+
+// The sum of every result line's usage; null when there is none, or when any
+// one of them cannot be read, since then the sum is not known.
+function summedUsage(results: readonly Record<string, unknown>[]): Usage | null {
+  if (results.length === 0) return null;
+  const sum: Usage = { input: 0, output: 0, cache_read: 0, cache_write: 0, turns: 0 };
+  for (const r of results) {
+    const u = usage(r);
+    if (u === null) return null;
+    sum.input += u.input;
+    sum.output += u.output;
+    sum.cache_read += u.cache_read;
+    sum.cache_write += u.cache_write;
+    sum.turns += u.turns;
+  }
+  return sum;
 }
 
 function usage(result: Record<string, unknown>): Usage | null {

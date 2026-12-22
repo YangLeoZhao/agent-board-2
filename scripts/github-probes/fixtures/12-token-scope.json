@@ -11,8 +11,9 @@
     "status": 201,
     "response": {
       "token": "[scrubbed]",
-      "expires_at": "2026-12-10T03:00:17Z",
+      "expires_at": "2026-12-20T23:57:55Z",
       "permissions": {
+        "actions": "read",
         "contents": "write",
         "metadata": "read",
         "pull_requests": "write"
@@ -88,13 +89,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T02:00:15Z",
+          "pushed_at": "2026-12-20T22:57:54Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -108,7 +109,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 1,
+          "open_issues_count": 2,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -118,7 +119,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 1,
+          "open_issues": 2,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -137,7 +138,7 @@
     "status": 201,
     "response": {
       "token": "[scrubbed]",
-      "expires_at": "2026-12-10T03:00:17Z",
+      "expires_at": "2026-12-20T23:57:56Z",
       "permissions": {
         "checks": "read",
         "issues": "write",
@@ -218,13 +219,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T02:00:15Z",
+          "pushed_at": "2026-12-20T22:57:54Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -238,7 +239,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 1,
+          "open_issues_count": 2,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -248,7 +249,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 1,
+          "open_issues": 2,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -270,7 +271,7 @@
     "status": 201,
     "response": {
       "token": "[scrubbed]",
-      "expires_at": "2026-12-10T03:00:18Z",
+      "expires_at": "2026-12-20T23:57:56Z",
       "permissions": {
         "contents": "read",
         "metadata": "read"
@@ -346,13 +347,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T02:00:15Z",
+          "pushed_at": "2026-12-20T22:57:54Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -366,7 +367,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 1,
+          "open_issues_count": 2,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -376,7 +377,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 1,
+          "open_issues": 2,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -458,13 +459,13 @@
       "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
       "created_at": "2026-12-06T15:30:27Z",
       "updated_at": "2026-12-06T15:32:30Z",
-      "pushed_at": "2026-12-10T02:00:15Z",
+      "pushed_at": "2026-12-20T22:57:54Z",
       "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
       "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
       "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
       "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
       "homepage": null,
-      "size": 5,
+      "size": 180,
       "stargazers_count": 0,
       "watchers_count": 0,
       "language": "Python",
@@ -478,7 +479,7 @@
       "mirror_url": null,
       "archived": false,
       "disabled": false,
-      "open_issues_count": 1,
+      "open_issues_count": 2,
       "license": null,
       "allow_forking": true,
       "is_template": false,
@@ -488,7 +489,7 @@
       "topics": [],
       "visibility": "private",
       "forks": 0,
-      "open_issues": 1,
+      "open_issues": 2,
       "watchers": 0,
       "default_branch": "main",
       "permissions": {
@@ -498,7 +499,7 @@
         "triage": false,
         "pull": false
       },
-      "temp_clone_token": "CXFQFU2GRJO2BIQAZGKRCHDLDIEN5AVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFHNRNZG5RNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+      "temp_clone_token": "[scrubbed]",
       "network_count": 0,
       "subscribers_count": 0
     }
@@ -514,9 +515,9 @@
       "node_id": "REF_kwDOWJFS1K9yZWZzL2hlYWRzL21haW4",
       "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/main",
       "object": {
-        "sha": "c98a4245b1fd37eaf2426e1b8354b160ca71ec3b",
+        "sha": "51ee90c1ba53e11ce0ff88a2a028348634dc102d",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/c98a4245b1fd37eaf2426e1b8354b160ca71ec3b"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/51ee90c1ba53e11ce0ff88a2a028348634dc102d"
       }
     }
   },
@@ -525,8 +526,8 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/git/refs",
     "request": {
-      "ref": "refs/heads/probe/mxgwe5ss/12",
-      "sha": "c98a4245b1fd37eaf2426e1b8354b160ca71ec3b"
+      "ref": "refs/heads/probe/mxwfnyte/12",
+      "sha": "51ee90c1ba53e11ce0ff88a2a028348634dc102d"
     },
     "status": 403,
     "response": {

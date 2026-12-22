@@ -502,6 +502,43 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
       }
     }
   }
+  // #227: the active-tickets walk in loadForEvent uses `working` (skipping the 2,000 held/parked rows)
+  // and fails this check if `working` is dropped.
+  const activePlan = () =>
+    db.exec("EXPLAIN QUERY PLAN SELECT id FROM tickets WHERE phase NOT IN ('idle', 'hold', 'parked', 'merged')")
+      .map((r) => r.detail as string);
+  expect(activePlan().some((d) => /USING (?:COVERING )?INDEX working\b/.test(d))).toBe(true);
+  db.exec("DROP INDEX working");
+  expect(activePlan().some((d) => /USING (?:COVERING )?INDEX working\b/.test(d))).toBe(false);
+});
+
+test("loadForEvent handles >100 bound ids via json_each and mismatched ticket_id vs payload.ticket (#227)", () => {
+  const run = new StoreRun(initial(3));
+  // Create 110 active tickets (each with a live build job) so `referenced` exceeds DO's 100-bind limit.
+  const ids: number[] = [];
+  for (let i = 0; i < 110; i++) {
+    const id = run.create(`t${i}`);
+    run.approve(id);
+    ids.push(id);
+  }
+  const idleA = run.create("idleA");
+  const idleB = run.create("idleB");
+  // An event whose ticket_id differs from payload.ticket must load both tickets and match full load().
+  const mismatched: Incoming = {
+    ts: run.ts + 1, actor: "owner:leo", ticket_id: idleA, dedup: null,
+    kind: "TicketEdited", payload: { ticket: idleB, version: 1, title: "newB", body: "body" },
+  };
+  const env = envOf(run.state);
+  const full = load(run.db, env);
+  const bounded = loadForEvent(run.db, env, mismatched);
+  expect(Object.keys(bounded.tickets).length).toBe(112);
+  expect(bounded.tickets[idleA]).toBeDefined();
+  expect(bounded.tickets[idleB]).toBeDefined();
+  expect(Object.keys(bounded.jobs).length).toBe(110);
+  const e = { seq: run.seq + 1, ts: mismatched.ts, kind: mismatched.kind, actor: mismatched.actor, payload: mismatched.payload } as StepEvent;
+  const rFull = step(full, e);
+  const rBounded = step(bounded, e);
+  same([rBounded.rejected, rBounded.actions, rBounded.effects, rBounded.rows], [rFull.rejected, rFull.actions, rFull.effects, rFull.rows]);
 });
 
 // Small statements (#217): the next ids are one statement, and the event's config_hash is the factory

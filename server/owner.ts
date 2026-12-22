@@ -143,10 +143,10 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
     const seen = seenRunners(db, now);
-    // An archived ticket is left out of the list, and so is a merged one but the latest few; each is still read by its id.
-    // "Latest" is by ticket id, newest first: a walk that stops at the tenth merged ticket, where merge order would need
-    // an index. The live tickets' part still walks unarchived history; its index waits for #227's migration.
-    const listed = `archived = 0 AND (phase != 'merged' OR id IN (SELECT id FROM tickets WHERE phase = 'merged' AND archived = 0 ORDER BY id DESC LIMIT ${RECENT_MERGED}))`;
+    // An archived ticket is left out of the list, and so is a merged one but the latest few by merge order (`phase_seq`);
+    // each is still read by its id. Both branches walk their partial covering indexes (`listed` and `recent_merged`).
+    const listed = `id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged'
+      UNION ALL SELECT id FROM (SELECT id FROM tickets WHERE archived = 0 AND phase = 'merged' ORDER BY phase_seq DESC LIMIT ${RECENT_MERGED}))`;
     return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
   }
   if (top === "tickets" && id !== null && more === "diagnose" && extra === undefined) {
