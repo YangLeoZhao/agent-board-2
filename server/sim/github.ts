@@ -30,17 +30,18 @@ export function injected(err: unknown): void {
 // records each case (its observed `api_update`, `api_update_near`, `git_merge`, `content_push`): a case
 // marked unconfirmed is corrected here once its answer is in.
 export const REVIEW_ACROSS = {
-  // GitHub's own merge of main (POST /merges), the diff unchanged: kept and moved to the new head on Dec 10
-  // and in the deployed log of Dec 15, dismissed in the probes run of Dec 17 (#207). Not stable: each fake
-  // also dismisses it (the simulation's adversary, the rehearsal fake's `updateFate`, the probes' fake's
-  // `updateDismisses`).
+  // GitHub's own merge of main (POST /merges), the diff unchanged: kept and moved to the new head on Dec 10,
+  // in the deployed log of Dec 15, and on Dec 20 (run 50690270856), dismissed on Dec 17 (#207). Not stable:
+  // each fake also dismisses it (the simulation's adversary, the rehearsal fake's `updateFate`, the probes'
+  // fake's `updateDismisses`).
   apiUpdate: "moved",
-  // The same, where main's edit sits next to the change and the diff's fingerprint moves: unconfirmed. The
-  // simulation's adversary also moves it there: the factory binds an approval to its diff (#180).
-  apiUpdateNear: "left",
-  // A merge of main made with git and pushed: unconfirmed.
-  gitMerge: "dismissed",
-  // A commit that changes the diff: dismissed (probe 05).
+  // The same, where main's edit sits next to the change and the diff's fingerprint moves: kept and moved to
+  // the new head on Dec 20 (run 50690270856); the simulation's adversary also leaves it on the old head, and
+  // the factory binds an approval to its diff (#180).
+  apiUpdateNear: "moved",
+  // A merge of main made with git and pushed: kept and moved to the new head on Dec 20 (run 50690270856).
+  gitMerge: "moved",
+  // A commit that changes the diff: dismissed (probe 05 and Dec 20 probe 06).
   contentPush: "dismissed",
 } as const satisfies Record<string, "moved" | "dismissed" | "left">;
 
@@ -488,7 +489,7 @@ export class SimGitHub implements GitHubPort {
     // The owner's approval across GitHub's merge of main (REVIEW_ACROSS), or an adversary dismissing it.
     if (pr.owner_review !== null) {
       const fate = this.chaos && this.rng.bool(this.updateDismissOwnerRate) ? "dismissed"
-        : near ? (this.rng.bool(0.5) ? "moved" : REVIEW_ACROSS.apiUpdateNear) : REVIEW_ACROSS.apiUpdate;
+        : near ? (this.rng.bool(0.5) ? REVIEW_ACROSS.apiUpdateNear : "left") : REVIEW_ACROSS.apiUpdate;
       this.reviewCounts[near && fate === "moved" ? "movedNear" : fate]++;
       if (fate === "dismissed") pr.owner_review = null;
       else if (fate === "moved") pr.owner_review = { ...pr.owner_review, sha: newHead };

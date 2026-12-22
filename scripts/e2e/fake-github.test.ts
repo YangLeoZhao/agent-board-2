@@ -1,4 +1,4 @@
-// The fake against the real thing: each situation the probes put to GitHub on Dec 10,
+// The fake against the real thing: each situation the probes put to GitHub on Dec 20,
 // 2026, put to scripts/e2e/fake-github.ts over HTTP as the two Apps, compared with what
 // GitHub answered (scripts/e2e/recorded.json, from issue #156). A difference fails.
 import { readFileSync } from "node:fs";
@@ -82,39 +82,44 @@ test("05: a new commit dismisses the approval", async () => {
   expect({ review_state: await reviewState(p) }).toEqual(R["05-commit-dismisses-approval"]);
 });
 
-// REVIEW_ACROSS's unconfirmed cases: a merge of main whose diff moved leaves the approval on the old head;
-// one made with git and pushed dismisses it.
-test("06: an update that moves the diff leaves the approval behind; a merge pushed with git dismisses it", async () => {
+test("06: all four moves of an approved PR match the recorded Dec 20 answers", async () => {
+  const check = async (p: { number: number }, head: string) => {
+    const r = (await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body.at(-1);
+    return { state: r.state, on_head: r.commit_id === head };
+  };
   gh.commit("main", { "src/near.py": "a\nb\nc\nd\n" });
   const p = await pr({ "src/near.py": "a\nb\nc\nD\n" });
   await approve(REVIEWER, p);
-  const main = gh.commit("main", { "src/near.py": "A\nb\nc\nd\n" });
-  const update = await api(BUILDER, "POST", "/merges", { base: p.branch, head: main });
-  const [r] = (await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body;
-  expect({ status: update.status, state: r.state, on: r.commit_id }).toEqual({ status: 201, state: "APPROVED", on: p.head });
-  const q = await pr();
-  await approve(REVIEWER, q);
-  gh.commit("main", { [`main${n}.txt`]: "on main\n" });
+  // 1. Clean API update (diff unchanged)
+  const m1 = gh.commit("main", { [`main${n}.txt`]: "on main\n" });
+  const u1 = await api(BUILDER, "POST", "/merges", { base: p.branch, head: m1 });
+  expect(u1.status).toBe(201);
+  const api_update = await check(p, u1.body.sha);
+  // 2. API update where main edited near the PR's change (diff moves)
+  const m2 = gh.commit("main", { "src/near.py": "A\nb\nc\nd\n" });
+  const u2 = await api(BUILDER, "POST", "/merges", { base: p.branch, head: m2 });
+  expect(u2.status).toBe(201);
+  const api_update_near = await check(p, u2.body.sha);
+  // 3. Clean merge of main made with git and pushed
+  gh.commit("main", { [`main${n}g.txt`]: "on main via git\n" });
   gh.git(["fetch", "-q", "origin"], gh.dir + "/work");
-  gh.git(["checkout", "-q", "-B", q.branch, `origin/${q.branch}`], gh.dir + "/work");
+  gh.git(["checkout", "-q", "-B", p.branch, `origin/${p.branch}`], gh.dir + "/work");
   gh.git(["merge", "-q", "--no-edit", "origin/main"], gh.dir + "/work", { GIT_AUTHOR_NAME: "leo", GIT_AUTHOR_EMAIL: "l@x", GIT_COMMITTER_NAME: "leo", GIT_COMMITTER_EMAIL: "l@x" });
-  gh.git(["push", "-q", "origin", `HEAD:refs/heads/${q.branch}`], gh.dir + "/work");
+  gh.git(["push", "-q", "origin", `HEAD:refs/heads/${p.branch}`], gh.dir + "/work");
   gh.sync();
-  expect(await reviewState(q)).toBe("DISMISSED");
+  const gitHead = gh.branchSha(p.branch)!;
+  const git_merge = await check(p, gitHead);
+  // 4. Content push to the branch
+  const pushed = gh.commit(p.branch, { "src/more06.py": "z = 1\n" }, BUILDER);
+  const content_push = await check(p, pushed);
+  expect({ api_update, api_update_near, git_merge, content_push }).toEqual(R["06-branch-update-dismissal"]);
 });
 
-test("06 and 07: a clean branch update keeps the approval; the update answers 201, then 204, and 409 on a conflict", async () => {
+test("07: branch update answers 201, then 204, and 409 on a conflict", async () => {
   const p = await pr();
-  await approve(REVIEWER, p);
   const main = gh.commit("main", { [`main${n}.txt`]: "on main\n" });
   const clean = await api(BUILDER, "POST", "/merges", { base: p.branch, head: main });
   const commit = (await api(REVIEWER, "GET", `/commits/${clean.body.sha}`)).body;
-  const state = await reviewState(p);
-  expect({ dismissed: state !== "APPROVED", review_state: state }).toEqual(R["06-branch-update-dismissal"]);
-  // And on the update's head, as GitHub reported it in probe 06's fixture of Dec 10 and in the deployed log (#207).
-  const f6 = JSON.parse(readFileSync(new URL("../github-probes/fixtures/06-branch-update-dismissal.json", import.meta.url), "utf8"));
-  const recorded = f6.findLast((x: any) => x.path.includes("/reviews?")).response[0].commit_id === f6.find((x: any) => x.path.endsWith("/merges")).response.sha;
-  expect((await api(REVIEWER, "GET", `/pulls/${p.number}/reviews`)).body.at(-1).commit_id === clean.body.sha).toBe(recorded);
   const again = await api(BUILDER, "POST", "/merges", { base: p.branch, head: main });
   const q = await pr({ "src/app.py": "def answer():\n    return 42\n" });
   const moved = gh.commit("main", { "src/app.py": "def answer():\n    return 43\n" });
@@ -160,6 +165,16 @@ test("15: a pull request on the owner's paths waits on the code owner", async ()
   expect({ merge: message(await merge(p, p.head)) }).toEqual(R["15-github-owner-path"]);
   gh.approveAsOwner(p.number);
   expect((await merge(p, p.head)).status).toBe(200);
+});
+
+test("16: merging an already-merged pull request answers 200", async () => {
+  const p = await pr();
+  await ciDone(p.head);
+  await approve(REVIEWER, p);
+  const first = await merge(p, p.head);
+  const again = await merge(p, p.head);
+  expect({ first: message(first), again: message(again) }).toEqual(R["16-merge-already-merged"]);
+  expect(again.body.sha).toBe(first.body.sha);
 });
 
 // #207: the scenario approves the head it checked. If the PR moved since, the review is on that commit, and

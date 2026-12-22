@@ -11,8 +11,9 @@
     "status": 201,
     "response": {
       "token": "[scrubbed]",
-      "expires_at": "2026-12-10T02:52:12Z",
+      "expires_at": "2026-12-20T23:49:38Z",
       "permissions": {
+        "actions": "read",
         "contents": "write",
         "metadata": "read",
         "pull_requests": "write"
@@ -88,13 +89,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T01:52:11Z",
+          "pushed_at": "2026-12-20T22:49:36Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -108,7 +109,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 1,
+          "open_issues_count": 2,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -118,7 +119,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 1,
+          "open_issues": 2,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -137,7 +138,7 @@
     "status": 201,
     "response": {
       "token": "[scrubbed]",
-      "expires_at": "2026-12-10T02:52:13Z",
+      "expires_at": "2026-12-20T23:49:39Z",
       "permissions": {
         "checks": "read",
         "issues": "write",
@@ -218,13 +219,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T01:52:11Z",
+          "pushed_at": "2026-12-20T22:49:36Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -238,7 +239,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 1,
+          "open_issues_count": 2,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -248,7 +249,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 1,
+          "open_issues": 2,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -266,9 +267,9 @@
       "node_id": "REF_kwDOWJFS1K9yZWZzL2hlYWRzL21haW4",
       "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/main",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
@@ -277,25 +278,25 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/git/refs",
     "request": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-clean",
-      "sha": "99f066c15fd4f4213158c55660edee44a6d00f99"
+      "ref": "refs/heads/probe/mxwfnyte/07-clean",
+      "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b"
     },
     "status": 201,
     "response": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-clean",
-      "node_id": "REF_kwDOWJFS1NoAInJlZnMvaGVhZHMvcHJvYmUvbXhnd2U1c3MvMDctY2xlYW4",
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-clean",
+      "ref": "refs/heads/probe/mxwfnyte/07-clean",
+      "node_id": "REF_kwDOWJFS1NoAInJlZnMvaGVhZHMvcHJvYmUvbXh3Zm55dGUvMDctY2xlYW4",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-clean",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
   {
     "as": "builder",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe%2Fmxgwe5ss%2F07-clean",
+    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe%2Fmxwfnyte%2F07-clean",
     "request": null,
     "status": 404,
     "response": {
@@ -310,60 +311,60 @@
     "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt",
     "request": {
       "message": "probe: write probes/probe-07-clean.txt",
-      "content": "bXhnd2U1c3MK",
-      "branch": "probe/mxgwe5ss/07-clean"
+      "content": "bXh3Zm55dGUK",
+      "branch": "probe/mxwfnyte/07-clean"
     },
     "status": 201,
     "response": {
       "content": {
         "name": "probe-07-clean.txt",
         "path": "probes/probe-07-clean.txt",
-        "sha": "f4ed7aedfbd422728884a9e3de3cfaf33d85ec6c",
+        "sha": "23d33a6cb2f4f618808909aa30edd3dac595892c",
         "size": 9,
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe/mxgwe5ss/07-clean",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-clean/probes/probe-07-clean.txt",
-        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/f4ed7aedfbd422728884a9e3de3cfaf33d85ec6c",
-        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxgwe5ss/07-clean/probes/probe-07-clean.txt?token=CXFQFUYTYS5DOJP36EZOVFLLDIDAZAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFHNQ3PJNRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe/mxwfnyte/07-clean",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-clean/probes/probe-07-clean.txt",
+        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/23d33a6cb2f4f618808909aa30edd3dac595892c",
+        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/07-clean/probes/probe-07-clean.txt?token=CXFQFU4QTNJF6UVT5QIGAXLLFBN4DAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
         "type": "file",
         "_links": {
-          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe/mxgwe5ss/07-clean",
-          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/f4ed7aedfbd422728884a9e3de3cfaf33d85ec6c",
-          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-clean/probes/probe-07-clean.txt"
+          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07-clean.txt?ref=probe/mxwfnyte/07-clean",
+          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/23d33a6cb2f4f618808909aa30edd3dac595892c",
+          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-clean/probes/probe-07-clean.txt"
         }
       },
       "commit": {
-        "sha": "21dcac057677faed53650647bd346b3f9c5599c7",
-        "node_id": "C_kwDOWJFS1NoAKDIxZGNhYzA1NzY3N2ZhZWQ1MzY1MDY0N2JkMzQ2YjNmOWM1NTk5Yzc",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/21dcac057677faed53650647bd346b3f9c5599c7",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/21dcac057677faed53650647bd346b3f9c5599c7",
+        "sha": "41499bb49b802a770ad1c7c4dab53beb10aae44f",
+        "node_id": "C_kwDOWJFS1NoAKDQxNDk5YmI0OWI4MDJhNzcwYWQxYzdjNGRhYjUzYmViMTBhYWU0NGY",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/41499bb49b802a770ad1c7c4dab53beb10aae44f",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/41499bb49b802a770ad1c7c4dab53beb10aae44f",
         "author": {
           "name": "factory-builder-ylz[bot]",
           "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
-          "date": "2026-12-10T01:52:15Z"
+          "date": "2026-12-20T22:49:40Z"
         },
         "committer": {
           "name": "GitHub",
           "email": "noreply@github.com",
-          "date": "2026-12-10T01:52:15Z"
+          "date": "2026-12-20T22:49:40Z"
         },
         "tree": {
-          "sha": "d18dd7462f66f55e1213a30005430d5d975cbe28",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/d18dd7462f66f55e1213a30005430d5d975cbe28"
+          "sha": "cb6b4f6589ceff1adb047405d725592f92b91e30",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/cb6b4f6589ceff1adb047405d725592f92b91e30"
         },
         "message": "probe: write probes/probe-07-clean.txt",
         "parents": [
           {
-            "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
-            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99",
-            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/99f066c15fd4f4213158c55660edee44a6d00f99"
+            "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/750a537a20b7c3126455ba782b16d7c3e05f480b"
           }
         ],
         "verification": {
           "verified": true,
           "reason": "valid",
-          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrGgXPCRC1aQ7uu5UhlAAA26sQAFlY34oXsdZ6ODm9s5Gbkw4o\n2XczI5hsT/KAOuDteKt598aRk0bsZ561+pZD9EpEbLnkS/DQIi0z38/E+RShdVoF\nAJUbIE4ML4uf5h8yA3SNVqpNUQZsL1h5vBZiKTIivf4bBrWLN/vxXqjbD1Bl2Dyv\nK3489C1rSoKzkK2bnXTfH5Li2OqksyaX/TdmvBXJbRHmdAb1unFHjYgwdqcj+ZHh\nk+lfhLBydfhCWen3UHvT0tLOnNwsRzKYewy1kh5Ks3cKg2wFtOn6EUmJHC2LJ89F\nqhG2LRh30Ua/YKU8Bwg9Zgli3k+B6kgq2NS4BKNBicITGAduJsA5HFlZm6Ose0vi\noHqV2zbcf/nBNepxpCZMN4Q7VmrLjj2F85h1PaPKeYT0jdaavSQQKoaUpQqI7mtP\n+0eMOz4OAqWXGmEtoDUjoe5om8E6t0BMzr4JKZaZIow9sVd2q9oBNnuiO+DV1svj\njKGCx6YS423jrVIaJMhWJgsS1JzbflxB1H2YvMjE/3Ga+Hu55tdxtZUD0uwj8sPJ\nBdf5is6bprhihzU9jf8vNN6ePqeFaon+HmvoxkDGJO7ywdAZIe5rZPYfxzFYLD4q\n5gwxTMI5Q6q5MSX8dBjIDhEE3/xcypZM/YSv7PLNpUsTAMp1euPK6xXNLioJyCVj\nI0XtM3DUG04yTHZx/dLE\n=PeZy\n-----END PGP SIGNATURE-----\n",
-          "payload": "tree d18dd7462f66f55e1213a30005430d5d975cbe28\nparent 99f066c15fd4f4213158c55660edee44a6d00f99\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1796867535 +0000\ncommitter GitHub <noreply@github.com> 1796867535 +0000\n\nprobe: write probes/probe-07-clean.txt",
-          "verified_at": "2026-12-10T01:52:15Z"
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFuECRC1aQ7uu5UhlAAAluQQAFIGwi4xextDjPbkqF/X97PN\ngrLdzZMz+Vy/KrIS0PB6iu2FQ7ojw+2J33X6p9CakkBTjG3xDGcqef4LWP6VAwxg\nrDS5TYrcAqg/VUkCpCT34qhD+IEaXi2vv1anmlYkjtoj28G5WXWli5TLRrUJsQdq\nGI8unpUk/GlQWaauDwIaK4ZG/HJ/V1sz8wodzpTmPquSP44XtM5WEyuGJvGhn2Gt\ng1liijb0NAZu2hoO7p3CV6vCe9RWAThn+kSYGDxXDqPZ3xfuWz9W+Jz1Cw4YZTXi\ntdEwgdG926VuhzA2s97/4Q8XR3cRRY2LJiWe6kmmaIY4oICuiYQgr+XZAa4EE/60\nePFdwWENiyFC5QGUXETfADqZp920LtHwicIBOat5xFw87kC8gfa2zmO5W/oOSkE4\nKukiiMF9bc+QKo/MDXM7uDqBJST9C3YKZPTDPkFmGarDS/bCXc7nmFf29xTtKT1M\nHaVzrwhu4kXZjHcEmO5T5UX+3LBxQ+w6venRxLkQEK8Ah/LGoOer7Y6EXZzWrWY1\nUvDrWRzGNQovfffmKkYAmlFy0KTpPsxZGYVOM0mdx+AV42I22e5FwozrwUNUi5nY\nX4sMK0hkMY0TxxAw6127qiKnMVmn/9UOMSpxFigN1mfwmPXUPwcvO/MGq8S9xks5\nFiuhrXSK0BDVk5v6AWzr\n=udQB\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree cb6b4f6589ceff1adb047405d725592f92b91e30\nparent 750a537a20b7c3126455ba782b16d7c3e05f480b\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797806980 +0000\ncommitter GitHub <noreply@github.com> 1797806980 +0000\n\nprobe: write probes/probe-07-clean.txt",
+          "verified_at": "2026-12-20T22:49:41Z"
         }
       }
     }
@@ -379,9 +380,9 @@
       "node_id": "REF_kwDOWJFS1K9yZWZzL2hlYWRzL21haW4",
       "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/main",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
@@ -390,31 +391,44 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/git/refs",
     "request": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-conflict",
-      "sha": "99f066c15fd4f4213158c55660edee44a6d00f99"
+      "ref": "refs/heads/probe/mxwfnyte/07-conflict",
+      "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b"
     },
     "status": 201,
     "response": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-conflict",
-      "node_id": "REF_kwDOWJFS1NoAJXJlZnMvaGVhZHMvcHJvYmUvbXhnd2U1c3MvMDctY29uZmxpY3Q",
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-conflict",
+      "ref": "refs/heads/probe/mxwfnyte/07-conflict",
+      "node_id": "REF_kwDOWJFS1NoAJXJlZnMvaGVhZHMvcHJvYmUvbXh3Zm55dGUvMDctY29uZmxpY3Q",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-conflict",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
   {
     "as": "builder",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe%2Fmxgwe5ss%2F07-conflict",
+    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe%2Fmxwfnyte%2F07-conflict",
     "request": null,
-    "status": 404,
+    "status": 200,
     "response": {
-      "message": "Not Found",
-      "documentation_url": "https://docs.github.com/rest/repos/contents#get-repository-content",
-      "status": "404"
+      "name": "probe-07.txt",
+      "path": "probes/probe-07.txt",
+      "sha": "0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+      "size": 19,
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-conflict",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-conflict/probes/probe-07.txt",
+      "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+      "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/07-conflict/probes/probe-07.txt?token=CXFQFU3HAWKZT7KCOF2KYA3LFBN4FAVPNFXHG5DBNRWGC5DJN5XF62LE2MAAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+      "type": "file",
+      "content": "bXh1cXJ2bm8gZnJvbSBtYWluCg==\n",
+      "encoding": "base64",
+      "_links": {
+        "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-conflict",
+        "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+        "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-conflict/probes/probe-07.txt"
+      }
     }
   },
   {
@@ -423,60 +437,61 @@
     "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt",
     "request": {
       "message": "probe: write probes/probe-07.txt",
-      "content": "bXhnd2U1c3MgZnJvbSB0aGUgYnJhbmNoCg==",
-      "branch": "probe/mxgwe5ss/07-conflict"
+      "content": "bXh3Zm55dGUgZnJvbSB0aGUgYnJhbmNoCg==",
+      "branch": "probe/mxwfnyte/07-conflict",
+      "sha": "0a64c2997701f3fdf62218c32f3f2ce4c967cb98"
     },
-    "status": 201,
+    "status": 200,
     "response": {
       "content": {
         "name": "probe-07.txt",
         "path": "probes/probe-07.txt",
-        "sha": "729c5140531374cbab9a87b0e1ce6691e075a211",
+        "sha": "42c8115bcb558623d22ba822a4c7d9f932c2850a",
         "size": 25,
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxgwe5ss/07-conflict",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-conflict/probes/probe-07.txt",
-        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/729c5140531374cbab9a87b0e1ce6691e075a211",
-        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxgwe5ss/07-conflict/probes/probe-07.txt?token=CXFQFUZYJ6AFNCIFV6VYHWTLDIDA5AVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFHNQ3PJNRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-conflict",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-conflict/probes/probe-07.txt",
+        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/42c8115bcb558623d22ba822a4c7d9f932c2850a",
+        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/07-conflict/probes/probe-07.txt?token=CXFQFUYUM62HLJ6YDCLX47LLFBN4JAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
         "type": "file",
         "_links": {
-          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxgwe5ss/07-conflict",
-          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/729c5140531374cbab9a87b0e1ce6691e075a211",
-          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-conflict/probes/probe-07.txt"
+          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-conflict",
+          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/42c8115bcb558623d22ba822a4c7d9f932c2850a",
+          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-conflict/probes/probe-07.txt"
         }
       },
       "commit": {
-        "sha": "0537ed461ee2580bc24ca1f955c75fdc06c053a4",
-        "node_id": "C_kwDOWJFS1NoAKDA1MzdlZDQ2MWVlMjU4MGJjMjRjYTFmOTU1Yzc1ZmRjMDZjMDUzYTQ",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/0537ed461ee2580bc24ca1f955c75fdc06c053a4",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/0537ed461ee2580bc24ca1f955c75fdc06c053a4",
+        "sha": "370faeea5cbfe622881d95275f1acfe94bba2fd3",
+        "node_id": "C_kwDOWJFS1NoAKDM3MGZhZWVhNWNiZmU2MjI4ODFkOTUyNzVmMWFjZmU5NGJiYTJmZDM",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/370faeea5cbfe622881d95275f1acfe94bba2fd3",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/370faeea5cbfe622881d95275f1acfe94bba2fd3",
         "author": {
           "name": "factory-builder-ylz[bot]",
           "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
-          "date": "2026-12-10T01:52:17Z"
+          "date": "2026-12-20T22:49:43Z"
         },
         "committer": {
           "name": "GitHub",
           "email": "noreply@github.com",
-          "date": "2026-12-10T01:52:17Z"
+          "date": "2026-12-20T22:49:43Z"
         },
         "tree": {
-          "sha": "4e725f1ae05b3dd998d1c13a38799fd39bfd3150",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/4e725f1ae05b3dd998d1c13a38799fd39bfd3150"
+          "sha": "55045c8b4fc9594163aa6830a240806d056a69ed",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/55045c8b4fc9594163aa6830a240806d056a69ed"
         },
         "message": "probe: write probes/probe-07.txt",
         "parents": [
           {
-            "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
-            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99",
-            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/99f066c15fd4f4213158c55660edee44a6d00f99"
+            "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/750a537a20b7c3126455ba782b16d7c3e05f480b"
           }
         ],
         "verification": {
           "verified": true,
           "reason": "valid",
-          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrGgXRCRC1aQ7uu5UhlAAA95oQACj8xt9DYdC5pZPpHkl0xRbG\n6117DEon+CLGpXU0OKgWE/2w7U5M7EqBn8yqszirsZ9gW2D15aD//8eRA+GRG30M\nc5nSZBaA4/RH1lP9bW18EadJGlFDWVn7nChRQS1uQng2PtUlNPGwbBGKF9rRkA7t\nGtIVPyLXYXnlX1zD/CYdSvooj+kJRL1f7e38XZwguk2dOgBSRdJRNBCtOA6NRWKl\nwZxgyrhmhYI2wSAmHOAizV8fnVr+wGKtWMgZ4H2k7C57+ichKXhrS3jgBI0dT4bn\nOeWFcGbHQRIXxJJtmb7xmHBBaqvdY9Ccy7ziKoUSyRzre2WQa3RTcxwSes82N7b+\nrQfiUg67E2XoUlFuuNnvinPNY1nqrP+UPxaGS+kvqc+eRC8wqaEMcsdOTlBHUWi6\nH5zslknPltJM6zCPe7fnVQWE/8R7N+oPsjLSfW+dvNtah1joXqmY85IsSyR8jZvP\nmsyH3L4G1A7bkfDotHzzijJUnsQcCFJd4J+UAtI0yYKYgMAss/0ZyAJLEOhHI4Co\n/xMVELLkhckwTIxEm7PfhRiI+b/MhC783qYaYfAtOfLDszm5TVQ7gneH06f5RiUe\nPg7ezKJL0eZxAfvgzkjTWWqE5iyrXgciMYTF6VZb5JwqfuMS40dVHuNq3riFUw3U\n9y5S5C1VhW9bCC6vnppQ\n=m1/u\n-----END PGP SIGNATURE-----\n",
-          "payload": "tree 4e725f1ae05b3dd998d1c13a38799fd39bfd3150\nparent 99f066c15fd4f4213158c55660edee44a6d00f99\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1796867537 +0000\ncommitter GitHub <noreply@github.com> 1796867537 +0000\n\nprobe: write probes/probe-07.txt",
-          "verified_at": "2026-12-10T01:52:18Z"
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFuHCRC1aQ7uu5UhlAAAfykQAB0u/c/bK4uLf13ZhHXQP1PW\nz5/62aIYk9+0DDmA6G3wNNg3dUWjqq/Of/a1JFompEx68X2uDS30FhZKFI9LOKnR\n7V8Y7J62Vi08iJ5gq2WJz32i3JNkBX2SE3g8q/CMyY55vFIcElUCHSN9hU/Nlazx\neAus1vXgQogo9PfwjI3FANU4LM4NmzPam4Gd6muKmdV1I2YaK5trra56WniecZOB\nCuZq3W9hvUIfV/2mKVcqjL9rF9OOfta7YcTQRnJjDvHTh3XJt4DlCFt1izLSGOa7\nsj74ObbFa6thEeMtxPmXfbPVfrRdtz5STKa9wXBbg3LU6fMqft6nX/R+SpjICshO\n3K/cSinY9J3U5gnWWOCoXqHqv6EaGZ1f6RHGGh2S7N3XBNA8UXAGoylDOpoyMlq0\nXHXgWwZAByZndkr95CsXVMzvVTzirWp68fijUDN9yvO9dJwWOPr2rwFac/W1LEie\ns8JXBZ7PQ15NgcLeCsWznQS6TsNfboXrCLnTRHmvVv4PPC6j9pDQHTgCf7y/uvIB\ngD3fCoSnfG8qUpCL6BNVmA0GPHFxbCduTdWdF0Jkzapc8dEdCGFbPM3WA6POU0Js\nRHelKd9Xwp183GjjtyooEnWd1yd/F2ue2dcCculA6gpgeUp2quiR7EL8U8YyLvOJ\nqo7tmMgYu8oSQH2TgBic\n=v8mk\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree 55045c8b4fc9594163aa6830a240806d056a69ed\nparent 750a537a20b7c3126455ba782b16d7c3e05f480b\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797806983 +0000\ncommitter GitHub <noreply@github.com> 1797806983 +0000\n\nprobe: write probes/probe-07.txt",
+          "verified_at": "2026-12-20T22:49:44Z"
         }
       }
     }
@@ -492,9 +507,9 @@
       "node_id": "REF_kwDOWJFS1K9yZWZzL2hlYWRzL21haW4",
       "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/main",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
@@ -503,31 +518,44 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/git/refs",
     "request": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-main",
-      "sha": "99f066c15fd4f4213158c55660edee44a6d00f99"
+      "ref": "refs/heads/probe/mxwfnyte/07-main",
+      "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b"
     },
     "status": 201,
     "response": {
-      "ref": "refs/heads/probe/mxgwe5ss/07-main",
-      "node_id": "REF_kwDOWJFS1NoAIXJlZnMvaGVhZHMvcHJvYmUvbXhnd2U1c3MvMDctbWFpbg",
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-main",
+      "ref": "refs/heads/probe/mxwfnyte/07-main",
+      "node_id": "REF_kwDOWJFS1NoAIXJlZnMvaGVhZHMvcHJvYmUvbXh3Zm55dGUvMDctbWFpbg",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-main",
       "object": {
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "type": "commit",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99"
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
       }
     }
   },
   {
     "as": "builder",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe%2Fmxgwe5ss%2F07-main",
+    "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe%2Fmxwfnyte%2F07-main",
     "request": null,
-    "status": 404,
+    "status": 200,
     "response": {
-      "message": "Not Found",
-      "documentation_url": "https://docs.github.com/rest/repos/contents#get-repository-content",
-      "status": "404"
+      "name": "probe-07.txt",
+      "path": "probes/probe-07.txt",
+      "sha": "0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+      "size": 19,
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-main",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-main/probes/probe-07.txt",
+      "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+      "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/07-main/probes/probe-07.txt?token=CXFQFU2LC5L3RWMTFESECNLLFBN4LAVPNFXHG5DBNRWGC5DJN5XF62LE2MAAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+      "type": "file",
+      "content": "bXh1cXJ2bm8gZnJvbSBtYWluCg==\n",
+      "encoding": "base64",
+      "_links": {
+        "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-main",
+        "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/0a64c2997701f3fdf62218c32f3f2ce4c967cb98",
+        "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-main/probes/probe-07.txt"
+      }
     }
   },
   {
@@ -536,60 +564,61 @@
     "path": "/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt",
     "request": {
       "message": "probe: write probes/probe-07.txt",
-      "content": "bXhnd2U1c3MgZnJvbSBtYWluCg==",
-      "branch": "probe/mxgwe5ss/07-main"
+      "content": "bXh3Zm55dGUgZnJvbSBtYWluCg==",
+      "branch": "probe/mxwfnyte/07-main",
+      "sha": "0a64c2997701f3fdf62218c32f3f2ce4c967cb98"
     },
-    "status": 201,
+    "status": 200,
     "response": {
       "content": {
         "name": "probe-07.txt",
         "path": "probes/probe-07.txt",
-        "sha": "6b88cb51a286697b8c4edd73ab372a030ff83f83",
+        "sha": "5a971cf1ad619b50f762f02347a9b56ed4163b35",
         "size": 19,
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxgwe5ss/07-main",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-main/probes/probe-07.txt",
-        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/6b88cb51a286697b8c4edd73ab372a030ff83f83",
-        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxgwe5ss/07-main/probes/probe-07.txt?token=CXFQFUZGOA5OQ27QPBPMI33LDIDBDAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFHNQ3PJNRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-main",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-main/probes/probe-07.txt",
+        "git_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/5a971cf1ad619b50f762f02347a9b56ed4163b35",
+        "download_url": "https://raw.githubusercontent.com/YangLeoZhao/factory-sandbox/probe/mxwfnyte/07-main/probes/probe-07.txt?token=CXFQFU3WZKZQEBVZQ56MFPLLFBN4NAVPNFXHG5DBNRWGC5DJN5XF62LEZ4AAAAAFIJPHT6VRNFXHG5DBNRWGC5DJN5XF65DZOBS32U3DN5YGKZCJNZ2GKZ3SMF2GS33OJFXHG5DBNRWGC5DJN5XA",
         "type": "file",
         "_links": {
-          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxgwe5ss/07-main",
-          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/6b88cb51a286697b8c4edd73ab372a030ff83f83",
-          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxgwe5ss/07-main/probes/probe-07.txt"
+          "self": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes/probe-07.txt?ref=probe/mxwfnyte/07-main",
+          "git": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/blobs/5a971cf1ad619b50f762f02347a9b56ed4163b35",
+          "html": "https://github.com/YangLeoZhao/factory-sandbox/blob/probe/mxwfnyte/07-main/probes/probe-07.txt"
         }
       },
       "commit": {
-        "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
-        "node_id": "C_kwDOWJFS1NoAKDg5NDY0MWVmNGM5MjUzNjRkODQyOGFjNzk1ZjU0MjQ2Y2JlZjFlMzg",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/894641ef4c925364d8428ac795f54246cbef1e38",
-        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/894641ef4c925364d8428ac795f54246cbef1e38",
+        "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+        "node_id": "C_kwDOWJFS1NoAKGJjZmMwNTdmYjI0YzE3MDYyN2QwMTJkODhlOWI4YWZiMzA5YTgwMDI",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/bcfc057fb24c170627d012d88e9b8afb309a8002",
+        "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/bcfc057fb24c170627d012d88e9b8afb309a8002",
         "author": {
           "name": "factory-builder-ylz[bot]",
           "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
-          "date": "2026-12-10T01:52:20Z"
+          "date": "2026-12-20T22:49:45Z"
         },
         "committer": {
           "name": "GitHub",
           "email": "noreply@github.com",
-          "date": "2026-12-10T01:52:20Z"
+          "date": "2026-12-20T22:49:45Z"
         },
         "tree": {
-          "sha": "739e6550a2e535d63ccc57e300a5e4972c039c34",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/739e6550a2e535d63ccc57e300a5e4972c039c34"
+          "sha": "f5a212ca4f8ac289d9d4f49308eb98ac8136077e",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/f5a212ca4f8ac289d9d4f49308eb98ac8136077e"
         },
         "message": "probe: write probes/probe-07.txt",
         "parents": [
           {
-            "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
-            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/99f066c15fd4f4213158c55660edee44a6d00f99",
-            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/99f066c15fd4f4213158c55660edee44a6d00f99"
+            "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b",
+            "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/750a537a20b7c3126455ba782b16d7c3e05f480b"
           }
         ],
         "verification": {
           "verified": true,
           "reason": "valid",
-          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrGgXUCRC1aQ7uu5UhlAAA37UQADWwUff5dvEVIGHSolDxrY6e\n0YQ3P6dl2sOXX//Lu1oPW0s+DKuekaEihnl0cGZymVw9WceDyhtEMAKiVph9tE7o\nuR+WZotw74BPolX4tnMi+beQdYG9LwfUSUPzFLyidczIa6kSkjLQapZacimo+9JT\nitf2AcS3z2d0pmD9TpQLp1+NTYeb6oJjji5wymHWiSereolFrv4QL1uKnDk/CNg4\nPsS8jvSJQmZye/FJFbCizOoh6/3AMaJh7UvpvdB941CXYVeLR0ihEomgDCiNErS6\nOMGDN+tlYnELvfBFbJGnDYZEwJsNrRsWs1sMh+4vJhB+qmt0pwPgZTw2oHgj5gwR\ns9C/M57oei2dGpWXB5IET+GjRhdeZ3cZo0zayntM0TQFYxEmf3D4JoNyaNf+seHJ\nqnCqWz/yMVRfSSgDjbKyWNCREOoAD9F2bt/NZcrcjQsegov8g86rn51msUKoaJAY\nAamH7YelFpMkK4KsaPcJ/FOWZqKPBw0I1SBJoPwkvNPxq/OPR7ykAbXyZOL5sVxK\nzgAT5UqgwKba13WTS+tSUXwAMzVxNMLwgIklMKoMoUHbt4rYdZu7sUGavUyJY5It\nICbjR4xUTYsJBui5Zrg9qWfi19cZzRGGjt6+XsBcYsv7lH7tSl2SIXu0xma1eyUr\n9nJYP0OU64Q86AvhfC41\n=mY3q\n-----END PGP SIGNATURE-----\n",
-          "payload": "tree 739e6550a2e535d63ccc57e300a5e4972c039c34\nparent 99f066c15fd4f4213158c55660edee44a6d00f99\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1796867540 +0000\ncommitter GitHub <noreply@github.com> 1796867540 +0000\n\nprobe: write probes/probe-07.txt",
-          "verified_at": "2026-12-10T01:52:21Z"
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFuJCRC1aQ7uu5UhlAAAtdAQAGlSFHUnmuB1hjuTqwmelmrK\n4O1WZKVxIQkDcVMHBjb3NFTUMyN6IGMQW3owilEHgX0/sfrz0zJYysmijs/+xeYr\n87asP71YHIUTKsirRfwvgYexWE+fpf4RF0ClwW2PNfyYNxk0oU9r6Q+SLwoQctmG\nXi8zsMqMI+6gzojpoPPbkYzuzVa4eZDS6N+tgNrRFSHSHqBT/Yw9VWPNp/VJTRUn\nyvpQUCNhTzwsMSJwveB9oTALJ01k3jbDG7ZLirMu3xueYq7GA6fCMecF5Hqm8hnb\nGeNJGoXw6xnRyzJrYsafRO8W84c4LxB1IxbVXDh632BEF0U5gIe7IlCU7OfTjV56\neSPEWVnkhVcxQXFIFJ7gBQMmemoXPaXKHKBGk1MqfuOo/SczJ0F6CMFg2ikfdslZ\ntCF31Uja/BXdWpCglbCFRxLdLeTD2ex8Y53GQnO3ZOAYVZXWlla0gMCjCgZQgFd6\nZ+5GirFPc2dRe+ci99bbelr5GFc7mu6+6CVmuYRmwJEL8rGnBdYDXRfWvqTeneWY\ntEhziFeGaVnSbx3tJcLyVORfCFC+GQoqtsTMzGF9L8tPDum1cLMDPHRN4hd8Tva0\n6+zVfWu/4mXkcfAsiPE1BKpzCA1hP8r/hop+bEO8Lj1bW6XNHTCYigUcMD4Y4xFI\nhQQp730bNUDKNZKmcCq5\n=bSHl\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree f5a212ca4f8ac289d9d4f49308eb98ac8136077e\nparent 750a537a20b7c3126455ba782b16d7c3e05f480b\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797806985 +0000\ncommitter GitHub <noreply@github.com> 1797806985 +0000\n\nprobe: write probes/probe-07.txt",
+          "verified_at": "2026-12-20T22:49:46Z"
         }
       }
     }
@@ -599,24 +628,24 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/pulls",
     "request": {
-      "title": "probe mxgwe5ss 07-main",
-      "head": "probe/mxgwe5ss/07-main",
+      "title": "probe mxwfnyte 07-main",
+      "head": "probe/mxwfnyte/07-main",
       "base": "main",
       "body": "Opened by scripts/github-probes in agent-board-2. The probe closes it."
     },
     "status": 201,
     "response": {
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-      "id": 5745851817,
-      "node_id": "PR_kwDOWJFS1M8AAAABVnq9qQ",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14",
-      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.diff",
-      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.patch",
-      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14",
-      "number": 14,
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+      "id": 5941754763,
+      "node_id": "PR_kwDOWJFS1M8AAAABYif7iw",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244",
+      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.diff",
+      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.patch",
+      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244",
+      "number": 244,
       "state": "open",
       "locked": false,
-      "title": "probe mxgwe5ss 07-main",
+      "title": "probe mxwfnyte 07-main",
       "user": {
         "login": "factory-builder-ylz[bot]",
         "id": 365626067,
@@ -639,8 +668,8 @@
         "site_admin": false
       },
       "body": "Opened by scripts/github-probes in agent-board-2. The probe closes it.",
-      "created_at": "2026-12-10T01:52:21Z",
-      "updated_at": "2026-12-10T01:52:22Z",
+      "created_at": "2026-12-20T22:49:47Z",
+      "updated_at": "2026-12-20T22:49:47Z",
       "closed_at": null,
       "merged_at": null,
       "merge_commit_sha": null,
@@ -650,15 +679,15 @@
       "labels": [],
       "milestone": null,
       "draft": false,
-      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits",
-      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments",
+      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits",
+      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments",
       "review_comment_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}",
-      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments",
-      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38",
+      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments",
+      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002",
       "head": {
-        "label": "YangLeoZhao:probe/mxgwe5ss/07-main",
-        "ref": "probe/mxgwe5ss/07-main",
-        "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+        "label": "YangLeoZhao:probe/mxwfnyte/07-main",
+        "ref": "probe/mxwfnyte/07-main",
+        "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -749,13 +778,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T01:52:19Z",
+          "pushed_at": "2026-12-20T22:49:45Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -769,7 +798,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 2,
+          "open_issues_count": 3,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -779,7 +808,7 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 2,
+          "open_issues": 3,
           "watchers": 0,
           "default_branch": "main"
         }
@@ -787,7 +816,7 @@
       "base": {
         "label": "YangLeoZhao:main",
         "ref": "main",
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -878,13 +907,13 @@
           "deployments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/deployments",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
-          "pushed_at": "2026-12-10T01:52:19Z",
+          "pushed_at": "2026-12-20T22:49:45Z",
           "git_url": "git://github.com/YangLeoZhao/factory-sandbox.git",
           "ssh_url": "git@github.com:YangLeoZhao/factory-sandbox.git",
           "clone_url": "https://github.com/YangLeoZhao/factory-sandbox.git",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox",
           "homepage": null,
-          "size": 5,
+          "size": 180,
           "stargazers_count": 0,
           "watchers_count": 0,
           "language": "Python",
@@ -898,7 +927,7 @@
           "mirror_url": null,
           "archived": false,
           "disabled": false,
-          "open_issues_count": 2,
+          "open_issues_count": 3,
           "license": null,
           "allow_forking": true,
           "is_template": false,
@@ -908,35 +937,35 @@
           "topics": [],
           "visibility": "private",
           "forks": 0,
-          "open_issues": 2,
+          "open_issues": 3,
           "watchers": 0,
           "default_branch": "main"
         }
       },
       "_links": {
         "self": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244"
         },
         "html": {
-          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/14"
+          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/244"
         },
         "issue": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244"
         },
         "comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments"
         },
         "review_comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments"
         },
         "review_comment": {
           "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}"
         },
         "commits": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits"
         },
         "statuses": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002"
         }
       },
       "author_association": "NONE",
@@ -953,14 +982,31 @@
       "maintainer_can_modify": false,
       "commits": 1,
       "additions": 1,
-      "deletions": 0,
+      "deletions": 1,
       "changed_files": 1
+    }
+  },
+  {
+    "as": "builder",
+    "method": "GET",
+    "path": "/repos/YangLeoZhao/factory-sandbox/git/ref/heads/main",
+    "request": null,
+    "status": 200,
+    "response": {
+      "ref": "refs/heads/main",
+      "node_id": "REF_kwDOWJFS1K9yZWZzL2hlYWRzL21haW4",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/refs/heads/main",
+      "object": {
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
+        "type": "commit",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/750a537a20b7c3126455ba782b16d7c3e05f480b"
+      }
     }
   },
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/commits/894641ef4c925364d8428ac795f54246cbef1e38/check-runs?check_name=ci&filter=latest&per_page=100",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
     "request": null,
     "status": 200,
     "response": {
@@ -971,34 +1017,34 @@
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/commits/894641ef4c925364d8428ac795f54246cbef1e38/check-runs?check_name=ci&filter=latest&per_page=100",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
     "request": null,
     "status": 200,
     "response": {
       "total_count": 1,
       "check_runs": [
         {
-          "id": 148830067743,
+          "id": 156417548753,
           "name": "ci",
-          "node_id": "CR_kwDOWJFS1M8AAAAipvacHw",
-          "head_sha": "894641ef4c925364d8428ac795f54246cbef1e38",
-          "external_id": "768da0fa-a458-53d9-86d4-9c6d9292976f",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
-          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
+          "node_id": "CR_kwDOWJFS1M8AAAAkazZh0Q",
+          "head_sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+          "external_id": "b39c3e99-0e25-5548-82c5-9995022438b4",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
           "status": "queued",
           "conclusion": null,
-          "started_at": "2026-12-10T01:52:25Z",
+          "started_at": "2026-12-20T22:49:50Z",
           "completed_at": null,
           "output": {
             "title": null,
             "summary": null,
             "text": null,
             "annotations_count": 0,
-            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743/annotations"
+            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753/annotations"
           },
           "check_suite": {
-            "id": 130980874892
+            "id": 136971843558
           },
           "app": {
             "id": 15368,
@@ -1092,12 +1138,12 @@
           },
           "pull_requests": [
             {
-              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-              "id": 5745851817,
-              "number": 14,
+              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+              "id": 5941754763,
+              "number": 244,
               "head": {
-                "ref": "probe/mxgwe5ss/07-main",
-                "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+                "ref": "probe/mxwfnyte/07-main",
+                "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1106,7 +1152,7 @@
               },
               "base": {
                 "ref": "main",
-                "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+                "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1122,34 +1168,185 @@
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/commits/894641ef4c925364d8428ac795f54246cbef1e38/check-runs?check_name=ci&filter=latest&per_page=100",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
     "request": null,
     "status": 200,
     "response": {
       "total_count": 1,
       "check_runs": [
         {
-          "id": 148830067743,
+          "id": 156417548753,
           "name": "ci",
-          "node_id": "CR_kwDOWJFS1M8AAAAipvacHw",
-          "head_sha": "894641ef4c925364d8428ac795f54246cbef1e38",
-          "external_id": "768da0fa-a458-53d9-86d4-9c6d9292976f",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
-          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
+          "node_id": "CR_kwDOWJFS1M8AAAAkazZh0Q",
+          "head_sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+          "external_id": "b39c3e99-0e25-5548-82c5-9995022438b4",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "status": "queued",
+          "conclusion": null,
+          "started_at": "2026-12-20T22:49:50Z",
+          "completed_at": null,
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753/annotations"
+          },
+          "check_suite": {
+            "id": 136971843558
+          },
+          "app": {
+            "id": 15368,
+            "client_id": "Iv1.05c79e9ad1f6bdfa",
+            "slug": "github-actions",
+            "node_id": "MDM6QXBwMTUzNjg=",
+            "owner": {
+              "login": "github",
+              "id": 9919,
+              "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+              "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+              "gravatar_id": "",
+              "url": "https://api.github.com/users/github",
+              "html_url": "https://github.com/github",
+              "followers_url": "https://api.github.com/users/github/followers",
+              "following_url": "https://api.github.com/users/github/following{/other_user}",
+              "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+              "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+              "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+              "organizations_url": "https://api.github.com/users/github/orgs",
+              "repos_url": "https://api.github.com/users/github/repos",
+              "events_url": "https://api.github.com/users/github/events{/privacy}",
+              "received_events_url": "https://api.github.com/users/github/received_events",
+              "type": "Organization",
+              "user_view_type": "public",
+              "site_admin": false
+            },
+            "name": "GitHub Actions",
+            "description": "Automate your workflow from idea to production",
+            "external_url": "https://help.github.com/en/actions",
+            "html_url": "https://github.com/apps/github-actions",
+            "created_at": "2018-07-30T09:30:17Z",
+            "updated_at": "2026-06-18T16:17:48Z",
+            "permissions": {
+              "actions": "write",
+              "administration": "read",
+              "artifact_metadata": "write",
+              "attestations": "write",
+              "checks": "write",
+              "code_quality": "write",
+              "contents": "write",
+              "copilot_requests": "write",
+              "deployments": "write",
+              "discussions": "write",
+              "drives": "write",
+              "issues": "write",
+              "merge_queues": "write",
+              "metadata": "read",
+              "models": "read",
+              "packages": "write",
+              "pages": "write",
+              "pull_requests": "write",
+              "repository_hooks": "write",
+              "repository_projects": "write",
+              "security_events": "write",
+              "statuses": "write",
+              "vulnerability_alerts": "read"
+            },
+            "events": [
+              "branch_protection_rule",
+              "check_run",
+              "check_suite",
+              "create",
+              "delete",
+              "deployment",
+              "deployment_status",
+              "discussion",
+              "discussion_comment",
+              "fork",
+              "gollum",
+              "issues",
+              "issue_comment",
+              "label",
+              "merge_group",
+              "milestone",
+              "page_build",
+              "public",
+              "pull_request",
+              "pull_request_review",
+              "pull_request_review_comment",
+              "push",
+              "registry_package",
+              "release",
+              "repository",
+              "repository_dispatch",
+              "status",
+              "watch",
+              "workflow_dispatch",
+              "workflow_run"
+            ]
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+              "id": 5941754763,
+              "number": 244,
+              "head": {
+                "ref": "probe/mxwfnyte/07-main",
+                "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+                "repo": {
+                  "id": 1485918932,
+                  "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
+                  "name": "factory-sandbox"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
+                "repo": {
+                  "id": 1485918932,
+                  "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
+                  "name": "factory-sandbox"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "as": "reviewer",
+    "method": "GET",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
+    "request": null,
+    "status": 200,
+    "response": {
+      "total_count": 1,
+      "check_runs": [
+        {
+          "id": 156417548753,
+          "name": "ci",
+          "node_id": "CR_kwDOWJFS1M8AAAAkazZh0Q",
+          "head_sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+          "external_id": "b39c3e99-0e25-5548-82c5-9995022438b4",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
           "status": "in_progress",
           "conclusion": null,
-          "started_at": "2026-12-10T01:52:26Z",
+          "started_at": "2026-12-20T22:49:56Z",
           "completed_at": null,
           "output": {
             "title": null,
             "summary": null,
             "text": null,
             "annotations_count": 0,
-            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743/annotations"
+            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753/annotations"
           },
           "check_suite": {
-            "id": 130980874892
+            "id": 136971843558
           },
           "app": {
             "id": 15368,
@@ -1243,12 +1440,12 @@
           },
           "pull_requests": [
             {
-              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-              "id": 5745851817,
-              "number": 14,
+              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+              "id": 5941754763,
+              "number": 244,
               "head": {
-                "ref": "probe/mxgwe5ss/07-main",
-                "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+                "ref": "probe/mxwfnyte/07-main",
+                "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1257,7 +1454,7 @@
               },
               "base": {
                 "ref": "main",
-                "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+                "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1273,34 +1470,34 @@
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/commits/894641ef4c925364d8428ac795f54246cbef1e38/check-runs?check_name=ci&filter=latest&per_page=100",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
     "request": null,
     "status": 200,
     "response": {
       "total_count": 1,
       "check_runs": [
         {
-          "id": 148830067743,
+          "id": 156417548753,
           "name": "ci",
-          "node_id": "CR_kwDOWJFS1M8AAAAipvacHw",
-          "head_sha": "894641ef4c925364d8428ac795f54246cbef1e38",
-          "external_id": "768da0fa-a458-53d9-86d4-9c6d9292976f",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
-          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
+          "node_id": "CR_kwDOWJFS1M8AAAAkazZh0Q",
+          "head_sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+          "external_id": "b39c3e99-0e25-5548-82c5-9995022438b4",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
           "status": "in_progress",
           "conclusion": null,
-          "started_at": "2026-12-10T01:52:26Z",
+          "started_at": "2026-12-20T22:49:56Z",
           "completed_at": null,
           "output": {
             "title": null,
             "summary": null,
             "text": null,
             "annotations_count": 0,
-            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743/annotations"
+            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753/annotations"
           },
           "check_suite": {
-            "id": 130980874892
+            "id": 136971843558
           },
           "app": {
             "id": 15368,
@@ -1394,12 +1591,12 @@
           },
           "pull_requests": [
             {
-              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-              "id": 5745851817,
-              "number": 14,
+              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+              "id": 5941754763,
+              "number": 244,
               "head": {
-                "ref": "probe/mxgwe5ss/07-main",
-                "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+                "ref": "probe/mxwfnyte/07-main",
+                "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1408,7 +1605,7 @@
               },
               "base": {
                 "ref": "main",
-                "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+                "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1424,34 +1621,34 @@
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/commits/894641ef4c925364d8428ac795f54246cbef1e38/check-runs?check_name=ci&filter=latest&per_page=100",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/bcfc057fb24c170627d012d88e9b8afb309a8002/check-runs?check_name=ci&filter=latest&per_page=100",
     "request": null,
     "status": 200,
     "response": {
       "total_count": 1,
       "check_runs": [
         {
-          "id": 148830067743,
+          "id": 156417548753,
           "name": "ci",
-          "node_id": "CR_kwDOWJFS1M8AAAAipvacHw",
-          "head_sha": "894641ef4c925364d8428ac795f54246cbef1e38",
-          "external_id": "768da0fa-a458-53d9-86d4-9c6d9292976f",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
-          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/48451930523/job/148830067743",
+          "node_id": "CR_kwDOWJFS1M8AAAAkazZh0Q",
+          "head_sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
+          "external_id": "b39c3e99-0e25-5548-82c5-9995022438b4",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
+          "details_url": "https://github.com/YangLeoZhao/factory-sandbox/actions/runs/50690848550/job/156417548753",
           "status": "completed",
           "conclusion": "success",
-          "started_at": "2026-12-10T01:52:26Z",
-          "completed_at": "2026-12-10T01:52:32Z",
+          "started_at": "2026-12-20T22:49:56Z",
+          "completed_at": "2026-12-20T22:50:02Z",
           "output": {
             "title": null,
             "summary": null,
             "text": null,
             "annotations_count": 1,
-            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/148830067743/annotations"
+            "annotations_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/check-runs/156417548753/annotations"
           },
           "check_suite": {
-            "id": 130980874892
+            "id": 136971843558
           },
           "app": {
             "id": 15368,
@@ -1545,12 +1742,12 @@
           },
           "pull_requests": [
             {
-              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-              "id": 5745851817,
-              "number": 14,
+              "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+              "id": 5941754763,
+              "number": 244,
               "head": {
-                "ref": "probe/mxgwe5ss/07-main",
-                "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+                "ref": "probe/mxwfnyte/07-main",
+                "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1559,7 +1756,7 @@
               },
               "base": {
                 "ref": "main",
-                "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+                "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
                 "repo": {
                   "id": 1485918932,
                   "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox",
@@ -1575,15 +1772,15 @@
   {
     "as": "reviewer",
     "method": "POST",
-    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/14/reviews",
+    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/244/reviews",
     "request": {
-      "commit_id": "894641ef4c925364d8428ac795f54246cbef1e38",
+      "commit_id": "bcfc057fb24c170627d012d88e9b8afb309a8002",
       "event": "APPROVE"
     },
     "status": 200,
     "response": {
-      "id": 6272463278,
-      "node_id": "PRR_kwDOWJFS1M8AAAABdd4xrg",
+      "id": 6432981078,
+      "node_id": "PRR_kwDOWJFS1M8AAAABf2-AVg",
       "user": {
         "login": "factory-reviewer-lyz[bot]",
         "id": 365632324,
@@ -1607,46 +1804,46 @@
       },
       "body": "",
       "state": "APPROVED",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14#pullrequestreview-6272463278",
-      "pull_request_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244#pullrequestreview-6432981078",
+      "pull_request_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
       "author_association": "NONE",
       "is_copilot_code_review": false,
       "copilot_code_review_effort": null,
       "_links": {
         "html": {
-          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/14#pullrequestreview-6272463278"
+          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/244#pullrequestreview-6432981078"
         },
         "pull_request": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244"
         }
       },
-      "submitted_at": "2026-12-10T01:52:36Z",
-      "commit_id": "894641ef4c925364d8428ac795f54246cbef1e38"
+      "submitted_at": "2026-12-20T22:50:04Z",
+      "commit_id": "bcfc057fb24c170627d012d88e9b8afb309a8002"
     }
   },
   {
     "as": "reviewer",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/14",
+    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/244",
     "request": null,
     "status": 200,
     "response": {
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-      "id": 5745851817,
-      "node_id": "PR_kwDOWJFS1M8AAAABVnq9qQ",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14",
-      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.diff",
-      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.patch",
-      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14",
-      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits",
-      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+      "id": 5941754763,
+      "node_id": "PR_kwDOWJFS1M8AAAABYif7iw",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244",
+      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.diff",
+      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.patch",
+      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244",
+      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits",
+      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments",
       "review_comment_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}",
-      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments",
-      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38",
-      "number": 14,
+      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments",
+      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002",
+      "number": 244,
       "state": "open",
       "locked": false,
-      "title": "probe mxgwe5ss 07-main",
+      "title": "probe mxwfnyte 07-main",
       "user": {
         "login": "factory-builder-ylz[bot]",
         "id": 365626067,
@@ -1672,18 +1869,18 @@
       "labels": [],
       "milestone": null,
       "active_lock_reason": null,
-      "created_at": "2026-12-10T01:52:21Z",
-      "updated_at": "2026-12-10T01:52:22Z",
+      "created_at": "2026-12-20T22:49:47Z",
+      "updated_at": "2026-12-20T22:49:47Z",
       "closed_at": null,
       "merged_at": null,
-      "merge_commit_sha": "d8ec2a6bf24097ad95877066ae4c30fc8df58cd1",
+      "merge_commit_sha": "05499f0694f901b29897b8b4524507876a5bf2e4",
       "assignee": null,
       "assignees": [],
       "requested_reviewers": [],
       "requested_teams": [],
       "head": {
-        "label": "YangLeoZhao:probe/mxgwe5ss/07-main",
-        "ref": "probe/mxgwe5ss/07-main",
+        "label": "YangLeoZhao:probe/mxwfnyte/07-main",
+        "ref": "probe/mxwfnyte/07-main",
         "repo": {
           "id": 1485918932,
           "node_id": "R_kgDOWJFS1A",
@@ -1725,9 +1922,9 @@
           "stargazers_count": 0,
           "watchers_count": 0,
           "watchers": 0,
-          "open_issues_count": 2,
-          "open_issues": 2,
-          "size": 5,
+          "open_issues_count": 3,
+          "open_issues": 3,
+          "size": 180,
           "default_branch": "main",
           "has_issues": true,
           "has_projects": true,
@@ -1736,7 +1933,7 @@
           "has_downloads": false,
           "has_discussions": false,
           "has_pull_requests": true,
-          "pushed_at": "2026-12-10T01:52:20Z",
+          "pushed_at": "2026-12-20T22:49:46Z",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
           "allow_forking": true,
@@ -1787,7 +1984,7 @@
           "hooks_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/hooks",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox"
         },
-        "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+        "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -1854,9 +2051,9 @@
           "stargazers_count": 0,
           "watchers_count": 0,
           "watchers": 0,
-          "open_issues_count": 2,
-          "open_issues": 2,
-          "size": 5,
+          "open_issues_count": 3,
+          "open_issues": 3,
+          "size": 180,
           "default_branch": "main",
           "has_issues": true,
           "has_projects": true,
@@ -1865,7 +2062,7 @@
           "has_downloads": false,
           "has_discussions": false,
           "has_pull_requests": true,
-          "pushed_at": "2026-12-10T01:52:20Z",
+          "pushed_at": "2026-12-20T22:49:46Z",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
           "allow_forking": true,
@@ -1916,7 +2113,7 @@
           "hooks_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/hooks",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox"
         },
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -1941,28 +2138,28 @@
       },
       "_links": {
         "comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments"
         },
         "commits": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits"
         },
         "statuses": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002"
         },
         "html": {
-          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/14"
+          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/244"
         },
         "issue": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244"
         },
         "review_comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments"
         },
         "review_comment": {
           "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}"
         },
         "self": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244"
         }
       },
       "author_association": "NONE",
@@ -1978,21 +2175,21 @@
       "maintainer_can_modify": false,
       "commits": 1,
       "additions": 1,
-      "deletions": 0,
+      "deletions": 1,
       "changed_files": 1
     }
   },
   {
     "as": "reviewer",
     "method": "PUT",
-    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/14/merge",
+    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/244/merge",
     "request": {
-      "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+      "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
       "merge_method": "squash"
     },
     "status": 200,
     "response": {
-      "sha": "b182c5e6f7977307713d8d7194f31feb412973b7",
+      "sha": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
       "merged": true,
       "message": "Pull Request successfully merged"
     }
@@ -2002,42 +2199,42 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/merges",
     "request": {
-      "base": "probe/mxgwe5ss/07-clean",
+      "base": "probe/mxwfnyte/07-clean",
       "head": "main"
     },
     "status": 201,
     "response": {
-      "sha": "5bd744f8b606d1758da86e5188c54ad6c80d9a28",
-      "node_id": "C_kwDOWJFS1NoAKDViZDc0NGY4YjYwNmQxNzU4ZGE4NmU1MTg4YzU0YWQ2YzgwZDlhMjg",
+      "sha": "0b641a872053863d40913aa32385ed4067d46622",
+      "node_id": "C_kwDOWJFS1NoAKDBiNjQxYTg3MjA1Mzg2M2Q0MDkxM2FhMzIzODVlZDQwNjdkNDY2MjI",
       "commit": {
         "author": {
           "name": "factory-builder-ylz[bot]",
           "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
-          "date": "2026-12-10T01:52:41Z"
+          "date": "2026-12-20T22:50:08Z"
         },
         "committer": {
           "name": "GitHub",
           "email": "noreply@github.com",
-          "date": "2026-12-10T01:52:41Z"
+          "date": "2026-12-20T22:50:08Z"
         },
-        "message": "Merge main into probe/mxgwe5ss/07-clean",
+        "message": "Merge main into probe/mxwfnyte/07-clean",
         "tree": {
-          "sha": "3b5b1686386be807aaf79d430eff59b09aa7d44c",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/3b5b1686386be807aaf79d430eff59b09aa7d44c"
+          "sha": "53cce8ba25533fc45d121403fbb79d2e4b1019a6",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/53cce8ba25533fc45d121403fbb79d2e4b1019a6"
         },
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/0b641a872053863d40913aa32385ed4067d46622",
         "comment_count": 0,
         "verification": {
           "verified": true,
           "reason": "valid",
-          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrGgXpCRC1aQ7uu5UhlAAA5CwQACa6fo5BbE8c/a0jyPBLbpXw\nXfb7f4YMxs+cF55Z05Rn6mziv2dx58GacjSHjzu02bcSp+zJJdiMsX2XpoDNf/H4\ncg2lzAYMkqPC8g7LCqRLRA+u9Icn+NEROq772nsWypdbCcIwLkNeqOIMZKIeE+Al\nXo0kHUsqGGLiJTSJEaAiLt6+0oy41i+46hJdQbaYcfCoRQA4qUQS/O5dox2bHOIE\nsN8v4m3kdvi5fOHlMZ5NCXwA/AlBRg7L6EnUP8M3Crn9603zawcIrXD/rdjgupaF\nD2Gnsqyk+xkd5WnOjAOCssixt9klfWv4Yo3x7Bu7yniHLq+QMv/DDA+EUAFIDZ42\n+CEtbYHWebMOr4segqDwesRAQ5hadcx5qC5Pqo+7lYRLxHA1D0fxLZdo9E5fMydH\nT9nJdKLtUu2JWfoFUMwXVsDVtLW7zw5wT/+9oUycrh5XEijVURrip/6Nt3dFR18u\n0kRwoK4zfLlscpJp8b+dX0JXfj7LmgGKkbHwdUmzaOZ52npr7NF2i6RDWm12jiww\nC5MKXwfrYZjkKQ/eyV+5IpGhFcoKVwLCoFlLasfNSj4ENyLis700OBLXDgo5rqSu\naJmhaWl4g3MExmr2ZwO8G72xNC7ikrFJDHu9SG67EcR9trL2Tq3Urh0FiPKzG8MS\nuI8Cm9424C0XeI+m1OD5\n=Rbs+\n-----END PGP SIGNATURE-----\n",
-          "payload": "tree 3b5b1686386be807aaf79d430eff59b09aa7d44c\nparent 21dcac057677faed53650647bd346b3f9c5599c7\nparent b182c5e6f7977307713d8d7194f31feb412973b7\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1796867561 +0000\ncommitter GitHub <noreply@github.com> 1796867561 +0000\n\nMerge main into probe/mxgwe5ss/07-clean\n",
-          "verified_at": "2026-12-10T01:52:41Z"
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFugCRC1aQ7uu5UhlAAAXk4QAIm+3hQkq1qWlwFAMisHjP6x\nrmQrtseadRempKHTMoNDl0W8AAFN0xRWX1Xj/ivYl0E+zXbEOoZk8qN4v4POkyam\nGeiCkzLUW+dJnxDaUFMtD7/kZgYTUzKsYR2OlHW2LIDa3pV7D+8e9itkV9k8CG8S\nu0AWD3r7ubf19Vgf1erv8K5bkf435J7FE5UrbdhUzLCoac5ZiWC8ybI4qQjPgf6B\n2p/i+1KRGHnvU+MXf4qH7Vr9UKdQ3H5B8qYqRCZES6Y09phe51r2buqT56Qv/9d9\nDGRyUqGqDC7TgLd4pLwn6XFDE42i/vocQ/2rkl57Mhi8/a244YPjszq4kwlXBBlL\n6d8jiQEIlWQn5fgKu4O7HhmxuUFDKTT8BRfDPkW5GB1z7EEpJUKuI0pQ8H6iIUv8\nQyeniiVz/a4DVj+JRAcgYo+42MvwysVd5fmNq6w/vr37kqc6aKgME7IIUM899vbA\n1u0Hq8rHto4NPpIFR9sPTKLrK6LwrBNLYVslGVfz8XJI9R6SuYy+CToLuui9gWLf\nWi7NUL9+1r5dlTE94DLHON1UfKvLQ4e8RAOl+q865Rf/OR7QSGBaz0AouoL22MrY\nbPNAP4WVbkLJ0qXGCP9zf3fNtq6FQebGR605km9GRUXQGcKoFmbuDJLGP7WJjiHV\nwQDawoZKHSaXhLlm+rhq\n=KD0N\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree 53cce8ba25533fc45d121403fbb79d2e4b1019a6\nparent 41499bb49b802a770ad1c7c4dab53beb10aae44f\nparent afe4aac6fb5c7e2957627e4282e943761a0165ca\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797807008 +0000\ncommitter GitHub <noreply@github.com> 1797807008 +0000\n\nMerge main into probe/mxwfnyte/07-clean\n",
+          "verified_at": "2026-12-20T22:50:10Z"
         }
       },
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
-      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/5bd744f8b606d1758da86e5188c54ad6c80d9a28/comments",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/0b641a872053863d40913aa32385ed4067d46622",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/0b641a872053863d40913aa32385ed4067d46622",
+      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/0b641a872053863d40913aa32385ed4067d46622/comments",
       "author": {
         "login": "factory-builder-ylz[bot]",
         "id": 365626067,
@@ -2082,14 +2279,14 @@
       },
       "parents": [
         {
-          "sha": "21dcac057677faed53650647bd346b3f9c5599c7",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/21dcac057677faed53650647bd346b3f9c5599c7",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/21dcac057677faed53650647bd346b3f9c5599c7"
+          "sha": "41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/41499bb49b802a770ad1c7c4dab53beb10aae44f"
         },
         {
-          "sha": "b182c5e6f7977307713d8d7194f31feb412973b7",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/b182c5e6f7977307713d8d7194f31feb412973b7",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/b182c5e6f7977307713d8d7194f31feb412973b7"
+          "sha": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/afe4aac6fb5c7e2957627e4282e943761a0165ca"
         }
       ]
     }
@@ -2097,48 +2294,161 @@
   {
     "as": "builder",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/git/commits/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
+    "path": "/repos/YangLeoZhao/factory-sandbox/git/commits/0b641a872053863d40913aa32385ed4067d46622",
     "request": null,
     "status": 200,
     "response": {
-      "sha": "5bd744f8b606d1758da86e5188c54ad6c80d9a28",
-      "node_id": "C_kwDOWJFS1NoAKDViZDc0NGY4YjYwNmQxNzU4ZGE4NmU1MTg4YzU0YWQ2YzgwZDlhMjg",
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/5bd744f8b606d1758da86e5188c54ad6c80d9a28",
+      "sha": "0b641a872053863d40913aa32385ed4067d46622",
+      "node_id": "C_kwDOWJFS1NoAKDBiNjQxYTg3MjA1Mzg2M2Q0MDkxM2FhMzIzODVlZDQwNjdkNDY2MjI",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/0b641a872053863d40913aa32385ed4067d46622",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/0b641a872053863d40913aa32385ed4067d46622",
       "author": {
         "name": "factory-builder-ylz[bot]",
         "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
-        "date": "2026-12-10T01:52:41Z"
+        "date": "2026-12-20T22:50:08Z"
       },
       "committer": {
         "name": "GitHub",
         "email": "noreply@github.com",
-        "date": "2026-12-10T01:52:41Z"
+        "date": "2026-12-20T22:50:08Z"
       },
       "tree": {
-        "sha": "3b5b1686386be807aaf79d430eff59b09aa7d44c",
-        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/3b5b1686386be807aaf79d430eff59b09aa7d44c"
+        "sha": "53cce8ba25533fc45d121403fbb79d2e4b1019a6",
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/53cce8ba25533fc45d121403fbb79d2e4b1019a6"
       },
-      "message": "Merge main into probe/mxgwe5ss/07-clean",
+      "message": "Merge main into probe/mxwfnyte/07-clean",
       "parents": [
         {
-          "sha": "21dcac057677faed53650647bd346b3f9c5599c7",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/21dcac057677faed53650647bd346b3f9c5599c7",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/21dcac057677faed53650647bd346b3f9c5599c7"
+          "sha": "41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/41499bb49b802a770ad1c7c4dab53beb10aae44f"
         },
         {
-          "sha": "b182c5e6f7977307713d8d7194f31feb412973b7",
-          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/b182c5e6f7977307713d8d7194f31feb412973b7",
-          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/b182c5e6f7977307713d8d7194f31feb412973b7"
+          "sha": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/afe4aac6fb5c7e2957627e4282e943761a0165ca"
         }
       ],
       "verification": {
         "verified": true,
         "reason": "valid",
-        "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrGgXpCRC1aQ7uu5UhlAAA5CwQACa6fo5BbE8c/a0jyPBLbpXw\nXfb7f4YMxs+cF55Z05Rn6mziv2dx58GacjSHjzu02bcSp+zJJdiMsX2XpoDNf/H4\ncg2lzAYMkqPC8g7LCqRLRA+u9Icn+NEROq772nsWypdbCcIwLkNeqOIMZKIeE+Al\nXo0kHUsqGGLiJTSJEaAiLt6+0oy41i+46hJdQbaYcfCoRQA4qUQS/O5dox2bHOIE\nsN8v4m3kdvi5fOHlMZ5NCXwA/AlBRg7L6EnUP8M3Crn9603zawcIrXD/rdjgupaF\nD2Gnsqyk+xkd5WnOjAOCssixt9klfWv4Yo3x7Bu7yniHLq+QMv/DDA+EUAFIDZ42\n+CEtbYHWebMOr4segqDwesRAQ5hadcx5qC5Pqo+7lYRLxHA1D0fxLZdo9E5fMydH\nT9nJdKLtUu2JWfoFUMwXVsDVtLW7zw5wT/+9oUycrh5XEijVURrip/6Nt3dFR18u\n0kRwoK4zfLlscpJp8b+dX0JXfj7LmgGKkbHwdUmzaOZ52npr7NF2i6RDWm12jiww\nC5MKXwfrYZjkKQ/eyV+5IpGhFcoKVwLCoFlLasfNSj4ENyLis700OBLXDgo5rqSu\naJmhaWl4g3MExmr2ZwO8G72xNC7ikrFJDHu9SG67EcR9trL2Tq3Urh0FiPKzG8MS\nuI8Cm9424C0XeI+m1OD5\n=Rbs+\n-----END PGP SIGNATURE-----\n",
-        "payload": "tree 3b5b1686386be807aaf79d430eff59b09aa7d44c\nparent 21dcac057677faed53650647bd346b3f9c5599c7\nparent b182c5e6f7977307713d8d7194f31feb412973b7\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1796867561 +0000\ncommitter GitHub <noreply@github.com> 1796867561 +0000\n\nMerge main into probe/mxgwe5ss/07-clean\n",
-        "verified_at": "2026-12-10T01:52:41Z"
+        "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFugCRC1aQ7uu5UhlAAAXk4QAIm+3hQkq1qWlwFAMisHjP6x\nrmQrtseadRempKHTMoNDl0W8AAFN0xRWX1Xj/ivYl0E+zXbEOoZk8qN4v4POkyam\nGeiCkzLUW+dJnxDaUFMtD7/kZgYTUzKsYR2OlHW2LIDa3pV7D+8e9itkV9k8CG8S\nu0AWD3r7ubf19Vgf1erv8K5bkf435J7FE5UrbdhUzLCoac5ZiWC8ybI4qQjPgf6B\n2p/i+1KRGHnvU+MXf4qH7Vr9UKdQ3H5B8qYqRCZES6Y09phe51r2buqT56Qv/9d9\nDGRyUqGqDC7TgLd4pLwn6XFDE42i/vocQ/2rkl57Mhi8/a244YPjszq4kwlXBBlL\n6d8jiQEIlWQn5fgKu4O7HhmxuUFDKTT8BRfDPkW5GB1z7EEpJUKuI0pQ8H6iIUv8\nQyeniiVz/a4DVj+JRAcgYo+42MvwysVd5fmNq6w/vr37kqc6aKgME7IIUM899vbA\n1u0Hq8rHto4NPpIFR9sPTKLrK6LwrBNLYVslGVfz8XJI9R6SuYy+CToLuui9gWLf\nWi7NUL9+1r5dlTE94DLHON1UfKvLQ4e8RAOl+q865Rf/OR7QSGBaz0AouoL22MrY\nbPNAP4WVbkLJ0qXGCP9zf3fNtq6FQebGR605km9GRUXQGcKoFmbuDJLGP7WJjiHV\nwQDawoZKHSaXhLlm+rhq\n=KD0N\n-----END PGP SIGNATURE-----\n",
+        "payload": "tree 53cce8ba25533fc45d121403fbb79d2e4b1019a6\nparent 41499bb49b802a770ad1c7c4dab53beb10aae44f\nparent afe4aac6fb5c7e2957627e4282e943761a0165ca\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797807008 +0000\ncommitter GitHub <noreply@github.com> 1797807008 +0000\n\nMerge main into probe/mxwfnyte/07-clean\n",
+        "verified_at": "2026-12-20T22:50:10Z"
       }
+    }
+  },
+  {
+    "as": "reviewer",
+    "method": "GET",
+    "path": "/repos/YangLeoZhao/factory-sandbox/commits/0b641a872053863d40913aa32385ed4067d46622",
+    "request": null,
+    "status": 200,
+    "response": {
+      "sha": "0b641a872053863d40913aa32385ed4067d46622",
+      "node_id": "C_kwDOWJFS1NoAKDBiNjQxYTg3MjA1Mzg2M2Q0MDkxM2FhMzIzODVlZDQwNjdkNDY2MjI",
+      "commit": {
+        "author": {
+          "name": "factory-builder-ylz[bot]",
+          "email": "365626067+factory-builder-ylz[bot]@users.noreply.github.com",
+          "date": "2026-12-20T22:50:08Z"
+        },
+        "committer": {
+          "name": "GitHub",
+          "email": "noreply@github.com",
+          "date": "2026-12-20T22:50:08Z"
+        },
+        "message": "Merge main into probe/mxwfnyte/07-clean",
+        "tree": {
+          "sha": "53cce8ba25533fc45d121403fbb79d2e4b1019a6",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/trees/53cce8ba25533fc45d121403fbb79d2e4b1019a6"
+        },
+        "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/git/commits/0b641a872053863d40913aa32385ed4067d46622",
+        "comment_count": 0,
+        "verification": {
+          "verified": true,
+          "reason": "valid",
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrKFugCRC1aQ7uu5UhlAAAXk4QAIm+3hQkq1qWlwFAMisHjP6x\nrmQrtseadRempKHTMoNDl0W8AAFN0xRWX1Xj/ivYl0E+zXbEOoZk8qN4v4POkyam\nGeiCkzLUW+dJnxDaUFMtD7/kZgYTUzKsYR2OlHW2LIDa3pV7D+8e9itkV9k8CG8S\nu0AWD3r7ubf19Vgf1erv8K5bkf435J7FE5UrbdhUzLCoac5ZiWC8ybI4qQjPgf6B\n2p/i+1KRGHnvU+MXf4qH7Vr9UKdQ3H5B8qYqRCZES6Y09phe51r2buqT56Qv/9d9\nDGRyUqGqDC7TgLd4pLwn6XFDE42i/vocQ/2rkl57Mhi8/a244YPjszq4kwlXBBlL\n6d8jiQEIlWQn5fgKu4O7HhmxuUFDKTT8BRfDPkW5GB1z7EEpJUKuI0pQ8H6iIUv8\nQyeniiVz/a4DVj+JRAcgYo+42MvwysVd5fmNq6w/vr37kqc6aKgME7IIUM899vbA\n1u0Hq8rHto4NPpIFR9sPTKLrK6LwrBNLYVslGVfz8XJI9R6SuYy+CToLuui9gWLf\nWi7NUL9+1r5dlTE94DLHON1UfKvLQ4e8RAOl+q865Rf/OR7QSGBaz0AouoL22MrY\nbPNAP4WVbkLJ0qXGCP9zf3fNtq6FQebGR605km9GRUXQGcKoFmbuDJLGP7WJjiHV\nwQDawoZKHSaXhLlm+rhq\n=KD0N\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree 53cce8ba25533fc45d121403fbb79d2e4b1019a6\nparent 41499bb49b802a770ad1c7c4dab53beb10aae44f\nparent afe4aac6fb5c7e2957627e4282e943761a0165ca\nauthor factory-builder-ylz[bot] <365626067+factory-builder-ylz[bot]@users.noreply.github.com> 1797807008 +0000\ncommitter GitHub <noreply@github.com> 1797807008 +0000\n\nMerge main into probe/mxwfnyte/07-clean\n",
+          "verified_at": "2026-12-20T22:50:10Z"
+        }
+      },
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/0b641a872053863d40913aa32385ed4067d46622",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/0b641a872053863d40913aa32385ed4067d46622",
+      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/0b641a872053863d40913aa32385ed4067d46622/comments",
+      "author": {
+        "login": "factory-builder-ylz[bot]",
+        "id": 365626067,
+        "node_id": "BOT_kgDOFcsC0w",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1523772?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D",
+        "html_url": "https://github.com/apps/factory-builder-ylz",
+        "followers_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/factory-builder-ylz%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "committer": {
+        "login": "web-flow",
+        "id": 19864447,
+        "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+        "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/web-flow",
+        "html_url": "https://github.com/web-flow",
+        "followers_url": "https://api.github.com/users/web-flow/followers",
+        "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+        "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+        "organizations_url": "https://api.github.com/users/web-flow/orgs",
+        "repos_url": "https://api.github.com/users/web-flow/repos",
+        "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/web-flow/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "parents": [
+        {
+          "sha": "41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/41499bb49b802a770ad1c7c4dab53beb10aae44f",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/41499bb49b802a770ad1c7c4dab53beb10aae44f"
+        },
+        {
+          "sha": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/commits/afe4aac6fb5c7e2957627e4282e943761a0165ca",
+          "html_url": "https://github.com/YangLeoZhao/factory-sandbox/commit/afe4aac6fb5c7e2957627e4282e943761a0165ca"
+        }
+      ],
+      "stats": {
+        "total": 2,
+        "additions": 1,
+        "deletions": 1
+      },
+      "files": [
+        {
+          "sha": "5a971cf1ad619b50f762f02347a9b56ed4163b35",
+          "filename": "probes/probe-07.txt",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "changes": 2,
+          "blob_url": "https://github.com/YangLeoZhao/factory-sandbox/blob/0b641a872053863d40913aa32385ed4067d46622/probes%2Fprobe-07.txt",
+          "raw_url": "https://github.com/YangLeoZhao/factory-sandbox/raw/0b641a872053863d40913aa32385ed4067d46622/probes%2Fprobe-07.txt",
+          "contents_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/contents/probes%2Fprobe-07.txt?ref=0b641a872053863d40913aa32385ed4067d46622",
+          "patch": "@@ -1 +1 @@\n-mxuqrvno from main\n+mxwfnyte from main"
+        }
+      ]
     }
   },
   {
@@ -2146,7 +2456,7 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/merges",
     "request": {
-      "base": "probe/mxgwe5ss/07-clean",
+      "base": "probe/mxwfnyte/07-clean",
       "head": "main"
     },
     "status": 204,
@@ -2157,7 +2467,7 @@
     "method": "POST",
     "path": "/repos/YangLeoZhao/factory-sandbox/merges",
     "request": {
-      "base": "probe/mxgwe5ss/07-conflict",
+      "base": "probe/mxwfnyte/07-conflict",
       "head": "main"
     },
     "status": 409,
@@ -2169,27 +2479,42 @@
   },
   {
     "as": "builder",
+    "method": "POST",
+    "path": "/repos/YangLeoZhao/factory-sandbox/merges",
+    "request": {
+      "base": "probe/mxwfnyte/07-clean",
+      "head": ""
+    },
+    "status": 404,
+    "response": {
+      "message": "Head does not exist",
+      "documentation_url": "https://docs.github.com/rest/branches/branches#merge-a-branch",
+      "status": "404"
+    }
+  },
+  {
+    "as": "builder",
     "method": "GET",
-    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/14",
+    "path": "/repos/YangLeoZhao/factory-sandbox/pulls/244",
     "request": null,
     "status": 200,
     "response": {
-      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14",
-      "id": 5745851817,
-      "node_id": "PR_kwDOWJFS1M8AAAABVnq9qQ",
-      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14",
-      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.diff",
-      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/14.patch",
-      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14",
-      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits",
-      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments",
+      "url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244",
+      "id": 5941754763,
+      "node_id": "PR_kwDOWJFS1M8AAAABYif7iw",
+      "html_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244",
+      "diff_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.diff",
+      "patch_url": "https://github.com/YangLeoZhao/factory-sandbox/pull/244.patch",
+      "issue_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244",
+      "commits_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits",
+      "review_comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments",
       "review_comment_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}",
-      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments",
-      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38",
-      "number": 14,
+      "comments_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments",
+      "statuses_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002",
+      "number": 244,
       "state": "closed",
       "locked": false,
-      "title": "probe mxgwe5ss 07-main",
+      "title": "probe mxwfnyte 07-main",
       "user": {
         "login": "factory-builder-ylz[bot]",
         "id": 365626067,
@@ -2215,18 +2540,18 @@
       "labels": [],
       "milestone": null,
       "active_lock_reason": null,
-      "created_at": "2026-12-10T01:52:21Z",
-      "updated_at": "2026-12-10T01:52:40Z",
-      "closed_at": "2026-12-10T01:52:39Z",
-      "merged_at": "2026-12-10T01:52:39Z",
-      "merge_commit_sha": "b182c5e6f7977307713d8d7194f31feb412973b7",
+      "created_at": "2026-12-20T22:49:47Z",
+      "updated_at": "2026-12-20T22:50:07Z",
+      "closed_at": "2026-12-20T22:50:07Z",
+      "merged_at": "2026-12-20T22:50:07Z",
+      "merge_commit_sha": "afe4aac6fb5c7e2957627e4282e943761a0165ca",
       "assignee": null,
       "assignees": [],
       "requested_reviewers": [],
       "requested_teams": [],
       "head": {
-        "label": "YangLeoZhao:probe/mxgwe5ss/07-main",
-        "ref": "probe/mxgwe5ss/07-main",
+        "label": "YangLeoZhao:probe/mxwfnyte/07-main",
+        "ref": "probe/mxwfnyte/07-main",
         "repo": {
           "id": 1485918932,
           "node_id": "R_kgDOWJFS1A",
@@ -2268,9 +2593,9 @@
           "stargazers_count": 0,
           "watchers_count": 0,
           "watchers": 0,
-          "open_issues_count": 1,
-          "open_issues": 1,
-          "size": 5,
+          "open_issues_count": 2,
+          "open_issues": 2,
+          "size": 180,
           "default_branch": "main",
           "has_issues": true,
           "has_projects": true,
@@ -2279,7 +2604,7 @@
           "has_downloads": false,
           "has_discussions": false,
           "has_pull_requests": true,
-          "pushed_at": "2026-12-10T01:52:41Z",
+          "pushed_at": "2026-12-20T22:50:09Z",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
           "allow_forking": true,
@@ -2330,7 +2655,7 @@
           "hooks_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/hooks",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox"
         },
-        "sha": "894641ef4c925364d8428ac795f54246cbef1e38",
+        "sha": "bcfc057fb24c170627d012d88e9b8afb309a8002",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -2397,9 +2722,9 @@
           "stargazers_count": 0,
           "watchers_count": 0,
           "watchers": 0,
-          "open_issues_count": 1,
-          "open_issues": 1,
-          "size": 5,
+          "open_issues_count": 2,
+          "open_issues": 2,
+          "size": 180,
           "default_branch": "main",
           "has_issues": true,
           "has_projects": true,
@@ -2408,7 +2733,7 @@
           "has_downloads": false,
           "has_discussions": false,
           "has_pull_requests": true,
-          "pushed_at": "2026-12-10T01:52:41Z",
+          "pushed_at": "2026-12-20T22:50:09Z",
           "created_at": "2026-12-06T15:30:27Z",
           "updated_at": "2026-12-06T15:32:30Z",
           "allow_forking": true,
@@ -2459,7 +2784,7 @@
           "hooks_url": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/hooks",
           "svn_url": "https://github.com/YangLeoZhao/factory-sandbox"
         },
-        "sha": "99f066c15fd4f4213158c55660edee44a6d00f99",
+        "sha": "750a537a20b7c3126455ba782b16d7c3e05f480b",
         "user": {
           "login": "YangLeoZhao",
           "id": 1523772,
@@ -2484,28 +2809,28 @@
       },
       "_links": {
         "comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244/comments"
         },
         "commits": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/commits"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/commits"
         },
         "statuses": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/894641ef4c925364d8428ac795f54246cbef1e38"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/statuses/bcfc057fb24c170627d012d88e9b8afb309a8002"
         },
         "html": {
-          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/14"
+          "href": "https://github.com/YangLeoZhao/factory-sandbox/pull/244"
         },
         "issue": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/issues/244"
         },
         "review_comments": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14/comments"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244/comments"
         },
         "review_comment": {
           "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/comments{/number}"
         },
         "self": {
-          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/14"
+          "href": "https://api.github.com/repos/YangLeoZhao/factory-sandbox/pulls/244"
         }
       },
       "author_association": "NONE",
@@ -2541,14 +2866,14 @@
       "maintainer_can_modify": false,
       "commits": 1,
       "additions": 1,
-      "deletions": 0,
+      "deletions": 1,
       "changed_files": 1
     }
   },
   {
     "as": "builder",
     "method": "DELETE",
-    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-main",
+    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-main",
     "request": null,
     "status": 204,
     "response": null
@@ -2556,7 +2881,7 @@
   {
     "as": "builder",
     "method": "DELETE",
-    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-conflict",
+    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-conflict",
     "request": null,
     "status": 204,
     "response": null
@@ -2564,7 +2889,7 @@
   {
     "as": "builder",
     "method": "DELETE",
-    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxgwe5ss/07-clean",
+    "path": "/repos/YangLeoZhao/factory-sandbox/git/refs/heads/probe/mxwfnyte/07-clean",
     "request": null,
     "status": 204,
     "response": null

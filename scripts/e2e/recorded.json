@@ -1,5 +1,5 @@
 {
- "source": "issue #156: the probes against YangLeoZhao/factory-sandbox, run 48451353472, Dec 10 2026 (only the answers the fake reproduces)",
+ "source": "issue #156: the probes against YangLeoZhao/factory-sandbox, run 50690270856, Dec 20 2026 (only the answers the fake reproduces)",
  "results": {
   "01-merge-names-head": {
    "merge": {
@@ -32,8 +32,22 @@
    "review_state": "DISMISSED"
   },
   "06-branch-update-dismissal": {
-   "dismissed": false,
-   "review_state": "APPROVED"
+   "api_update": {
+    "state": "APPROVED",
+    "on_head": true
+   },
+   "api_update_near": {
+    "state": "APPROVED",
+    "on_head": true
+   },
+   "git_merge": {
+    "state": "APPROVED",
+    "on_head": true
+   },
+   "content_push": {
+    "state": "DISMISSED",
+    "on_head": false
+   }
   },
   "07-merge-branch-answers": {
    "clean": {
@@ -66,6 +80,16 @@
    "merge": {
     "status": 405,
     "message": "Waiting on code owner review from YangLeoZhao."
+   }
+  },
+  "16-merge-already-merged": {
+   "first": {
+    "status": 200,
+    "message": "Pull Request successfully merged"
+   },
+   "again": {
+    "status": 200,
+    "message": "Pull Request successfully merged"
    }
   }
  }
