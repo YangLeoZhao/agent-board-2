@@ -39,6 +39,7 @@ export interface ExecOptions {
   cwd: string;
   env: Record<string, string>; // the whole environment: nothing is inherited
   timeoutMs: number;
+  onStdout?: (chunk: Buffer) => void;
 }
 
 export interface Sandbox {
@@ -214,7 +215,10 @@ class LocalSandbox implements Sandbox {
       if (pid !== undefined) this.groups.add(pid);
       const out = new StdoutTail();
       let timedOut = false;
-      child.stdout.on("data", (b: Buffer) => out.push(b));
+      child.stdout.on("data", (b: Buffer) => {
+        opts.onStdout?.(b);
+        out.push(b);
+      });
       const timer = setTimeout(() => {
         timedOut = true;
         if (pid !== undefined) killGroup(pid);
