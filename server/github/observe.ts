@@ -71,6 +71,7 @@ interface GitHubWorkflowRuns {
 }
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+const CACHE_CAP = 1000;
 
 export class GitHubObserver {
   private readonly auth: AppAuth;
@@ -118,17 +119,21 @@ export class GitHubObserver {
       });
       if (res.status === 200) {
         const text = typeof res.body === "string" ? res.body : "";
-        const rules = parseCodeowners(text);
-        this.codeownersCache.set(mainSha, rules);
-        return rules;
+        return this.cacheCodeowners(mainSha, parseCodeowners(text));
       }
       if (res.status === 404) continue;
       throw new GitHubApiError("GET", path, res.status);
     }
 
-    const empty: readonly CodeownersRule[] = [];
-    this.codeownersCache.set(mainSha, empty);
-    return empty;
+    return this.cacheCodeowners(mainSha, []);
+  }
+
+  private cacheCodeowners(mainSha: Sha, rules: readonly CodeownersRule[]): readonly CodeownersRule[] {
+    if (this.codeownersCache.size >= CACHE_CAP) {
+      this.codeownersCache.delete(this.codeownersCache.keys().next().value!);
+    }
+    this.codeownersCache.set(mainSha, rules);
+    return rules;
   }
 
   // A real empty diff, by trees (immutable, so they cannot lag): the head's is the tree of the merge base
@@ -152,7 +157,7 @@ export class GitHubObserver {
     const commit = await this.auth.call<{ tree?: { sha?: string } }>("GET", path);
     const tree = commit?.tree?.sha;
     if (typeof tree !== "string" || tree === "") throw new GitHubApiError("GET", path, 200, "missing tree");
-    if (this.trees.size >= 1000) this.trees.delete(this.trees.keys().next().value!);
+    if (this.trees.size >= CACHE_CAP) this.trees.delete(this.trees.keys().next().value!);
     this.trees.set(sha, tree);
     return tree;
   }
@@ -319,6 +324,9 @@ export class GitHubObserver {
       const key = `${main_sha}:${suiteId}`;
       if (this.mainRerunTriggered.has(key)) continue;
       await rerunFailedJobs(this.auth, this.repoPath(`/actions/runs/${run.id}`));
+      if (this.mainRerunTriggered.size >= CACHE_CAP) {
+        this.mainRerunTriggered.delete(this.mainRerunTriggered.values().next().value!);
+      }
       this.mainRerunTriggered.add(key);
     }
 
