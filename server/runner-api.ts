@@ -23,7 +23,7 @@ import { isSealedLeak } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
-import type { Sql } from "./sql.ts";
+import type { Sql, SqlRow } from "./sql.ts";
 import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
 // A lease request waits this long for work before it is answered 204.
@@ -139,20 +139,21 @@ export class RunnerApi {
 
   // ------------------------------------------------------------ lease
 
-  private async raiseMismatch(runner: RunnerId, subject: string, detail: { [key: string]: Json }): Promise<void> {
-    const open = this.f.x.db.exec(
+  private openMismatches(subject: string): SqlRow[] {
+    return this.f.x.db.exec(
       "SELECT id FROM faults WHERE class = 'config-mismatch' AND subject = ? AND resolved_seq IS NULL",
       [subject],
     );
+  }
+
+  private async raiseMismatch(runner: RunnerId, subject: string, detail: { [key: string]: Json }): Promise<void> {
+    const open = this.openMismatches(subject);
     if (open.length > 0) return;
     await this.f.submit(this.event(runner, null, { kind: "FaultRaised", payload: { class: "config-mismatch", subject, detail } }));
   }
 
   private async resolveMismatch(runner: RunnerId, subject: string): Promise<void> {
-    const open = this.f.x.db.exec(
-      "SELECT id FROM faults WHERE class = 'config-mismatch' AND subject = ? AND resolved_seq IS NULL",
-      [subject],
-    );
+    const open = this.openMismatches(subject);
     for (const f of open) {
       await this.f.submit(this.event(runner, null, { kind: "FaultResolved", payload: { fault: f.id as FaultId } }));
     }
