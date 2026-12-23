@@ -245,13 +245,14 @@ EOF
     drain_wait_s=${ROLLOUT_DRAIN_WAIT_S:-$((build_wall_s + 300))}
     rollout_start=$(date +%s)
 
-    # Steps 2 & 3 (preflight): verify factory answers, halt state, and drain rule before changing anything.
+    # Steps 2 & 3 (preflight): verify factory answers, halt state, schema compatibility, and drain rule before changing anything.
     preflight=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
-      LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note node -e '
+      LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const localHash = process.env.LOCAL_CONFIG_HASH;
+      const wantMig = Number(process.env.LATEST_MIGRATION);
       const note = process.env.ROLLOUT_NOTE;
       const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
       const fail = (msg) => { console.error(`deploy.sh: rollout refused (nothing changed): ${msg}`); process.exit(1); };
@@ -285,6 +286,11 @@ EOF
             fail(`factory is already halted by someone else (note: ${JSON.stringify(haltNote)}); will not take over or resume another halt`);
           }
           haltedByUs = 1;
+        }
+        const mrows = await sql("SELECT MAX(version) AS v FROM schema_migrations");
+        const dbMig = Number(mrows[0]?.v ?? 0);
+        if (dbMig > wantMig) {
+          fail(`database schema version is ${dbMig}, newer than this checkout\x27s LATEST_MIGRATION (${wantMig}); deploying an older Worker would fail on startup`);
         }
         const serverHash = f.config_hash;
         if (serverHash !== localHash) {
@@ -321,7 +327,7 @@ EOF
       echo "deploy.sh: rollout step 4/9: already halted with '${rollout_note}', skipping"
     else
       echo "deploy.sh: rollout step 4/9: halting factory ('${rollout_note}')"
-      FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE node scripts/factory halt "$rollout_note" ||
+      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory halt "$rollout_note" ||
         die "rollout stopped at step 4/9: failed to halt factory"
     fi
 
@@ -369,6 +375,50 @@ EOF
           await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
         }
       })();
+    ' || exit 1
+
+    # Post-halt check before deploying: confirm this rollout owns the halt and, on a config
+    # change, repeat the drain rule so work that arrived between preflight and halt is never stranded.
+    FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
+      LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note node -e '
+      const { readFileSync } = require("node:fs");
+      const url = process.env.FACTORY_URL.replace(/\/$/, "");
+      const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
+      const localHash = process.env.LOCAL_CONFIG_HASH;
+      const note = process.env.ROLLOUT_NOTE;
+      const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+      async function sql(query, params = []) {
+        const res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
+        if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
+        return (await res.json()).rows ?? [];
+      }
+      (async () => {
+        const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
+        if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
+        const f = (await res.json()).factory;
+        if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
+          throw new Error(`factory is not halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
+        }
+        const ev = await sql("SELECT payload FROM events WHERE seq = ?", [f.halt_seq]);
+        let haltNote = null;
+        try { haltNote = ev[0] ? JSON.parse(ev[0].payload).note ?? null : null; } catch {}
+        if (haltNote !== note) {
+          throw new Error(`halt is owned by someone else (note: ${JSON.stringify(haltNote)}, expected ${JSON.stringify(note)})`);
+        }
+        if (f.config_hash !== localHash) {
+          const jobs = await sql("SELECT id, ticket_id, kind, state FROM jobs WHERE state IN (\x27queued\x27, \x27leased\x27) ORDER BY id");
+          const tickets = await sql("SELECT id, phase, title FROM tickets WHERE archived = 0 AND phase IN (\x27build\x27, \x27ci\x27, \x27review\x27, \x27queued\x27, \x27merge\x27, \x27merging\x27) ORDER BY id");
+          if (jobs.length > 0 || tickets.length > 0) {
+            const parts = [];
+            for (const t of tickets) parts.push(`T${t.id}(${t.phase})`);
+            for (const j of jobs) parts.push(`J${j.id}(T${j.ticket_id},${j.kind},${j.state})`);
+            throw new Error(`config_hash changed and work appeared after preflight (${parts.join(", ")})`);
+          }
+        }
+      })().catch((e) => {
+        console.error(`deploy.sh: rollout stopped at step 5/9: ${e.message}; the factory remains halted`);
+        process.exit(1);
+      });
     ' || exit 1
 
     # Step 6: Deploy the Worker (skip if server already reports HEAD).
@@ -454,12 +504,13 @@ EOF
     # Step 8: Verify commit, runners, faults, migrations, and that our halt still stands.
     echo "deploy.sh: rollout step 8/9: verifying server, runners, faults, migrations, and halt"
     verify_out=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
-      WANT_COMMIT=$head LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
+      WANT_COMMIT=$head LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
       RUNNER_FRESH_MS=$runner_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const want = process.env.WANT_COMMIT;
+      const localHash = process.env.LOCAL_CONFIG_HASH;
       const wantMig = Number(process.env.LATEST_MIGRATION);
       const note = process.env.ROLLOUT_NOTE;
       const freshMs = Number(process.env.RUNNER_FRESH_MS);
@@ -492,6 +543,10 @@ EOF
         if (mismatches.length > 0) {
           problems.push(`open config-mismatch fault(s): ${mismatches.map((x) => `#${x.id}(${x.subject})`).join(", ")}`);
         }
+        const stranded = await sql("SELECT id, ticket_id FROM jobs WHERE state = \x27queued\x27 AND json_extract(inputs, \x27$.config_hash\x27) != ?", [localHash]);
+        if (stranded.length > 0) {
+          problems.push(`queued job(s) with old config_hash: ${stranded.map((j) => `J${j.id}(T${j.ticket_id})`).join(", ")}`);
+        }
         let dbMig = 0;
         try {
           const mrows = await sql("SELECT MAX(version) AS v FROM schema_migrations");
@@ -523,7 +578,7 @@ EOF
 
     # Step 9: Resume, confirm unhalted + fresh tick, print summary.
     echo "deploy.sh: rollout step 9/9: resuming factory"
-    FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE node scripts/factory resume ||
+    env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory resume ||
       die "rollout stopped at step 9/9: failed to resume factory"
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
       const { readFileSync } = require("node:fs");

@@ -332,7 +332,7 @@ describe("deploy.sh rollout (#339)", () => {
   const LOCAL_CONFIG_HASH = createHash("sha256").update(readFileSync(new URL("../../factory.deploy.json", import.meta.url))).digest("hex");
   const DIFFERENT_CONFIG_HASH = "f".repeat(64);
 
-  interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased"; runner_id?: number | null }
+  interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased"; runner_id?: number | null; config_hash?: string }
   interface FakeTicket { id: number; phase: string; title: string; archived?: number }
   interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null }
   interface FakeFault { id: number; class: string; subject: string; resolved_seq: number | null }
@@ -351,6 +351,7 @@ describe("deploy.sh rollout (#339)", () => {
     faults: FakeFault[];
     migration: number;
     onDeploy?: (state: FakeState) => void;
+    onHalt?: (state: FakeState) => void;
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
     onFactoryPoll?: (poll: number, state: FakeState) => void;
   }
@@ -387,6 +388,7 @@ describe("deploy.sh rollout (#339)", () => {
       events.set(state.halt_seq, { payload: JSON.stringify({ reason: state.halt_reason, note: state.halt_note }) });
       seq = Math.max(seq, state.halt_seq);
     }
+    const seenKeys = new Map<string, string>();
     const log = { halts: [] as string[], resumes: 0, deploys: 0 };
     let leasedPolls = 0;
     let factoryPolls = 0;
@@ -432,6 +434,12 @@ describe("deploy.sh rollout (#339)", () => {
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/halt") {
+        const key = String(req.headers["idempotency-key"] ?? "");
+        if (key && seenKeys.has(key)) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(seenKeys.get(key)!);
+          return;
+        }
         const body = JSON.parse(await readBody(req) || "{}") as { note?: string | null };
         const note = body.note ?? null;
         log.halts.push(note ?? "");
@@ -443,11 +451,20 @@ describe("deploy.sh rollout (#339)", () => {
           state.halt_note = note;
           events.set(seq, { payload: JSON.stringify({ reason: "owner", note }) });
         }
+        state.onHalt?.(state);
+        const out = JSON.stringify({ seq });
+        if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ seq }));
+        res.end(out);
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/resume") {
+        const key = String(req.headers["idempotency-key"] ?? "");
+        if (key && seenKeys.has(key)) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(seenKeys.get(key)!);
+          return;
+        }
         log.resumes++;
         seq++;
         state.halted = false;
@@ -455,8 +472,10 @@ describe("deploy.sh rollout (#339)", () => {
         state.halt_seq = null;
         state.halt_note = null;
         state.tick_at = Date.now();
+        const out = JSON.stringify({ seq });
+        if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ seq }));
+        res.end(out);
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/sql") {
@@ -466,6 +485,9 @@ describe("deploy.sh rollout (#339)", () => {
         if (q.includes("FROM events WHERE seq = ?")) {
           const ev = events.get(Number(body.params?.[0]));
           rows = ev ? [ev] : [];
+        } else if (q.includes("json_extract(inputs, '$.config_hash')")) {
+          const wantHash = String(body.params?.[0] ?? "");
+          rows = state.jobs.filter((j) => j.state === "queued" && (j.config_hash ?? state.config_hash) !== wantHash);
         } else if (q.includes("FROM jobs WHERE state IN")) {
           rows = state.jobs.filter((j) => j.state === "queued" || j.state === "leased");
         } else if (q.includes("FROM jobs WHERE state = 'leased'")) {
@@ -645,7 +667,7 @@ echo "  ${url}"
       onSqlLeasedPoll: (poll, s) => { if (poll >= 3) s.jobs = []; },
       onDeploy: (s) => { s.commit = NEW_COMMIT; },
       onFactoryPoll: (poll, s) => {
-        if (s.commit === NEW_COMMIT && poll >= 4) {
+        if (s.commit === NEW_COMMIT && poll >= 5) {
           s.runners[0]!.version = NEW_COMMIT;
           s.runners[0]!.last_seen_at = Date.now();
         }
@@ -795,6 +817,56 @@ echo "  ${url}"
       expect(r.stderr).toContain("the factory remains halted");
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
+    });
+  });
+
+  test("stops before deploy if work appears after preflight on a config change", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      onHalt: (s) => {
+        s.jobs.push({ id: 77, ticket_id: 200, kind: "build", state: "queued", config_hash: DIFFERENT_CONFIG_HASH });
+      },
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 5/9");
+      expect(r.stderr).toContain("work appeared after preflight");
+      expect(r.stderr).toContain("J77");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(log.deploys).toBe(0);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test("refuses rollback in preflight when DB migration is newer than checkout, and ignores inherited FACTORY_KEY", async () => {
+    const cur = await latestMigration();
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      migration: cur + 1,
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("newer than this checkout");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+    });
+
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { FACTORY_KEY: "shared-caller-key" } });
+      expect(r.status).toBe(0);
+      expect(log.halts).toHaveLength(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
     });
   });
 });
