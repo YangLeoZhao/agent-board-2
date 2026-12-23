@@ -207,8 +207,8 @@ export class RunnerApi {
   }
 
   // The oldest queued review, else the oldest queued build, that `step` would lease
-  // to this runner now. A job it may not take (#337) is passed over first, before any
-  // check that could raise a fault about it. Reviews first: a review is short, and its ticket is one step
+  // to this runner now. A job it may not take (#337) is passed over first: `step` refuses it
+  // anyway (the preview below), so this filter only saves the preview and states the order. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease.
   private async grant(runner: RunnerId, configHash: Hash): Promise<LeaseGrant | null> {

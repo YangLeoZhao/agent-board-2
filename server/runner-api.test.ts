@@ -354,15 +354,15 @@ describe("capabilities (#337)", () => {
     await w.approve(a); // the oldest build, a factory one
     const d = await devinTicket(w);
     await w.approve(d);
+    // step refuses the lease itself, whoever asks for it: the devin runner is idle here.
+    const factoryBuild = w.ticket(a).job_id!;
+    expect((await w.send("LeaseGranted", { job: factoryBuild, runner: 2, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, "runner:2")).rejected).toBe("not-enabled");
     const g = await lease(3);
     expect([g.kind, g.inputs.ticket.id]).toEqual(["build", d]);
     await toReview(w, b); // a review is queued beside a's factory build
     expect((await leaseTimesOut(w, 3)).status).toBe(204);
     const first = await lease(1);
     expect([first.kind, first.inputs.ticket.id]).toEqual(["review", b]);
-    // step refuses the lease itself, whoever asks for it.
-    const factoryBuild = w.ticket(a).job_id!;
-    expect((await w.send("LeaseGranted", { job: factoryBuild, runner: 2, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, "runner:2")).rejected).toBe("not-enabled");
   });
 
   test("a job the runner may not take is passed over before the config check: no config-mismatch for it", async () => {
