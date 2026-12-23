@@ -65,7 +65,7 @@ async function poll(w: World, api: RunnerApi, runner: number): Promise<number> {
 describe("the builds-failing tripwire", () => {
   test("two parks by failed jobs in a row raise it on the runner of the last attempt, alert it, and refuse that runner's next poll", async () => {
     const { w, api } = await world();
-    const t1 = await parkEnv(w, 2);
+    const t1 = await parkEnv(w, 1);
     expect(w.ticket(t1)).toMatchObject({ phase: "parked", park_reason: "budget-env" });
     await w.alarm();
     expect(tripped(w)).toEqual([]); // one ticket is the ticket's problem
@@ -221,7 +221,7 @@ describe("the builds-failing tripwire", () => {
     await w.lease(t);
     await w.push(t); // a build that pushed: only parks after it count
     await w.ciPass(t);
-    const b = await parkEnv(w);
+    const b = await parkEnv(w, 2);
     expect(open(w)).toEqual([]);
     for (let i = 0; w.ticket(t).phase === "review" && i < 10; i++) {
       const token = await w.lease(t, 2);
@@ -245,7 +245,7 @@ describe("the builds-failing tripwire", () => {
 
   test("a lease that expires counts as a failed attempt of the runner it was granted to", async () => {
     const { w } = await world();
-    await parkEnv(w);
+    await parkEnv(w, 2);
     const t = await w.create();
     await w.approve(t);
     for (let i = 0; w.ticket(t).phase === "build" && i < 10; i++) {
@@ -257,6 +257,31 @@ describe("the builds-failing tripwire", () => {
     await w.alarm();
     expect(open(w).map((f) => f.subject)).toEqual(["R2"]);
     expect((open(w)[0]!.detail.tickets as { attempts: { failed_step: string }[] }[])[1]!.attempts[0]!.failed_step).toBe("expired");
+  });
+
+  test("two parks in a row are two by the same runner: another runner's parks and successes do not count, its own success ends the streak (#337)", async () => {
+    const { w } = await world();
+    const a = await parkEnv(w, 1);
+    await parkEnv(w, 2); // another runner's park: one each, nothing raised
+    await w.alarm();
+    expect(open(w)).toEqual([]);
+    const other = await w.create();
+    await w.approve(other);
+    await report(w, other, 2, NO_CHANGE);
+    expect(Object.values(w.state.jobs).find((j) => j.ticket_id === other)!.outcome).toBe("no-change");
+    const b = await parkEnv(w, 1); // runner 1's second, past runner 2's park and success
+    await w.alarm();
+    expect(open(w).map((f) => [f.subject, (f.detail.tickets as { ticket: number }[]).map((x) => x.ticket)])).toEqual([["R1", [a, b]]]);
+
+    const { w: w2 } = await world();
+    await parkEnv(w2, 1);
+    const own = await w2.create();
+    await w2.approve(own);
+    await report(w2, own, 1, NO_CHANGE);
+    expect(Object.values(w2.state.jobs).find((j) => j.ticket_id === own)!.outcome).toBe("no-change");
+    await parkEnv(w2, 1); // runner 1 built between its two parks
+    await w2.alarm();
+    expect(open(w2)).toEqual([]);
   });
 
   test("a ticket stopped or archived after it parked still counts", async () => {

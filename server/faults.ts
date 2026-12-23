@@ -26,7 +26,7 @@ export interface Tables {
   readonly factory: FactoryRow;
   readonly tickets: readonly TicketRow[];
   readonly jobs: readonly JobRow[]; // the queued ones
-  readonly leased: boolean; // whether some job in the factory is leased
+  readonly holders: readonly RunnerId[]; // the runners holding a live lease
   readonly runners: readonly RunnerRow[];
   readonly faults: readonly FaultRow[];
   readonly effects: readonly EffectRow[];
@@ -197,14 +197,16 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, pr: t.pr_number, merge_sha: t.merge_sha }, since: t.phase_seq })),
     ended: "ack",
   },
-  // A ticket whose job waits in line while another job is leased is not stuck: the queue is moving (T86).
+  // A ticket whose job waits in line while a runner that may take it holds another lease is not stuck:
+  // its queue is moving (T86). A runner of another lane does not count (#337).
   stuck: {
     raise: (v, now, timers) =>
       v.factory.halted
         ? []
         : v.tickets
             .filter((t) => BUSY.has(t.phase) && now - v.lastEvent(t.id).ts >= timers.stuck_s * 1000)
-            .filter((t) => !(v.leased && v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued")))
+            .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
+              v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;

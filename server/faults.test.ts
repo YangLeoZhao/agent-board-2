@@ -395,7 +395,7 @@ describe("faultEvents", () => {
     return w;
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
-    factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], leased: false, runners: Object.values(w.state.runners),
+    factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], holders: [], runners: Object.values(w.state.runners),
     faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, unverifiedSince: () => null, ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
@@ -531,18 +531,30 @@ describe("faultEvents", () => {
     const job = (state: string) => ({ ...w.state.jobs[1], id: 1, ticket_id: 1, state, created_seq: 1 }) as never;
     const raised = (over: Partial<Tables>) => faultEvents(tables(w, { tickets: [busy], ...over }), late, timers)
       .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
-    expect(raised({ jobs: [job("queued")], leased: true })).toEqual([]);
-    expect(raised({ jobs: [job("queued")], leased: false })).toEqual([
+    expect(raised({ jobs: [job("queued")], holders: [1] })).toEqual([]);
+    expect(raised({ jobs: [job("queued")], holders: [] })).toEqual([
       { kind: "FaultRaised", payload: { class: "stuck", subject: "T1", detail: { ticket: 1, phase: "build" } } },
     ]);
     // Another ticket's queued job does not hold back this one's; nor does its own job leased, or no job at all.
-    expect(raised({ jobs: [{ ...(job("queued") as object), id: 2, ticket_id: 2 } as never], leased: true })).toHaveLength(1);
-    expect(raised({ jobs: [], leased: true })).toHaveLength(1); // its own job leased (`jobs` holds the queued ones), no event for stuck_s
-    expect(raised({ jobs: [], leased: false })).toHaveLength(1);
+    expect(raised({ jobs: [{ ...(job("queued") as object), id: 2, ticket_id: 2 } as never], holders: [1] })).toHaveLength(1);
+    expect(raised({ jobs: [], holders: [1] })).toHaveLength(1); // its own job leased (`jobs` holds the queued ones), no event for stuck_s
+    expect(raised({ jobs: [], holders: [] })).toHaveLength(1);
     // An open stuck fault still ends on the ticket's next event, whatever the queue.
     const f = fault({ class: "stuck", raised_seq: 2 });
-    expect(faultEvents(tables(w, { tickets: [busy], jobs: [job("queued")], leased: true, faults: [f], lastEvent: () => ({ seq: 3, ts: 3000 }) }), 0, timers))
+    expect(faultEvents(tables(w, { tickets: [busy], jobs: [job("queued")], holders: [1], faults: [f], lastEvent: () => ({ seq: 3, ts: 3000 }) }), 0, timers))
       .toEqual([{ kind: "FaultResolved", payload: { fault: 1 } }]);
+  });
+
+  test("stuck: only a lease held by a runner that may take the queued job counts as the queue moving (#337)", async () => {
+    const w = await w0();
+    const late = timers.stuck_s * 1000 + 2000;
+    const busy = ticket(w, { phase: "build", lane: "devin" });
+    const job = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"] };
+    const raised = (holders: number[]) => faultEvents(tables(w, { tickets: [busy], jobs: [job], runners: [w.state.runners[1]!, devin], holders }), late, timers)
+      .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
+    expect(raised([1])).toHaveLength(1); // a factory runner's lease: nobody is taking the devin job
+    expect(raised([2])).toEqual([]);
   });
 
   test("model-account ends when that runner is no longer limited", async () => {
