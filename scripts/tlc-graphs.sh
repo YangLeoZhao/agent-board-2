@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 scripts/tlc-graph.sh Lease spec/Lease.cfg
+scripts/tlc-graph.sh Lease spec/Lease.can.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg

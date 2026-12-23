@@ -1,5 +1,5 @@
-// core/lease.ts against TLC's state graph of spec/Lease.cfg.
-// Needs the graph: scripts/tlc-graph.sh Lease spec/Lease.cfg
+// core/lease.ts against TLC's state graphs of spec/Lease.cfg and spec/Lease.can.cfg (one job
+// only one runner may take, #337). Needs the graphs: scripts/tlc-graph.sh Lease spec/<config>
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as L from "../lease.ts";
@@ -9,28 +9,31 @@ import { graphExists } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, recField, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
-const graph = new URL(".tlc/graph/Lease.dot", root).pathname;
-
-// The constants, read from the cfg so the two cannot drift.
-const cfg = new Map<string, TlaValue>();
-for (const m of readFileSync(new URL("spec/Lease.cfg", root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
-  cfg.set(m[1]!, parseValue(m[2]!));
-const K: LeaseConst = {
-  jobs: setItems(cfg.get("Jobs")).map(mvName),
-  runners: setItems(cfg.get("Runners")).map(mvName),
-  maxGen: num(cfg.get("MaxGen")),
-  fenced: bool(cfg.get("Fenced")),
-};
-const noJob = mvName(cfg.get("NoJob"));
-const noRunner = mvName(cfg.get("NoRunner"));
-
 const VARS = ["gen", "holder", "net", "next", "paused", "rjob", "rtok", "st", "stale", "tok"];
 // Model-only: nTrip bounds how often TLC lets the environment Trip (#259); the code has no such count.
 const COUNTERS = ["nTrip"];
-const maxTrip = num(cfg.get("MaxTrip"));
 const orNull = (none: string) => (v: TlaValue) => (mvName(v) === none ? null : mvName(v));
+type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Trip" | "Ack">;
 
-function decode(v: TlaState): LeaseState {
+function model(name: string) {
+  const graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
+  // The constants, read from the cfg so the two cannot drift.
+  const cfg = new Map<string, TlaValue>();
+  for (const m of readFileSync(new URL(`spec/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
+    cfg.set(m[1]!, parseValue(m[2]!));
+  const K: LeaseConst = {
+    jobs: setItems(cfg.get("Jobs")).map(mvName),
+    runners: setItems(cfg.get("Runners")).map(mvName),
+    maxGen: num(cfg.get("MaxGen")),
+    fenced: bool(cfg.get("Fenced")),
+    picky: setItems(cfg.get("Picky")).map(mvName),
+    picker: setItems(cfg.get("Picker")).map(mvName),
+  };
+  const noJob = mvName(cfg.get("NoJob"));
+  const noRunner = mvName(cfg.get("NoRunner"));
+  const maxTrip = num(cfg.get("MaxTrip"));
+
+  const decode = (v: TlaState): LeaseState => {
   expect([...v.keys()].sort()).toEqual(VARS);
   return {
     st: fnByName(v.get("st"), (x) => str(x) as L.JobSt),
@@ -46,12 +49,9 @@ function decode(v: TlaState): LeaseState {
       .sort(L.msgOrder),
     stale: bool(v.get("stale")),
   };
-}
+  };
 
-type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Trip" | "Ack">;
-
-function table(impl: Impl): Action<LeaseState>[] {
-  return [
+  const table = (impl: Impl): Action<LeaseState>[] => [
     { name: "Lease", params: [K.runners, K.jobs], fn: (s: LeaseState, r: string, j: string) => impl.Lease(K, s, r, j) },
     { name: "Finish", params: [K.runners, L.OUTS], fn: (s: LeaseState, r: string, o: Out) => impl.Finish(K, s, r, o) },
     { name: "Crash", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Crash(K, s, r) },
@@ -62,20 +62,33 @@ function table(impl: Impl): Action<LeaseState>[] {
     { name: "Trip", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Trip(K, s, r), bound: (v) => num(v.get("nTrip")) < maxTrip },
     { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
   ];
+
+  const check = (impl: Impl): Promise<Report> =>
+    conform({ graph, decode, actions: table(impl), init: [L.Init(K)], ignore: COUNTERS, stutter: ["Done"] });
+
+  return { name, graph, check };
 }
 
-const check = (impl: Impl): Promise<Report> =>
-  conform({ graph, decode, actions: table(impl), init: [L.Init(K)], ignore: COUNTERS, stutter: ["Done"] });
+const ALL = model("Lease");
+const CAN = model("Lease.can");
 
-// Deliberate mistakes. The check must report each one.
-const MUTANTS: { name: string; action: string; impl: Impl }[] = [
+// Deliberate mistakes. The check must report each one, on the graph named.
+const MUTANTS: { name: string; action: string; on: ReturnType<typeof model>; impl: Impl }[] = [
+  {
+    name: "Lease to a runner that may not take the job (#337)",
+    action: "Lease",
+    on: CAN,
+    impl: { ...L, Lease: (k, s, r, j) => L.Lease({ ...k, picky: [] }, s, r, j) },
+  },
   {
     name: "Deliver without the token check",
+    on: ALL,
     action: "Deliver",
     impl: { ...L, Deliver: (k, s, m) => L.Deliver({ ...k, fenced: false }, s, m) },
   },
   {
     name: "Cancel also parks a succeeded job (an added transition)",
+    on: ALL,
     action: "Cancel",
     impl: {
       ...L,
@@ -85,6 +98,7 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
   },
   {
     name: "Expire leaves the holder set (a wrong field)",
+    on: ALL,
     action: "Expire",
     impl: {
       ...L,
@@ -96,6 +110,7 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
   },
   {
     name: "Trip also takes the runner's job away (a wrong field)",
+    on: ALL,
     action: "Trip",
     impl: {
       ...L,
@@ -107,15 +122,15 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
   },
 ];
 
-describe("Lease conformance", () => {
+describe.each([ALL, CAN])("Lease conformance on $name", (m) => {
   test("the graph exists", () => {
-    expect(graphExists(graph), `missing ${graph}: run scripts/tlc-graph.sh Lease spec/Lease.cfg`).toBe(true);
+    expect(graphExists(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Lease spec/${m.name}.cfg`).toBe(true);
   });
 
   test("core/lease.ts makes exactly the transitions of TLC's graph", async () => {
-    const r = await check(L);
+    const r = await m.check(L);
     const mb = Math.round(process.resourceUsage().maxRSS / 1024);
-    console.log(`Lease: ${r.states} states, ${r.distinct} distinct without nTrip, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
+    console.log(`${m.name}: ${r.states} states, ${r.distinct} distinct without nTrip, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.states).toBeGreaterThan(0);
     // nTrip is Lease's one model-only variable: dropping it merges states, and its bound is reached.
@@ -125,15 +140,15 @@ describe("Lease conformance", () => {
     expect(r.labels).not.toHaveProperty("Next");
   });
 
-  for (const m of MUTANTS)
-    test(`the check reports a mutant: ${m.name}`, async () => {
-      const r = await check(m.impl);
+  for (const x of MUTANTS.filter((x) => x.on === m))
+    test(`the check reports a mutant: ${x.name}`, async () => {
+      const r = await m.check(x.impl);
       expect(r.failures.length).toBeGreaterThan(0);
       const f = r.failures[0]!;
-      console.log(`${m.name}:\n${explain(f)}`);
-      expect(f.action).toBe(m.action);
+      console.log(`${x.name}:\n${explain(f)}`);
+      expect(f.action).toBe(x.action);
       expect(f.state).toMatch(/^-?\d+$/);
-      expect(explain(f)).toContain(`${m.action} differs at state ${f.state}: {`);
-      expect(r.failures.every((x) => x.action === m.action)).toBe(true);
+      expect(explain(f)).toContain(`${x.action} differs at state ${f.state}: {`);
+      expect(r.failures.every((y) => y.action === x.action)).toBe(true);
     });
 });

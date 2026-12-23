@@ -21,6 +21,13 @@ export interface LeaseConst {
   readonly runners: readonly Runner[];
   readonly maxGen: number; // MaxGen: leases per job before it parks
   readonly fenced: boolean; // Fenced: the server checks the report's token
+  readonly picky: readonly Job[]; // Picky: the jobs only some runners may take (#337)
+  readonly picker: readonly Runner[]; // Picker: the runners that may take them
+}
+
+// Can == {<<r, j>> \in Runners \X Jobs: j \in Picky => r \in Picker}
+export function Can(k: LeaseConst, r: Runner, j: Job): boolean {
+  return !k.picky.includes(j) || k.picker.includes(r);
 }
 
 export interface LeaseState {
@@ -69,8 +76,8 @@ export function Init(k: LeaseConst): LeaseState {
   };
 }
 
-export function Lease(_k: LeaseConst, s: LeaseState, r: Runner, j: Job): LeaseState | null {
-  if (!(at(s.rjob, r) === null && !at(s.paused, r) && at(s.st, j) === "queued")) return null;
+export function Lease(k: LeaseConst, s: LeaseState, r: Runner, j: Job): LeaseState | null {
+  if (!(Can(k, r, j) && at(s.rjob, r) === null && !at(s.paused, r) && at(s.st, j) === "queued")) return null;
   return {
     ...s, // UNCHANGED <<paused, net, stale>>
     st: except(s.st, j, "leased"),

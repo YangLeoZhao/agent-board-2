@@ -19,7 +19,7 @@ import type {
   Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
-import { isSealedLeak } from "../core/step.ts";
+import { isSealedLeak, mayTake } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -207,13 +207,16 @@ export class RunnerApi {
   }
 
   // The oldest queued review, else the oldest queued build, that `step` would lease
-  // to this runner now. Reviews first: a review is short, and its ticket is one step
+  // to this runner now. A job it may not take (#337) is passed over first, before any
+  // check that could raise a fault about it. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease.
   private async grant(runner: RunnerId, configHash: Hash): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
-    const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"));
+    const me = row<RunnerRow>(db, "runners", runner)!;
+    const queued = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'"))
+      .filter((j) => mayTake(me, j, row<TicketRow>(db, "tickets", j.ticket_id)!));
     queued.sort((a, b) => (a.kind === b.kind ? a.created_seq - b.created_seq : a.kind === "review" ? -1 : 1));
     let job: JobRow | undefined;
     for (const j of queued) {

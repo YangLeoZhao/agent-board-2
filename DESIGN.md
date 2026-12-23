@@ -81,7 +81,7 @@ The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 | NoStarve, AllSettle (Queue) | every waiting ticket gets the slot or leaves; all settle |
 | OneLiveHolder, LeaseShape (Lease) | at most one runner holds a job's live lease |
 | NoStaleAccept (Lease) | a report from an expired lease is never accepted |
-| AllSettle (Lease) | every job ends succeeded or parked, despite crashes and zombies |
+| AllSettle (Lease) | every job ends succeeded or parked, despite crashes and zombies, if a runner may take it (#337) |
 
 **Negative controls.** These configs remove one safeguard each, and CI requires
 TLC to find the violation. If one stops failing, its safeguard has become vacuous.

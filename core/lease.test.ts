@@ -7,7 +7,7 @@ import * as L from "./lease.ts";
 import type { LeaseConst, LeaseState, Msg } from "./lease.ts";
 
 // spec/Lease.cfg
-const K: LeaseConst = { jobs: ["j1", "j2"], runners: ["r1", "r2"], maxGen: 2, fenced: true };
+const K: LeaseConst = { jobs: ["j1", "j2"], runners: ["r1", "r2"], maxGen: 2, fenced: true, picky: [], picker: [] };
 const UNFENCED: LeaseConst = { ...K, fenced: false };
 const msg = (job: string, tok: number, out: L.Out): Msg => ({ job, tok, out });
 
@@ -35,6 +35,12 @@ describe("Lease(r, j)", () => {
       ...s, st: { j1: "leased", j2: "queued" }, gen: { j1: 2, j2: 0 }, tok: { j1: 2, j2: 0 }, holder: { j1: "r2", j2: null },
       next: 3, rjob: { r1: null, r2: "j1" }, rtok: { r1: 0, r2: 2 },
     });
+  });
+  test("a job in Picky goes only to a runner in Picker (#337)", () => {
+    const k: LeaseConst = { ...K, picky: ["j1"], picker: ["r1"] };
+    expect(L.Lease(k, s, "r2", "j1")).toBeNull();
+    expect(L.Lease(k, s, "r1", "j1")).toEqual(L.Lease(K, s, "r1", "j1"));
+    expect(L.Lease(k, s, "r2", "j2")).toEqual(L.Lease(K, s, "r2", "j2"));
   });
   test("r2 takes j2", () => {
     expect(L.Lease(K, s, "r2", "j2")).toEqual({

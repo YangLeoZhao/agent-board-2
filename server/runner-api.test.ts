@@ -13,7 +13,7 @@ import { OWNER_TOKEN } from "./test/access.ts";
 import { Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
-import { ENV, World, credential, gate } from "./test/world.ts";
+import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
 
 interface Reply {
   status: number;
@@ -332,6 +332,46 @@ describe("lease", () => {
     const r = await p;
     expect(r.body.token).toBe(2);
     expect(r.body.inputs.ticket.id).toBe(t);
+  });
+});
+
+describe("capabilities (#337)", () => {
+  // r1 holds the default capabilities; r3, "devin", only build:devin.
+  async function devinWorld(): Promise<World> {
+    const w = await world(1);
+    expect((await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(3), can: ["build:devin"] })).rejected).toBeNull();
+    return w;
+  }
+  async function devinTicket(w: World): Promise<TicketId> {
+    expect((await w.send("TicketCreated", { title: "d", body: "b", lane: "devin" })).rejected).toBeNull();
+    return w.state.next.ticket - 1;
+  }
+
+  test("a devin build goes only to a runner holding build:devin, which is never given a review or a factory build", async () => {
+    const w = await devinWorld();
+    const a = await w.create();
+    const b = await w.create();
+    await w.approve(a); // the oldest build, a factory one
+    const d = await devinTicket(w);
+    await w.approve(d);
+    const g = await lease(3);
+    expect([g.kind, g.inputs.ticket.id]).toEqual(["build", d]);
+    await toReview(w, b); // a review is queued beside a's factory build
+    expect((await leaseTimesOut(w, 3)).status).toBe(204);
+    const first = await lease(1);
+    expect([first.kind, first.inputs.ticket.id]).toEqual(["review", b]);
+    // step refuses the lease itself, whoever asks for it.
+    const factoryBuild = w.ticket(a).job_id!;
+    expect((await w.send("LeaseGranted", { job: factoryBuild, runner: 2, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, "runner:2")).rejected).toBe("not-enabled");
+  });
+
+  test("a job the runner may not take is passed over before the config check: no config-mismatch for it", async () => {
+    const w = await devinWorld();
+    const a = await w.create();
+    await w.approve(a);
+    w.db.exec("UPDATE jobs SET inputs = json_set(inputs, '$.config_hash', ?) WHERE id = ?", ["0".repeat(64), w.ticket(a).job_id!]);
+    expect((await leaseTimesOut(w, 3)).status).toBe(204);
+    expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toEqual([]);
   });
 });
 

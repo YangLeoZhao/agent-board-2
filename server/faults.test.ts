@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { fp, sha } from "../core/test/fixture.ts";
-import { FAULT_CLASSES, type FaultClass, type FaultRow, type TicketRow, type Ts } from "../core/types.ts";
+import { FAULT_CLASSES, type FaultClass, type FaultRow, type RunnerRow, type TicketRow, type Ts } from "../core/types.ts";
 import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultAction, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
@@ -75,9 +75,9 @@ const CASES: readonly Case[] = [
     end: async (w) => void (await w.approve(1)),
   },
   {
-    cls: "no-runner", after: timers.no_runner_s * 1000, subject: "factory",
+    cls: "no-runner", after: timers.no_runner_s * 1000, subject: "J1",
     setup: async (w) => (await w.approve(1), w.clock.now()),
-    detail: () => ({ job: 1 }),
+    detail: () => ({ job: 1, needs: "build:factory" }),
     end: async (w) => w.factory.seen(1),
   },
   {
@@ -469,11 +469,11 @@ describe("faultEvents", () => {
     expect(faultEvents(tables(w, { factory }), 0, timers)).toEqual([]);
   });
 
-  test("no-runner: a runner seen inside the window prevents it, and one seen since the raise ends it", async () => {
+  test("no-runner: a runner seen inside the window prevents it, and one seen since the raise ends it, as does the job leaving the queue", async () => {
     const w = await w0();
     const window = timers.no_runner_s * 1000;
     const now = 10 * window;
-    const job = { ...w.state.jobs[1], id: 1, state: "queued", created_seq: 1 } as never;
+    const job = { ...w.state.jobs[1], id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
     const runner = (seen: number | null) => [{ ...w.state.runners[1]!, last_seen_at: seen }, { ...w.state.runners[1]!, id: 2, last_seen_at: null }];
     const raise = (seen: number | null) => faultEvents(tables(w, { jobs: [job], runners: runner(seen) }), now, timers).length;
     expect(raise(null)).toBe(1);
@@ -481,10 +481,30 @@ describe("faultEvents", () => {
     expect(raise(now - window + 1)).toBe(0);
     const young = { ...(job as object), created_seq: now / 1000 } as never;
     expect(faultEvents(tables(w, { jobs: [young] }), now + window - 1, timers)).toEqual([]);
-    const f = fault({ class: "no-runner", subject: "factory", raised_seq: 50 });
-    const ends = (seen: number) => faultEvents(tables(w, { runners: runner(seen), faults: [f] }), now, timers).length;
+    const f = fault({ class: "no-runner", subject: "J1", raised_seq: 50 });
+    const ends = (seen: number) => faultEvents(tables(w, { jobs: [job], runners: runner(seen), faults: [f] }), now, timers).length;
     expect(ends(50_000 - 1)).toBe(0);
     expect(ends(50_000)).toBe(1);
+    expect(faultEvents(tables(w, { jobs: [], runners: runner(null), faults: [f] }), now, timers)).toHaveLength(1);
+  });
+
+  test("no-runner is per job: only a runner that may take it counts, and the alert names the capability missing (#337)", async () => {
+    const w = await w0();
+    const window = timers.no_runner_s * 1000;
+    const now = 10 * window;
+    const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"], last_seen_at: now };
+    const mac = { ...w.state.runners[1]!, last_seen_at: null };
+    const build = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const review = { ...(build as object), id: 2, kind: "review" } as never;
+    const t = ticket(w, { lane: "devin" });
+    const raised = (runners: RunnerRow[], tickets = [t]) => faultEvents(tables(w, { tickets, jobs: [build, review], runners }), now, timers)
+      .map((e) => e.kind === "FaultRaised" && [e.payload.subject, e.payload.detail]);
+    expect(raised([mac, devin])).toEqual([["J2", { job: 2, needs: "review" }]]);
+    expect(raised([mac, devin], [ticket(w, {})])).toEqual([["J1", { job: 1, needs: "build:factory" }], ["J2", { job: 2, needs: "review" }]]);
+    expect(raised([{ ...mac, last_seen_at: now }, devin])).toEqual([]);
+    // Seen since the raise, a runner that may not take the job does not end its alert.
+    const f = fault({ class: "no-runner", subject: "J2", raised_seq: 50 });
+    expect(faultEvents(tables(w, { tickets: [t], jobs: [build, review], runners: [mac, devin], faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved")).toEqual([]);
   });
 
   test("stuck: not while halted, and ended by any event of the ticket after the raise", async () => {

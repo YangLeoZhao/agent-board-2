@@ -5,7 +5,8 @@
 (* server may expire any lease at any moment (an untimed timeout), and    *)
 (* may cancel a job. Reports are delayed, repeated and reordered. The     *)
 (* server accepts a report only for a leased job and, when Fenced, only   *)
-(* with that lease's token.                                               *)
+(* with that lease's token. A runner leases only a job it may take       *)
+(* (#337): a job in Picky only by a runner in Picker.                    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -13,9 +14,18 @@ CONSTANTS Jobs, Runners,
           MaxGen,  \* leases per job before it parks
           Fenced,  \* the server checks the report's token
           MaxTrip, \* tripwire pauses (#259), a bound on the environment like Ticket's MaxStop
+          Picky,   \* the jobs only some runners may take (#337): a lane's builds, or reviews
+          Picker,  \* the runners that may take them
           NoJob, NoRunner
 ASSUME NoJob \notin Jobs /\ NoRunner \notin Runners
 ASSUME MaxGen \in Nat /\ MaxGen > 0 /\ Fenced \in BOOLEAN /\ MaxTrip \in Nat
+ASSUME Picky \subseteq Jobs /\ Picker \subseteq Runners
+
+\* Which runner may take which job: a constant relation.
+Can == {<<r, j>> \in Runners \X Jobs: j \in Picky => r \in Picker}
+\* AllSettle needs no new fairness, only that every job has a runner that may take it
+\* (TLC: with Picker = {} and Picky = {j1}, j1 waits forever).
+ASSUME \A j \in Jobs: \E r \in Runners: <<r, j>> \in Can
 
 MaxTok == Cardinality(Jobs) * MaxGen  \* every lease gets a new token
 Outs == {"ok", "fail", "leak"}
@@ -58,6 +68,7 @@ Init ==
     /\ net = {} /\ stale = FALSE /\ nTrip = 0
 
 Lease(r, j) ==
+    /\ <<r, j>> \in Can
     /\ rjob[r] = NoJob /\ ~paused[r] /\ st[j] = "queued"
     /\ st' = [st EXCEPT ![j] = "leased"]
     /\ gen' = [gen EXCEPT ![j] = @ + 1]

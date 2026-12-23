@@ -2,9 +2,10 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobId, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
+import { mayTake, needs } from "../core/step.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
@@ -81,6 +82,7 @@ interface Condition {
 // Spec `Busy`: the phases the factory moves on its own.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
 const T = (id: TicketId) => `T${id}`;
+const J = (id: JobId) => `J${id}`;
 const ticketOf = (f: FaultRow, v: Tables) => v.tickets.find((t) => T(t.id) === f.subject);
 const factory = (detail: { [key: string]: Json }): Candidate[] => [{ subject: "factory", detail }];
 
@@ -146,14 +148,21 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   "wait-approve": waiting("hold", (t) => t.wait_approve_s),
+  // Per queued job (#337): no runner that may take it seen within the window; it names what is missing.
   "no-runner": {
     raise: (v, now, timers) => {
       const window = timers.no_runner_s * 1000;
-      if (v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at > now - window)) return [];
-      const job = v.jobs.find((j) => j.state === "queued" && now - v.ts(j.created_seq) >= window);
-      return job === undefined ? [] : factory({ job: job.id });
+      return v.jobs.filter((j) => j.state === "queued" && now - v.ts(j.created_seq) >= window).flatMap((j) => {
+        const t = v.tickets.find((x) => x.id === j.ticket_id);
+        if (t === undefined || v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at > now - window && mayTake(r, j, t))) return [];
+        return [{ subject: J(j.id), detail: { job: j.id, needs: needs(j, t) } }];
+      });
     },
-    ended: (f, v) => v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq)),
+    ended: (f, v) => {
+      const j = v.jobs.find((x) => J(x.id) === f.subject && x.state === "queued");
+      const t = v.tickets.find((x) => x.id === j?.ticket_id);
+      return j === undefined || t === undefined || v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && mayTake(r, j, t));
+    },
   },
   "model-account": {
     raise: (v) =>
