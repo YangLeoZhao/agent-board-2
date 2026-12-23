@@ -302,6 +302,21 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     expect(failedBuildAttempts(w.db, 1)).toHaveLength(0);
   });
 
+  test("a refused approval does not empty a parked ticket's failed attempts", async () => {
+    const w = await freshWorld();
+    const jobs = await parkOnBudget(w, 1, [{ step: "clone", note: "clone: git fetch failed" }]);
+    const answer = await w.factory.submit({
+      ts: w.clock.now(),
+      actor: "owner:leo",
+      ticket_id: 1,
+      dedup: null,
+      kind: "Approved",
+      payload: { ticket: 1, spec_hash: "not-the-ticket-spec-hash" },
+    });
+    expect(answer.rejected).not.toBeNull();
+    expect(failedBuildAttempts(w.db, 1).map((a) => a.job)).toEqual(jobs);
+  });
+
   test("records BuildNoChange attempts (failed_step: null, pushed: null) in alerts and diagnosis", async () => {
     const w = await freshWorld();
     await w.approve(1);
