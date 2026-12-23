@@ -115,7 +115,7 @@ test("the fault read reaches tickets, jobs, faults and failed effects only throu
   expect(v!.tickets.map((t) => t.id)).toEqual([again, live]);
   expect(v!.jobs.map((j) => j.id)).toEqual([w.ticket(again).job_id, w.ticket(live).job_id]);
   expect(v!.faults.map((f) => [f.class, f.subject])).toEqual([["stuck", `T${live}`]]);
-  expect(v!.leased).toBe(false);
+  expect(v!.holders).toEqual([]);
   expect(v!.effects).toEqual([]);
   expect(["unsettled", "waiting_jobs", "expiring", "open_fault", "unraised"].map((i) => entries(r, i))).toEqual([2, 2, 0, 1, 0]);
   // What the read marked is written outside `step`, and rebuilt from the source.

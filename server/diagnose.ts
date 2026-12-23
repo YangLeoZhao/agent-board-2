@@ -330,27 +330,32 @@ export interface FailedPark {
   readonly review: boolean;
 }
 
-// The latest `n` tickets, newest first, that a failed job parked in a row: no build job that
-// pushed or found nothing to change settled between one park and the next. A success after the
-// latest park does not undo the streak (the sweep may run after it). A ticket stopped or archived since still counts.
+// The latest `n` tickets, newest first, that a failed job parked in a row on one runner (#337): the runner
+// of the latest park's last failed attempt. Parks by other runners are passed over; a build job of that
+// runner that pushed or found nothing to change, settled between one park and the next, ends the streak.
+// A success after the latest park does not undo the streak (the sweep may run after it). A ticket stopped
+// or archived since still counts.
 // Only parks from when migration 6 was applied on count (`TRIPWIRE_FROM`, inclusive: an expiry offered as the object starts shares its millisecond): an incident from before the tripwire
 // existed does not pause a runner on the deploy. A new database records every migration at its creation.
 export const TRIPWIRE_FROM = "SELECT applied_at FROM schema_migrations WHERE version = 6";
+// The parks read at most per walk, other runners' included: the walk is bounded, and a runner whose previous park
+// lies further back than this many parks of the factory starts a new streak.
+export const PARKS_READ = 20;
 
 export function failedParks(db: Sql, n: number): FailedPark[] {
   const applied = db.exec(TRIPWIRE_FROM)[0]?.applied_at;
   const from = typeof applied === "number" ? applied : 0;
   const out: FailedPark[] = [];
-  while (out.length < n) {
+  let before = Number.MAX_SAFE_INTEGER; // the next park read is older than this
+  for (let read = 0; out.length < n && read < PARKS_READ; read++) {
     const seen = out.map((p) => p.ticket);
-    const later = out.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER;
     const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
     const r = db.exec(
       `SELECT seq, kind, ticket_id, payload FROM events WHERE ${FAILED_JOB_PARK} AND seq < ? AND ts >= ?${not} ORDER BY seq DESC LIMIT 1`,
-      [later, from, ...seen],
+      [before, from, ...seen],
     )[0];
     if (r === undefined) break;
-    if (out.length > 0 && db.exec(`SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? LIMIT 1`, [r.seq as number, later]).length > 0) break;
+    before = r.seq as number;
     const payload = JSON.parse(r.payload as string) as Record<string, unknown>;
     const ticket = r.ticket_id as TicketId;
     // A lease expiry names no runner: the lease it ended was granted to one, among the ticket's events.
@@ -359,10 +364,21 @@ export function failedParks(db: Sql, n: number): FailedPark[] {
         "SELECT json_extract(payload, '$.runner') AS runner FROM events WHERE ticket_id = ? AND seq < ? AND kind = 'LeaseGranted' AND rejected IS NULL AND json_extract(payload, '$.job') = ? AND json_extract(payload, '$.token') = ? ORDER BY seq DESC LIMIT 1",
         [ticket, r.seq as number, payload.job as number, payload.token as number],
       )[0]?.runner;
-    const runner = r.kind === "JobReported" ? payload.runner : granted();
+    const found = r.kind === "JobReported" ? payload.runner : granted();
+    const runner = typeof found === "number" ? found : null;
+    const first = out[0];
+    if (first !== undefined) {
+      // That runner's success since this park (a success settles with its report, which names the runner).
+      const built = db.exec(
+        `SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? AND EXISTS (SELECT 1 FROM events WHERE seq = jobs.settled_seq AND kind = 'JobReported' AND json_extract(payload, '$.runner') = ?) LIMIT 1`,
+        [r.seq as number, out.at(-1)!.seq, first.runner],
+      );
+      if (built.length > 0) break;
+      if (runner !== first.runner) continue;
+    }
     const job = typeof payload.job === "number" ? payload.job : null;
     const review = job !== null && db.exec("SELECT kind FROM jobs WHERE id = ?", [job])[0]?.kind === "review";
-    out.push({ ticket, seq: r.seq as number, runner: typeof runner === "number" ? runner : null, attempt: attemptOf(r.kind as string, payload), job, review });
+    out.push({ ticket, seq: r.seq as number, runner, attempt: attemptOf(r.kind as string, payload), job, review });
   }
   return out;
 }

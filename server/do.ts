@@ -340,7 +340,9 @@ export class Factory {
   private expireLeases(): void {
     const now = this.now();
     for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "state = 'leased'"))) {
-      if (now >= deadline(j)) this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
+      if (now < deadline(j)) continue;
+      this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
+      this.trip(); // each expiry that parks is weighed for its own runner before the next is offered (#337)
     }
   }
 
@@ -575,7 +577,7 @@ export class Factory {
       factory: factoryRow(db),
       tickets: Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) OR id IN (${openTicket})`)),
       jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
-      leased: db.exec("SELECT 1 FROM jobs WHERE state = 'leased' LIMIT 1").length > 0,
+      holders: [...new Set(Object.values(byId<JobRow>(db, "jobs", "id IN (SELECT id FROM jobs WHERE state = 'leased')")).map((j) => j.runner_id!))],
       runners: Object.values(byId<RunnerRow>(db, "runners")),
       faults: Object.values(byId<FaultRow>(db, "faults", `id IN (SELECT id FROM faults WHERE resolved_seq IS NULL) OR (class = 'merged-outside' AND subject IN (${outside}))${tripped}`, trip)),
       effects: failed.filter((r) => r.raised === null).map(({ raised: _, ...r }) => ({ ...r, payload: JSON.parse(r.payload as string) }) as EffectRow),

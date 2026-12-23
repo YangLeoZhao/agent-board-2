@@ -395,7 +395,7 @@ describe("faultEvents", () => {
     return w;
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
-    factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], leased: false, runners: Object.values(w.state.runners),
+    factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], holders: [], runners: Object.values(w.state.runners),
     faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, unverifiedSince: () => null, ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
@@ -500,12 +500,54 @@ describe("faultEvents", () => {
     const t = ticket(w, { lane: "devin" });
     const raised = (runners: RunnerRow[], tickets = [t]) => faultEvents(tables(w, { tickets, jobs: [build, review], runners }), now, timers)
       .map((e) => e.kind === "FaultRaised" && [e.payload.subject, e.payload.detail]);
-    expect(raised([mac, devin])).toEqual([["factory", { job: 2, needs: "review" }]]);
-    expect(raised([mac, devin], [ticket(w, {})])).toEqual([["factory", { job: 1, needs: "build:factory" }]]);
+    // Some runner is seen: one alert per capability missing.
+    expect(raised([mac, devin])).toEqual([["review", { job: 2, needs: "review" }]]);
+    expect(raised([mac, devin], [ticket(w, {})])).toEqual([["build:factory", { job: 1, needs: "build:factory" }], ["review", { job: 2, needs: "review" }]]);
     expect(raised([{ ...mac, last_seen_at: now }, devin])).toEqual([]);
-    // Seen since the raise, a runner that may not take the queued job does not end its alert.
-    const f = fault({ class: "no-runner", subject: "factory", detail: { job: 2, needs: "review" }, raised_seq: 50 });
-    expect(faultEvents(tables(w, { tickets: [t], jobs: [build, review], runners: [mac, devin], faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved")).toEqual([]);
+    // None is seen: one alert for the factory, as before lanes.
+    expect(raised([mac, { ...devin, last_seen_at: null }])).toEqual([["factory", { job: 1, needs: "build:devin" }]]);
+    // A disabled runner may still poll: it neither holds an alert back nor ends one.
+    expect(raised([mac, { ...devin, enabled: false }])).toEqual([["factory", { job: 1, needs: "build:devin" }]]);
+    const ends = (f: FaultRow, runners: RunnerRow[]) =>
+      faultEvents(tables(w, { tickets: [t], jobs: [build, review], runners, faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved").length;
+    const outage = fault({ class: "no-runner", subject: "factory", detail: { job: 1, needs: "build:devin" }, raised_seq: 50 });
+    expect(ends(outage, [mac, { ...devin, enabled: false }])).toBe(0);
+    expect(ends(outage, [mac, devin])).toBe(1); // any enabled runner seen: the alerts per capability follow
+    // A capability's alert ends only on a runner holding it.
+    const reviews = fault({ class: "no-runner", subject: "review", detail: { job: 2, needs: "review" }, raised_seq: 50 });
+    expect(ends(reviews, [mac, devin])).toBe(0);
+    expect(ends(reviews, [{ ...mac, last_seen_at: now }, devin])).toBe(1);
+  });
+
+  test("no-runner: a capability's alert ends once no queued job needs it, even with no runner holding it (#337)", async () => {
+    const w = await w0();
+    const now = 10 * timers.no_runner_s * 1000;
+    const mac = { ...w.state.runners[1]!, last_seen_at: now };
+    const devinOff = { ...w.state.runners[1]!, id: 2, can: ["build:devin"], enabled: false, last_seen_at: now };
+    const f = fault({ class: "no-runner", subject: "build:devin", detail: { job: 1, needs: "build:devin" }, raised_seq: 50 });
+    const devinJob = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const ends = (jobs: never[], lane: string) =>
+      faultEvents(tables(w, { tickets: [ticket(w, { lane })], jobs, runners: [mac, devinOff], faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved").length;
+    expect(ends([devinJob], "devin")).toBe(0); // still needed, nobody to take it
+    expect(ends([], "devin")).toBe(1); // its ticket stopped: the job is gone
+    expect(ends([devinJob], "factory")).toBe(1); // its ticket moved to lane factory
+  });
+
+  test("no-runner: an acknowledged alert for one capability does not hide another's outage (#337)", async () => {
+    const w = await w0();
+    const window = timers.no_runner_s * 1000;
+    const now = 10 * window;
+    const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"], last_seen_at: null };
+    const mac = { ...w.state.runners[1]!, last_seen_at: now };
+    const build = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const review = { id: 2, ticket_id: 2, kind: "review", state: "queued", created_seq: 1 } as never;
+    const acked = fault({ class: "no-runner", subject: "build:devin", detail: { job: 1, needs: "build:devin" }, raised_seq: 50, acked_seq: 60 });
+    const v = (macSeen: number | null) => tables(w, {
+      tickets: [ticket(w, { lane: "devin" }), ticket(w, { id: 2 })], jobs: [build, review], runners: [{ ...mac, last_seen_at: macSeen }, devin], faults: [acked],
+    });
+    expect(faultEvents(v(now), now, timers)).toEqual([]); // the devin job is still blocked, its alert acknowledged
+    expect(faultEvents(v(now - window), now, timers).map((e) => e.kind === "FaultRaised" && e.payload.subject)).toEqual(["factory"]);
+    expect(faultEvents(v(now - window + 1), now, timers)).toEqual([]);
   });
 
   test("stuck: not while halted, and ended by any event of the ticket after the raise", async () => {
@@ -531,18 +573,30 @@ describe("faultEvents", () => {
     const job = (state: string) => ({ ...w.state.jobs[1], id: 1, ticket_id: 1, state, created_seq: 1 }) as never;
     const raised = (over: Partial<Tables>) => faultEvents(tables(w, { tickets: [busy], ...over }), late, timers)
       .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
-    expect(raised({ jobs: [job("queued")], leased: true })).toEqual([]);
-    expect(raised({ jobs: [job("queued")], leased: false })).toEqual([
+    expect(raised({ jobs: [job("queued")], holders: [1] })).toEqual([]);
+    expect(raised({ jobs: [job("queued")], holders: [] })).toEqual([
       { kind: "FaultRaised", payload: { class: "stuck", subject: "T1", detail: { ticket: 1, phase: "build" } } },
     ]);
     // Another ticket's queued job does not hold back this one's; nor does its own job leased, or no job at all.
-    expect(raised({ jobs: [{ ...(job("queued") as object), id: 2, ticket_id: 2 } as never], leased: true })).toHaveLength(1);
-    expect(raised({ jobs: [], leased: true })).toHaveLength(1); // its own job leased (`jobs` holds the queued ones), no event for stuck_s
-    expect(raised({ jobs: [], leased: false })).toHaveLength(1);
+    expect(raised({ jobs: [{ ...(job("queued") as object), id: 2, ticket_id: 2 } as never], holders: [1] })).toHaveLength(1);
+    expect(raised({ jobs: [], holders: [1] })).toHaveLength(1); // its own job leased (`jobs` holds the queued ones), no event for stuck_s
+    expect(raised({ jobs: [], holders: [] })).toHaveLength(1);
     // An open stuck fault still ends on the ticket's next event, whatever the queue.
     const f = fault({ class: "stuck", raised_seq: 2 });
-    expect(faultEvents(tables(w, { tickets: [busy], jobs: [job("queued")], leased: true, faults: [f], lastEvent: () => ({ seq: 3, ts: 3000 }) }), 0, timers))
+    expect(faultEvents(tables(w, { tickets: [busy], jobs: [job("queued")], holders: [1], faults: [f], lastEvent: () => ({ seq: 3, ts: 3000 }) }), 0, timers))
       .toEqual([{ kind: "FaultResolved", payload: { fault: 1 } }]);
+  });
+
+  test("stuck: only a lease held by a runner that may take the queued job counts as the queue moving (#337)", async () => {
+    const w = await w0();
+    const late = timers.stuck_s * 1000 + 2000;
+    const busy = ticket(w, { phase: "build", lane: "devin" });
+    const job = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"] };
+    const raised = (holders: number[]) => faultEvents(tables(w, { tickets: [busy], jobs: [job], runners: [w.state.runners[1]!, devin], holders }), late, timers)
+      .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
+    expect(raised([1])).toHaveLength(1); // a factory runner's lease: nobody is taking the devin job
+    expect(raised([2])).toEqual([]);
   });
 
   test("model-account ends when that runner is no longer limited", async () => {
