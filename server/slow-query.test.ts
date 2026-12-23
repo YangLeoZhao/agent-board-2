@@ -5,6 +5,8 @@ import type { FaultRow } from "../core/types.ts";
 import { CONDITIONS, SLOW_QUERY_MS, SLOW_QUERY_ROWS, faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { owner } from "./owner.ts";
+import { exportSnapshot } from "./export.ts";
+import { MemoryBucket } from "./test/bucket.ts";
 import { durableSql, nodeSql, statementText, STATEMENT_MAX, timedSql, type DurableStorage, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { memory } from "./test/harness.ts";
@@ -163,6 +165,34 @@ describe("slow-query (#292)", () => {
     expect(raise({ ...calls, slowest_rows_read: SLOW_QUERY_ROWS }).map((k) => k.detail)).toEqual([{ rows_read: SLOW_QUERY_ROWS, statement: "SELECT * FROM events" }]);
     expect(faultAction({ class: "slow-query", detail: { rows_read: SLOW_QUERY_ROWS, statement: "SELECT * FROM events" } })).toContain(`read ${SLOW_QUERY_ROWS} rows: SELECT * FROM events.`);
     expect(CONDITIONS["slow-query"].raise({} as never, 0, {} as never)).toEqual([]); // no record yet
+  });
+
+  test("export's whole-table scans above SLOW_QUERY_ROWS raise no slow-query fault, while an ordinary statement still does (#282 item 17)", async () => {
+    const raw = nodeSql(new DatabaseSync(":memory:"));
+    let lastRows: number | null = null;
+    const counted: Sql = {
+      exec(q, p) {
+        const out = raw.exec(q, p);
+        lastRows = /^(SELECT COUNT\(\*\)|SELECT DISTINCT |SELECT \* FROM events$)/.test(q) ? SLOW_QUERY_ROWS : out.length;
+        return out;
+      },
+      iterate(q, p) {
+        lastRows = 1;
+        return raw.iterate(q, p);
+      },
+      transaction: (fn) => raw.transaction(fn),
+      rowsRead: () => lastRows,
+    };
+    const w = await new World(counted).start(1);
+    await w.alarm();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(w.factory.x.db, bucket, w.clock.now());
+    await w.alarm();
+    expect(slowFaults(w)).toEqual([]);
+    w.factory.x.db.exec("SELECT * FROM events");
+    await w.alarm();
+    expect(slowFaults(w)).toHaveLength(1);
+    expect(slowFaults(w)[0]!.detail).toEqual({ rows_read: SLOW_QUERY_ROWS, statement: "SELECT * FROM events" });
   });
 });
 

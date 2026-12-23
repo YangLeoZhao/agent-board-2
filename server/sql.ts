@@ -13,6 +13,8 @@ export interface Sql {
   transaction<R>(fn: () => R): R;
   // The rows SQLite read for the latest statement, where the platform counts them (a Durable Object's cursor).
   rowsRead?(): number | null;
+  // The same database, its calls exempt from the slow-query record: for known whole-table scans (#282 item 17).
+  unmeasured?(label: string): Sql;
 }
 
 export class ConstraintError extends Error {}
@@ -227,6 +229,7 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
     },
     transaction: (fn) => inner.transaction(fn),
     rowsRead: () => inner.rowsRead?.() ?? null,
+    unmeasured: () => inner,
   });
   return {
     ...view(null),

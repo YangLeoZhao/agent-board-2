@@ -274,16 +274,17 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
     const got = db.transaction(() => {
       const events = chunk(db, "events", first, size);
       if (events.rows === size && db.exec("SELECT 1 FROM events WHERE seq >= ? LIMIT 1", [first + size]).length > 0) return { events, last: null };
+      const scan = db.unmeasured?.("export whole-table scan") ?? db;
       const rest: Chunk[] = [];
       for (const t of tablesOf(db)) {
         if (t === "events") continue;
-        for (const b of db.exec(`SELECT DISTINCT (rowid - 1) / CAST(? AS INTEGER) AS b FROM ${t} ORDER BY b`, [size])) {
+        for (const b of scan.exec(`SELECT DISTINCT (rowid - 1) / CAST(? AS INTEGER) AS b FROM ${t} ORDER BY b`, [size])) {
           const c = chunk(db, t, (b.b as number) * size + 1, size);
           rest.push(held.has(chunkKey(c)) ? { ...c, body: "" } : c);
         }
       }
       const seq = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
-      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, db.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
+      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, scan.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
       const sequence = db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name") as unknown as Sequence[];
       return { events, last: { seq, migration: currentVersion(db), rest, rows, sequence } };
     });
