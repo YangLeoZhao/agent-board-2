@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { Factory } from "./do.ts";
 import { MANIFEST_KEY, dumpAll, exportSnapshot, historyBucket, restoreSnapshot, under, type Manifest, type ObjectBucket } from "./export.ts";
-import { stamp } from "./fresh.ts";
+import { freshStart, stamp } from "./fresh.ts";
 import { LATEST_MIGRATION, MIGRATIONS, verifySchema } from "./migrations.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
@@ -440,6 +440,20 @@ describe("nothing is lost, and nothing is half done", () => {
     expect((await going).join()).toMatch(/history moved/);
     expect(dump(w.db)).toBe(before);
     expect(w.ticket(3).title).toBe("late");
+  });
+
+  test("a call of the object's own still out after the archive is written: refused, and nothing changed", async () => {
+    const [w, b] = await history();
+    const phrase = await confirm(w);
+    const before = dump(w.db);
+    const line = "1 calls to GitHub or the alert channel are out: run it again in a minute";
+    let calls = 0;
+    const ctx = (busy: () => string[]) => ({ db: w.db, env: ENV, alerts: w.alerts, schema: SCHEMA, migrations: MIGRATIONS, bucket: b, busy });
+    expect(await refusalsOf(freshStart(ctx(() => (calls++, [line])), "owner:cli", phrase, w.clock.now()))).toEqual([line]);
+    expect(calls).toBe(1);
+    expect(dump(w.db)).toBe(before);
+    const done = await freshStart(ctx(() => []), "owner:cli", phrase, w.clock.now() + 1000); // the first archive's place is taken
+    expect(done.seq).toBe(1);
   });
 
   // A restart is the object dying at that point: what it wrote stays, the rest never happens.
