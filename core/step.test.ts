@@ -1613,6 +1613,20 @@ describe("a hard ticket (#368)", () => {
     expect(run.send("TicketEdited", { ticket: t, version: 3, title: "Add a thing", body: "Make it so.", hard: 1 as never }).rejected).toBe("invalid");
   });
 
+  test("flipping hard while a merge call is out is refused as merging, not unchanged", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    expect(run.ticket(t)).toMatchObject({ phase: "merging", hard: false });
+    const flip = { kind: "TicketEdited", payload: { ticket: t, version: 1, title: "Add a thing", body: "Make it so.", hard: true } } as const;
+    expect(run.send(flip.kind, flip.payload).rejected).toBe("not-enabled");
+    expect(ownerRefusal(flip, run.ticket(t), openLanes(Object.values(run.state.runners)))).toBe("merging");
+    expect(run.ticket(t)).toMatchObject({ phase: "merging", hard: false, version: 1 });
+  });
+
   test("a build job's and a review job's inputs carry the ticket's hard", () => {
     const run = new Run();
     const plain = run.create();
