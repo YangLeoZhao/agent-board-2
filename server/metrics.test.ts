@@ -209,6 +209,22 @@ test("a ticket whose first events are before the window brings its whole timelin
   expect(m.counts.merged).toBe(1);
 });
 
+test("a ticket merged or parked before the window is listed for a later event in it, but not counted", () => {
+  const start = TO - WINDOW_MS - 2 * H;
+  const late: Step = [180, "PrObserved", [], null]; // in the window
+  const merged = life(16, start, [...opened, ...toMerged(3), late]);
+  const parked = life(17, start, [
+    ...opened,
+    [3, "LeaseGranted", ["Lease"], null],
+    [10, "JobReported", ["Deliver", "BuildFail"], "parked", "budget-work"],
+    late,
+  ]);
+  const m = metrics([...merged, ...parked], TO);
+  expect(m.tickets.map((r) => r.id)).toEqual([16, 17]);
+  expect(m.counts).toEqual({ merged: 0, parked: {}, in_flight: 0 });
+  expect(m.merged.cycle.n).toBe(0);
+});
+
 test("a negative interval counts as zero, and the times still add up to the cycle time", () => {
   const es = life(9, T, [...opened, ...toMerged(3)]);
   const back = es.map((e) => (e.kind === "JobReported" && e.actions.includes("BuildPush") ? { ...e, ts: e.ts - 20 * M } : e));

@@ -545,4 +545,35 @@ describe("health-worker (issue #24, #145)", () => {
     });
     expect(gh.issues[1]!.labels).toEqual([HEALTH_ALERT_LABEL, "postmortem", HEALTH_RECOVERED_LABEL]);
   });
+
+  test("only the bot's own comments delay the next reminder; an owner comment after the due time does not", async () => {
+    const { gh, auth, getNow, advance } = await setup();
+    const stale = async () => Response.json({ tick_at: getNow() - DEFAULT_STALE_MS - 1_000 });
+    const cfg = {
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: stale,
+    };
+
+    const opened = await checkHealth(cfg);
+    expect(opened.action).toBe("opened");
+
+    // Reminder fell due at DEFAULT_REPEAT_S[0]; the owner commented 30s after that.
+    advance(DEFAULT_REPEAT_S[0]! * 1000 + 60_000);
+    gh.issues[0]!.comments.push({
+      id: 1,
+      body: "looking",
+      created_at: new Date(getNow() - 30_000).toISOString(),
+      user: { login: "YangLeoZhao" },
+    });
+
+    const reminded = await checkHealth(cfg);
+    expect(reminded.action).toBe("reminded");
+    expect(gh.issues[0]!.comments).toHaveLength(2);
+    expect(gh.issues[0]!.comments.at(-1)!.user.login).toBe("agent-board-reviewer[bot]");
+  });
 });
