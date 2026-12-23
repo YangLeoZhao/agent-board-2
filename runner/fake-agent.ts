@@ -22,6 +22,7 @@ interface Script {
   // entries and whether stdin is /dev/null; or its job files' contents.
   show?: "argv" | "env" | "job";
   dump_job?: { name: string; to: string }; // copy `../job/<name>` to `<to>`
+  keep_deleted_conflicts?: boolean; // read `conflicts` in `../job/context.json` and remove every `deleted by us` path
   pidfile?: string;
   child?: string; // start a process in the background, in the agent's group, that ignores SIGTERM, and write its pid here
   sleep_ms?: number;
@@ -77,6 +78,12 @@ if (script.child !== undefined) {
 if (script.sleep_ms !== undefined) await new Promise((r) => setTimeout(r, script.sleep_ms));
 while (script.wait_for !== undefined && !existsSync(script.wait_for)) await new Promise((r) => setTimeout(r, 10));
 
+if (script.keep_deleted_conflicts === true) {
+  const ctx = JSON.parse(readFileSync(join(job, "context.json"), "utf8")) as { conflicts?: { path: string; kind: string }[] };
+  for (const c of ctx.conflicts ?? []) {
+    if (c.kind === "deleted by us" && existsSync(c.path)) rmSync(c.path, { recursive: true });
+  }
+}
 if (script.dump_job !== undefined) {
   writeFileSync(script.dump_job.to, readFileSync(join(job, script.dump_job.name), "utf8"));
 }
