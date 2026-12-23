@@ -268,12 +268,18 @@ function lastSuccessfulResult(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
+// Terminal escape sequences (CSI, OSC ended by BEL or ST, other two-byte ESC
+// forms), then every control character except tab and newline.
+const TERMINAL_JUNK = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+
 function scrubbedTail(stdout: string, token: string): string | null {
-  const lines = stdout.split(/\r?\n/).filter((l) => l.length > 0);
+  const plain = stdout.replace(TERMINAL_JUNK, "");
+  const lines = plain.split("\n").filter((l) => l.length > 0);
   if (lines.length === 0) return null;
-  // Check the full untruncated stdout before slicing lines or line lengths so
-  // wrapped or truncated fragments of the model token cannot escape redaction.
-  if (holdsToken(stdout, token)) return "[redacted]";
+  // Check the full untruncated stdout, raw and stripped, before slicing lines or
+  // line lengths so wrapped, truncated or escape-split fragments of the model
+  // token cannot escape redaction.
+  if (holdsToken(stdout, token) || holdsToken(plain, token)) return "[redacted]";
   const safe = lines.slice(-TAIL_LINES).map((line) => {
     const cleaned = scrubSecrets(line, [token]);
     const bounded = cleaned.length > TAIL_LINE_MAX ? `${cleaned.slice(0, TAIL_LINE_MAX)}...` : cleaned;
