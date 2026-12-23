@@ -225,6 +225,17 @@ test("a CI log asked for with no signal of its own is given up when the job's le
   await expect(pulls.jobLog(1, { timeoutMs: 60_000 })).rejects.toThrow(/abort/);
 }, T);
 
+test("a CI log redirect to a data: URL is not followed, so it cannot supply the log text", async () => {
+  const github = createHttpServer((_req, res) => {
+    res.writeHead(302, { location: "data:text/plain,hello" });
+    res.end();
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void github.close());
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_x", new AbortController().signal, 5_000);
+  await expect(pulls.jobLog(1)).rejects.toMatchObject({ reason: "unavailable" });
+});
+
 test("GitHub is not called, or not answered, once the lease is lost", async () => {
   const seen: string[] = [];
   const lost = new AbortController();
