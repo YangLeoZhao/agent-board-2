@@ -1517,6 +1517,7 @@ describe("lanes and capabilities (#337)", () => {
     expect(create("devin").rejected).toBe("not-enabled");
     expect(ownerRefusal({ kind: "TicketCreated", payload: { title: "A", body: "b", lane: "devin" } }, null, openLanes(Object.values(run.state.runners)))).toBe("lane");
     expect(create("Devin").rejected).toBe("invalid");
+    expect(run.send("TicketCreated", { title: "A", body: "b", lane: null as never }).rejected).toBe("invalid");
     expect(run.send("RunnerRegistered", { name: "devin", token_hash: hash(2), can: ["build:devin"] }).rejected).toBeNull();
     expect(Object.values(run.state.runners).find((r) => r.name === "devin")?.can).toEqual(["build:devin"]);
     expect(create("devin").rejected).toBeNull();

@@ -1,7 +1,7 @@
 // scripts/factory against a local HTTP server that records what it is sent.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -140,6 +140,34 @@ describe("runner-add", () => {
   test("--can is repeatable or comma-separated, and sent only when given", async () => {
     await run(["runner-add", "devin", join(dir, "d.credential"), "--can", "build:devin,build:claude", "--can", "review"]);
     expect(JSON.parse(seen[0]!.body).can).toEqual(["build:devin", "build:claude", "review"]);
+  });
+
+  // A flag dropped silently would register the default capabilities, review included (#337).
+  test.each([
+    [["runner-add", "r", "CRED", "--can", ""]],
+    [["runner-add", "r", "CRED", "--can", ","]],
+    [["runner-add", "r", "CRED", "--can", "review,"]],
+    [["runner-add", "r", "CRED", "--can"]],
+    [["runner-add", "r", "CRED", "--can=review"]],
+    [["runner-add", "r", "CRED", "--cap", "review"]],
+    [["runner-add", "r", "CRED", "extra"]],
+    [["runner-add", "r", "CRED", "--lane", "devin"]],
+    [["create", "T", "-", "--lane", ""]],
+    [["create", "T", "-", "--lane"]],
+    [["create", "T", "-", "--lane=devin"]],
+    [["create", "T", "-", "--lane", "devin", "--lane", "claude"]],
+    [["create", "T", "-", "--lane", "devin,claude"]],
+    [["create", "T", "-", "--can", "review"]],
+    [["edit", "3", "1", "T", "-", "--lane", ""]],
+    [["edit", "3", "1", "T", "-", "extra"]],
+    [["approve", "3", "abc", "--lane", "devin"]],
+  ])("%j is refused: exit 2, nothing sent, no credential made", async (args) => {
+    const file = join(dir, "refused.credential");
+    const r = await run(args.map((a) => (a === "CRED" ? file : a)));
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/usage:/);
+    expect(seen).toEqual([]);
+    expect(existsSync(file)).toBe(false);
   });
 
   test("run again, sends the hash of the credential already in the file", async () => {

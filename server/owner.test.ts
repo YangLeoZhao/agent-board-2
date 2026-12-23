@@ -242,20 +242,25 @@ describe("commands that are taken", () => {
     expect(w.state.runners[2]!.enabled).toBe(false);
   });
 
-  test("a lane exists once a runner may build it: refused before with why lane, then created and edited; GET /factory shows can (#337)", async () => {
+  test("a lane exists once a runner may build it: refused with why lane while none may; until capabilities are enforced a runner gets only the default ones (#337)", async () => {
     const w = await world();
     expect(await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "devin" } })).toEqual({
       status: 409, body: { seq: lastEvent(w).seq, rejected: "not-enabled", why: "lane" },
     });
     expect((await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "Devin!" } })).status).toBe(400);
-    expect((await call(w, "POST", "/runners", { body: { name: "devin", token_hash: "a".repeat(64), can: [] } })).status).toBe(400);
-    expect((await call(w, "POST", "/runners", { body: { name: "devin", token_hash: "a".repeat(64), can: ["build:devin"] } })).status).toBe(200);
-    const r = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "devin" } });
-    expect(r.status).toBe(200);
-    expect(w.ticket(r.body.ticket)).toMatchObject({ lane: "devin", spec_hash: specHash("A", "b", "devin") });
-    expect((await call(w, "PUT", `/tickets/${r.body.ticket}`, { body: { version: 1, title: "A", body: "b", lane: "factory" } })).status).toBe(200);
+    expect((await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: null } })).status).toBe(400);
+    const events = w.events().length;
+    for (const can of [["build:devin"], ["review"], ["build:factory", "review", "build:devin"]]) {
+      expect(await call(w, "POST", "/runners", { body: { name: "devin", token_hash: "a".repeat(64), can } })).toEqual({
+        status: 400, body: { error: "capabilities are not enforced yet (#337): a runner may only be given build:factory, review" },
+      });
+    }
+    for (const can of [[], ["review", "review"]]) expect((await call(w, "POST", "/runners", { body: { name: "devin", token_hash: "a".repeat(64), can } })).status).toBe(400);
+    expect(w.events()).toHaveLength(events);
+    expect((await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: "a".repeat(64), can: ["review", "build:factory"] } })).status).toBe(200);
+    const r = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "factory" } });
     expect(w.ticket(r.body.ticket)).toMatchObject({ lane: "factory", spec_hash: specHash("A", "b") });
-    expect((await call(w, "GET", "/factory")).body.runners.map((x: { can: string[] }) => x.can)).toEqual([["build:factory", "review"], ["build:devin"]]);
+    expect((await call(w, "GET", "/factory")).body.runners.map((x: { can: string[] }) => x.can)).toEqual([["build:factory", "review"], ["review", "build:factory"]]);
   });
 
   test("a runner is refused for a name or a credential already registered, or a hash that is not SHA-256 hex", async () => {

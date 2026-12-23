@@ -832,7 +832,7 @@ function apply(c: Ctx): void {
     case "TicketCreated": {
       const id = c.next.ticket++;
       const { title, body, lane = DEFAULT_LANE } = e.payload;
-      need(LANE.test(lane), "invalid");
+      need(typeof lane === "string" && LANE.test(lane), "invalid");
       need(openLanes(Object.values(c.runners)).has(lane));
       c.tickets[id] = {
         id, title, body, lane, spec_hash: specHash(title, body, lane), version: 1, created_seq: e.seq, archived: false,
@@ -850,7 +850,7 @@ function apply(c: Ctx): void {
     case "TicketEdited": {
       const t = c.ticket(e.payload.ticket);
       const { version, title, body, lane = t.lane } = e.payload;
-      need(LANE.test(lane), "invalid");
+      need(typeof lane === "string" && LANE.test(lane), "invalid");
       need(version === t.version && specHash(title, body, lane) !== t.spec_hash);
       need(openLanes(Object.values(c.runners)).has(lane));
       need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane } }));

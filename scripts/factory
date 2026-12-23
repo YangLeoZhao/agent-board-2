@@ -33,7 +33,7 @@ function credential(file) {
 
 // --lane and --can, taken out of the arguments; sent only when given.
 const flags = { lane: [], can: [] };
-const lane = () => (flags.lane.length === 0 ? {} : { lane: flags.lane.at(-1) });
+const lane = () => (flags.lane.length === 0 ? {} : { lane: flags.lane[0] });
 const COMMANDS = {
   get: (path) => ["GET", path],
   create: (title, file) => ["POST", "tickets", { title, body: text(file), ...lane() }],
@@ -190,15 +190,26 @@ async function diagnose(call, id) {
 }
 
 const [name, ...given] = process.argv.slice(2);
+// Options are refused unless exactly right, before anything is sent or written: a capability or
+// lane silently dropped would register the default (#337).
+const FLAG_ON = { lane: ["create", "edit"], can: ["runner-add"] };
+const usage = (why) => (console.error(`${why}\n${USAGE}`), process.exit(2));
 const args = [];
 for (let i = 0; i < given.length; i++) {
+  if (!given[i].startsWith("--")) { args.push(given[i]); continue; }
   const f = /^--(lane|can)$/.exec(given[i]);
-  if (f === null || i + 1 >= given.length) args.push(given[i]);
-  else flags[f[1]].push(...given[++i].split(",").filter((x) => x !== ""));
+  if (f === null) usage(`unknown option ${given[i]} (write --lane <lane> or --can <list>, not --flag=value)`);
+  if (!FLAG_ON[f[1]].includes(name)) usage(`--${f[1]} is only for ${FLAG_ON[f[1]].join(" and ")}`);
+  const value = given[++i];
+  const pieces = value === undefined ? [] : value.split(",");
+  if (pieces.length === 0 || pieces.some((x) => x.trim() === "")) usage(`--${f[1]} needs a value, with no empty item`);
+  if (f[1] === "lane" && (pieces.length > 1 || flags.lane.length > 0)) usage("--lane takes one lane, once");
+  flags[f[1]].push(...pieces);
 }
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
+if (command !== undefined && name !== "halt" && args.length > command.length) usage(`too many arguments for ${name}`);
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
   process.exit(2);
