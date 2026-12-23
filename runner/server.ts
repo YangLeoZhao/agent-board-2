@@ -74,10 +74,11 @@ export class HttpServer implements Server {
             runner_protocol?: unknown;
             server_protocol?: unknown;
           };
+          const conflict = typeof b.error === "string" ? b.error : "conflict";
           if (res.status === 409 && typeof b.runner_config_hash === "string" && typeof b.server_config_hash === "string") {
-            reason = `${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_config_hash} server=${b.server_config_hash}`;
+            reason = `${conflict}: runner=${b.runner_config_hash} server=${b.server_config_hash}`;
           } else if (res.status === 409 && typeof b.server_protocol === "number") {
-            reason = `${typeof b.error === "string" ? b.error : "conflict"}: runner=${b.runner_protocol ?? "unknown"} server=${b.server_protocol}`;
+            reason = `${conflict}: runner=${b.runner_protocol ?? "unknown"} server=${b.server_protocol}`;
           } else if (typeof b.error === "string") {
             reason = b.error;
           }
