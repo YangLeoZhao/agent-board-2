@@ -39,6 +39,8 @@ export const EXPORT_VERIFY_MS = 86_400_000;
 
 // What a slow call of the owner's read-only query is shown as, in place of its text (#292).
 export const OWNER_QUERY = "the owner's read-only query (POST /factory/sql)";
+// What the export's whole-table reads are shown as (export.ts `scan`): timed, never a slow-query fault.
+export const EXPORT_SCAN = "the export's whole-table reads (COUNT and DISTINCT)";
 
 export interface Wiring {
   readonly github: GitHubPort;
@@ -450,7 +452,7 @@ export class Factory {
     this.spawn(async () => {
       try {
         const all = this.verifiedAt === null || now - this.verifiedAt >= EXPORT_VERIFY_MS;
-        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all, this.commit);
+        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all, this.commit, this.calls.exempt(EXPORT_SCAN));
         if (done.verified) this.verifiedAt = this.now();
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
