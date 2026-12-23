@@ -11,7 +11,9 @@ import { unverifiedSince } from "./observer.ts";
 import { init, rebuild } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
+import { owner } from "./owner.ts";
 import { RunnerApi, leasedMain } from "./runner-api.ts";
+import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { ENV, World, credential } from "./test/world.ts";
 
 // A database that keeps each statement it is given.
@@ -344,4 +346,23 @@ test("the lease lookup reads only its ticket's events, and the fingerprint histo
   };
   expect(unverifiedSince(counted, 7, 0)).toBe(6999);
   expect(rows).toBe(3);
+});
+
+// The page boundary of `GET /tickets/:id` (#100): a history that exactly fills the page has nothing older.
+test("a ticket whose events exactly fill the page reports no older events", async () => {
+  const w = await new World().start(1);
+  const ticket = await w.create();
+  const auth = await ownerAuth(async () => []);
+  const read = async (n: number) => {
+    const res = await owner(w.factory, auth, new Request(`http://factory/tickets/${ticket}?events=${n}`, {
+      headers: { authorization: `Bearer ${OWNER_TOKEN}` },
+    }));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { events: unknown[]; has_older_events: boolean };
+    return [body.events.length, body.has_older_events];
+  };
+  expect(await read(1)).toEqual([1, false]);
+  await w.send("TicketEdited", { ticket, version: 1, title: "x", body: "" });
+  expect(await read(1)).toEqual([1, true]);
+  expect(await read(2)).toEqual([2, false]);
 });
