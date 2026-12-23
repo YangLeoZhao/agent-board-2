@@ -45,6 +45,7 @@ export class FakeDevin {
   createDrops = 0; // creates that make the session, then answer 502
   failListsAfterCreate: number[] = []; // statuses for the session-list reads that follow a create
   hideCreatedReads = 0; // session-list reads after a create that do not yet show the created sessions
+  listPages = 1; // pages the session list answers; the sessions are on the first
   deleteConflicts = 0; // DELETEs answered 409 first
   creates = 0; // create requests, failed ones included
   private step = 0;
@@ -100,7 +101,10 @@ export class FakeDevin {
       if (fail !== undefined) return send(fail, { title: "failed", status: fail });
       const hide = this.creates > 0 && this.hideCreatedReads > 0 && this.hideCreatedReads-- > 0;
       const tag = u.searchParams.get("tags");
-      return send(200, { items: [...this.sessions.values()].filter((s) => (tag === null || s.tags.includes(tag)) && !(hide && /^devin-\d+$/.test(s.session_id))), has_next_page: false, end_cursor: null });
+      const page = Number(u.searchParams.get("after") ?? 0);
+      const items = page > 0 ? [] : [...this.sessions.values()].filter((s) => (tag === null || s.tags.includes(tag)) && !(hide && /^devin-\d+$/.test(s.session_id)));
+      const more = page + 1 < this.listPages;
+      return send(200, { items, has_next_page: more, end_cursor: more ? String(page + 1) : null });
     }
     const s = this.sessions.get(rest[0]!);
     if (s === undefined) return send(404);
