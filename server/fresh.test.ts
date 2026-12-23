@@ -140,6 +140,34 @@ describe("it refuses unless the factory is halted and idle, and the owner typed 
     expect(JSON.stringify([...b.objects])).toBe(objects); // not even the final export
   });
 
+  test("an alert issue that cannot be read from GitHub", async () => {
+    const [w, b] = await history();
+    await w.send("FaultRaised", { class: "stuck", subject: "T2", detail: {} }, "timer");
+    await w.alarm(); // its first alert opens an issue
+    await w.send("FaultAcked", { fault: w.db.exec("SELECT id FROM faults")[0]!.id as number });
+    w.alerts.issues.get("ALERT: stuck T2")!.open = false;
+    w.alerts.isClosed = async () => { throw new Error("GitHub is down"); };
+    const before = dump(w.db);
+    const objects = JSON.stringify([...b.objects]);
+    const why = await refusals(w);
+    expect(why).toHaveLength(1);
+    expect(why[0]).toMatch(/^alert issue #\d+ \(fault \d+\) could not be read: try again$/);
+    expect(dump(w.db)).toBe(before);
+    expect(JSON.stringify([...b.objects])).toBe(objects);
+  });
+
+  test("an archive place that already holds objects; once emptied, it goes ahead", async () => {
+    const [w, b] = await history();
+    const { last_seq } = await w.factory.freshPlan();
+    const prefix = `archive/${stamp(w.clock.now())}-seq${last_seq}/`;
+    b.objects.set(`${prefix}x`, "there already");
+    const before = dump(w.db);
+    expect(await refusals(w)).toEqual([`${prefix} already holds objects: wait a second and run it again`]);
+    expect(dump(w.db)).toBe(before);
+    b.objects.delete(`${prefix}x`);
+    expect(await fresh(w)).toMatchObject({ archive: prefix });
+  });
+
   test("without an export bucket: nothing could be archived", async () => {
     const [w] = await history(null);
     expect(await refusals(w)).toEqual(["no export bucket is bound: the old history could not be archived"]);
