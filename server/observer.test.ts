@@ -60,4 +60,16 @@ describe("Observer", () => {
     o.start(10 as Ts, () => {});
     expect(o.dueAt({ id: 99, observe_due: 1000, effect_id: null } as TicketRow)).toBe(1000);
   });
+
+  test("a CI run recorded on the ticket's row counts as started for an observer that has read nothing (a restart)", async () => {
+    const w = await new World().start();
+    const id = await w.create();
+    await w.approve(id);
+    await w.lease(id);
+    await w.push(id);
+    const o = new Observer(w.factory.x);
+    const t = w.ticket(id);
+    expect(o.ciStarted({ ...t, ci_seen: null })).toBe(false);
+    expect(o.ciStarted({ ...t, ci_seen: [7] })).toBe(true);
+  });
 });
