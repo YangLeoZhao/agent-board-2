@@ -240,6 +240,22 @@ test("a negative interval counts as zero, and the times still add up to the cycl
   expect(m.tickets[0]!.time.ci).toBe(40 * M);
 });
 
+test("an owner's edit before the merge makes it attended; an edit after the merge does not", () => {
+  const edited = life(19, T, [
+    [0, "TicketCreated", [], "idle"],
+    [1, "TicketEdited", [], null],
+    [2, "Approved", ["Approve"], "build"],
+    ...toMerged(3),
+  ]);
+  const later = life(20, T, [...opened, ...toMerged(2), [60, "TicketEdited", [], null]]);
+  const es = [...edited, ...later];
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.counts.merged).toBe(2);
+  expect(m.totals.unattended_merges).toBe(1);
+  expect(metrics(edited, TO).totals.unattended_merges).toBe(0);
+});
+
 test("an empty window", () => {
   expect(metrics([], TO)).toEqual({
     window: { from: TO - WINDOW_MS, to: TO },
