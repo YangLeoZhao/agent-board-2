@@ -2,8 +2,8 @@
 // starts when the Mac boots, before and without anyone logging in, and launchd starts it
 // again whenever it exits (KeepAlive). It holds no secret: the runner reads its
 // credential and the model token from the files runner.json names (runner/main.ts).
-//   node runner/launchd.ts --user U --home H --node N --repo R --runner-json J --log L
-// prints the plist; scripts/runner-service/install.sh writes it to /Library/LaunchDaemons.
+//   node runner/launchd.ts --user U --home H --node N --repo R --runner-json J --log L [--name N]
+// prints the plist (--name: a second runner on the same Mac, labelled LABEL-N); scripts/runner-service/install.sh writes it to /Library/LaunchDaemons.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +22,7 @@ export interface Params {
   readonly runnerJson: string;
   readonly log: string;
   readonly worker?: "runner" | "devin";
+  readonly name?: string;
 }
 
 const TEMPLATE = readFileSync(new URL("launchd/runner.plist", import.meta.url), "utf8");
@@ -34,7 +35,8 @@ export function plist(p: Params): string {
     if (field !== "user" && !/^\/[\w./ -]*$/.test(v)) throw new Error(`--${field.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}: must be an absolute path: ${v}`);
   }
   const devin = p.worker === "devin";
-  const vars: Record<string, string> = { LABEL: devin ? DEVIN_LABEL : LABEL, PROGRAM: devin ? "runner/devin-main.ts" : "runner/main.ts", PATH, ...Object.fromEntries(Object.entries(KEYS).map(([k, f]) => [k, p[f]])) };
+  if (p.name !== undefined && (devin || !/^[a-z][a-z0-9-]{0,31}$/.test(p.name) || p.name === "devin")) throw new Error(`--name: a runner's name, [a-z][a-z0-9-]{0,31}, not devin, without --worker devin: ${p.name}`);
+  const vars: Record<string, string> = { LABEL: devin ? DEVIN_LABEL : p.name !== undefined ? `${LABEL}-${p.name}` : LABEL, PROGRAM: devin ? "runner/devin-main.ts" : "runner/main.ts", PATH, ...Object.fromEntries(Object.entries(KEYS).map(([k, f]) => [k, p[f]])) };
   return TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
     if (!(k in vars)) throw new Error(`runner/launchd/runner.plist: no value for {{${k}}}`);
     return vars[k]!.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -50,6 +52,11 @@ export function parseArgs(args: readonly string[]): Params {
     if (args[w + 1] !== "runner" && args[w + 1] !== "devin") throw new Error("--worker: runner or devin");
     out.worker = args[w + 1] as "runner" | "devin";
     args = [...args.slice(0, w), ...args.slice(w + 2)];
+  }
+  const n = args.indexOf("--name");
+  if (n >= 0) {
+    out.name = args[n + 1] ?? "";
+    args = [...args.slice(0, n), ...args.slice(n + 2)];
   }
   for (let i = 0; i < args.length; i += 2) {
     const f = FLAGS[args[i] as keyof typeof FLAGS];

@@ -18,10 +18,11 @@ import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V7_SCHEMA = SCHEMA
+const V8_SCHEMA = SCHEMA.replace("  hard          INTEGER NOT NULL DEFAULT 0,\n", "");
+const V7_SCHEMA = V8_SCHEMA
   .replace("  lane          TEXT NOT NULL DEFAULT 'factory',\n", "")
   .replace(`  version       TEXT,\n  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n`, "  version       TEXT\n");
 const V6_SCHEMA = V7_SCHEMA.replaceAll(FAULT_CLASSES_7, FAULT_CLASSES_6);
@@ -574,11 +575,24 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.exec("INSERT INTO runners (name, token_hash) VALUES ('mac', ?)", ["h".repeat(64)]);
     db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('t', 'b', ?, 1, 1)", ["s".repeat(64)]);
 
-    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    await makeFactory(db, V8_SCHEMA, MIGRATIONS.filter((m) => m.version <= 8)).start();
     expect(currentVersion(db)).toBe(8);
-    expect(LATEST_MIGRATION).toBe(8);
     expect(db.exec("SELECT lane FROM tickets")).toEqual([{ lane: "factory" }]);
     expect(db.exec("SELECT can FROM runners")).toEqual([{ can: '["build:factory","review"]' }]);
+    verifySchema(db, V8_SCHEMA);
+  });
+
+  test("migration 9 upgrades a v8 database: its tickets are not hard (#368)", async () => {
+    expect(V8_SCHEMA).not.toBe(SCHEMA);
+    expect(V8_SCHEMA).not.toMatch(/^ {2}hard +INTEGER/m);
+    const db = memory();
+    await makeFactory(db, V8_SCHEMA, MIGRATIONS.filter((m) => m.version <= 8)).start();
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('t', 'b', ?, 1, 1)", ["s".repeat(64)]);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(9);
+    expect(LATEST_MIGRATION).toBe(9);
+    expect(db.exec("SELECT hard FROM tickets")).toEqual([{ hard: 0 }]);
     verifySchema(db, SCHEMA);
   });
 });

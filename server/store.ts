@@ -35,7 +35,7 @@ export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "eff
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
   factory: ["halted"],
-  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned"],
+  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned", "hard"],
   jobs: [],
   runners: ["enabled", "limited"],
   events: [],

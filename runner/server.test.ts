@@ -155,6 +155,8 @@ describe("parseLeaseGrant", () => {
     ["inputs.pr_number", 57],
     ["inputs.ticket.title", ""],
     ["inputs.ticket.body", ""],
+    ["inputs.ticket.hard", true], // absent in grant(): a job made before #368
+    ["inputs.ticket.hard", false],
     ["inputs.context", { cause: "conflict", main_sha: SHA }],
     ["inputs.context", { cause: "ci-failed", sha: SHA, runs: [1] }],
     ["inputs.branch", "factory/T12-2"],

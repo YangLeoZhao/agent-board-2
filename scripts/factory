@@ -13,7 +13,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const USAGE = `usage: scripts/factory <command>
   get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
-  create <title> <body-file|->        edit <id> <version> <title> <body-file|->   both take [--lane <lane>]
+  create <title> <body-file|->        edit <id> <version> <title> <body-file|->   both take [--lane <lane>] [--hard true|false]
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume      (a note may not start with --)
@@ -34,9 +34,9 @@ function credential(file) {
   return createHash("sha256").update(readFileSync(file, "utf8").trim()).digest("hex");
 }
 
-// --lane and --can, taken out of the arguments; sent only when given.
-const flags = { lane: [], can: [] };
-const lane = () => (flags.lane.length === 0 ? {} : { lane: flags.lane[0] });
+// --lane, --hard and --can, taken out of the arguments; sent only when given.
+const flags = { lane: [], hard: [], can: [] };
+const lane = () => ({ ...(flags.lane.length === 0 ? {} : { lane: flags.lane[0] }), ...(flags.hard.length === 0 ? {} : { hard: flags.hard[0] === "true" }) });
 const COMMANDS = {
   get: (path) => ["GET", path],
   create: (title, file) => ["POST", "tickets", { title, body: text(file), ...lane() }],
@@ -195,21 +195,22 @@ async function diagnose(call, id) {
 const [name, ...given] = process.argv.slice(2);
 // Options are refused unless exactly right, before anything is sent or written: a capability or
 // lane silently dropped would register the default (#337).
-const FLAG_ON = { lane: ["create", "edit"], can: ["runner-add"] };
+const FLAG_ON = { lane: ["create", "edit"], hard: ["create", "edit"], can: ["runner-add"] };
+const GRAMMAR = { lane: [/^[a-z][a-z0-9-]{0,31}$/, "a lane"], hard: [/^(true|false)$/, "true or false"], can: [/^(review|build:[a-z][a-z0-9-]{0,31})$/, "review or build:<lane>"] };
 const usage = (why) => (console.error(`${why}\n${USAGE}`), process.exit(2));
 const args = [];
 for (let i = 0; i < given.length; i++) {
   if (!given[i].startsWith("--")) { args.push(given[i]); continue; }
-  const f = /^--(lane|can)$/.exec(given[i]);
-  if (f === null) usage(`unknown option ${given[i]} (write --lane <lane> or --can <list>, not --flag=value)`);
+  const f = /^--(lane|hard|can)$/.exec(given[i]);
+  if (f === null) usage(`unknown option ${given[i]} (write --lane <lane>, --hard true|false or --can <list>, not --flag=value)`);
   if (!FLAG_ON[f[1]].includes(name)) usage(`--${f[1]} is only for ${FLAG_ON[f[1]].join(" and ")}`);
   const value = given[++i];
   if (value === undefined || value.startsWith("--")) usage(`--${f[1]} needs a value`);
   const pieces = value.split(",").map((x) => x.trim());
-  const grammar = f[1] === "lane" ? /^[a-z][a-z0-9-]{0,31}$/ : /^(review|build:[a-z][a-z0-9-]{0,31})$/;
+  const [grammar, what] = GRAMMAR[f[1]];
   const bad = pieces.find((x) => !grammar.test(x));
-  if (bad !== undefined) usage(`--${f[1]}: "${bad}" is not ${f[1] === "lane" ? "a lane" : "review or build:<lane>"}`);
-  if (f[1] === "lane" && (pieces.length > 1 || flags.lane.length > 0)) usage("--lane takes one lane, once");
+  if (bad !== undefined) usage(`--${f[1]}: "${bad}" is not ${what}`);
+  if (f[1] !== "can" && (pieces.length > 1 || flags[f[1]].length > 0)) usage(`--${f[1]} takes one value, once`);
   if (f[1] === "can" && new Set([...flags.can, ...pieces]).size !== flags.can.length + pieces.length) usage("--can names a capability twice");
   flags[f[1]].push(...pieces);
 }

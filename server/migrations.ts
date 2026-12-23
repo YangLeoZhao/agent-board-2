@@ -103,6 +103,11 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE runners ADD COLUMN can TEXT NOT NULL DEFAULT '["build:factory","review"]'`,
     ],
   },
+  {
+    version: 9,
+    description: "tickets.hard: its author's mark, carried in every job's inputs (#368)",
+    statements: ["ALTER TABLE tickets ADD COLUMN hard INTEGER NOT NULL DEFAULT 0"],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

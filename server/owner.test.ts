@@ -259,6 +259,18 @@ describe("commands that are taken", () => {
     expect((await call(w, "GET", "/factory")).body.runners.map((x: { can: string[] }) => x.can)).toEqual([["build:factory", "review"], ["build:devin"]]);
   });
 
+  test("a ticket may be marked hard on create and edit, only with true or false; GET /tickets shows it (#368)", async () => {
+    const w = await world();
+    for (const hard of ["yes", 1, null]) expect((await call(w, "POST", "/tickets", { body: { title: "A", body: "b", hard } })).status).toBe(400);
+    const r = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", hard: true } });
+    expect(r.status).toBe(200);
+    expect(w.ticket(r.body.ticket)).toMatchObject({ hard: true, spec_hash: specHash("A", "b", "factory", true) });
+    expect((await call(w, "GET", "/tickets")).body.tickets.find((x: { id: number }) => x.id === r.body.ticket)).toMatchObject({ hard: true });
+    expect((await call(w, "PUT", `/tickets/${r.body.ticket}`, { body: { version: 1, title: "A", body: "b", hard: "no" } })).status).toBe(400);
+    expect((await call(w, "PUT", `/tickets/${r.body.ticket}`, { body: { version: 1, title: "A", body: "b", hard: false } })).status).toBe(200);
+    expect(w.ticket(r.body.ticket)).toMatchObject({ hard: false, spec_hash: specHash("A", "b") });
+  });
+
   test("a runner is refused for a name or a credential already registered, or a hash that is not SHA-256 hex", async () => {
     const w = await world();
     for (const body of [

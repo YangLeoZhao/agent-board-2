@@ -94,6 +94,7 @@ CREATE TABLE tickets (
   merge_sha     TEXT,
   merge_rec     TEXT,
   lane          TEXT NOT NULL DEFAULT 'factory',
+  hard          INTEGER NOT NULL DEFAULT 0,
 
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),
