@@ -43,6 +43,7 @@ export class FakeDevin {
   glitches: { status: number; body: string }[] = []; // answers to the next session reads, in place of the session
   createFails: number[] = []; // statuses for the next creates
   createDrops = 0; // creates that make the session, then answer 502
+  failListsAfterCreate: number[] = []; // statuses for the session-list reads that follow a create
   deleteConflicts = 0; // DELETEs answered 409 first
   creates = 0; // create requests, failed ones included
   private step = 0;
@@ -94,6 +95,8 @@ export class FakeDevin {
       return send(200, { ...this.sessions.get(id), url: `https://app.devin.ai/sessions/${id}` });
     }
     if (rest.length === 0 && req.method === "GET") {
+      const fail = this.creates > 0 ? this.failListsAfterCreate.shift() : undefined;
+      if (fail !== undefined) return send(fail, { title: "failed", status: fail });
       const tag = u.searchParams.get("tags");
       return send(200, { items: [...this.sessions.values()].filter((s) => tag === null || s.tags.includes(tag)), has_next_page: false, end_cursor: null });
     }

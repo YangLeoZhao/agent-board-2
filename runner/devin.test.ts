@@ -334,6 +334,36 @@ test("a create that makes the session but loses the answer: the session is adopt
   expect(s.w.log.some((l) => l.includes("made session devin-1: adopted"))).toBe(true);
 });
 
+test("a lost create answer and a failed reconciliation read: no second create while the state is unknown, one session", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.devin.failListsAfterCreate = [500];
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.failListsAfterCreate).toEqual([]); // the first read after the create failed
+  expect(s.devin.creates).toBe(1);
+  expect(s.devin.sessions.size).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+});
+
+for (const [name, fails, step, note] of [
+  ["keeps failing: the environment's failure, state unknown, no second create", [500, 503, 502], "clone", "clone: the state of the job's Devin session is unknown"],
+  ["is refused: the account's failure, no second create", [403], "account", "account: Devin GET sessions: 403"],
+] as const) {
+  test(`after a lost create answer the reconciliation read ${name}`, { timeout: T }, async () => {
+    const s = await stand([finished()]);
+    s.devin.createDrops = 1;
+    s.devin.failListsAfterCreate = [...fails];
+    s.w.grant("build", {});
+    await run(s);
+    expect(s.devin.creates).toBe(1);
+    expect(s.devin.sessions.size).toBe(1);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: step });
+    expect(result(s).note).toMatch(new RegExp(`^${note.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    expect(s.w.head(SCRATCH)).toBeNull();
+  });
+}
+
 test("the conflict-marker size comes from git's attributes, as the runner reads it", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "doc.txt": "x\n<<<<<<<<<<<< ours\ny\n" } }]);
   const b = s.w.commit(BRANCH, { ".gitattributes": "doc.txt conflict-marker-size=12\n" }, "ticket");

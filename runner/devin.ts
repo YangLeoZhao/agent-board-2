@@ -440,25 +440,54 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
 const CREATE_TRIES = 3;
 const END_TRIES = 5;
 
-// A busy API (429, 5xx) or an answer lost may have created the session, so
-// before a paid create is tried again, a live session already tagged for this
-// job is adopted: never two sessions for one job. Any failure to create is the
-// environment's (`clone`, never the ticket's work budget) unless the API
-// refuses the key or the account (`account`).
+// A busy API (429, 5xx) or an answer lost may have created the session. So
+// after any failed create, nothing is created again until a SUCCESSFUL read of
+// this adapter's sessions shows none live for the job, read again just before
+// the repeat; a live one is adopted (extras ended): never two sessions for one
+// job. A read that keeps failing leaves the state unknown: the job fails as the
+// environment's (`clone`, never the ticket's work budget), and the sweep at the
+// next job or start ends any session it made. The API refusing the key or the
+// account, on the create or the read, is `account`.
 async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l: string) => void, body: object): Promise<DevinSession> {
   for (let i = 1; ; i++) {
+    let failure: unknown;
     try {
       return await d.devin.create(body);
     } catch (e) {
+      failure = e;
+    }
+    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) throw new Failed("account", failure);
+    const answered = failure instanceof DevinApiError ? failure.status : "nothing";
+    const found = await jobSession(d, tag, job);
+    if (found !== null) {
+      say(`Devin: the create answered ${answered}, but made session ${found.session_id}: adopted`);
+      return found;
+    }
+    const again = !(failure instanceof DevinApiError) || failure.status === 429 || failure.status >= 500;
+    if (!again || i >= CREATE_TRIES) throw new Failed("clone", failure);
+    await sleep(d.pollMs ?? POLL_MS, d.signal);
+    if (d.signal.aborted) throw new LeaseLost();
+    const late = await jobSession(d, tag, job);
+    if (late !== null) {
+      say(`Devin: the create answered ${answered}, but made session ${late.session_id}: adopted`);
+      return late;
+    }
+  }
+}
+
+const LIST_TRIES = 3;
+
+// The live session of this adapter tagged for the job, or null, read
+// successfully; extras are ended. Throws when the read cannot be made.
+async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<DevinSession | null> {
+  for (let i = 1; ; i++) {
+    try {
+      const mine = (await d.devin.list(tag)).filter((s) => s.tags.includes(job) && !ENDED.has(s.status));
+      for (const extra of mine.slice(1)) await d.devin.end(extra.session_id).catch(() => {});
+      return mine[0] ?? null;
+    } catch (e) {
       if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", e);
-      const mine = (await d.devin.list(tag).catch(() => [])).filter((s) => s.tags.includes(job) && !ENDED.has(s.status));
-      if (mine.length > 0) {
-        for (const extra of mine.slice(1)) await d.devin.end(extra.session_id).catch(() => {});
-        say(`Devin: the create answered ${e instanceof DevinApiError ? e.status : "nothing"}, but made session ${mine[0]!.session_id}: adopted`);
-        return mine[0]!;
-      }
-      const again = !(e instanceof DevinApiError) || e.status === 429 || e.status >= 500;
-      if (!again || i >= CREATE_TRIES) throw new Failed("clone", e);
+      if (i >= LIST_TRIES) throw new Failed("clone", "the state of the job's Devin session is unknown");
       await sleep(d.pollMs ?? POLL_MS, d.signal);
       if (d.signal.aborted) throw new LeaseLost();
     }
