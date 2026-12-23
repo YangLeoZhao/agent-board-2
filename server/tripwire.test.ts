@@ -3,6 +3,7 @@
 // last failed attempt until the owner acknowledges the builds-failing fault.
 import { describe, expect, test } from "vitest";
 import { RUNNER_PROTOCOL, type BuildResult, type FaultRow, type TicketId } from "../core/types.ts";
+import { FAILED_JOB_PARK, PARKS_READ } from "./diagnose.ts";
 import { BUILDS_FAILING_TICKETS, CONDITIONS, faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
@@ -282,6 +283,30 @@ describe("the builds-failing tripwire", () => {
     await parkEnv(w2, 1); // runner 1 built between its two parks
     await w2.alarm();
     expect(open(w2)).toEqual([]);
+  });
+
+  test("the walk reads at most PARKS_READ parks: a runner's park further back than that starts a new streak", async () => {
+    // The walk reads runner 1's latest park, then `k` parks by runner 2, then runner 1's first: that is k + 2 reads.
+    for (const [k, pauses] of [[PARKS_READ - 2, true], [PARKS_READ + 1, false]] as const) {
+      const { w } = await world();
+      const a = await parkEnv(w, 1);
+      const park = w.db.exec(`SELECT seq FROM events WHERE ${FAILED_JOB_PARK} AND ticket_id = ?`, [a]);
+      expect(park).toHaveLength(1);
+      // Runner 2's parks, seeded as copies of that park's event on tickets of their own.
+      for (let i = 1; i <= k; i++) {
+        w.db.exec(
+          `INSERT INTO events (ts, kind, actor, ticket_id, job_id, payload, actions, ticket_after, config_hash)
+           SELECT ts, kind, 'runner:2', ticket_id + ?, job_id, json_set(payload, '$.runner', 2), actions, ticket_after, config_hash FROM events WHERE seq = ?`,
+          [1000 + i, park[0]!.seq as number],
+        );
+      }
+      expect(w.db.exec(`SELECT seq FROM events WHERE ${FAILED_JOB_PARK}`)).toHaveLength(k + 1);
+      const b = await parkEnv(w, 1);
+      await w.alarm();
+      // Runner 2's seeded parks may raise its own fault; runner 1's is the one weighed here.
+      const r1 = open(w).filter((f) => f.subject === "R1");
+      expect(r1.map((f) => (f.detail.tickets as { ticket: number }[]).map((x) => x.ticket))).toEqual(pauses ? [[a, b]] : []);
+    }
   });
 
   test("two parks in one sweep are each weighed for their own runner: runner 1's second park pauses it (#337)", async () => {
