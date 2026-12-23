@@ -80,6 +80,13 @@ jobs:
       - run: |
           set -o pipefail
           { scripts/text-budget.sh && node_modules/.bin/tsc --noEmit; } 2>&1 | tee /tmp/ci-job.log
+      # The deploy script runs on stock macOS, whose awk is the strict one true awk (#356).
+      - run: |
+          set -o pipefail
+          sudo apt-get install -y original-awk >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y original-awk >/dev/null; }
+          mkdir -p /tmp/strict-awk && ln -sf "$(command -v original-awk)" /tmp/strict-awk/awk
+          export PATH=/tmp/strict-awk:$PATH
+          { awk --version && scripts/vitest-tmp.sh scripts/deploy/deploy.test.ts; } 2>&1 | tee -a /tmp/ci-job.log
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
