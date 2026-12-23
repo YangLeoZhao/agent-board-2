@@ -1570,3 +1570,61 @@ describe("lanes and capabilities (#337)", () => {
     expect(run.send("RunnerRegistered", { name: "r", token_hash: hash(3), can: ["review"] }).rejected).toBeNull();
   });
 });
+
+describe("a hard ticket (#368)", () => {
+  test("a ticket that is not hard hashes as it did before #368, on the default lane and another; a hard one differs", () => {
+    // Computed on main before #368.
+    expect(specHash("Add a thing", "Make it so.")).toBe("fb27083c3e6e53735b65742914c03234b644f767b5ad3ba49fc65fe1bac21601");
+    expect(specHash("Add a thing", "Make it so.", "devin")).toBe("b42486b07c7f622bb72c8f74153f5a07fa0c63f91f702793fb12057a84b9c869");
+    expect(specHash("Add a thing", "Make it so.", "factory", true)).toBe(createHash("sha256").update('["Add a thing","Make it so.","factory","hard"]').digest("hex"));
+    expect(specHash("Add a thing", "Make it so.", "devin", true)).not.toBe(specHash("Add a thing", "Make it so.", "devin"));
+    const run = new Run();
+    expect(run.ticket(run.create())).toMatchObject({ hard: false, spec_hash: specHash("Add a thing", "Make it so.") });
+    expect(run.send("TicketCreated", { title: "A", body: "b", hard: true }).rejected).toBeNull();
+    expect(run.ticket(run.state.next.ticket - 1)).toMatchObject({ hard: true, spec_hash: specHash("A", "b", "factory", true) });
+    expect(run.send("TicketCreated", { title: "A", body: "b", hard: "yes" as never }).rejected).toBe("invalid");
+  });
+
+  test("flipping hard alone is an edit: the ticket holds and needs a new approval; an edit that changes nothing is refused", () => {
+    const run = new Run();
+    const t = run.create();
+    const old = run.ticket(t).spec_hash;
+    run.approve(t);
+    expect(run.ticket(t).phase).toBe("build");
+    const lanes = () => openLanes(Object.values(run.state.runners));
+    const same = { kind: "TicketEdited", payload: { ticket: t, version: 1, title: "Add a thing", body: "Make it so.", hard: false } } as const;
+    expect(run.send(same.kind, same.payload).rejected).toBe("not-enabled");
+    expect(ownerRefusal(same, run.ticket(t), lanes())).toBe("unchanged");
+
+    expect(run.send("TicketEdited", { ticket: t, version: 1, title: "Add a thing", body: "Make it so.", hard: true }).actions).toEqual(["Edit", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", hard: true, approved_hash: null, version: 2, spec_hash: specHash("Add a thing", "Make it so.", "factory", true) });
+    // An edit without hard keeps it, so the same text is unchanged.
+    const kept = { kind: "TicketEdited", payload: { ticket: t, version: 2, title: "Add a thing", body: "Make it so." } } as const;
+    expect(run.send(kept.kind, kept.payload).rejected).toBe("not-enabled");
+    expect(ownerRefusal(kept, run.ticket(t), lanes())).toBe("unchanged");
+    const stale = { kind: "Approved", payload: { ticket: t, spec_hash: old } } as const;
+    expect(run.send(stale.kind, stale.payload).rejected).toBe("not-enabled");
+    expect(ownerRefusal(stale, run.ticket(t), lanes())).toBe("hash");
+    expect(run.approve(t).actions).toEqual(["Approve"]);
+
+    // Clearing it is an edit too, back to the old hash.
+    expect(run.send("TicketEdited", { ticket: t, version: 2, title: "Add a thing", body: "Make it so.", hard: false }).actions).toEqual(["Edit", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", hard: false, spec_hash: old });
+    expect(run.send("TicketEdited", { ticket: t, version: 3, title: "Add a thing", body: "Make it so.", hard: 1 as never }).rejected).toBe("invalid");
+  });
+
+  test("a build job's and a review job's inputs carry the ticket's hard", () => {
+    const run = new Run();
+    const plain = run.create();
+    expect(run.send("TicketCreated", { title: "H", body: "b", hard: true }).rejected).toBeNull();
+    const hard = run.state.next.ticket - 1;
+    for (const [t, want] of [[plain, false], [hard, true]] as const) {
+      run.approve(t);
+      expect(run.jobOf(t)).toMatchObject({ kind: "build", inputs: { ticket: { id: t, hard: want } } });
+      run.lease(t);
+      run.push(t, sha(`h${t}`));
+      run.ci(t, "pass", [t]);
+      expect(run.jobOf(t)).toMatchObject({ kind: "review", inputs: { ticket: { id: t, hard: want } } });
+    }
+  });
+});
