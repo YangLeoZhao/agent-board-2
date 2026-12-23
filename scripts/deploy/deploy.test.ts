@@ -819,7 +819,10 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
     },
   });
 
-  test("step 7 at a terminal with the Devin adapter's plist: installs the runner, then the adapter, and completes (#356)", async () => {
+  // The pseudo-terminal comes from util-linux `script -qefc`, which macOS `script` does not accept.
+  const ttyTest = test.skipIf(process.platform !== "linux");
+
+  ttyTest("step 7 at a terminal with the Devin adapter's plist: installs the runner, then the adapter, and completes (#356)", async () => {
     await withRolloutFactory(twoServices(), async (url, state, log) => {
       const r = await runRollout(url, { tty: true, devinPlist: true });
       expect(r.status).toBe(0);
@@ -830,7 +833,7 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
     });
   });
 
-  test("step 7 at a terminal without the Devin adapter's plist: installs only the runner (#356)", async () => {
+  ttyTest("step 7 at a terminal without the Devin adapter's plist: installs only the runner (#356)", async () => {
     await withRolloutFactory({ ...twoServices(), runners: twoServices().runners!.slice(0, 1) }, async (url, state, log) => {
       const r = await runRollout(url, { tty: true });
       expect(r.status).toBe(0);
@@ -842,18 +845,38 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
     });
   });
 
-  test("step 7: a failed Devin adapter install stops the rollout with the factory halted, naming the command (#356)", async () => {
+  ttyTest("step 7: a failed Devin adapter install stops the rollout with the factory halted, naming the command (#356)", async () => {
     await withRolloutFactory(twoServices(), async (url, state, log) => {
       const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: DEVIN });
       expect(r.status).toBe(1);
       expect(log.sudo).toEqual([MAIN, DEVIN]);
-      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed; the factory remains halted`);
+      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed (it ran because `);
+      expect(r.stdout).toContain("To recover, fix the Devin adapter or uninstall it (sudo scripts/runner-service/uninstall.sh --devin), then run `scripts/deploy/deploy.sh rollout --by tester` again; the factory remains halted");
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
     });
   });
 
-  test("step 7 by hand prints the runner's command and the Devin adapter's, and runs neither (#356)", async () => {
+  ttyTest("step 7: a failed runner install stops the rollout with the factory halted, before the Devin adapter (#356)", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: MAIN });
+      expect(r.status).toBe(1);
+      expect(log.sudo).toEqual([MAIN]);
+      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${MAIN} failed; the factory remains halted`);
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+    });
+  });
+
+  test("step 7 by hand names the Devin adapter's default plist path (#356)", async () => {
+    await withRolloutFactory(twoServices(), async (url, _state, log) => {
+      const r = await runRollout(url, { args: ["--install-by-hand"], extraEnv: { ROLLOUT_DEVIN_PLIST: "" } });
+      expect(log.sudo).toEqual([]);
+      expect(r.stdout).toContain("only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):");
+    });
+  });
+
+  ttyTest("step 7 by hand prints the runner's command and the Devin adapter's, and runs neither (#356)", async () => {
     let switched = 0; // the first poll that sees the new commit (step 6's last); step 7 reads the next
     await withRolloutFactory({
       ...twoServices(),

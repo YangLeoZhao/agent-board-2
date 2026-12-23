@@ -491,12 +491,12 @@ EOF
         sudo scripts/runner-service/install.sh || stop_halted 7 "sudo scripts/runner-service/install.sh failed"
         if [[ -e $devin_plist ]]; then
           echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh --devin (the Devin adapter's service is installed)"
-          sudo scripts/runner-service/install.sh --devin || stop_halted 7 "sudo scripts/runner-service/install.sh --devin failed"
+          sudo scripts/runner-service/install.sh --devin || stop_halted 7 "sudo scripts/runner-service/install.sh --devin failed (it ran because ${devin_plist} exists). To recover, fix the Devin adapter or uninstall it (sudo scripts/runner-service/uninstall.sh --devin), then run \`${rerun}\` again"
         fi
       else
         echo "deploy.sh: rollout step 7/9: runners behind (${runner_state}); run this command on each runner host:"
         echo "  sudo scripts/runner-service/install.sh"
-        echo "deploy.sh: rollout step 7/9: and then, only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):"
+        echo "deploy.sh: rollout step 7/9: and then, only on a host where the Devin adapter is installed (${devin_plist} exists):"
         echo "  sudo scripts/runner-service/install.sh --devin"
         echo "deploy.sh: rollout step 7/9: waiting up to ${runner_wait_s}s for every enabled runner to report ${head}..."
       fi
