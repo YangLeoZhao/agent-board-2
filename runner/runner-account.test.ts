@@ -1,6 +1,7 @@
 // Runner end-to-end tests for the model account, token file, and leak scanning (see runner.test.ts).
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -371,6 +372,21 @@ describe("the model account", () => {
       const dir = join(w.dir, "token-dir");
       mkdirSync(dir, { mode: 0o700 });
       await refused(w, { runner: { token_file: dir } }, /token_file: is not a regular file/);
+    });
+
+    // A blocking open of a FIFO waits for a writer; readToken must refuse it at once.
+    test("refuses a named pipe as the token file without waiting on it", { timeout: 5_000 }, async () => {
+      const path = join(tempDir("token-fifo-"), "token");
+      execFileSync("mkfifo", ["-m", "600", path]);
+      // On a regression, release the open blocked on the pipe so the run still ends.
+      onTestFinished(() => {
+        try {
+          closeSync(openSync(path, constants.O_WRONLY | constants.O_NONBLOCK));
+        } catch {
+          // ENXIO: no reader is waiting.
+        }
+      });
+      await expect(readToken(path)).rejects.toThrow("token_file: is not a regular file");
     });
 
     test("refuses a token file that is not one token, and quotes none of it", async () => {

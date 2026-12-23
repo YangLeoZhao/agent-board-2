@@ -81,6 +81,44 @@ describe("slow-query (#292)", () => {
     expect(slowFaults(w)[1]).toMatchObject({ resolved_seq: null, detail: { ms: SLOW_QUERY_MS + 100 } });
   });
 
+  test("a slow call measured for a sweep that throws is seen by a later sweep, and raises the fault once (T128)", async () => {
+    const slow = { ms: 0, on: TICK };
+    const fail = { on: false };
+    const db = memory();
+    let w: World | undefined;
+    const lag = (q: string) => {
+      if (q === slow.on && slow.ms > 0 && w !== undefined) {
+        w.clock.advance(slow.ms);
+        slow.ms = 0;
+      }
+    };
+    const timed: Sql = {
+      exec(q: string, p?: readonly SqlValue[]): SqlRow[] {
+        lag(q);
+        if (fail.on && q.includes("FROM effects WHERE state = 'failed' AND fault_id IS NULL")) {
+          fail.on = false;
+          throw new Error("the read of failed effects failed");
+        }
+        return db.exec(q, p);
+      },
+      iterate: (q, p) => {
+        lag(q);
+        return db.iterate(q, p);
+      },
+      transaction: (fn) => db.transaction(fn),
+    };
+    w = await new World(timed).start(1);
+    await w.alarm();
+    await w.alarm();
+    slow.ms = SLOW_QUERY_MS;
+    await w.alarm(); // measured after this sweep
+    fail.on = true;
+    await expect(w.alarm()).rejects.toThrow(); // the sweep that took it throws
+    await w.alarm();
+    await w.alarm();
+    expect(slowFaults(w).map((f) => f.detail.ms)).toEqual([SLOW_QUERY_MS]);
+  });
+
   test("a slow call before the acknowledgement is the old fault's: it raises nothing after it (review round 3)", async () => {
     const { w, slow } = await world();
     slow.ms = SLOW_QUERY_MS;
@@ -259,6 +297,23 @@ describe("timedSql (#292)", () => {
     timed.exec("SELECT count(*) FROM t WHERE x = ?", [123456]);
     expect(timed.take()).toEqual({ slowest_ms: 7, statement: "SELECT count(*) FROM t WHERE x = ?", slowest_rows_read: null, rows_read_statement: null });
     expect(timed.peek()).toEqual({ slowest_ms: 0, statement: null, slowest_rows_read: null, rows_read_statement: null });
+  });
+
+  test("giveBack merges a taken record into what has been recorded since, the larger time and rows read kept (T128)", () => {
+    let t = 0;
+    const raw = new DatabaseSync(":memory:");
+    nodeSql(raw).exec("CREATE TABLE t (x INTEGER)");
+    nodeSql(raw).exec("INSERT INTO t VALUES (1), (2)");
+    const db = timedSql(durableSql(storage(raw)), () => (t += 5));
+    db.exec("SELECT x FROM t WHERE x = ?", [1]);
+    const taken = db.take();
+    expect(taken).toEqual({ slowest_ms: 5, statement: "SELECT x FROM t WHERE x = ?", slowest_rows_read: 10, rows_read_statement: "SELECT x FROM t WHERE x = ?" });
+    db.exec("SELECT x FROM t");
+    db.giveBack({ ...taken, slowest_ms: 9 });
+    expect(db.take()).toEqual({ slowest_ms: 9, statement: "SELECT x FROM t WHERE x = ?", slowest_rows_read: 20, rows_read_statement: "SELECT x FROM t" });
+    db.giveBack(taken);
+    expect(db.peek()).toEqual(taken);
+    expect(db.take()).toEqual(taken);
   });
 
   test("a window whose calls all took 0 ms shows no statement; one with a call that took time shows it; rows read alike in both (T118)", () => {
