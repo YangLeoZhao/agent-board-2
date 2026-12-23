@@ -9,7 +9,9 @@ import { durableSql, nodeSql, statementText, STATEMENT_MAX, timedSql, type Durab
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { memory } from "./test/harness.ts";
 import { ENV, World } from "./test/world.ts";
-import { factoryObject, OWNER_QUERY, type DurableState } from "./do.ts";
+import { EXPORT_SCAN, factoryObject, OWNER_QUERY, type DurableState } from "./do.ts";
+import { historyBucket, readManifest } from "./export.ts";
+import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA } from "./test/harness.ts";
 import { row } from "./store.ts";
 
@@ -268,5 +270,87 @@ describe("timedSql (#292)", () => {
     // review round 3: a quote inside a backtick or bracket identifier is the identifier's
     expect(statementText("SELECT `a\"b`, [c\"d] FROM t WHERE x = 'v\"secret-tail'")).toBe("SELECT `a\"b`, [c\"d] FROM t WHERE x = ?");
     expect(statementText(`SELECT ${"x, ".repeat(200)}y`)).toHaveLength(STATEMENT_MAX);
+  });
+});
+
+describe("the export's whole-table reads (T117)", () => {
+  // A Durable Object's storage over Node's SQLite. Its cursor counts rows read as the platform would: a
+  // statement over `big` reads every row of it, unless it reads a range of rowids; any other, the rows it returns.
+  function storage(raw: DatabaseSync): DurableStorage {
+    return {
+      sql: {
+        exec(query: string, ...bindings: SqlValue[]) {
+          const rows = raw.prepare(query).all(...bindings) as SqlRow[];
+          const read = /\bFROM big\b(?! WHERE rowid BETWEEN)/.test(query) ? (raw.prepare("SELECT COUNT(*) AS n FROM big").get() as { n: number }).n : rows.length;
+          return Object.assign(rows[Symbol.iterator](), { toArray: () => rows, rowsRead: read, [Symbol.iterator]() { return rows[Symbol.iterator](); } });
+        },
+      },
+      transactionSync(fn) {
+        raw.exec("BEGIN");
+        try {
+          const r = fn();
+          raw.exec("COMMIT");
+          return r;
+        } catch (err) {
+          raw.exec("ROLLBACK");
+          throw err;
+        }
+      },
+    };
+  }
+
+  test("an export over a table past SLOW_QUERY_ROWS raises no fault, its reads shown under EXPORT_SCAN; an ordinary read of it still raises one", async () => {
+    const raw = new DatabaseSync(":memory:");
+    const w = new World(durableSql(storage(raw)));
+    const bucket = new MemoryBucket();
+    w.restart(w.db, bucket);
+    await w.start(1);
+    raw.exec("CREATE TABLE big (x INTEGER)");
+    raw.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${SLOW_QUERY_ROWS}) INSERT INTO big SELECT i FROM n`);
+
+    await w.alarm(); // the first export
+    const manifest = (await readManifest(historyBucket(bucket, w.db)))!;
+    expect(manifest.rows.big).toBe(SLOW_QUERY_ROWS);
+    const shown = w.factory.dbCalls();
+    expect(shown).toMatchObject({ slowest_rows_read: SLOW_QUERY_ROWS, rows_read_statement: EXPORT_SCAN });
+    expect(JSON.stringify(shown)).not.toMatch(/FROM big|SELECT COUNT|SELECT DISTINCT/); // never their text
+    await w.alarm(); // the sweep takes it
+    await w.alarm();
+    expect(slowFaults(w)).toEqual([]);
+
+    w.factory.x.db.exec("SELECT COUNT(*) AS n FROM big");
+    await w.alarm();
+    expect(slowFaults(w).map((f) => f.detail)).toEqual([{ rows_read: SLOW_QUERY_ROWS, statement: "SELECT COUNT(*) AS n FROM big" }]);
+  });
+
+  test("timedSql: an exempt call is timed and shown under its label by peek, never in what take returns", () => {
+    let t = 0;
+    const raw = new DatabaseSync(":memory:");
+    raw.exec("CREATE TABLE t (x INTEGER)");
+    const plain = nodeSql(raw);
+    const lag = new Map<string, number>(); // what a statement takes on the clock
+    const inner: Sql = {
+      exec: (q, p) => {
+        t += lag.get(q) ?? 0;
+        return plain.exec(q, p);
+      },
+      iterate: (q, p) => plain.iterate(q, p),
+      transaction: (fn) => plain.transaction(fn),
+    };
+    const db = timedSql(inner, () => t);
+    const scan = "SELECT COUNT(*) AS n FROM t WHERE x <> 'sentinel'";
+    lag.set(scan, SLOW_QUERY_MS);
+    expect(db.exempt(EXPORT_SCAN).exec(scan)).toEqual([{ n: 0 }]);
+    expect([...db.exempt(EXPORT_SCAN).iterate("SELECT x FROM t")]).toEqual([]);
+    expect(db.peek()).toEqual({ slowest_ms: SLOW_QUERY_MS, statement: EXPORT_SCAN, slowest_rows_read: null, rows_read_statement: null });
+    expect(db.take()).toEqual({ slowest_ms: 0, statement: null, slowest_rows_read: null, rows_read_statement: null });
+    expect(db.peek().statement).toBeNull(); // take starts both again
+
+    lag.set(scan, SLOW_QUERY_MS + 1);
+    lag.set("SELECT x FROM t", SLOW_QUERY_MS);
+    db.exempt(EXPORT_SCAN).exec(scan);
+    db.exec("SELECT x FROM t");
+    expect(db.peek()).toMatchObject({ slowest_ms: SLOW_QUERY_MS + 1, statement: EXPORT_SCAN });
+    expect(db.take()).toMatchObject({ slowest_ms: SLOW_QUERY_MS, statement: "SELECT x FROM t" }); // an ordinary call still counts
   });
 });

@@ -155,6 +155,9 @@ export interface TimedSql extends Sql {
   // The same database, its calls timed and recorded under `label` in place of their text: for SQL that
   // someone outside the code wrote (the owner's read-only query), whose text is never shown.
   labelled(label: string): Sql;
+  // As `labelled`, but shown by `peek` only, never in what `take` returns: for a read of a whole table
+  // on purpose (the export's), which is never the reason for a slow-query fault.
+  exempt(label: string): Sql;
 }
 
 // Every call through `inner` timed in milliseconds by `now` (#292), kept in memory only. It changes
@@ -162,27 +165,30 @@ export interface TimedSql extends Sql {
 export function timedSql(inner: Sql, now: () => number): TimedSql {
   interface Rec { readonly n: number; readonly query: string | null; readonly label: string | null }
   const none: Rec = { n: -1, query: null, label: null };
-  let ms = none;
-  let rows = none;
-  const record = (query: string, label: string | null, t: number) => {
-    if (t > ms.n) ms = { n: t, query, label };
+  interface Costliest { ms: Rec; rows: Rec }
+  const all: Costliest = { ms: none, rows: none }; // what `peek` shows
+  const counted: Costliest = { ms: none, rows: none }; // what `take` returns: all but the exempt calls
+  const record = (query: string, label: string | null, exempt: boolean, t: number) => {
     const r = inner.rowsRead?.() ?? null;
-    if (r !== null && r > rows.n) rows = { n: r, query, label };
+    for (const c of exempt ? [all] : [all, counted]) {
+      if (t > c.ms.n) c.ms = { n: t, query, label };
+      if (r !== null && r > c.rows.n) c.rows = { n: r, query, label };
+    }
   };
   const shown = (r: Rec) => r.label ?? (r.query === null ? null : statementText(r.query));
-  const peek = (): DbCalls => ({
+  const calls = ({ ms, rows }: Costliest): DbCalls => ({
     slowest_ms: Math.max(ms.n, 0),
     statement: shown(ms),
     slowest_rows_read: rows.query === null ? null : rows.n,
     rows_read_statement: shown(rows),
   });
-  const view = (label: string | null): Sql => ({
+  const view = (label: string | null, exempt = false): Sql => ({
     exec(query, params) {
       const t0 = now();
       try {
         return inner.exec(query, params);
       } finally {
-        record(query, label, now() - t0);
+        record(query, label, exempt, now() - t0);
       }
     },
     // A cursor reads as it is walked: its time is the call's and each step's, recorded when it ends.
@@ -198,7 +204,7 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
         }
       };
       const end = () => {
-        if (open) record(query, label, spent);
+        if (open) record(query, label, exempt, spent);
         open = false;
       };
       const rowsOf = time(() => inner.iterate(query, params));
@@ -231,11 +237,11 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
   return {
     ...view(null),
     labelled: (label) => view(label),
-    peek,
+    exempt: (label) => view(label, true),
+    peek: () => calls(all),
     take() {
-      const r = peek();
-      ms = none;
-      rows = none;
+      const r = calls(counted);
+      all.ms = all.rows = counted.ms = counted.rows = none;
       return r;
     },
   };

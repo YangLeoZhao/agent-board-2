@@ -237,7 +237,9 @@ export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => unde
 // and the bucket holds are kept unread. The events after them are read a chunk per transaction,
 // until one reaches the last event; that transaction reads every other table too, so the rows
 // are as they stood just after it. Only the bodies of chunks the bucket lacks are kept in memory.
-export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false, commit: string | null = null): Promise<ExportResult> {
+// `scan` is the same database, for the reads of a whole table: the object passes one that is timed under
+// EXPORT_SCAN (do.ts) and is never the reason for a slow-query fault.
+export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, size = EXPORT_CHUNK_SIZE, verifyAll = false, commit: string | null = null, scan: Sql = db): Promise<ExportResult> {
   const prev = await readManifest(bucket);
   if (prev !== null) {
     const ev = prev.chunks.filter((c) => c.table === "events");
@@ -277,13 +279,15 @@ export async function exportSnapshot(db: Sql, bucket: ObjectBucket, now: Ts, siz
       const rest: Chunk[] = [];
       for (const t of tablesOf(db)) {
         if (t === "events") continue;
-        for (const b of db.exec(`SELECT DISTINCT (rowid - 1) / CAST(? AS INTEGER) AS b FROM ${t} ORDER BY b`, [size])) {
+        // A whole-table read through `scan`: the chunks this table has.
+        for (const b of scan.exec(`SELECT DISTINCT (rowid - 1) / CAST(? AS INTEGER) AS b FROM ${t} ORDER BY b`, [size])) {
           const c = chunk(db, t, (b.b as number) * size + 1, size);
           rest.push(held.has(chunkKey(c)) ? { ...c, body: "" } : c);
         }
       }
       const seq = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
-      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, db.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
+      // A whole-table read through `scan`: each table's count, for the manifest.
+      const rows = Object.fromEntries(tablesOf(db).map((t) => [t, scan.exec(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n as number]));
       const sequence = db.exec("SELECT name, seq FROM sqlite_sequence ORDER BY name") as unknown as Sequence[];
       return { events, last: { seq, migration: currentVersion(db), rest, rows, sequence } };
     });
