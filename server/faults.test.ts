@@ -533,6 +533,21 @@ describe("faultEvents", () => {
     expect(ends([devinJob], "factory")).toBe(1); // its ticket moved to lane factory
   });
 
+  test("no-runner: a capability's alert stays open while another queued job needs it, after the job it names leaves (T119)", async () => {
+    const w = await w0();
+    const now = 10 * timers.no_runner_s * 1000;
+    const mac = { ...w.state.runners[1]!, last_seen_at: now };
+    const f = fault({ class: "no-runner", subject: "build:devin", detail: { job: 1, needs: "build:devin" }, raised_seq: 50 });
+    const jobA = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const jobB = { id: 2, ticket_id: 2, kind: "build", state: "queued", created_seq: 1 } as never;
+    const tickets = [ticket(w, { lane: "devin" }), ticket(w, { id: 2, lane: "devin" })];
+    const ends = (jobs: never[]) =>
+      faultEvents(tables(w, { tickets, jobs, runners: [mac], faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved").length;
+    expect(ends([jobA, jobB])).toBe(0);
+    expect(ends([jobB])).toBe(0); // job 1 left the queue; job 2 still needs build:devin
+    expect(ends([])).toBe(1);
+  });
+
   test("no-runner: an acknowledged alert for one capability does not hide another's outage (#337)", async () => {
     const w = await w0();
     const window = timers.no_runner_s * 1000;
