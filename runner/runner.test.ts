@@ -10,7 +10,7 @@ import type { Config } from "../core/types.ts";
 import { LEAK_NOTE, readToken } from "./account.ts";
 import { runAgent } from "./agent.ts";
 import { MARKERS_NOTE, REVIEW_MAX, runJob, UNRESOLVED_MERGE_NOTE } from "./job.ts";
-import { STDOUT_KEEP, type Keep } from "./sandbox.ts";
+import { STDOUT_KEEP, type ExecResult, type Keep, type Sandbox } from "./sandbox.ts";
 import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
@@ -983,3 +983,22 @@ describe("what the agent sees", () => {
   }, T);
 });
 
+
+describe("a failed session's stdout tail", () => {
+  test("holds no terminal escape or control character, and a token split by escapes is still redacted (T139)", async () => {
+    const token = "sk-ant-oat01-unit-test-secret-token-9876543210";
+    const fill = { "{prompt}": "P", "{model}": "M", "{effort}": "high", "{max_turns}": "9" };
+    const ranWith = (run: ExecResult) => runAgent({
+      work: "/w", job: "/j", path: "/bin", home: "/h", exec: () => Promise.resolve(run),
+      copyIn: () => Promise.resolve(), copyOut: () => Promise.resolve(), destroy: () => Promise.resolve(),
+    } satisfies Sandbox, ["agent"], fill, token, 5_000);
+
+    const noisy = "\x1b[31mred\x1b[0m text\r\n\x1b]0;window title\x07titled\nnul\x00here\n\x1b[1m\x1b[0m\ncol\tumn\n";
+    const clean = await ranWith({ code: 1, timedOut: false, stdout: noisy });
+    expect(clean.failure).toMatch(/\nlast stdout:\nred text\ntitled\nnulhere\ncol\tumn$/);
+
+    const split = [...token].join("\x1b[0m");
+    const leaked = await ranWith({ code: 1, timedOut: false, stdout: `before\n${split}\nafter\n` });
+    expect(leaked.failure).toMatch(/\nlast stdout:\n\[redacted\]$/);
+  });
+});
