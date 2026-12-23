@@ -210,7 +210,8 @@ EOF
     runner_wait_s=${ROLLOUT_RUNNER_WAIT_S:-600}
     runner_fresh_ms=${ROLLOUT_RUNNER_FRESH_MS:-120000}
     tick_fresh_ms=${ROLLOUT_TICK_FRESH_MS:-120000}
-    for pair in "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
+    call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
+    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
     done
@@ -323,6 +324,14 @@ EOF
     ') || exit 1
     IFS=$'\t' read -r halted_by_us server_commit <<<"$preflight"
 
+    # halt and resume, bounded: a request that hangs stops the rollout instead of hanging it.
+    factory_call() {
+      local step=$1; shift
+      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" \
+        FACTORY_TIMEOUT_MS=$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", s * 1000 < 1 ? 1 : s * 1000 }') node scripts/factory "$@" ||
+        die "rollout stopped at step ${step}/9: scripts/factory $1 failed or did not answer within ${call_timeout_s}s; the factory's halt state is unknown: read it with \`scripts/factory get factory\` (halted, halt_seq); running rollout again is safe: it continues from its own halt"
+    }
+
     stop_halted() {
       local step=$1; shift
       echo "deploy.sh: rollout stopped at step ${step}/9: $*; the factory remains halted" >&2
@@ -334,8 +343,7 @@ EOF
       echo "deploy.sh: rollout step 4/9: already halted with '${rollout_note}', skipping"
     else
       echo "deploy.sh: rollout step 4/9: halting factory ('${rollout_note}')"
-      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory halt "$rollout_note" ||
-        die "rollout stopped at step 4/9: failed to halt factory"
+      factory_call 4 halt "$rollout_note"
     fi
 
     # Step 5: Wait until no job is leased.
@@ -553,9 +561,9 @@ EOF
         if (mismatches.length > 0) {
           problems.push(`open config-mismatch fault(s): ${mismatches.map((x) => `#${x.id}(${x.subject})`).join(", ")}`);
         }
-        const stranded = await sql("SELECT id, ticket_id FROM jobs WHERE state = \x27queued\x27 AND json_extract(inputs, \x27$.config_hash\x27) != ?", [localHash]);
+        const stranded = await sql("SELECT j.id, j.ticket_id, t.spec_hash FROM jobs j LEFT JOIN tickets t ON t.id = j.ticket_id WHERE j.state = \x27queued\x27 AND json_extract(j.inputs, \x27$.config_hash\x27) != ? ORDER BY j.id", [localHash]);
         if (stranded.length > 0) {
-          problems.push(`queued job(s) with old config_hash: ${stranded.map((j) => `J${j.id}(T${j.ticket_id})`).join(", ")}`);
+          problems.push(`job(s) queued under the old config (no runner on this config will lease them): ${stranded.map((j) => `J${j.id}(T${j.ticket_id})`).join(", ")}`);
         }
         let dbMig = 0;
         try {
@@ -574,7 +582,16 @@ EOF
           if (haltNote !== note) problems.push(`halt note changed to ${JSON.stringify(haltNote)}, expected ${JSON.stringify(note)}`);
         }
         if (problems.length > 0) {
-          console.error(`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\nthe factory remains halted`);
+          const out = [`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\nthe factory remains halted, on commit ${fac.commit ?? "unknown"}`];
+          if (stranded.length > 0) {
+            out.push("The way out, for each ticket of those jobs: stop it, approve it again (its job is then queued under the new config), then run rollout again:");
+            for (const id of [...new Set(stranded.map((j) => j.ticket_id))]) {
+              const spec = stranded.find((j) => j.ticket_id === id).spec_hash ?? "<spec_hash: scripts/factory get tickets/" + id + ">";
+              out.push(`  scripts/factory stop ${id}`, `  scripts/factory approve ${id} ${spec}`);
+            }
+            out.push("  scripts/deploy/deploy.sh rollout");
+          }
+          console.error(out.join("\n"));
           process.exit(1);
         }
         const runnerSummary = enabled.length === 0 ? "none" : enabled.map((r) => `${r.name}@${String(r.version).slice(0, 7)}`).join(", ");
@@ -588,8 +605,7 @@ EOF
 
     # Step 9: Resume, confirm unhalted + fresh tick, print summary.
     echo "deploy.sh: rollout step 9/9: resuming factory"
-    env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory resume ||
-      die "rollout stopped at step 9/9: failed to resume factory"
+    factory_call 9 resume
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
