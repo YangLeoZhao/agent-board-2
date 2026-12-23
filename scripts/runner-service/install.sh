@@ -19,7 +19,11 @@
 # removes the job. With --devin it installs the Devin adapter instead (com.agentboard2.devin,
 # runner/devin-main.ts) from its own copy of the commit, with ~RUNNER_USER/.factory/devin.json
 # naming devin-credential and devin-api-key (each mode 600) and devin-settings.json; its log
-# is /Library/Logs/agentboard2-devin/runner.log.
+# is /Library/Logs/agentboard2-devin/runner.log. With --name N (a second runner on this Mac,
+# N matching [a-z][a-z0-9-]{0,31}, not with --devin) it installs com.agentboard2.runner-N from
+# ~RUNNER_USER/agent-board-2-N, with .factory/runner-N.json (the first time, with --server)
+# naming runner-N-credential, model-token-N (each mode 600) and work-N; its log is
+# /Library/Logs/agentboard2-N/runner.log. scripts/factory runner-add registers it first.
 set -euo pipefail
 LABEL=com.agentboard2.runner
 V1=com.agentboard.runner
@@ -29,14 +33,20 @@ RUNNER_USER=${RUNNER_USER:-fafactoryctory}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "install.sh: $*" >&2; exit 1; }
 
-server= devin=
+server= devin= name=
 while [[ $# -gt 0 ]]; do
   case $1 in
     --server) server=${2:?--server needs a URL}; shift 2 ;;
     --devin) devin=1; LABEL=com.agentboard2.devin; PLIST=/Library/LaunchDaemons/$LABEL.plist; shift ;;
-    *) die "unknown argument $1 (usage: install.sh [--devin] [--server URL])" ;;
+    --name) name=${2:?--name needs a name}; shift 2 ;;
+    *) die "unknown argument $1 (usage: install.sh [--devin | --name N] [--server URL])" ;;
   esac
 done
+if [[ -n $name ]]; then
+  [[ $name =~ ^[a-z][a-z0-9-]{0,31}$ && $name != devin ]] || die "--name: [a-z][a-z0-9-]{0,31}, and not devin: $name"
+  [[ -z $devin ]] || die "--name and --devin: one or the other"
+  LABEL=$LABEL-$name; PLIST=/Library/LaunchDaemons/$LABEL.plist
+fi
 
 [[ $(uname) == Darwin ]] || die "this runs on the Mac"
 if launchctl print "system/$V1" >/dev/null 2>&1; then
@@ -56,9 +66,12 @@ HOME_DIR=$(dscl . -read "/Users/$RUNNER_USER" NFSHomeDirectory | awk '{print $2}
 FACTORY=$HOME_DIR/.factory
 REPO=$HOME_DIR/agent-board-2
 RUNNER_JSON=$FACTORY/runner.json
-WORKER=runner SECRETS="credential_file token_file"
+WORKER=runner SECRETS="credential_file token_file" SUFFIX=
 if [[ -n $devin ]]; then
   REPO=$HOME_DIR/agent-board-2-devin RUNNER_JSON=$FACTORY/devin.json WORKER=devin SECRETS="credential_file key_file" LOG_DIR=$LOG_DIR-devin
+fi
+if [[ -n $name ]]; then
+  SUFFIX=-$name REPO=$REPO-$name RUNNER_JSON=$FACTORY/runner-$name.json LOG_DIR=$LOG_DIR-$name
 fi
 # Root runs nothing the runner's user can change: node comes from Homebrew's fixed paths and
 # must not be that user's, the plist is rendered from your checkout as you, and every file in
@@ -75,7 +88,7 @@ private() {
   [[ $(stat -f '%Su %Lp' "$1") == "$RUNNER_USER 600" ]] || die "$1 must be owned by $RUNNER_USER with mode 600: sudo chown $RUNNER_USER $1 && sudo chmod 600 $1"
 }
 
-as_user mkdir -p "$FACTORY" "$FACTORY/work"
+as_user mkdir -p "$FACTORY" "$FACTORY/work$SUFFIX"
 as_user chmod 700 "$FACTORY"
 if [[ -n $devin ]] && ! as_user test -f "$RUNNER_JSON"; then
   [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
@@ -89,8 +102,8 @@ fi
 if ! as_user test -f "$RUNNER_JSON"; then
   [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
   as_user tee "$RUNNER_JSON" >/dev/null <<JSON
-{"server": "$server", "credential_file": "$FACTORY/runner-credential", "token_file": "$FACTORY/model-token",
- "work_dir": "$FACTORY/work", "github_api": "https://api.github.com", "git_url": "https://github.com/{repo}.git",
+{"server": "$server", "credential_file": "$FACTORY/runner$SUFFIX-credential", "token_file": "$FACTORY/model-token$SUFFIX",
+ "work_dir": "$FACTORY/work$SUFFIX", "github_api": "https://api.github.com", "git_url": "https://github.com/{repo}.git",
  "factory_config": "$REPO/factory.deploy.json"}
 JSON
   as_user chmod 600 "$RUNNER_JSON"
@@ -114,7 +127,7 @@ echo "install.sh: $REPO is commit $commit"
 
 tmp=$(mktemp)
 as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR" --node "$NODE" --repo "$REPO" \
-  --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" --worker "$WORKER" >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
+  --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" --worker "$WORKER" ${name:+--name "$name"} >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
 rm -f "$tmp"
