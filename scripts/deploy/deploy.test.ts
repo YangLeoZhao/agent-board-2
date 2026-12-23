@@ -2,7 +2,7 @@
 // `secret bulk`, or none does, checked by the Worker's own check. A version with only some of
 // them, or one the Worker refuses, answers 500 on every route.
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -321,6 +321,608 @@ echo "  ${url}"
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+  });
+});
+
+describe("deploy.sh rollout (#339)", () => {
+  const OLD_COMMIT = "1".repeat(40);
+  const NEW_COMMIT = "2".repeat(40);
+  const SECRET_TOKEN = "super-secret-owner-token-do-not-print";
+  const SCHEMA_SQL = readFileSync(new URL("../../server/schema.sql", import.meta.url), "utf8");
+  const LOCAL_CONFIG_HASH = createHash("sha256").update(readFileSync(new URL("../../factory.deploy.json", import.meta.url))).digest("hex");
+  const DIFFERENT_CONFIG_HASH = "f".repeat(64);
+
+  interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased" | "succeeded" | "parked"; runner_id?: number | null; config_hash?: string }
+  interface FakeTicket { id: number; phase: string; title: string; archived?: number }
+  interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null }
+  interface FakeFault { id: number; class: string; subject: string; resolved_seq: number | null }
+
+  interface FakeState {
+    commit: string;
+    config_hash: string;
+    halted: boolean;
+    halt_reason: string | null;
+    halt_seq: number | null;
+    halt_note: string | null;
+    tick_at: number;
+    jobs: FakeJob[];
+    tickets: FakeTicket[];
+    runners: FakeRunner[];
+    faults: FakeFault[];
+    migration: number;
+    onDeploy?: (state: FakeState) => void;
+    onHalt?: (state: FakeState) => void;
+    onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
+    onFactoryPoll?: (poll: number, state: FakeState) => void;
+  }
+
+  async function latestMigration(): Promise<number> {
+    const { LATEST_MIGRATION } = await import("../../server/migrations.ts");
+    return LATEST_MIGRATION;
+  }
+
+  async function withRolloutFactory(
+    init: Partial<FakeState>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number }) => Promise<void>,
+  ) {
+    const { createServer } = await import("node:http");
+    const now = Date.now();
+    const state: FakeState = {
+      commit: OLD_COMMIT,
+      config_hash: LOCAL_CONFIG_HASH,
+      halted: false,
+      halt_reason: null,
+      halt_seq: null,
+      halt_note: null,
+      tick_at: now,
+      jobs: [],
+      tickets: [],
+      runners: [{ id: 1, name: "leo-mac", enabled: true, limited: false, last_seen_at: now, version: OLD_COMMIT }],
+      faults: [],
+      migration: await latestMigration(),
+      ...init,
+    };
+    const events = new Map<number, { payload: string }>();
+    let seq = 10;
+    if (state.halted && state.halt_seq !== null) {
+      events.set(state.halt_seq, { payload: JSON.stringify({ reason: state.halt_reason, note: state.halt_note }) });
+      seq = Math.max(seq, state.halt_seq);
+    }
+    const seenKeys = new Map<string, string>();
+    const log = { halts: [] as string[], resumes: 0, deploys: 0 };
+    let leasedPolls = 0;
+    let factoryPolls = 0;
+
+    const readBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<string>((resolve) => {
+        let data = "";
+        req.on("data", (c) => { data += String(c); });
+        req.on("end", () => resolve(data));
+      });
+
+    const server = createServer(async (req, res) => {
+      if (req.headers.authorization !== `Bearer ${SECRET_TOKEN}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "not signed in" }));
+        return;
+      }
+      const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && u.pathname === "/factory") {
+        factoryPolls++;
+        state.onFactoryPoll?.(factoryPolls, state);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          factory: {
+            id: 1,
+            halted: state.halted,
+            halt_reason: state.halt_reason,
+            halt_seq: state.halt_seq,
+            config_hash: state.config_hash,
+            tick_at: state.tick_at,
+          },
+          repo: "YangLeoZhao/agent-board-2",
+          commit: state.commit,
+          runners: state.runners,
+        }));
+        return;
+      }
+      if (req.method === "GET" && u.pathname === "/faults") {
+        const openOnly = u.searchParams.get("open") === "1";
+        const faults = openOnly ? state.faults.filter((f) => f.resolved_seq === null) : state.faults;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ faults }));
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/factory/halt") {
+        const key = String(req.headers["idempotency-key"] ?? "");
+        if (key && seenKeys.has(key)) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(seenKeys.get(key)!);
+          return;
+        }
+        const body = JSON.parse(await readBody(req) || "{}") as { note?: string | null };
+        const note = body.note ?? null;
+        log.halts.push(note ?? "");
+        if (!state.halted) {
+          seq++;
+          state.halted = true;
+          state.halt_reason = "owner";
+          state.halt_seq = seq;
+          state.halt_note = note;
+          events.set(seq, { payload: JSON.stringify({ reason: "owner", note }) });
+        }
+        state.onHalt?.(state);
+        const out = JSON.stringify({ seq });
+        if (key) seenKeys.set(key, out);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(out);
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/factory/resume") {
+        const key = String(req.headers["idempotency-key"] ?? "");
+        if (key && seenKeys.has(key)) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(seenKeys.get(key)!);
+          return;
+        }
+        log.resumes++;
+        seq++;
+        state.halted = false;
+        state.halt_reason = null;
+        state.halt_seq = null;
+        state.halt_note = null;
+        state.tick_at = Date.now();
+        const out = JSON.stringify({ seq });
+        if (key) seenKeys.set(key, out);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(out);
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/factory/sql") {
+        const body = JSON.parse(await readBody(req) || "{}") as { sql: string; params?: (string | number | null)[] };
+        if (body.sql.includes("state = 'leased'")) {
+          leasedPolls++;
+          state.onSqlLeasedPoll?.(leasedPolls, state);
+        }
+        const { DatabaseSync } = await import("node:sqlite");
+        const db = new DatabaseSync(":memory:");
+        try {
+          db.exec(SCHEMA_SQL);
+          for (const r of state.runners) {
+            db.prepare("INSERT INTO runners (id, name, token_hash, enabled, last_seen_at, limited, version) VALUES (?, ?, 'tok', ?, ?, ?, ?)")
+              .run(r.id, r.name, r.enabled ? 1 : 0, r.last_seen_at, r.limited ? 1 : 0, r.version);
+          }
+          const seededTickets = new Set<number>();
+          const insertTicket = (t: FakeTicket) => {
+            seededTickets.add(t.id);
+            const workPhase = ["build", "ci", "review", "owner", "queued", "merge", "merging"].includes(t.phase);
+            const jobPhase = t.phase === "build" || t.phase === "review";
+            const slotPhase = t.phase === "merge" || t.phase === "merging";
+            const matchingJob = state.jobs.find((j) => j.ticket_id === t.id)?.id ?? (jobPhase ? 9000 + t.id : null);
+            db.prepare(
+              `INSERT INTO tickets (
+                id, title, body, spec_hash, created_seq, archived, phase, phase_seq,
+                park_reason, job_id, slot, slot_seq, queued_seq, approved, approved_hash, merge_rec
+              ) VALUES (?, ?, '', 'spec', 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              t.id,
+              t.title,
+              t.archived ?? 0,
+              t.phase,
+              t.phase === "parked" ? "budget-work" : null,
+              jobPhase ? matchingJob : null,
+              slotPhase ? 1 : 0,
+              slotPhase ? 1 : null,
+              t.phase === "queued" ? 1 : null,
+              workPhase ? 1 : 0,
+              workPhase ? "spec" : null,
+              t.phase === "merged" ? "{}" : null,
+            );
+          };
+          for (const t of state.tickets) insertTicket(t);
+          for (const j of state.jobs) {
+            if (!seededTickets.has(j.ticket_id)) {
+              insertTicket({ id: j.ticket_id, phase: "idle", title: `T${j.ticket_id}` });
+            }
+            const leased = j.state === "leased";
+            const runnerId = leased ? (j.runner_id ?? state.runners[0]?.id ?? 1) : null;
+            db.prepare(
+              `INSERT INTO jobs (
+                id, ticket_id, kind, approval_no, cause, inputs, state, park_reason,
+                gen, max_gen, token, runner_id, outcome, created_seq
+              ) VALUES (?, ?, ?, 1, 'approve', ?, ?, ?, 0, 3, ?, ?, ?, 1)`,
+            ).run(
+              j.id,
+              j.ticket_id,
+              j.kind,
+              JSON.stringify({ config_hash: j.config_hash ?? state.config_hash }),
+              j.state,
+              j.state === "parked" ? "cancelled" : null,
+              leased ? 1 : null,
+              runnerId,
+              j.state === "succeeded" ? "pushed" : null,
+            );
+          }
+          for (const [evSeq, ev] of events) {
+            db.prepare("INSERT INTO events (seq, ts, kind, actor, payload, config_hash) VALUES (?, ?, 'Halted', 'owner', ?, ?)")
+              .run(evSeq, Date.now(), ev.payload, state.config_hash);
+          }
+          db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(state.migration, Date.now());
+          const rows = db.prepare(body.sql).all(...(body.params ?? []));
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ rows, truncated: false }));
+        } catch (err) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String(err) }));
+        } finally {
+          db.close();
+        }
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/_test/deploy") {
+        log.deploys++;
+        state.onDeploy?.(state);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      await fn(`http://127.0.0.1:${port}`, state, log);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  async function runRollout(
+    url: string,
+    opts: {
+      args?: string[];
+      extraEnv?: Record<string, string>;
+      gitDirty?: boolean;
+      head?: string;
+      originMain?: string;
+      isAncestor?: boolean;
+    } = {},
+  ) {
+    const { spawn } = await import("node:child_process");
+    const dir = mkdtempSync(join(tmpdir(), "deploy-rollout-"));
+    try {
+      const tokenFile = join(dir, "owner-token");
+      writeFileSync(tokenFile, `${SECRET_TOKEN}\n`, { mode: 0o600 });
+      const head = opts.head ?? NEW_COMMIT;
+      const originMain = opts.originMain ?? NEW_COMMIT;
+      const isAncestor = opts.isAncestor ?? true;
+      writeFileSync(join(dir, "git"), `#!/usr/bin/env bash
+case "$1" in
+  status) ${opts.gitDirty ? 'echo " M README.md"' : 'true'} ;;
+  fetch) exit 0 ;;
+  rev-parse)
+    if [[ "\${2-}" == "HEAD" ]]; then echo "${head}"
+    elif [[ "\${2-}" == "origin/main" ]]; then echo "${originMain}"
+    elif [[ "\${2-}" == "--verify" ]]; then echo "${head}"
+    else echo "${head}"; fi ;;
+  merge-base) exit ${isAncestor ? 0 : 1} ;;
+  *) exit 0 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash
+curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" "${url}/_test/deploy" >/dev/null
+echo "Deployed agent-board-2"
+echo "  ${url}"
+`, { mode: 0o755 });
+      return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn("bash", [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])], {
+          env: {
+            PATH: `${dir}:${process.env.PATH}`,
+            HOME: dir,
+            FACTORY_URL: url,
+            FACTORY_TOKEN_FILE: tokenFile,
+            DEPLOY_WAIT_S: "0.4",
+            DEPLOY_POLL_S: "0.03",
+            ROLLOUT_DRAIN_WAIT_S: "0.4",
+            ROLLOUT_RUNNER_WAIT_S: "0.4",
+            ROLLOUT_POLL_S: "0.03",
+            ...opts.extraEnv,
+          },
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => { stdout += String(d); });
+        child.stderr.on("data", (d) => { stderr += String(d); });
+        child.on("error", reject);
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("refuses on a config change with a queued job and changes nothing", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      jobs: [{ id: 41, ticket_id: 101, kind: "review", state: "queued" }],
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("config_hash changed");
+      expect(r.stderr).toContain("J41");
+      expect(r.stderr).toContain("Two ways out");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("refuses on a config change with a leased job and changes nothing", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      jobs: [{ id: 42, ticket_id: 102, kind: "build", state: "leased" }],
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("config_hash changed");
+      expect(r.stderr).toContain("J42");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("refuses on a config change with a ticket in ci and changes nothing", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      tickets: [{ id: 103, phase: "ci", title: "wait for checks" }],
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("config_hash changed");
+      expect(r.stderr).toContain("T103 (ci)");
+      expect(r.stderr).toContain("Two ways out");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("proceeds on an unchanged config with a queued job and prints no token", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      jobs: [{ id: 50, ticket_id: 110, kind: "build", state: "queued" }],
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+      onFactoryPoll: (_n, s) => {
+        if (s.commit === NEW_COMMIT) {
+          s.runners[0]!.version = NEW_COMMIT;
+          s.runners[0]!.last_seen_at = Date.now();
+        }
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(0);
+      expect(log.halts).toEqual([`rollout ${NEW_COMMIT.slice(0, 7)} by tester`]);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+      expect(r.stdout).toContain("rollout complete");
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("waits for a leased job to finish and then deploys, waits for runner, verifies and resumes", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      jobs: [{ id: 60, ticket_id: 120, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (poll, s) => { if (poll >= 3) s.jobs = []; },
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+      onFactoryPoll: (poll, s) => {
+        if (s.commit === NEW_COMMIT && poll >= 5) {
+          s.runners[0]!.version = NEW_COMMIT;
+          s.runners[0]!.last_seen_at = Date.now();
+        }
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("waiting for leased job(s): J60 (T120, build)");
+      expect(r.stdout).toContain("sudo scripts/runner-service/install.sh");
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("stops and leaves the factory halted when the deployed commit does not appear", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      onDeploy: () => { /* commit stays OLD_COMMIT */ },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 6/9");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("stops and leaves the factory halted when a runner stays on the old version", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("sudo scripts/runner-service/install.sh");
+      expect(r.stderr).toContain("step 7/9");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("stops and leaves the factory halted when a config-mismatch fault is open", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      faults: [{ id: 7, class: "config-mismatch", subject: "R1", resolved_seq: null }],
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 8/9");
+      expect(r.stderr).toContain("config-mismatch");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("a second run continues from where the first stopped (skips halt and deploy)", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+    }, async (url, state, log) => {
+      // First run stops at step 7 because runner stays on OLD_COMMIT.
+      const first = await runRollout(url);
+      expect(first.status).toBe(1);
+      expect(state.halted).toBe(true);
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(0);
+
+      // Operator installs runner, then re-runs rollout to continue.
+      state.runners[0]!.version = NEW_COMMIT;
+      state.runners[0]!.last_seen_at = Date.now();
+      const second = await runRollout(url);
+      expect(second.status).toBe(0);
+      expect(second.stdout).toContain("already halted");
+      expect(second.stdout).toContain("already runs commit");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+      expect(second.stdout + second.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("does not take over or resume a factory halted by someone else", async () => {
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      halted: true,
+      halt_reason: "owner",
+      halt_seq: 99,
+      halt_note: "investigating incident",
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("already halted by someone else");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("refuses dirty checkout, non-main HEAD without --commit, and stops on migration mismatch", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH }, async (url, state, log) => {
+      const dirty = await runRollout(url, { gitDirty: true });
+      expect(dirty.status).toBe(1);
+      expect(dirty.stderr).toContain("uncommitted changes");
+
+      const behind = await runRollout(url, { head: OLD_COMMIT, originMain: NEW_COMMIT });
+      expect(behind.status).toBe(1);
+      expect(behind.stderr).toContain("does not equal origin/main");
+
+      const notAnc = await runRollout(url, { args: ["--commit", OLD_COMMIT], head: OLD_COMMIT, originMain: NEW_COMMIT, isAncestor: false });
+      expect(notAnc.status).toBe(1);
+      expect(notAnc.stderr).toContain("not an ancestor of origin/main");
+
+      expect(log.halts).toEqual([]);
+      expect(state.halted).toBe(false);
+    });
+
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      migration: 0,
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 8/9");
+      expect(r.stderr).toContain("database migration");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+    });
+  });
+
+  test("stops before deploy if work appears after preflight on a config change", async () => {
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      onHalt: (s) => {
+        s.jobs.push({ id: 77, ticket_id: 200, kind: "build", state: "queued", config_hash: DIFFERENT_CONFIG_HASH });
+      },
+      onDeploy: (s) => { s.commit = NEW_COMMIT; },
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 5/9");
+      expect(r.stderr).toContain("work appeared after preflight");
+      expect(r.stderr).toContain("J77");
+      expect(r.stderr).toContain("the factory remains halted");
+      expect(log.deploys).toBe(0);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test("refuses rollback in preflight when DB migration is newer than checkout, and ignores inherited FACTORY_KEY", async () => {
+    const cur = await latestMigration();
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      migration: cur + 1,
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("newer than this checkout");
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+    });
+
+    await withRolloutFactory({
+      config_hash: LOCAL_CONFIG_HASH,
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { FACTORY_KEY: "shared-caller-key" } });
+      expect(r.status).toBe(0);
+      expect(log.halts).toHaveLength(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
     });
   });
 });

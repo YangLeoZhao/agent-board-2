@@ -46,7 +46,7 @@ const JSON_COLS: Record<Table, readonly string[]> = {
   factory: [],
   tickets: ["ci_seen", "merge_rec", "owner_reviews"],
   jobs: ["inputs", "result", "usage"],
-  runners: [],
+  runners: ["can"],
   events: ["payload", "actions", "ticket_after"],
   effects: ["payload"],
   faults: ["detail"],
@@ -533,7 +533,7 @@ export function startAfresh(
       payload: {
         archive: e.archive, export_prefix: e.export_prefix, previous: { last_seq: was.last_seq, tickets: was.tickets },
         next: { ticket: next.ticket, job: next.job, effect: next.effect, fault: next.fault, token: old.next_token },
-        runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since }) => ({ id, name, token_hash, enabled, limited, limited_since })),
+        runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since, can }) => ({ id, name, token_hash, enabled, limited, limited_since, can })),
       },
     };
     const answer = commit(db, env, first, 1);

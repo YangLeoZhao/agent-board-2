@@ -12,12 +12,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const USAGE = `usage: scripts/factory <command>
   get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
-  create <title> <body-file|->        edit <id> <version> <title> <body-file|->
+  create <title> <body-file|->        edit <id> <version> <title> <body-file|->   both take [--lane <lane>]
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
-                                      and registers only its SHA-256
+                                      and registers only its SHA-256; [--can review,build:<lane>] (repeatable)
   runner-disable <id>
   fresh-start                         discards the whole history, after archiving its export: halted and idle only
   import <prefix>                     loads an export into this factory, empty: after its storage was lost
@@ -31,17 +31,20 @@ function credential(file) {
   return createHash("sha256").update(readFileSync(file, "utf8").trim()).digest("hex");
 }
 
+// --lane and --can, taken out of the arguments; sent only when given.
+const flags = { lane: [], can: [] };
+const lane = () => (flags.lane.length === 0 ? {} : { lane: flags.lane[0] });
 const COMMANDS = {
   get: (path) => ["GET", path],
-  create: (title, file) => ["POST", "tickets", { title, body: text(file) }],
-  edit: (id, version, title, file) => ["PUT", `tickets/${id}`, { version: Number(version), title, body: text(file) }],
+  create: (title, file) => ["POST", "tickets", { title, body: text(file), ...lane() }],
+  edit: (id, version, title, file) => ["PUT", `tickets/${id}`, { version: Number(version), title, body: text(file), ...lane() }],
   approve: (id, spec_hash) => ["POST", `tickets/${id}/approve`, { spec_hash }],
   stop: (id) => ["POST", `tickets/${id}/stop`, {}],
   archive: (id) => ["POST", `tickets/${id}/archive`, {}],
   ack: (id) => ["POST", `faults/${id}/ack`, {}],
   halt: (...note) => ["POST", "factory/halt", note.length === 0 ? {} : { note: note.join(" ") }],
   resume: () => ["POST", "factory/resume", {}],
-  "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file) }],
+  "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file), ...(flags.can.length === 0 ? {} : { can: flags.can }) }],
   "runner-disable": (id) => ["DELETE", `runners/${id}`],
 };
 
@@ -186,10 +189,27 @@ async function diagnose(call, id) {
   return 0;
 }
 
-const [name, ...args] = process.argv.slice(2);
+const [name, ...given] = process.argv.slice(2);
+// Options are refused unless exactly right, before anything is sent or written: a capability or
+// lane silently dropped would register the default (#337).
+const FLAG_ON = { lane: ["create", "edit"], can: ["runner-add"] };
+const usage = (why) => (console.error(`${why}\n${USAGE}`), process.exit(2));
+const args = [];
+for (let i = 0; i < given.length; i++) {
+  if (!given[i].startsWith("--")) { args.push(given[i]); continue; }
+  const f = /^--(lane|can)$/.exec(given[i]);
+  if (f === null) usage(`unknown option ${given[i]} (write --lane <lane> or --can <list>, not --flag=value)`);
+  if (!FLAG_ON[f[1]].includes(name)) usage(`--${f[1]} is only for ${FLAG_ON[f[1]].join(" and ")}`);
+  const value = given[++i];
+  const pieces = value === undefined ? [] : value.split(",");
+  if (pieces.length === 0 || pieces.some((x) => x.trim() === "")) usage(`--${f[1]} needs a value, with no empty item`);
+  if (f[1] === "lane" && (pieces.length > 1 || flags.lane.length > 0)) usage("--lane takes one lane, once");
+  flags[f[1]].push(...pieces);
+}
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
 const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
+if (command !== undefined && name !== "halt" && args.length > command.length) usage(`too many arguments for ${name}`);
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
   process.exit(2);

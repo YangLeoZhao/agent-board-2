@@ -5,7 +5,8 @@
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
-import { ownerRefusal, waitingOn } from "../core/step.ts";
+import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
+import { CAPABILITY, DEFAULT_CAN, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -13,7 +14,7 @@ import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
-import { idOf, json, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
+import { idOf, json, list, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -47,14 +48,24 @@ interface Command {
   readonly body: Check;
   readonly ticket: boolean; // the id is a ticket's: the event is filed under it
   readonly build: Build;
+  readonly refuse?: (body: Record<string, unknown>) => string | null; // why a well-formed body is refused, answered 400
 }
 
 const none = shaped({});
+const lane: Check = (v) => typeof v === "string" && LANE.test(v);
+const can: Check = (v) => list((x) => typeof x === "string" && CAPABILITY.test(x))(v) && (v as unknown[]).length > 0 && new Set(v as unknown[]).size === (v as unknown[]).length;
+// Until the lease rule enforces capabilities (#337, part b), a runner may hold only the default ones:
+// no recorded restriction may look as if it were in force.
+const NOT_ENFORCED = `capabilities are not enforced yet (#337): a runner may only be given ${DEFAULT_CAN.join(", ")}`;
+const defaultCan = (b: Record<string, unknown>) =>
+  b.can === undefined || ((b.can as string[]).length === DEFAULT_CAN.length && DEFAULT_CAN.every((c) => (b.can as string[]).includes(c))) ? null : NOT_ENFORCED;
+// An optional field goes into the event only when it was sent.
+const opt = (b: Record<string, unknown>, k: string) => (b[k] === undefined ? {} : { [k]: b[k] });
 const COMMANDS: readonly Command[] = [
-  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text }),
-    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string } }) },
-  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text }),
-    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string } }) },
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane }, ["lane"]),
+    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane") } }) },
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane }, ["lane"]),
+    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane") } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
     build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,
@@ -68,8 +79,8 @@ const COMMANDS: readonly Command[] = [
   { method: "POST", path: /^\/faults\/([^/]+)\/ack$/, ticket: false, body: none,
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
-  { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text }),
-    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string } }) },
+  { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
+    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }), refuse: defaultCan },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];
@@ -80,7 +91,8 @@ function answer(db: Sql, seq: Seq): Response {
   const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
   if (e.rejected !== null) {
     const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
-    return json(409, { seq, rejected: e.rejected, why: stood === null ? null : ownerRefusal(event, stood) });
+    const why = event.kind === "TicketCreated" || stood !== null ? ownerRefusal(event, stood, openLanes(Object.values(byId<RunnerRow>(db, "runners")))) : null;
+    return json(409, { seq, rejected: e.rejected, why });
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
   // A halt of a factory already halted is logged and changes nothing (core/step.ts): its reason stays.
@@ -97,6 +109,8 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   const body = req.method === "DELETE" ? {} : await objectBody(req);
   if (body instanceof Response) return body;
   if (!c.body(body)) return json(400, { error: "body does not have this command's fields" });
+  const refused = c.refuse?.(body) ?? null;
+  if (refused !== null) return json(400, { error: refused });
   const e = c.build(id, body);
   const a = await f.submit({ ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup: `owner:${key}`, ...e } as Incoming);
   return answer(f.x.db, a.seq);
@@ -229,6 +243,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       limited: r.limited,
       last_seen_at: r.last_seen_at,
       version: r.version,
+      can: r.can,
     }));
     return json(200, {
       factory: factoryRow(db),
