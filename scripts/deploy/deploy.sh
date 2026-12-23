@@ -210,7 +210,8 @@ EOF
     runner_wait_s=${ROLLOUT_RUNNER_WAIT_S:-600}
     runner_fresh_ms=${ROLLOUT_RUNNER_FRESH_MS:-120000}
     tick_fresh_ms=${ROLLOUT_TICK_FRESH_MS:-120000}
-    for pair in "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
+    call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
+    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
     done
@@ -231,6 +232,11 @@ EOF
     fi
     by=${opt_by:-$(id -un)}
     rollout_note="rollout ${head:0:7} by ${by}"
+    # The command to run again: the same options, or continuation would not match this halt note.
+    rerun="scripts/deploy/deploy.sh rollout"
+    [[ -z $opt_commit ]] || rerun+=" --commit $(printf %q "$opt_commit")"
+    rerun+=" --by $(printf %q "$by")"
+    [[ $install_by_hand -eq 0 ]] || rerun+=" --install-by-hand"
     local_meta=$(node --experimental-strip-types --no-warnings --input-type=module -e '
       import { createHash } from "node:crypto";
       import { readFileSync } from "node:fs";
@@ -247,13 +253,16 @@ EOF
 
     # Steps 2 & 3 (preflight): verify factory answers, halt state, schema compatibility, and drain rule before changing anything.
     preflight=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
-      LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note node -e '
+      LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
+      WANT_COMMIT=$head RUNNER_FRESH_MS=$runner_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const localHash = process.env.LOCAL_CONFIG_HASH;
       const wantMig = Number(process.env.LATEST_MIGRATION);
       const note = process.env.ROLLOUT_NOTE;
+      const want = process.env.WANT_COMMIT;
+      const freshMs = Number(process.env.RUNNER_FRESH_MS);
       const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
       const fail = (msg) => { console.error(`deploy.sh: rollout refused (nothing changed): ${msg}`); process.exit(1); };
       async function getJson(path) {
@@ -318,10 +327,22 @@ EOF
           }
         }
         const commit = typeof body.commit === "string" ? body.commit : "";
-        process.stdout.write(`${haltedByUs}\t${commit}`);
+        // Not halted, Worker and every enabled runner already on this commit: an earlier run got as
+        // far as its resume (perhaps one that timed out). Verify only: no halt, no resume.
+        const enabled = (body.runners ?? []).filter((r) => Boolean(r.enabled));
+        const resumed = !f.halted && commit === want && enabled.every((r) => r.version === want && typeof r.last_seen_at === "number" && Date.now() - r.last_seen_at <= freshMs);
+        process.stdout.write(`${haltedByUs}\t${commit}\t${resumed ? 1 : 0}`);
       })();
     ') || exit 1
-    IFS=$'\t' read -r halted_by_us server_commit <<<"$preflight"
+    IFS=$'\t' read -r halted_by_us server_commit resumed <<<"$preflight"
+
+    # halt and resume, bounded: a request that hangs stops the rollout instead of hanging it.
+    factory_call() {
+      local step=$1; shift
+      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" \
+        FACTORY_TIMEOUT_MS="$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", s * 1000 < 1 ? 1 : s * 1000 }')" node scripts/factory "$@" ||
+        die "rollout stopped at step ${step}/9: scripts/factory $1 failed or did not answer within ${call_timeout_s}s; the factory's halt state is unknown: read it with \`scripts/factory get factory\` (halted, halt_seq). Running \`${rerun}\` reads it first: halted by this rollout, it continues; already resumed, it verifies and finishes"
+    }
 
     stop_halted() {
       local step=$1; shift
@@ -330,15 +351,17 @@ EOF
     }
 
     # Step 4: Halt with this rollout's note (skip if continuing our own halt).
-    if [[ $halted_by_us -eq 1 ]]; then
+    if [[ $resumed -eq 1 ]]; then
+      echo "deploy.sh: rollout: not halted, and the Worker and every enabled runner already run ${head}: an earlier run resumed; verifying only (steps 4, 5 and 9 skipped)"
+    elif [[ $halted_by_us -eq 1 ]]; then
       echo "deploy.sh: rollout step 4/9: already halted with '${rollout_note}', skipping"
     else
       echo "deploy.sh: rollout step 4/9: halting factory ('${rollout_note}')"
-      env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory halt "$rollout_note" ||
-        die "rollout stopped at step 4/9: failed to halt factory"
+      factory_call 4 halt "$rollout_note"
     fi
 
     # Step 5: Wait until no job is leased.
+    if [[ $resumed -eq 0 ]]; then
     echo "deploy.sh: rollout step 5/9: checking for leased jobs (timeout ${drain_wait_s}s)"
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
       DRAIN_WAIT_S=$drain_wait_s POLL_S=$poll_s node -e '
@@ -430,6 +453,7 @@ EOF
         process.exit(1);
       });
     ') || exit 1
+    fi
 
     # Step 6: Deploy the Worker (skip if server already reports HEAD).
     if [[ $server_commit == "$head" ]]; then
@@ -515,8 +539,9 @@ EOF
     echo "deploy.sh: rollout step 8/9: verifying server, runners, faults, migrations, and halt"
     verify_out=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
       WANT_COMMIT=$head LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
-      RUNNER_FRESH_MS=$runner_fresh_ms node -e '
+      RUNNER_FRESH_MS=$runner_fresh_ms RERUN=$rerun RESUMED=$resumed node -e '
       const { readFileSync } = require("node:fs");
+      const resumed = process.env.RESUMED === "1";
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const want = process.env.WANT_COMMIT;
@@ -553,9 +578,9 @@ EOF
         if (mismatches.length > 0) {
           problems.push(`open config-mismatch fault(s): ${mismatches.map((x) => `#${x.id}(${x.subject})`).join(", ")}`);
         }
-        const stranded = await sql("SELECT id, ticket_id FROM jobs WHERE state = \x27queued\x27 AND json_extract(inputs, \x27$.config_hash\x27) != ?", [localHash]);
+        const stranded = await sql("SELECT j.id, j.ticket_id, t.spec_hash FROM jobs j LEFT JOIN tickets t ON t.id = j.ticket_id WHERE j.state = \x27queued\x27 AND json_extract(j.inputs, \x27$.config_hash\x27) != ? ORDER BY j.id", [localHash]);
         if (stranded.length > 0) {
-          problems.push(`queued job(s) with old config_hash: ${stranded.map((j) => `J${j.id}(T${j.ticket_id})`).join(", ")}`);
+          problems.push(`job(s) queued under the old config (no runner on this config will lease them): ${stranded.map((j) => `J${j.id}(T${j.ticket_id})`).join(", ")}`);
         }
         let dbMig = 0;
         try {
@@ -565,7 +590,9 @@ EOF
           problems.push(`could not read schema_migrations (${e.message})`);
         }
         if (dbMig !== wantMig) problems.push(`database migration is ${dbMig}, expected ${wantMig}`);
-        if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
+        if (resumed) {
+          if (f?.halted) problems.push(`factory was halted again (reason=${f.halt_reason ?? "none"}); this run did not halt it and will not resume it`);
+        } else if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
           problems.push(`factory is no longer halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
         } else {
           const ev = await sql("SELECT payload FROM events WHERE seq = ?", [f.halt_seq]);
@@ -574,7 +601,16 @@ EOF
           if (haltNote !== note) problems.push(`halt note changed to ${JSON.stringify(haltNote)}, expected ${JSON.stringify(note)}`);
         }
         if (problems.length > 0) {
-          console.error(`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\nthe factory remains halted`);
+          const out = [`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\n${resumed ? "the factory is not halted (an earlier run resumed it)" : "the factory remains halted"}, on commit ${fac.commit ?? "unknown"}`];
+          if (stranded.length > 0) {
+            out.push("The way out, for each ticket of those jobs: stop it, approve it again (its job is then queued under the new config), then run rollout again:");
+            for (const id of [...new Set(stranded.map((j) => j.ticket_id))]) {
+              const spec = stranded.find((j) => j.ticket_id === id).spec_hash ?? "<spec_hash: scripts/factory get tickets/" + id + ">";
+              out.push(`  scripts/factory stop ${id}`, `  scripts/factory approve ${id} ${spec}`);
+            }
+            out.push(`  ${process.env.RERUN}`);
+          }
+          console.error(out.join("\n"));
           process.exit(1);
         }
         const runnerSummary = enabled.length === 0 ? "none" : enabled.map((r) => `${r.name}@${String(r.version).slice(0, 7)}`).join(", ");
@@ -588,8 +624,11 @@ EOF
 
     # Step 9: Resume, confirm unhalted + fresh tick, print summary.
     echo "deploy.sh: rollout step 9/9: resuming factory"
-    env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" node scripts/factory resume ||
-      die "rollout stopped at step 9/9: failed to resume factory"
+    if [[ $resumed -eq 1 ]]; then
+      echo "deploy.sh: rollout step 9/9: already resumed by an earlier run, skipping"
+    else
+      factory_call 9 resume
+    fi
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
