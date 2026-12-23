@@ -19,7 +19,8 @@
 # Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand]`.
 # It checks preconditions before changing anything, halts, waits for leased jobs, deploys the Worker,
 # installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes.
-# Step 7 also reinstalls the Devin adapter (install.sh --devin) where its service is installed.
+# Step 7 also reinstalls the Devin adapter (install.sh --devin) and every runner installed by name
+# (install.sh --name N) where its service is installed.
 #
 # Cost: Workers, Durable Objects and the cron on the account's plan; the health Worker
 # runs 288 times a day. Nothing here uses Actions minutes. If a step fails, paste back
@@ -213,6 +214,7 @@ EOF
     tick_fresh_ms=${ROLLOUT_TICK_FRESH_MS:-120000}
     call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
     devin_plist=${ROLLOUT_DEVIN_PLIST:-/Library/LaunchDaemons/com.agentboard2.devin.plist}
+    launchd_dir=${ROLLOUT_LAUNCHD_DIR:-/Library/LaunchDaemons}
     for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
@@ -489,18 +491,27 @@ EOF
       if [[ $install_by_hand -eq 0 && -t 0 && -t 1 ]]; then
         echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh (behind: ${runner_state})"
         sudo scripts/runner-service/install.sh || stop_halted 7 "sudo scripts/runner-service/install.sh failed"
-        if [[ -e $devin_plist ]]; then
-          echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh --devin (the Devin adapter's service is installed)"
-          sudo scripts/runner-service/install.sh --devin || stop_halted 7 "sudo scripts/runner-service/install.sh --devin failed (it ran because ${devin_plist} exists).
-To recover, first choice: fix the Devin adapter, then run \`${rerun}\` again.
-Last resort: uninstall the adapter (sudo scripts/runner-service/uninstall.sh --devin), disable its runner (scripts/factory runner-disable <id>; \`scripts/factory get factory\` lists the runners with their ids), then run \`${rerun}\` again.
-Disabling cannot be undone: to bring the adapter back, register it under a new name with a new credential (scripts/factory runner-add)"
-        fi
+        # Another service on this Mac, reinstalled because its plist exists: <plist> <what> <it> <install.sh's arguments>.
+        reinstall() {
+          local plist=$1 what=$2 it=$3; shift 3
+          echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh $* (${what}'s service is installed)"
+          sudo scripts/runner-service/install.sh "$@" || stop_halted 7 "sudo scripts/runner-service/install.sh $* failed (it ran because ${plist} exists).
+To recover, first choice: fix ${what}, then run \`${rerun}\` again.
+Last resort: uninstall ${it} (sudo scripts/runner-service/uninstall.sh $*), disable its runner (scripts/factory runner-disable <id>; \`scripts/factory get factory\` lists the runners with their ids), then run \`${rerun}\` again.
+Disabling cannot be undone: to bring ${it} back, register it under a new name with a new credential (scripts/factory runner-add)"
+        }
+        [[ ! -e $devin_plist ]] || reinstall "$devin_plist" "the Devin adapter" "the adapter" --devin
+        for plist in "$launchd_dir"/com.agentboard2.runner-*.plist; do
+          name=${plist#"$launchd_dir"/com.agentboard2.runner-}; name=${name%.plist}
+          if [[ -f $plist && $name =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then reinstall "$plist" "the runner $name" "the runner $name" --name "$name"; fi
+        done
       else
         echo "deploy.sh: rollout step 7/9: runners behind (${runner_state}); run this command on each runner host:"
         echo "  sudo scripts/runner-service/install.sh"
         echo "deploy.sh: rollout step 7/9: and then, only on a host where the Devin adapter is installed (${devin_plist} exists):"
         echo "  sudo scripts/runner-service/install.sh --devin"
+        echo "deploy.sh: rollout step 7/9: and, for each runner installed by name N on a host (${launchd_dir}/com.agentboard2.runner-N.plist exists):"
+        echo "  sudo scripts/runner-service/install.sh --name N"
         echo "deploy.sh: rollout step 7/9: waiting up to ${runner_wait_s}s for every enabled runner to report ${head}..."
       fi
       FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
