@@ -2,7 +2,7 @@
 // and a refused constraint surfacing as ConstraintError.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
-import { ConstraintError, durableSql, nodeSql, type DurableStorage, type Sql, type SqlValue } from "./sql.ts";
+import { ConstraintError, durableSql, nodeSql, timedSql, type DurableStorage, type Sql, type SqlValue } from "./sql.ts";
 
 // A stand-in for a Durable Object's storage, on node's SQLite. Its errors read
 // as workerd's do (seen with miniflare 4.20260730.0), for example
@@ -90,4 +90,23 @@ describe.each(IMPLS)("%s", (_, make) => {
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(ConstraintError);
   });
+});
+
+test("timedSql: a cursor that throws while it is walked is still timed, and its error reaches the caller", () => {
+  let t = 0;
+  const boom = new Error("boom");
+  const inner: Sql = {
+    ...nodeSql(new DatabaseSync(":memory:")),
+    iterate: () => ({
+      [Symbol.iterator]: () => ({
+        next(): IteratorResult<Record<string, SqlValue>> {
+          t += 700;
+          throw boom;
+        },
+      }),
+    }),
+  };
+  const db = timedSql(inner, () => t);
+  expect(() => [...db.iterate("SELECT x FROM t")]).toThrow(boom);
+  expect(db.take()).toMatchObject({ slowest_ms: 700, statement: "SELECT x FROM t" });
 });
