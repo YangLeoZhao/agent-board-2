@@ -8,14 +8,14 @@
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
 //   FACTORY_WAIT_MS     fresh-start and import, after a lost answer: how long to wait for it to end (10 minutes)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const USAGE = `usage: scripts/factory <command>
   get <path>                          a read: tickets, tickets/3, jobs/9, factory, faults, events?after=40
   create <title> <body-file|->        edit <id> <version> <title> <body-file|->   both take [--lane <lane>]
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
-  halt [note]                         resume
+  halt [note]                         resume      (a note may not start with --)
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256; [--can review,build:<lane>] (repeatable)
   runner-disable <id>
@@ -25,9 +25,11 @@ const USAGE = `usage: scripts/factory <command>
 
 const text = (file) => readFileSync(file === "-" ? 0 : file, "utf8");
 
-// A credential made by an earlier run is kept, so sending again registers the same hash.
+// A credential made by an earlier run is kept, so sending again registers the same hash. One made by
+// this run is removed if the server refuses it (a 4xx): no unregistered credential is left behind.
+let made = null;
 function credential(file) {
-  if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+  if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 }), (made = file);
   return createHash("sha256").update(readFileSync(file, "utf8").trim()).digest("hex");
 }
 
@@ -201,9 +203,13 @@ for (let i = 0; i < given.length; i++) {
   if (f === null) usage(`unknown option ${given[i]} (write --lane <lane> or --can <list>, not --flag=value)`);
   if (!FLAG_ON[f[1]].includes(name)) usage(`--${f[1]} is only for ${FLAG_ON[f[1]].join(" and ")}`);
   const value = given[++i];
-  const pieces = value === undefined ? [] : value.split(",");
-  if (pieces.length === 0 || pieces.some((x) => x.trim() === "")) usage(`--${f[1]} needs a value, with no empty item`);
+  if (value === undefined || value.startsWith("--")) usage(`--${f[1]} needs a value`);
+  const pieces = value.split(",").map((x) => x.trim());
+  const grammar = f[1] === "lane" ? /^[a-z][a-z0-9-]{0,31}$/ : /^(review|build:[a-z][a-z0-9-]{0,31})$/;
+  const bad = pieces.find((x) => !grammar.test(x));
+  if (bad !== undefined) usage(`--${f[1]}: "${bad}" is not ${f[1] === "lane" ? "a lane" : "review or build:<lane>"}`);
   if (f[1] === "lane" && (pieces.length > 1 || flags.lane.length > 0)) usage("--lane takes one lane, once");
+  if (f[1] === "can" && new Set([...flags.can, ...pieces]).size !== flags.can.length + pieces.length) usage("--can names a capability twice");
   flags[f[1]].push(...pieces);
 }
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
@@ -252,5 +258,6 @@ if (Object.hasOwn(own, name)) {
   }
   console.log(answer);
   if (res.status >= 500) console.error(`the server failed.${again}`);
+  if (made !== null && res.status >= 400 && res.status < 500) unlinkSync(made);
   process.exitCode = res.ok ? 0 : 1; // not process.exit: that can cut off output still going to a pipe
 }

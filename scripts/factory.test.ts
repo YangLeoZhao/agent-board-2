@@ -161,6 +161,14 @@ describe("runner-add", () => {
     [["edit", "3", "1", "T", "-", "--lane", ""]],
     [["edit", "3", "1", "T", "-", "extra"]],
     [["approve", "3", "abc", "--lane", "devin"]],
+    [["create", "T", "-", "--lane", "--can"]],
+    [["runner-add", "r", "CRED", "--can", "--lane"]],
+    [["runner-add", "r", "CRED", "--can", "review", "--can", "review"]],
+    [["runner-add", "r", "CRED", "--can", "review,review"]],
+    [["runner-add", "r", "CRED", "--can", "build:Devin"]],
+    [["runner-add", "r", "CRED", "--can", "deploy"]],
+    [["create", "T", "-", "--lane", "Devin"]],
+    [["halt", "--now"]],
   ])("%j is refused: exit 2, nothing sent, no credential made", async (args) => {
     const file = join(dir, "refused.credential");
     const r = await run(args.map((a) => (a === "CRED" ? file : a)));
@@ -168,6 +176,28 @@ describe("runner-add", () => {
     expect(r.err).toMatch(/usage:/);
     expect(seen).toEqual([]);
     expect(existsSync(file)).toBe(false);
+  });
+
+  test("pieces are trimmed before they are checked and sent", async () => {
+    await run(["runner-add", "devin", join(dir, "t.credential"), "--can", " build:devin , review"]);
+    expect(JSON.parse(seen[0]!.body).can).toEqual(["build:devin", "review"]);
+  });
+
+  test("a credential made by this run is removed when the server refuses it; one already there is kept", async () => {
+    status = 400;
+    answer = JSON.stringify({ error: "body does not have this command's fields" });
+    const fresh = join(dir, "refused-by-server.credential");
+    expect((await run(["runner-add", "r", fresh])).code).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(existsSync(fresh)).toBe(false);
+    const kept = join(dir, "kept.credential");
+    writeFileSync(kept, "runner-kept-test-credential\n", { mode: 0o600 });
+    expect((await run(["runner-add", "r", kept])).code).toBe(1);
+    expect(existsSync(kept)).toBe(true);
+    status = 503;
+    const unknown = join(dir, "server-failed.credential");
+    expect((await run(["runner-add", "r", unknown])).code).toBe(1);
+    expect(existsSync(unknown)).toBe(true); // it may have been registered: kept, to send again
   });
 
   test("run again, sends the hash of the credential already in the file", async () => {
