@@ -1,0 +1,132 @@
+// install.sh and uninstall.sh run to the end on Linux, against stub commands, in a fake home and
+// a fake /Library: each service's install, reinstall and uninstall touches its own files and no other's.
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { expect, test } from "vitest";
+import { tempDir } from "../core/test/temp.ts";
+
+const SERVICES = [
+  { args: [], label: "com.agentboard2.runner", copy: "agent-board-2", settings: "runner.json", log: "agentboard2", program: "runner/main.ts",
+    files: { credential_file: "runner-credential", token_file: "model-token", work_dir: "work" } },
+  { args: ["--devin"], label: "com.agentboard2.devin", copy: "agent-board-2-devin", settings: "devin.json", log: "agentboard2-devin", program: "runner/devin-main.ts",
+    files: { credential_file: "devin-credential", key_file: "devin-api-key", work_dir: "work-devin" } },
+  { args: ["--name", "jessie"], label: "com.agentboard2.runner-jessie", copy: "agent-board-2-jessie", settings: "runner-jessie.json", log: "agentboard2-jessie", program: "runner/main.ts",
+    files: { credential_file: "runner-jessie-credential", token_file: "model-token-jessie", work_dir: "work-jessie" } },
+];
+const SECRETS = ["runner-credential", "model-token", "devin-credential", "devin-api-key", "runner-jessie-credential", "model-token-jessie"];
+
+// Every regular file under home, Library and loaded, by its path from the world, to its content.
+function files(world: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (rel: string) => {
+    const st = lstatSync(join(world, rel));
+    if (st.isDirectory()) for (const e of readdirSync(join(world, rel))) walk(join(rel, e));
+    else if (st.isFile()) out.set(rel, readFileSync(join(world, rel), "utf8"));
+  };
+  for (const top of ["home", "Library", "loaded"]) walk(top);
+  return out;
+}
+const changed = (a: Map<string, string>, b: Map<string, string>) =>
+  [...new Set([...a.keys(), ...b.keys()])].filter((p) => a.get(p) !== b.get(p)).sort();
+
+function makeWorld() {
+  const world = tempDir("install-");
+  const bin = join(world, "bin"), checkout = join(world, "checkout");
+  for (const d of ["bin", "home/.factory", "Library/LaunchDaemons", "Library/Logs", "loaded", "checkout"]) mkdirSync(join(world, d), { recursive: true });
+  const stubs: Record<string, string> = {
+    uname: "echo Darwin", id: "exit 0", sleep: "exit 0", plutil: "exit 0", chown: "exit 0",
+    dscl: `echo "NFSHomeDirectory: ${world}/home"`,
+    stat: `if [ "$1" = -L ]; then echo root; else echo "fafactoryctory 600"; fi`,
+    sudo: `[ "$1" = -u ] && shift 2\n[ "$1" = -H ] && shift\nexec "$@"`,
+    install: `for a; do prev=$last; last=$a; done\nexec cp "$prev" "$last"`,
+    launchctl: `echo "$*" >>${world}/launchctl.log
+case $1 in
+  print) [ -e ${world}/loaded/\${2#system/} ] || exit 113; printf '\\tpid = 42\\n' ;;
+  bootout) rm ${world}/loaded/\${2#system/} 2>/dev/null || exit 3 ;;
+  bootstrap) touch ${world}/loaded/$(basename "$3" .plist) ;;
+esac`,
+  };
+  for (const [name, body] of Object.entries(stubs)) writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  for (const f of ["runner/launchd.ts", "runner/launchd/runner.plist"]) {
+    mkdirSync(dirname(join(checkout, f)), { recursive: true });
+    copyFileSync(new URL(`../${f}`, import.meta.url), join(checkout, f));
+  }
+  for (const s of ["install.sh", "uninstall.sh"]) {
+    const text = readFileSync(new URL(`../scripts/runner-service/${s}`, import.meta.url), "utf8");
+    const local = text.replaceAll("/Library/", `${world}/Library/`).replaceAll("$EUID", "0");
+    expect(local).not.toBe(text);
+    mkdirSync(join(checkout, "scripts/runner-service"), { recursive: true });
+    writeFileSync(join(checkout, "scripts/runner-service", s), local, { mode: 0o755 });
+  }
+  writeFileSync(join(checkout, "old.txt"), "old\n");
+  for (const s of SECRETS) writeFileSync(join(world, "home/.factory", s), `${s}\n`, { mode: 0o600 });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: world } }).trim();
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "first");
+  const run = (script: string, args: readonly string[]) => {
+    rmSync(join(world, "launchctl.log"), { force: true });
+    const r = spawnSync("bash", [join(checkout, "scripts/runner-service", script), ...args], {
+      encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: world, TMPDIR: world, SUDO_USER: "owner", NODE: process.execPath },
+    });
+    const log = existsSync(join(world, "launchctl.log")) ? readFileSync(join(world, "launchctl.log"), "utf8").trim().split("\n") : [];
+    return { ...r, launchctl: log.filter((l) => !l.startsWith("print ")) };
+  };
+  return { world, checkout, git, run };
+}
+
+test("install.sh installs, reinstalls and uninstall.sh removes each of the three services, touching no other's files", () => {
+  const { world, checkout, git, run } = makeWorld();
+  const home = join(world, "home");
+  const plistOf = (label: string) => `Library/LaunchDaemons/${label}.plist`;
+
+  let commit = git("rev-parse", "HEAD");
+  const tracked = git("ls-files").split("\n");
+  for (const s of SERVICES) {
+    const before = files(world);
+    const r = run("install.sh", [...s.args, "--server", "https://factory.example"]);
+    expect([r.status, r.stderr]).toEqual([0, ""]);
+    expect(r.stdout).toContain(`install.sh: ${s.label} is running (pid 42)\n`);
+    const after = files(world);
+    expect(changed(before, after)).toEqual([
+      ...[...tracked, ".commit"].map((f) => `home/${s.copy}/${f}`), `home/.factory/${s.settings}`,
+      `Library/Logs/${s.log}/runner.log`, plistOf(s.label), `loaded/${s.label}`,
+    ].sort());
+    expect(after.get(`home/${s.copy}/.commit`)).toBe(`${commit}\n`);
+    expect(JSON.parse(after.get(`home/.factory/${s.settings}`)!)).toMatchObject({
+      server: "https://factory.example", factory_config: `${home}/${s.copy}/factory.deploy.json`,
+      ...Object.fromEntries(Object.entries(s.files).map(([k, f]) => [k, `${home}/.factory/${f}`])),
+    });
+    const plist = after.get(plistOf(s.label))!;
+    for (const v of [s.label, `${home}/${s.copy}/${s.program}`, `${home}/.factory/${s.settings}`, `${world}/Library/Logs/${s.log}/runner.log`]) {
+      expect(plist).toContain(`<string>${v}</string>`);
+    }
+  }
+
+  rmSync(join(checkout, "old.txt"));
+  writeFileSync(join(checkout, "new.txt"), "new\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "second");
+  commit = git("rev-parse", "HEAD");
+  for (const s of SERVICES) {
+    const before = files(world);
+    const r = run("install.sh", s.args);
+    expect([r.status, r.stderr]).toEqual([0, ""]);
+    expect(r.stdout).toContain(`install.sh: ${s.label} is running (pid 42)\n`);
+    const after = files(world);
+    expect(changed(before, after)).toEqual([".commit", "new.txt", "old.txt"].map((f) => `home/${s.copy}/${f}`));
+    expect(after.has(`home/${s.copy}/old.txt`)).toBe(false);
+    expect(after.get(`home/${s.copy}/.commit`)).toBe(`${commit}\n`);
+    expect(r.launchctl).toEqual([`bootout system/${s.label}`, `enable system/${s.label}`, `bootstrap system ${world}/${plistOf(s.label)}`]);
+  }
+
+  for (const s of SERVICES) {
+    const before = files(world);
+    const r = run("uninstall.sh", s.args);
+    expect([r.status, r.stderr, r.stdout]).toEqual([0, "", `uninstall.sh: removed ${s.label}\n`]);
+    expect(changed(before, files(world))).toEqual([plistOf(s.label), `loaded/${s.label}`]);
+    expect(r.launchctl).toEqual([`bootout system/${s.label}`]);
+  }
+});
