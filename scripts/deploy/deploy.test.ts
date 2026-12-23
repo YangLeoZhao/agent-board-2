@@ -352,6 +352,7 @@ describe("deploy.sh rollout (#339)", () => {
     faults: FakeFault[];
     migration: number;
     hang?: "halt" | "resume"; // that POST is never answered
+    hangTaken?: boolean; // ... though it is carried out
     onDeploy?: (state: FakeState) => void;
     onHalt?: (state: FakeState) => void;
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
@@ -409,7 +410,7 @@ describe("deploy.sh rollout (#339)", () => {
         return;
       }
       const u = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (req.method === "POST" && state.hang !== undefined && u.pathname === `/factory/${state.hang}`) return;
+      if (req.method === "POST" && state.hang !== undefined && u.pathname === `/factory/${state.hang}` && !state.hangTaken) return;
       if (req.method === "GET" && u.pathname === "/factory") {
         factoryPolls++;
         state.onFactoryPoll?.(factoryPolls, state);
@@ -455,6 +456,7 @@ describe("deploy.sh rollout (#339)", () => {
           events.set(seq, { payload: JSON.stringify({ reason: "owner", note }) });
         }
         state.onHalt?.(state);
+        if (state.hang === "halt") return;
         const out = JSON.stringify({ seq });
         if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
@@ -475,6 +477,7 @@ describe("deploy.sh rollout (#339)", () => {
         state.halt_seq = null;
         state.halt_note = null;
         state.tick_at = Date.now();
+        if (state.hang === "resume") return;
         const out = JSON.stringify({ seq });
         if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
@@ -931,7 +934,9 @@ echo "  ${url}"
     });
   });
 
-  // A config-changing rollout during which a ticket is approved (#339, approve while halted).
+  // A config-changing rollout during which a ticket is approved (#339, approve while halted),
+  // started by an operator with explicit options.
+  const OPERATOR_ARGS = ["--commit", NEW_COMMIT, "--by", "coordinator"];
   const deployWithStrandedJob = (s: FakeState) => {
     s.commit = NEW_COMMIT;
     s.config_hash = LOCAL_CONFIG_HASH;
@@ -943,14 +948,15 @@ echo "  ${url}"
 
   test("a job queued under the old config during the deploy: stops at verify, no resume, prints the way out", async () => {
     await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, onDeploy: deployWithStrandedJob }, async (url, state, log) => {
-      const r = await runRollout(url);
+      const r = await runRollout(url, { args: OPERATOR_ARGS });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("step 8/9");
       expect(r.stderr).toContain("queued under the old config");
       expect(r.stderr).toContain("J88(T188)");
       expect(r.stderr).toContain(`the factory remains halted, on commit ${NEW_COMMIT}`);
       expect(r.stderr).toContain("  scripts/factory stop 188\n  scripts/factory approve 188 abc123spec\n");
-      expect(r.stderr).toContain("scripts/deploy/deploy.sh rollout");
+      expect(r.stderr).toContain(`\n  scripts/deploy/deploy.sh rollout --commit ${NEW_COMMIT} --by coordinator\n`);
+      expect(log.halts).toEqual([`rollout ${NEW_COMMIT.slice(0, 7)} by coordinator`]);
       expect(log.deploys).toBe(1);
       expect(log.resumes).toBe(0);
       expect(state.halted).toBe(true);
@@ -960,9 +966,13 @@ echo "  ${url}"
 
   test("after stop and approve (the job queued under the new config), a second run verifies and resumes", async () => {
     await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, onDeploy: deployWithStrandedJob }, async (url, state, log) => {
-      expect((await runRollout(url)).status).toBe(1);
+      const first = await runRollout(url, { args: OPERATOR_ARGS });
+      expect(first.status).toBe(1);
       state.jobs = [{ id: 89, ticket_id: 188, kind: "review", state: "queued", config_hash: LOCAL_CONFIG_HASH }];
-      const r = await runRollout(url);
+      // The printed command, as printed (runRollout's own --by comes first and is overridden).
+      const printed = /\n {2}scripts\/deploy\/deploy\.sh rollout (.*)\n/.exec(first.stderr)?.[1];
+      expect(printed).toBeDefined();
+      const r = await runRollout(url, { args: printed!.split(" ") });
       expect(r.status).toBe(0);
       expect(r.stdout).toContain("step 4/9: already halted");
       expect(r.stdout).toContain("step 6/9: Worker already runs commit");
@@ -1035,6 +1045,42 @@ echo "  ${url}"
       expect(log.resumes).toBe(0);
       expect(log.deploys).toBe(call === "halt" ? 0 : 1);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  }, 20_000);
+
+  test("a halt that was taken but timed out: a rerun reads the halt, continues and resumes", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "halt", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      expect(first.status).toBe(1);
+      expect(first.stderr).toContain("Running `scripts/deploy/deploy.sh rollout --by tester` reads it first");
+      expect(state.halted).toBe(true);
+      delete state.hang;
+      const r = await runRollout(url);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("step 4/9: already halted");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  test("a resume that was taken but timed out: a rerun does not halt again, verifies and finishes", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "resume", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      expect(first.status).toBe(1);
+      expect(first.stderr).toContain("step 9/9");
+      expect(state.halted).toBe(false);
+      delete state.hang;
+      const r = await runRollout(url);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("an earlier run resumed; verifying only");
+      expect(r.stdout).toContain("step 9/9: already resumed");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
     });
   }, 20_000);
 });
