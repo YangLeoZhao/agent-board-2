@@ -7,6 +7,7 @@
 //   FACTORY_TOKEN_FILE  a file holding the owner's bearer token
 //   FACTORY_KEY         an Idempotency-Key to send again; otherwise each run makes one
 //   FACTORY_WAIT_MS     fresh-start and import, after a lost answer: how long to wait for it to end (10 minutes)
+//   FACTORY_TIMEOUT_MS  the other commands: give up on an answer after this long (no limit)
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -208,8 +209,12 @@ for (let i = 0; i < given.length; i++) {
 }
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;
-const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key } = process.env;
+const { FACTORY_URL: url, FACTORY_TOKEN_FILE: tokenFile, FACTORY_KEY: key, FACTORY_TIMEOUT_MS: timeoutMs } = process.env;
 if (command !== undefined && name !== "halt" && args.length > command.length) usage(`too many arguments for ${name}`);
+if (timeoutMs !== undefined && !(Number(timeoutMs) > 0)) {
+  console.error("FACTORY_TIMEOUT_MS: a positive number of milliseconds");
+  process.exit(2);
+}
 if (command === undefined || args.length < command.length || url === undefined || tokenFile === undefined) {
   console.error(`${USAGE}\nFACTORY_URL and FACTORY_TOKEN_FILE must be set`);
   process.exit(2);
@@ -244,7 +249,8 @@ if (Object.hasOwn(own, name)) {
   const again = method === "GET" ? "" : ` To send it again: FACTORY_KEY=${headers["idempotency-key"]}`;
   let res, answer;
   try {
-    res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(Number(timeoutMs));
+    res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, { signal, method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     answer = await res.text(); // an answer cut off mid-body is no answer: the command may have been taken
   } catch (e) {
     console.error(`no answer: ${e.message}.${again}`);
