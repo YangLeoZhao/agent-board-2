@@ -193,7 +193,7 @@ describe("a fresh start", () => {
       payload: {
         archive: r.body.archive, export_prefix: r.body.export_prefix, previous: { last_seq: last, tickets: 2 },
         next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token },
-        runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null }],
+        runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, can: ["build:factory", "review"] }],
       },
     })]);
     // Kept: the runner with its id, credential and last sighting; tick_at, config_hash and the token count.

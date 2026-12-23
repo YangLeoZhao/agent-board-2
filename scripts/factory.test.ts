@@ -83,6 +83,8 @@ describe("each command sends its request", () => {
     [["create", "Add a thing", "BODY"], "POST", "/tickets", { title: "Add a thing", body: "Make it so." }],
     [["create", "Add a thing", "-"], "POST", "/tickets", { title: "Add a thing", body: "from stdin" }],
     [["edit", "3", "2", "New title", "BODY"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so." }],
+    [["create", "--lane", "devin", "Add a thing", "BODY"], "POST", "/tickets", { title: "Add a thing", body: "Make it so.", lane: "devin" }],
+    [["edit", "3", "2", "New title", "BODY", "--lane", "factory"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", lane: "factory" }],
     [["approve", "3", "abc"], "POST", "/tickets/3/approve", { spec_hash: "abc" }],
     [["stop", "3"], "POST", "/tickets/3/stop", {}],
     [["archive", "3"], "POST", "/tickets/3/archive", {}],
@@ -133,6 +135,11 @@ describe("runner-add", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(JSON.parse(seen[0]!.body)).toEqual({ name: "mac-1", token_hash: createHash("sha256").update(credential).digest("hex") });
     expect(seen[0]!.body).not.toContain(credential);
+  });
+
+  test("--can is repeatable or comma-separated, and sent only when given", async () => {
+    await run(["runner-add", "devin", join(dir, "d.credential"), "--can", "build:devin,build:claude", "--can", "review"]);
+    expect(JSON.parse(seen[0]!.body).can).toEqual(["build:devin", "build:claude", "review"]);
   });
 
   test("run again, sends the hash of the credential already in the file", async () => {

@@ -11,11 +11,11 @@ import * as L from "./lease.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
-import { LEAK_NOTE } from "./types.ts";
+import { DEFAULT_CAN, DEFAULT_LANE, CAPABILITY, LANE, LEAK_NOTE } from "./types.ts";
 import type {
   Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
   FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
-  ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
+  Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
 } from "./types.ts";
 
 // ---------------------------------------------------------------- shapes
@@ -80,19 +80,33 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 
 // ---------------------------------------------------------------- abstraction
 
-export function specHash(title: string, body: string): Hash {
-  return createHash("sha256").update(`${title}\n${body}`).digest("hex");
+// A factory ticket hashes as it always has; another lane is hashed with it (#337). The two
+// forms cannot meet: the first has a raw newline, JSON text has none.
+export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE): Hash {
+  return createHash("sha256").update(lane === DEFAULT_LANE ? `${title}\n${body}` : JSON.stringify([title, body, lane])).digest("hex");
+}
+
+// The lanes some enabled runner may build (#337): a ticket goes only to one of them.
+export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
+  const out = new Set<Lane>([DEFAULT_LANE]);
+  for (const r of runners) if (r.enabled) for (const c of r.can) if (c.startsWith("build:")) out.add(c.slice(6));
+  return out;
 }
 
 // Why `step` refused an owner command about a ticket, in the words of the owner's answer,
 // from the command and the ticket as it stood. It names a refusal; it decides none.
-export type OwnerRefusal = "version" | "unchanged" | "hash" | "merging" | "phase";
-export function ownerRefusal(e: Event, t: TicketRow): OwnerRefusal | null {
+// `lanes` are the open lanes as they stand (openLanes); a create is refused only for its lane.
+export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase";
+export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<Lane>): OwnerRefusal | null {
+  if (e.kind === "TicketCreated") return "lane";
+  if (t === null) return null;
   switch (e.kind) {
     case "TicketEdited": {
       const { version, title, body } = e.payload;
+      const lane = e.payload.lane ?? t.lane;
       if (version !== t.version) return "version";
-      if (specHash(title, body) === t.spec_hash) return "unchanged";
+      if (specHash(title, body, lane) === t.spec_hash) return "unchanged";
+      if (!lanes.has(lane)) return "lane";
       return t.phase === "merging" ? "merging" : "phase";
     }
     case "Approved":
@@ -286,7 +300,7 @@ interface Extra {
   readonly merge_sha?: Sha;
   readonly runs?: readonly number[];
   readonly review?: { readonly job: JobId; readonly findings: readonly Finding[] };
-  readonly edit?: { readonly title: string; readonly body: string };
+  readonly edit?: { readonly title: string; readonly body: string; readonly lane: Lane };
 }
 
 class Ctx {
@@ -445,8 +459,8 @@ class Ctx {
         break;
       }
       case "Edit": {
-        const { title, body } = x.edit!;
-        t = { ...t, title, body, spec_hash: specHash(title, body), version: t.version + 1, ci_red: false };
+        const { title, body, lane } = x.edit!;
+        t = { ...t, title, body, lane, spec_hash: specHash(title, body, lane), version: t.version + 1, ci_red: false };
         break;
       }
       // The record outlives a revoke and a new head: the reviews it names count again only for its diff (#180).
@@ -778,6 +792,9 @@ function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
 
 const SHA = /^[0-9a-f]{40}$/;
 const HASH = /^[0-9a-f]{64}$/;
+// A runner's capabilities: at least one, each once.
+const validCan = (can: unknown): can is string[] =>
+  Array.isArray(can) && can.length > 0 && can.every((x) => typeof x === "string" && CAPABILITY.test(x)) && new Set(can).size === can.length;
 
 // A finding names a file the diff touches, and a line it adds unless it is about the whole file.
 const inDiff = (diff: readonly ChangedFile[] | null) => (f: Finding): boolean =>
@@ -814,9 +831,11 @@ function apply(c: Ctx): void {
     // ------------------------------------------------ the owner
     case "TicketCreated": {
       const id = c.next.ticket++;
-      const { title, body } = e.payload;
+      const { title, body, lane = DEFAULT_LANE } = e.payload;
+      need(LANE.test(lane), "invalid");
+      need(openLanes(Object.values(c.runners)).has(lane));
       c.tickets[id] = {
-        id, title, body, spec_hash: specHash(title, body), version: 1, created_seq: e.seq, archived: false,
+        id, title, body, lane, spec_hash: specHash(title, body, lane), version: 1, created_seq: e.seq, archived: false,
         phase: "idle", phase_seq: e.seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
         queued_seq: null, effect_id: null,
         approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
@@ -830,9 +849,11 @@ function apply(c: Ctx): void {
     }
     case "TicketEdited": {
       const t = c.ticket(e.payload.ticket);
-      const { version, title, body } = e.payload;
-      need(version === t.version && specHash(title, body) !== t.spec_hash);
-      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body } }));
+      const { version, title, body, lane = t.lane } = e.payload;
+      need(LANE.test(lane), "invalid");
+      need(version === t.version && specHash(title, body, lane) !== t.spec_hash);
+      need(openLanes(Object.values(c.runners)).has(lane));
+      need(c.ticketAction(t.id, "Edit", [], { edit: { title, body, lane } }));
       break;
     }
     case "Approved": {
@@ -877,10 +898,11 @@ function apply(c: Ctx): void {
     }
     case "RunnerRegistered": {
       // The hash is in the log, so rebuild restores it. A credential names one runner.
-      const { name, token_hash } = e.payload;
+      const { name, token_hash, can = [...DEFAULT_CAN] } = e.payload;
       need(HASH.test(token_hash) && !Object.values(c.runners).some((r) => r.name === name || r.token_hash === token_hash), "invalid");
+      need(validCan(can), "invalid");
       const id = c.next.runner++;
-      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null };
+      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null, can };
       return;
     }
     case "HistoryStarted": {
@@ -889,9 +911,9 @@ function apply(c: Ctx): void {
       const { next, runners } = e.payload;
       const pos = (n: unknown) => Number.isInteger(n) && (n as number) >= 1;
       need(e.seq === 1 && Object.values(next).every(pos), "invalid");
-      need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) &&
+      need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) && (r.can === undefined || validCan(r.can)) &&
         runners.findIndex((q) => q.id === r.id || q.name === r.name || q.token_hash === r.token_hash) === i), "invalid");
-      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null };
+      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN] };
       c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token) };
       // It starts halted: the owner resumes it once the new code is deployed.
       if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));

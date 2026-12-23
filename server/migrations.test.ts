@@ -18,10 +18,13 @@ import { ConstraintError } from "./sql.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V6_SCHEMA = SCHEMA.replaceAll(FAULT_CLASSES_7, FAULT_CLASSES_6);
+const V7_SCHEMA = SCHEMA
+  .replace("  lane          TEXT NOT NULL DEFAULT 'factory',\n", "")
+  .replace(`  version       TEXT,\n  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n`, "  version       TEXT\n");
+const V6_SCHEMA = V7_SCHEMA.replaceAll(FAULT_CLASSES_7, FAULT_CLASSES_6);
 const V5_SCHEMA = V6_SCHEMA
   .replaceAll(FAULT_CLASSES_6, "'config-mismatch', 'export-failed', 'token-leak')")
   .replace(/-- the tripwire's last successful build[^\n]*\nCREATE INDEX built ON [^\n]*\n/, "")
@@ -265,8 +268,8 @@ describe("schema migrations (#136, #165, #166)", () => {
     // Code with a migration that cannot run twice (ADD COLUMN) refuses the export, naming the
     // migration to restore it at; restored at that one, the newer code's start migrates it once.
     const schemaWithZz = SCHEMA.replace(
-      "  version       TEXT\n);",
-      "  version       TEXT,\n  zz            TEXT\n);",
+      `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n);`,
+      `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]',\n  zz            TEXT\n);`,
     );
     expect(schemaWithZz).not.toBe(SCHEMA);
     const migrationsWithZz: readonly Migration[] = [
@@ -556,11 +559,26 @@ describe("schema migrations (#136, #165, #166)", () => {
     const fault = "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('slow-query', 'factory', '{}', 1)";
     expect(() => db.exec(fault)).toThrow(ConstraintError);
 
-    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    await makeFactory(db, V7_SCHEMA, MIGRATIONS.filter((m) => m.version <= 7)).start();
     expect(currentVersion(db)).toBe(7);
-    expect(LATEST_MIGRATION).toBe(7);
     expect(() => db.exec(fault)).not.toThrow();
     expect(() => db.exec("UPDATE faults SET class = 'bogus'")).toThrow(ConstraintError);
+    verifySchema(db, V7_SCHEMA);
+  });
+
+  test("migration 8 upgrades a v7 database: its tickets are in lane factory and its runners keep build:factory and review (#337)", async () => {
+    expect(V7_SCHEMA).not.toBe(SCHEMA);
+    expect(V7_SCHEMA).not.toMatch(/^ {2}(lane|can) +TEXT/m);
+    const db = memory();
+    await makeFactory(db, V7_SCHEMA, MIGRATIONS.filter((m) => m.version <= 7)).start();
+    db.exec("INSERT INTO runners (name, token_hash) VALUES ('mac', ?)", ["h".repeat(64)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('t', 'b', ?, 1, 1)", ["s".repeat(64)]);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(8);
+    expect(LATEST_MIGRATION).toBe(8);
+    expect(db.exec("SELECT lane FROM tickets")).toEqual([{ lane: "factory" }]);
+    expect(db.exec("SELECT can FROM runners")).toEqual([{ can: '["build:factory","review"]' }]);
     verifySchema(db, SCHEMA);
   });
 });
