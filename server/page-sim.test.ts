@@ -339,10 +339,12 @@ test("each ticket shows its lane, and `hard` only when it is hard", async () => 
   async function onStep(step: number, handle: SimStepHandle): Promise<void> {
     if (step !== 0) return;
     activeHandle = handle;
+    // An Idempotency-Key is 1 to 200 printable characters with no space (server/owner.ts): a counter, as the world's own commands use.
+    let keySeq = 0;
     const cmd = async (path: string, body: object) => {
       const res = await handle.ownerFetch(new Request(`http://sim${path}`, {
         method: "POST",
-        headers: { authorization: `Bearer ${handle.ownerToken}`, "content-type": "application/json", "idempotency-key": path + JSON.stringify(body) },
+        headers: { authorization: `Bearer ${handle.ownerToken}`, "content-type": "application/json", "idempotency-key": `lane-${++keySeq}` },
         body: JSON.stringify(body),
       }));
       expect(res.status).toBe(200);
