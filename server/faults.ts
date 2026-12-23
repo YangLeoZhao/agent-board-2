@@ -147,25 +147,24 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   "wait-approve": waiting("hold", (t) => t.wait_approve_s),
-  // A queued job no runner that may take it was seen for (#337): it names the capability missing. One
-  // alert for the factory, as before lanes, so that with every runner able to take every job nothing moves.
+  // A queued job no enabled runner that may take it was seen for (#337), naming the capability it needs.
+  // With no enabled runner seen at all, one alert for the factory; else one per capability missing, so that
+  // an outage of one lane, acknowledged, does not hide another's. A disabled runner may still poll: not counted.
   "no-runner": {
     raise: (v, now, timers) => {
       const window = timers.no_runner_s * 1000;
-      const seen = v.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - window);
-      for (const j of v.jobs) {
+      const seen = v.runners.filter((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at > now - window);
+      const blocked = v.jobs.flatMap((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        if (j.state !== "queued" || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) continue;
-        return factory({ job: j.id, needs: needs(j, t) });
-      }
-      return [];
+        if (j.state !== "queued" || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) return [];
+        return [{ job: j.id, needs: needs(j, t) }];
+      });
+      if (seen.length === 0) return blocked.slice(0, 1).flatMap((d) => factory(d));
+      return blocked.map((d) => ({ subject: d.needs, detail: d }));
     },
-    // Ended by a runner seen since the raise that may take its job; once that job left the queue, by any.
-    ended: (f, v) => {
-      const j = v.jobs.find((x) => x.id === f.detail.job && x.state === "queued");
-      const t = v.tickets.find((x) => x.id === j?.ticket_id);
-      return v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (j === undefined || t === undefined || mayTake(r, j, t)));
-    },
+    // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when one holding it is.
+    ended: (f, v) =>
+      v.runners.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (f.subject === "factory" || r.can.includes(f.subject))),
   },
   "model-account": {
     raise: (v) =>

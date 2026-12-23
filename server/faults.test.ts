@@ -500,12 +500,40 @@ describe("faultEvents", () => {
     const t = ticket(w, { lane: "devin" });
     const raised = (runners: RunnerRow[], tickets = [t]) => faultEvents(tables(w, { tickets, jobs: [build, review], runners }), now, timers)
       .map((e) => e.kind === "FaultRaised" && [e.payload.subject, e.payload.detail]);
-    expect(raised([mac, devin])).toEqual([["factory", { job: 2, needs: "review" }]]);
-    expect(raised([mac, devin], [ticket(w, {})])).toEqual([["factory", { job: 1, needs: "build:factory" }]]);
+    // Some runner is seen: one alert per capability missing.
+    expect(raised([mac, devin])).toEqual([["review", { job: 2, needs: "review" }]]);
+    expect(raised([mac, devin], [ticket(w, {})])).toEqual([["build:factory", { job: 1, needs: "build:factory" }], ["review", { job: 2, needs: "review" }]]);
     expect(raised([{ ...mac, last_seen_at: now }, devin])).toEqual([]);
-    // Seen since the raise, a runner that may not take the queued job does not end its alert.
-    const f = fault({ class: "no-runner", subject: "factory", detail: { job: 2, needs: "review" }, raised_seq: 50 });
-    expect(faultEvents(tables(w, { tickets: [t], jobs: [build, review], runners: [mac, devin], faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved")).toEqual([]);
+    // None is seen: one alert for the factory, as before lanes.
+    expect(raised([mac, { ...devin, last_seen_at: null }])).toEqual([["factory", { job: 1, needs: "build:devin" }]]);
+    // A disabled runner may still poll: it neither holds an alert back nor ends one.
+    expect(raised([mac, { ...devin, enabled: false }])).toEqual([["factory", { job: 1, needs: "build:devin" }]]);
+    const ends = (f: FaultRow, runners: RunnerRow[]) =>
+      faultEvents(tables(w, { tickets: [t], jobs: [build, review], runners, faults: [f] }), now, timers).filter((e) => e.kind === "FaultResolved").length;
+    const outage = fault({ class: "no-runner", subject: "factory", detail: { job: 1, needs: "build:devin" }, raised_seq: 50 });
+    expect(ends(outage, [mac, { ...devin, enabled: false }])).toBe(0);
+    expect(ends(outage, [mac, devin])).toBe(1); // any enabled runner seen: the alerts per capability follow
+    // A capability's alert ends only on a runner holding it.
+    const reviews = fault({ class: "no-runner", subject: "review", detail: { job: 2, needs: "review" }, raised_seq: 50 });
+    expect(ends(reviews, [mac, devin])).toBe(0);
+    expect(ends(reviews, [{ ...mac, last_seen_at: now }, devin])).toBe(1);
+  });
+
+  test("no-runner: an acknowledged alert for one capability does not hide another's outage (#337)", async () => {
+    const w = await w0();
+    const window = timers.no_runner_s * 1000;
+    const now = 10 * window;
+    const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"], last_seen_at: null };
+    const mac = { ...w.state.runners[1]!, last_seen_at: now };
+    const build = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const review = { id: 2, ticket_id: 2, kind: "review", state: "queued", created_seq: 1 } as never;
+    const acked = fault({ class: "no-runner", subject: "build:devin", detail: { job: 1, needs: "build:devin" }, raised_seq: 50, acked_seq: 60 });
+    const v = (macSeen: number | null) => tables(w, {
+      tickets: [ticket(w, { lane: "devin" }), ticket(w, { id: 2 })], jobs: [build, review], runners: [{ ...mac, last_seen_at: macSeen }, devin], faults: [acked],
+    });
+    expect(faultEvents(v(now), now, timers)).toEqual([]); // the devin job is still blocked, its alert acknowledged
+    expect(faultEvents(v(now - window), now, timers).map((e) => e.kind === "FaultRaised" && e.payload.subject)).toEqual(["factory"]);
+    expect(faultEvents(v(now - window + 1), now, timers)).toEqual([]);
   });
 
   test("stuck: not while halted, and ended by any event of the ticket after the raise", async () => {
