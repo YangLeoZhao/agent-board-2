@@ -152,6 +152,9 @@ export interface DbCalls {
 export interface TimedSql extends Sql {
   peek(): DbCalls; // the record so far
   take(): DbCalls; // the record, which then starts again
+  // A record `take` returned, merged into what has been recorded since, the larger time and the larger rows
+  // read kept with their statements: for a fault sweep that took it and then threw, so the next sees it.
+  giveBack(taken: DbCalls): void;
   // The same database, its calls timed and recorded under `label` in place of their text: for SQL that
   // someone outside the code wrote (the owner's read-only query), whose text is never shown.
   labelled(label: string): Sql;
@@ -179,7 +182,7 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
   const calls = ({ ms, rows }: Costliest): DbCalls => ({
     slowest_ms: Math.max(ms.n, 0),
     statement: ms.n > 0 ? shown(ms) : null, // at 0 ms (Cloudflare's clock stands still) it is only the first call
-    slowest_rows_read: rows.query === null ? null : rows.n,
+    slowest_rows_read: rows.n < 0 ? null : rows.n,
     rows_read_statement: shown(rows),
   });
   const view = (label: string | null, exempt = false): Sql => ({
@@ -243,6 +246,14 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
       const r = calls(counted);
       all.ms = all.rows = counted.ms = counted.rows = none;
       return r;
+    },
+    giveBack(taken) {
+      const ms: Rec = { n: taken.slowest_ms, query: null, label: taken.statement }; // its text is already shown
+      const rows: Rec | null = taken.slowest_rows_read === null ? null : { n: taken.slowest_rows_read, query: null, label: taken.rows_read_statement };
+      for (const c of [all, counted]) {
+        if (ms.n > c.ms.n) c.ms = ms;
+        if (rows !== null && rows.n > c.rows.n) c.rows = rows;
+      }
     },
   };
 }

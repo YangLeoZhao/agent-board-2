@@ -509,7 +509,14 @@ export class Factory {
       () => this.repeatAlerts(now),
       () => this.kick(),
       () => {
-        for (const e of faultEvents(this.tables(), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
+        // A sweep that throws gives back the calls it took, so the next still raises for a slow one.
+        const took: { calls?: DbCalls } = {};
+        try {
+          for (const e of faultEvents(this.tables(took), this.now(), this.x.env.config.timers)) this.offer(e.kind, e.payload as never, null);
+        } catch (err) {
+          if (took.calls !== undefined) this.calls.giveBack(took.calls);
+          throw err;
+        }
       },
       () => this.kick(), // the raised faults' first alerts
       () => this.scheduledExport(now),
@@ -555,12 +562,12 @@ export class Factory {
   // What the fault conditions read: the rows that can raise or end a fault, not the history.
   // Each table is reached through a partial index of those rows (schema.sql), or by key:
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
-  private tables(): Tables {
+  private tables(took: { calls?: DbCalls } = {}): Tables {
     const { db } = this.x;
     // The calls since the previous sweep; the sweep's own reads count towards the next. A sweep that resolves an
     // acknowledged slow-query fault leaves them to the next, which raises after the old fault's issue is closed.
     const resolving = db.exec("SELECT 1 FROM faults WHERE class = 'slow-query' AND resolved_seq IS NULL AND acked_seq IS NOT NULL").length > 0;
-    const calls = resolving ? undefined : this.calls.take();
+    const calls = resolving ? undefined : (took.calls = this.calls.take());
     const openTicket = "SELECT CAST(substr(subject, 2) AS INTEGER) FROM faults WHERE resolved_seq IS NULL AND subject GLOB 'T[0-9]*'";
     const outside = `SELECT 'T' || id FROM tickets WHERE ${UNSETTLED} AND park_reason = 'merged-outside'`;
     // A failed effect not yet marked is marked with the effect-failed fault raised for it since,
