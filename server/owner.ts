@@ -14,7 +14,7 @@ import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
-import { idOf, json, list, maybe, count, objectBody, shaped, text, type Check } from "./http.ts";
+import { idOf, json, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -57,10 +57,10 @@ const can: Check = (v) => list((x) => typeof x === "string" && CAPABILITY.test(x
 // An optional field goes into the event only when it was sent.
 const opt = (b: Record<string, unknown>, k: string) => (b[k] === undefined ? {} : { [k]: b[k] });
 const COMMANDS: readonly Command[] = [
-  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane }, ["lane"]),
-    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane") } }) },
-  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane }, ["lane"]),
-    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane") } }) },
+  { method: "POST", path: /^\/tickets$/, ticket: false, body: shaped({ title: text, body: text, lane, hard: flag }, ["lane", "hard"]),
+    build: (_, b) => ({ kind: "TicketCreated", payload: { title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard") } }) },
+  { method: "PUT", path: /^\/tickets\/([^/]+)$/, ticket: true, body: shaped({ version: count, title: text, body: text, lane, hard: flag }, ["lane", "hard"]),
+    build: (id, b) => ({ kind: "TicketEdited", payload: { ticket: id, version: b.version as number, title: b.title as string, body: b.body as string, ...opt(b, "lane"), ...opt(b, "hard") } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/approve$/, ticket: true, body: shaped({ spec_hash: text }),
     build: (id, b) => ({ kind: "Approved", payload: { ticket: id, spec_hash: b.spec_hash as string } }) },
   { method: "POST", path: /^\/tickets\/([^/]+)\/stop$/, ticket: true, body: none,

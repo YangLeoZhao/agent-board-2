@@ -157,6 +157,7 @@ export interface TicketRow {
   created_seq: Seq;
   archived: boolean;
   lane: Lane; // who builds it (#337)
+  hard: boolean; // its author's mark, for a worker to choose a stronger mode (#368)
 
   phase: Phase;
   phase_seq: Seq;
@@ -226,7 +227,7 @@ export type JobContext =
   | { cause: "conflict"; main_sha: Sha };
 
 export interface JobInputs {
-  ticket: { id: TicketId; title: string; body: string; spec_hash: Hash };
+  ticket: { id: TicketId; title: string; body: string; spec_hash: Hash; hard?: boolean }; // hard absent: false (jobs made before #368)
   repo: string;
   branch: string;
   pr_number: number | null;
@@ -362,8 +363,8 @@ export interface ChangedFile {
 
 export interface EventPayloads {
   // from the owner (server/owner.ts)
-  TicketCreated: { title: string; body: string; lane?: Lane }; // absent: factory
-  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane }; // absent: the ticket's
+  TicketCreated: { title: string; body: string; lane?: Lane; hard?: boolean }; // absent: factory, false
+  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane; hard?: boolean }; // absent: the ticket's
   Approved: { ticket: TicketId; spec_hash: Hash };
   Stopped: { ticket: TicketId };
   Halted: { reason: HaltReason; note: string | null };
