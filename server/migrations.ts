@@ -95,6 +95,14 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
     ],
   },
+  {
+    version: 8,
+    description: "tickets.lane and runners.can: who builds a ticket, and what a runner may lease (#337)",
+    statements: [
+      "ALTER TABLE tickets ADD COLUMN lane TEXT NOT NULL DEFAULT 'factory'",
+      `ALTER TABLE runners ADD COLUMN can TEXT NOT NULL DEFAULT '["build:factory","review"]'`,
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

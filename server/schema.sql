@@ -93,6 +93,7 @@ CREATE TABLE tickets (
   pinned        INTEGER NOT NULL DEFAULT 0,
   merge_sha     TEXT,
   merge_rec     TEXT,
+  lane          TEXT NOT NULL DEFAULT 'factory',
 
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),
@@ -229,7 +230,8 @@ CREATE TABLE runners (
   last_seen_at  INTEGER,
   limited       INTEGER NOT NULL DEFAULT 0,
   limited_since INTEGER,
-  version       TEXT
+  version       TEXT,
+  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'
 );
 
 CREATE TABLE events (

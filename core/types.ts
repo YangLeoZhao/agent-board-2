@@ -156,6 +156,7 @@ export interface TicketRow {
   version: number;
   created_seq: Seq;
   archived: boolean;
+  lane: Lane; // who builds it (#337)
 
   phase: Phase;
   phase_seq: Seq;
@@ -268,7 +269,16 @@ export interface RunnerRow {
   limited: boolean;
   limited_since: Ts | null;
   version: string | null;
+  can: Capability[]; // what it may lease (#337)
 }
+
+// A ticket's lane names who builds it; a runner's capabilities are `review` and `build:<lane>` (#337).
+export type Lane = string;
+export type Capability = string;
+export const LANE = /^[a-z][a-z0-9-]{0,31}$/;
+export const CAPABILITY = /^(review|build:[a-z][a-z0-9-]{0,31})$/;
+export const DEFAULT_LANE: Lane = "factory";
+export const DEFAULT_CAN: readonly Capability[] = ["build:factory", "review"];
 
 export interface FaultRow {
   id: FaultId;
@@ -352,15 +362,15 @@ export interface ChangedFile {
 
 export interface EventPayloads {
   // from the owner (server/owner.ts)
-  TicketCreated: { title: string; body: string };
-  TicketEdited: { ticket: TicketId; version: number; title: string; body: string };
+  TicketCreated: { title: string; body: string; lane?: Lane }; // absent: factory
+  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane }; // absent: the ticket's
   Approved: { ticket: TicketId; spec_hash: Hash };
   Stopped: { ticket: TicketId };
   Halted: { reason: HaltReason; note: string | null };
   Resumed: Record<string, never>;
   TicketArchived: { ticket: TicketId };
   FaultAcked: { fault: FaultId };
-  RunnerRegistered: { name: string; token_hash: Hash }; // the hash of a credential the owner's client made (scripts/factory)
+  RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
   // from runners (server/runner-api.ts)
   // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
@@ -393,7 +403,7 @@ export interface EventPayloads {
     archive: string; export_prefix: string;
     previous: { last_seq: Seq; tickets: number };
     next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number };
-    runners: Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since">[];
+    runners: (Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since"> & { can?: Capability[] })[];
   };
 }
 
