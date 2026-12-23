@@ -87,7 +87,27 @@ test("the settings file's devin_mode is the mode the session is created in", { t
   s.w.grant("build", {});
   await run(s);
   expect(s.devin.created[0]).toMatchObject({ devin_mode: "ultra" });
-  expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode ultra`);
+  expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode ultra, hard mode ultra`);
+});
+
+test.each([
+  ["a hard ticket is created in ultra", true, "ultra"],
+  ["a ticket marked not hard is created in the ordinary mode", false, "fusion"],
+] as const)("%s", { timeout: T }, async (_name, hard, mode) => {
+  const s = await stand([finished()]);
+  s.w.grant("build", {}, { hard });
+  await run(s);
+  expect(s.devin.created[0]).toMatchObject({ devin_mode: mode, max_acu_limit: 7 });
+  expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode fusion, hard mode ultra`);
+});
+
+test("the settings file's devin_mode_hard is the mode a hard ticket's session is created in", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  writeFileSync(join(s.w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7, devin_mode_hard: "swe-2-max" }));
+  s.w.grant("build", {}, { hard: true });
+  await run(s);
+  expect(s.devin.created[0]).toMatchObject({ devin_mode: "swe-2-max", max_acu_limit: 7 });
+  expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode fusion, hard mode swe-2-max`);
 });
 
 test("finished with no change: nothing pushed, the note is his", { timeout: T }, async () => {
