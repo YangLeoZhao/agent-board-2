@@ -1,5 +1,5 @@
 // parseSettings decides whether the Devin adapter starts: exactly
-// {"org_id": "org-...", "max_acu_limit": n} and an optional "devin_mode", and every problem named.
+// {"org_id": "org-...", "max_acu_limit": n} and an optional "devin_mode" and "devin_mode_hard", and every problem named.
 
 import { describe, expect, test } from "vitest";
 import { DEVIN_MODES, parseSettings } from "./devin-main.ts";
@@ -7,6 +7,7 @@ import { DEVIN_MODES, parseSettings } from "./devin-main.ts";
 const ORG_ID = "settings_file: org_id: must be the organization id, org-...";
 const LIMIT = "settings_file: max_acu_limit: must be a positive integer";
 const MODE = "settings_file: devin_mode: must be one of normal, fast, fusion, lite, ultra, fast-ultra, swe-2-medium, swe-2-high, swe-2-max";
+const MODE_HARD = "settings_file: devin_mode_hard: must be one of normal, fast, fusion, lite, ultra, fast-ultra, swe-2-medium, swe-2-high, swe-2-max";
 const BOTH = "settings_file: org_id: must be the organization id, org-...; max_acu_limit: must be a positive integer";
 
 function refusal(v: unknown): string {
@@ -64,6 +65,21 @@ describe("parseSettings", () => {
     }
   });
 
+  test("accepts devin_mode_hard absent or any of the nine documented modes", () => {
+    const absent = { org_id: "org-abc", max_acu_limit: 10, devin_mode: "fusion" };
+    expect(parseSettings(absent)).toBe(absent);
+    for (const devin_mode_hard of DEVIN_MODES) {
+      const o = { org_id: "org-abc", max_acu_limit: 10, devin_mode_hard };
+      expect(parseSettings(o)).toBe(o);
+    }
+  });
+
+  test("refuses a devin_mode_hard outside the list, a number or an empty string", () => {
+    for (const devin_mode_hard of ["agent", "Ultra", " ultra", "ultra2", 1, 0, "", null, undefined, ["ultra"]]) {
+      expect(refusal({ org_id: "org-abc", max_acu_limit: 10, devin_mode_hard })).toBe(MODE_HARD);
+    }
+  });
+
   test("refuses an extra key as unknown, naming it", () => {
     expect(refusal({ org_id: "org-abc", max_acu_limit: 10, repo: "x" })).toBe("settings_file: repo: unknown key");
     expect(refusal({ org_id: "org-abc", max_acu_limit: 10, a: 1, b: 2 })).toBe("settings_file: a: unknown key; b: unknown key");
@@ -79,5 +95,7 @@ describe("parseSettings", () => {
     expect(refusal({ org_id: 1, max_acu_limit: 2.5, x: 1, y: 2 })).toBe(`${BOTH}; x: unknown key; y: unknown key`);
     expect(refusal({ org_id: "bad", extra: 1 })).toBe(`${BOTH}; extra: unknown key`);
     expect(refusal({ org_id: "bad", max_acu_limit: 0, devin_mode: "agent", extra: 1 })).toBe(`${BOTH}; ${MODE.slice("settings_file: ".length)}; extra: unknown key`);
+    expect(refusal({ org_id: "bad", max_acu_limit: 0, devin_mode: "agent", devin_mode_hard: "", extra: 1 }))
+      .toBe(`${BOTH}; ${MODE.slice("settings_file: ".length)}; ${MODE_HARD.slice("settings_file: ".length)}; extra: unknown key`);
   });
 });
