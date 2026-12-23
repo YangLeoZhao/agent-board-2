@@ -1,0 +1,505 @@
+// The Devin adapter against the runner's fake factory and git server and a fake
+// of Devin's API (test/fake-devin.ts). Devin's pushes are made by the fake.
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
+import type { BuildResult, JobContext } from "../core/types.ts";
+import { main } from "./devin-main.ts";
+import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
+import { adapterTag, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
+import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
+import { FakeOs, git, world, type World } from "./test/world.ts";
+
+const BRANCH = "factory/T12-1";
+const SCRATCH = "factory-devin/devin/T12-j40";
+const TAG = adapterTag("owner/name", "devin");
+const T = 30_000;
+
+async function until(cond: () => boolean, ms = 20_000): Promise<void> {
+  for (const end = Date.now() + ms; !cond(); await new Promise((r) => setTimeout(r, 10))) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+  }
+}
+
+interface Stand {
+  w: World;
+  devin: FakeDevin;
+  config: string;
+}
+
+async function stand(plan: Step[], name = "devin", shared?: World): Promise<Stand> {
+  const w = shared ?? (await world());
+  const devin = new FakeDevin(w);
+  await devin.serve();
+  devin.plan = plan;
+  const r = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Record<string, string>;
+  writeFileSync(join(w.dir, "devin-api-key"), `${KEY}\n`, { mode: 0o600 });
+  writeFileSync(join(w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7 }));
+  const config = join(w.dir, `${name}.json`);
+  writeFileSync(config, JSON.stringify({
+    name, server: r.server, credential_file: r.credential_file, key_file: join(w.dir, "devin-api-key"), settings_file: join(w.dir, "devin-settings.json"),
+    work_dir: r.work_dir, github_api: r.github_api, git_url: r.git_url, factory_config: r.factory_config, devin_api: devin.url,
+  }));
+  return { w, devin, config };
+}
+
+// Runs the adapter until `done` holds (by default, a report), then stops it.
+async function run(s: Stand, done: () => boolean = () => s.w.reports.length > 0): Promise<number> {
+  const stop = new AbortController();
+  onTestFinished(() => stop.abort());
+  void until(done, T).finally(() => stop.abort());
+  return main([s.config], new FakeOs(), stop.signal, (l) => s.w.log.push(l), 20);
+}
+
+const result = (s: Stand) => s.w.reports.at(-1) as BuildResult;
+const finished = (note = "Done."): Step => ({ detail: "finished", output: { outcome: "pushed", note } });
+
+// The key is in no log line, no report and no commit message the adapter made.
+function keyKept(s: Stand): void {
+  expect(s.w.log.join("\n")).not.toContain(KEY);
+  expect(JSON.stringify(s.w.reports)).not.toContain(KEY);
+  expect(JSON.stringify(s.devin.created)).not.toContain(KEY);
+  expect(JSON.stringify(s.devin.created)).not.toContain(s.w.githubToken);
+}
+
+test("finished with a push: handed in, pull request opened, session ended, scratch deleted", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished("Added src/b.ts.")]);
+  s.w.grant("build", {});
+  expect(await run(s)).toBe(0);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toEqual({ pushed: head, pr_number: 57, failed_step: null, note: "Added src/b.ts.", usage: null, leak: false });
+  expect(git(s.w.origin, "rev-parse", `${head}^`)).toBe(s.w.main_sha);
+  expect(s.w.pulls).toEqual([{ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" }]);
+  expect(s.w.head(SCRATCH)).toBeNull();
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(s.devin.scratchAtCreate).toEqual([s.w.main_sha]);
+  const c = s.devin.created[0]!;
+  expect(c).toMatchObject({ title: "T12: Add a feature", repos: ["owner/name"], tags: ["factory", TAG, "T12", "J40"], max_acu_limit: 7, structured_output_schema: OUTPUT_SCHEMA, structured_output_required: true, resumable: false });
+  expect(c.prompt).toContain(`Work on the branch \`${SCRATCH}\``);
+  expect(c.prompt).toContain("The ticket: Add a feature\nThe body.");
+  expect([...s.devin.auth]).toEqual([`Bearer ${KEY}`]);
+  keyKept(s);
+});
+
+test("finished with no change: nothing pushed, the note is his", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toEqual({ pushed: null, pr_number: null, failed_step: null, note: "Already done.", usage: null, leak: false });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+test("his claim decides nothing: says pushed, pushed nothing, is no change; no answer takes his last message", { timeout: T }, async () => {
+  const s = await stand([{ status: "exit", detail: null, output: null }]);
+  s.devin.lastMessage = "I pushed it all.";
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: null, note: "I pushed it all." });
+  expect(s.devin.deleted).toEqual([]); // it had ended
+});
+
+test("a turn that ends waiting, with a push and no answer: the turn is over and the push is handed in, no nudge", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "waiting_for_user" }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.messages).toEqual([]);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null, note: "my last message" });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("a turn that ends waiting with no answer and nothing pushed: one nudge, then no change with his note", { timeout: T }, async () => {
+  const s = await stand([{ detail: "waiting_for_user" }, { detail: "working" }, { detail: "waiting_for_user" }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.messages).toEqual([NUDGE]);
+  expect(result(s)).toEqual({ pushed: null, pr_number: null, failed_step: null, note: "my last message", usage: null, leak: false });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+test("waiting with a structured answer is a finished turn: no nudge", { timeout: T }, async () => {
+  const s = await stand([{ detail: "waiting_for_user", output: { outcome: "cannot", note: "The ticket contradicts itself." } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.messages).toEqual([]);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: null, note: "The ticket contradicts itself." });
+});
+
+test("the hand-in uses the GitHub token a heartbeat refreshed", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "working" }, { detail: "working" }, finished()]);
+  s.w.heartbeat = () => ({ live: true, github: { token: "ghs_second", expires: Date.now() + 3_600_000 } });
+  s.w.grant("build", {}, { heartbeat_s: 1 });
+  s.devin.plan.splice(1, 0, ...Array.from({ length: 60 }, () => ({ detail: "working" })));
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(s.w.githubAuth.at(-1)).toBe("ghs_second");
+});
+
+for (const [name, step] of [["an error", { status: "error", detail: "error" }], ["out of credits", { status: "suspended", detail: "out_of_credits" }]] as const) {
+  test(`${name}: the account's failure, the session ended, the adapter limited`, { timeout: T }, async () => {
+    const s = await stand([step]);
+    s.w.grant("build", {});
+    await run(s);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: "account" });
+    expect(s.devin.deleted).toEqual(["devin-1"]);
+    expect(s.w.log).toContain("runner: the model account failed its probe: limited");
+  });
+}
+
+test("the wall time passes: the session is ended, a failed model step, timed out", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working" }]);
+  s.w.grant("build", {}, { wall_s: 1 });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "model: timed out\n\nmy last message" });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("the lease is lost: the session is ended, the scratch deleted, nothing reported", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "x\n" } }]);
+  s.w.heartbeat = () => ({ live: false });
+  s.w.grant("build", {}, { heartbeat_s: 1 });
+  await run(s, () => s.devin.deleted.length > 0 && s.w.head(SCRATCH) === null && s.w.log.some((l) => l.includes("lease lost")));
+  expect(s.w.reports).toEqual([]);
+  expect(s.w.head(BRANCH)).toBeNull();
+});
+
+const refused: [string, Step, Partial<Parameters<World["grant"]>[2]>, RegExp, string][] = [
+  ["an oversized diff", { detail: "finished", push: { "a.txt": "a\n", "b.txt": "b\n" } }, { max_files: 1 }, /^model: the change is 2 files and 4 bytes/, "model"],
+  ["rewritten history", { detail: "finished", push: "orphan" }, {}, /^model: the branch's history was rewritten/, "model"],
+  ["a workflow file", { detail: "finished", push: { ".github/workflows/ci.yml": "on: push\n" } }, {}, /^Devin's change touches a file under \.github\/workflows\//, "workflow"],
+];
+for (const [name, step, over, note, failed] of refused) {
+  test(`${name}: nothing reaches the ticket's branch`, { timeout: T }, async () => {
+    const s = await stand([step]);
+    s.w.grant("build", {}, over);
+    await run(s);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: failed });
+    expect(result(s).note).toMatch(note);
+    expect(s.w.head(BRANCH)).toBeNull();
+    expect(s.w.head(SCRATCH)).toBeNull();
+  });
+}
+
+// The ticket's branch at B (one commit on main's A), and main moved on to M.
+function rework(w: World): { b: string; m: string } {
+  const b = w.commit(BRANCH, { "src/t.ts": "ticket\n" }, "ticket");
+  git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+  const m = w.commit("main", { "README.md": "main moved\n" }, "main");
+  w.pulls.push({ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" });
+  return { b, m };
+}
+
+test("a conflict job without main merged: nothing reaches the ticket's branch", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/t.ts": "fixed\n" } }]);
+  const { b, m } = rework(s.w);
+  const context: JobContext = { cause: "conflict", main_sha: m };
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, pr_number: 57, failed_step: "model" });
+  expect(result(s).note).toMatch(/^model: main is not merged into the branch/);
+  expect(s.devin.created[0]!.prompt).toContain(`Merge ${m} into the branch`);
+  expect(s.w.head(BRANCH)).toBe(b);
+});
+
+test("a rework round starts from the ticket branch's head and fast-forwards it", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/t.ts": "reworked\n" } }]);
+  const { b, m } = rework(s.w);
+  const context: JobContext = { cause: "review-changes", review_job: 39, findings: [{ path: "src/t.ts", line: 1, text: "Say more." }] };
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context });
+  await run(s);
+  expect(s.devin.scratchAtCreate).toEqual([b]);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
+  expect(git(s.w.origin, "rev-parse", `${head}^`)).toBe(b);
+  expect(s.w.pulls).toHaveLength(1);
+  expect(s.devin.created[0]!.prompt).toContain("address exactly those and keep the rest:\n- src/t.ts:1: Say more.");
+});
+
+test("the API key never leaves: in his note it is a leak, and the note is not sent", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  keyKept(s);
+});
+
+test("the API key in a pushed file is a leak: nothing reaches the ticket's branch", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/b.ts": `const k = "${KEY}";\n` } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  keyKept(s);
+});
+
+test("the API key in his commit message never reaches the ticket's branch: his commits are not pushed", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, message: `key ${KEY}` }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(git(s.w.origin, "log", "--format=%an%n%ae%n%cn%n%ce%n%B", BRANCH)).not.toContain(KEY);
+  keyKept(s);
+});
+
+test("after a restart, this adapter's stray session is ended before any lease, and its stray scratch branch with the next job; Devin's own are left", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.devin.leftOver("devin-old", "running", ["factory", TAG, "T9", "J33"]);
+  s.devin.leftOver("devin-done", "exit", ["factory", TAG, "T8", "J32"]);
+  s.devin.leftOver("devin-other-factory", "running", ["factory", "T9", "J33"]);
+  s.devin.leftOver("devin-mine", "running", ["not-ours"]);
+  s.w.commit("factory-devin/devin/T9-j33", { "src/old.ts": "old\n" });
+  const his = s.w.commit("devin/1734900000-fix-typo", { "src/typo.ts": "fixed\n" });
+  const like = s.w.commit("factory-devin/notes", { "src/n.ts": "n\n" });
+  await run(s, () => s.devin.deleted.length > 0);
+  expect(s.devin.deleted).toEqual(["devin-old"]);
+  expect(s.w.log.some((l) => l.includes("ended stray session devin-old (T9 J33)"))).toBe(true);
+  expect(s.w.head("devin/1734900000-fix-typo")).toBe(his);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.w.head("factory-devin/devin/T9-j33")).toBeNull();
+  expect(s.w.head("devin/1734900000-fix-typo")).toBe(his);
+  expect(s.w.head("factory-devin/notes")).toBe(like);
+  expect(s.devin.deleted).toEqual(["devin-old", "devin-1"]);
+});
+
+const withheld: [string, Step, RegExp][] = [
+  [".mcp.json, past a one-file limit", { detail: "finished", push: { "src/a.ts": "a\n", ".mcp.json": "{\"mcpServers\":{\"x\":{}}}\n" } }, /^model: the change touches a file the factory withholds/],
+  [".claude/settings.json", { detail: "finished", push: { ".claude/settings.json": "{}\n{}\n" } }, /^model: the change touches a file the factory withholds/],
+  ["a submodule", { detail: "finished", push: "gitlink" }, /^model: the change touches a submodule/],
+];
+for (const [name, step, note] of withheld) {
+  test(`a change to ${name} is refused: nothing reaches the ticket's branch`, { timeout: T }, async () => {
+    const s = await stand([step]);
+    s.w.grant("build", {}, { max_files: 1 });
+    await run(s);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: false });
+    expect(result(s).note).toMatch(note);
+    expect(s.w.head(BRANCH)).toBeNull();
+    keyKept(s);
+  });
+}
+
+test("only the measured tree is handed in: a key and a workflow file added then removed never reach the ticket's branch", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: { "src/k.ts": `const k = "${KEY}";\n`, ".github/workflows/x.yml": "on: push\n", "src/b.ts": "b\n" } },
+    { detail: "finished", push: { "src/k.ts": null, ".github/workflows/x.yml": null }, output: { outcome: "pushed", note: "Added b." } },
+  ]);
+  s.w.grant("build", {});
+  await run(s);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, failed_step: null });
+  expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([s.w.main_sha]);
+  expect(git(s.w.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B", head)).toBe("agent-board factory <factory@agent-board.invalid>|agent-board factory <factory@agent-board.invalid>|T12: Add a feature\n\nTicket: T12\nJob: J40");
+  const reachable = git(s.w.origin, "rev-list", "--objects", BRANCH);
+  expect(reachable).not.toContain("src/k.ts");
+  expect(reachable).not.toContain(".github/workflows");
+  expect(git(s.w.origin, "log", "-p", BRANCH)).not.toContain(KEY);
+  expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+test("a scratch head with an extra, unrelated parent hands in only its tree, on the start", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, { detail: "finished", push: "merge-unrelated" }]);
+  s.w.grant("build", {});
+  await run(s);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, failed_step: null });
+  expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([s.w.main_sha]);
+  expect(git(s.w.origin, "rev-list", "--count", BRANCH)).toBe("2");
+  expect(git(s.w.origin, "show", `${head}:other/x.txt`)).toBe("x");
+});
+
+test("two adapters on one repository: neither ends the other's session nor deletes the other's branch", { timeout: T }, async () => {
+  const a = await stand([finished()]);
+  const b = await stand([finished()], "devin-two", a.w);
+  b.devin.leftOver("devin-b", "running", ["factory", adapterTag("owner/name", "devin-two"), "T9", "J33"]);
+  a.devin.leftOver("devin-b", "running", ["factory", adapterTag("owner/name", "devin-two"), "T9", "J33"]);
+  const theirs = a.w.commit("factory-devin/devin-two/T9-j33", { "src/two.ts": "two\n" });
+  a.w.grant("build", {});
+  await run(a);
+  expect(result(a)).toMatchObject({ failed_step: null });
+  expect(a.devin.deleted).toEqual(["devin-1"]); // its own session only
+  expect(a.w.head("factory-devin/devin-two/T9-j33")).toBe(theirs);
+});
+
+test("a create that makes the session but loses the answer: the session is adopted, never a second", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.creates).toBe(1);
+  expect(s.devin.sessions.size).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(s.w.log.some((l) => l.includes("made session devin-1: adopted"))).toBe(true);
+});
+
+test("a lost create answer and a failed reconciliation read: no second create while the state is unknown, one session", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.devin.failListsAfterCreate = [500];
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.failListsAfterCreate).toEqual([]); // the first read after the create failed
+  expect(s.devin.creates).toBe(1);
+  expect(s.devin.sessions.size).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+});
+
+for (const [name, fails, step, note] of [
+  ["keeps failing: the environment's failure, state unknown, no second create", [500, 503, 502], "clone", "clone: the state of the job's Devin session is unknown"],
+  ["is refused: the account's failure, no second create", [403], "account", "account: Devin GET sessions: 403"],
+] as const) {
+  test(`after a lost create answer the reconciliation read ${name}`, { timeout: T }, async () => {
+    const s = await stand([{ detail: "working" }]);
+    s.devin.createDrops = 1;
+    s.devin.failListsAfterCreate = [...fails];
+    s.w.grant("build", {});
+    await run(s);
+    expect(s.devin.creates).toBe(1);
+    expect(s.devin.sessions.size).toBe(1);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: step });
+    await until(() => s.devin.deleted.length > 0); // the job's own sweep, or the probe's
+    expect(s.devin.deleted).toEqual(["devin-1"]);
+    expect(result(s).note).toMatch(new RegExp(`^${note.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    expect(s.w.head(SCRATCH)).toBeNull();
+  });
+}
+
+test("a created session not yet visible to the first read is found by the re-read before the repeat create", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.devin.hideCreatedReads = 1;
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.creates).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+});
+
+test("the key inside a withheld file is reported as a leak, not only refused", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { ".mcp.json": `{"k":"${KEY}"}\n` } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  keyKept(s);
+});
+
+test("the conflict-marker size comes from git's attributes, as the runner reads it", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "doc.txt": "x\n<<<<<<<<<<<< ours\ny\n" } }]);
+  const b = s.w.commit(BRANCH, { ".gitattributes": "doc.txt conflict-marker-size=12\n" }, "ticket");
+  git(s.w.seed, "checkout", "-q", "-B", "main", s.w.main_sha);
+  const m = s.w.commit("main", { "README.md": "main moved\n" }, "main");
+  git(s.w.seed, "checkout", "-q", "-B", BRANCH, b);
+  git(s.w.seed, "merge", "-q", "--no-ff", "-m", "merge main", m);
+  git(s.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${BRANCH}`);
+  const merged = s.w.head(BRANCH)!;
+  s.w.pulls.push({ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" });
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: merged, main_sha: m, context: { cause: "conflict", main_sha: m } });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "the runner found conflict markers left in the tree: nothing was committed or pushed" });
+});
+
+test("the size is measured from git: a deleted file counts, and bytes are the new blobs'", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "README.md": null, "src/b.ts": "12345\n" } }]);
+  s.w.grant("build", {}, { max_files: 2, max_bytes: 5 });
+  await run(s);
+  expect(result(s).note).toMatch(/^model: the change is 2 files and 6 bytes/);
+});
+
+test("the API key in a Devin error answer or a bad body reaches no log line", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.devin.glitches = [{ status: 500, body: `{"detail":"${KEY}"}` }, { status: 200, body: `not json ${KEY}` }];
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ failed_step: null });
+  expect(s.w.log).toContain("runner: J40: Devin: Devin GET sessions/{id}: 500");
+  expect(s.w.log).toContain("runner: J40: Devin: Devin GET sessions/{id}: bad JSON");
+  keyKept(s);
+});
+
+test("a busy API on create is tried again, and then fails as the environment's, never the work budget's", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.devin.createFails = [503, 429];
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.creates).toBe(3);
+  expect(result(s)).toMatchObject({ failed_step: null });
+  const t = await stand([finished()]);
+  t.devin.createFails = [429, 503, 502];
+  t.w.grant("build", {});
+  await run(t);
+  expect(t.devin.creates).toBe(3);
+  expect(result(t)).toMatchObject({ pushed: null, failed_step: "clone", note: "clone: Devin POST sessions: 502" });
+  expect(t.w.head(SCRATCH)).toBeNull();
+});
+
+test("a DELETE answered 409 is tried again until the session is ended", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working" }]);
+  s.devin.deleteConflicts = 2;
+  s.w.grant("build", {}, { wall_s: 1 });
+  await run(s);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(s.w.log).toContain("runner: J40: ended Devin session devin-1");
+  const t = await stand([{ detail: "working" }]);
+  t.devin.deleteConflicts = 99;
+  t.w.grant("build", {}, { wall_s: 1 });
+  await run(t);
+  expect(t.w.log).toContain("runner: J40: could not end Devin session devin-1: Devin DELETE sessions/{id}: 409; the sweep at the next job or start ends it");
+});
+
+test("a conflict job with main merged cleanly is handed in, main's change counted as the base's", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: "merge-main" }]);
+  const { b, m } = rework(s.w);
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context: { cause: "conflict", main_sha: m }, max_files: 1 });
+  await run(s);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
+  expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([b, m]);
+});
+
+test("a conflict job whose merge left conflict markers: nothing reaches the ticket's branch", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: "merge-main" }]);
+  const b = s.w.commit(BRANCH, { "README.md": "the ticket's line\n" }, "ticket");
+  git(s.w.seed, "checkout", "-q", "-B", "main", s.w.main_sha);
+  const m = s.w.commit("main", { "README.md": "main's line\n" }, "main");
+  s.w.pulls.push({ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" });
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context: { cause: "conflict", main_sha: m } });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "the runner found conflict markers left in the tree: nothing was committed or pushed" });
+  expect(s.w.head(BRANCH)).toBe(b);
+});
+
+test("a review job is refused as a failure, and no session is started", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.w.grant("review", {}, { head_at_lease: s.w.main_sha });
+  await run(s);
+  expect(s.w.reports.at(-1)).toMatchObject({ verdict: null, failed_step: "clone" });
+  expect(s.devin.created).toEqual([]);
+});
+
+test("refuses to start on a key file others can read, or a wrong key", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  chmodSync(join(s.w.dir, "devin-api-key"), 0o644);
+  expect(await main([s.config], new FakeOs(), new AbortController().signal, (l) => s.w.log.push(l))).toBe(1);
+  expect(s.w.log.at(-1)).toBe("devin: refusing to start: key_file: mode 644 gives group or others access; chmod 600 it");
+  writeFileSync(join(s.w.dir, "devin-api-key"), "cog_wrong\n", { mode: 0o600 });
+  chmodSync(join(s.w.dir, "devin-api-key"), 0o600);
+  expect(await main([s.config], new FakeOs(), new AbortController().signal, (l) => s.w.log.push(l))).toBe(1);
+  expect(s.w.log.at(-1)).toBe("devin: refusing to start: the Devin API refused the key (401)");
+});
+
+test("the prompt for each cause", () => {
+  const inputs = (context: JobContext) => ({ ticket: { id: 1, title: "T", body: "B", spec_hash: "h" }, repo: "o/r", branch: "b", pr_number: 2, prompt: { file: "f", hash: "h" }, model: "m", limits: { wall_s: 1, max_turns: 1, max_files: 1, max_bytes: 1 }, context, config_hash: "c" });
+  expect(promptText(inputs({ cause: "approve" }), "devin/T1-j2", "")).not.toContain("earlier work");
+  expect(promptText(inputs({ cause: "build-failed" }), "devin/T1-j2", "")).toContain("The branch holds any earlier work: read the ticket again and finish it.");
+  expect(promptText(inputs({ cause: "ci-failed", sha: "abc", runs: [1] }), "devin/T1-j2", "LOG\n")).toContain("CI failed on commit abc. The end of its failing logs:\n\nLOG\n\nMake it pass.\nFollow");
+});
+
+test("the launchd job for the adapter: its own label and program, beside the runner's", () => {
+  const p = { user: "fafactoryctory", home: "/Users/f", node: "/usr/local/bin/node", repo: "/Users/f/agent-board-2-devin", runnerJson: "/Users/f/.factory/devin.json", log: "/Library/Logs/agentboard2-devin/runner.log" };
+  const xml = plist({ ...parseArgs(["--worker", "devin", ...Object.entries({ "--user": p.user, "--home": p.home, "--node": p.node, "--repo": p.repo, "--runner-json": p.runnerJson, "--log": p.log }).flat()]) });
+  expect(xml).toContain(`<string>${DEVIN_LABEL}</string>`);
+  expect(xml).toContain(`<string>${p.repo}/runner/devin-main.ts</string>\n    <string>${p.runnerJson}</string>`);
+  expect(plist(p)).toContain(`<string>${p.repo}/runner/main.ts</string>`);
+  expect(() => parseArgs(["--worker", "claude"])).toThrow("--worker: runner or devin");
+});
