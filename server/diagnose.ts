@@ -191,7 +191,7 @@ export function parseNote(
     return { reason: null, duration: null, turns: usageTurns };
   }
   const nl = note.indexOf("\n");
-  const firstLine = scrubText((nl === -1 ? note : note.slice(0, nl)).replace(/\r$/, "")).trim();
+  const firstLine = scrubText(nl === -1 ? note : note.slice(0, nl)).trim();
   if (firstLine === "") {
     return { reason: null, duration: null, turns: usageTurns };
   }
@@ -294,15 +294,15 @@ function attemptOf(kind: string, payload: Record<string, unknown>): FailedAttemp
   if (kind === "LeaseExpired") return { job, failed_step: "expired", reason: "lease expired", duration: null, turns: null };
   const result = payload.result as BuildResult | ReviewResult | undefined;
   if (result === undefined) return null;
+  const note = result.leak ? LEAK_NOTE : result.note;
+  const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
   if (!("pushed" in result)) {
     if (result.failed_step === null && result.verdict !== null) return null;
-    const parsed = parseNote(result.leak ? LEAK_NOTE : result.note, typeof result.usage?.turns === "number" ? result.usage.turns : null);
+    const parsed = parseNote(note, usageTurns);
     return { job, failed_step: result.failed_step ?? "no-verdict", reason: parsed.reason, duration: parsed.duration, turns: parsed.turns };
   }
   const isNoChange = result.failed_step === null && result.pushed === null;
   if (result.failed_step === null && !isNoChange) return null;
-  const note = result.leak ? LEAK_NOTE : result.note;
-  const usageTurns = typeof result.usage?.turns === "number" ? result.usage.turns : null;
   const parsed = parseNote(note, usageTurns);
   return {
     job,
@@ -444,6 +444,8 @@ function findMatchingParkedTicket(
   if (final === undefined || final.failed_step === "no-change") return null;
   const finalReason = normalizeReason(final.reason);
   if (finalReason === "") return null;
+  const matches = (other: FailedAttempt | undefined): boolean =>
+    other !== undefined && other.failed_step === final.failed_step && normalizeReason(other.reason) === finalReason;
 
   const cutoff = now - REPEAT_WINDOW_MS;
   const others = db.exec(
@@ -459,7 +461,7 @@ function findMatchingParkedTicket(
     const otherId = r.id as number;
     if (!parkedInBuild(db, r.phase_seq as number)) continue;
     const otherFinal = failedBuildAttempts(db, otherId).at(-1);
-    if (otherFinal !== undefined && otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+    if (matches(otherFinal)) {
       return { other: otherId, failed_step: final.failed_step, reason: finalReason };
     }
   }
@@ -480,7 +482,7 @@ function findMatchingParkedTicket(
     if (otherId === null || otherId === ticket) continue;
     if (detail.reason !== "budget-env" && detail.reason !== "budget-work") continue;
     const otherFinal = attemptsFromJson(detail.attempts).at(-1);
-    if (otherFinal !== undefined && otherFinal.failed_step === final.failed_step && normalizeReason(otherFinal.reason) === finalReason) {
+    if (matches(otherFinal)) {
       return { other: otherId, failed_step: final.failed_step, reason: finalReason };
     }
   }
@@ -511,37 +513,30 @@ export function diagnoseTicket(db: Sql, ticket: TicketId, now: Ts): Diagnosis | 
     };
   }
 
+  const park_reason = t.park_reason;
   const attempts = failedBuildAttempts(db, t.id);
+  const outside = (outside_reason: string): Diagnosis => ({
+    ticket: t.id,
+    title: t.title,
+    phase: "parked",
+    park_reason,
+    outcome: "outside",
+    attempts,
+    outside_reason,
+    text: `A factory ticket would fail the same way: fix this outside the factory (${outside_reason}).`,
+  });
 
   if (attempts.length > 0 && attempts.every(isRunnerSideAttempt)) {
     const last = attempts[attempts.length - 1]!;
     const detail = `${last.failed_step}${last.reason !== null ? ` — ${normalizeReason(last.reason)}` : ""}`;
     const outside_reason = `every failed attempt (${attempts.length}) failed in a runner step outside the model session (${detail})`;
-    return {
-      ticket: t.id,
-      title: t.title,
-      phase: "parked",
-      park_reason: t.park_reason,
-      outcome: "outside",
-      attempts,
-      outside_reason,
-      text: `A factory ticket would fail the same way: fix this outside the factory (${outside_reason}).`,
-    };
+    return outside(outside_reason);
   }
 
   const shared = findMatchingParkedTicket(db, t.id, attempts, now);
   if (shared !== null) {
     const outside_reason = `the same failure (${shared.failed_step}: ${shared.reason}) also parked T${shared.other} in the last 24 hours`;
-    return {
-      ticket: t.id,
-      title: t.title,
-      phase: "parked",
-      park_reason: t.park_reason,
-      outcome: "outside",
-      attempts,
-      outside_reason,
-      text: `A factory ticket would fail the same way: fix this outside the factory (${outside_reason}).`,
-    };
+    return outside(outside_reason);
   }
 
   const recordedLines = attempts.length > 0
