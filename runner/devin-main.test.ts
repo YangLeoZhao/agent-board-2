@@ -1,0 +1,64 @@
+// parseSettings decides whether the Devin adapter starts: exactly
+// {"org_id": "org-...", "max_acu_limit": n}, and every problem named.
+
+import { describe, expect, test } from "vitest";
+import { parseSettings } from "./devin-main.ts";
+
+const ORG_ID = "settings_file: org_id: must be the organization id, org-...";
+const LIMIT = "settings_file: max_acu_limit: must be a positive integer";
+const BOTH = "settings_file: org_id: must be the organization id, org-...; max_acu_limit: must be a positive integer";
+
+function refusal(v: unknown): string {
+  try {
+    parseSettings(v);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  throw new Error("parseSettings accepted it");
+}
+
+describe("parseSettings", () => {
+  test("returns a valid object as given", () => {
+    for (const o of [
+      { org_id: "org-abc123", max_acu_limit: 10 },
+      { org_id: "org-A_b-9", max_acu_limit: 1 },
+      { org_id: "org-x", max_acu_limit: Number.MAX_SAFE_INTEGER },
+    ]) {
+      expect(parseSettings(o)).toBe(o);
+      expect(parseSettings(o)).toEqual({ ...o });
+    }
+  });
+
+  test("refuses an org_id that is missing, not a string, or not org- then letters, digits, _ or -", () => {
+    expect(refusal({ max_acu_limit: 10 })).toBe(ORG_ID);
+    for (const org_id of [undefined, null, 42, true, ["org-abc"], { id: "org-abc" }]) {
+      expect(refusal({ org_id, max_acu_limit: 10 })).toBe(ORG_ID);
+    }
+    for (const org_id of ["", "org-", "org", "abc", "ORG-abc", "Org-abc", "xorg-abc", "org_abc", " org-abc", "org-abc ", "org-a b", "org-a.b", "org-a/b", "org-é", "org-abc\n"]) {
+      expect(refusal({ org_id, max_acu_limit: 10 })).toBe(ORG_ID);
+    }
+  });
+
+  test("refuses a max_acu_limit that is missing, zero, negative, a fraction or a string", () => {
+    expect(refusal({ org_id: "org-abc" })).toBe(LIMIT);
+    for (const max_acu_limit of [0, -0, -1, -10, 0.5, 1.5, "10", "1", null, true, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(refusal({ org_id: "org-abc", max_acu_limit })).toBe(LIMIT);
+    }
+  });
+
+  test("refuses an extra key as unknown, naming it", () => {
+    expect(refusal({ org_id: "org-abc", max_acu_limit: 10, repo: "x" })).toBe("settings_file: repo: unknown key");
+    expect(refusal({ org_id: "org-abc", max_acu_limit: 10, a: 1, b: 2 })).toBe("settings_file: a: unknown key; b: unknown key");
+  });
+
+  test("refuses a value that is not an object", () => {
+    for (const v of [null, undefined, "org-abc", 10, true, []]) expect(refusal(v)).toBe(BOTH);
+    expect(refusal(["org-abc", 10])).toBe(`${BOTH}; 0: unknown key; 1: unknown key`);
+  });
+
+  test("names every problem in one error", () => {
+    expect(refusal({ org_id: "abc", max_acu_limit: -1, extra: true })).toBe(`${BOTH}; extra: unknown key`);
+    expect(refusal({ org_id: 1, max_acu_limit: 2.5, x: 1, y: 2 })).toBe(`${BOTH}; x: unknown key; y: unknown key`);
+    expect(refusal({ org_id: "bad", extra: 1 })).toBe(`${BOTH}; extra: unknown key`);
+  });
+});
