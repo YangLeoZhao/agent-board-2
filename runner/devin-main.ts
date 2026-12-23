@@ -6,7 +6,8 @@
 // github_api, git_url, factory_config, devin_api ("https://api.devin.ai")}.
 // key_file holds the Devin API key: a regular file of the adapter's user,
 // mode 600, read once at start and never from the environment or a flag.
-// settings_file: {"org_id": "org-...", "max_acu_limit": n, "devin_mode"?: one of DEVIN_MODES, default fusion}.
+// settings_file: {"org_id": "org-...", "max_acu_limit": n, "devin_mode"?: one of DEVIN_MODES, default fusion,
+// "devin_mode_hard"?: one of DEVIN_MODES, for a hard ticket, default ultra}.
 // After a job fails as `account` the adapter is limited, as the runner is; its
 // probe is one sweep of its sessions (endStray), which passes once the API takes the key.
 
@@ -85,7 +86,8 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   };
   const worker: Worker = {
     run: ({ grant, githubToken, githubTokens, signal }) => runDevinJob({
-      grant, config, devin, apiKey, maxAcu: settings.max_acu_limit, mode: settings.devin_mode ?? DEFAULT_DEVIN_MODE, name: c.name,
+      grant, config, devin, apiKey, maxAcu: settings.max_acu_limit, mode: settings.devin_mode ?? DEFAULT_DEVIN_MODE,
+      modeHard: settings.devin_mode_hard ?? DEFAULT_DEVIN_MODE_HARD, name: c.name,
       workDir: join(c.work_dir, `job-${grant.job}-${grant.token}`),
       gitUrl: c.git_url.replace("{repo}", grant.inputs.repo),
       githubToken, githubTokens,
@@ -95,7 +97,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
     // The probe's read is also a sweep: a limited adapter still ends a stray session.
     probe: () => endStray(devin, log, tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
   };
-  log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}, mode ${settings.devin_mode ?? DEFAULT_DEVIN_MODE}`);
+  log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}, mode ${settings.devin_mode ?? DEFAULT_DEVIN_MODE}, hard mode ${settings.devin_mode_hard ?? DEFAULT_DEVIN_MODE_HARD}`);
   return { deps, worker };
 }
 
@@ -113,9 +115,10 @@ function adapterConfig(v: unknown): AdapterConfig {
 export const DEVIN_MODES = ["normal", "fast", "fusion", "lite", "ultra", "fast-ultra", "swe-2-medium", "swe-2-high", "swe-2-max"] as const;
 export type DevinMode = (typeof DEVIN_MODES)[number];
 export const DEFAULT_DEVIN_MODE: DevinMode = "fusion";
+export const DEFAULT_DEVIN_MODE_HARD: DevinMode = "ultra";
 
-type Settings = { org_id: string; max_acu_limit: number; devin_mode?: DevinMode };
-const SETTINGS_KEYS = ["org_id", "max_acu_limit", "devin_mode"];
+type Settings = { org_id: string; max_acu_limit: number; devin_mode?: DevinMode; devin_mode_hard?: DevinMode };
+const SETTINGS_KEYS = ["org_id", "max_acu_limit", "devin_mode", "devin_mode_hard"];
 
 export function parseSettings(v: unknown): Settings {
   const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
@@ -123,6 +126,7 @@ export function parseSettings(v: unknown): Settings {
     ...(typeof o.org_id === "string" && /^org-[A-Za-z0-9_-]+$/.test(o.org_id) ? [] : ["org_id: must be the organization id, org-..."]),
     ...(Number.isSafeInteger(o.max_acu_limit) && (o.max_acu_limit as number) > 0 ? [] : ["max_acu_limit: must be a positive integer"]),
     ...(!("devin_mode" in o) || (DEVIN_MODES as readonly unknown[]).includes(o.devin_mode) ? [] : [`devin_mode: must be one of ${DEVIN_MODES.join(", ")}`]),
+    ...(!("devin_mode_hard" in o) || (DEVIN_MODES as readonly unknown[]).includes(o.devin_mode_hard) ? [] : [`devin_mode_hard: must be one of ${DEVIN_MODES.join(", ")}`]),
     ...Object.keys(o).filter((k) => !SETTINGS_KEYS.includes(k)).map((k) => `${k}: unknown key`),
   ];
   if (bad.length > 0) throw new Error(`settings_file: ${bad.join("; ")}`);
