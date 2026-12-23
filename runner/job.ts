@@ -260,9 +260,10 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await timed(d, "copy-in", () => sandbox.copyIn(git.dir, sandbox.work, keepBuild));
+      const context = markers === null ? inputs.context : { ...inputs.context, conflicts: markers.conflicts };
       const files: Record<string, string> = {
         "ticket.md": ticketText(inputs),
-        "context.json": JSON.stringify(inputs.context, null, 2),
+        "context.json": JSON.stringify(context, null, 2),
       };
       if (inputs.context.cause === "ci-failed") {
         files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
@@ -407,12 +408,34 @@ async function promptFill(d: JobDeps, effort: string): Promise<Fill> {
   return { "{prompt}": text, "{model}": model, "{effort}": effort, "{max_turns}": String(limits.max_turns) };
 }
 
+const UNMERGED_KINDS: Record<string, string> = {
+  UU: "both modified",
+  DU: "deleted by us",
+  UD: "deleted by them",
+  AA: "added by both",
+  DD: "deleted by both",
+  AU: "added by us",
+  UA: "added by them",
+};
+
 // Main merged in, with any conflict markers left in the tree for the agent.
-// Returns the files git wrote markers into, for `markersLeft`.
+// Returns the files git wrote markers into (for `markersLeft`) and every
+// unmerged path with its conflict kind (for `../job/context.json`).
 async function mergeMain(git: Git, main: string): Promise<Markers> {
   await git.need(main);
   await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
   await git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+  const conflicts: ConflictEntry[] = [];
+  const status = (await git.run(["status", "--porcelain=v1", "-z"])).split("\0");
+  for (let i = 0; i < status.length; i++) {
+    const entry = status[i]!;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") i++;
+    const kind = UNMERGED_KINDS[xy];
+    if (kind !== undefined) conflicts.push({ path, kind });
+  }
   const unmerged = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).split("\0").filter((p) => p !== "");
   const label = theirs(main);
   const files = new Map<string, RegExp>();
@@ -422,7 +445,7 @@ async function mergeMain(git: Git, main: string): Promise<Markers> {
     const size = Number.parseInt(attr[i + 2]!, 10);
     if (label.test((await regularText(git.dir, attr[i]!)) ?? "")) files.set(attr[i]!, marker(size > 0 ? size : 7));
   }
-  return { label, files };
+  return { label, files, conflicts };
 }
 
 async function hasMergeHead(git: Git): Promise<boolean> {
@@ -754,9 +777,15 @@ export async function buildCopyOutKeep(git: Git, sandbox: Sandbox): Promise<Keep
 export const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
 export const UNRESOLVED_MERGE_NOTE = "the session left the merge unresolved";
 
+interface ConflictEntry {
+  path: string;
+  kind: string;
+}
+
 interface Markers {
   label: RegExp;
   files: Map<string, RegExp>;
+  conflicts: ConflictEntry[];
 }
 
 const marker = (size: number) => new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})(?:[ \\r\\n]|$)`);

@@ -572,6 +572,35 @@ describe("a conflict build refuses a tree that still holds conflict markers", ()
     expect(show(c.w, c.w.result.pushed!, "base.txt")).toBe("ours");
   }, T);
 
+  test("delete/modify conflict lists unmerged path in context.json; reading it and keeping deletion pushes a merge without the file (#282 item 23) [local]", async () => {
+    const c = await conflictBuild((w) => runLocal(w), { "base.txt": null }, THEIRS, { keep_deleted_conflicts: true, show: "job" });
+    pushed(c);
+    expect(git(c.w.origin, "ls-tree", c.w.result.pushed!, "base.txt")).toBe("");
+    const job = JSON.parse(c.w.result.note!) as Record<string, string>;
+    expect(JSON.parse(job["context.json"]!)).toEqual({
+      cause: "conflict",
+      main_sha: c.main,
+      conflicts: [{ path: "base.txt", kind: "deleted by us" }],
+    });
+  }, T);
+
+  test("context.json lists both modified, deleted by them, and added by both conflicts (#282 item 23) [local]", async () => {
+    const c = await conflictBuild(
+      (w) => runLocal(w),
+      { "base.txt": "ours\n", "del-them.txt": "ours\n", "added.txt": "ours\n" },
+      { "base.txt": "theirs\n", "del-them.txt": null, "added.txt": "theirs\n" },
+      { write: { "base.txt": "resolved\n", "added.txt": "resolved\n" }, show: "job" },
+      { "del-them.txt": "base\n" },
+    );
+    pushed(c);
+    const job = JSON.parse(c.w.result.note!) as Record<string, string>;
+    expect(JSON.parse(job["context.json"]!).conflicts).toEqual([
+      { path: "added.txt", kind: "added by both" },
+      { path: "base.txt", kind: "both modified" },
+      { path: "del-them.txt", kind: "deleted by them" },
+    ]);
+  }, T);
+
   test("unresolved merge entry left after git add -A fails push with the runner's reason [local]", async () => {
     const w = await world();
     const s1 = w.main_sha;
