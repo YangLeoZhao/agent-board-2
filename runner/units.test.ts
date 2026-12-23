@@ -16,7 +16,7 @@ import { bashName, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PEN
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
-import { main, sleep } from "./main.ts";
+import { main, readCommit, sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
 
@@ -454,6 +454,19 @@ describe("sleep", () => {
     stop.abort();
     await s;
     expect(getEventListeners(stop.signal, "abort")).toEqual([]);
+  });
+});
+
+describe("readCommit", () => {
+  test("reports .commit only when it holds a 40-character lower-case hex id", async () => {
+    const dir = tempDir("runner-read-commit-");
+    const id = "0123456789abcdef0123456789abcdef01234567";
+    writeFileSync(join(dir, ".commit"), `${id}\n`);
+    expect(await readCommit(dir)).toBe(id);
+    for (const bad of ["unknown", id.slice(1), `${id}0`, id.toUpperCase(), ""]) {
+      writeFileSync(join(dir, ".commit"), bad);
+      expect(await readCommit(dir), JSON.stringify(bad)).toBeNull();
+    }
   });
 });
 
