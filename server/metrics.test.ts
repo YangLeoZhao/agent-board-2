@@ -124,6 +124,12 @@ test("a rework loop: each cause is counted, a clean branch update is not a confl
   expect(m.totals.ci_runs).toEqual({ total: 5, per_merge: 5 });
 });
 
+test("a branch update that conflicts and so parks the ticket on its work budget is still a conflict rework", () => {
+  const es = life(18, T, [...opened, [3, "BranchAnswered", ["UpdateBranch"], "parked", "budget-work"]]);
+  const m = metrics(es, TO);
+  expect(m.totals.reworks.conflict).toBe(1);
+});
+
 test("an environment retry: an expired lease ends the job's running time and counts once per action", () => {
   const es = life(3, T, [
     ...opened,
@@ -348,4 +354,9 @@ test("alerts: an acknowledged fault, one resolved without acknowledgement, one s
 test("alerts: no fault raised in the window", () => {
   const before: MetricsFault = { class: "halted", raised_at: TO - WINDOW_MS - 1, acked_at: null, resolved_at: null };
   expect(metrics([], TO, TABLE, [before]).alerts).toEqual(NO_ALERTS);
+});
+
+test("alerts: an acknowledgement stamped before its fault was raised counts as zero", () => {
+  const early: MetricsFault = { class: "stuck", raised_at: T, acked_at: T - M, resolved_at: null };
+  expect(metrics([], TO, TABLE, [early]).alerts.time_to_ack).toEqual({ median_ms: 0, max_ms: 0, n: 1 });
 });
