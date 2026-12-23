@@ -8,7 +8,7 @@
 // mode 600, read once at start and never from the environment or a flag.
 // settings_file: {"org_id": "org-...", "max_acu_limit": n}.
 // After a job fails as `account` the adapter is limited, as the runner is; its
-// probe is one read of the sessions list, which passes once the API takes the key.
+// probe is one sweep of its sessions (endStray), which passes once the API takes the key.
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -92,7 +92,8 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
       pulls: new GitHubPulls(c.github_api, grant.inputs.repo, config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
       signal, log, ...(pollMs === undefined ? {} : { pollMs }),
     }),
-    probe: () => devin.list(tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
+    // The probe's read is also a sweep: a limited adapter still ends a stray session.
+    probe: () => endStray(devin, log, tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
   };
   log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}`);
   return { deps, worker };

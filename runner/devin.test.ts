@@ -265,7 +265,7 @@ test("after a restart, this adapter's stray session is ended before any lease, a
 });
 
 const withheld: [string, Step, RegExp][] = [
-  [".mcp.json holding the key, past a one-file limit", { detail: "finished", push: { "src/a.ts": "a\n", ".mcp.json": `{"k":"${KEY}"}\n` } }, /^model: the change touches a file the factory withholds/],
+  [".mcp.json, past a one-file limit", { detail: "finished", push: { "src/a.ts": "a\n", ".mcp.json": "{\"mcpServers\":{\"x\":{}}}\n" } }, /^model: the change touches a file the factory withholds/],
   [".claude/settings.json", { detail: "finished", push: { ".claude/settings.json": "{}\n{}\n" } }, /^model: the change touches a file the factory withholds/],
   ["a submodule", { detail: "finished", push: "gitlink" }, /^model: the change touches a submodule/],
 ];
@@ -351,7 +351,7 @@ for (const [name, fails, step, note] of [
   ["is refused: the account's failure, no second create", [403], "account", "account: Devin GET sessions: 403"],
 ] as const) {
   test(`after a lost create answer the reconciliation read ${name}`, { timeout: T }, async () => {
-    const s = await stand([finished()]);
+    const s = await stand([{ detail: "working" }]);
     s.devin.createDrops = 1;
     s.devin.failListsAfterCreate = [...fails];
     s.w.grant("build", {});
@@ -359,10 +359,30 @@ for (const [name, fails, step, note] of [
     expect(s.devin.creates).toBe(1);
     expect(s.devin.sessions.size).toBe(1);
     expect(result(s)).toMatchObject({ pushed: null, failed_step: step });
+    await until(() => s.devin.deleted.length > 0); // the job's own sweep, or the probe's
+    expect(s.devin.deleted).toEqual(["devin-1"]);
     expect(result(s).note).toMatch(new RegExp(`^${note.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     expect(s.w.head(SCRATCH)).toBeNull();
   });
 }
+
+test("a created session not yet visible to the first read is found by the re-read before the repeat create", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.devin.hideCreatedReads = 1;
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.creates).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+});
+
+test("the key inside a withheld file is reported as a leak, not only refused", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { ".mcp.json": `{"k":"${KEY}"}\n` } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  keyKept(s);
+});
 
 test("the conflict-marker size comes from git's attributes, as the runner reads it", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "doc.txt": "x\n<<<<<<<<<<<< ours\ny\n" } }]);

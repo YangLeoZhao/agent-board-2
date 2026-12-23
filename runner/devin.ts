@@ -272,6 +272,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
   let stage: BuildFailedStep = "clone";
   let sessionId: string | null = null;
+  let createTried = false;
   let ended = false;
   let scratchMade = false;
   let note: string | null = null;
@@ -295,6 +296,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
       : "";
 
     stage = "model";
+    createTried = true;
     const created = await createSession(d, tag, `J${g.job}`, say, {
       prompt: promptText(inputs, scratch, ciLogs),
       title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
@@ -331,6 +333,10 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     const entries = await diffRaw(git, base.tree, head);
     const leaked = () => new Failed("model", "the token is in the session's output", null, true);
     if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
+    // A key inside a file about to be refused is still a leak, and said so.
+    for (const e of entries) {
+      if (!keepBuild(e.path) && e.status !== "D" && e.newMode !== GITLINK && holdsToken(await git.run(["cat-file", "blob", e.newSha]), d.apiKey)) throw leaked();
+    }
     if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
     if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
     if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
@@ -383,6 +389,13 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   } finally {
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
     if (sessionId !== null && !ended) await endSession(d, sessionId, say);
+    // A create whose outcome is unknown may have made a session: one best-effort
+    // sweep of this job's sessions (the adapter's tag and J<id>).
+    if (sessionId === null && createTried) {
+      const mine = await d.devin.list(tag).catch(() => null);
+      if (mine === null) say("could not look for this job's Devin session; the sweep at the next job, start or probe ends it");
+      for (const s of mine ?? []) if (s.tags.includes(`J${g.job}`) && !ENDED.has(s.status)) await endSession(d, s.session_id, say);
+    }
     if (scratchMade) {
       const cleanup = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: AbortSignal.timeout(60_000), timeoutMs: 60_000 });
       await cleanup.run(["push", "-q", "origin", `:refs/heads/${scratch}`]).catch((e: unknown) => say(`could not delete ${scratch}: ${reasonOf(e)}`));
