@@ -257,6 +257,28 @@ describe("what GitHub holds that the backup does not know (the ids go on from th
     expect((await w.factory.importPlan("")).refusals).toEqual([expect.stringMatching(new RegExp(`^alert issue #${issue + 1} `))]);
   });
 
+  test("a history begun by a fresh start: the ids go on from its HistoryStarted, and the factory takes this deploy's config hash", async () => {
+    const src = new World();
+    wired(src, new MemoryBucket());
+    await src.start();
+    await src.create(); // T1, left unapproved: the factory is idle
+    await src.send("Halted", { reason: "owner", note: null });
+    await src.alarm();
+    await src.factory.freshStart("owner:cli", (await src.factory.freshPlan()).confirm);
+    expect(src.events().map((e) => e.kind)).toEqual(["HistoryStarted"]);
+    src.db.exec("UPDATE factory SET config_hash = ? WHERE id = 1", ["a".repeat(64)]);
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src.db, bucket, src.clock.now(), 3);
+    const w = await empty(bucket);
+    w.found.refs = [{ branch: "factory/T1-1", pr: null }]; // below the floor: a discarded ticket's
+    expect((await w.factory.importPlan("")).refusals).toEqual([]);
+    w.found.refs = [{ branch: "factory/T2-1", pr: null }];
+    expect((await w.factory.importPlan("")).refusals).toEqual([expect.stringMatching(/^branch factory\/T2-1 is on GitHub/)]);
+    w.found.refs = [];
+    await load(w);
+    expect(factoryRow(w.db).config_hash).toBe("c".repeat(64));
+  });
+
   test("only names the factory gives count, so no other branch text reaches a command", async () => {
     const [, bucket] = await lost();
     const w = await empty(bucket);
