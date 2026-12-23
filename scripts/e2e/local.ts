@@ -8,7 +8,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
@@ -38,14 +37,6 @@ export function e2eConfig(): string {
   c.limits.build.wall_s = 120;
   c.limits.review.wall_s = 120;
   return `${JSON.stringify(c, null, 2)}\n`;
-}
-
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  const port = (s.address() as { port: number }).port;
-  await new Promise<void>((r) => s.close(() => r()));
-  return port;
 }
 
 export class LocalStack implements World {
@@ -85,7 +76,6 @@ export class LocalStack implements World {
     }).start();
     const s = new LocalStack(gh, mkdtempSync(join(tmpdir(), "e2e-local-")));
     gh.webhook = (event, payload) => s.deliver(event, payload);
-    s.port = await freePort();
     await s.startServer();
     const factory = join(s.dir, "factory");
     mkdirSync(factory);
@@ -148,7 +138,8 @@ export class LocalStack implements World {
           }
         },
       });
-      await this.mf.ready;
+      // The first start asks for port 0 and keeps the port Miniflare bound; a restart asks for that one again.
+      this.port = Number((await this.mf.ready).port);
     } finally {
       if (outer === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = outer;
