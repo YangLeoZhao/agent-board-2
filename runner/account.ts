@@ -60,17 +60,17 @@ export function templateRefusals(agent: Config["agent"]): string[] {
 // A regular file of the runner's own user, with no group or other permission.
 // The checks are on the descriptor that is read, so the file cannot be
 // swapped between them. No error quotes the file's contents.
-export async function readToken(file: string, uid: number = process.getuid!()): Promise<string> {
+export async function readToken(file: string, uid: number = process.getuid!(), label = "token_file"): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
-    throw new Error(`token_file: ${e.code === "ELOOP" ? "is a symlink" : `cannot be opened (${e.code})`}`);
+    throw new Error(`${label}: ${e.code === "ELOOP" ? "is a symlink" : `cannot be opened (${e.code})`}`);
   });
   try {
     const st = await f.stat();
-    if (!st.isFile()) throw new Error("token_file: is not a regular file");
-    if (st.uid !== uid) throw new Error(`token_file: is owned by uid ${st.uid}, not the runner's ${uid}`);
-    if ((st.mode & 0o077) !== 0) throw new Error(`token_file: mode ${(st.mode & 0o777).toString(8)} gives group or others access; chmod 600 it`);
+    if (!st.isFile()) throw new Error(`${label}: is not a regular file`);
+    if (st.uid !== uid) throw new Error(`${label}: is owned by uid ${st.uid}, not the runner's ${uid}`);
+    if ((st.mode & 0o077) !== 0) throw new Error(`${label}: mode ${(st.mode & 0o777).toString(8)} gives group or others access; chmod 600 it`);
     const token = (await f.readFile("utf8")).trim();
-    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("token_file: must hold printable ASCII with no spaces");
+    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error(`${label}: must hold printable ASCII with no spaces`);
     return token;
   } finally {
     await f.close();

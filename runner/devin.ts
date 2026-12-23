@@ -1,0 +1,617 @@
+// The Devin adapter's job: the runner with a different middle step (issue #338).
+// The lease, the heartbeat and the report are the runner's (main.ts leaseOnce);
+// git, the pull request and the one-line reasons are job.ts's and git.ts's.
+// In the middle, Devin works in a session started through his API, on a
+// scratch branch `factory-devin/<name>/T<ticket>-j<job>` made at the job's starting commit.
+// Devin holds no factory credential and never sees the lease's GitHub token.
+// Nothing he says is a fact: the adapter reads from GitHub what he pushed,
+// checks it as the runner checks its model's change, and only then
+// fast-forwards the ticket's branch. Every path ends the session and deletes
+// the scratch branch; a restart ends the sessions it left (endStray) and the
+// next job deletes the scratch branches of exactly that form.
+//
+// failed_step: `clone` is anything before the session, `account` a session
+// Devin's account cannot run (the API refuses the key, or the session errs or
+// is suspended for usage or credits), `model` the session and what it pushed,
+// `workflow` a change under .github/workflows/, `push` the hand-in.
+
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, ReviewResult } from "../core/types.ts";
+import { holdsToken, LEAKED } from "./account.ts";
+import { NOTE_MAX } from "./agent.ts";
+import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
+import { ciLogsText, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
+import { sleep } from "./main.ts";
+
+// ---------------------------------------------------------------- the API (docs.devin.ai, v3)
+
+export interface DevinSession {
+  session_id: string;
+  url: string;
+  status: string; // new claimed running exit error suspended resuming
+  status_detail: string | null;
+  structured_output: Record<string, unknown> | null;
+  tags: string[];
+}
+
+// Its message names the call by a fixed label and the HTTP status, nothing else.
+export class DevinApiError extends Error {
+  readonly status: number;
+  constructor(method: string, label: string, status: number) {
+    super(`Devin ${method} ${label}: ${status}`);
+    this.status = status;
+  }
+}
+
+const DEVIN_TIMEOUT_MS = 30_000;
+const LIST_PAGES = 10;
+
+export class DevinApi {
+  private readonly base: string;
+  private readonly key: string;
+  constructor(api: string, org: string, key: string) {
+    this.base = `${api}/v3/organizations/${encodeURIComponent(org)}/sessions`;
+    this.key = key;
+  }
+
+  create(body: object): Promise<DevinSession> {
+    return this.call("POST", "", "sessions", body).then(session);
+  }
+
+  get(id: string): Promise<DevinSession> {
+    return this.call("GET", `/${encodeURIComponent(id)}`, "sessions/{id}").then(session);
+  }
+
+  // Terminates the session. One already gone is ended.
+  async end(id: string): Promise<void> {
+    try {
+      await this.call("DELETE", `/${encodeURIComponent(id)}`, "sessions/{id}");
+    } catch (e) {
+      if (!(e instanceof DevinApiError && (e.status === 404 || e.status === 410))) throw e;
+    }
+  }
+
+  async message(id: string, text: string): Promise<void> {
+    await this.call("POST", `/${encodeURIComponent(id)}/messages`, "sessions/{id}/messages", { message: text });
+  }
+
+  // Devin's last message, or null.
+  async lastMessage(id: string): Promise<string | null> {
+    let last: string | null = null;
+    let after: string | null = null;
+    for (let page = 0; page < LIST_PAGES; page++) {
+      const q = `?first=200${after === null ? "" : `&after=${encodeURIComponent(after)}`}`;
+      const r = (await this.call("GET", `/${encodeURIComponent(id)}/messages${q}`, "sessions/{id}/messages")) as Page;
+      for (const m of Array.isArray(r?.items) ? r.items : []) {
+        const { source, message } = (m ?? {}) as { source?: unknown; message?: unknown };
+        if (source === "devin" && typeof message === "string") last = message;
+      }
+      if (r?.has_next_page !== true || typeof r.end_cursor !== "string") break;
+      after = r.end_cursor;
+    }
+    return last;
+  }
+
+  // The sessions carrying `tag`. The filter is checked here too.
+  async list(tag: string): Promise<DevinSession[]> {
+    const out: DevinSession[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < LIST_PAGES; page++) {
+      const q = `?first=200&tags=${encodeURIComponent(tag)}${after === null ? "" : `&after=${encodeURIComponent(after)}`}`;
+      const r = (await this.call("GET", q, "sessions")) as Page;
+      for (const s of Array.isArray(r?.items) ? r.items : []) {
+        const parsed = session(s);
+        if (parsed.tags.includes(tag)) out.push(parsed);
+      }
+      if (r?.has_next_page !== true || typeof r.end_cursor !== "string") break;
+      after = r.end_cursor;
+    }
+    return out;
+  }
+
+  private async call(method: string, path: string, label: string, body?: object): Promise<unknown> {
+    const res = await fetch(`${this.base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: "error", // the key goes nowhere else
+      signal: AbortSignal.timeout(DEVIN_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new DevinApiError(method, label, res.status);
+    }
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`Devin ${method} ${label}: bad JSON`); // never quotes the body
+    }
+  }
+}
+
+interface Page {
+  items?: unknown;
+  has_next_page?: unknown;
+  end_cursor?: unknown;
+}
+
+function session(v: unknown): DevinSession {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  if (typeof o.session_id !== "string" || o.session_id === "" || typeof o.status !== "string") throw new Error("Devin: a session without an id or a status");
+  return {
+    session_id: o.session_id,
+    url: typeof o.url === "string" ? o.url : "",
+    status: o.status,
+    status_detail: typeof o.status_detail === "string" ? o.status_detail : null,
+    structured_output: typeof o.structured_output === "object" && o.structured_output !== null && !Array.isArray(o.structured_output) ? (o.structured_output as Record<string, unknown>) : null,
+    tags: Array.isArray(o.tags) ? o.tags.filter((t): t is string => typeof t === "string") : [],
+  };
+}
+
+const ENDED = new Set(["exit", "error"]);
+export const FACTORY_TAG = "factory";
+// Names this factory and this adapter: the sweep ends only sessions carrying it.
+// Each adapter owns its names: `name` is the one it is registered under, so
+// two adapters on one repository never sweep each other's sessions or branches.
+export const ADAPTER_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const adapterTag = (repo: string, name: string) => `factory-devin-${repo.replace(/\//g, "--").replace(/[^A-Za-z0-9-]+/g, "-")}-${name}`;
+export const scratchPrefix = (name: string) => `factory-devin/${name}/`;
+const scratchRef = (name: string) => new RegExp(`^refs/heads/factory-devin/${name}/T\\d+-j\\d+$`);
+
+// Ends every session of this adapter still alive: it holds one job at a time
+// and sweeps before each, so any is left from a job it no longer holds.
+export async function endStray(devin: DevinApi, log: (l: string) => void, tag: string): Promise<void> {
+  for (const s of await devin.list(tag)) {
+    if (ENDED.has(s.status)) continue;
+    await devin.end(s.session_id);
+    log(`runner: Devin: ended stray session ${s.session_id} (${s.tags.filter((t) => /^[TJ]\d+$/.test(t)).join(" ")})`);
+  }
+}
+
+// ---------------------------------------------------------------- the prompt (shown to Leo in #338's pull request)
+
+export const NUDGE = "No one can answer during this job. Finish with the structured answer, or push nothing and say why.";
+
+export const OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    outcome: { type: "string", enum: ["pushed", "no-change", "cannot"] },
+    note: { type: "string", maxLength: NOTE_MAX },
+  },
+  required: ["outcome", "note"],
+  additionalProperties: false,
+} as const;
+
+const PROMPT_CI_LOG_BYTES = 16 * 1024;
+
+export function promptText(inputs: JobInputs, scratch: string, ciLogs: string): string {
+  const c = inputs.context;
+  const cause =
+    c.cause === "review-changes"
+      ? `The factory's review asked for these changes; address exactly those and keep the rest:\n${c.findings.map((f) => `- ${f.path}${f.line === null ? "" : `:${f.line}`}: ${f.text}`).join("\n")}\n`
+      : c.cause === "ci-failed"
+        ? `CI failed on commit ${c.sha}. The end of its failing logs:\n\n${ciLogs.trimEnd()}\n\nMake it pass.\n`
+        : c.cause === "conflict"
+          ? `Merge ${c.main_sha} into the branch and resolve so that both main's change and the ticket's survive.\n`
+          : c.cause === "build-failed" || c.cause === "no-change"
+            ? "The branch holds any earlier work: read the ticket again and finish it.\n"
+            : "";
+  return `You are building one ticket for the repository ${inputs.repo}. Work on the branch \`${scratch}\`, which already exists, and push your commits to that branch only. Do not open a pull request, do not merge, and do not push to any other branch: the factory does those.
+${cause}Follow the repository's instruction files. Make the change the ticket asks for and nothing else. Add or update tests for the behaviour you change, and never loosen a test to make it pass. Check your work as the instruction files say. If the ticket needs no change or cannot be done as written, push nothing and say why. No one will answer questions during this job. End with a few sentences: what you changed, how you tested it, and anything you could not do.
+
+The ticket: ${inputs.ticket.title}
+${inputs.ticket.body}
+`;
+}
+
+// ---------------------------------------------------------------- the job
+
+export interface DevinJobDeps {
+  grant: LeaseGrant;
+  config: Config;
+  devin: DevinApi;
+  apiKey: string; // only to search for it: it never leaves in a log, a report or a push
+  maxAcu: number;
+  name: string; // the adapter's registered name (ADAPTER_NAME)
+  workDir: string;
+  gitUrl: string;
+  githubToken: () => string;
+  githubTokens: () => string[];
+  pulls: PullRequests;
+  signal: AbortSignal;
+  log: (line: string) => void;
+  pollMs?: number;
+}
+
+export const POLL_MS = 20_000;
+// After the nudge, polls Devin may still read as his last turn's end before he has seen it.
+const NUDGE_POLLS = 3;
+const ACCOUNT_SUSPENSIONS = new Set([
+  "usage_limit_exceeded", "out_of_credits", "out_of_quota", "no_quota_allocation", "payment_declined",
+  "org_usage_limit_exceeded", "user_usage_limit_exceeded", "total_session_limit_exceeded", "contract_expired", "error",
+]);
+const WAITING = new Set(["waiting_for_user", "waiting_for_approval"]);
+const REFUSED = new Set([401, 402, 403]);
+
+export const WORKFLOW_NOTE_DEVIN =
+  "Devin's change touches a file under .github/workflows/, which the builder App cannot push. Nothing reached the ticket's branch. Handle this change as the owner.";
+
+// The API refusing the key, or the account's standing, is the account's failure.
+function account(e: unknown): never {
+  throw e instanceof DevinApiError && REFUSED.has(e.status) ? new Failed("account", e) : e;
+}
+
+class Failed extends Error {
+  readonly step: BuildFailedStep;
+  readonly why: unknown;
+  readonly note: string | null;
+  readonly leak: boolean;
+  constructor(step: BuildFailedStep, cause: unknown, note: string | null = null, leak = false) {
+    super(`${step}: ${String(cause)}`);
+    this.step = step;
+    this.why = cause;
+    this.note = note;
+    this.leak = leak;
+  }
+}
+
+export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | ReviewResult> {
+  const { grant: g } = d;
+  const secrets = () => [d.apiKey, ...d.githubTokens()];
+  const say = (l: string) => d.log(scrubSecrets(`runner: J${g.job}: ${l}`, secrets()));
+  if (g.kind !== "build") {
+    say("the Devin adapter takes no review jobs");
+    return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: "the Devin adapter takes no review jobs", usage: null, leak: false };
+  }
+  const { inputs } = g;
+  const scratch = `${scratchPrefix(d.name)}T${inputs.ticket.id}-j${g.job}`;
+  const tag = adapterTag(d.config.repo.name, d.name);
+  const clone = join(d.workDir, "clone");
+  const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
+  let stage: BuildFailedStep = "clone";
+  let sessionId: string | null = null;
+  let createTried = false;
+  let ended = false;
+  let scratchMade = false;
+  let note: string | null = null;
+  try {
+    await mkdir(d.workDir, { recursive: true });
+    const start = inputs.pr_number === null ? g.main_sha : need(g.head_at_lease, "head_at_lease");
+    const main = inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
+    await git.clone();
+    await git.need(start);
+    if (main !== null) await git.need(main);
+    // Only names of exactly the factory's own form: Devin's own branches are his.
+    for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${scratchPrefix(d.name)}*`])).split("\n")) {
+      const name = ref.split("\t")[1];
+      if (name !== undefined && scratchRef(d.name).test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
+    }
+    await git.push(start, scratch, null);
+    scratchMade = true;
+    await endStray(d.devin, d.log, tag).catch(account);
+    const ciLogs = inputs.context.cause === "ci-failed"
+      ? await ciLogsText({ pulls: d.pulls, modelToken: d.apiKey, githubToken: d.githubToken, githubTokens: d.githubTokens, signal: d.signal }, inputs.context.runs, PROMPT_CI_LOG_BYTES)
+      : "";
+
+    stage = "model";
+    createTried = true;
+    const created = await createSession(d, tag, `J${g.job}`, say, {
+      prompt: promptText(inputs, scratch, ciLogs),
+      title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
+      repos: [inputs.repo],
+      tags: [FACTORY_TAG, tag, `T${inputs.ticket.id}`, `J${g.job}`],
+      max_acu_limit: d.maxAcu,
+      structured_output_schema: OUTPUT_SCHEMA,
+      structured_output_required: true,
+      resumable: false, // a disposable session (the API's own words)
+    });
+    sessionId = created.session_id;
+    say(`Devin session ${sessionId} ${created.url}`);
+    // A failed read of the branch is the environment's, not Devin's.
+    const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
+      throw new Failed("push", e);
+    })).split("\t")[0]!.trim() !== start;
+    const done = await wait(d, sessionId, say, pushed);
+    ended = done.status === "exit";
+    const said = done.structured_output?.["note"];
+    note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
+
+    // What he pushed, from GitHub; his answer decides nothing.
+    await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
+    const head = (await git.run(["rev-parse", `refs/remotes/origin/${scratch}^{commit}`])).trim();
+    if (head === start) return result(inputs, null, null, note);
+    if (!(await isAncestor(git, start, head))) throw new Failed("model", "the branch's history was rewritten");
+    if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", "main is not merged into the branch");
+    // Measured from git, not from a tree filtered for a sandbox: Devin commits to
+    // git directly. Against the start, with main merged in for a conflict, as the
+    // runner measures: every path, mode and gitlink, every new blob's size, and
+    // every new blob and path searched for the key. Only this tree is handed in,
+    // in a commit made here: none of his commits, blobs or parents is pushed.
+    const base = await baseTree(git, start, main);
+    const entries = await diffRaw(git, base.tree, head);
+    const leaked = () => new Failed("model", "the token is in the session's output", null, true);
+    if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
+    // A key inside a file about to be refused is still a leak, and said so.
+    for (const e of entries) {
+      if (!keepBuild(e.path) && e.status !== "D" && e.newMode !== GITLINK && holdsToken(await git.run(["cat-file", "blob", e.newSha]), d.apiKey)) throw leaked();
+    }
+    if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
+    if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
+    if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+    const added = entries.filter((e) => e.status !== "D");
+    const sizes = await blobSizes(git, added.map((e) => e.newSha));
+    const bytes = sizes.reduce((n, x) => n + x, 0);
+    if (entries.length > inputs.limits.max_files || bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
+    const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
+    for (const e of added) {
+      const blob = await git.run(["cat-file", "blob", e.newSha]);
+      if (holdsToken(blob, d.apiKey)) throw leaked();
+      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+    }
+    // A conflicted file he left as git wrote it is not in the diff: read it at the head.
+    for (const path of base.conflicted) {
+      const blob = await git.run(["cat-file", "blob", `${head}:${path}`]).catch(() => "");
+      if (main !== null && holdsMarkers(blob, main, sizesOf.get(path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+    }
+    // As the runner: no change is no change, except a conflict job's merge.
+    if (main === null && entries.length === 0) return result(inputs, null, null, note);
+
+    stage = "push";
+    // The ticket's branch gets one commit of the factory's, as the runner makes it:
+    // the measured tree, the start as parent (and main's commit for a conflict).
+    const t = inputs.ticket;
+    const tree = (await git.run(["rev-parse", `${head}^{tree}`])).trim();
+    const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${g.job}\n`;
+    const sha = (await git.run(["commit-tree", tree, "-p", start, ...(main === null ? [] : ["-p", main]), "-F", "-"], message)).trim();
+    try {
+      await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(g.head_at_lease, "head_at_lease"));
+    } catch (e) {
+      if (isWorkflowPushRefusal(e)) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+      throw e;
+    }
+    const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`));
+    return result(inputs, sha, pr, note);
+  } catch (e) {
+    if (d.signal.aborted) throw new LeaseLost();
+    let f = e instanceof Failed ? e : new Failed(stage, e);
+    // His last message, as the runner's note is the session's, if it is not yet read.
+    if (!f.leak && sessionId !== null && note === null) note = await noteOf(d, sessionId, null).catch((n: unknown) => (n instanceof Failed ? ((f = n), null) : null));
+    if (f.leak) {
+      say("the Devin API key is in what the session produced; it is not sent");
+      return { ...result(inputs, null, null, null), ...LEAKED };
+    }
+    const reason = stepReason(f.step, f.why, secrets(), d.apiKey);
+    say(`step failed: ${reason}`);
+    const text = f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`);
+    return { ...result(inputs, null, null, text.slice(0, NOTE_MAX)), failed_step: f.step };
+  } finally {
+    // Not on the job's signal: a lost lease or a stop is exactly when these must run.
+    if (sessionId !== null && !ended) await endSession(d, sessionId, say);
+    // A create whose outcome is unknown may have made a session: one best-effort
+    // sweep of this job's sessions (the adapter's tag and J<id>).
+    if (sessionId === null && createTried) {
+      const mine = await d.devin.list(tag).catch(() => null);
+      if (mine === null) say("could not look for this job's Devin session; the sweep at the next job, start or probe ends it");
+      for (const s of mine ?? []) if (s.tags.includes(`J${g.job}`) && !ENDED.has(s.status)) await endSession(d, s.session_id, say);
+    }
+    if (scratchMade) {
+      const cleanup = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: AbortSignal.timeout(60_000), timeoutMs: 60_000 });
+      await cleanup.run(["push", "-q", "origin", `:refs/heads/${scratch}`]).catch((e: unknown) => say(`could not delete ${scratch}: ${reasonOf(e)}`));
+    }
+    await rm(d.workDir, { recursive: true, force: true });
+  }
+}
+
+// Polls the session until his turn is over; throws a Failed for every other end.
+// A turn is over at `exit`, `finished`, a structured answer, or waiting for a
+// user or an approval: a finished turn commonly reads `waiting_for_user`
+// (#338, amendment of Dec 23). Then only the scratch branch decides. Waiting
+// never fails a job: one nudge if he ended with no answer and nothing pushed,
+// and the next such end is measured as it is (no change, with his note).
+async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>): Promise<DevinSession> {
+  const deadline = Date.now() + d.grant.inputs.limits.wall_s * 1000;
+  let nudged = false;
+  let worked = false; // seen working since the nudge
+  let polls = 0; // since the nudge
+  for (;;) {
+    if (d.signal.aborted) throw new LeaseLost();
+    if (Date.now() >= deadline) throw new Failed("model", "timed out");
+    let s: DevinSession | null = null;
+    try {
+      s = await d.devin.get(id);
+    } catch (e) {
+      if (!(e instanceof DevinApiError)) say(`Devin: ${reasonOf(e)}`);
+      else if (REFUSED.has(e.status)) throw new Failed("account", e);
+      else if (e.status === 404 || e.status === 410) throw new Failed("model", "the Devin session is gone");
+      else say(`Devin: ${e.message}`);
+    }
+    if (s !== null) {
+      const detail = s.status_detail ?? "";
+      if (s.status === "error") throw new Failed("account", "the Devin session ended in error");
+      if (s.status === "suspended") {
+        if (detail === "inactivity" || detail === "user_request") return s;
+        throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", `Devin suspended the session: ${/^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"}`);
+      }
+      const answered = typeof s.structured_output?.["outcome"] === "string";
+      const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || answered;
+      if (nudged && detail === "working") worked = true;
+      if (over && (answered || s.status === "exit")) return s;
+      if (over && !nudged) {
+        if (await pushed()) return s;
+        await d.devin.message(id, NUDGE);
+        say("Devin's turn ended with no answer and nothing pushed; nudged him once");
+        nudged = true;
+      } else if (over && (worked || polls >= NUDGE_POLLS)) return s;
+      if (nudged) polls++;
+    }
+    await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - Date.now())), d.signal);
+  }
+}
+
+const CREATE_TRIES = 3;
+const END_TRIES = 5;
+
+// A busy API (429, 5xx) or an answer lost may have created the session. So
+// after any failed create, nothing is created again until a SUCCESSFUL read of
+// this adapter's sessions shows none live for the job, read again just before
+// the repeat; a live one is adopted (extras ended): never two sessions for one
+// job. A read that keeps failing leaves the state unknown: the job fails as the
+// environment's (`clone`, never the ticket's work budget), and the sweep at the
+// next job or start ends any session it made. The API refusing the key or the
+// account, on the create or the read, is `account`.
+async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l: string) => void, body: object): Promise<DevinSession> {
+  for (let i = 1; ; i++) {
+    let failure: unknown;
+    try {
+      return await d.devin.create(body);
+    } catch (e) {
+      failure = e;
+    }
+    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) throw new Failed("account", failure);
+    const answered = failure instanceof DevinApiError ? failure.status : "nothing";
+    const found = await jobSession(d, tag, job);
+    if (found !== null) {
+      say(`Devin: the create answered ${answered}, but made session ${found.session_id}: adopted`);
+      return found;
+    }
+    const again = !(failure instanceof DevinApiError) || failure.status === 429 || failure.status >= 500;
+    if (!again || i >= CREATE_TRIES) throw new Failed("clone", failure);
+    await sleep(d.pollMs ?? POLL_MS, d.signal);
+    if (d.signal.aborted) throw new LeaseLost();
+    const late = await jobSession(d, tag, job);
+    if (late !== null) {
+      say(`Devin: the create answered ${answered}, but made session ${late.session_id}: adopted`);
+      return late;
+    }
+  }
+}
+
+const LIST_TRIES = 3;
+
+// The live session of this adapter tagged for the job, or null, read
+// successfully; extras are ended. Throws when the read cannot be made.
+async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<DevinSession | null> {
+  for (let i = 1; ; i++) {
+    try {
+      const mine = (await d.devin.list(tag)).filter((s) => s.tags.includes(job) && !ENDED.has(s.status));
+      for (const extra of mine.slice(1)) await d.devin.end(extra.session_id).catch(() => {});
+      return mine[0] ?? null;
+    } catch (e) {
+      if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", e);
+      if (i >= LIST_TRIES) throw new Failed("clone", "the state of the job's Devin session is unknown");
+      await sleep(d.pollMs ?? POLL_MS, d.signal);
+      if (d.signal.aborted) throw new LeaseLost();
+    }
+  }
+}
+
+// DELETE until the session is ended. A 409 is tried again; one still not
+// ended is ended by the sweep at the next job or start (endStray).
+async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<void> {
+  for (let i = 1; i <= END_TRIES; i++) {
+    try {
+      await d.devin.end(id);
+      return say(`ended Devin session ${id}`);
+    } catch (e) {
+      if (!(e instanceof DevinApiError && e.status === 409) || i === END_TRIES) {
+        return say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
+      }
+      if ((await d.devin.get(id).catch(() => null))?.status === "exit") return say(`ended Devin session ${id}`);
+      await sleep(Math.min(d.pollMs ?? POLL_MS, 5_000), new AbortController().signal);
+    }
+  }
+}
+
+const GITLINK = "160000";
+const SYMLINK = "120000";
+
+interface RawEntry {
+  oldMode: string;
+  newMode: string;
+  newSha: string;
+  status: string;
+  path: string;
+}
+
+// The tree the change is measured against: the start, or for a conflict the
+// start with main merged in and any conflict written as markers, as the runner sees it.
+async function baseTree(git: Git, start: string, main: string | null): Promise<{ tree: string; conflicted: string[] }> {
+  if (main === null) return { tree: start, conflicted: [] };
+  await git.run(["checkout", "-q", "--detach", start]);
+  await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
+  const conflicted = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).split("\0").filter((p) => p !== "");
+  await git.run(["add", "-A"]);
+  const tree = (await git.run(["write-tree"])).trim();
+  await git.run(["reset", "-q", "--hard"]);
+  return { tree, conflicted };
+}
+
+async function diffRaw(git: Git, base: string, head: string): Promise<RawEntry[]> {
+  const parts = (await git.run(["-c", "core.quotePath=false", "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head])).split("\0");
+  const out: RawEntry[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [oldMode, newMode, , newSha, status] = parts[i]!.replace(/^:/, "").split(" ");
+    out.push({ oldMode: oldMode!, newMode: newMode!, newSha: newSha!, status: status!, path: parts[i + 1]! });
+  }
+  return out;
+}
+
+async function blobSizes(git: Git, shas: readonly string[]): Promise<number[]> {
+  if (shas.length === 0) return [];
+  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${shas.join("\n")}\n`);
+  return out.trim().split("\n").map((n) => Number.parseInt(n, 10));
+}
+
+// Each path's conflict-marker-size, where the runner reads it: git's
+// attributes, here in the head's tree.
+async function markerSizes(git: Git, head: string, paths: readonly string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (paths.length === 0) return out;
+  await git.run(["checkout", "-q", "--detach", head]);
+  const attr = (await git.run(["check-attr", "-z", "--stdin", "conflict-marker-size"], paths.map((p) => `${p}\0`).join(""))).split("\0");
+  for (let i = 0; i + 2 < attr.length; i += 3) {
+    const size = Number.parseInt(attr[i + 2]!, 10);
+    if (size > 0) out.set(attr[i]!, size);
+  }
+  return out;
+}
+
+// A conflict left in the tree: a `<<<<<<<` or `>>>>>>>` line of the path's
+// marker size (7 by default), or main's label, as job.ts checks.
+function holdsMarkers(text: string, main: string, size = 7): boolean {
+  return new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})(?:[ \\r\\n]|$)`).test(text) || new RegExp(`(?:^|\\n)>+ ${main}`).test(text);
+}
+
+// His note, or his last message: bounded and scrubbed as the runner's note is,
+// and never sent if it holds the API key.
+async function noteOf(d: DevinJobDeps, id: string, said: string | null): Promise<string | null> {
+  const text = said ?? (await d.devin.lastMessage(id).catch(() => null));
+  if (text === null) return null;
+  if (holdsToken(text, d.apiKey)) throw new Failed("model", "the token is in the session's output", null, true);
+  return scrubSecrets(text, d.githubTokens()).slice(0, NOTE_MAX);
+}
+
+async function isAncestor(git: Git, a: string, b: string): Promise<boolean> {
+  try {
+    await git.run(["merge-base", "--is-ancestor", a, b]);
+    return true;
+  } catch (e) {
+    if (/^git merge-base: exit 1$/.test(reasonOf(e))) return false;
+    throw e;
+  }
+}
+
+function need(sha: string | null, what: string): string {
+  if (sha === null) throw new Error(`the lease has no ${what}`);
+  return sha;
+}
+
+function reasonOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function result(inputs: JobInputs, pushed: string | null, pr: number | null, note: string | null): BuildResult {
+  return { pushed, pr_number: pr ?? inputs.pr_number, failed_step: null, note, usage: null, leak: false };
+}

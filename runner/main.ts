@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
-import { RUNNER_PROTOCOL, type Config, type Hash, type LeaseGrant } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
@@ -64,7 +64,7 @@ export const V1_SERVICE = "com.agentboard.runner";
 const RUNNER_KEYS = ["server", "credential_file", "token_file", "work_dir", "github_api", "git_url", "factory_config"] as const;
 type RunnerConfig = Record<(typeof RUNNER_KEYS)[number], string>;
 
-interface Deps {
+export interface Deps {
   server: Server;
   config: Config;
   configHash: Hash;
@@ -148,9 +148,58 @@ function runnerConfig(v: unknown): RunnerConfig {
   return o as RunnerConfig;
 }
 
+// What a worker does with a leased job, and how it tells that its account works
+// again after a job failed as `account`. The runner's is a model in a sandbox
+// (runnerWorker); the Devin adapter's drives a Devin session (devin.ts). The
+// lease, the heartbeat and the report around it are the same code: leaseOnce.
+export interface Worker {
+  run(job: LeasedJob): Promise<BuildResult | ReviewResult>;
+  probe(model: string, stop: AbortSignal): Promise<boolean | null>;
+}
+
+export interface LeasedJob {
+  grant: LeaseGrant;
+  githubToken: () => string; // the current one: a heartbeat may replace it
+  githubTokens: () => string[]; // every one seen during the job, for scrubbing
+  signal: AbortSignal; // aborted when the lease is lost or the worker stops
+}
+
+export type LeaseDeps = Pick<Deps, "server" | "config" | "configHash" | "log" | "limited" | "version">;
+
 // One lease request, and the job it brings.
-export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
-  if (d.limited) return limitedOnce(d, d.limited, stop);
+export function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
+  return leaseOnce(d, runnerWorker(d), stop);
+}
+
+export function runnerWorker(d: Deps): Worker {
+  return {
+    run: async ({ grant: g, githubToken, githubTokens, signal }) => {
+      // Re-read token_file at each job's start and use that same token for the job and its search (#204).
+      const modelToken = await readToken(d.runner.token_file);
+      return runJob({
+        grant: g,
+        config: d.config,
+        sandboxes: d.sandboxes,
+        modelToken,
+        promptRoot: dirname(d.runner.factory_config),
+        workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
+        gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
+        githubToken,
+        githubTokens,
+        pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
+        signal,
+        log: d.log,
+      });
+    },
+    probe: async (model, stop) => {
+      const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
+      return token === null ? null : probe(d.sandboxes, d.config, model, token, d.log, stop);
+    },
+  };
+}
+
+export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<void> {
+  if (d.limited) return limitedOnce(d, d.limited, worker, stop);
   let grant: LeaseGrant | null;
   try {
     grant = await d.server.lease({ limited: false, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL });
@@ -182,22 +231,7 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   });
   try {
     d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
-    // Re-read token_file at each job's start and use that same token for the job and its search (#204).
-    const modelToken = await readToken(d.runner.token_file);
-    const result = await runJob({
-      grant: g,
-      config: d.config,
-      sandboxes: d.sandboxes,
-      modelToken,
-      promptRoot: dirname(d.runner.factory_config),
-      workDir: join(d.runner.work_dir, `job-${g.job}-${g.token}`),
-      gitUrl: d.runner.git_url.replace("{repo}", g.inputs.repo),
-      githubToken: () => github.token,
-      githubTokens: () => [...seenGithubTokens],
-      pulls: new GitHubPulls(d.runner.github_api, g.inputs.repo, d.config.repo.main, () => github.token, signal, GITHUB_TIMEOUT_MS),
-      signal,
-      log: d.log,
-    });
+    const result = await worker.run({ grant: g, githubToken: () => github.token, githubTokens: () => [...seenGithubTokens], signal });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
     if (result.failed_step === "account") {
       d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model: g.inputs.model };
@@ -223,12 +257,11 @@ export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
 }
 
 // A limited runner takes no work, even if offered: the lease expires.
-async function limitedOnce(d: Deps, limited: Limited, stop: AbortSignal): Promise<void> {
+async function limitedOnce(d: LeaseDeps, limited: Limited, worker: Worker, stop: AbortSignal): Promise<void> {
   const grant = await d.server.lease({ limited: true, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL }).catch((e: unknown) => (d.log(`runner: lease: ${String(e)}`), null));
   if (grant !== null) d.log(`runner: J${grant.job}: offered while limited, not taken`);
   if (Date.now() >= limited.probeAt) {
-    const token = await readToken(d.runner.token_file).catch((e: unknown) => (d.log(`runner: ${String(e)}`), null));
-    if (token !== null && (await probe(d.sandboxes, d.config, limited.model, token, d.log, stop)) === true) {
+    if ((await worker.probe(limited.model, stop)) === true) {
       d.limited = null;
       return d.log("runner: the model account passed its probe: no longer limited");
     }
