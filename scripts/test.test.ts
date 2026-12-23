@@ -84,6 +84,27 @@ test("b", () => {
 });
 `,
   );
+  // Whole-system tests: two simulation tests and a scenario import src/a.ts; harness.ts only they import.
+  mkdirSync(join(repo, "scripts", "e2e"), { recursive: true });
+  writeFileSync(join(repo, "server", "sim", "harness.ts"), "export const s = 1;\n");
+  for (const [file, mark, extra] of [
+    ["server/sim/one.test.ts", "sim:one", 'import { h } from "../../runner/helper.ts";\n'],
+    ["server/sim/two.test.ts", "sim:two", ""],
+    ["scripts/e2e/e.test.ts", "e2e:e", ""],
+  ] as const) {
+    writeFileSync(
+      join(repo, file),
+      `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { a } from "../../src/a.ts";
+import { s } from "../../server/sim/harness.ts";
+${extra}test("${mark}", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "${mark}\\n");
+  expect(a + s).toBe(2);
+});
+`,
+    );
+  }
   writeFileSync(join(repo, "data.json"), "{}\n");
   writeFileSync(join(repo, "runner", "helper.ts"), "export const h = 1;\n");
   for (const name of [
@@ -110,6 +131,8 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
   git(repo, "commit", "-q", "-m", "base");
   return repo;
 }
+
+const LEFT_TO_CI = "test.sh: related: whole-system tests under server/sim and scripts/e2e are left to CI";
 
 function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
@@ -203,6 +226,39 @@ test("new", () => {
     expect(r.markers).not.toContain("full:text-budget");
     expect(r.markers).toContain("lima:lima:runner.test.ts");
     expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
+    expect(r.stdout).toContain(LEFT_TO_CI);
+    expect(r.markers).not.toContain("sim:one");
+  }, 30_000);
+
+  test("a change the whole-system tests import leaves them to CI and says so (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain(LEFT_TO_CI);
+    expect(r.markers).toEqual(["test:a"]);
+  }, 30_000);
+
+  test("a changed whole-system test file still runs, and only it (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    writeFileSync(join(repo, "server", "sim", "two.test.ts"), readFileSync(join(repo, "server", "sim", "two.test.ts"), "utf8") + "// edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (2 files)");
+    expect(r.stdout).toContain(LEFT_TO_CI);
+    expect([...r.markers].sort()).toEqual(["sim:two", "test:a"]);
+  }, 30_000);
+
+  test("a change only whole-system tests import runs them as before, not the full suite (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "server", "sim", "harness.ts"), "export const s = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).not.toContain(LEFT_TO_CI);
+    expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two"]);
   }, 30_000);
 
   test("an optional base ref compares against that commit and rejects an unknown ref", () => {
@@ -230,6 +286,8 @@ test("new", () => {
     expect(r.markers).toContain("full:aggregate");
     expect(r.markers).toContain("test:a");
     expect(r.markers).toContain("test:b");
+    expect(r.markers).toContain("sim:one");
+    expect(r.markers).toContain("e2e:e");
 
     // tsc --noEmit still catches type errors before falling back to full mode.
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
