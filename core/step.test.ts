@@ -1,7 +1,8 @@
 // The nine scenarios of design §6, each fed through step event by event:
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
-import { abstract, specHash, waitingOn } from "./step.ts";
+import { createHash } from "node:crypto";
+import { abstract, ownerRefusal, openLanes, specHash, waitingOn } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, sha } from "./test/fixture.ts";
 import type { Observation } from "./types.ts";
@@ -1494,5 +1495,54 @@ describe("token-leak sealing and runner pause in step (#204)", () => {
     expect(run.send("FaultAcked", { fault: fault.id }).rejected).toBeNull();
     expect(run.send("LeaseGranted", { job: j2, runner: 1, token: nextTok, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBeNull();
     expect(run.job(j2)).toMatchObject({ state: "leased", runner_id: 1, token: nextTok });
+  });
+});
+
+describe("lanes and capabilities (#337)", () => {
+  const hash = (n: number) => String(n).repeat(64);
+
+  test("a factory ticket's spec_hash is what it was before lanes; another lane is part of the hash", () => {
+    const old = createHash("sha256").update("Add a thing\nMake it so.").digest("hex");
+    expect(specHash("Add a thing", "Make it so.")).toBe(old);
+    const run = new Run();
+    const t = run.create();
+    expect(run.ticket(t)).toMatchObject({ lane: "factory", spec_hash: old });
+    expect(specHash("Add a thing", "Make it so.", "devin")).not.toBe(old);
+    expect(Object.values(run.state.runners).every((r) => r.can.join() === "build:factory,review")).toBe(true);
+  });
+
+  test("a ticket goes only into a lane some enabled runner may build; changing its lane is an edit", () => {
+    const run = new Run();
+    const create = (lane: string) => run.send("TicketCreated", { title: "A", body: "b", lane });
+    expect(create("devin").rejected).toBe("not-enabled");
+    expect(ownerRefusal({ kind: "TicketCreated", payload: { title: "A", body: "b", lane: "devin" } }, null, openLanes(Object.values(run.state.runners)))).toBe("lane");
+    expect(create("Devin").rejected).toBe("invalid");
+    expect(run.send("TicketCreated", { title: "A", body: "b", lane: null as never }).rejected).toBe("invalid");
+    expect(run.send("RunnerRegistered", { name: "devin", token_hash: hash(2), can: ["build:devin"] }).rejected).toBeNull();
+    expect(Object.values(run.state.runners).find((r) => r.name === "devin")?.can).toEqual(["build:devin"]);
+    expect(create("devin").rejected).toBeNull();
+    const t = run.state.next.ticket - 1;
+    expect(run.ticket(t)).toMatchObject({ lane: "devin", spec_hash: specHash("A", "b", "devin") });
+
+    // An edit without a lane keeps it; an edit of the lane alone changes the hash.
+    expect(run.send("TicketEdited", { ticket: t, version: 1, title: "A", body: "c" }).rejected).toBeNull();
+    expect(run.ticket(t)).toMatchObject({ lane: "devin", version: 2, spec_hash: specHash("A", "c", "devin") });
+    expect(run.send("TicketEdited", { ticket: t, version: 2, title: "A", body: "c", lane: "devin" }).rejected).toBe("not-enabled");
+    expect(run.send("TicketEdited", { ticket: t, version: 2, title: "A", body: "c", lane: "factory" }).rejected).toBeNull();
+    expect(run.ticket(t)).toMatchObject({ lane: "factory", version: 3, spec_hash: specHash("A", "c") });
+
+    // Once no enabled runner may build it, the lane is closed.
+    const devin = Object.values(run.state.runners).find((r) => r.name === "devin")!.id;
+    expect(run.send("RunnerDisabled", { runner: devin }).rejected).toBeNull();
+    const e = { kind: "TicketEdited", payload: { ticket: t, version: 3, title: "A", body: "c", lane: "devin" } } as const;
+    expect(run.send(e.kind, e.payload).rejected).toBe("not-enabled");
+    expect(ownerRefusal(e, run.ticket(t), openLanes(Object.values(run.state.runners)))).toBe("lane");
+  });
+
+  test("capabilities: at least one, each once, each review or build:<lane>", () => {
+    const run = new Run();
+    for (const can of [[], ["review", "review"], ["build"], ["build:Devin"], ["deploy"]])
+      expect(run.send("RunnerRegistered", { name: `x${can.length}`, token_hash: hash(3), can }).rejected).toBe("invalid");
+    expect(run.send("RunnerRegistered", { name: "r", token_hash: hash(3), can: ["review"] }).rejected).toBeNull();
   });
 });
