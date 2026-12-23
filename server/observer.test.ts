@@ -1,9 +1,12 @@
 // The observer (server/observer.ts): the scan for an unverified diff, the guard on a
 // reading of main that is out, and the drop of a webhook's ask for a PR not observed.
 import { describe, expect, test } from "vitest";
+import { initial } from "../core/test/fixture.ts";
 import type { TicketId, TicketRow, Ts } from "../core/types.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import type { Sql } from "./sql.ts";
+import { init } from "./store.ts";
+import { SCHEMA, memory } from "./test/harness.ts";
 import { World } from "./test/world.ts";
 
 describe("unverifiedSince", () => {
@@ -11,6 +14,24 @@ describe("unverifiedSince", () => {
     const rows = [{ ts: 3, fp: "null" }, { ts: 2, fp: null }, { ts: 1, fp: "null" }];
     const db = { iterate: () => rows } as unknown as Sql;
     expect(unverifiedSince(db, 1 as TicketId, 0)).toBe(1);
+  });
+
+  test("counts only accepted readings", () => {
+    const db = memory();
+    init(db, SCHEMA, initial().factory);
+    const observed = (seq: number, fp: string | null, rejected: string | null) =>
+      db.exec(
+        `INSERT INTO events (seq, ts, kind, actor, ticket_id, payload, actions, rejected, config_hash)
+         VALUES (?, ?, 'PrObserved', 'github', 7, ?, '[]', ?, 'c')`,
+        [seq, seq * 1000, JSON.stringify({ diff_fp: fp }), rejected],
+      );
+    observed(1, null, null);
+    observed(2, "f", "invalid"); // a refused verified reading does not end the period
+    observed(3, null, null);
+    expect(unverifiedSince(db, 7, 0)).toBe(1000);
+    observed(4, "f", null);
+    observed(5, null, "invalid"); // nor does a refused unverified reading start one
+    expect(unverifiedSince(db, 7, 0)).toBeNull();
   });
 });
 
