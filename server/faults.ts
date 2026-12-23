@@ -76,7 +76,7 @@ interface Candidate {
 interface Condition {
   readonly raise: (v: Tables, now: Ts, timers: Config["timers"]) => Candidate[];
   // "ack": resolved when the owner acknowledges it. Otherwise, whether the condition has ended.
-  readonly ended: "ack" | ((f: FaultRow, v: Tables) => boolean);
+  readonly ended: "ack" | ((f: FaultRow, v: Tables, now: Ts, timers: Config["timers"]) => boolean);
 }
 
 // Spec `Busy`: the phases the factory moves on its own.
@@ -140,10 +140,13 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         }
         return now - v.ts(t.phase_seq) >= timers.wait_owner_s * 1000 ? [{ subject: T(t.id), detail: { ticket: t.id } }] : [];
       }),
-    ended: (f, v) => {
+    // A plain wait ends once the diff has been unverified for the grace, so the reason is raised in its place (#201).
+    ended: (f, v, now, timers) => {
       const t = ticketOf(f, v);
       if (t?.phase !== "owner" || t.archived || t.phase_seq > f.raised_seq) return true;
-      return f.detail.reason === "diff-unverified" && v.unverifiedSince(t.id, t.phase_seq) === null;
+      const since = v.unverifiedSince(t.id, t.phase_seq);
+      if (f.detail.reason === "diff-unverified") return since === null;
+      return since !== null && now - since >= timers.wait_unverified_s * 1000;
     },
   },
   "wait-approve": waiting("hold", (t) => t.wait_approve_s),
@@ -343,7 +346,7 @@ export function faultEvents(v: Tables, now: Ts, timers: Config["timers"]): Fault
   for (const f of v.faults) {
     if (f.resolved_seq !== null) continue;
     const ended = CONDITIONS[f.class].ended;
-    if (ended === "ack" ? f.acked_seq !== null : ended(f, v)) out.push({ kind: "FaultResolved", payload: { fault: f.id } });
+    if (ended === "ack" ? f.acked_seq !== null : ended(f, v, now, timers)) out.push({ kind: "FaultResolved", payload: { fault: f.id } });
   }
   const raised = new Set<string>();
   for (const [cls, c] of Object.entries(CONDITIONS) as [FaultClass, Condition][]) {
