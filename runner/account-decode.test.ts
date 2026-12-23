@@ -3,7 +3,7 @@
 // helper's edges, so a change to one cannot hide behind the others.
 
 import { describe, expect, test } from "vitest";
-import { base64Forms, jsonUnescape, percentDecode } from "./account.ts";
+import { base64Forms, holdsToken, jsonUnescape, percentDecode, TOKEN_WINDOW } from "./account.ts";
 
 describe("percentDecode", () => {
   test("leaves the empty string and plain text unchanged", () => {
@@ -96,5 +96,17 @@ describe("base64Forms", () => {
       expect(f).not.toBe("");
       expect(f).not.toContain("=");
     }
+  });
+});
+
+describe("holdsToken at the shortest token it searches parts of", () => {
+  const token = "AbCdEfGhIjKlMnOpQrStUvWxY";
+
+  test("finds each part of TOKEN_WINDOW characters, and not a shorter one", () => {
+    expect(token.length).toBe(TOKEN_WINDOW + 1);
+    const among = (part: string) => `some words ${part} more words`;
+    expect(holdsToken(among(token.slice(0, TOKEN_WINDOW)), token)).toBe(true);
+    expect(holdsToken(among(token.slice(1)), token)).toBe(true);
+    expect(holdsToken(among(token.slice(0, TOKEN_WINDOW - 1)), token)).toBe(false);
   });
 });
