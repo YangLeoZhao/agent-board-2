@@ -7,8 +7,8 @@ why this build started, in its `cause` field:
   `null` for the whole file, and the problem. Address exactly those, and keep the rest as it is.
 - `ci-failed`: CI failed on commit `sha`. Read `../job/ci-logs.txt`, run the tests yourself,
   find the failure and fix it.
-- `conflict`: main has been merged in and some files hold conflict markers. Resolve every one
-  so that both main's change and the ticket's change survive.
+- `conflict`: main has been merged in; `conflicts` in `context.json` lists every unmerged path and
+  its kind. Decide every listed file, text markers or not, so both main's and the ticket's changes survive.
 - `build-failed` or `no-change`: the last build failed or changed nothing. The branch holds any
   earlier work: read the ticket again and finish it.
 

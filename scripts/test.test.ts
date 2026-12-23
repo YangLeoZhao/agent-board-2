@@ -96,9 +96,9 @@ test("b", () => {
       join(repo, "runner", name),
       `import { appendFileSync } from "node:fs";
 import { expect, test } from "vitest";
-test("guard [local]", () => {
+${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("guard [local]", () => {
   if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, \`lima:\${process.env.RUNNER_SANDBOX ?? ""}:${name}\\n\`);
-  expect(true).toBe(true);
+  expect(${name === "runner.test.ts" ? "h > 0" : "true"}).toBe(true);
 });
 `,
     );
@@ -219,19 +219,46 @@ test("new", () => {
     expect(bad.status).not.toBe(0);
   }, 30_000);
 
-  test("a changed .ts file with no importing test runs tsc and vitest related (0 tests) and exits 0", () => {
+  test("a changed .ts file with no importing test falls back to full mode (#282 item 22)", () => {
     const repo = makeScratchRepo();
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = 3;\n");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: related (1 files)");
-    expect(r.stdout).toContain("No affected test files found, exiting with code 0");
-    expect(r.markers).toEqual([]);
+    expect(r.stdout).toContain("test.sh: full (1 files, no related tests)");
+    expect(r.stdout).not.toContain("test.sh: related");
+    expect(r.markers).toContain("full:text-budget");
+    expect(r.markers).toContain("full:aggregate");
+    expect(r.markers).toContain("test:a");
+    expect(r.markers).toContain("test:b");
 
-    // tsc --noEmit still catches type errors even when no test imports the file.
+    // tsc --noEmit still catches type errors before falling back to full mode.
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
     const bad = runChanged(repo);
     expect(bad.status).not.toBe(0);
+    expect(bad.markers).toEqual([]);
+  }, 30_000);
+
+  test("a changed .ts path starting with '-' is not parsed as a vitest option (#282 item 22)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "-dash.ts"), "export const d = 1;\n");
+    writeFileSync(
+      join(repo, "-dash.test.ts"),
+      `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { d } from "./-dash.ts";
+test("dash", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "test:dash\\n");
+  expect(d).toBe(1);
+});
+`,
+    );
+    git(repo, "add", "--", "-dash.ts", "-dash.test.ts");
+    git(repo, "commit", "-q", "-m", "add dash");
+    writeFileSync(join(repo, "-dash.ts"), "export const d = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.markers).toEqual(["test:dash"]);
   }, 30_000);
 
   test("a failed git diff or git ls-files listing fails instead of succeeding as a no-op", () => {
