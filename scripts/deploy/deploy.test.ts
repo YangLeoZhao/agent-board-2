@@ -850,9 +850,11 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: DEVIN });
       expect(r.status).toBe(1);
       expect(log.sudo).toEqual([MAIN, DEVIN]);
-      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed (it ran because ${r.devinPlist} exists). `
-        + "To recover, fix the Devin adapter, or uninstall it (sudo scripts/runner-service/uninstall.sh --devin) and disable its runner (scripts/factory runner-disable <id>); "
-        + "then run `scripts/deploy/deploy.sh rollout --by tester` again; the factory remains halted");
+      const rerun = "`scripts/deploy/deploy.sh rollout --by tester`";
+      expect(r.stdout.replace(/\r\n/g, "\n")).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed (it ran because ${r.devinPlist} exists).
+To recover, first choice: fix the Devin adapter, then run ${rerun} again.
+Last resort: uninstall the adapter (sudo scripts/runner-service/uninstall.sh --devin), disable its runner (scripts/factory runner-disable <id>; \`scripts/factory get factory\` lists the runners with their ids), then run ${rerun} again.
+Disabling cannot be undone: to bring the adapter back, register it under a new name with a new credential (scripts/factory runner-add); the factory remains halted`);
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
     });
