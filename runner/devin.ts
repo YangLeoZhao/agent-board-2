@@ -160,7 +160,7 @@ export async function endStray(devin: DevinApi, log: (l: string) => void, keep: 
 
 // ---------------------------------------------------------------- the prompt (shown to Leo in #338's pull request)
 
-export const NUDGE = "No one can answer during this job. Decide within the ticket's words, or finish with outcome cannot.";
+export const NUDGE = "No one can answer during this job. Finish with the structured answer, or push nothing and say why.";
 
 export const OUTPUT_SCHEMA = {
   type: "object",
@@ -213,7 +213,7 @@ export interface DevinJobDeps {
 }
 
 export const POLL_MS = 20_000;
-// After the nudge, polls Devin may still read as waiting before he has seen it.
+// After the nudge, polls Devin may still read as his last turn's end before he has seen it.
 const NUDGE_POLLS = 3;
 const ACCOUNT_SUSPENSIONS = new Set([
   "usage_limit_exceeded", "out_of_credits", "out_of_quota", "no_quota_allocation", "payment_declined",
@@ -291,7 +291,8 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     }).catch(account);
     sessionId = created.session_id;
     say(`Devin session ${sessionId} ${created.url}`);
-    const done = await wait(d, sessionId, say);
+    const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`])).split("\t")[0]!.trim() !== start;
+    const done = await wait(d, sessionId, say, pushed);
     ended = done.status === "exit";
     const said = done.structured_output?.["note"];
     note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
@@ -358,8 +359,13 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   }
 }
 
-// Polls the session until Devin is done; throws a Failed for every other end.
-async function wait(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<DevinSession> {
+// Polls the session until his turn is over; throws a Failed for every other end.
+// A turn is over at `exit`, `finished`, a structured answer, or waiting for a
+// user or an approval: a finished turn commonly reads `waiting_for_user`
+// (#338, amendment of Dec 23). Then only the scratch branch decides. Waiting
+// never fails a job: one nudge if he ended with no answer and nothing pushed,
+// and the next such end is measured as it is (no change, with his note).
+async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>): Promise<DevinSession> {
   const deadline = Date.now() + d.grant.inputs.limits.wall_s * 1000;
   let nudged = false;
   let worked = false; // seen working since the nudge
@@ -378,20 +384,21 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void): Prom
     }
     if (s !== null) {
       const detail = s.status_detail ?? "";
-      const answered = typeof s.structured_output?.["outcome"] === "string";
-      if (s.status === "exit" || detail === "finished" || answered) return s;
       if (s.status === "error") throw new Failed("account", "the Devin session ended in error");
       if (s.status === "suspended") {
         if (detail === "inactivity" || detail === "user_request") return s;
         throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", `Devin suspended the session: ${/^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"}`);
       }
-      if (WAITING.has(detail)) {
-        if (!nudged) {
-          await d.devin.message(id, NUDGE);
-          say("Devin asked a question; told him no one can answer");
-          nudged = true;
-        } else if (worked || polls >= NUDGE_POLLS) throw new Failed("model", "Devin asked a question");
-      } else if (nudged && detail === "working") worked = true;
+      const answered = typeof s.structured_output?.["outcome"] === "string";
+      const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || answered;
+      if (nudged && detail === "working") worked = true;
+      if (over && (answered || s.status === "exit")) return s;
+      if (over && !nudged) {
+        if (await pushed()) return s;
+        await d.devin.message(id, NUDGE);
+        say("Devin's turn ended with no answer and nothing pushed; nudged him once");
+        nudged = true;
+      } else if (over && (worked || polls >= NUDGE_POLLS)) return s;
       if (nudged) polls++;
     }
     await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - Date.now())), d.signal);

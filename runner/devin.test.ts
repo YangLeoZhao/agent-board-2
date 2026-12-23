@@ -98,15 +98,41 @@ test("his claim decides nothing: says pushed, pushed nothing, is no change; no a
   expect(s.devin.deleted).toEqual([]); // it had ended
 });
 
-test("asks a question: one nudge, then a failed model step and the session ended", { timeout: T }, async () => {
+test("a turn that ends waiting, with a push and no answer: the turn is over and the push is handed in, no nudge", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "waiting_for_user" }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.messages).toEqual([]);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null, note: "my last message" });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("a turn that ends waiting with no answer and nothing pushed: one nudge, then no change with his note", { timeout: T }, async () => {
   const s = await stand([{ detail: "waiting_for_user" }, { detail: "working" }, { detail: "waiting_for_user" }]);
   s.w.grant("build", {});
   await run(s);
   expect(s.devin.messages).toEqual([NUDGE]);
-  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model" });
-  expect(result(s).note).toMatch(/^model: Devin asked a question\n\nmy last message$/);
+  expect(result(s)).toEqual({ pushed: null, pr_number: null, failed_step: null, note: "my last message", usage: null, leak: false });
   expect(s.devin.deleted).toEqual(["devin-1"]);
   expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+test("waiting with a structured answer is a finished turn: no nudge", { timeout: T }, async () => {
+  const s = await stand([{ detail: "waiting_for_user", output: { outcome: "cannot", note: "The ticket contradicts itself." } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.messages).toEqual([]);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: null, note: "The ticket contradicts itself." });
+});
+
+test("the hand-in uses the GitHub token a heartbeat refreshed", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { detail: "working" }, { detail: "working" }, finished()]);
+  s.w.heartbeat = () => ({ live: true, github: { token: "ghs_second", expires: Date.now() + 3_600_000 } });
+  s.w.grant("build", {}, { heartbeat_s: 1 });
+  s.devin.plan.splice(1, 0, ...Array.from({ length: 60 }, () => ({ detail: "working" })));
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(s.w.githubAuth.at(-1)).toBe("ghs_second");
 });
 
 for (const [name, step] of [["an error", { status: "error", detail: "error" }], ["out of credits", { status: "suspended", detail: "out_of_credits" }]] as const) {
