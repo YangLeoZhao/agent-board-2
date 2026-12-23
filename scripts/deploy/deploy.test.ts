@@ -3,7 +3,7 @@
 // them, or one the Worker refuses, answers 500 on every route.
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -608,6 +608,7 @@ describe("deploy.sh rollout (#339)", () => {
       tty?: boolean; // run under a pseudo-terminal (util-linux script): step 7 installs itself
       devinPlist?: boolean; // the Devin adapter's LaunchDaemons plist exists
       sudoFails?: string; // the fake sudo fails when its arguments are exactly this
+      launchd?: string[]; // files in the LaunchDaemons directory step 7 reads named runners from
     } = {},
   ) {
     const { spawn } = await import("node:child_process");
@@ -642,6 +643,9 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
 `, { mode: 0o755 });
       const devinPlist = join(dir, "com.agentboard2.devin.plist");
       if (opts.devinPlist) writeFileSync(devinPlist, "");
+      const launchdDir = join(dir, "LaunchDaemons");
+      mkdirSync(launchdDir);
+      for (const f of opts.launchd ?? []) writeFileSync(join(launchdDir, f), "");
       const argv = [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])];
       const [cmd, cmdArgs] = opts.tty
         ? ["script", ["-qefc", ["bash", ...argv].map((a) => `'${a}'`).join(" "), "/dev/null"]]
@@ -660,6 +664,7 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
             ROLLOUT_RUNNER_WAIT_S: "0.4",
             ROLLOUT_POLL_S: "0.03",
             ROLLOUT_DEVIN_PLIST: devinPlist,
+            ROLLOUT_LAUNCHD_DIR: launchdDir,
             ...opts.extraEnv,
           },
         });
@@ -875,6 +880,92 @@ Disabling cannot be undone: to bring the adapter back, register it under a new n
     await withRolloutFactory(twoServices(), async (url) => {
       const r = await runRollout(url, { extraEnv: { ROLLOUT_DEVIN_PLIST: "" } });
       expect(r.stdout).toContain("only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):");
+    });
+  });
+
+  // Named runners beside leo-mac and the Devin adapter: each catches up when its own service is reinstalled.
+  const NAMED = (n: string) => `${MAIN} --name ${n}`;
+  const PLIST = (n: string) => `com.agentboard2.runner-${n}.plist`;
+  const withNamed = (...names: string[]): Partial<FakeState> => ({
+    ...twoServices(),
+    runners: ["leo-mac", "devin", ...names].map((name, i) => ({ id: i + 1, name, enabled: true, limited: false, last_seen_at: Date.now(), version: OLD_COMMIT })),
+    onSudo: (args, s) => {
+      const r = s.runners.find((x) => x.name === (args === MAIN ? "leo-mac" : args === DEVIN ? "devin" : args.slice(NAMED("").length)))!;
+      r.version = NEW_COMMIT;
+      r.last_seen_at = Date.now();
+    },
+  });
+  const step7 = (out: string) => out.split(/\r?\n/).filter((l) => l.includes("step 7/9"));
+
+  ttyTest("step 7 with no named runner: today's commands and output, unchanged (#370)", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN, DEVIN]);
+      expect(step7(r.stdout)).toEqual([
+        `deploy.sh: rollout step 7/9: running sudo ${MAIN} (behind: leo-mac(${OLD_COMMIT}), devin(${OLD_COMMIT}))`,
+        `deploy.sh: rollout step 7/9: running sudo ${DEVIN} (the Devin adapter's service is installed)`,
+        `deploy.sh: rollout step 7/9: all enabled runners report ${NEW_COMMIT}`,
+      ]);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  ttyTest("step 7 with one named runner's plist: installs the runner, then the named one, and completes (#370)", async () => {
+    await withRolloutFactory({ ...withNamed("jessie"), runners: withNamed("jessie").runners!.filter((x) => x.name !== "devin") }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, launchd: [PLIST("jessie")] });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN, NAMED("jessie")]);
+      expect(r.stdout).toContain(`running sudo ${NAMED("jessie")} (the runner jessie's service is installed)`);
+      expect(r.stdout).toContain("rollout complete");
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  ttyTest("step 7 with two named runners: the runner, the Devin adapter, then both by name in order (#370)", async () => {
+    await withRolloutFactory(withNamed("beta", "alpha"), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, launchd: [PLIST("beta"), PLIST("alpha")] });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN, DEVIN, NAMED("alpha"), NAMED("beta")]);
+      expect(r.stdout).toContain("rollout complete");
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  ttyTest("step 7: a named runner's failed install stops the rollout halted, naming it and the way back (#370)", async () => {
+    await withRolloutFactory(withNamed("alpha", "beta"), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, launchd: [PLIST("alpha"), PLIST("beta")], sudoFails: NAMED("alpha") });
+      expect(r.status).toBe(1);
+      expect(log.sudo).toEqual([MAIN, NAMED("alpha")]);
+      const rerun = "`scripts/deploy/deploy.sh rollout --by tester`";
+      expect(r.stdout.replace(/\r\n/g, "\n")).toContain(`rollout stopped at step 7/9: sudo ${NAMED("alpha")} failed (it ran because /`);
+      expect(r.stdout.replace(/\r\n/g, "\n")).toContain(`/LaunchDaemons/${PLIST("alpha")} exists).
+To recover, first choice: fix the runner alpha, then run ${rerun} again.
+Last resort: uninstall the runner alpha (sudo scripts/runner-service/uninstall.sh --name alpha), disable its runner (scripts/factory runner-disable <id>; \`scripts/factory get factory\` lists the runners with their ids), then run ${rerun} again.
+Disabling cannot be undone: to bring the runner alpha back, register it under a new name with a new credential (scripts/factory runner-add); the factory remains halted`);
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+    });
+  });
+
+  ttyTest("step 7 ignores a file in LaunchDaemons that is not a named runner's plist (#370)", async () => {
+    await withRolloutFactory({ ...withNamed("jessie"), runners: withNamed("jessie").runners!.filter((x) => x.name !== "devin") }, async (url, state, log) => {
+      const r = await runRollout(url, {
+        tty: true,
+        launchd: ["com.agentboard2.runner.plist", "com.agentboard2.devin.plist", PLIST("Bad_Name"), PLIST("9lives"), `${PLIST("jessie")}.bak`, "com.agentboard2.runner-.plist", PLIST("jessie")],
+      });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN, NAMED("jessie")]);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("step 7 by hand names the named runners' command and their default plist path (#370)", async () => {
+    await withRolloutFactory(twoServices(), async (url, _state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_LAUNCHD_DIR: "" }, launchd: [PLIST("jessie")] });
+      expect(log.sudo).toEqual([]);
+      expect(r.stdout).toContain(`and, for each runner installed by name N on a host (/Library/LaunchDaemons/com.agentboard2.runner-N.plist exists):\n  sudo ${MAIN} --name N\n`);
     });
   });
 
