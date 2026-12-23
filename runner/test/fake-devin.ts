@@ -18,7 +18,7 @@ export interface Step {
   output?: Record<string, unknown> | null;
   // What to push to the scratch branch first: files to commit, a commit not on
   // the start, a submodule, or main merged with its conflicts committed as they are.
-  push?: Record<string, string | null> | "orphan" | "gitlink" | "merge-main";
+  push?: Record<string, string | null> | "orphan" | "gitlink" | "merge-main" | "merge-unrelated";
   message?: string; // that commit's message
 }
 
@@ -42,6 +42,7 @@ export class FakeDevin {
   lastMessage = "my last message";
   glitches: { status: number; body: string }[] = []; // answers to the next session reads, in place of the session
   createFails: number[] = []; // statuses for the next creates
+  createDrops = 0; // creates that make the session, then answer 502
   deleteConflicts = 0; // DELETEs answered 409 first
   creates = 0; // create requests, failed ones included
   private step = 0;
@@ -89,6 +90,7 @@ export class FakeDevin {
       const id = `devin-${this.created.length}`;
       this.scratchAtCreate.push(this.w.head(scratch(b)));
       this.sessions.set(id, { session_id: id, status: "new", status_detail: null, tags: b.tags as string[], structured_output: null });
+      if (this.createDrops > 0 && this.createDrops--) return send(502, { title: "Bad Gateway", status: 502 });
       return send(200, { ...this.sessions.get(id), url: `https://app.devin.ai/sessions/${id}` });
     }
     if (rest.length === 0 && req.method === "GET") {
@@ -141,6 +143,14 @@ export class FakeDevin {
         git(this.w.seed, "update-index", "--add", "--cacheinfo", `160000,${this.w.main_sha},vendor/lib`);
         git(this.w.seed, "commit", "-q", "-m", "a submodule");
         git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
+      } else if (step.push === "merge-unrelated") {
+        git(this.w.seed, "checkout", "-q", "--orphan", "unrelated");
+        git(this.w.seed, "rm", "-rq", "--cached", ".");
+        git(this.w.seed, "clean", "-fdq");
+        this.w.commit("unrelated", { "other/x.txt": "x\n" }, "unrelated");
+        git(this.w.seed, "checkout", "-q", branch);
+        git(this.w.seed, "merge", "-q", "--allow-unrelated-histories", "-m", "merge unrelated", "unrelated");
+        git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
       } else if (step.push === "merge-main") {
         try {
           git(this.w.seed, "merge", "-q", "--no-ff", "-m", "merge main", "origin/main");
@@ -155,7 +165,7 @@ export class FakeDevin {
   }
 }
 
+// The branch the prompt tells him to work on.
 function scratch(created: Record<string, unknown>): string {
-  const tags = created.tags as string[];
-  return `factory-devin/${tags.find((t) => t.startsWith("T"))}-j${tags.find((t) => t.startsWith("J"))!.slice(1)}`;
+  return /Work on the branch `([^`]+)`/.exec(created.prompt as string)![1]!;
 }

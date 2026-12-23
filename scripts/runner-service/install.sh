@@ -80,7 +80,7 @@ as_user chmod 700 "$FACTORY"
 if [[ -n $devin ]] && ! as_user test -f "$RUNNER_JSON"; then
   [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
   as_user tee "$RUNNER_JSON" >/dev/null <<JSON
-{"server": "$server", "credential_file": "$FACTORY/devin-credential", "key_file": "$FACTORY/devin-api-key",
+{"name": "devin", "server": "$server", "credential_file": "$FACTORY/devin-credential", "key_file": "$FACTORY/devin-api-key",
  "settings_file": "$FACTORY/devin-settings.json", "work_dir": "$FACTORY/work-devin", "github_api": "https://api.github.com",
  "git_url": "https://github.com/{repo}.git", "factory_config": "$REPO/factory.deploy.json", "devin_api": "https://api.devin.ai"}
 JSON

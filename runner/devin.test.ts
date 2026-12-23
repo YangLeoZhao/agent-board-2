@@ -11,8 +11,8 @@ import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 
 const BRANCH = "factory/T12-1";
-const SCRATCH = "factory-devin/T12-j40";
-const TAG = adapterTag("owner/name");
+const SCRATCH = "factory-devin/devin/T12-j40";
+const TAG = adapterTag("owner/name", "devin");
 const T = 30_000;
 
 async function until(cond: () => boolean, ms = 20_000): Promise<void> {
@@ -27,17 +27,17 @@ interface Stand {
   config: string;
 }
 
-async function stand(plan: Step[]): Promise<Stand> {
-  const w = await world();
+async function stand(plan: Step[], name = "devin", shared?: World): Promise<Stand> {
+  const w = shared ?? (await world());
   const devin = new FakeDevin(w);
   await devin.serve();
   devin.plan = plan;
   const r = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Record<string, string>;
   writeFileSync(join(w.dir, "devin-api-key"), `${KEY}\n`, { mode: 0o600 });
   writeFileSync(join(w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7 }));
-  const config = join(w.dir, "devin.json");
+  const config = join(w.dir, `${name}.json`);
   writeFileSync(config, JSON.stringify({
-    server: r.server, credential_file: r.credential_file, key_file: join(w.dir, "devin-api-key"), settings_file: join(w.dir, "devin-settings.json"),
+    name, server: r.server, credential_file: r.credential_file, key_file: join(w.dir, "devin-api-key"), settings_file: join(w.dir, "devin-settings.json"),
     work_dir: r.work_dir, github_api: r.github_api, git_url: r.git_url, factory_config: r.factory_config, devin_api: devin.url,
   }));
   return { w, devin, config };
@@ -234,12 +234,12 @@ test("the API key in a pushed file is a leak: nothing reaches the ticket's branc
   keyKept(s);
 });
 
-test("the API key in a commit message is a leak: nothing reaches the ticket's branch", { timeout: T }, async () => {
+test("the API key in his commit message never reaches the ticket's branch: his commits are not pushed", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, message: `key ${KEY}` }]);
   s.w.grant("build", {});
   await run(s);
-  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
-  expect(s.w.head(BRANCH)).toBeNull();
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(git(s.w.origin, "log", "--format=%an%n%ae%n%cn%n%ce%n%B", BRANCH)).not.toContain(KEY);
   keyKept(s);
 });
 
@@ -249,7 +249,7 @@ test("after a restart, this adapter's stray session is ended before any lease, a
   s.devin.leftOver("devin-done", "exit", ["factory", TAG, "T8", "J32"]);
   s.devin.leftOver("devin-other-factory", "running", ["factory", "T9", "J33"]);
   s.devin.leftOver("devin-mine", "running", ["not-ours"]);
-  s.w.commit("factory-devin/T9-j33", { "src/old.ts": "old\n" });
+  s.w.commit("factory-devin/devin/T9-j33", { "src/old.ts": "old\n" });
   const his = s.w.commit("devin/1734900000-fix-typo", { "src/typo.ts": "fixed\n" });
   const like = s.w.commit("factory-devin/notes", { "src/n.ts": "n\n" });
   await run(s, () => s.devin.deleted.length > 0);
@@ -258,7 +258,7 @@ test("after a restart, this adapter's stray session is ended before any lease, a
   expect(s.w.head("devin/1734900000-fix-typo")).toBe(his);
   s.w.grant("build", {});
   await run(s);
-  expect(s.w.head("factory-devin/T9-j33")).toBeNull();
+  expect(s.w.head("factory-devin/devin/T9-j33")).toBeNull();
   expect(s.w.head("devin/1734900000-fix-typo")).toBe(his);
   expect(s.w.head("factory-devin/notes")).toBe(like);
   expect(s.devin.deleted).toEqual(["devin-old", "devin-1"]);
@@ -280,6 +280,74 @@ for (const [name, step, note] of withheld) {
     keyKept(s);
   });
 }
+
+test("only the measured tree is handed in: a key and a workflow file added then removed never reach the ticket's branch", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: { "src/k.ts": `const k = "${KEY}";\n`, ".github/workflows/x.yml": "on: push\n", "src/b.ts": "b\n" } },
+    { detail: "finished", push: { "src/k.ts": null, ".github/workflows/x.yml": null }, output: { outcome: "pushed", note: "Added b." } },
+  ]);
+  s.w.grant("build", {});
+  await run(s);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, failed_step: null });
+  expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([s.w.main_sha]);
+  expect(git(s.w.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B", head)).toBe("agent-board factory <factory@agent-board.invalid>|agent-board factory <factory@agent-board.invalid>|T12: Add a feature\n\nTicket: T12\nJob: J40");
+  const reachable = git(s.w.origin, "rev-list", "--objects", BRANCH);
+  expect(reachable).not.toContain("src/k.ts");
+  expect(reachable).not.toContain(".github/workflows");
+  expect(git(s.w.origin, "log", "-p", BRANCH)).not.toContain(KEY);
+  expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+test("a scratch head with an extra, unrelated parent hands in only its tree, on the start", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, { detail: "finished", push: "merge-unrelated" }]);
+  s.w.grant("build", {});
+  await run(s);
+  const head = s.w.head(BRANCH)!;
+  expect(result(s)).toMatchObject({ pushed: head, failed_step: null });
+  expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([s.w.main_sha]);
+  expect(git(s.w.origin, "rev-list", "--count", BRANCH)).toBe("2");
+  expect(git(s.w.origin, "show", `${head}:other/x.txt`)).toBe("x");
+});
+
+test("two adapters on one repository: neither ends the other's session nor deletes the other's branch", { timeout: T }, async () => {
+  const a = await stand([finished()]);
+  const b = await stand([finished()], "devin-two", a.w);
+  b.devin.leftOver("devin-b", "running", ["factory", adapterTag("owner/name", "devin-two"), "T9", "J33"]);
+  a.devin.leftOver("devin-b", "running", ["factory", adapterTag("owner/name", "devin-two"), "T9", "J33"]);
+  const theirs = a.w.commit("factory-devin/devin-two/T9-j33", { "src/two.ts": "two\n" });
+  a.w.grant("build", {});
+  await run(a);
+  expect(result(a)).toMatchObject({ failed_step: null });
+  expect(a.devin.deleted).toEqual(["devin-1"]); // its own session only
+  expect(a.w.head("factory-devin/devin-two/T9-j33")).toBe(theirs);
+});
+
+test("a create that makes the session but loses the answer: the session is adopted, never a second", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
+  s.devin.createDrops = 1;
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.creates).toBe(1);
+  expect(s.devin.sessions.size).toBe(1);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), failed_step: null });
+  expect(s.w.log.some((l) => l.includes("made session devin-1: adopted"))).toBe(true);
+});
+
+test("the conflict-marker size comes from git's attributes, as the runner reads it", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "doc.txt": "x\n<<<<<<<<<<<< ours\ny\n" } }]);
+  const b = s.w.commit(BRANCH, { ".gitattributes": "doc.txt conflict-marker-size=12\n" }, "ticket");
+  git(s.w.seed, "checkout", "-q", "-B", "main", s.w.main_sha);
+  const m = s.w.commit("main", { "README.md": "main moved\n" }, "main");
+  git(s.w.seed, "checkout", "-q", "-B", BRANCH, b);
+  git(s.w.seed, "merge", "-q", "--no-ff", "-m", "merge main", m);
+  git(s.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${BRANCH}`);
+  const merged = s.w.head(BRANCH)!;
+  s.w.pulls.push({ number: 57, head: BRANCH, base: "main", title: "T12: Add a feature" });
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: merged, main_sha: m, context: { cause: "conflict", main_sha: m } });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "the runner found conflict markers left in the tree: nothing was committed or pushed" });
+});
 
 test("the size is measured from git: a deleted file counts, and bytes are the new blobs'", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "README.md": null, "src/b.ts": "12345\n" } }]);

@@ -2,7 +2,7 @@
 // It leases, heartbeats and reports through the runner's own loop (main.ts
 // leaseOnce) and drives one Devin session per job (devin.ts). Usage:
 //   node runner/devin-main.ts devin.json
-// devin.json: {server, credential_file, key_file, settings_file, work_dir,
+// devin.json: {name (as registered: runner-add <name>), server, credential_file, key_file, settings_file, work_dir,
 // github_api, git_url, factory_config, devin_api ("https://api.devin.ai")}.
 // key_file holds the Devin API key: a regular file of the adapter's user,
 // mode 600, read once at start and never from the environment or a flag.
@@ -16,12 +16,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import { holdsToken, readToken } from "./account.ts";
-import { adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
+import { ADAPTER_NAME, adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
 import { HttpServer } from "./server.ts";
 
-const KEYS = ["server", "credential_file", "key_file", "settings_file", "work_dir", "github_api", "git_url", "factory_config", "devin_api"] as const;
+const KEYS = ["name", "server", "credential_file", "key_file", "settings_file", "work_dir", "github_api", "git_url", "factory_config", "devin_api"] as const;
 type AdapterConfig = Record<(typeof KEYS)[number], string>;
 
 export const KEY_IN_LOG = "runner: a log line held the Devin API key; it is not written";
@@ -57,6 +57,7 @@ export async function main(
 export async function start(args: readonly string[], rawLog: (l: string) => void, pollMs?: number): Promise<Adapter> {
   if (args.length !== 1) throw new Error("usage: devin-main.ts <devin.json>");
   const c = adapterConfig(JSON.parse(await readFile(args[0]!, "utf8")));
+  if (!ADAPTER_NAME.test(c.name)) throw new Error("devin config: name: lowercase letters, digits and hyphens, at most 32");
   const apiKey = await readToken(c.key_file, process.getuid!(), "key_file");
   // Every line is searched for the key before it is written.
   const log = (l: string) => rawLog(holdsToken(l, apiKey) ? KEY_IN_LOG : l);
@@ -69,7 +70,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const devin = new DevinApi(c.devin_api, settings.org_id, apiKey);
   // Before any lease: an adapter killed mid-job left its session running.
-  const tag = adapterTag(config.repo.name);
+  const tag = adapterTag(config.repo.name, c.name);
   await endStray(devin, log, tag).catch((e: unknown) => {
     if (e instanceof DevinApiError && (e.status === 401 || e.status === 403)) throw new Error(`the Devin API refused the key (${e.status})`);
     log(`devin: could not look for stray sessions: ${e instanceof Error ? e.message : String(e)}`);
@@ -84,7 +85,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   };
   const worker: Worker = {
     run: ({ grant, githubToken, githubTokens, signal }) => runDevinJob({
-      grant, config, devin, apiKey, maxAcu: settings.max_acu_limit,
+      grant, config, devin, apiKey, maxAcu: settings.max_acu_limit, name: c.name,
       workDir: join(c.work_dir, `job-${grant.job}-${grant.token}`),
       gitUrl: c.git_url.replace("{repo}", grant.inputs.repo),
       githubToken, githubTokens,

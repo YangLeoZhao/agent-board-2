@@ -2,7 +2,7 @@
 // The lease, the heartbeat and the report are the runner's (main.ts leaseOnce);
 // git, the pull request and the one-line reasons are job.ts's and git.ts's.
 // In the middle, Devin works in a session started through his API, on a
-// scratch branch `factory-devin/T<ticket>-j<job>` made at the job's starting commit.
+// scratch branch `factory-devin/<name>/T<ticket>-j<job>` made at the job's starting commit.
 // Devin holds no factory credential and never sees the lease's GitHub token.
 // Nothing he says is a fact: the adapter reads from GitHub what he pushed,
 // checks it as the runner checks its model's change, and only then
@@ -153,9 +153,12 @@ function session(v: unknown): DevinSession {
 const ENDED = new Set(["exit", "error"]);
 export const FACTORY_TAG = "factory";
 // Names this factory and this adapter: the sweep ends only sessions carrying it.
-export const adapterTag = (repo: string) => `factory-devin-${repo.replace(/[^A-Za-z0-9]+/g, "-")}`;
-export const SCRATCH_PREFIX = "factory-devin/";
-const SCRATCH_REF = /^refs\/heads\/factory-devin\/T\d+-j\d+$/;
+// Each adapter owns its names: `name` is the one it is registered under, so
+// two adapters on one repository never sweep each other's sessions or branches.
+export const ADAPTER_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const adapterTag = (repo: string, name: string) => `factory-devin-${repo.replace(/\//g, "--").replace(/[^A-Za-z0-9-]+/g, "-")}-${name}`;
+export const scratchPrefix = (name: string) => `factory-devin/${name}/`;
+const scratchRef = (name: string) => new RegExp(`^refs/heads/factory-devin/${name}/T\\d+-j\\d+$`);
 
 // Ends every session of this adapter still alive: it holds one job at a time
 // and sweeps before each, so any is left from a job it no longer holds.
@@ -211,6 +214,7 @@ export interface DevinJobDeps {
   devin: DevinApi;
   apiKey: string; // only to search for it: it never leaves in a log, a report or a push
   maxAcu: number;
+  name: string; // the adapter's registered name (ADAPTER_NAME)
   workDir: string;
   gitUrl: string;
   githubToken: () => string;
@@ -262,7 +266,8 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: "the Devin adapter takes no review jobs", usage: null, leak: false };
   }
   const { inputs } = g;
-  const scratch = `${SCRATCH_PREFIX}T${inputs.ticket.id}-j${g.job}`;
+  const scratch = `${scratchPrefix(d.name)}T${inputs.ticket.id}-j${g.job}`;
+  const tag = adapterTag(d.config.repo.name, d.name);
   const clone = join(d.workDir, "clone");
   const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
   let stage: BuildFailedStep = "clone";
@@ -278,23 +283,23 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     await git.need(start);
     if (main !== null) await git.need(main);
     // Only names of exactly the factory's own form: Devin's own branches are his.
-    for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${SCRATCH_PREFIX}*`])).split("\n")) {
+    for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${scratchPrefix(d.name)}*`])).split("\n")) {
       const name = ref.split("\t")[1];
-      if (name !== undefined && SCRATCH_REF.test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
+      if (name !== undefined && scratchRef(d.name).test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
     }
     await git.push(start, scratch, null);
     scratchMade = true;
-    await endStray(d.devin, d.log, adapterTag(d.config.repo.name)).catch(account);
+    await endStray(d.devin, d.log, tag).catch(account);
     const ciLogs = inputs.context.cause === "ci-failed"
       ? await ciLogsText({ pulls: d.pulls, modelToken: d.apiKey, githubToken: d.githubToken, githubTokens: d.githubTokens, signal: d.signal }, inputs.context.runs, PROMPT_CI_LOG_BYTES)
       : "";
 
     stage = "model";
-    const created = await createSession(d, {
+    const created = await createSession(d, tag, `J${g.job}`, say, {
       prompt: promptText(inputs, scratch, ciLogs),
       title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
       repos: [inputs.repo],
-      tags: [FACTORY_TAG, adapterTag(d.config.repo.name), `T${inputs.ticket.id}`, `J${g.job}`],
+      tags: [FACTORY_TAG, tag, `T${inputs.ticket.id}`, `J${g.job}`],
       max_acu_limit: d.maxAcu,
       structured_output_schema: OUTPUT_SCHEMA,
       structured_output_required: true,
@@ -320,11 +325,11 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     // Measured from git, not from a tree filtered for a sandbox: Devin commits to
     // git directly. Against the start, with main merged in for a conflict, as the
     // runner measures: every path, mode and gitlink, every new blob's size, and
-    // every new blob, path and commit message searched for the key.
+    // every new blob and path searched for the key. Only this tree is handed in,
+    // in a commit made here: none of his commits, blobs or parents is pushed.
     const base = await baseTree(git, start, main);
     const entries = await diffRaw(git, base.tree, head);
     const leaked = () => new Failed("model", "the token is in the session's output", null, true);
-    if (holdsToken(await git.run(["log", "--format=%an%n%ae%n%B", `${start}..${head}`]), d.apiKey)) throw leaked();
     if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
     if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
     if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
@@ -333,26 +338,35 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     const sizes = await blobSizes(git, added.map((e) => e.newSha));
     const bytes = sizes.reduce((n, x) => n + x, 0);
     if (entries.length > inputs.limits.max_files || bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
+    const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
     for (const e of added) {
       const blob = await git.run(["cat-file", "blob", e.newSha]);
       if (holdsToken(blob, d.apiKey)) throw leaked();
-      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main)) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
     }
     // A conflicted file he left as git wrote it is not in the diff: read it at the head.
     for (const path of base.conflicted) {
       const blob = await git.run(["cat-file", "blob", `${head}:${path}`]).catch(() => "");
-      if (main !== null && holdsMarkers(blob, main)) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+      if (main !== null && holdsMarkers(blob, main, sizesOf.get(path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
     }
+    // As the runner: no change is no change, except a conflict job's merge.
+    if (main === null && entries.length === 0) return result(inputs, null, null, note);
 
     stage = "push";
+    // The ticket's branch gets one commit of the factory's, as the runner makes it:
+    // the measured tree, the start as parent (and main's commit for a conflict).
+    const t = inputs.ticket;
+    const tree = (await git.run(["rev-parse", `${head}^{tree}`])).trim();
+    const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${g.job}\n`;
+    const sha = (await git.run(["commit-tree", tree, "-p", start, ...(main === null ? [] : ["-p", main]), "-F", "-"], message)).trim();
     try {
-      await git.push(head, inputs.branch, inputs.pr_number === null ? null : need(g.head_at_lease, "head_at_lease"));
+      await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(g.head_at_lease, "head_at_lease"));
     } catch (e) {
       if (isWorkflowPushRefusal(e)) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
       throw e;
     }
     const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`));
-    return result(inputs, head, pr, note);
+    return result(inputs, sha, pr, note);
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
     let f = e instanceof Failed ? e : new Failed(stage, e);
@@ -426,17 +440,25 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
 const CREATE_TRIES = 3;
 const END_TRIES = 5;
 
-// A busy API (429, 5xx) is tried again; any failure to create is the
+// A busy API (429, 5xx) or an answer lost may have created the session, so
+// before a paid create is tried again, a live session already tagged for this
+// job is adopted: never two sessions for one job. Any failure to create is the
 // environment's (`clone`, never the ticket's work budget) unless the API
 // refuses the key or the account (`account`).
-async function createSession(d: DevinJobDeps, body: object): Promise<DevinSession> {
+async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l: string) => void, body: object): Promise<DevinSession> {
   for (let i = 1; ; i++) {
     try {
       return await d.devin.create(body);
     } catch (e) {
       if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", e);
-      const busy = e instanceof DevinApiError && (e.status === 429 || e.status >= 500);
-      if (!busy || i >= CREATE_TRIES) throw new Failed("clone", e);
+      const mine = (await d.devin.list(tag).catch(() => [])).filter((s) => s.tags.includes(job) && !ENDED.has(s.status));
+      if (mine.length > 0) {
+        for (const extra of mine.slice(1)) await d.devin.end(extra.session_id).catch(() => {});
+        say(`Devin: the create answered ${e instanceof DevinApiError ? e.status : "nothing"}, but made session ${mine[0]!.session_id}: adopted`);
+        return mine[0]!;
+      }
+      const again = !(e instanceof DevinApiError) || e.status === 429 || e.status >= 500;
+      if (!again || i >= CREATE_TRIES) throw new Failed("clone", e);
       await sleep(d.pollMs ?? POLL_MS, d.signal);
       if (d.signal.aborted) throw new LeaseLost();
     }
@@ -500,10 +522,24 @@ async function blobSizes(git: Git, shas: readonly string[]): Promise<number[]> {
   return out.trim().split("\n").map((n) => Number.parseInt(n, 10));
 }
 
-// A conflict left in the tree: a `<<<<<<<` or `>>>>>>>` line of git's default
-// size, or main's label (job.ts's check, without the conflict-marker-size attribute).
-function holdsMarkers(text: string, main: string): boolean {
-  return /(?:^|\n)(?:<{7}|>{7})(?:[ \r\n]|$)/.test(text) || new RegExp(`(?:^|\\n)>+ ${main}`).test(text);
+// Each path's conflict-marker-size, where the runner reads it: git's
+// attributes, here in the head's tree.
+async function markerSizes(git: Git, head: string, paths: readonly string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (paths.length === 0) return out;
+  await git.run(["checkout", "-q", "--detach", head]);
+  const attr = (await git.run(["check-attr", "-z", "--stdin", "conflict-marker-size"], paths.map((p) => `${p}\0`).join(""))).split("\0");
+  for (let i = 0; i + 2 < attr.length; i += 3) {
+    const size = Number.parseInt(attr[i + 2]!, 10);
+    if (size > 0) out.set(attr[i]!, size);
+  }
+  return out;
+}
+
+// A conflict left in the tree: a `<<<<<<<` or `>>>>>>>` line of the path's
+// marker size (7 by default), or main's label, as job.ts checks.
+function holdsMarkers(text: string, main: string, size = 7): boolean {
+  return new RegExp(`(?:^|\\n)(?:<{${size}}|>{${size}})(?:[ \\r\\n]|$)`).test(text) || new RegExp(`(?:^|\\n)>+ ${main}`).test(text);
 }
 
 // His note, or his last message: bounded and scrubbed as the runner's note is,
