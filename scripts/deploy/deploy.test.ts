@@ -334,7 +334,7 @@ describe("deploy.sh rollout (#339)", () => {
   const DIFFERENT_CONFIG_HASH = "f".repeat(64);
 
   interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased" | "succeeded" | "parked"; runner_id?: number | null; config_hash?: string }
-  interface FakeTicket { id: number; phase: string; title: string; archived?: number }
+  interface FakeTicket { id: number; phase: string; title: string; archived?: number; spec_hash?: string }
   interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null }
   interface FakeFault { id: number; class: string; subject: string; resolved_seq: number | null }
 
@@ -351,6 +351,8 @@ describe("deploy.sh rollout (#339)", () => {
     runners: FakeRunner[];
     faults: FakeFault[];
     migration: number;
+    hang?: "halt" | "resume"; // that POST is never answered
+    hangTaken?: boolean; // ... though it is carried out
     onDeploy?: (state: FakeState) => void;
     onHalt?: (state: FakeState) => void;
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
@@ -408,6 +410,7 @@ describe("deploy.sh rollout (#339)", () => {
         return;
       }
       const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "POST" && state.hang !== undefined && u.pathname === `/factory/${state.hang}` && !state.hangTaken) return;
       if (req.method === "GET" && u.pathname === "/factory") {
         factoryPolls++;
         state.onFactoryPoll?.(factoryPolls, state);
@@ -453,6 +456,7 @@ describe("deploy.sh rollout (#339)", () => {
           events.set(seq, { payload: JSON.stringify({ reason: "owner", note }) });
         }
         state.onHalt?.(state);
+        if (state.hang === "halt") return;
         const out = JSON.stringify({ seq });
         if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
@@ -473,6 +477,7 @@ describe("deploy.sh rollout (#339)", () => {
         state.halt_seq = null;
         state.halt_note = null;
         state.tick_at = Date.now();
+        if (state.hang === "resume") return;
         const out = JSON.stringify({ seq });
         if (key) seenKeys.set(key, out);
         res.writeHead(200, { "content-type": "application/json" });
@@ -489,6 +494,7 @@ describe("deploy.sh rollout (#339)", () => {
         const db = new DatabaseSync(":memory:");
         try {
           db.exec(SCHEMA_SQL);
+          db.exec("PRAGMA foreign_keys = OFF"); // a ticket in build or review is seeded before its job
           for (const r of state.runners) {
             db.prepare("INSERT INTO runners (id, name, token_hash, enabled, last_seen_at, limited, version) VALUES (?, ?, 'tok', ?, ?, ?, ?)")
               .run(r.id, r.name, r.enabled ? 1 : 0, r.last_seen_at, r.limited ? 1 : 0, r.version);
@@ -504,10 +510,11 @@ describe("deploy.sh rollout (#339)", () => {
               `INSERT INTO tickets (
                 id, title, body, spec_hash, created_seq, archived, phase, phase_seq,
                 park_reason, job_id, slot, slot_seq, queued_seq, approved, approved_hash, merge_rec
-              ) VALUES (?, ?, '', 'spec', 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, '', ?, 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
             ).run(
               t.id,
               t.title,
+              t.spec_hash ?? "spec",
               t.archived ?? 0,
               t.phase,
               t.phase === "parked" ? "budget-work" : null,
@@ -516,7 +523,7 @@ describe("deploy.sh rollout (#339)", () => {
               slotPhase ? 1 : null,
               t.phase === "queued" ? 1 : null,
               workPhase ? 1 : 0,
-              workPhase ? "spec" : null,
+              workPhase ? (t.spec_hash ?? "spec") : null,
               t.phase === "merged" ? "{}" : null,
             );
           };
@@ -575,6 +582,7 @@ describe("deploy.sh rollout (#339)", () => {
     try {
       await fn(`http://127.0.0.1:${port}`, state, log);
     } finally {
+      server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }
@@ -925,4 +933,154 @@ echo "  ${url}"
       expect(state.halted).toBe(false);
     });
   });
+
+  // A config-changing rollout during which a ticket is approved (#339, approve while halted),
+  // started by an operator with explicit options.
+  const OPERATOR_ARGS = ["--commit", NEW_COMMIT, "--by", "coordinator"];
+  const deployWithStrandedJob = (s: FakeState) => {
+    s.commit = NEW_COMMIT;
+    s.config_hash = LOCAL_CONFIG_HASH;
+    s.runners[0]!.version = NEW_COMMIT;
+    s.runners[0]!.last_seen_at = Date.now();
+    s.tickets.push({ id: 188, phase: "review", title: "approved while halted", spec_hash: "abc123spec" });
+    s.jobs.push({ id: 88, ticket_id: 188, kind: "review", state: "queued", config_hash: DIFFERENT_CONFIG_HASH });
+  };
+
+  test("a job queued under the old config during the deploy: stops at verify, no resume, prints the way out", async () => {
+    await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, onDeploy: deployWithStrandedJob }, async (url, state, log) => {
+      const r = await runRollout(url, { args: OPERATOR_ARGS });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("step 8/9");
+      expect(r.stderr).toContain("queued under the old config");
+      expect(r.stderr).toContain("J88(T188)");
+      expect(r.stderr).toContain(`the factory remains halted, on commit ${NEW_COMMIT}`);
+      expect(r.stderr).toContain("  scripts/factory stop 188\n  scripts/factory approve 188 abc123spec\n");
+      expect(r.stderr).toContain(`\n  scripts/deploy/deploy.sh rollout --commit ${NEW_COMMIT} --by coordinator\n`);
+      expect(log.halts).toEqual([`rollout ${NEW_COMMIT.slice(0, 7)} by coordinator`]);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("after stop and approve (the job queued under the new config), a second run verifies and resumes", async () => {
+    await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, onDeploy: deployWithStrandedJob }, async (url, state, log) => {
+      const first = await runRollout(url, { args: OPERATOR_ARGS });
+      expect(first.status).toBe(1);
+      state.jobs = [{ id: 89, ticket_id: 188, kind: "review", state: "queued", config_hash: LOCAL_CONFIG_HASH }];
+      // The printed command, as printed (runRollout's own --by comes first and is overridden).
+      const printed = /\n {2}scripts\/deploy\/deploy\.sh rollout (.*)\n/.exec(first.stderr)?.[1];
+      expect(printed).toBeDefined();
+      const r = await runRollout(url, { args: printed!.split(" ") });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("step 4/9: already halted");
+      expect(r.stdout).toContain("step 6/9: Worker already runs commit");
+      expect(r.stdout).toContain("step 7/9: all enabled runners already report");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  // The drain rule's phases, each in both copies of the query: at preflight, and after the halt.
+  const fullDeploy = (s: FakeState) => {
+    s.commit = NEW_COMMIT;
+    s.config_hash = LOCAL_CONFIG_HASH;
+    s.runners[0]!.version = NEW_COMMIT;
+    s.runners[0]!.last_seen_at = Date.now();
+  };
+
+  test.each(["build", "ci", "review", "queued", "merge", "merging"])("on a config change a ticket in %s refuses at preflight and after the halt", async (phase) => {
+    await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, tickets: [{ id: 130, phase, title: "busy" }] }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout refused (nothing changed)");
+      expect(r.stderr).toContain(`T130 (${phase})`);
+      expect(log.halts).toEqual([]);
+      expect(state.halted).toBe(false);
+    });
+    await withRolloutFactory({
+      config_hash: DIFFERENT_CONFIG_HASH,
+      onHalt: (s) => { if (s.tickets.length === 0) s.tickets.push({ id: 131, phase, title: "arrived" }); },
+      onDeploy: fullDeploy,
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`work appeared after preflight (T131(${phase}))`);
+      expect(log.deploys).toBe(0);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test.each([
+    ["an archived ticket in build", { id: 140, phase: "build", title: "old", archived: 1 }],
+    ["an archived ticket in merging", { id: 141, phase: "merging", title: "old", archived: 1 }],
+    ["a ticket in owner", { id: 142, phase: "owner", title: "waits for the owner" }],
+    ["a ticket in idle", { id: 143, phase: "idle", title: "not approved" }],
+  ])("on a config change %s does not hold the rollout", async (_name, ticket) => {
+    await withRolloutFactory({ config_hash: DIFFERENT_CONFIG_HASH, tickets: [ticket], onDeploy: fullDeploy }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test.each([
+    ["halt", "4/9", (_s: FakeState) => {}],
+    ["resume", "9/9", fullDeploy],
+  ] as const)("a %s that never answers stops the rollout at step %s with the halt state unknown", async (call, step, onDeploy) => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: call, onDeploy }, async (url, _state, log) => {
+      const start = Date.now();
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      expect(Date.now() - start).toBeLessThan(8_000);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`rollout stopped at step ${step}: scripts/factory ${call} failed or did not answer within 0.5s`);
+      expect(r.stderr).toContain("the factory's halt state is unknown: read it with `scripts/factory get factory`");
+      expect(log.resumes).toBe(0);
+      expect(log.deploys).toBe(call === "halt" ? 0 : 1);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  }, 20_000);
+
+  test("a halt that was taken but timed out: a rerun reads the halt, continues and resumes", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "halt", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      expect(first.status).toBe(1);
+      expect(first.stderr).toContain("Running `scripts/deploy/deploy.sh rollout --by tester` reads it first");
+      expect(state.halted).toBe(true);
+      delete state.hang;
+      const r = await runRollout(url);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("step 4/9: already halted");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  test("a resume that was taken but timed out: a rerun does not halt again, verifies and finishes", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH, hang: "resume", hangTaken: true, onDeploy: fullDeploy }, async (url, state, log) => {
+      const first = await runRollout(url, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } });
+      expect(first.status).toBe(1);
+      expect(first.stderr).toContain("step 9/9");
+      expect(state.halted).toBe(false);
+      delete state.hang;
+      const r = await runRollout(url);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("an earlier run resumed; verifying only");
+      expect(r.stdout).toContain("step 9/9: already resumed");
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
 });
