@@ -97,6 +97,12 @@ describe("who may send a command or read", () => {
     expect((await call(w, "GET", "/factory", { headers: { "cf-access-jwt-assertion": jwt } })).status).toBe(401);
   });
 
+  test("with no Access application, an Access token is refused even beside the owner's bearer token", async () => {
+    const get = (headers: Record<string, string>) => owner(w.factory, { ...auth, access: null }, new Request("http://factory/factory", { headers }));
+    expect((await get({ "cf-access-jwt-assertion": jwt, ...BEARER })).status).toBe(401);
+    expect((await get(BEARER)).status).toBe(200);
+  });
+
   test("a refusal says nothing about the credential it refused", async () => {
     const r = await call(w, "GET", "/factory", { headers: { authorization: "Bearer guessed-secret-value" } });
     expect(JSON.stringify(r.body)).not.toContain("guessed-secret-value");
