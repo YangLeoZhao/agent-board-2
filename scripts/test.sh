@@ -95,29 +95,26 @@ run_changed() {
     fi
   done
 
-  # Whole-system tests are left to CI (#310), except those the change itself touches. If that
-  # leaves no related tests, the run is today's: the change is to what only they import.
-  git ls-files -z -- 'server/sim/*.test.ts' 'scripts/e2e/*.test.ts' >"$list_dir/whole"
-  local -a skip_args=()
-  local t c
-  while IFS= read -r -d '' t; do
-    for c in "${changed[@]}"; do
-      if [[ $c == "$t" ]]; then continue 2; fi
-    done
-    skip_args+=(--exclude "$t")
-  done <"$list_dir/whole"
+  # A change with no file under server/sim/ or scripts/e2e/ leaves the tests there to CI (#310).
+  # If that leaves no related tests, the run is main's: the change is to what only they import.
+  local -a skip_args=(--exclude 'server/sim/**' --exclude 'scripts/e2e/**')
+  for p in "${changed[@]}"; do
+    if [[ $p == server/sim/* || $p == scripts/e2e/* ]]; then
+      skip_args=()
+    fi
+  done
 
   node_modules/.bin/tsc --noEmit
   local rel_out="$list_dir/related.out"
   local rel_status=0
-  local left_out=0
+  local excluded=0
   if [[ ${#skip_args[@]} -gt 0 ]]; then
     scripts/vitest-tmp.sh related --run "${skip_args[@]}" "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
     if [[ $rel_status -ne 0 ]] || ! grep -q "No affected test files found" "$rel_out"; then
-      left_out=1
+      excluded=1
     fi
   fi
-  if [[ $left_out -eq 0 ]]; then
+  if [[ $excluded -eq 0 ]]; then
     rel_status=0
     scripts/vitest-tmp.sh related --run "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
   fi
@@ -127,8 +124,8 @@ run_changed() {
     return 0
   fi
   echo "test.sh: related (${#changed[@]} files)"
-  if [[ $left_out -eq 1 ]]; then
-    echo "test.sh: related: whole-system tests under server/sim and scripts/e2e are left to CI"
+  if [[ $excluded -eq 1 ]]; then
+    echo "test.sh: related: tests under server/sim and scripts/e2e are not run here; CI runs them"
   fi
   cat "$rel_out"
   if [[ $rel_status -ne 0 ]]; then
