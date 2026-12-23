@@ -74,11 +74,20 @@ test("finished with a push: handed in, pull request opened, session ended, scrat
   expect(s.devin.deleted).toEqual(["devin-1"]);
   expect(s.devin.scratchAtCreate).toEqual([s.w.main_sha]);
   const c = s.devin.created[0]!;
-  expect(c).toMatchObject({ title: "T12: Add a feature", repos: ["owner/name"], tags: ["factory", TAG, "T12", "J40"], max_acu_limit: 7, structured_output_schema: OUTPUT_SCHEMA, structured_output_required: true, resumable: false });
+  expect(c).toMatchObject({ title: "T12: Add a feature", repos: ["owner/name"], tags: ["factory", TAG, "T12", "J40"], max_acu_limit: 7, devin_mode: "fusion", structured_output_schema: OUTPUT_SCHEMA, structured_output_required: true, resumable: false });
   expect(c.prompt).toContain(`Work on the branch \`${SCRATCH}\``);
   expect(c.prompt).toContain("The ticket: Add a feature\nThe body.");
   expect([...s.devin.auth]).toEqual([`Bearer ${KEY}`]);
   keyKept(s);
+});
+
+test("the settings file's devin_mode is the mode the session is created in", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  writeFileSync(join(s.w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7, devin_mode: "ultra" }));
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.created[0]).toMatchObject({ devin_mode: "ultra" });
+  expect(s.w.log).toContain(`devin: started, org ${ORG}, max_acu_limit 7, mode ultra`);
 });
 
 test("finished with no change: nothing pushed, the note is his", { timeout: T }, async () => {

@@ -214,6 +214,7 @@ export interface DevinJobDeps {
   devin: DevinApi;
   apiKey: string; // only to search for it: it never leaves in a log, a report or a push
   maxAcu: number;
+  mode: string; // devin_mode: one of the modes Devin documents (devin-main.ts DEVIN_MODES)
   name: string; // the adapter's registered name (ADAPTER_NAME)
   workDir: string;
   gitUrl: string;
@@ -303,6 +304,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
       repos: [inputs.repo],
       tags: [FACTORY_TAG, tag, `T${inputs.ticket.id}`, `J${g.job}`],
       max_acu_limit: d.maxAcu,
+      devin_mode: d.mode,
       structured_output_schema: OUTPUT_SCHEMA,
       structured_output_required: true,
       resumable: false, // a disposable session (the API's own words)
