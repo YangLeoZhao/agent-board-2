@@ -3,7 +3,7 @@
 // and the runner's own first-line reason — never session stdout or model text.
 import { describe, expect, test } from "vitest";
 import type { BuildFailedStep, FaultRow } from "../core/types.ts";
-import { ALERT_ATTEMPTS_MAX, NO_REASON, REASON_MAX, attemptsFromJson, diagnoseTicket, failedBuildAttempts, formatAttemptsMarkdown, parseNote } from "./diagnose.ts";
+import { ALERT_ATTEMPTS_MAX, NO_REASON, REASON_MAX, attemptsFromJson, diagnoseTicket, failedBuildAttempts, formatAttemptsMarkdown, isRunnerSideAttempt, parseNote } from "./diagnose.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { sha256Hex } from "./auth.ts";
@@ -396,5 +396,32 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     if (diag3?.outcome === "outside") {
       expect(diag3.text).toContain("T1");
     }
+  });
+});
+
+describe("isRunnerSideAttempt", () => {
+  test.each<[string, string | null, boolean]>([
+    ["clone", null, true],
+    ["push", null, true],
+    ["workflow", null, true],
+    ["account", null, true],
+    ["expired", null, true],
+    // One reason per entry of RUNNER_MODEL_REASON_PATTERNS.
+    ["model", "model: copyOut: no such file", true],
+    ["model", "model: tar: unsafe path", true],
+    ["model", "model: listDirs: exit 2", true],
+    ["model", "model: ssh to the sandbox failed", true],
+    ["model", "model: limactl shell failed (exit 1)", true],
+    ["model", "model: sandbox destroyed", true],
+    ["model", "model: a root command in the sandbox failed", true],
+    ["model", "model: ending the agent's session failed", true],
+    ["model", "model: the agent's processes outlived the session", true],
+    ["model", "model: diff.patch: output exceeds 1048576 bytes", true],
+    ["model", "model: git add: exit 1", true],
+    ["model", null, false],
+    ["model", "model: the session failed", false],
+    ["report", null, false],
+  ])("failed_step %s, reason %s -> %s", (failed_step, reason, expected) => {
+    expect(isRunnerSideAttempt({ failed_step, reason })).toBe(expected);
   });
 });
