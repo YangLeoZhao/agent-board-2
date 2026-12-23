@@ -63,72 +63,58 @@ function model(name: string) {
     { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
   ];
 
-  const check = (impl: Impl): Promise<Report> =>
-    conform({ graph, decode, actions: table(impl), init: [L.Init(K)], ignore: COUNTERS, stutter: ["Done"] });
+  // One walk of the graph checks the real code and every mutant named for it.
+  let run: Promise<Report> | undefined;
+  const report = (): Promise<Report> => (run ??= conform({
+    graph, decode, actions: table(L), init: [L.Init(K)], ignore: COUNTERS, stutter: ["Done"],
+    mutants: MUTANTS.filter((x) => x.on === name)
+      .flatMap((x) => table(x.impl).filter((a) => a.name === x.action).map((action) => ({ name: x.name, action }))),
+  }));
 
-  return { name, graph, check };
+  return { name, graph, report };
 }
 
-const ALL = model("Lease");
-const CAN = model("Lease.can");
-
 // Deliberate mistakes. The check must report each one, on the graph named.
-const MUTANTS: { name: string; action: string; on: ReturnType<typeof model>; impl: Impl }[] = [
+const MUTANTS: { name: string; action: string; on: string; impl: Impl }[] = [
   {
     name: "Lease to a runner that may not take the job (#337)",
     action: "Lease",
-    on: CAN,
+    on: "Lease.can",
     impl: { ...L, Lease: (k, s, r, j) => L.Lease({ ...k, picky: [] }, s, r, j) },
   },
   {
     name: "Deliver without the token check",
-    on: ALL,
+    on: "Lease",
     action: "Deliver",
     impl: { ...L, Deliver: (k, s, m) => L.Deliver({ ...k, fenced: false }, s, m) },
   },
   {
     name: "Cancel also parks a succeeded job (an added transition)",
-    on: ALL,
+    on: "Lease",
     action: "Cancel",
-    impl: {
-      ...L,
-      Cancel: (k, s, j) =>
-        s.st[j] === "succeeded" ? { ...s, st: { ...s.st, [j]: "parked" } } : L.Cancel(k, s, j),
-    },
+    impl: { ...L, Cancel: (k, s, j) => (s.st[j] === "succeeded" ? { ...s, st: { ...s.st, [j]: "parked" } } : L.Cancel(k, s, j)) },
   },
   {
     name: "Expire leaves the holder set (a wrong field)",
-    on: ALL,
+    on: "Lease",
     action: "Expire",
-    impl: {
-      ...L,
-      Expire: (k, s, j) => {
-        const n = L.Expire(k, s, j);
-        return n && { ...n, holder: s.holder };
-      },
-    },
+    impl: { ...L, Expire: (k, s, j) => { const n = L.Expire(k, s, j); return n && { ...n, holder: s.holder }; } },
   },
   {
     name: "Trip also takes the runner's job away (a wrong field)",
-    on: ALL,
+    on: "Lease",
     action: "Trip",
-    impl: {
-      ...L,
-      Trip: (k, s, r) => {
-        const n = L.Trip(k, s, r);
-        return n && { ...n, rjob: { ...n.rjob, [r]: null } };
-      },
-    },
+    impl: { ...L, Trip: (k, s, r) => { const n = L.Trip(k, s, r); return n && { ...n, rjob: { ...n.rjob, [r]: null } }; } },
   },
 ];
 
-describe.each([ALL, CAN])("Lease conformance on $name", (m) => {
+describe.each([model("Lease"), model("Lease.can")])("Lease conformance on $name", (m) => {
   test("the graph exists", () => {
     expect(graphExists(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Lease spec/${m.name}.cfg`).toBe(true);
   });
 
   test("core/lease.ts makes exactly the transitions of TLC's graph", async () => {
-    const r = await m.check(L);
+    const r = await m.report();
     const mb = Math.round(process.resourceUsage().maxRSS / 1024);
     console.log(`${m.name}: ${r.states} states, ${r.distinct} distinct without nTrip, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
     expect(r.failures.map(explain)).toEqual([]);
@@ -140,15 +126,13 @@ describe.each([ALL, CAN])("Lease conformance on $name", (m) => {
     expect(r.labels).not.toHaveProperty("Next");
   });
 
-  for (const x of MUTANTS.filter((x) => x.on === m))
+  for (const x of MUTANTS.filter((x) => x.on === m.name))
     test(`the check reports a mutant: ${x.name}`, async () => {
-      const r = await m.check(x.impl);
-      expect(r.failures.length).toBeGreaterThan(0);
-      const f = r.failures[0]!;
+      const failures = (await m.report()).mutants[x.name] ?? [];
+      expect(failures.length).toBeGreaterThan(0);
+      const f = failures[0]!;
       console.log(`${x.name}:\n${explain(f)}`);
-      expect(f.action).toBe(x.action);
       expect(f.state).toMatch(/^-?\d+$/);
       expect(explain(f)).toContain(`${x.action} differs at state ${f.state}: {`);
-      expect(r.failures.every((y) => y.action === x.action)).toBe(true);
     });
 });
