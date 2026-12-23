@@ -949,4 +949,35 @@ describe("a diff no reading could vouch for", () => {
     expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }]]);
     expect(w.ticket(1).phase).toBe("owner");
   });
+
+  // Follow-up on #201: a plain 4-hour wait already open when the diff becomes unverified ends after the grace, so
+  // the reason is raised in its place; within the grace it stays open.
+  test("an open plain wait gives way to the reason once the diff has been unverified for the grace", async () => {
+    const w = await new World().start();
+    await w.create();
+    await w.approve(1);
+    await w.lease(1);
+    await w.push(1, sha("head-1"));
+    await w.ciPass(1);
+    await w.lease(1);
+    await w.review(1);
+    await w.send("PrObserved", w.sync(1, { owner_lane: true, diff_fp: w.ticket(1).diff_fp, owner_review: null }), "github");
+    expect(w.ticket(1).phase).toBe("owner");
+    w.clock.advance(timers.wait_owner_s * 1000);
+    await w.alarm();
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1 }]]);
+    await w.send("PrObserved", w.sync(1, { owner_lane: true, diff_fp: null, owner_review: null, files: [] }), "github");
+    await w.alarm();
+    expect(raised(w)).toEqual([["wait-owner", "T1", { ticket: 1 }]]);
+    expect(Object.values(w.state.faults).filter((f) => f.resolved_seq === null)).toHaveLength(1); // not closed within the grace
+    w.clock.advance(grace);
+    await w.alarm();
+    await w.alarm();
+    expect(raised(w)).toEqual([
+      ["wait-owner", "T1", { ticket: 1 }],
+      ["wait-owner", "T1", { ticket: 1, reason: "diff-unverified" }],
+    ]);
+    expect(w.ticket(1).phase).toBe("owner");
+    expect(Object.values(w.state.faults).filter((f) => f.resolved_seq === null)).toHaveLength(1);
+  });
 });
