@@ -6,7 +6,7 @@ import { expect, onTestFinished, test } from "vitest";
 import type { BuildResult, JobContext } from "../core/types.ts";
 import { main } from "./devin-main.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
-import { adapterTag, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
+import { adapterTag, DevinApi, endStray, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 
@@ -291,6 +291,19 @@ test("after a restart, this adapter's stray session is ended before any lease, a
   expect(s.w.head("devin/1734900000-fix-typo")).toBe(his);
   expect(s.w.head("factory-devin/notes")).toBe(like);
   expect(s.devin.deleted).toEqual(["devin-old", "devin-1"]);
+});
+
+test("the sweep says so when the session list is cut short at the page limit, and only then", { timeout: T }, async () => {
+  const s = await stand([]);
+  const api = new DevinApi(s.devin.url, ORG, KEY);
+  const log: string[] = [];
+  const push = (l: string) => log.push(l);
+  s.devin.listPages = 10;
+  await endStray(api, push, TAG);
+  expect(log).toEqual([]);
+  s.devin.listPages = 11;
+  await endStray(api, push, TAG);
+  expect(log).toEqual(["runner: Devin: the session list is cut short after 10 pages; later sessions were not looked at"]);
 });
 
 const withheld: [string, Step, RegExp][] = [

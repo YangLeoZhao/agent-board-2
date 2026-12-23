@@ -94,7 +94,8 @@ export class DevinApi {
   }
 
   // The sessions carrying `tag`. The filter is checked here too.
-  async list(tag: string): Promise<DevinSession[]> {
+  // `cutShort` is called when the last allowed page says there are more.
+  async list(tag: string, cutShort: () => void = () => {}): Promise<DevinSession[]> {
     const out: DevinSession[] = [];
     let after: string | null = null;
     for (let page = 0; page < LIST_PAGES; page++) {
@@ -105,6 +106,7 @@ export class DevinApi {
         if (parsed.tags.includes(tag)) out.push(parsed);
       }
       if (r?.has_next_page !== true || typeof r.end_cursor !== "string") break;
+      if (page === LIST_PAGES - 1) cutShort();
       after = r.end_cursor;
     }
     return out;
@@ -163,7 +165,8 @@ const scratchRef = (name: string) => new RegExp(`^refs/heads/factory-devin/${nam
 // Ends every session of this adapter still alive: it holds one job at a time
 // and sweeps before each, so any is left from a job it no longer holds.
 export async function endStray(devin: DevinApi, log: (l: string) => void, tag: string): Promise<void> {
-  for (const s of await devin.list(tag)) {
+  const cutShort = () => log(`runner: Devin: the session list is cut short after ${LIST_PAGES} pages; later sessions were not looked at`);
+  for (const s of await devin.list(tag, cutShort)) {
     if (ENDED.has(s.status)) continue;
     await devin.end(s.session_id);
     log(`runner: Devin: ended stray session ${s.session_id} (${s.tags.filter((t) => /^[TJ]\d+$/.test(t)).join(" ")})`);
