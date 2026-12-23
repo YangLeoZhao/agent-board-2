@@ -120,8 +120,8 @@ const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] 
   [/^prompt .* does not match its hash$/, () => "prompt does not match its hash"],
   // the Devin adapter (runner/devin.ts)
   [/^(timed out|the Devin session ended in error|the Devin session is gone|Devin suspended the session: [a-z_]+)$/, (m) => m],
-  [/^(the branch's history was rewritten|main is not merged into the branch|the change touches \.github\/workflows\/)$/, (m) => m],
-  [/^(Devin (?:GET|POST|DELETE) [a-z/{}]+: \d{3})$/, (m) => m],
+  [/^(the branch's history was rewritten|main is not merged into the branch|the change touches (?:\.github\/workflows\/|a submodule|a file the factory withholds))$/, (m) => m],
+  [/^(Devin (?:GET|POST|DELETE) [a-z/{}]+: (?:\d{3}|bad JSON))$/, (m) => m],
   // GitHub API (runner/git.ts)
   [/^(GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3})$/, (m) => m],
   [/^(GitHub: a pull request without a number)$/, (m) => m],

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import { holdsToken, readToken } from "./account.ts";
-import { DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
+import { adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
 import { HttpServer } from "./server.ts";
@@ -69,7 +69,8 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const devin = new DevinApi(c.devin_api, settings.org_id, apiKey);
   // Before any lease: an adapter killed mid-job left its session running.
-  await endStray(devin, log).catch((e: unknown) => {
+  const tag = adapterTag(config.repo.name);
+  await endStray(devin, log, tag).catch((e: unknown) => {
     if (e instanceof DevinApiError && (e.status === 401 || e.status === 403)) throw new Error(`the Devin API refused the key (${e.status})`);
     log(`devin: could not look for stray sessions: ${e instanceof Error ? e.message : String(e)}`);
   });
@@ -90,7 +91,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
       pulls: new GitHubPulls(c.github_api, grant.inputs.repo, config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
       signal, log, ...(pollMs === undefined ? {} : { pollMs }),
     }),
-    probe: () => devin.list("factory").then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
+    probe: () => devin.list(tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
   };
   log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}`);
   return { deps, worker };

@@ -2,26 +2,26 @@
 // The lease, the heartbeat and the report are the runner's (main.ts leaseOnce);
 // git, the pull request and the one-line reasons are job.ts's and git.ts's.
 // In the middle, Devin works in a session started through his API, on a
-// scratch branch `devin/T<ticket>-j<job>` made at the job's starting commit.
+// scratch branch `factory-devin/T<ticket>-j<job>` made at the job's starting commit.
 // Devin holds no factory credential and never sees the lease's GitHub token.
 // Nothing he says is a fact: the adapter reads from GitHub what he pushed,
 // checks it as the runner checks its model's change, and only then
 // fast-forwards the ticket's branch. Every path ends the session and deletes
 // the scratch branch; a restart ends the sessions it left (endStray) and the
-// next job deletes the scratch branches (one adapter per repository).
+// next job deletes the scratch branches of exactly that form.
 //
 // failed_step: `clone` is anything before the session, `account` a session
 // Devin's account cannot run (the API refuses the key, or the session errs or
 // is suspended for usage or credits), `model` the session and what it pushed,
 // `workflow` a change under .github/workflows/, `push` the hand-in.
 
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, ReviewResult } from "../core/types.ts";
 import { holdsToken, LEAKED } from "./account.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
-import { changes, ciLogsText, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, manifest, stepReason } from "./job.ts";
+import { ciLogsText, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
 import { sleep } from "./main.ts";
 
 // ---------------------------------------------------------------- the API (docs.devin.ai, v3)
@@ -122,7 +122,12 @@ export class DevinApi {
       await res.body?.cancel().catch(() => {});
       throw new DevinApiError(method, label, res.status);
     }
-    return res.json();
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`Devin ${method} ${label}: bad JSON`); // never quotes the body
+    }
   }
 }
 
@@ -147,12 +152,16 @@ function session(v: unknown): DevinSession {
 
 const ENDED = new Set(["exit", "error"]);
 export const FACTORY_TAG = "factory";
+// Names this factory and this adapter: the sweep ends only sessions carrying it.
+export const adapterTag = (repo: string) => `factory-devin-${repo.replace(/[^A-Za-z0-9]+/g, "-")}`;
+export const SCRATCH_PREFIX = "factory-devin/";
+const SCRATCH_REF = /^refs\/heads\/factory-devin\/T\d+-j\d+$/;
 
-// Ends every factory session still alive but `keep`: the adapter holds one job
-// at a time, so any other is left from a job it no longer holds.
-export async function endStray(devin: DevinApi, log: (l: string) => void, keep: string | null = null): Promise<void> {
-  for (const s of await devin.list(FACTORY_TAG)) {
-    if (ENDED.has(s.status) || s.session_id === keep) continue;
+// Ends every session of this adapter still alive: it holds one job at a time
+// and sweeps before each, so any is left from a job it no longer holds.
+export async function endStray(devin: DevinApi, log: (l: string) => void, tag: string): Promise<void> {
+  for (const s of await devin.list(tag)) {
+    if (ENDED.has(s.status)) continue;
     await devin.end(s.session_id);
     log(`runner: Devin: ended stray session ${s.session_id} (${s.tags.filter((t) => /^[TJ]\d+$/.test(t)).join(" ")})`);
   }
@@ -253,7 +262,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: "the Devin adapter takes no review jobs", usage: null, leak: false };
   }
   const { inputs } = g;
-  const scratch = `devin/T${inputs.ticket.id}-j${g.job}`;
+  const scratch = `${SCRATCH_PREFIX}T${inputs.ticket.id}-j${g.job}`;
   const clone = join(d.workDir, "clone");
   const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
   let stage: BuildFailedStep = "clone";
@@ -268,30 +277,35 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     await git.clone();
     await git.need(start);
     if (main !== null) await git.need(main);
-    for (const ref of (await git.run(["ls-remote", "--heads", "origin", "refs/heads/devin/*"])).split("\n")) {
+    // Only names of exactly the factory's own form: Devin's own branches are his.
+    for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${SCRATCH_PREFIX}*`])).split("\n")) {
       const name = ref.split("\t")[1];
-      if (name !== undefined && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
+      if (name !== undefined && SCRATCH_REF.test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
     }
     await git.push(start, scratch, null);
     scratchMade = true;
-    await endStray(d.devin, d.log).catch(account);
+    await endStray(d.devin, d.log, adapterTag(d.config.repo.name)).catch(account);
     const ciLogs = inputs.context.cause === "ci-failed"
       ? await ciLogsText({ pulls: d.pulls, modelToken: d.apiKey, githubToken: d.githubToken, githubTokens: d.githubTokens, signal: d.signal }, inputs.context.runs, PROMPT_CI_LOG_BYTES)
       : "";
 
     stage = "model";
-    const created = await d.devin.create({
+    const created = await createSession(d, {
       prompt: promptText(inputs, scratch, ciLogs),
       title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
       repos: [inputs.repo],
-      tags: [FACTORY_TAG, `T${inputs.ticket.id}`, `J${g.job}`],
+      tags: [FACTORY_TAG, adapterTag(d.config.repo.name), `T${inputs.ticket.id}`, `J${g.job}`],
       max_acu_limit: d.maxAcu,
       structured_output_schema: OUTPUT_SCHEMA,
       structured_output_required: true,
-    }).catch(account);
+      resumable: false, // a disposable session (the API's own words)
+    });
     sessionId = created.session_id;
     say(`Devin session ${sessionId} ${created.url}`);
-    const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`])).split("\t")[0]!.trim() !== start;
+    // A failed read of the branch is the environment's, not Devin's.
+    const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
+      throw new Failed("push", e);
+    })).split("\t")[0]!.trim() !== start;
     const done = await wait(d, sessionId, say, pushed);
     ended = done.status === "exit";
     const said = done.structured_output?.["note"];
@@ -303,26 +317,32 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     if (head === start) return result(inputs, null, null, note);
     if (!(await isAncestor(git, start, head))) throw new Failed("model", "the branch's history was rewritten");
     if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", "main is not merged into the branch");
-    // Measured as the runner measures: against the start, with main merged in for a conflict.
-    await git.run(["checkout", "-q", "--detach", start]);
-    if (main !== null) await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
-    const before = await manifest(clone, keepBuild);
-    await git.run(["reset", "-q", "--hard"]);
-    await git.run(["checkout", "-q", "--detach", head]);
-    const after = await manifest(clone, keepBuild);
-    if (holdsToken(await git.run(["log", "--format=%an%n%ae%n%B", `${start}..${head}`]), d.apiKey)) {
-      throw new Failed("model", "the token is in the session's output", null, true);
+    // Measured from git, not from a tree filtered for a sandbox: Devin commits to
+    // git directly. Against the start, with main merged in for a conflict, as the
+    // runner measures: every path, mode and gitlink, every new blob's size, and
+    // every new blob, path and commit message searched for the key.
+    const base = await baseTree(git, start, main);
+    const entries = await diffRaw(git, base.tree, head);
+    const leaked = () => new Failed("model", "the token is in the session's output", null, true);
+    if (holdsToken(await git.run(["log", "--format=%an%n%ae%n%B", `${start}..${head}`]), d.apiKey)) throw leaked();
+    if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
+    if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
+    if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
+    if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+    const added = entries.filter((e) => e.status !== "D");
+    const sizes = await blobSizes(git, added.map((e) => e.newSha));
+    const bytes = sizes.reduce((n, x) => n + x, 0);
+    if (entries.length > inputs.limits.max_files || bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
+    for (const e of added) {
+      const blob = await git.run(["cat-file", "blob", e.newSha]);
+      if (holdsToken(blob, d.apiKey)) throw leaked();
+      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main)) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
     }
-    const changed = [...after].filter(([rel, e]) => before.get(rel)?.id !== e.id).map(([rel]) => rel);
-    for (const rel of changed) {
-      if (holdsToken(rel, d.apiKey) || (!after.get(rel)!.id.startsWith("link:") && holdsToken(await readFile(join(clone, rel)), d.apiKey))) {
-        throw new Failed("model", "the token is in the session's output", null, true);
-      }
+    // A conflicted file he left as git wrote it is not in the diff: read it at the head.
+    for (const path of base.conflicted) {
+      const blob = await git.run(["cat-file", "blob", `${head}:${path}`]).catch(() => "");
+      if (main !== null && holdsMarkers(blob, main)) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
     }
-    const size = changes(before, after);
-    if (size.files > inputs.limits.max_files || size.bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${size.files} files and ${size.bytes} bytes`);
-    const touched = [...changed, ...[...before.keys()].filter((rel) => !after.has(rel))];
-    if (touched.some((rel) => rel.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
 
     stage = "push";
     try {
@@ -348,9 +368,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     return { ...result(inputs, null, null, text.slice(0, NOTE_MAX)), failed_step: f.step };
   } finally {
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
-    if (sessionId !== null && !ended) {
-      await d.devin.end(sessionId).then(() => say(`ended Devin session ${sessionId}`), (e: unknown) => say(`could not end Devin session ${sessionId}: ${reasonOf(e)}`));
-    }
+    if (sessionId !== null && !ended) await endSession(d, sessionId, say);
     if (scratchMade) {
       const cleanup = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: AbortSignal.timeout(60_000), timeoutMs: 60_000 });
       await cleanup.run(["push", "-q", "origin", `:refs/heads/${scratch}`]).catch((e: unknown) => say(`could not delete ${scratch}: ${reasonOf(e)}`));
@@ -403,6 +421,89 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
     }
     await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - Date.now())), d.signal);
   }
+}
+
+const CREATE_TRIES = 3;
+const END_TRIES = 5;
+
+// A busy API (429, 5xx) is tried again; any failure to create is the
+// environment's (`clone`, never the ticket's work budget) unless the API
+// refuses the key or the account (`account`).
+async function createSession(d: DevinJobDeps, body: object): Promise<DevinSession> {
+  for (let i = 1; ; i++) {
+    try {
+      return await d.devin.create(body);
+    } catch (e) {
+      if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", e);
+      const busy = e instanceof DevinApiError && (e.status === 429 || e.status >= 500);
+      if (!busy || i >= CREATE_TRIES) throw new Failed("clone", e);
+      await sleep(d.pollMs ?? POLL_MS, d.signal);
+      if (d.signal.aborted) throw new LeaseLost();
+    }
+  }
+}
+
+// DELETE until the session is ended. A 409 is tried again; one still not
+// ended is ended by the sweep at the next job or start (endStray).
+async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<void> {
+  for (let i = 1; i <= END_TRIES; i++) {
+    try {
+      await d.devin.end(id);
+      return say(`ended Devin session ${id}`);
+    } catch (e) {
+      if (!(e instanceof DevinApiError && e.status === 409) || i === END_TRIES) {
+        return say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
+      }
+      if ((await d.devin.get(id).catch(() => null))?.status === "exit") return say(`ended Devin session ${id}`);
+      await sleep(Math.min(d.pollMs ?? POLL_MS, 5_000), new AbortController().signal);
+    }
+  }
+}
+
+const GITLINK = "160000";
+const SYMLINK = "120000";
+
+interface RawEntry {
+  oldMode: string;
+  newMode: string;
+  newSha: string;
+  status: string;
+  path: string;
+}
+
+// The tree the change is measured against: the start, or for a conflict the
+// start with main merged in and any conflict written as markers, as the runner sees it.
+async function baseTree(git: Git, start: string, main: string | null): Promise<{ tree: string; conflicted: string[] }> {
+  if (main === null) return { tree: start, conflicted: [] };
+  await git.run(["checkout", "-q", "--detach", start]);
+  await git.run(["merge", "-q", "--no-commit", "--no-ff", main]).catch(() => {});
+  const conflicted = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).split("\0").filter((p) => p !== "");
+  await git.run(["add", "-A"]);
+  const tree = (await git.run(["write-tree"])).trim();
+  await git.run(["reset", "-q", "--hard"]);
+  return { tree, conflicted };
+}
+
+async function diffRaw(git: Git, base: string, head: string): Promise<RawEntry[]> {
+  const parts = (await git.run(["-c", "core.quotePath=false", "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head])).split("\0");
+  const out: RawEntry[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [oldMode, newMode, , newSha, status] = parts[i]!.replace(/^:/, "").split(" ");
+    out.push({ oldMode: oldMode!, newMode: newMode!, newSha: newSha!, status: status!, path: parts[i + 1]! });
+  }
+  return out;
+}
+
+async function blobSizes(git: Git, shas: readonly string[]): Promise<number[]> {
+  if (shas.length === 0) return [];
+  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${shas.join("\n")}\n`);
+  return out.trim().split("\n").map((n) => Number.parseInt(n, 10));
+}
+
+// A conflict left in the tree: a `<<<<<<<` or `>>>>>>>` line of git's default
+// size, or main's label (job.ts's check, without the conflict-marker-size attribute).
+function holdsMarkers(text: string, main: string): boolean {
+  return /(?:^|\n)(?:<{7}|>{7})(?:[ \r\n]|$)/.test(text) || new RegExp(`(?:^|\\n)>+ ${main}`).test(text);
 }
 
 // His note, or his last message: bounded and scrubbed as the runner's note is,

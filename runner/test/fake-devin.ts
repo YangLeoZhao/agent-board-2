@@ -16,7 +16,9 @@ export interface Step {
   status?: string; // running by default
   detail?: string | null;
   output?: Record<string, unknown> | null;
-  push?: Record<string, string | null> | "orphan"; // files to commit on the scratch branch first
+  // What to push to the scratch branch first: files to commit, a commit not on
+  // the start, a submodule, or main merged with its conflicts committed as they are.
+  push?: Record<string, string | null> | "orphan" | "gitlink" | "merge-main";
   message?: string; // that commit's message
 }
 
@@ -38,6 +40,10 @@ export class FakeDevin {
   deleted: string[] = [];
   auth = new Set<string>();
   lastMessage = "my last message";
+  glitches: { status: number; body: string }[] = []; // answers to the next session reads, in place of the session
+  createFails: number[] = []; // statuses for the next creates
+  deleteConflicts = 0; // DELETEs answered 409 first
+  creates = 0; // create requests, failed ones included
   private step = 0;
   private readonly w: World;
 
@@ -75,6 +81,9 @@ export class FakeDevin {
     if (!u.pathname.startsWith(base)) return send(404);
     const rest = u.pathname.slice(base.length).split("/").filter((p) => p !== "");
     if (rest.length === 0 && req.method === "POST") {
+      this.creates++;
+      const fail = this.createFails.shift();
+      if (fail !== undefined) return send(fail, { title: "busy", status: fail });
       const b = JSON.parse(body) as Record<string, unknown>;
       this.created.push(b);
       const id = `devin-${this.created.length}`;
@@ -88,10 +97,19 @@ export class FakeDevin {
     }
     const s = this.sessions.get(rest[0]!);
     if (s === undefined) return send(404);
+    if (rest.length === 1 && req.method === "DELETE" && this.deleteConflicts > 0) {
+      this.deleteConflicts--;
+      return send(409, { title: "Conflict", status: 409 });
+    }
     if (rest.length === 1 && req.method === "DELETE") {
       this.deleted.push(s.session_id);
       s.status = "exit";
       return send(200, s);
+    }
+    const glitch = rest.length === 1 && req.method === "GET" ? this.glitches.shift() : undefined;
+    if (glitch !== undefined) {
+      res.writeHead(glitch.status, { "content-type": "application/json" });
+      return void res.end(glitch.body);
     }
     if (rest.length === 1 && req.method === "GET") {
       if (s.status !== "exit") this.play(s);
@@ -117,9 +135,21 @@ export class FakeDevin {
       git(this.w.seed, "checkout", "-q", "--orphan", `orphan-${this.step}`);
       this.w.commit(branch, { "src/x.ts": "rewritten\n" }, "rewritten");
     } else if (step.push !== undefined) {
-      git(this.w.seed, "fetch", "-q", "origin", `refs/heads/${branch}`);
-      git(this.w.seed, "checkout", "-q", "-B", branch, "FETCH_HEAD");
-      this.w.commit(branch, step.push, step.message ?? "Devin's commit");
+      git(this.w.seed, "fetch", "-q", "origin", `refs/heads/${branch}`, "refs/heads/main");
+      git(this.w.seed, "checkout", "-q", "-B", branch, `origin/${branch}`);
+      if (step.push === "gitlink") {
+        git(this.w.seed, "update-index", "--add", "--cacheinfo", `160000,${this.w.main_sha},vendor/lib`);
+        git(this.w.seed, "commit", "-q", "-m", "a submodule");
+        git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
+      } else if (step.push === "merge-main") {
+        try {
+          git(this.w.seed, "merge", "-q", "--no-ff", "-m", "merge main", "origin/main");
+        } catch {
+          git(this.w.seed, "add", "-A");
+          git(this.w.seed, "commit", "-q", "-m", "merge main, conflicts as they are");
+        }
+        git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
+      } else this.w.commit(branch, step.push, step.message ?? "Devin's commit");
     }
     Object.assign(s, { status: step.status ?? "running", status_detail: step.detail ?? null, structured_output: step.output ?? null });
   }
@@ -127,5 +157,5 @@ export class FakeDevin {
 
 function scratch(created: Record<string, unknown>): string {
   const tags = created.tags as string[];
-  return `devin/${tags.find((t) => t.startsWith("T"))}-j${tags.find((t) => t.startsWith("J"))!.slice(1)}`;
+  return `factory-devin/${tags.find((t) => t.startsWith("T"))}-j${tags.find((t) => t.startsWith("J"))!.slice(1)}`;
 }
