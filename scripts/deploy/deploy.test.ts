@@ -329,10 +329,11 @@ describe("deploy.sh rollout (#339)", () => {
   const OLD_COMMIT = "1".repeat(40);
   const NEW_COMMIT = "2".repeat(40);
   const SECRET_TOKEN = "super-secret-owner-token-do-not-print";
+  const SCHEMA_SQL = readFileSync(new URL("../../server/schema.sql", import.meta.url), "utf8");
   const LOCAL_CONFIG_HASH = createHash("sha256").update(readFileSync(new URL("../../factory.deploy.json", import.meta.url))).digest("hex");
   const DIFFERENT_CONFIG_HASH = "f".repeat(64);
 
-  interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased"; runner_id?: number | null; config_hash?: string }
+  interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased" | "succeeded" | "parked"; runner_id?: number | null; config_hash?: string }
   interface FakeTicket { id: number; phase: string; title: string; archived?: number }
   interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null }
   interface FakeFault { id: number; class: string; subject: string; resolved_seq: number | null }
@@ -479,29 +480,84 @@ describe("deploy.sh rollout (#339)", () => {
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/sql") {
-        const body = JSON.parse(await readBody(req) || "{}") as { sql: string; params?: unknown[] };
-        const q = body.sql;
-        let rows: unknown[] = [];
-        if (q.includes("FROM events WHERE seq = ?")) {
-          const ev = events.get(Number(body.params?.[0]));
-          rows = ev ? [ev] : [];
-        } else if (q.includes("json_extract(inputs, '$.config_hash')")) {
-          const wantHash = String(body.params?.[0] ?? "");
-          rows = state.jobs.filter((j) => j.state === "queued" && (j.config_hash ?? state.config_hash) !== wantHash);
-        } else if (q.includes("FROM jobs WHERE state IN")) {
-          rows = state.jobs.filter((j) => j.state === "queued" || j.state === "leased");
-        } else if (q.includes("FROM jobs WHERE state = 'leased'")) {
+        const body = JSON.parse(await readBody(req) || "{}") as { sql: string; params?: (string | number | null)[] };
+        if (body.sql.includes("state = 'leased'")) {
           leasedPolls++;
           state.onSqlLeasedPoll?.(leasedPolls, state);
-          rows = state.jobs.filter((j) => j.state === "leased");
-        } else if (q.includes("FROM tickets WHERE archived = 0")) {
-          const busy = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
-          rows = state.tickets.filter((t) => (t.archived ?? 0) === 0 && busy.has(t.phase));
-        } else if (q.includes("FROM schema_migrations")) {
-          rows = [{ v: state.migration }];
         }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ rows, truncated: false }));
+        const { DatabaseSync } = await import("node:sqlite");
+        const db = new DatabaseSync(":memory:");
+        try {
+          db.exec(SCHEMA_SQL);
+          for (const r of state.runners) {
+            db.prepare("INSERT INTO runners (id, name, token_hash, enabled, last_seen_at, limited, version) VALUES (?, ?, 'tok', ?, ?, ?, ?)")
+              .run(r.id, r.name, r.enabled ? 1 : 0, r.last_seen_at, r.limited ? 1 : 0, r.version);
+          }
+          const seededTickets = new Set<number>();
+          const insertTicket = (t: FakeTicket) => {
+            seededTickets.add(t.id);
+            const workPhase = ["build", "ci", "review", "owner", "queued", "merge", "merging"].includes(t.phase);
+            const jobPhase = t.phase === "build" || t.phase === "review";
+            const slotPhase = t.phase === "merge" || t.phase === "merging";
+            const matchingJob = state.jobs.find((j) => j.ticket_id === t.id)?.id ?? (jobPhase ? 9000 + t.id : null);
+            db.prepare(
+              `INSERT INTO tickets (
+                id, title, body, spec_hash, created_seq, archived, phase, phase_seq,
+                park_reason, job_id, slot, slot_seq, queued_seq, approved, approved_hash, merge_rec
+              ) VALUES (?, ?, '', 'spec', 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              t.id,
+              t.title,
+              t.archived ?? 0,
+              t.phase,
+              t.phase === "parked" ? "budget-work" : null,
+              jobPhase ? matchingJob : null,
+              slotPhase ? 1 : 0,
+              slotPhase ? 1 : null,
+              t.phase === "queued" ? 1 : null,
+              workPhase ? 1 : 0,
+              workPhase ? "spec" : null,
+              t.phase === "merged" ? "{}" : null,
+            );
+          };
+          for (const t of state.tickets) insertTicket(t);
+          for (const j of state.jobs) {
+            if (!seededTickets.has(j.ticket_id)) {
+              insertTicket({ id: j.ticket_id, phase: "idle", title: `T${j.ticket_id}` });
+            }
+            const leased = j.state === "leased";
+            const runnerId = leased ? (j.runner_id ?? state.runners[0]?.id ?? 1) : null;
+            db.prepare(
+              `INSERT INTO jobs (
+                id, ticket_id, kind, approval_no, cause, inputs, state, park_reason,
+                gen, max_gen, token, runner_id, outcome, created_seq
+              ) VALUES (?, ?, ?, 1, 'approve', ?, ?, ?, 0, 3, ?, ?, ?, 1)`,
+            ).run(
+              j.id,
+              j.ticket_id,
+              j.kind,
+              JSON.stringify({ config_hash: j.config_hash ?? state.config_hash }),
+              j.state,
+              j.state === "parked" ? "cancelled" : null,
+              leased ? 1 : null,
+              runnerId,
+              j.state === "succeeded" ? "pushed" : null,
+            );
+          }
+          for (const [evSeq, ev] of events) {
+            db.prepare("INSERT INTO events (seq, ts, kind, actor, payload, config_hash) VALUES (?, ?, 'Halted', 'owner', ?, ?)")
+              .run(evSeq, Date.now(), ev.payload, state.config_hash);
+          }
+          db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(state.migration, Date.now());
+          const rows = db.prepare(body.sql).all(...(body.params ?? []));
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ rows, truncated: false }));
+        } catch (err) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String(err) }));
+        } finally {
+          db.close();
+        }
         return;
       }
       if (req.method === "POST" && u.pathname === "/_test/deploy") {

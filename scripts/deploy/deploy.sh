@@ -283,6 +283,9 @@ EOF
           let haltNote = null;
           try { haltNote = ev[0] ? JSON.parse(ev[0].payload).note ?? null : null; } catch {}
           if (haltNote !== note) {
+            if (typeof haltNote === "string" && haltNote.startsWith("rollout ")) {
+              fail(`factory is already halted by an earlier rollout (note: ${JSON.stringify(haltNote)}); check its status and run \`scripts/factory resume\` before starting a new rollout`);
+            }
             fail(`factory is already halted by someone else (note: ${JSON.stringify(haltNote)}); will not take over or resume another halt`);
           }
           haltedByUs = 1;
@@ -307,6 +310,10 @@ EOF
               for (const j of jobs) lines.push(`  - J${j.id} (T${j.ticket_id}, ${j.kind}, ${j.state})`);
             }
             lines.push("Two ways out: wait for them to finish, or stop them (`scripts/factory stop <id>`).");
+            if (haltedByUs === 1) {
+              console.error(`deploy.sh: rollout refused (the factory remains halted; undo with \`scripts/factory resume\`): ${lines.join("\n")}`);
+              process.exit(1);
+            }
             fail(lines.join("\n"));
           }
         }
@@ -377,9 +384,10 @@ EOF
       })();
     ' || exit 1
 
-    # Post-halt check before deploying: confirm this rollout owns the halt and, on a config
-    # change, repeat the drain rule so work that arrived between preflight and halt is never stranded.
-    FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
+    # Post-halt check before deploying: confirm this rollout owns the halt, re-read the live
+    # server commit, and on a config change repeat the drain rule so work that arrived between
+    # preflight and halt is never stranded.
+    server_commit=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
       LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
@@ -395,7 +403,8 @@ EOF
       (async () => {
         const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
-        const f = (await res.json()).factory;
+        const body = await res.json();
+        const f = body.factory;
         if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
           throw new Error(`factory is not halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
         }
@@ -415,11 +424,12 @@ EOF
             throw new Error(`config_hash changed and work appeared after preflight (${parts.join(", ")})`);
           }
         }
+        process.stdout.write(typeof body.commit === "string" ? body.commit : "");
       })().catch((e) => {
         console.error(`deploy.sh: rollout stopped at step 5/9: ${e.message}; the factory remains halted`);
         process.exit(1);
       });
-    ' || exit 1
+    ') || exit 1
 
     # Step 6: Deploy the Worker (skip if server already reports HEAD).
     if [[ $server_commit == "$head" ]]; then
