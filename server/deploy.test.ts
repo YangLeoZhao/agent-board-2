@@ -261,6 +261,21 @@ describe("refused at start, by name", () => {
       await expect(run(rest)).rejects.toThrow(name === "REVIEWER_BOT_LOGIN" ? "HealthCheckConfig.botLogin must be non-empty" : `binding ${name}: missing`);
     }
   });
+
+  test("the health Worker refuses a blank variable, a FACTORY that is not a service binding, and a Secrets Store that gives no key, by name", async () => {
+    const env = {
+      FACTORY: { fetch: () => Promise.reject(new Error("not reached")) }, ...(HEALTH.vars as object),
+      REVIEWER_APP_KEY: { get: () => Promise.resolve(REVIEWER.privateKey) },
+    } as Record<string, unknown>;
+    const run = (e: Record<string, unknown>) => healthWorker.scheduled({ scheduledTime: 0 }, e as never);
+    for (const name of ["ALERTS_REPO", "ALERTS_MENTION", "REVIEWER_APP_ID", "REVIEWER_INSTALLATION_ID"]) {
+      await expect(run({ ...env, [name]: "  " })).rejects.toThrow(`binding ${name}: must be a non-empty string`);
+    }
+    await expect(run({ ...env, FACTORY: {} })).rejects.toThrow("binding FACTORY: is not a service binding ([[services]])");
+    for (const get of [() => Promise.resolve("  "), () => Promise.reject(new Error("no such secret"))]) {
+      await expect(run({ ...env, REVIEWER_APP_KEY: { get } })).rejects.toThrow("binding REVIEWER_APP_KEY: the Secrets Store gave no key");
+    }
+  });
 });
 
 test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejects quoted/truncated keys by name without printing them (#188)", async () => {
