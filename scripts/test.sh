@@ -81,16 +81,36 @@ run_changed() {
     return 0
   fi
 
+  local -a related_args=()
   for p in "${changed[@]}"; do
     if [[ $p == runner/* ]]; then
       has_runner=1
-      break
+    fi
+    # Prefix relative paths with ./ so a leading '-' is never parsed as a vitest option
+    # (vitest's cac parser drops arguments after '--' from `related`'s file list).
+    if [[ $p == /* || $p == ./* ]]; then
+      related_args+=("$p")
+    else
+      related_args+=("./$p")
     fi
   done
 
-  echo "test.sh: related (${#changed[@]} files)"
   node_modules/.bin/tsc --noEmit
-  scripts/vitest-tmp.sh related --run "${changed[@]}"
+  local rel_out="$list_dir/related.out"
+  local rel_status=0
+  scripts/vitest-tmp.sh related --run "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
+  if [[ $rel_status -ne 0 ]]; then
+    echo "test.sh: related (${#changed[@]} files)"
+    cat "$rel_out"
+    return "$rel_status"
+  fi
+  if grep -q "No affected test files found" "$rel_out"; then
+    echo "test.sh: full (${#changed[@]} files, no related tests)"
+    run_full
+    return 0
+  fi
+  echo "test.sh: related (${#changed[@]} files)"
+  cat "$rel_out"
   if [[ $has_runner -eq 1 ]]; then
     run_lima_guard
   fi
