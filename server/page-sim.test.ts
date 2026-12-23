@@ -314,3 +314,57 @@ test("status page stays equal to the owner API across a moving simulation world 
   expect(sawDone).toBe(true);
   expect(sawRefused).toBe(true);
 });
+
+// The Approve button's hash covers a ticket's lane and hard mark (#337, #368): the page draws both from the same read.
+test("each ticket shows its lane, and `hard` only when it is hard", async () => {
+  let activeHandle!: SimStepHandle;
+  const proxy = await startSimProxy(() => activeHandle);
+  onTestFinished(() => proxy.close());
+  let context: BrowserContext | undefined;
+  let stepError: unknown;
+  try {
+    await runSeed(1, {
+      steps: 0,
+      onStep: (step, handle) => onStep(step, handle).catch((e: unknown) => {
+        stepError ??= e;
+        throw e;
+      }),
+    });
+  } catch (e) {
+    throw stepError ?? e;
+  } finally {
+    await context?.close();
+  }
+
+  async function onStep(step: number, handle: SimStepHandle): Promise<void> {
+    if (step !== 0) return;
+    activeHandle = handle;
+    // An Idempotency-Key is 1 to 200 printable characters with no space (server/owner.ts): a counter, as the world's own commands use.
+    let keySeq = 0;
+    const cmd = async (path: string, body: object) => {
+      const res = await handle.ownerFetch(new Request(`http://sim${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${handle.ownerToken}`, "content-type": "application/json", "idempotency-key": `lane-${++keySeq}` },
+        body: JSON.stringify(body),
+      }));
+      expect(res.status).toBe(200);
+      return (await res.json()) as { ticket?: number };
+    };
+    // A lane is open only while an enabled runner may build it.
+    await cmd("/runners", { name: "devin-runner", token_hash: "a".repeat(64), can: ["build:devin"] });
+    const hard = String((await cmd("/tickets", { title: "on devin", body: "hard one", lane: "devin", hard: true })).ticket);
+    const plain = String((await cmd("/tickets", { title: "on factory", body: "plain one" })).ticket);
+
+    context = await browser!.newContext({ extraHTTPHeaders: { authorization: `Bearer ${handle.ownerToken}` } });
+    context.setDefaultTimeout(5_000);
+    const page = await context.newPage();
+    await page.goto(`${proxy.origin}/`, { waitUntil: "networkidle" });
+    const hardLi = page.locator(`#tickets li.ticket[data-ticket="${hard}"]`);
+    const plainLi = page.locator(`#tickets li.ticket[data-ticket="${plain}"]`);
+    await plainLi.waitFor();
+    expect(await hardLi.locator(".lane").textContent()).toBe("lane devin");
+    expect(await hardLi.locator(".hard").textContent()).toBe("hard");
+    expect(await plainLi.locator(".lane").textContent()).toBe("lane factory");
+    expect(await plainLi.locator(".hard").count()).toBe(0);
+  }
+});

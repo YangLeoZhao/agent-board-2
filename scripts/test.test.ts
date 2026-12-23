@@ -84,6 +84,40 @@ test("b", () => {
 });
 `,
   );
+  // Whole-system tests import src/a.ts and the helper server/sim/harness.ts, which a unit test
+  // imports too; src/only-sim.ts only one.test.ts imports.
+  mkdirSync(join(repo, "scripts", "e2e"), { recursive: true });
+  writeFileSync(join(repo, "server", "sim", "harness.ts"), "export const s = 1;\n");
+  writeFileSync(join(repo, "src", "only-sim.ts"), "export const o = 1;\n");
+  writeFileSync(
+    join(repo, "src", "h.test.ts"),
+    `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { s } from "../server/sim/harness.ts";
+test("h", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "test:h\\n");
+  expect(s).toBe(1);
+});
+`,
+  );
+  for (const [file, mark, extra] of [
+    ["server/sim/one.test.ts", "sim:one", 'import { h } from "../../runner/helper.ts";\nimport { o } from "../../src/only-sim.ts";\nexport const used = [h, o];\n'],
+    ["server/sim/two.test.ts", "sim:two", ""],
+    ["scripts/e2e/e.test.ts", "e2e:e", ""],
+  ] as const) {
+    writeFileSync(
+      join(repo, file),
+      `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { a } from "../../src/a.ts";
+import { s } from "../../server/sim/harness.ts";
+${extra}test("${mark}", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "${mark}\\n");
+  expect(a + s).toBe(2);
+});
+`,
+    );
+  }
   writeFileSync(join(repo, "data.json"), "{}\n");
   writeFileSync(join(repo, "runner", "helper.ts"), "export const h = 1;\n");
   for (const name of [
@@ -111,6 +145,8 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
   return repo;
 }
 
+const NOT_RUN_HERE = "test.sh: related: tests under server/sim and scripts/e2e are not run here; CI runs them";
+
 function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
@@ -132,15 +168,6 @@ describe("scripts/test.sh --changed", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: changed (0 files): nothing to run");
     expect(r.markers).toEqual([]);
-  }, 30_000);
-
-  test("only .ts changes run related mode (affected tests only, no full pass or lima guard)", () => {
-    const repo = makeScratchRepo();
-    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
-    const r = runChanged(repo);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: related (1 files)");
-    expect(r.markers).toEqual(["test:a"]);
   }, 30_000);
 
   test("a new untracked test file runs in related mode", () => {
@@ -203,6 +230,69 @@ test("new", () => {
     expect(r.markers).not.toContain("full:text-budget");
     expect(r.markers).toContain("lima:lima:runner.test.ts");
     expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
+    expect(r.markers).not.toContain("sim:one");
+  }, 30_000);
+
+  test("a change with no file under server/sim or scripts/e2e runs no test there and says so (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
+    expect(r.markers).toEqual(["test:a"]);
+  }, 30_000);
+
+  test("a changed simulation test runs with its related tests as on main (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "server", "sim", "two.test.ts"), readFileSync(join(repo, "server", "sim", "two.test.ts"), "utf8") + "// edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.markers).toEqual(["sim:two"]);
+  }, 30_000);
+
+  test("a changed simulation helper runs the simulation tests (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "server", "sim", "harness.ts"), "export const s = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:h"]);
+  }, 30_000);
+
+  test("a change outside together with a simulation file runs related as on main (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    writeFileSync(join(repo, "server", "sim", "two.test.ts"), readFileSync(join(repo, "server", "sim", "two.test.ts"), "utf8") + "// edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (2 files)");
+    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect([...r.markers].sort()).toEqual(["e2e:e", "sim:one", "sim:two", "test:a"]);
+  }, 30_000);
+
+  test("a change only whole-system tests import runs them, not the full suite (#310)", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "only-sim.ts"), "export const o = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.markers).toEqual(["sim:one"]);
+  }, 30_000);
+
+  test("a failing related test fails the run and shows vitest's output", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    const r = runChanged(repo);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain("AssertionError");
+    expect(r.markers).toEqual(["test:a"]);
   }, 30_000);
 
   test("an optional base ref compares against that commit and rejects an unknown ref", () => {
@@ -230,6 +320,8 @@ test("new", () => {
     expect(r.markers).toContain("full:aggregate");
     expect(r.markers).toContain("test:a");
     expect(r.markers).toContain("test:b");
+    expect(r.markers).toContain("sim:one");
+    expect(r.markers).toContain("e2e:e");
 
     // tsc --noEmit still catches type errors before falling back to full mode.
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
