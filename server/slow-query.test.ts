@@ -259,6 +259,22 @@ describe("timedSql (#292)", () => {
     expect(timed.peek()).toEqual({ slowest_ms: 0, statement: null, slowest_rows_read: null, rows_read_statement: null });
   });
 
+  test("a window whose calls all took 0 ms shows no statement; one with a call that took time shows it; rows read alike in both (T118)", () => {
+    let t = 0;
+    const raw = new DatabaseSync(":memory:");
+    nodeSql(raw).exec("CREATE TABLE t (x INTEGER)");
+    nodeSql(raw).exec("INSERT INTO t VALUES (1), (2)");
+    const db = timedSql(durableSql(storage(raw)), () => t);
+    const rowsRead = { slowest_rows_read: 20, rows_read_statement: "SELECT x FROM t" };
+    db.exec("SELECT count(*) FROM t WHERE x = ?", [1]);
+    db.exec("SELECT x FROM t");
+    expect(db.take()).toEqual({ slowest_ms: 0, statement: null, ...rowsRead });
+    const tick = timedSql(durableSql(storage(raw)), () => (t += 5));
+    tick.exec("SELECT count(*) FROM t WHERE x = ?", [1]);
+    tick.exec("SELECT x FROM t");
+    expect(tick.take()).toEqual({ slowest_ms: 5, statement: "SELECT count(*) FROM t WHERE x = ?", ...rowsRead });
+  });
+
   test("the statement text: literals become ?, spaces collapse, cut to STATEMENT_MAX", () => {
     expect(statementText("SELECT *\n  FROM runners WHERE token_hash = 'secret''s' AND id = 42 AND x > 1.5")).toBe("SELECT * FROM runners WHERE token_hash = ? AND id = ? AND x > ?");
     expect(statementText("SELECT t2.a FROM t2")).toBe("SELECT t2.a FROM t2");
