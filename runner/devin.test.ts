@@ -366,6 +366,26 @@ for (const [name, fails, step, note] of [
   });
 }
 
+test("a lost create answer and refused reads: the limited adapter's probe ends the stray session", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working" }]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.createDrops = 1;
+  // The reconciliation read, the job's own sweep, and the first probe.
+  s.devin.failListsAfterCreate = [403, 403, 403];
+  s.w.grant("build", {});
+  const passed = "runner: the model account passed its probe: no longer limited";
+  await run(s, () => s.w.log.includes(passed));
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account" });
+  expect(s.w.log).toContain("runner: J40: could not look for this job's Devin session; the sweep at the next job, start or probe ends it");
+  expect(s.w.log).toContain("runner: the model account failed its probe: limited");
+  expect(s.devin.failListsAfterCreate).toEqual([]);
+  expect(s.devin.creates).toBe(1);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  const ended = s.w.log.indexOf("runner: Devin: ended stray session devin-1 (T12 J40)");
+  expect(ended).toBeGreaterThanOrEqual(0);
+  expect(ended).toBeLessThan(s.w.log.indexOf(passed));
+});
+
 test("a created session not yet visible to the first read is found by the re-read before the repeat create", { timeout: T }, async () => {
   const s = await stand([{ detail: "working", push: { "src/b.ts": "b\n" } }, finished()]);
   s.devin.createDrops = 1;
