@@ -178,7 +178,7 @@ export function timedSql(inner: Sql, now: () => number): TimedSql {
   const shown = (r: Rec) => r.label ?? (r.query === null ? null : statementText(r.query));
   const calls = ({ ms, rows }: Costliest): DbCalls => ({
     slowest_ms: Math.max(ms.n, 0),
-    statement: shown(ms),
+    statement: ms.n > 0 ? shown(ms) : null, // at 0 ms (Cloudflare's clock stands still) it is only the first call
     slowest_rows_read: rows.query === null ? null : rows.n,
     rows_read_statement: shown(rows),
   });
