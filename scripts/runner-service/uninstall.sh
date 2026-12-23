@@ -10,6 +10,7 @@
 # expires and the server gives the job to the next runner (design §6.3).
 set -euo pipefail
 LABEL=com.agentboard2.runner
+[[ ${1-} == --devin ]] && LABEL=com.agentboard2.devin # the Devin adapter (install.sh --devin)
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 [[ $EUID -eq 0 ]] || { echo "uninstall.sh: run it with sudo" >&2; exit 1; }
 launchctl bootout "system/$LABEL" 2>/dev/null || echo "uninstall.sh: $LABEL was not loaded"

@@ -1,0 +1,125 @@
+// The Devin adapter: a worker registered with `build:devin` only (issue #338).
+// It leases, heartbeats and reports through the runner's own loop (main.ts
+// leaseOnce) and drives one Devin session per job (devin.ts). Usage:
+//   node runner/devin-main.ts devin.json
+// devin.json: {server, credential_file, key_file, settings_file, work_dir,
+// github_api, git_url, factory_config, devin_api ("https://api.devin.ai")}.
+// key_file holds the Devin API key: a regular file of the adapter's user,
+// mode 600, read once at start and never from the environment or a flag.
+// settings_file: {"org_id": "org-...", "max_acu_limit": n}.
+// After a job fails as `account` the adapter is limited, as the runner is; its
+// probe is one read of the sessions list, which passes once the API takes the key.
+
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseConfig } from "../core/config.ts";
+import { holdsToken, readToken } from "./account.ts";
+import { DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
+import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
+import { leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
+import { HttpServer } from "./server.ts";
+
+const KEYS = ["server", "credential_file", "key_file", "settings_file", "work_dir", "github_api", "git_url", "factory_config", "devin_api"] as const;
+type AdapterConfig = Record<(typeof KEYS)[number], string>;
+
+export const KEY_IN_LOG = "runner: a log line held the Devin API key; it is not written";
+
+export interface Adapter {
+  deps: LeaseDeps;
+  worker: Worker;
+}
+
+export async function main(
+  args: readonly string[],
+  os: Os,
+  stop: AbortSignal,
+  log: (line: string) => void = (l) => console.log(l),
+  pollMs?: number,
+): Promise<number> {
+  let a: Adapter;
+  try {
+    a = await start(args, log, pollMs);
+  } catch (e) {
+    log(`devin: refusing to start: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+  const awake = await os.keepAwake(process.pid);
+  try {
+    while (!stop.aborted) await leaseOnce(a.deps, a.worker, stop);
+  } finally {
+    awake.stop();
+  }
+  return 0;
+}
+
+export async function start(args: readonly string[], rawLog: (l: string) => void, pollMs?: number): Promise<Adapter> {
+  if (args.length !== 1) throw new Error("usage: devin-main.ts <devin.json>");
+  const c = adapterConfig(JSON.parse(await readFile(args[0]!, "utf8")));
+  const apiKey = await readToken(c.key_file, process.getuid!(), "key_file");
+  // Every line is searched for the key before it is written.
+  const log = (l: string) => rawLog(holdsToken(l, apiKey) ? KEY_IN_LOG : l);
+  const settings = parseSettings(JSON.parse(await readFile(c.settings_file, "utf8")));
+  const rawConfig = await readFile(c.factory_config, "utf8");
+  const parsed = parseConfig(JSON.parse(rawConfig));
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const config = parsed.config;
+  const credential = (await readFile(c.credential_file, "utf8")).trim();
+  if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
+  const devin = new DevinApi(c.devin_api, settings.org_id, apiKey);
+  // Before any lease: an adapter killed mid-job left its session running.
+  await endStray(devin, log).catch((e: unknown) => {
+    if (e instanceof DevinApiError && (e.status === 401 || e.status === 403)) throw new Error(`the Devin API refused the key (${e.status})`);
+    log(`devin: could not look for stray sessions: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
+  const deps: LeaseDeps = {
+    server: new HttpServer(c.server, credential, config),
+    config,
+    configHash: createHash("sha256").update(rawConfig).digest("hex"),
+    log,
+    version,
+  };
+  const worker: Worker = {
+    run: ({ grant, githubToken, githubTokens, signal }) => runDevinJob({
+      grant, config, devin, apiKey, maxAcu: settings.max_acu_limit,
+      workDir: join(c.work_dir, `job-${grant.job}-${grant.token}`),
+      gitUrl: c.git_url.replace("{repo}", grant.inputs.repo),
+      githubToken, githubTokens,
+      pulls: new GitHubPulls(c.github_api, grant.inputs.repo, config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
+      signal, log, ...(pollMs === undefined ? {} : { pollMs }),
+    }),
+    probe: () => devin.list("factory").then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
+  };
+  log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}`);
+  return { deps, worker };
+}
+
+function adapterConfig(v: unknown): AdapterConfig {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const bad = [
+    ...KEYS.filter((k) => typeof o[k] !== "string" || o[k] === "").map((k) => `${k}: must be a non-empty string`),
+    ...Object.keys(o).filter((k) => !(KEYS as readonly string[]).includes(k)).map((k) => `${k}: unknown key`),
+  ];
+  if (bad.length > 0) throw new Error(`devin config: ${bad.join("; ")}`);
+  return o as AdapterConfig;
+}
+
+export function parseSettings(v: unknown): { org_id: string; max_acu_limit: number } {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const bad = [
+    ...(typeof o.org_id === "string" && /^org-[A-Za-z0-9_-]+$/.test(o.org_id) ? [] : ["org_id: must be the organization id, org-..."]),
+    ...(Number.isSafeInteger(o.max_acu_limit) && (o.max_acu_limit as number) > 0 ? [] : ["max_acu_limit: must be a positive integer"]),
+    ...Object.keys(o).filter((k) => k !== "org_id" && k !== "max_acu_limit").map((k) => `${k}: unknown key`),
+  ];
+  if (bad.length > 0) throw new Error(`settings_file: ${bad.join("; ")}`);
+  return o as { org_id: string; max_acu_limit: number };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { mac } = await import("./mac.ts");
+  const stop = new AbortController();
+  for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => stop.abort());
+  process.exitCode = await main(process.argv.slice(2), mac, stop.signal);
+}

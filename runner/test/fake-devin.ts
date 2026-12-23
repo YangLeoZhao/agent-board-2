@@ -1,0 +1,131 @@
+// A fake of Devin's v3 sessions API for the adapter's tests (runner/devin.ts):
+// the calls the adapter makes, answered from a script. Each GET of the session
+// plays the next step of `plan` (the last one repeats); a step may first push
+// to the scratch branch as Devin would. No test reaches the real API.
+
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { onTestFinished } from "vitest";
+import { git, type World } from "./world.ts";
+
+export const ORG = "org-test";
+// Shaped like a real key so the searches have something to find; it opens nothing.
+export const KEY = "cog_fake0000test0000key0000for0000tests0000";
+
+export interface Step {
+  status?: string; // running by default
+  detail?: string | null;
+  output?: Record<string, unknown> | null;
+  push?: Record<string, string | null> | "orphan"; // files to commit on the scratch branch first
+  message?: string; // that commit's message
+}
+
+export interface Session {
+  session_id: string;
+  status: string;
+  status_detail: string | null;
+  tags: string[];
+  structured_output: Record<string, unknown> | null;
+}
+
+export class FakeDevin {
+  url = "";
+  plan: Step[] = [{ detail: "finished", output: { outcome: "no-change", note: "Nothing to do." } }];
+  sessions = new Map<string, Session>();
+  created: Record<string, unknown>[] = [];
+  scratchAtCreate: (string | null)[] = [];
+  messages: string[] = [];
+  deleted: string[] = [];
+  auth = new Set<string>();
+  lastMessage = "my last message";
+  private step = 0;
+  private readonly w: World;
+
+  constructor(w: World) {
+    this.w = w;
+  }
+
+  async serve(): Promise<void> {
+    const server = createServer((req, res) => void this.handle(req, res));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    server.unref();
+    this.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    onTestFinished(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+  }
+
+  // A session left by an earlier run of the adapter.
+  leftOver(id: string, status: string, tags: string[]): void {
+    this.sessions.set(id, { session_id: id, status, status_detail: null, tags, structured_output: null });
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    this.auth.add(req.headers.authorization ?? "");
+    const send = (status: number, v?: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(v ?? {}));
+    };
+    if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, { title: "Unauthorized", status: 401 });
+    const u = new URL(req.url ?? "/", this.url);
+    const base = `/v3/organizations/${ORG}/sessions`;
+    if (!u.pathname.startsWith(base)) return send(404);
+    const rest = u.pathname.slice(base.length).split("/").filter((p) => p !== "");
+    if (rest.length === 0 && req.method === "POST") {
+      const b = JSON.parse(body) as Record<string, unknown>;
+      this.created.push(b);
+      const id = `devin-${this.created.length}`;
+      this.scratchAtCreate.push(this.w.head(scratch(b)));
+      this.sessions.set(id, { session_id: id, status: "new", status_detail: null, tags: b.tags as string[], structured_output: null });
+      return send(200, { ...this.sessions.get(id), url: `https://app.devin.ai/sessions/${id}` });
+    }
+    if (rest.length === 0 && req.method === "GET") {
+      const tag = u.searchParams.get("tags");
+      return send(200, { items: [...this.sessions.values()].filter((s) => tag === null || s.tags.includes(tag)), has_next_page: false, end_cursor: null });
+    }
+    const s = this.sessions.get(rest[0]!);
+    if (s === undefined) return send(404);
+    if (rest.length === 1 && req.method === "DELETE") {
+      this.deleted.push(s.session_id);
+      s.status = "exit";
+      return send(200, s);
+    }
+    if (rest.length === 1 && req.method === "GET") {
+      if (s.status !== "exit") this.play(s);
+      return send(200, s);
+    }
+    if (rest[1] === "messages" && req.method === "POST") {
+      this.messages.push((JSON.parse(body) as { message: string }).message);
+      return send(200, s);
+    }
+    if (rest[1] === "messages" && req.method === "GET") {
+      return send(200, { items: [{ event_id: "e1", source: "user", message: "the prompt", created_at: 1 }, { event_id: "e2", source: "devin", message: this.lastMessage, created_at: 2 }], has_next_page: false });
+    }
+    send(404);
+  }
+
+  private play(s: Session): void {
+    const step = this.plan[Math.min(this.step, this.plan.length - 1)]!;
+    const fresh = this.step++ < this.plan.length;
+    const branch = scratch(this.created.at(-1)!);
+    if (!fresh) {
+      // a step played again pushes nothing more
+    } else if (step.push === "orphan") {
+      git(this.w.seed, "checkout", "-q", "--orphan", `orphan-${this.step}`);
+      this.w.commit(branch, { "src/x.ts": "rewritten\n" }, "rewritten");
+    } else if (step.push !== undefined) {
+      git(this.w.seed, "fetch", "-q", "origin", `refs/heads/${branch}`);
+      git(this.w.seed, "checkout", "-q", "-B", branch, "FETCH_HEAD");
+      this.w.commit(branch, step.push, step.message ?? "Devin's commit");
+    }
+    Object.assign(s, { status: step.status ?? "running", status_detail: step.detail ?? null, structured_output: step.output ?? null });
+  }
+}
+
+function scratch(created: Record<string, unknown>): string {
+  const tags = created.tags as string[];
+  return `devin/${tags.find((t) => t.startsWith("T"))}-j${tags.find((t) => t.startsWith("J"))!.slice(1)}`;
+}

@@ -16,7 +16,10 @@
 # You should see, last: "install.sh: com.agentboard2.runner is running (pid N)" and the
 # log's last lines, from /Library/Logs/agentboard2/runner.log. If it stops, it prints one line starting "install.sh:"; paste it back.
 # Running it again reinstalls (a new commit, say). scripts/runner-service/uninstall.sh
-# removes the job.
+# removes the job. With --devin it installs the Devin adapter instead (com.agentboard2.devin,
+# runner/devin-main.ts) from its own copy of the commit, with ~RUNNER_USER/.factory/devin.json
+# naming devin-credential and devin-api-key (each mode 600) and devin-settings.json; its log
+# is /Library/Logs/agentboard2-devin/runner.log.
 set -euo pipefail
 LABEL=com.agentboard2.runner
 V1=com.agentboard.runner
@@ -26,11 +29,12 @@ RUNNER_USER=${RUNNER_USER:-fafactoryctory}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "install.sh: $*" >&2; exit 1; }
 
-server=
+server= devin=
 while [[ $# -gt 0 ]]; do
   case $1 in
     --server) server=${2:?--server needs a URL}; shift 2 ;;
-    *) die "unknown argument $1 (usage: install.sh [--server URL])" ;;
+    --devin) devin=1; LABEL=com.agentboard2.devin; PLIST=/Library/LaunchDaemons/$LABEL.plist; shift ;;
+    *) die "unknown argument $1 (usage: install.sh [--devin] [--server URL])" ;;
   esac
 done
 
@@ -52,6 +56,10 @@ HOME_DIR=$(dscl . -read "/Users/$RUNNER_USER" NFSHomeDirectory | awk '{print $2}
 FACTORY=$HOME_DIR/.factory
 REPO=$HOME_DIR/agent-board-2
 RUNNER_JSON=$FACTORY/runner.json
+WORKER=runner SECRETS="credential_file token_file"
+if [[ -n $devin ]]; then
+  REPO=$HOME_DIR/agent-board-2-devin RUNNER_JSON=$FACTORY/devin.json WORKER=devin SECRETS="credential_file key_file" LOG_DIR=$LOG_DIR-devin
+fi
 # Root runs nothing the runner's user can change: node comes from Homebrew's fixed paths and
 # must not be that user's, the plist is rendered from your checkout as you, and every file in
 # the runner's home is written, moved or read as the runner's user.
@@ -69,6 +77,15 @@ private() {
 
 as_user mkdir -p "$FACTORY" "$FACTORY/work"
 as_user chmod 700 "$FACTORY"
+if [[ -n $devin ]] && ! as_user test -f "$RUNNER_JSON"; then
+  [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
+  as_user tee "$RUNNER_JSON" >/dev/null <<JSON
+{"server": "$server", "credential_file": "$FACTORY/devin-credential", "key_file": "$FACTORY/devin-api-key",
+ "settings_file": "$FACTORY/devin-settings.json", "work_dir": "$FACTORY/work-devin", "github_api": "https://api.github.com",
+ "git_url": "https://github.com/{repo}.git", "factory_config": "$REPO/factory.deploy.json", "devin_api": "https://api.devin.ai"}
+JSON
+  as_user chmod 600 "$RUNNER_JSON"
+fi
 if ! as_user test -f "$RUNNER_JSON"; then
   [[ $server =~ ^https://[^/]+$ ]] || die "$RUNNER_JSON does not exist yet: give --server https://<the Worker's host>"
   as_user tee "$RUNNER_JSON" >/dev/null <<JSON
@@ -78,7 +95,7 @@ if ! as_user test -f "$RUNNER_JSON"; then
 JSON
   as_user chmod 600 "$RUNNER_JSON"
 fi
-for key in credential_file token_file; do
+for key in $SECRETS; do
   private "$(as_user "$NODE" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? "")' "$RUNNER_JSON" "$key")" "runner.json's $key"
 done
 
@@ -97,7 +114,7 @@ echo "install.sh: $REPO is commit $commit"
 
 tmp=$(mktemp)
 as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR" --node "$NODE" --repo "$REPO" \
-  --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
+  --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" --worker "$WORKER" >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
 rm -f "$tmp"

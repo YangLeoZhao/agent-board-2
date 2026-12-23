@@ -118,6 +118,10 @@ const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] 
   [/^(the lease has no [a-z_]+)$/, (m) => m],
   [/^prompt .* is outside the factory$/, () => "prompt is outside the factory"],
   [/^prompt .* does not match its hash$/, () => "prompt does not match its hash"],
+  // the Devin adapter (runner/devin.ts)
+  [/^(Devin asked a question|timed out|the Devin session ended in error|the Devin session is gone|Devin suspended the session: [a-z_]+)$/, (m) => m],
+  [/^(the branch's history was rewritten|main is not merged into the branch|the change touches \.github\/workflows\/)$/, (m) => m],
+  [/^(Devin (?:GET|POST|DELETE) [a-z/{}]+: \d{3})$/, (m) => m],
   // GitHub API (runner/git.ts)
   [/^(GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3})$/, (m) => m],
   [/^(GitHub: a pull request without a number)$/, (m) => m],
@@ -127,27 +131,32 @@ function jobSecrets(d: JobDeps): string[] {
   return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
 }
 
-function classifyStepCause(e: StepFailed): string {
-  const raw = e.rawCause instanceof Error ? e.rawCause.message : String(e.rawCause);
+function classifyStepCause(step: BuildFailedStep, rawCause: unknown): string {
+  const raw = rawCause instanceof Error ? rawCause.message : String(rawCause);
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
   for (const [pattern, format] of FIXED_STEP_PATTERNS) {
     const match = pattern.exec(oneLine);
     if (match !== null) {
-      return `${e.step}: ${format(...match.slice(1))}`;
+      return `${step}: ${format(...match.slice(1))}`;
     }
   }
 
-  const code = e.rawCause instanceof Error && "code" in e.rawCause && typeof e.rawCause.code === "string"
-    ? e.rawCause.code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)
+  const code = rawCause instanceof Error && "code" in rawCause && typeof rawCause.code === "string"
+    ? rawCause.code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)
     : "";
-  return code !== "" ? `${e.step}: step error (${code})` : `${e.step}: step error`;
+  return code !== "" ? `${step}: step error (${code})` : `${step}: step error`;
+}
+
+// The one-line reason of a failed step: a fixed shape, never free text, with
+// every secret scrubbed; `token` is the one that must not appear at all.
+export function stepReason(step: BuildFailedStep, cause: unknown, secrets: readonly string[], token: string): string {
+  const cleaned = scrubSecrets(classifyStepCause(step, cause), secrets);
+  return holdsToken(cleaned, token) ? `${step}: [redacted]` : cleaned;
 }
 
 function formatStepReason(d: JobDeps, e: StepFailed): string {
-  const classified = classifyStepCause(e);
-  const cleaned = scrubSecrets(classified, jobSecrets(d));
-  return holdsToken(cleaned, d.modelToken) ? `${e.step}: [redacted]` : cleaned;
+  return stepReason(e.step, e.rawCause, jobSecrets(d), d.modelToken);
 }
 
 function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome | null {
@@ -565,7 +574,7 @@ function ticketText(inputs: JobInputs): string {
   return `# T${inputs.ticket.id}: ${inputs.ticket.title}\n\n${inputs.ticket.body}\n`;
 }
 
-function firstLine(s: string): string {
+export function firstLine(s: string): string {
   return s.split("\n")[0]!.trim();
 }
 

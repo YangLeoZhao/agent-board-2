@@ -10,7 +10,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>{{NODE}}</string>
-    <string>{{REPO}}/runner/main.ts</string>
+    <string>{{REPO}}/{{PROGRAM}}</string>
     <string>{{RUNNER_JSON}}</string>
   </array>
   <key>WorkingDirectory</key>
