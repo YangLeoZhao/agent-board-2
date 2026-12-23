@@ -1539,6 +1539,30 @@ describe("lanes and capabilities (#337)", () => {
     expect(ownerRefusal(e, run.ticket(t), openLanes(Object.values(run.state.runners)))).toBe("lane");
   });
 
+  test("an idle runner holding only build:devin is refused a factory build and a review (#337)", () => {
+    const run = new Run();
+    expect(run.send("RunnerRegistered", { name: "devin", token_hash: hash(4), can: ["build:devin"] }).rejected).toBeNull();
+    const devin = Object.values(run.state.runners).find((r) => r.name === "devin")!.id;
+    const grant = (t: number) => run.send("LeaseGranted", {
+      job: run.ticket(t).job_id!, runner: devin, token: run.state.factory.next_token, head_at_lease: run.ticket(t).head_sha, main_sha: run.state.factory.main_sha,
+    });
+    const build = run.create();
+    run.approve(build);
+    expect(grant(build).rejected).toBe("not-enabled");
+    const review = run.create("B");
+    run.approve(review);
+    run.lease(review);
+    run.push(review, sha("rv"));
+    run.ci(review, "pass", [1]);
+    expect(run.jobOf(review).kind).toBe("review");
+    expect(grant(review).rejected).toBe("not-enabled");
+    // The same runner takes a devin build.
+    expect(run.send("TicketCreated", { title: "D", body: "b", lane: "devin" }).rejected).toBeNull();
+    const d = run.state.next.ticket - 1;
+    run.approve(d);
+    expect(grant(d).rejected).toBeNull();
+  });
+
   test("capabilities: at least one, each once, each review or build:<lane>", () => {
     const run = new Run();
     for (const can of [[], ["review", "review"], ["build"], ["build:Devin"], ["deploy"]])

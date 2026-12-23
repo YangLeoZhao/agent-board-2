@@ -15,7 +15,7 @@ import { DEFAULT_CAN, DEFAULT_LANE, CAPABILITY, LANE, LEAK_NOTE } from "./types.
 import type {
   Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
   FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
-  Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
+  Capability, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
 } from "./types.ts";
 
 // ---------------------------------------------------------------- shapes
@@ -51,7 +51,7 @@ export interface Snapshot {
 // One applied spec action, with the rows around it, for the tests that hold step to the reducers.
 export type Applied =
   | { readonly spec: "Ticket"; readonly action: TicketAction; readonly args: readonly TicketArg[]; readonly ticket: TicketId | null; readonly before: Snapshot; readonly after: Snapshot }
-  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly runnerPaused: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
+  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly runnerPaused: boolean; readonly runnerCan: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
 
 export interface StepResult {
   readonly state: State;
@@ -84,6 +84,12 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // forms cannot meet: the first has a raw newline, JSON text has none.
 export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE): Hash {
   return createHash("sha256").update(lane === DEFAULT_LANE ? `${title}\n${body}` : JSON.stringify([title, body, lane])).digest("hex");
+}
+
+// A review needs `review`; a build needs `build:<the ticket's lane>` (#337).
+export const needs = (job: Pick<JobRow, "kind">, t: Pick<TicketRow, "lane">): Capability => (job.kind === "review" ? "review" : `build:${t.lane}`);
+export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind">, t: Pick<TicketRow, "lane">): boolean {
+  return r.can.includes(needs(job, t));
 }
 
 // The lanes some enabled runner may build (#337): a ticket goes only to one of them.
@@ -218,16 +224,20 @@ export function isSealedLeak(r: BuildResult | ReviewResult): boolean {
 }
 
 // The Lease state of one job. `runner` is the runner the action names, if any;
-// `runnerBusy` says it holds another job; `runnerPaused` says it has an unacked pausing fault.
+// `runnerBusy` says it holds another job; `runnerPaused` says it has an unacked pausing fault;
+// `runnerCan` says it may take this job (mayTake). Every job is Picky; its holder is a Picker.
 export function leaseAbstract(
-  job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean, runnerPaused = false,
+  job: JobRow, f: FactoryRow, runner: RunnerId | null, runnerBusy: boolean, runnerPaused = false, runnerCan = true,
 ): { k: L.LeaseConst; s: L.LeaseState; j: L.Job } {
   const j = jobName(job.id);
   const ids = [...new Set([job.runner_id, runner].filter((r): r is RunnerId => r !== null))];
   const held = (r: RunnerId) => job.state === "leased" && job.runner_id === r;
   return {
     j,
-    k: { jobs: [j], runners: ids.map(runnerName), maxGen: job.max_gen, fenced: true },
+    k: {
+      jobs: [j], runners: ids.map(runnerName), maxGen: job.max_gen, fenced: true,
+      picky: [j], picker: ids.filter((r) => r !== runner || runnerCan).map(runnerName),
+    },
     s: {
       st: { [j]: job.state },
       gen: { [j]: job.gen },
@@ -404,7 +414,8 @@ class Ctx {
     const j0 = this.job(id);
     const busy = runner !== null && Object.values(this.jobs).some((j) => j.state === "leased" && j.runner_id === runner && j.id !== id);
     const paused = runner !== null && isRunnerPaused(this.faults, runner);
-    const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy, paused);
+    const can = runner === null || mayTake(this.runners[runner]!, j0, this.ticket(j0.ticket_id));
+    const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy, paused, can);
     const s1 = callLease(action, k, s, name, runner, msg);
     if (s1 === null) return false;
     const before = { factory: this.factory, ticket: null, job: j0 };
@@ -428,7 +439,7 @@ class Ctx {
     if (st === "parked" && j0.state !== "parked") j = { ...j, park_reason: action === "Cancel" ? "cancelled" : "budget-env" };
     if ((st === "parked" || st === "succeeded") && j0.settled_seq === null) j = { ...j, settled_seq: this.e.seq };
     this.jobs[id] = j;
-    this.trace.push({ spec: "Lease", action, runner, runnerBusy: busy, runnerPaused: paused, out: msg?.out ?? null, tok: msg?.tok ?? null, job: id, before, after: { factory: this.factory, ticket: null, job: j } });
+    this.trace.push({ spec: "Lease", action, runner, runnerBusy: busy, runnerPaused: paused, runnerCan: can, out: msg?.out ?? null, tok: msg?.tok ?? null, job: id, before, after: { factory: this.factory, ticket: null, job: j } });
     this.actions.push(action);
     return true;
   }

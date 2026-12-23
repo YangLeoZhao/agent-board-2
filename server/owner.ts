@@ -6,7 +6,7 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
 import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
-import { CAPABILITY, DEFAULT_CAN, LANE } from "../core/types.ts";
+import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -54,11 +54,6 @@ interface Command {
 const none = shaped({});
 const lane: Check = (v) => typeof v === "string" && LANE.test(v);
 const can: Check = (v) => list((x) => typeof x === "string" && CAPABILITY.test(x))(v) && (v as unknown[]).length > 0 && new Set(v as unknown[]).size === (v as unknown[]).length;
-// Until the lease rule enforces capabilities (#337, part b), a runner may hold only the default ones:
-// no recorded restriction may look as if it were in force.
-const NOT_ENFORCED = `capabilities are not enforced yet (#337): a runner may only be given ${DEFAULT_CAN.join(", ")}`;
-const defaultCan = (b: Record<string, unknown>) =>
-  b.can === undefined || ((b.can as string[]).length === DEFAULT_CAN.length && DEFAULT_CAN.every((c) => (b.can as string[]).includes(c))) ? null : NOT_ENFORCED;
 // An optional field goes into the event only when it was sent.
 const opt = (b: Record<string, unknown>, k: string) => (b[k] === undefined ? {} : { [k]: b[k] });
 const COMMANDS: readonly Command[] = [
@@ -80,7 +75,7 @@ const COMMANDS: readonly Command[] = [
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
   { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
-    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }), refuse: defaultCan },
+    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];

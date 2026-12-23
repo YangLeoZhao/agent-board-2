@@ -5,6 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
+import { mayTake, needs } from "../core/step.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
@@ -146,14 +147,25 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   "wait-approve": waiting("hold", (t) => t.wait_approve_s),
+  // A queued job no runner that may take it was seen for (#337): it names the capability missing. One
+  // alert for the factory, as before lanes, so that with every runner able to take every job nothing moves.
   "no-runner": {
     raise: (v, now, timers) => {
       const window = timers.no_runner_s * 1000;
-      if (v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at > now - window)) return [];
-      const job = v.jobs.find((j) => j.state === "queued" && now - v.ts(j.created_seq) >= window);
-      return job === undefined ? [] : factory({ job: job.id });
+      const seen = v.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - window);
+      for (const j of v.jobs) {
+        const t = v.tickets.find((x) => x.id === j.ticket_id);
+        if (j.state !== "queued" || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) continue;
+        return factory({ job: j.id, needs: needs(j, t) });
+      }
+      return [];
     },
-    ended: (f, v) => v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq)),
+    // Ended by a runner seen since the raise that may take its job; once that job left the queue, by any.
+    ended: (f, v) => {
+      const j = v.jobs.find((x) => x.id === f.detail.job && x.state === "queued");
+      const t = v.tickets.find((x) => x.id === j?.ticket_id);
+      return v.runners.some((r) => r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (j === undefined || t === undefined || mayTake(r, j, t)));
+    },
   },
   "model-account": {
     raise: (v) =>
