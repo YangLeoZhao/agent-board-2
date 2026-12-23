@@ -340,7 +340,9 @@ export class Factory {
   private expireLeases(): void {
     const now = this.now();
     for (const j of Object.values(byId<JobRow>(this.x.db, "jobs", "state = 'leased'"))) {
-      if (now >= deadline(j)) this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
+      if (now < deadline(j)) continue;
+      this.offer("LeaseExpired", { job: j.id, token: j.token! }, j.ticket_id);
+      this.trip(); // each expiry that parks is weighed for its own runner before the next is offered (#337)
     }
   }
 

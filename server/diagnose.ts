@@ -338,13 +338,16 @@ export interface FailedPark {
 // Only parks from when migration 6 was applied on count (`TRIPWIRE_FROM`, inclusive: an expiry offered as the object starts shares its millisecond): an incident from before the tripwire
 // existed does not pause a runner on the deploy. A new database records every migration at its creation.
 export const TRIPWIRE_FROM = "SELECT applied_at FROM schema_migrations WHERE version = 6";
+// The parks read at most per walk, other runners' included: the walk is bounded, and a runner whose previous park
+// lies further back than this many parks of the factory starts a new streak.
+export const PARKS_READ = 20;
 
 export function failedParks(db: Sql, n: number): FailedPark[] {
   const applied = db.exec(TRIPWIRE_FROM)[0]?.applied_at;
   const from = typeof applied === "number" ? applied : 0;
   const out: FailedPark[] = [];
   let before = Number.MAX_SAFE_INTEGER; // the next park read is older than this
-  while (out.length < n) {
+  for (let read = 0; out.length < n && read < PARKS_READ; read++) {
     const seen = out.map((p) => p.ticket);
     const not = seen.length === 0 ? "" : ` AND ticket_id NOT IN (${seen.map(() => "?").join(", ")})`;
     const r = db.exec(
@@ -365,7 +368,6 @@ export function failedParks(db: Sql, n: number): FailedPark[] {
     const runner = typeof found === "number" ? found : null;
     const first = out[0];
     if (first !== undefined) {
-      if (first.runner === null) break;
       // That runner's success since this park (a success settles with its report, which names the runner).
       const built = db.exec(
         `SELECT 1 FROM jobs WHERE ${BUILT} AND settled_seq > ? AND settled_seq < ? AND EXISTS (SELECT 1 FROM events WHERE seq = jobs.settled_seq AND kind = 'JobReported' AND json_extract(payload, '$.runner') = ?) LIMIT 1`,

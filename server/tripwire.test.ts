@@ -219,7 +219,7 @@ describe("the builds-failing tripwire", () => {
     const t = await w.create();
     await w.approve(t);
     await w.lease(t);
-    await w.push(t); // a build that pushed: only parks after it count
+    await w.push(t); // a build that pushed; the streak below is runner 2's, so `a` (runner 1's park) never counts in it
     await w.ciPass(t);
     const b = await parkEnv(w, 2);
     expect(open(w)).toEqual([]);
@@ -282,6 +282,24 @@ describe("the builds-failing tripwire", () => {
     await parkEnv(w2, 1); // runner 1 built between its two parks
     await w2.alarm();
     expect(open(w2)).toEqual([]);
+  });
+
+  test("two parks in one sweep are each weighed for their own runner: runner 1's second park pauses it (#337)", async () => {
+    const { w } = await world();
+    const t1 = await parkEnv(w, 1);
+    const t2 = await w.create();
+    const t3 = await w.create();
+    await w.approve(t2);
+    await w.approve(t3); // runner 2's job id is the higher
+    for (let i = 0; w.ticket(t2).phase === "build" && w.ticket(t3).phase === "build" && i < 10; i++) {
+      await w.lease(t2, 1);
+      await w.lease(t3, 2);
+      w.clock.advance(ENV.config.timers.lease_ttl_s * 1000 + 1);
+      await w.alarm();
+    }
+    expect([w.ticket(t2).park_reason, w.ticket(t3).park_reason]).toEqual(["budget-env", "budget-env"]);
+    await w.alarm();
+    expect(open(w).map((f) => [f.subject, (f.detail.tickets as { ticket: number }[]).map((x) => x.ticket)])).toEqual([["R1", [t1, t2]]]);
   });
 
   test("a ticket stopped or archived after it parked still counts", async () => {

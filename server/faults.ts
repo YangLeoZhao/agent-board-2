@@ -162,9 +162,16 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       if (seen.length === 0) return blocked.slice(0, 1).flatMap((d) => factory(d));
       return blocked.map((d) => ({ subject: d.needs, detail: d }));
     },
-    // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when one holding it is.
-    ended: (f, v) =>
-      v.runners.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (f.subject === "factory" || r.can.includes(f.subject))),
+    // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when one holding
+    // it is, or once no queued job needs it (its ticket stopped, or moved to another lane).
+    ended: (f, v) => {
+      const cap = f.subject === "factory" ? null : f.subject;
+      const needed = cap === null || v.jobs.some((j) => {
+        const t = v.tickets.find((x) => x.id === j.ticket_id);
+        return j.state === "queued" && t !== undefined && needs(j, t) === cap;
+      });
+      return !needed || v.runners.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (cap === null || r.can.includes(cap)));
+    },
   },
   "model-account": {
     raise: (v) =>
