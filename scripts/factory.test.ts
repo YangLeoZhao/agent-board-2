@@ -85,6 +85,8 @@ describe("each command sends its request", () => {
     [["edit", "3", "2", "New title", "BODY"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so." }],
     [["create", "--lane", "devin", "Add a thing", "BODY"], "POST", "/tickets", { title: "Add a thing", body: "Make it so.", lane: "devin" }],
     [["edit", "3", "2", "New title", "BODY", "--lane", "factory"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", lane: "factory" }],
+    [["create", "Add a thing", "BODY", "--hard", "true"], "POST", "/tickets", { title: "Add a thing", body: "Make it so.", hard: true }],
+    [["edit", "3", "2", "New title", "BODY", "--hard", "false", "--lane", "devin"], "PUT", "/tickets/3", { version: 2, title: "New title", body: "Make it so.", lane: "devin", hard: false }],
     [["approve", "3", "abc"], "POST", "/tickets/3/approve", { spec_hash: "abc" }],
     [["stop", "3"], "POST", "/tickets/3/stop", {}],
     [["archive", "3"], "POST", "/tickets/3/archive", {}],
@@ -168,6 +170,14 @@ describe("runner-add", () => {
     [["runner-add", "r", "CRED", "--can", "build:Devin"]],
     [["runner-add", "r", "CRED", "--can", "deploy"]],
     [["create", "T", "-", "--lane", "Devin"]],
+    [["create", "T", "-", "--hard"]],
+    [["create", "T", "-", "--hard", "yes"]],
+    [["create", "T", "-", "--hard", "True"]],
+    [["create", "T", "-", "--hard", "true", "--hard", "false"]],
+    [["create", "T", "-", "--hard", "true,false"]],
+    [["edit", "3", "1", "T", "-", "--hard", ""]],
+    [["runner-add", "r", "CRED", "--hard", "true"]],
+    [["approve", "3", "abc", "--hard", "true"]],
     [["halt", "--now"]],
   ])("%j is refused: exit 2, nothing sent, no credential made", async (args) => {
     const file = join(dir, "refused.credential");
