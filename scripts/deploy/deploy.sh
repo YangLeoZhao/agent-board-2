@@ -19,6 +19,7 @@
 # Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand]`.
 # It checks preconditions before changing anything, halts, waits for leased jobs, deploys the Worker,
 # installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes.
+# Step 7 also reinstalls the Devin adapter (install.sh --devin) where its service is installed.
 #
 # Cost: Workers, Durable Objects and the cron on the account's plan; the health Worker
 # runs 288 times a day. Nothing here uses Actions minutes. If a step fails, paste back
@@ -211,6 +212,7 @@ EOF
     runner_fresh_ms=${ROLLOUT_RUNNER_FRESH_MS:-120000}
     tick_fresh_ms=${ROLLOUT_TICK_FRESH_MS:-120000}
     call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
+    devin_plist=${ROLLOUT_DEVIN_PLIST:-/Library/LaunchDaemons/com.agentboard2.devin.plist}
     for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
@@ -487,9 +489,15 @@ EOF
       if [[ $install_by_hand -eq 0 && -t 0 && -t 1 ]]; then
         echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh (behind: ${runner_state})"
         sudo scripts/runner-service/install.sh || stop_halted 7 "sudo scripts/runner-service/install.sh failed"
+        if [[ -e $devin_plist ]]; then
+          echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh --devin (the Devin adapter's service is installed)"
+          sudo scripts/runner-service/install.sh --devin || stop_halted 7 "sudo scripts/runner-service/install.sh --devin failed"
+        fi
       else
         echo "deploy.sh: rollout step 7/9: runners behind (${runner_state}); run this command on each runner host:"
         echo "  sudo scripts/runner-service/install.sh"
+        echo "deploy.sh: rollout step 7/9: and then, only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):"
+        echo "  sudo scripts/runner-service/install.sh --devin"
         echo "deploy.sh: rollout step 7/9: waiting up to ${runner_wait_s}s for every enabled runner to report ${head}..."
       fi
       FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \

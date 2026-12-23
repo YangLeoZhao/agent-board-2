@@ -357,6 +357,7 @@ describe("deploy.sh rollout (#339)", () => {
     onHalt?: (state: FakeState) => void;
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
     onFactoryPoll?: (poll: number, state: FakeState) => void;
+    onSudo?: (args: string, state: FakeState) => void; // the fake sudo ran with these arguments
   }
 
   async function latestMigration(): Promise<number> {
@@ -366,7 +367,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   async function withRolloutFactory(
     init: Partial<FakeState>,
-    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number }) => Promise<void>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[] }) => Promise<void>,
   ) {
     const { createServer } = await import("node:http");
     const now = Date.now();
@@ -392,7 +393,7 @@ describe("deploy.sh rollout (#339)", () => {
       seq = Math.max(seq, state.halt_seq);
     }
     const seenKeys = new Map<string, string>();
-    const log = { halts: [] as string[], resumes: 0, deploys: 0 };
+    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[] };
     let leasedPolls = 0;
     let factoryPolls = 0;
 
@@ -567,6 +568,14 @@ describe("deploy.sh rollout (#339)", () => {
         }
         return;
       }
+      if (req.method === "POST" && u.pathname === "/_test/sudo") {
+        const args = await readBody(req);
+        log.sudo.push(args);
+        state.onSudo?.(args, state);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
       if (req.method === "POST" && u.pathname === "/_test/deploy") {
         log.deploys++;
         state.onDeploy?.(state);
@@ -596,6 +605,9 @@ describe("deploy.sh rollout (#339)", () => {
       head?: string;
       originMain?: string;
       isAncestor?: boolean;
+      tty?: boolean; // run under a pseudo-terminal (util-linux script): step 7 installs itself
+      devinPlist?: boolean; // the Devin adapter's LaunchDaemons plist exists
+      sudoFails?: string; // the fake sudo fails when its arguments are exactly this
     } = {},
   ) {
     const { spawn } = await import("node:child_process");
@@ -624,8 +636,19 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" "${url}/_test/deplo
 echo "Deployed agent-board-2"
 echo "  ${url}"
 `, { mode: 0o755 });
+      writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
+curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+[[ "$*" != "${opts.sudoFails ?? ""}" ]]
+`, { mode: 0o755 });
+      const devinPlist = join(dir, "com.agentboard2.devin.plist");
+      if (opts.devinPlist) writeFileSync(devinPlist, "");
+      const argv = [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])];
+      const [cmd, cmdArgs] = opts.tty
+        ? ["script", ["-qefc", ["bash", ...argv].map((a) => `'${a}'`).join(" "), "/dev/null"]]
+        : ["bash", argv];
       return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-        const child = spawn("bash", [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])], {
+        const child = spawn(cmd, cmdArgs, {
+          stdio: ["ignore", "pipe", "pipe"],
           env: {
             PATH: `${dir}:${process.env.PATH}`,
             HOME: dir,
@@ -636,6 +659,7 @@ echo "  ${url}"
             ROLLOUT_DRAIN_WAIT_S: "0.4",
             ROLLOUT_RUNNER_WAIT_S: "0.4",
             ROLLOUT_POLL_S: "0.03",
+            ROLLOUT_DEVIN_PLIST: devinPlist,
             ...opts.extraEnv,
           },
         });
@@ -776,6 +800,76 @@ echo "  ${url}"
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  const MAIN = "scripts/runner-service/install.sh";
+  const DEVIN = "scripts/runner-service/install.sh --devin";
+  // Two enabled runners on one Mac: each catches up only when its own service is reinstalled.
+  const twoServices = (): Partial<FakeState> => ({
+    runners: [
+      { id: 1, name: "leo-mac", enabled: true, limited: false, last_seen_at: Date.now(), version: OLD_COMMIT },
+      { id: 2, name: "devin", enabled: true, limited: false, last_seen_at: Date.now(), version: OLD_COMMIT },
+    ],
+    onDeploy: (s) => { s.commit = NEW_COMMIT; },
+    onSudo: (args, s) => {
+      const r = s.runners[args === DEVIN ? 1 : 0]!;
+      r.version = NEW_COMMIT;
+      r.last_seen_at = Date.now();
+    },
+  });
+
+  test("step 7 at a terminal with the Devin adapter's plist: installs the runner, then the adapter, and completes (#356)", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN, DEVIN]);
+      expect(r.stdout).toContain("rollout complete");
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("step 7 at a terminal without the Devin adapter's plist: installs only the runner (#356)", async () => {
+    await withRolloutFactory({ ...twoServices(), runners: twoServices().runners!.slice(0, 1) }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([MAIN]);
+      expect(r.stdout).not.toContain("--devin");
+      expect(r.stdout).toContain("rollout complete");
+      expect(log.resumes).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("step 7: a failed Devin adapter install stops the rollout with the factory halted, naming the command (#356)", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: DEVIN });
+      expect(r.status).toBe(1);
+      expect(log.sudo).toEqual([MAIN, DEVIN]);
+      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed; the factory remains halted`);
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+    });
+  });
+
+  test("step 7 by hand prints the runner's command and the Devin adapter's, and runs neither (#356)", async () => {
+    let switched = 0; // the first poll that sees the new commit (step 6's last); step 7 reads the next
+    await withRolloutFactory({
+      ...twoServices(),
+      onFactoryPoll: (n, s) => {
+        if (s.commit !== NEW_COMMIT) return;
+        switched ||= n;
+        if (n >= switched + 3) for (const r of s.runners) { r.version = NEW_COMMIT; r.last_seen_at = Date.now(); }
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, args: ["--install-by-hand"] });
+      expect(r.status).toBe(0);
+      expect(log.sudo).toEqual([]);
+      expect(r.stdout).toContain(`run this command on each runner host:\r\n  sudo ${MAIN}\r\n`);
+      expect(r.stdout).toContain("only on a host where the Devin adapter is installed");
+      expect(r.stdout).toContain(`  sudo ${DEVIN}\r\n`);
+      expect(state.halted).toBe(false);
     });
   });
 
