@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, test } from "vitest";
 import { ALARM_MS, type Factory } from "./do.ts";
 import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, under, type Manifest } from "./export.ts";
-import { restoredNote } from "./import.ts";
+import { importPlan, restoredNote } from "./import.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { apply, init, factoryRow } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
@@ -289,6 +289,19 @@ describe("what GitHub holds that the backup does not know (the ids go on from th
     const w = await empty(bucket);
     Object.defineProperty(w.found, "refs", { get: () => { throw new Error("GitHub answered 503"); } });
     expect((await w.factory.importPlan("")).refusals.join()).toMatch(/^GitHub could not be read \(.*\): run it again$/);
+  });
+
+  test("no export bucket bound, or GitHub not readable here: refused", async () => {
+    const w = await new World().start(0);
+    const ctx = { recovery: null, db: w.db, env: ENV, schema: SCHEMA, config_hash: "c".repeat(64), bucket: null };
+    expect((await importPlan(ctx, "")).refusals).toContain("no export bucket is bound");
+    const src = await new World().start();
+    await src.create();
+    const bucket = new MemoryBucket();
+    await exportSnapshot(src.db, bucket, src.clock.now(), 3);
+    expect((await importPlan({ ...ctx, bucket }, "")).refusals).toEqual([
+      "GitHub cannot be read here, so branches and alert issues made after the backup cannot be ruled out",
+    ]);
   });
 });
 
