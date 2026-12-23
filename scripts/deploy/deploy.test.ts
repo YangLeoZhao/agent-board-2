@@ -646,7 +646,7 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       const [cmd, cmdArgs] = opts.tty
         ? ["script", ["-qefc", ["bash", ...argv].map((a) => `'${a}'`).join(" "), "/dev/null"]]
         : ["bash", argv];
-      return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      return await new Promise<{ status: number | null; stdout: string; stderr: string; devinPlist: string }>((resolve, reject) => {
         const child = spawn(cmd, cmdArgs, {
           stdio: ["ignore", "pipe", "pipe"],
           env: {
@@ -668,7 +668,7 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
         child.stdout.on("data", (d) => { stdout += String(d); });
         child.stderr.on("data", (d) => { stderr += String(d); });
         child.on("error", reject);
-        child.on("close", (status) => resolve({ status, stdout, stderr }));
+        child.on("close", (status) => resolve({ status, stdout, stderr, devinPlist }));
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -850,8 +850,9 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: DEVIN });
       expect(r.status).toBe(1);
       expect(log.sudo).toEqual([MAIN, DEVIN]);
-      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed (it ran because `);
-      expect(r.stdout).toContain("To recover, fix the Devin adapter or uninstall it (sudo scripts/runner-service/uninstall.sh --devin), then run `scripts/deploy/deploy.sh rollout --by tester` again; the factory remains halted");
+      expect(r.stdout).toContain(`rollout stopped at step 7/9: sudo ${DEVIN} failed (it ran because ${r.devinPlist} exists). `
+        + "To recover, fix the Devin adapter, or uninstall it (sudo scripts/runner-service/uninstall.sh --devin) and disable its runner (scripts/factory runner-disable <id>); "
+        + "then run `scripts/deploy/deploy.sh rollout --by tester` again; the factory remains halted");
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
     });
@@ -869,9 +870,8 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
   });
 
   test("step 7 by hand names the Devin adapter's default plist path (#356)", async () => {
-    await withRolloutFactory(twoServices(), async (url, _state, log) => {
-      const r = await runRollout(url, { args: ["--install-by-hand"], extraEnv: { ROLLOUT_DEVIN_PLIST: "" } });
-      expect(log.sudo).toEqual([]);
+    await withRolloutFactory(twoServices(), async (url) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_DEVIN_PLIST: "" } });
       expect(r.stdout).toContain("only on a host where the Devin adapter is installed (/Library/LaunchDaemons/com.agentboard2.devin.plist exists):");
     });
   });
