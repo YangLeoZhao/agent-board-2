@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --server) server=${2:?--server needs a URL}; shift 2 ;;
     --devin) devin=1; LABEL=com.agentboard2.devin; PLIST=/Library/LaunchDaemons/$LABEL.plist; shift ;;
-    --name) name=${2:?--name needs a name}; shift 2 ;;
+    --name) [[ -n ${2-} ]] || die "--name needs a name"; name=$2; shift 2 ;;
     *) die "unknown argument $1 (usage: install.sh [--devin | --name N] [--server URL])" ;;
   esac
 done
@@ -115,7 +115,7 @@ done
 # The job is out while its code is replaced.
 launchctl bootout "system/$LABEL" 2>/dev/null || true
 for _ in $(seq 1 20); do launchctl print "system/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
-! launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is still loaded 10 s after bootout: run uninstall.sh, then this again"
+! launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is still loaded 10 s after bootout: run uninstall.sh${devin:+ --devin}${name:+ --name $name}, then this again"
 commit=$(as_you git -C "$SRC" rev-parse HEAD)
 as_user rm -rf "$REPO.new"
 as_user mkdir "$REPO.new"

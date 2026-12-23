@@ -12,13 +12,13 @@
 # expires and the server gives the job to the next runner (design §6.3).
 set -euo pipefail
 LABEL=com.agentboard2.runner
-[[ ${1-} == --devin ]] && LABEL=com.agentboard2.devin # the Devin adapter (install.sh --devin)
-if [[ ${1-} == --name ]]; then
-  [[ ${2-} =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "uninstall.sh: --name: [a-z][a-z0-9-]{0,31}: ${2-}" >&2; exit 1; }
-  LABEL=$LABEL-$2
+# Nothing else is accepted: a typo must not remove the first runner.
+if [[ $# -eq 1 && $1 == --devin ]]; then LABEL=com.agentboard2.devin # the Devin adapter (install.sh --devin)
+elif [[ $# -eq 2 && $1 == --name && $2 =~ ^[a-z][a-z0-9-]{0,31}$ && $2 != devin ]]; then LABEL=$LABEL-$2
+elif [[ $# -ne 0 ]]; then echo "uninstall.sh: usage: uninstall.sh [--devin | --name N], N matching [a-z][a-z0-9-]{0,31}, not devin; nothing was removed" >&2; exit 1
 fi
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 [[ $EUID -eq 0 ]] || { echo "uninstall.sh: run it with sudo" >&2; exit 1; }
 launchctl bootout "system/$LABEL" 2>/dev/null || echo "uninstall.sh: $LABEL was not loaded"
 rm -f "$PLIST"
-echo "uninstall.sh: removed"
+echo "uninstall.sh: removed $LABEL"

@@ -1,7 +1,7 @@
 // The launchd job, rendered from its template with made-up paths: its shape, and that it
 // holds no secret. plutil is not on Linux, so the shape is read here.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -127,7 +127,7 @@ test("install.sh and uninstall.sh refuse a name that is not a runner's, and inst
   const stubs = mkdtempSync(join(tmpdir(), "install-stubs-"));
   try {
     writeFileSync(join(stubs, "uname"), "#!/bin/sh\necho Darwin\n", { mode: 0o755 });
-    writeFileSync(join(stubs, "launchctl"), "#!/bin/sh\nexit 113\n", { mode: 0o755 });
+    writeFileSync(join(stubs, "launchctl"), `#!/bin/sh\necho "$*" >>${join(stubs, "launchctl.log")}\nexit 113\n`, { mode: 0o755 });
     const run = (script: string, ...args: string[]) => spawnSync("bash", [new URL(`../scripts/runner-service/${script}`, import.meta.url).pathname, ...args], {
       encoding: "utf8", env: { PATH: `${stubs}:${process.env.PATH}`, HOME: stubs },
     });
@@ -136,9 +136,19 @@ test("install.sh and uninstall.sh refuse a name that is not a runner's, and inst
       expect([r.status, r.stderr]).toEqual([1, `install.sh: --name: [a-z][a-z0-9-]{0,31}, and not devin: ${bad}\n`]);
     }
     expect(run("install.sh", "--devin", "--name", "jessie").stderr).toBe("install.sh: --name and --devin: one or the other\n");
+    expect(run("install.sh", "--name").stderr).toBe("install.sh: --name needs a name\n");
+    expect(run("install.sh", "--name", "").stderr).toBe("install.sh: --name needs a name\n");
+    expect(run("install.sh", "--name=jessie").stderr).toMatch(/^install\.sh: unknown argument --name=jessie /);
+    expect(existsSync(join(stubs, "launchctl.log"))).toBe(false); // refused before launchd is asked anything
     expect(run("install.sh", "--name", "jessie").stderr).not.toMatch(/--name/); // a good name goes on, to stop later
-    const u = run("uninstall.sh", "--name", "a/../b");
-    expect([u.status, u.stderr]).toEqual([1, "uninstall.sh: --name: [a-z][a-z0-9-]{0,31}: a/../b\n"]);
+    // uninstall.sh: no argument, --devin, or --name N; anything else removes nothing, not the first runner.
+    const usage = "uninstall.sh: usage: uninstall.sh [--devin | --name N], N matching [a-z][a-z0-9-]{0,31}, not devin; nothing was removed\n";
+    rmSync(join(stubs, "launchctl.log"), { force: true });
+    for (const args of [["--name=jessie"], ["--name"], ["--name", "a/../b"], ["--name", "devin"], ["--devin", "--name", "jessie"], ["--name", "jessie", "--devin"], ["--devin", "x"], ["jessie"]]) {
+      const u = run("uninstall.sh", ...args);
+      expect([args, u.status, u.stdout, u.stderr]).toEqual([args, 1, "", usage]);
+    }
+    expect(existsSync(join(stubs, "launchctl.log"))).toBe(false);
   } finally {
     rmSync(stubs, { recursive: true, force: true });
   }
