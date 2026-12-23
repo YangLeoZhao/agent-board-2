@@ -3,9 +3,10 @@
 // success, and exhaustion. Then the merge whose response is lost, the effects
 // that are dropped, and independence: a failing status never holds up a merge.
 import { describe, expect, test, vi } from "vitest";
+import type { AlertPort } from "../core/ports.ts";
 import { sha } from "../core/test/fixture.ts";
 import type { EffectPayloads, EffectRow, TicketId } from "../core/types.ts";
-import { ANSWER_BACKOFF_S, BACKOFF_S } from "./effects.ts";
+import { ANSWER_BACKOFF_S, BACKOFF_S, dueEffects, notify } from "./effects.ts";
 import { ENV, World, gate } from "./test/world.ts";
 
 const S = 1000;
@@ -512,5 +513,33 @@ describe("ProbeMain", () => {
     await alarm;
     expect(row(w, e.id)).toMatchObject({ state: "done", result_seq: null });
     expect(w.events().filter((x) => x.dedup === `effect:${e.id}`)).toEqual([]);
+  });
+});
+
+describe("the executor's reads and writes", () => {
+  test("due effects come in id order, not in the order of the due index", async () => {
+    const [w, t] = await world();
+    w.db.exec("DELETE FROM effects");
+    for (const [id, due] of [[901, 20], [902, 10]] as const) {
+      w.db.exec(
+        "INSERT INTO effects (id, created_seq, kind, ticket_id, payload, state, attempts, due) VALUES (?, 1, 'RerunCi', ?, ?, 'pending', 0, ?)",
+        [id, t, JSON.stringify({ ticket: t, sha: sha("h") }), due],
+      );
+    }
+    expect(dueEffects(w.db, 100).map((e) => e.id)).toEqual([901, 902]);
+  });
+
+  test("an alert answered without an issue number keeps the fault's issue number", async () => {
+    const [w, t] = await world();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t);
+    await w.send("PrObserved", w.sync(t, { state: "closed" }), "github");
+    await w.alarm();
+    const f = Object.values(w.state.faults).find((x) => x.issue_number !== null)!;
+    expect(f).toBeDefined();
+    (w.alerts as AlertPort).notify = async () => ({ issue_number: null }); // the port may answer without one
+    await notify(w.factory.x, f.id);
+    expect(w.state.faults[f.id]).toMatchObject({ issue_number: f.issue_number, notify_count: f.notify_count + 1 });
   });
 });
