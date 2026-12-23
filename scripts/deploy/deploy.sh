@@ -340,7 +340,7 @@ EOF
     factory_call() {
       local step=$1; shift
       env -u FACTORY_KEY FACTORY_URL="$FACTORY_URL" FACTORY_TOKEN_FILE="$FACTORY_TOKEN_FILE" \
-        FACTORY_TIMEOUT_MS="$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", s * 1000 < 1 ? 1 : s * 1000 }')" node scripts/factory "$@" ||
+        FACTORY_TIMEOUT_MS="$(awk -v s="$call_timeout_s" 'BEGIN { printf "%d", (s * 1000 < 1 ? 1 : s * 1000) }')" node scripts/factory "$@" ||
         die "rollout stopped at step ${step}/9: scripts/factory $1 failed or did not answer within ${call_timeout_s}s; the factory's halt state is unknown: read it with \`scripts/factory get factory\` (halted, halt_seq). Running \`${rerun}\` reads it first: halted by this rollout, it continues; already resumed, it verifies and finishes"
     }
 
