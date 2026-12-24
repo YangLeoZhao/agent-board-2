@@ -1,4 +1,5 @@
 spec/Door.tla
+EXTENDS Naturals, FiniteSets, TLC
 tick == <<origin, parent, after>>
 check == <<proposer, passes, failed, ripe>>
 glob == <<systemic, door, streak, off>>
@@ -92,6 +93,7 @@ Rests        == OwnerActsForever \/ <>[](\A t \in Tickets :
 NeverTripped == ~(door = "breaker" /\ \E p \in Tickets : MayFix(p))
 Symm == Permutations(Tickets)
 spec/Lease.tla
+EXTENDS Naturals, FiniteSets
 MaxTok == Cardinality(Jobs) * MaxGen
 Outs == {"ok", "fail", "leak"}
 Msgs == [job: Jobs, tok: 1..MaxTok, out: Outs]
@@ -135,6 +137,7 @@ NoLeaseWhilePaused == [][\A r \in Runners, j \in Jobs:
 AllSettle == \A j \in Jobs: <>Settled(j)
 SettledStays == [][\A j \in Jobs: Settled(j) => st'[j] = st[j]]_vars
 spec/Queue.tla
+EXTENDS Naturals, Sequences, FiniteSets
 MaxMain == Cardinality(Tickets) + MaxAdvance
 vars == <<st, base, tested, work, queue, holder, main, grants, upd, nAdvance,
           nFail, bad>>
@@ -169,6 +172,7 @@ NoStarve == \A t \in Tickets: (st[t] = "queued") ~> (st[t] # "queued")
 AllSettle == \A t \in Tickets: <>Settled(t)
 SettledStays == [][\A t \in Tickets: Settled(t) => st'[t] = st[t]]_vars
 spec/Ticket.tla
+EXTENDS Naturals
 vars == <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried, upToDate,
           ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work, envs,
           nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed,

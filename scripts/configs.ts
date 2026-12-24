@@ -3,8 +3,8 @@
 // config without comments and with whitespace made one space. scripts/configs.test.ts fails
 // unless these lines equal scripts/configs.pin, so a dropped config, a weakened invariant, a
 // smaller constant or an edited expect: line is a visible second edit.
-// The definitions of what the configs check, pinned (T190): for each spec/<Module>.tla, the
-// definitions its configs list and those they use, actions apart, as the spec has them.
+// The definitions of what the configs check, pinned (T190): for each spec/<Module>.tla, its
+// EXTENDS and the definitions its configs list and those they use, actions apart, as the spec has them.
 // scripts/configs.test.ts fails unless these lines equal scripts/properties.pin.
 // Regenerate for a meant change: node scripts/configs.ts > scripts/configs.pin
 //                           and: node scripts/configs.ts properties > scripts/properties.pin
@@ -116,21 +116,50 @@ function blank(text: string, strings: boolean): string {
 
 interface Definition { name: string; lines: string[]; uses: Set<string>; primed: boolean }
 
-// The top-level definitions from the ---- MODULE line to the first ==== line, in the spec's order.
-function definitions(file: string, text: string): Definition[] {
-  const all = text.split(/\r\n|\r|\n/);
-  const start = all.findIndex((l) => /^-{4,}\s*MODULE\b/.test(l));
-  const end = all.findIndex((l, i) => i > start && l.startsWith("===="));
-  if (start < 0 || end < 0) throw new Error(`${file}: no ---- MODULE line or no ==== line after it`);
-  const region = all.slice(start, end).join("\n");
-  const shown = blank(region, false).split("\n");
-  const code = blank(region, true).split("\n");
-  const defs: Definition[] = [];
-  for (let i = 0; i < shown.length; i++) {
-    const name = DEFINITION.exec(shown[i]!)?.[1];
-    if (name === undefined) continue;
+// What may start a line at column 0 between the header and the closing line, besides a definition.
+const TOP = /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME)\b|^----/;
+
+// The EXTENDS lines and the top-level definitions from the ---- MODULE line to the first ====
+// line, in the spec's order. A definition or an EXTENDS runs to the next line with text at column
+// 0; the model checker reads a formula on at column 0 or after a tab, so a spec is refused, with
+// its file and line, unless it holds only line feeds and printable ASCII and, comments and strings
+// blanked, every line with text at column 0 starts a definition or one of TOP. The model checker
+// also takes a header or a closing line away from column 0 and a module inside the module, so the
+// only ---- MODULE must start line 1, and ==== may stand only at column 0.
+function definitions(file: string, text: string): { extending: string[]; defs: Definition[] } {
+  const odd = /[^\n\x20-\x7e]/.exec(text);
+  if (odd) {
+    const code = odd[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+    const at = text.slice(0, odd.index).split("\n").length;
+    throw new Error(`${file}:${at}: a spec may hold only line feeds and printable ASCII; found U+${code}`);
+  }
+  const shown = blank(text, false).split("\n");
+  const code = blank(text, true).split("\n");
+  if (!/^-{4,}\s*MODULE\b/.test(code[0]!)) throw new Error(`${file}:1: a spec must start with its ---- MODULE line at column 0`);
+  const end = code.findIndex((l, i) => i > 0 && l.startsWith("===="));
+  if (end < 0) throw new Error(`${file}: no ==== line at column 0 after the ---- MODULE line`);
+  for (let i = 1; i < end; i++) {
+    const line = code[i]!;
+    if (/-{4,}\s*MODULE\b/.test(line)) throw new Error(`${file}:${i + 1}: a second ---- MODULE line`);
+    if (line.includes("====")) throw new Error(`${file}:${i + 1}: ==== away from column 0`);
+    if (line !== "" && !line.startsWith(" ") && !DEFINITION.test(line) && !TOP.test(line)) {
+      throw new Error(`${file}:${i + 1}: text at column 0 that starts no definition, EXTENDS, CONSTANTS, VARIABLES, ASSUME or ----`);
+    }
+  }
+  // The lines of the block that starts at line i: to the next line with text at column 0.
+  const block = (i: number): number => {
     let j = i + 1;
-    while (j < shown.length && (shown[j] === "" || shown[j]!.startsWith(" "))) j++;
+    while (j < end && (code[j] === "" || code[j]!.startsWith(" "))) j++;
+    return j;
+  };
+  const kept = (i: number, j: number): string[] => shown.slice(i, j).map((l) => l.trimEnd()).filter((l) => l !== "");
+  const extending: string[] = [];
+  const defs: Definition[] = [];
+  for (let i = 1; i < end; i++) {
+    if (/^EXTENDS\b/.test(code[i]!)) extending.push(...kept(i, block(i)));
+    const name = DEFINITION.exec(code[i]!)?.[1];
+    if (name === undefined) continue;
+    const j = block(i);
     if (defs.some((d) => d.name === name)) throw new Error(`${file}: two definitions of ${name}`);
     const body = code.slice(i, j).join("\n");
     const uses = new Set<string>();
@@ -142,10 +171,10 @@ function definitions(file: string, text: string): Definition[] {
       if (word !== name && word !== "") uses.add(word);
     }
     const primed = body.includes("'") || /\bUNCHANGED\b/.test(body);
-    defs.push({ name, lines: shown.slice(i, j).map((l) => l.trimEnd()).filter((l) => l !== ""), uses, primed });
+    defs.push({ name, lines: kept(i, j), uses, primed });
     i = j - 1;
   }
-  return defs;
+  return { extending, defs };
 }
 
 // The names a config lists, each with whether the definitions it uses are pinned too.
@@ -159,8 +188,8 @@ function listedNames(file: string, text: string): { name: string; uses: boolean 
   return names;
 }
 
-// For each spec/<Module>.tla, its path and then, in the spec's order, each definition its configs
-// list and each that a listed invariant or property uses, directly or through others, unless it
+// For each spec/<Module>.tla, its path, its EXTENDS lines and then, in the spec's order, each
+// definition its configs list and each that a listed invariant or property uses, directly or through others, unless it
 // is an action: it has a prime or UNCHANGED, or uses an action. Comments are spaces; trailing
 // spaces and empty lines are cut; indentation, which carries meaning in TLA+, is kept.
 export function propertyLines(root: string): string[] {
@@ -169,7 +198,7 @@ export function propertyLines(root: string): string[] {
   return specs.flatMap((f) => {
     const file = `spec/${f}`;
     const module = f.slice(0, -".tla".length);
-    const defs = definitions(file, readFileSync(join(root, file), "utf8"));
+    const { extending, defs } = definitions(file, readFileSync(join(root, file), "utf8"));
     const byName = new Map(defs.map((d) => [d.name, d]));
     const actions = new Set(defs.filter((d) => d.primed).map((d) => d.name));
     for (let grew = true; grew;) {
@@ -201,7 +230,7 @@ export function propertyLines(root: string): string[] {
         if (uses) follow(d);
       }
     }
-    return [file, ...defs.filter((d) => chosen.has(d.name)).flatMap((d) => d.lines)];
+    return [file, ...extending, ...defs.filter((d) => chosen.has(d.name)).flatMap((d) => d.lines)];
   });
 }
 

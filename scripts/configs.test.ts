@@ -128,6 +128,8 @@ describe("scripts/configs.ts", () => {
 const M_TLA = [
   "---- MODULE M ----",
   "(* a header (* nested *) comment *)",
+  "EXTENDS Naturals,  \\* numbers",
+  "        FiniteSets",
   "VARIABLES x, y",
   "Low == 0",
   "Range == Low..3   \\* a helper",
@@ -146,19 +148,32 @@ const M_TLA = [
 ];
 const M_CFG = "SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Live\n";
 
-function mLines(tla: string[], cfg = M_CFG): string[] {
+function mDir(tla: string[], cfg = M_CFG): string {
   const dir = tempDir("configs properties-");
   mkdirSync(join(dir, "spec"));
   mkdirSync(join(dir, "core/test"), { recursive: true });
   writeFileSync(join(dir, "spec/M.tla"), tla.join("\n"));
   writeFileSync(join(dir, "spec/M.cfg"), cfg);
-  return propertyLines(dir);
+  return dir;
+}
+
+function mLines(tla: string[], cfg = M_CFG): string[] {
+  return propertyLines(mDir(tla, cfg));
+}
+
+// M_TLA with its line that equals `line` replaced by `by`.
+function mWith(line: string, ...by: string[]): string[] {
+  const at = M_TLA.indexOf(line);
+  if (at < 0) throw new Error(`no line ${line} in M_TLA`);
+  return [...M_TLA.slice(0, at), ...by, ...M_TLA.slice(at + 1)];
 }
 
 describe("propertyLines", () => {
   test("prints the listed definitions and their helpers as the spec has them, comments as spaces, actions and unused ones left out", () => {
     expect(mLines(M_TLA)).toEqual([
       "spec/M.tla",
+      "EXTENDS Naturals,",
+      "        FiniteSets",
       "Low == 0",
       "Range == Low..3",
       "Safe ==",
@@ -186,6 +201,33 @@ describe("propertyLines", () => {
 
   test("two definitions of one name are refused, with the file and the name", () => {
     expect(() => mLines([...M_TLA.slice(0, -2), "Low == 1", ...M_TLA.slice(-2)])).toThrow("spec/M.tla: two definitions of Low");
+  });
+
+  test("a changed EXTENDS line changes the output", () => {
+    const changed = mWith("        FiniteSets", "        Sequences");
+    expect(mLines(changed)).not.toEqual(mLines(M_TLA));
+    expect(mLines(changed)).toContain("        Sequences");
+  });
+
+  test.each([
+    ["a definition continued at column 0", mWith("    /\\ y \\in Range", "/\\ y \\in Range"), "spec/M.tla:14: text at column 0"],
+    ["a definition continued at column 0 after a comment line", mWith("    /\\ y \\in Range", "\\* a note", "/\\ y \\in Range"), "spec/M.tla:15: text at column 0"],
+    ["a definition continued after a tab", mWith("    /\\ y \\in Range", "\t/\\ y \\in Range"), "spec/M.tla:14: a spec may hold only line feeds and printable ASCII; found U+0009"],
+    ["a carriage return in a comment", mWith("Unused == 7", "Unused == 7 \\* a\rnote"), "spec/M.tla:8: a spec may hold only line feeds and printable ASCII; found U+000D"],
+    ["an indented header", mWith("---- MODULE M ----", " ---- MODULE M ----"), "spec/M.tla:1: a spec must start with its ---- MODULE line at column 0"],
+    ["a header after other text", ["Some text", ...M_TLA], "spec/M.tla:1: a spec must start with its ---- MODULE line at column 0"],
+    ["a second module inside the first", mWith("Unused == 7", "---- MODULE N ----", "Inner == 1", "===="), "spec/M.tla:8: a second ---- MODULE line"],
+    ["an indented closing line", [...mWith("====", "  ===="), "===="], "spec/M.tla:18: ==== away from column 0"],
+  ])("a spec with %s is refused with exit 1 and the file named", (_, tla, refused) => {
+    expect(() => mLines(tla)).toThrow(refused);
+    const run = spawnSync("node", [join(ROOT, "scripts/configs.ts"), "properties"], { cwd: mDir(tla), encoding: "utf8" });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(refused);
+  });
+
+  test("the real specs print the committed pin byte for byte", () => {
+    expect(propertyLines(ROOT).map((l) => `${l}\n`).join("")).toBe(readFileSync(resolve(ROOT, "scripts/properties.pin"), "utf8"));
   });
 
   test("run with properties it prints the lines; with any other argument it prints a usage line and exits 2", () => {
