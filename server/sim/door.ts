@@ -18,6 +18,7 @@ export interface Asked {
   readonly passed: Set<RunnerId>; // required checkers only
   readonly answered: Set<RunnerId>;
   vetoed: boolean;
+  readonly slow: DoorKey | null; // a required checker that is down until the window has closed (the drain)
 }
 
 interface Parked {
@@ -73,7 +74,7 @@ export class SimDoor {
     const r = await this.post(api, this.doctor, "/doctor/proposals", { parent: t.id, park, title: `Fix T${t.id}`, body: "why, what, how", then });
     const told = t.refused[then];
     if (r.status === 200) {
-      this.asked.set(r.body.proposal as number, { at, parent: t.id, passed: new Set(), answered: new Set(), vetoed: false });
+      this.asked.set(r.body.proposal as number, { at, parent: t.id, passed: new Set(), answered: new Set(), vetoed: false, slow: this.rng.bool(0.5) ? this.rng.pick(this.checkers.filter((k) => k.required)) : null });
       if (told !== null || park !== t.park) this.violations.push(`a proposal for T${t.id} was taken: the doctor was told ${told}, and named park ${park} of ${t.park}`);
       if (Date.parse(r.body.closes_at as string) !== at + WINDOW_MS) this.violations.push(`proposal ${r.body.proposal} closes at ${r.body.closes_at}`);
     } else if (r.status !== 409 || typeof r.body.why !== "string" || (park === t.park && told === null && r.body.why !== "systemic")) { // a lease that ran out may pause a runner as it is asked
@@ -122,12 +123,22 @@ export class SimDoor {
     return rng.bool(open ? 0.02 : 0.3);
   }
 
-  // The drain: everything that may be proposed is, and both required checkers pass it, but for one now and then.
+  // A draw of the door's own, for what its owner does (world.ts).
+  chance(p: number): boolean {
+    return this.rng.bool(p);
+  }
+
+  // The drain: everything that may be proposed is, and the checkers answer it, the outside one too, half the time one of them late; nearly all pass it.
   // False while a fault holds the door: with nothing left broken it must end, or a parked ticket waits for ever.
   async drain(api: DoorApi): Promise<boolean> {
     const parked = await this.parked(api);
     for (const t of parked) if (t.refused.retry === null) await this.propose(api, t, "retry");
-    for (const key of this.checkers) if (key.required) for (const id of await this.waiting(api, key)) await this.answer(api, key, id, this.rng.bool(0.93));
+    for (const key of this.checkers) {
+      for (const id of await this.waiting(api, key)) {
+        const x = this.asked.get(id)!;
+        if (x.slow !== key || this.now() >= x.at + WINDOW_MS) await this.answer(api, key, id, this.rng.bool(0.95));
+      }
+    }
     return !parked.some((t) => t.refused.retry === "systemic");
   }
 }

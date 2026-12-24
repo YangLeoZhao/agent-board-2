@@ -788,6 +788,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const allAtRest = (): boolean => doctorDone && settled() && unalerted(rawDb, alerts.sent) === null;
 
   let drainEditInjected = false;
+  let drainParentInjected = false;
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     at.step = chaosSteps + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
@@ -807,6 +808,12 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       checkDoor(at.step);
       const live = rawDb.exec(`SELECT state FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`);
       checking = live.some((x) => x.state === "open");
+      // Once at most: the owner approves the parent again while its fix is built, and it parks before the fix is done.
+      const building = rawDb.exec("SELECT p.spec_hash FROM proposals JOIN tickets f ON f.id = proposals.ticket JOIN tickets p ON p.id = parent WHERE parent = 1 AND f.phase = 'build' AND p.phase = 'parked' AND p.archived = 0")[0];
+      if (building !== undefined && !drainParentInjected && door.chance(0.4)) {
+        drainParentInjected = true;
+        await ownerCmd("POST", "/tickets/1/approve", { spec_hash: building.spec_hash });
+      }
       doctorDone = free && door.asked.size === asked && live.length === 0;
     }
 
@@ -859,6 +866,8 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       clock.advance((env.config.timers.lease_ttl_s + 5) * 1000);
     } else if (checking && settled()) {
       clock.advance(WINDOW_MS); // nothing else to wait for
+      // Now and then halted as the window closes: the machine starts nothing until the resume, at the next step.
+      if (door!.chance(0.3)) await ownerCmd("POST", "/factory/halt", { note: "sim halt as a window closes" });
     } else if (nextAlarm !== null && nextAlarm > clock.now()) {
       clock.advance(nextAlarm - clock.now());
     } else {
