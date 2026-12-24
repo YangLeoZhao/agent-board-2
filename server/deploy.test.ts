@@ -228,6 +228,7 @@ describe("refused at start, by name", () => {
       for (const path of ["/", "/factory", "/github/webhook"]) {
         const res = await mf.dispatchFetch(`http://factory${path}`);
         expect([res.status, await res.json()]).toEqual([500, { error: "binding EXPORTS: missing" }]);
+        expect([res.headers.get("cache-control"), res.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
       }
     } finally {
       await mf.dispose();
