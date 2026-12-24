@@ -69,6 +69,7 @@ const enums: Record<string, readonly (string | number)[]> = {
   "factory.halted": BOOL,
   "factory.halt_reason": T.HALT_REASONS,
   "factory.baseline": T.BASELINES,
+  "factory.door": T.DOORS,
   "tickets.phase": T.PHASES,
   "tickets.park_reason": T.TICKET_PARK_REASONS,
   "tickets.slot": BOOL,
@@ -84,6 +85,9 @@ const enums: Record<string, readonly (string | number)[]> = {
   "events.kind": T.EVENT_KINDS,
   "events.rejected": T.EVENT_REJECTIONS,
   "faults.class": T.FAULT_CLASSES,
+  "proposals.after_merge": T.THENS,
+  "proposals.state": T.PROPOSAL_STATES,
+  "proposals.reason": T.PROPOSAL_REASONS,
 };
 
 // Exactly the keys of R, and exactly its nullable keys: checked by tsc.
@@ -103,7 +107,7 @@ type OneOf<R> = Pick<Distribute<R>, keyof Distribute<R>>;
 const rowTypes = {
   factory: columns<T.FactoryRow>()(
     ["id", "halted", "halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha", "baseline",
-      "next_token", "config_hash", "tick_at"],
+      "next_token", "config_hash", "tick_at", "door", "door_streak"],
     ["halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha"],
   ),
   tickets: columns<T.TicketRow>()(
@@ -144,10 +148,15 @@ const rowTypes = {
       "notify_count", "issue_number"],
     ["acked_seq", "resolved_seq", "notified_at", "issue_number"],
   ),
+  proposals: columns<T.ProposalRow>()(
+    ["id", "parent", "park_seq", "parent_approval", "proposer", "proposed_at", "after_merge", "title", "body", "answers",
+      "state", "reason", "ticket"],
+    ["reason", "ticket"],
+  ),
 };
 
 describe("schema", () => {
-  test("has the seven tables of design §2 plus schema_migrations", () => {
+  test("has the seven tables of design §2, proposals (#406) and schema_migrations", () => {
     expect([...tables.keys()].sort()).toEqual([...Object.keys(rowTypes), "schema_migrations"].sort());
   });
 

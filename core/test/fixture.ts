@@ -26,6 +26,7 @@ export function initial(runners = 2): State {
     factory: {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: sha("m0"), main_seen_at: 0,
       baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 0,
+      door: "owner", door_streak: 0,
     },
     tickets: {},
     jobs: {},
@@ -35,8 +36,16 @@ export function initial(runners = 2): State {
       }]),
     ),
     faults: {},
-    next: { ticket: 1, job: 1, effect: 1, fault: 1, runner: runners + 1 },
+    proposals: {},
+    next: { ticket: 1, job: 1, effect: 1, fault: 1, runner: runners + 1, proposal: 1 },
   };
+}
+
+// The doctor's key and an outside checker's (#406), after the runners that build and review.
+export function withDoctor(s: State): State {
+  const id = s.next.runner;
+  const key = (i: number, can: string) => ({ ...Object.values(s.runners)[0]!, id: i, name: `r${i}`, can: [can] });
+  return { ...s, runners: { ...s.runners, [id]: key(id, "propose"), [id + 1]: key(id + 1, "check") }, next: { ...s.next, runner: id + 2 } };
 }
 
 // The reading GitHub would give of the ticket's PR as the row knows it. `over` changes what has moved.
@@ -61,12 +70,13 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
   };
 }
 
-const actorOf = (kind: EventKind): Actor =>
+const actorOf = (kind: EventKind, payload: object): Actor =>
+  kind === "FixProposed" || kind === "FixChecked" ? `runner:${(payload as { runner: number }).runner}` :
   ["LeaseGranted", "JobReported", "RunnerLimited", "RunnerRecovered"].includes(kind)
     ? "runner:1"
     : ["PrObserved", "MainObserved", "BranchAnswered", "MergeAnswered"].includes(kind)
       ? "github"
-      : ["LeaseExpired", "CiTimedOut", "FaultRaised", "FaultResolved"].includes(kind)
+      : ["LeaseExpired", "CiTimedOut", "FaultRaised", "FaultResolved", "FixStep"].includes(kind)
         ? "timer"
         : kind === "EffectFailed" || kind === "InvariantViolated"
           ? "server"
@@ -78,18 +88,20 @@ export class Run {
   seq = 0;
   ts = 1_000_000;
   last: StepResult | null = null;
+  sent: StepEvent | null = null;
 
   constructor(state: State = initial()) {
     this.state = state;
   }
 
-  send<K extends EventKind>(kind: K, payload: EventPayloads[K], ticket_id: TicketId | null = null): StepResult {
+  send<K extends EventKind>(kind: K, payload: EventPayloads[K], ticket_id: TicketId | null = null, actor: Actor = actorOf(kind, payload)): StepResult {
     this.seq += 1;
     this.ts += 1000;
-    const e = { seq: this.seq, ts: this.ts, actor: actorOf(kind), ticket_id, kind, payload } as StepEvent & Event;
+    const e = { seq: this.seq, ts: this.ts, actor, ticket_id, kind, payload } as StepEvent & Event;
     const r = this.step(this.state, e);
     this.state = r.state;
     this.last = r;
+    this.sent = e;
     return r;
   }
 

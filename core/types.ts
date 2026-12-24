@@ -16,6 +16,7 @@ export type JobId = number;
 export type RunnerId = number;
 export type EffectId = number;
 export type FaultId = number;
+export type ProposalId = number;
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -70,7 +71,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
   "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed", "token-leak",
-  "builds-failing", "slow-query",
+  "builds-failing", "slow-query", "doctor",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
@@ -81,6 +82,21 @@ export const WAITING_ON = [
   "ci", "baseline-probe", "merge-slot", "github:merge",
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
+
+// The doctor's door (#406, spec Door): `owner` is the spec's "killed", the owner's switch.
+export const DOORS = ["open", "breaker", "owner"] as const;
+export type DoorSwitch = (typeof DOORS)[number];
+
+// What a merged fix does to the ticket it is for: builds it once more, or closes it.
+export const THENS = ["retry", "supersede"] as const;
+
+// `open`: being checked. `approved`: a ticket, until that ticket is merged and its step is done, or it is archived.
+export const PROPOSAL_STATES = ["open", "approved", "dropped", "retried", "superseded", "lapsed"] as const;
+export type ProposalState = (typeof PROPOSAL_STATES)[number];
+
+// Why a proposal was dropped, or why a fix's step on its parent lapsed (`park-over`, `archived`).
+export const PROPOSAL_REASONS = ["veto", "timeout", "park-over", "door-closed", "archived"] as const;
+export type ProposalReason = (typeof PROPOSAL_REASONS)[number];
 
 // §3.10
 export const EVENT_REJECTIONS = ["stale-token", "not-enabled", "invalid", "duplicate", "invariant"] as const;
@@ -142,9 +158,12 @@ export interface FactoryRow {
   next_token: number;
   config_hash: Hash;
   tick_at: Ts;
+  door: DoorSwitch;
+  door_streak: number; // the doctor's fixes that parked in a row
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
+import type { Then } from "./door.ts";
 import type { MergeRec } from "./ticket.ts";
 export type { MergeRec };
 
@@ -203,6 +222,34 @@ export interface TicketRow {
   pinned: boolean;
   merge_sha: Sha | null;
   merge_rec: MergeRec | null;
+}
+
+// A checker's answer to a proposal: four questions, each yes or no. Any "no" is a veto.
+export const QUESTIONS = ["addresses_failure", "within_ask", "weakens_nothing", "small_enough"] as const;
+export interface Answers {
+  addresses_failure: boolean;
+  within_ask: boolean;
+  weakens_nothing: boolean;
+  small_enough: boolean;
+  note: string;
+}
+
+// The doctor's proposal of a fix for a parked ticket (#406). Its text never changes, so what is
+// built is what the checkers read. The fix is a ticket only once the machine has approved it.
+export interface ProposalRow {
+  id: ProposalId;
+  parent: TicketId;
+  park_seq: Seq; // the park it is for: the parent's phase_seq
+  parent_approval: number; // the parent's approval_no: one machine retry for each
+  proposer: RunnerId;
+  proposed_at: Ts;
+  after_merge: Then;
+  title: string;
+  body: string;
+  answers: (Answers & { runner: RunnerId })[];
+  state: ProposalState;
+  reason: ProposalReason | null;
+  ticket: TicketId | null; // the fix
 }
 
 export interface Usage {
@@ -374,6 +421,10 @@ export interface EventPayloads {
   FaultAcked: { fault: FaultId };
   RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
+  DoorSet: { open: boolean };
+  // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
+  FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then };
+  FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
   // from runners (server/runner-api.ts)
   // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
   LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null; main_sha: Sha | null };
@@ -390,6 +441,7 @@ export interface EventPayloads {
   CiTimedOut: { ticket: TicketId; head_sha: Sha };
   FaultRaised: { class: FaultClass; subject: string; detail: { [key: string]: Json } };
   FaultResolved: { fault: FaultId };
+  FixStep: { proposal: ProposalId }; // the one step the door owes this proposal now
   // from GitHub, by observation (§3.8)
   PrObserved: Observation;
   MainObserved: { main_sha: Sha; ci: ObservedCiState };
@@ -404,7 +456,7 @@ export interface EventPayloads {
   HistoryStarted: {
     archive: string; export_prefix: string;
     previous: { last_seq: Seq; tickets: number };
-    next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number };
+    next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number; proposal?: ProposalId }; // absent: 1 (before #406)
     runners: (Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since"> & { can?: Capability[] })[];
   };
 }
@@ -417,6 +469,7 @@ export const EVENT_KINDS = [
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
   "InvariantViolated", "HistoryStarted",
+  "FixProposed", "FixChecked", "FixStep", "DoorSet",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 

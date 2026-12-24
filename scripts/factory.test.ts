@@ -94,6 +94,8 @@ describe("each command sends its request", () => {
     [["halt", "out", "for", "lunch"], "POST", "/factory/halt", { note: "out for lunch" }],
     [["halt"], "POST", "/factory/halt", {}],
     [["resume"], "POST", "/factory/resume", {}],
+    [["door", "open"], "POST", "/factory/door", { open: true }],
+    [["door", "close"], "POST", "/factory/door", { open: false }],
     [["runner-disable", "2"], "DELETE", "/runners/2", undefined],
   ])("%j", async (args, method, path, body) => {
     const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
@@ -288,6 +290,7 @@ describe("the answer", () => {
     ["an unknown command", ["merge", "3"], {}],
     ["a command from Object's prototype", ["toString"], {}],
     ["too few arguments", ["approve", "3"], {}],
+    ["a door neither opened nor closed", ["door", "ajar"], {}],
     ["no URL", ["resume"], { FACTORY_URL: undefined }],
     ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
   ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {

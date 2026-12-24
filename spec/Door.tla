@@ -123,7 +123,10 @@ OwnerApprove(t) ==
     /\ retries' = [retries EXCEPT ![t] = 0] /\ chain' = [chain EXCEPT ![t] = 0]
     /\ UNCHANGED <<tick, check, used, builds, glob, ghost>>
 
-\* Final here. Archiving a merged fix calls off its step on the parent.
+\* Final: the owner's approval of an archived fix is refused, or its parent could
+\* get a second one beside it. Archiving a merged fix calls off its step on the
+\* parent. A fix that waits for the code owner is still working: it is stopped
+\* first (OwnerHold), so that no approval on GitHub can merge it afterwards.
 OwnerArchive(t) ==
     /\ phase[t] \in {"parked", "landed"}
     /\ phase' = [phase EXCEPT ![t] = "archived"]
@@ -131,6 +134,7 @@ OwnerArchive(t) ==
     /\ UNCHANGED <<tick, healable, check, retries, by, chain, used, builds, glob, ghost>>
 
 \* An edit or a stop while parked: still parked, but only the owner restarts it.
+\* So too when anyone closes its pull request, or merges it by hand.
 OwnerEdit(t) ==
     /\ phase[t] = "parked" /\ healable[t]
     /\ healable' = [healable EXCEPT ![t] = FALSE] /\ fixes' = [fixes EXCEPT ![t] = {}]
@@ -203,6 +207,10 @@ MayAnswer(c, k) ==
     /\ phase[c] = "proposed" /\ ~failed[c] /\ k \notin passes[c]
     /\ OthersCheck => k # proposer[c]
     /\ k \in Opt => ~ripe[c]
+
+\* Negative control, put in MayAnswer's place by Door.lateanswer.cfg.
+MayAnswerLate(c, k) ==
+    phase[c] = "proposed" /\ ~failed[c] /\ k \notin passes[c] /\ k # proposer[c]
 
 CheckPass(c, k) ==
     /\ MayAnswer(c, k) /\ passes' = [passes EXCEPT ![c] = @ \cup {k}]
@@ -344,6 +352,7 @@ NoApprovalWithoutChecks == "unchecked" \notin bad
 NoSelfCheck == \A c \in Tickets : proposer[c] \notin passes[c]
 VetoHolds == "vetoed" \notin bad
 WindowHolds == "unripe" \notin bad
+LateAnswerRefused == \A c \in Tickets, k \in Opt : ripe[c] => ~ENABLED (CheckPass(c, k) \/ CheckFail(c, k))
 \* No proposal, approval, retry or supersede against a closed door or a fault.
 BreakerHolds == "breaker" \notin bad
 ClosedMeansClosed == "killed" \notin bad

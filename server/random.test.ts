@@ -4,7 +4,7 @@
 // (server/test/harness.ts), and each run must rebuild byte-identically.
 import { expect, test } from "vitest";
 import { events, prng } from "../core/test/events.ts";
-import { Run, initial } from "../core/test/fixture.ts";
+import { Run, initial, withDoctor } from "../core/test/fixture.ts";
 import type { EffectKind } from "../core/types.ts";
 import { backed, opened } from "./test/harness.ts";
 
@@ -16,7 +16,7 @@ test(`${SEEDS * EVENTS} random events through apply agree with step, and rebuild
   let applied = 0;
   for (let seed = 1; seed <= SEEDS; seed++) {
     const g = prng(seed);
-    const run = new StoreRun(initial(3));
+    const run = new StoreRun(withDoctor(initial(3)));
     const effectKinds = new Map<number, EffectKind>();
     let n = 0;
     const fresh = () => String(seed * 1_000_000 + ++n);

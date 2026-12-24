@@ -38,11 +38,13 @@ const read = (db: Sql, where: string, params: (string | number)[]): EffectRow[] 
 // While the factory is halted, no merge call, branch update or CI rerun is started
 // (DESIGN.md, Humans): they wait, pending, for the owner's Resume.
 const WRITES: readonly EffectKind[] = ["MergePr", "UpdateBranch", "RerunCi"];
-// A fault's alerts go out in order: a Notify waits while an earlier one for its fault is not
-// finished, so that a resolution never closes the issue before the raise has opened it.
+// The alerts of one title (class and subject) go out in order: a Notify waits while an earlier one is not
+// finished, so that a resolution never closes the issue before the raise has opened it, and a new fault's
+// alert never adopts, by its title, the issue that an earlier fault's resolution is still to close.
 // Uses the `live_notify` partial index (server/schema.sql).
 const IN_ORDER = `NOT (kind = 'Notify' AND EXISTS (SELECT 1 FROM effects AS e WHERE e.kind = 'Notify' AND e.id < effects.id
-  AND e.state IN ('pending', 'running') AND json_extract(e.payload, '$.fault') = json_extract(effects.payload, '$.fault')))`;
+  AND e.state IN ('pending', 'running') AND (SELECT class || ' ' || subject FROM faults WHERE id = json_extract(e.payload, '$.fault'))
+    IS (SELECT class || ' ' || subject FROM faults WHERE id = json_extract(effects.payload, '$.fault'))))`;
 export const WAITING = `state = 'pending' AND (kind NOT IN (${WRITES.map((k) => `'${k}'`).join(", ")}) OR (SELECT halted FROM factory WHERE id = 1) = 0) AND ${IN_ORDER}`;
 
 export const dueEffects = (db: Sql, now: Ts): EffectRow[] =>
