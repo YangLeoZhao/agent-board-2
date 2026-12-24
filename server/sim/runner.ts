@@ -38,6 +38,7 @@ export class SimRunner {
   noChangeTicket: TicketId | null = null;
 
   broken = false; // SimOptions.brokenBuilds (#259)
+  doomed: TicketId | null = null; // a ticket whose builds fail until a fix for it has merged (#406)
 
   constructor(id: RunnerId, name: string, credential: string, rng: Rng, github: SimGitHub, configHash: Hash) {
     this.id = id;
@@ -231,6 +232,9 @@ export class SimRunner {
       return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false };
     }
     // A broken factory (#259): every build in the chaos fails on the environment.
+    if (grant.inputs.ticket.id === this.doomed) {
+      return { pushed: null, pr_number: null, failed_step: "model", note: "sim doomed build", usage: null, leak: false };
+    }
     if (this.broken && !forceSuccess) {
       return { pushed: null, pr_number: null, failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false };
     }

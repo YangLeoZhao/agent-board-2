@@ -217,7 +217,7 @@ export function Expire(k: DoorConst, s: DoorState, c: Ticket): DoorState | null 
 // ---- the machine
 
 // MayStart: why the machine may start nothing now, or null.
-function shut(s: DoorState): "door-closed" | "breaker" | "systemic" | null {
+export function shut(s: DoorState): "door-closed" | "breaker" | "systemic" | null {
   if (s.door === "killed") return "door-closed";
   if (s.door === "breaker") return "breaker";
   return s.systemic ? "systemic" : null;

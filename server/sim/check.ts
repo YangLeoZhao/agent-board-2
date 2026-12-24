@@ -1,6 +1,7 @@
-// Runtime invariant checks (design §13.4), end-of-run assertions, and 36-action
+// Runtime invariant checks (design §13.4), end-of-run assertions, and action
 // coverage accounting for the simulation harness (issue #17).
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { PASSES, WINDOW_MS } from "../../core/door.ts";
 import type { Applied } from "../../core/step.ts";
 import type {
   FactoryRow, FaultRow, Phase, Sha, TicketId, TicketRow,
@@ -13,6 +14,7 @@ import {
   apply, applyUnlogged, byId, factoryRow, init, preview, readUnlogged, replayLoggedEvents, type Env, type Incoming, type LoggedEventRow,
 } from "../store.ts";
 import { MemoryBucket } from "../test/bucket.ts";
+import type { SimDoor } from "./door.ts";
 import type { SimGitHub } from "./github.ts";
 import { Rng } from "./rng.ts";
 
@@ -54,13 +56,16 @@ export function cachedSql(db: DatabaseSync): Sql {
   };
 }
 
-// All 40 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
+// All 41 Ticket actions from spec/Ticket.tla (matching core/step.random.test.ts).
 export const TICKET_ACTIONS = [
   "Approve", "Edit", "Stop", "Halt", "Resume", "OwnerApprove", "OwnerRevoke", "BuildPush", "BuildNoChange", "BuildFail",
   "BuildEnvFail", "BuildWorkflow", "BuildLeak", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "ReviewLeak", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
   "CiEnv", "CiAgain", "Unqueue", "NeedReview", "ToOwner", "FromOwner", "SlotGrant", "UpdateBranch", "UpdateError",
-  "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
+  "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange", "MachineRetry",
 ] as const;
+
+// The door's own steps (#406), counted as they are logged: the runs with a doctor must reach each.
+export const DOOR_ACTIONS = ["Propose", "CheckPass", "CheckFail", "ApproveFix", "Drop", "AfterFix", "Park", "Merge"].map((a) => `Door.${a}`);
 
 export type TicketAction = (typeof TICKET_ACTIONS)[number];
 
@@ -103,6 +108,7 @@ export function checkStep(
   github: SimGitHub,
   tracker: InvariantTracker,
   alerts: ReadonlyMap<number, number>,
+  door: SimDoor | null = null,
 ): void {
   const f = db.exec("SELECT halted, halt_reason, halt_seq FROM factory WHERE id = 1")[0]!;
   const tickets = db.exec(
@@ -296,6 +302,10 @@ export function checkStep(
     if (list.length > 1) fail(seed, step, "OneLiveHolder", `runner ${rid} holds ${list.length} leases`);
   }
 
+  // OneLiveFix (#406): a ticket has at most one proposal being checked or fix unfinished, by the fixes' own phases.
+  const fixes = db.exec("SELECT parent, COUNT(*) AS n FROM proposals LEFT JOIN tickets ON tickets.id = proposals.ticket WHERE proposals.state = 'open' OR (tickets.phase != 'merged' AND tickets.archived = 0) GROUP BY parent");
+  for (const x of fixes) if ((x.n as number) > 1) fail(seed, step, "OneLiveFix", `ticket ${x.parent} has ${x.n} fixes unfinished`);
+
   // EffectRetryBound: non-answered effects must not exceed BACKOFF_S.length + 1 attempts
   // (plus any attempts interrupted in-flight by a mid-effect restart).
   const maxAttempts = BACKOFF_S.length + 1;
@@ -349,7 +359,7 @@ export function checkStep(
   // 1) Accepted JobReported must match the job's current leased token.
   // 2) Accepted ReviewApprove / ReviewChanges must match the ticket's head_sha.
   const newEvents = db.exec(
-    "SELECT seq, kind, payload, actions, rejected, ticket_after FROM events WHERE seq > ? ORDER BY seq",
+    "SELECT seq, ts, kind, payload, actions, rejected, ticket_after FROM events WHERE seq > ? ORDER BY seq",
     [tracker.lastCheckedEventSeq],
   );
   for (const ev of newEvents) {
@@ -361,6 +371,10 @@ export function checkStep(
     if (kind === "LeaseGranted" && tracker.halted) fail(seed, step, "HaltGates", `event ${seq} granted a lease while halted`);
     for (const a of JSON.parse(ev.actions as string) as string[]) {
       if (a === "SlotGrant" && tracker.halted) fail(seed, step, "HaltGates", `event ${seq} (${kind}) granted the slot while halted`);
+      if (a === "Door.ApproveFix" || a === "MachineRetry") {
+        if (tracker.halted) fail(seed, step, "HaltGates", `event ${seq} (${kind}) started work by the machine while halted`);
+        if (a === "Door.ApproveFix") checkApproval(seed, step, seq, ev.ts as number, (JSON.parse(ev.payload as string) as { proposal: number }).proposal, door);
+      }
       if (a === "Halt" || a === "Baseline") tracker.halted = true;
       if (a === "Resume") tracker.halted = false;
     }
@@ -433,6 +447,16 @@ export function checkStep(
     if ((fl.notify_count as number) > got) {
       fail(seed, step, "AlertSent", `fault ${fl.id} (${fl.class} ${fl.subject}) counts ${fl.notify_count} alerts, the channel got ${got}`);
     }
+  }
+}
+
+// DoorPasses (#406): the machine approves a fix only after its window, on two required checkers' passes and no veto, by
+// what the checkers themselves were answered (door.ts), not by the server's rows.
+function checkApproval(seed: number, step: number, seq: number, ts: number, proposal: number, door: SimDoor | null): void {
+  const x = door?.asked.get(proposal);
+  if (x === undefined) fail(seed, step, "DoorPasses", `event ${seq} approved proposal ${proposal}, which no doctor made`);
+  if (x.passed.size < PASSES || x.vetoed || ts < x.at + WINDOW_MS) {
+    fail(seed, step, "DoorPasses", `event ${seq} approved proposal ${proposal} with ${x.passed.size} required passes, vetoed=${x.vetoed}, ${ts - x.at} ms after it was made`);
   }
 }
 

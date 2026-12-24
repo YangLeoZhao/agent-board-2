@@ -70,6 +70,16 @@ export function leasedMain(db: Sql, ticket: TicketId, job: JobId, token: number)
   return (JSON.parse(e.payload as string) as EventPayloads["LeaseGranted"]).main_sha;
 }
 
+// The runner whose credential this is, comparing against every runner's hash in full.
+export async function keyRunner(db: Sql, req: Request): Promise<RunnerRow | null> {
+  const credential = bearer(req);
+  if (credential === null) return null;
+  const hash = await sha256Hex(credential);
+  let found: RunnerRow | null = null;
+  for (const r of Object.values(byId<RunnerRow>(db, "runners"))) if (sameText(r.token_hash, hash)) found = r;
+  return found;
+}
+
 export class RunnerApi {
   private readonly f: Factory;
   // The expiry of the GitHub token each live lease token was last given (`forgetEnded`).
@@ -84,20 +94,10 @@ export class RunnerApi {
     return this.f.x.clock.now();
   }
 
-  // The runner whose credential this is, comparing against every runner's hash in full.
-  private async runner(req: Request): Promise<RunnerRow | null> {
-    const credential = bearer(req);
-    if (credential === null) return null;
-    const hash = await sha256Hex(credential);
-    let found: RunnerRow | null = null;
-    for (const r of Object.values(byId<RunnerRow>(this.f.x.db, "runners"))) if (sameText(r.token_hash, hash)) found = r;
-    return found;
-  }
-
   async handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
-    const r = await this.runner(req);
+    const r = await keyRunner(this.f.x.db, req);
     if (r === null) return json(401, { error: "not a runner" });
     // Before any effect: a key that takes no job (#406) leaves no trace here.
     if (!takesJobs(r)) return json(403, { error: "this key may not review or build" });

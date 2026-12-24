@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   console.log(
     `sim: PASS ${s.seeds} seeds (${ms}ms) events=${s.totalEvents} restarts=${s.totalRestarts} (mid-effect=${s.totalMidEffectRestarts}) merged=${s.totalMergedByFactory}`,
   );
-  console.log("Ticket action counts (all 37):");
+  console.log(`Ticket action counts (all ${TICKET_ACTIONS.length}):`);
   for (const a of TICKET_ACTIONS) {
     console.log(`  ${a.padEnd(16)} ${s.actions[a]}`);
   }

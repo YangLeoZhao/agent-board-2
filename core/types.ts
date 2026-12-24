@@ -163,7 +163,7 @@ export interface FactoryRow {
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
-import type { Then } from "./door.ts";
+import type { Refusal, Then } from "./door.ts";
 import type { MergeRec } from "./ticket.ts";
 export type { MergeRec };
 
@@ -423,7 +423,8 @@ export interface EventPayloads {
   RunnerDisabled: { runner: RunnerId };
   DoorSet: { open: boolean };
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
-  FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then };
+  // `refused` is the code a refused proposal was answered with (server/door-api.ts), for a repeat of the request: `step` never reads it.
+  FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then; refused?: Refusal };
   FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
   // from runners (server/runner-api.ts)
   // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
