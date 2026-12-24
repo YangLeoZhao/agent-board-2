@@ -140,7 +140,9 @@ export const MIGRATIONS: readonly Migration[] = [
     description: "factory.main_red: main failed CI and has not passed since, for the door's hold (#406)",
     statements: [
       "ALTER TABLE factory ADD COLUMN main_red INTEGER NOT NULL DEFAULT 0",
-      "UPDATE factory SET main_red = 1 WHERE baseline = 'red'",
+      // What a replay of the log gives: the last verdict on main. Read back from the log's end by its key, and no
+      // further than that verdict (no index has the readings of main); a log without one is read whole, once.
+      "UPDATE factory SET main_red = COALESCE((SELECT json_extract(payload, '$.ci') = 'fail' FROM events WHERE kind = 'MainObserved' AND rejected IS NULL AND json_extract(payload, '$.ci') IN ('pass', 'fail') ORDER BY seq DESC LIMIT 1), 0)",
     ],
   },
 ];
@@ -154,11 +156,13 @@ const CREATE_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
 
 // Allowlist for migration statements that mention `events` or its triggers.
 // Allowed: creating an index on `events`, or dropping/recreating a BEFORE INSERT
-// enum validation trigger (`events_<col>_insert` whose body is a single RAISE).
+// enum validation trigger (`events_<col>_insert` whose body is a single RAISE),
+// or one UPDATE of the factory row, which can only read `events`.
 // Anything else naming `events` or `events_*` (including `events_no_update` and
 // `events_no_delete`) is refused.
 const NAMES_EVENTS = /\bevents(?:_\w*)?\b/i;
 const ALLOWED_EVENTS_STMTS: readonly RegExp[] = [
+  /^UPDATE\s+factory\s+SET\s+[^;]+$/i,
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?\w+["`\]]?\s+ON\s+["`[]?events["`\]]?\s*\([^;]+$/i,
   /^DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?events_\w+_insert["`\]]?$/i,
   /^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?events_\w+_insert["`\]]?\s+BEFORE\s+INSERT\s+ON\s+["`[]?events["`\]]?\s+WHEN\s+(?:NEW\.\w+\s+IS\s+NOT\s+NULL\s+AND\s+)?NEW\.\w+\s+NOT\s+IN\s*\(\s*'[^']*'(?:\s*,\s*'[^']*')*\s*\)\s+BEGIN\s+SELECT\s+RAISE\s*\(\s*ABORT\s*,\s*'[^';]*'\s*\)\s*;\s*END$/i,

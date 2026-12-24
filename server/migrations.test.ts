@@ -17,8 +17,8 @@ import {
   type Migration,
 } from "./migrations.ts";
 import { ConstraintError } from "./sql.ts";
-import { init } from "./store.ts";
-import { SCHEMA, memory } from "./test/harness.ts";
+import { init, rebuild } from "./store.ts";
+import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
 // The schemas as migrations 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
@@ -341,6 +341,8 @@ describe("schema migrations (#136, #165, #166)", () => {
       "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('Resumed') BEGIN DELETE FROM events; END",
       "CREATE TRIGGER events_kind_update BEFORE UPDATE ON events WHEN NEW.kind NOT IN ('Resumed') BEGIN SELECT RAISE(ABORT, 'x'); END",
       "CREATE INDEX idx_ev ON events (seq); DELETE FROM events",
+      "UPDATE factory SET main_red = 0; DELETE FROM events",
+      "UPDATE factory SET main_red = (SELECT 1 FROM events); UPDATE events SET payload = '{}'",
     ];
 
     for (const stmt of bypasses) {
@@ -353,7 +355,8 @@ describe("schema migrations (#136, #165, #166)", () => {
       expect(db.exec("SELECT * FROM events ORDER BY seq")).toEqual(beforeEvents);
     }
 
-    // Creating an index on events and replacing an events BEFORE INSERT enum trigger are allowed.
+    // Reading events to set the factory row, creating an index on events and replacing an events BEFORE INSERT enum trigger are allowed.
+    expect(() => assertNoEventsRewrite("UPDATE factory SET main_red = (SELECT COUNT(*) > 0 FROM events)")).not.toThrow();
     expect(() => assertNoEventsRewrite("CREATE INDEX idx_ev ON events (seq)")).not.toThrow();
     expect(() => assertNoEventsRewrite("/* c */ CREATE INDEX IF NOT EXISTS idx_ev ON events (seq) WHERE rejected IS NULL;")).not.toThrow();
     expect(() => assertNoEventsRewrite("DROP TRIGGER events_kind_insert")).not.toThrow();
@@ -634,17 +637,54 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(db.exec("SELECT door FROM factory")).toEqual([{ door: "open" }]);
   });
 
-  test.each([["red", 1], ["green", 0], ["unknown", 0]])("migration 11 upgrades a v10 database: a main whose baseline is %s holds the door: %i (#406)", async (baseline, main_red) => {
-    expect(V10_SCHEMA).not.toBe(SCHEMA);
-    expect(V10_SCHEMA).not.toContain("main_red");
+  // A v10 database holding the log, and the rows it left, of a factory that read main so.
+  async function readMain(readings: readonly ("pass" | "fail" | "pending" | "error")[]) {
+    const now = memory();
+    const f = makeFactory(now);
+    await f.start();
+    const first = now.exec("SELECT * FROM factory")[0]!;
+    for (const [i, ci] of readings.entries()) {
+      await f.submit({ ts: i + 1, actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload: { main_sha: String(i % 2).repeat(40), ci } });
+    }
     const db = memory();
     await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
-    db.exec("UPDATE factory SET baseline = ?", [baseline]);
+    db.exec("DELETE FROM factory");
+    for (const table of TABLES) {
+      for (const { main_red: _, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
+      }
+    }
+    expect(db.exec("SELECT COUNT(*) AS n FROM events")).toEqual([{ n: readings.length }]);
+    return { db, first };
+  }
 
-    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+  test.each([
+    [["fail"], "red", 1], [["pass", "fail", "pending"], "unknown", 1], [["fail", "pending", "error", "pending"], "unknown", 1],
+    [["fail", "pass"], "green", 0], [["fail", "pending", "pass", "pending"], "unknown", 0], [["pending"], "unknown", 0], [[], "unknown", 0],
+  ] as const)("migration 11 upgrades a v10 database whose log read main %j (baseline %s) to main_red %i, as its rebuild has it (#406)", async (readings, baseline, main_red) => {
+    expect(V10_SCHEMA).not.toBe(SCHEMA);
+    expect(V10_SCHEMA).not.toContain("main_red");
+    const { db, first } = await readMain(readings);
+    expect(db.exec("SELECT baseline FROM factory")).toEqual([{ baseline }]);
+
+    migrate(db, SCHEMA, 2_000);
     expect(currentVersion(db)).toBe(11);
     expect(LATEST_MIGRATION).toBe(11);
     verifySchema(db, SCHEMA);
     expect(db.exec("SELECT baseline, main_red FROM factory")).toEqual([{ baseline, main_red }]);
+    const fresh = memory();
+    init(fresh, SCHEMA, { ...(first as unknown as FactoryRow), halted: false, main_red: false });
+    rebuild(db, fresh, ENV);
+    expect(dump(fresh)).toBe(dump(db));
+  });
+
+  test("migration 11 passes over a refused reading, and reads the log from its end without sorting it (#406)", async () => {
+    const { db } = await readMain(["pass"]);
+    db.exec("INSERT INTO events (ts, kind, actor, payload, rejected, config_hash) VALUES (9, 'MainObserved', 'github', '{\"ci\":\"fail\"}', 'invariant', 'c')");
+    const update = MIGRATIONS.find((m) => m.version === 11)!.statements[1]!;
+    const query = /\((SELECT .* LIMIT 1)\)/.exec(update)![1]!;
+    expect(db.exec(`EXPLAIN QUERY PLAN ${query}`).map((r) => r.detail)).toEqual(["SCAN events"]); // by its key, newest first: no TEMP B-TREE
+    migrate(db, SCHEMA, 2_000);
+    expect(db.exec("SELECT main_red FROM factory")).toEqual([{ main_red: 0 }]);
   });
 });

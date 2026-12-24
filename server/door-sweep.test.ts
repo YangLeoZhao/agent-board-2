@@ -453,6 +453,25 @@ describe("a step that is due but held is told once for each cause, though the pa
     expect(Object.values(w.state.faults).filter((x) => x.subject === `P${proposal}`).map((x) => x.resolved_seq === null)).toEqual([false]); // one, ended
   });
 
+  test("a main that was red and is pending still holds it, and the alert says so: the baseline is unknown by then", async () => {
+    const w = await DoorWorld.open();
+    const parent = await w.parked();
+    await acked(w, parent);
+    const p = await w.propose(parent);
+    await w.check(p, 1);
+    await w.check(p, 2);
+    for (const ci of ["fail", "pending"] as const) {
+      w.github.main = { ...w.github.main, ci };
+      await w.send("MainObserved", w.github.main, "github");
+    }
+    await w.send("Resumed", {});
+    await w.until(w.proposal(p).proposed_at + WINDOW_MS + 2 * ALARM_MS);
+    expect(w.state.factory).toMatchObject({ halted: false, baseline: "unknown", main_red: true });
+    const f = w.fault("doctor", `P${p}`)!;
+    expect(f).toMatchObject({ resolved_seq: null, detail: { reason: "held", cause: "main-red", proposal: p, ticket: parent } });
+    expect(faultAction(f)).toContain("main is red");
+  });
+
   test("each cause in its turn: a red main halts the factory, and the owner resumes it with main still red", async () => {
     const w = await DoorWorld.open();
     const parent = await w.parked();
