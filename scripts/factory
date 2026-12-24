@@ -240,7 +240,11 @@ if (Object.hasOwn(own, name)) {
   const call = async (method, path, body, signal) => {
     try {
       const res = await fetch(`${url.replace(/\/+$/, "")}/${path}`, {
-        signal, method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        signal, method, headers: {
+          authorization: `Bearer ${token}`,
+          ...(method === "GET" ? {} : { "idempotency-key": key ?? randomUUID() }),
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       const text = await res.text();

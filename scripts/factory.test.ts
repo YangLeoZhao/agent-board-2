@@ -342,6 +342,9 @@ describe("fresh-start", () => {
     expect(sent()).toEqual([PLAN, LOG, SEND]);
     expect(JSON.parse(seen[2]!.body)).toEqual({ confirm: PHRASE });
     expect(seen[2]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(seen[2]!.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[2]!.headers["content-type"]).toBe("application/json");
+    expect(seen[0]!.headers["idempotency-key"]).toBe(undefined);
     expect(r.out).toContain(`archived under ${DONE.archive}; the new one exports under ${DONE.export_prefix}.\nNext:
   1. scripts/factory get "events?after=0"   one event, HistoryStarted; the factory halted by owner
   2. the runner, through POST /factory/sql: SELECT id, name, last_seen_at FROM runners
@@ -352,6 +355,13 @@ describe("fresh-start", () => {
     expect(r.out).toContain("install the runner again first (scripts/runner-service/install.sh)");
     expect(r.out).not.toContain("deploy.sh");
     expect(r.out).not.toContain("get tickets");
+  });
+
+  test("the phrase typed with FACTORY_KEY set: the POST carries that key", async () => {
+    routes = { [PLAN]: plan(), [LOG]: log(null), [SEND]: [200, DONE] };
+    expect((await run(["fresh-start"], { FACTORY_KEY: "fresh-again" }, `${PHRASE}\n`)).code).toBe(0);
+    expect(seen[2]!.headers["idempotency-key"]).toBe("fresh-again");
+    expect(seen[2]!.headers["content-type"]).toBe("application/json");
   });
 
   test("refused when sent: the reasons, and nothing changed", async () => {
@@ -451,9 +461,19 @@ describe("import", () => {
     const r = await run(["import", PREFIX], {}, `${PHRASE}\n`);
     expect([r.code, sent()]).toEqual([0, [PLAN, SEND]]);
     expect(JSON.parse(seen[1]!.body)).toEqual({ prefix: PREFIX, confirm: PHRASE });
+    expect(seen[1]!.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[1]!.headers["content-type"]).toBe("application/json");
+    expect(seen[0]!.headers["idempotency-key"]).toBe(undefined);
     expect(r.out).toContain(`Done: seq 40 loaded.\nNext, before anything acts on it:\n  1. scripts/factory get "events?after=40"`);
     expect(r.out).toContain("4. scripts/factory resume");
     expect(r.out).toContain(`it exports under ${PREFIX}.`);
+  });
+
+  test("the phrase typed with FACTORY_KEY set: the POST carries that key", async () => {
+    routes = { [PLAN]: plan(), [SEND]: [200, { seq: 41, restored: 40, note: NOTE, exports_to: PREFIX }] };
+    expect((await run(["import", PREFIX], { FACTORY_KEY: "import-again" }, `${PHRASE}\n`)).code).toBe(0);
+    expect(seen[1]!.headers["idempotency-key"]).toBe("import-again");
+    expect(seen[1]!.headers["content-type"]).toBe("application/json");
   });
 
   test("refused when sent: the reasons", async () => {
