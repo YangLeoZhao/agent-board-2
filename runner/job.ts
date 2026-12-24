@@ -102,7 +102,9 @@ const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] 
   [/^(limactl [a-z-]+ failed \(exit -?\d+\))$/, (m) => m],
   [/^(ending the agent's session in the sandbox failed \(exit -?\d+\))$/, (m) => m],
   [/^(the agent's processes outlived its session in the sandbox \(\d+ kills\))$/, (m) => m],
-  [/^(a root command in the sandbox failed \(exit -?\d+\))$/, (m) => m],
+  [/^(a root command in the sandbox failed \(exit -?\d+\))(?:: |$)/, (m) => m],
+  [/^the prepared Lima image is missing(?:: |$)/, () => "the prepared Lima image is missing"],
+  [/^the sandbox's network fence is not up(?:: |$)/, () => "the sandbox's network fence is not up"],
   [/^(sandbox destroyed|empty command|the sandbox's git init failed)$/, (m) => m],
   // tar (runner/tar.ts) — fixed labels only, never archive-provided paths/links/types
   [/^(tar: a header's (?:size|mode|checksum) field is not octal)$/, (m) => m],
@@ -159,8 +161,10 @@ function formatStepReason(d: JobDeps, e: StepFailed): string {
   return stepReason(e.step, e.rawCause, jobSecrets(d), d.modelToken);
 }
 
-function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome | null {
-  if (e.outcome === null || !e.outcome.ok || e.keepNote) return e.outcome;
+function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome {
+  // No session to report: the runner's own reason is the note.
+  if (e.outcome === null) return { ok: false, note: reason, usage: null, result: null, failure: null };
+  if (!e.outcome.ok || e.keepNote) return e.outcome;
   // Never slice a note that already holds the model token: truncating could
   // break an encoded token before sealed() inspects it.
   if (e.outcome.note !== null && holdsToken(e.outcome.note, d.modelToken)) return e.outcome;
@@ -390,7 +394,7 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     const reason = formatStepReason(d, e);
     d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
     const outcome = outcomeWithStepReason(d, e, reason);
-    return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome?.note ?? null, usage: outcome?.usage ?? null, leak: false };
+    return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome.note, usage: outcome.usage, leak: false };
   }
 }
 
