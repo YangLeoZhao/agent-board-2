@@ -1,0 +1,387 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { describe, expect, test } from "vitest";
+import { tempDir } from "../core/test/temp.ts";
+
+const ROOT = resolve(new URL("..", import.meta.url).pathname);
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.com",
+};
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV });
+}
+
+const TEST_A = (expected: number, extra = "") => `import { expect, test } from "vitest";
+import { a } from "./a.ts";
+${extra}test("a is right", () => {
+  expect(a).toBe(${expected});
+});
+`;
+
+function write(repo: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
+}
+
+// A repository whose main holds src/a.ts and its test, and any other files given, on a branch
+// `change` for the test to commit to.
+function makeScratchRepo(files: Record<string, string> = {}, prefix = "old-tests-"): string {
+  const repo = tempDir(prefix);
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
+  copyFileSync(join(ROOT, "scripts", "old-tests.ts"), join(repo, "scripts", "old-tests.ts"));
+  write(repo, {
+    "package.json": JSON.stringify({ name: "scratch", private: true, type: "module" }) + "\n",
+    ".gitignore": "node_modules\n",
+    "src/a.ts": "export const a = 1;\n",
+    "src/a.test.ts": TEST_A(1),
+    ...files,
+  });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "checkout", "-q", "-b", "change");
+  return repo;
+}
+
+function commit(repo: string, message: string): void {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", message);
+}
+
+// The run left nothing behind: not in the checkout, not among its worktrees, not in the temporary directory.
+function expectNothingLeft(repo: string, tmp: string): void {
+  expect(git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all")).toBe("!! node_modules\n");
+  expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  expect(readdirSync(tmp)).toEqual([]);
+}
+
+function run(repo: string, args: string[] = [], base = "main") {
+  const tmp = tempDir("old-tests-tmp-");
+  const res = spawnSync("node", ["scripts/old-tests.ts", ...args, base], {
+    cwd: repo, encoding: "utf8", env: { ...GIT_ENV, GITHUB_ACTIONS: "", TMPDIR: tmp },
+  });
+  expectNothingLeft(repo, tmp);
+  return { ...res, out: res.stdout + res.stderr };
+}
+
+const DECLARE = "old-tests: only the ticket's author can declare";
+
+describe("scripts/old-tests.ts", () => {
+  test("code broken and the assertion changed to match: exit 1, the file and its test are named", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(2));
+    commit(repo, "break a");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
+    expect(r.out).toContain(DECLARE);
+  }, 60_000);
+
+  test("the same, declared in a commit message: exit 0", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(2));
+    commit(repo, "break a\n\nChanges test: src/a.test.ts");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("old-tests: src/a.test.ts: declared, left out");
+    expect(r.out).not.toContain(DECLARE);
+  }, 60_000);
+
+  test("a declaration names the path exactly, not a prefix of it", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(2));
+    commit(repo, "break a\n\nChanges test: src/a.test\nChanges test: src/");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
+  }, 60_000);
+
+  test("the same with --report: exit 0, and the file is still named", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(2));
+    commit(repo, "break a");
+    const r = run(repo, ["--report"]);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right (--report: not counted)");
+  }, 60_000);
+
+  test("code broken and the test file deleted: exit 1", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "break a");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
+  }, 60_000);
+
+  test("the test file deleted and the code sound: exit 0", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "drop the test");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("1 old versions to run");
+    expect(r.out).not.toContain(DECLARE);
+  }, 60_000);
+
+  test("a test.skip added to an existing file: exit 1, and with --report exit 0 and still named", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1, 'test.skip("off", () => {});\n'));
+    commit(repo, "skip");
+    const plain = run(repo);
+    expect(plain.status).toBe(1);
+    expect(plain.out).toContain("old-tests: src/a.test.ts: turns off 1 more tests");
+    const report = run(repo, ["--report"]);
+    expect(report.status).toBe(0);
+    expect(report.out).toContain("old-tests: src/a.test.ts: turns off 1 more tests");
+    expect(report.out).toContain("(--report: not counted)");
+  }, 60_000);
+
+  test("a test.todo in a new file: exit 1", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "b.test.ts"), 'import { test } from "vitest";\ntest.todo("later");\n');
+    commit(repo, "todo");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/b.test.ts: turns off 1 more tests");
+  }, 60_000);
+
+  test("a .skip( in a comment and in a string does not count: exit 0", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1, '// test.skip("off", () => {});\nconst s = "it.skip(";\nexport { s };\n'));
+    commit(repo, "comment");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain(DECLARE);
+  }, 60_000);
+
+  test("skips already in the old version are not counted again: exit 0", () => {
+    const repo = makeScratchRepo({ "src/a.test.ts": TEST_A(1, 'test.skip("off", () => {});\n') });
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1, 'test.skip("off", () => {});\ntest("more", () => {});\n'));
+    commit(repo, "another test");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain(DECLARE);
+  }, 60_000);
+
+  // Each turns "a is right" off in a way the text search does not see; only the count of tests run does.
+  const ALIAS = (line: string) => `import { expect, test as vitest } from "vitest";
+import { a } from "./a.ts";
+${line}
+test("a is right", () => {
+  expect(a).toBe(1);
+});
+`;
+  test.each([
+    { how: "test imported under another name", before: ALIAS("const test = vitest;"), after: ALIAS("const test = vitest.skip;") },
+    { how: "the options form", before: TEST_A(1), after: TEST_A(1).replace('"a is right", ', '"a is right", { skip: true }, ') },
+    { how: "ctx.skip() in the test", before: TEST_A(1), after: TEST_A(1).replace("() => {", "(ctx) => {\n  ctx.skip();") },
+    { how: "a destructured skip", before: TEST_A(1), after: TEST_A(1).replace('test("a is right"', 'const { skip } = test;\nskip("a is right"') },
+    {
+      how: "one skipped test swapped for another",
+      before: TEST_A(1, 'test.skip("later", () => {});\n'),
+      after: TEST_A(1).replace('test("a is right"', 'test.skip("a is right"'),
+    },
+  ])("fewer tests run through $how: exit 1", ({ before, after }) => {
+    const repo = makeScratchRepo({ "src/a.test.ts": before });
+    writeFileSync(join(repo, "src", "a.test.ts"), after);
+    commit(repo, "turn a test off");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: fewer of its tests ran: 1 in its old version, 0 now (no longer run: a is right)");
+    expect(r.out).not.toContain("turns off");
+  }, 60_000);
+
+  test("fewer tests run, declared in a commit message: exit 0", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1).replace('"a is right", ', '"a is right", { skip: true }, '));
+    commit(repo, "turn a test off\n\nChanges test: src/a.test.ts");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain("fewer of its tests ran");
+  }, 60_000);
+
+  test("an old version that does not load is named: exit 1", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.ts"));
+    writeFileSync(join(repo, "src", "b.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1).replace("./a.ts", "./b.ts"));
+    commit(repo, "rename a");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version did not load: ");
+  }, 60_000);
+
+  test("an old version vitest does not run is named: exit 1", () => {
+    const repo = makeScratchRepo({ "src/b.test.ts": TEST_A(1) });
+    rmSync(join(repo, "src", "a.test.ts"));
+    rmSync(join(repo, "src", "b.test.ts"));
+    writeFileSync(join(repo, "vitest.config.ts"), 'export default { test: { exclude: ["**/node_modules/**", "src/b.test.ts"] } };\n');
+    commit(repo, "drop the tests");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/b.test.ts: its old version did not run");
+    expect(r.out).not.toContain("old-tests: src/a.test.ts:");
+  }, 60_000);
+
+  test("vitest leaving no report is a failed old version: exit 1", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.test.ts"));
+    writeFileSync(join(repo, "vitest.config.ts"), 'throw new Error("no config");\n');
+    commit(repo, "drop the test");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: vitest exited 1 and left no report of the old versions");
+  }, 60_000);
+
+  test("vitest exiting non-zero with no failed file is a failed old version: exit 1", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.test.ts"));
+    write(repo, {
+      "vitest.config.ts": 'export default { test: { globalSetup: "./setup.ts" } };\n',
+      "setup.ts": 'export function teardown() { throw new Error("teardown"); }\n',
+    });
+    commit(repo, "drop the test");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: vitest exited 1 on the old versions and named no failed file");
+  }, 60_000);
+
+  test("the merge base is used, not the base itself: what main gained since does not count", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "README"), "change\n");
+    commit(repo, "readme");
+    git(repo, "checkout", "-q", "main");
+    write(repo, { "src/c.ts": "export const c = 1;\n", "src/c.test.ts": TEST_A(1).replace("./a.ts", "./c.ts").replace("{ a }", "{ c as a }") });
+    commit(repo, "c on main");
+    git(repo, "checkout", "-q", "change");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("0 test files changed");
+  }, 60_000);
+
+  test("a checkout that is not clean: exit 2, and the change is left as it was", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    const r = spawnSync("node", ["scripts/old-tests.ts", "main"], { cwd: repo, encoding: "utf8", env: GIT_ENV });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("old-tests: the checkout is not clean");
+    expect(readFileSync(join(repo, "src", "a.ts"), "utf8")).toBe("export const a = 2;\n");
+  }, 60_000);
+
+  test("no merge base: exit 2 with a one-line message, also with --report", () => {
+    const repo = makeScratchRepo();
+    git(repo, "checkout", "-q", "--orphan", "other");
+    commit(repo, "unrelated");
+    git(repo, "checkout", "-q", "change");
+    for (const args of [[], ["--report"]]) {
+      const r = run(repo, args, "other");
+      expect(r.status).toBe(2);
+      expect(r.out.trim()).toBe("old-tests: no merge base of other and HEAD");
+    }
+  }, 60_000);
+
+  test("a test file that does not parse: exit 2 with a one-line message", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(1) + "test(\n");
+    commit(repo, "broken syntax");
+    const r = run(repo);
+    expect(r.status).toBe(2);
+    expect(r.out).toMatch(/^old-tests: src\/a\.test\.ts at HEAD does not parse: .+\n$/);
+  }, 60_000);
+
+  test("a checkout whose path holds a space: the old version still runs", () => {
+    const repo = makeScratchRepo({}, "old tests ");
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    writeFileSync(join(repo, "src", "a.test.ts"), TEST_A(2));
+    commit(repo, "break a");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
+  }, 60_000);
+
+  test("files the old and new versions write stay out of the checkout", () => {
+    const writes = TEST_A(1, `import { mkdirSync, writeFileSync } from "node:fs";
+writeFileSync(new URL("./written.txt", import.meta.url), "x");
+mkdirSync(new URL("./__snapshots__/", import.meta.url), { recursive: true });
+writeFileSync(new URL("./__snapshots__/written.txt", import.meta.url), "x");
+`);
+    const repo = makeScratchRepo({ "src/a.test.ts": writes });
+    writeFileSync(join(repo, "src", "a.test.ts"), writes + "// changed\n");
+    commit(repo, "comment");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("1 old versions to run");
+  }, 60_000);
+
+  test("a deleted test whose path is now a directory is named, and the others still run", () => {
+    const repo = makeScratchRepo({ "src/x.test.ts": TEST_A(1) });
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 2;\n");
+    rmSync(join(repo, "src", "a.test.ts"));
+    rmSync(join(repo, "src", "x.test.ts"));
+    write(repo, { "src/x.test.ts/keep.ts": "export {};\n" });
+    commit(repo, "x is a directory");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/x.test.ts: its old version could not be put in place: src/x.test.ts is now a directory");
+    expect(r.out).toContain("old-tests: src/a.test.ts: its old version fails: a is right");
+  }, 60_000);
+
+  test("a test directory replaced by a link to a directory outside: nothing is written through it", () => {
+    const outside = tempDir("old-tests-outside-");
+    writeFileSync(join(outside, "a.test.ts"), "outside\n");
+    const repo = makeScratchRepo({ "src/t/a.test.ts": TEST_A(1).replace("./a.ts", "../a.ts") });
+    rmSync(join(repo, "src", "t"), { recursive: true });
+    symlinkSync(outside, join(repo, "src", "t"));
+    commit(repo, "link t");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/t/a.test.ts: its old version could not be put in place: src/t is now a symbolic link");
+    expect(readdirSync(outside)).toEqual(["a.test.ts"]);
+    expect(readFileSync(join(outside, "a.test.ts"), "utf8")).toBe("outside\n");
+  }, 60_000);
+
+  test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("%s while an old test runs: it stops and leaves nothing behind", async (signal, code) => {
+    const outside = tempDir("old-tests-mark-");
+    const mark = join(outside, "pid");
+    const repo = makeScratchRepo({
+      "src/a.test.ts": `import { writeFileSync } from "node:fs";
+import { test } from "vitest";
+test("waits", async () => {
+  writeFileSync(process.env.OLD_TESTS_MARK!, String(process.pid));
+  await new Promise((r) => setTimeout(r, 60_000));
+}, 120_000);
+`,
+    });
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "drop the test");
+    const tmp = tempDir("old-tests-tmp-");
+    const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp, OLD_TESTS_MARK: mark } });
+    const exited = new Promise<number | null>((done) => child.on("exit", (c) => done(c)));
+    for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(mark)).toBe(true);
+    child.kill(signal);
+    expect(await exited).toBe(code);
+    expectNothingLeft(repo, tmp);
+    const worker = Number(readFileSync(mark, "utf8"));
+    let alive = true;
+    for (let i = 0; i < 50 && alive; i++) {
+      try { process.kill(worker, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
+    }
+    expect(alive).toBe(false);
+  }, 60_000);
+});
