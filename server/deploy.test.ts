@@ -228,6 +228,7 @@ describe("refused at start, by name", () => {
       for (const path of ["/", "/factory", "/github/webhook"]) {
         const res = await mf.dispatchFetch(`http://factory${path}`);
         expect([res.status, await res.json()]).toEqual([500, { error: "binding EXPORTS: missing" }]);
+        expect([res.headers.get("cache-control"), res.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
       }
     } finally {
       await mf.dispose();
@@ -242,6 +243,51 @@ describe("refused at start, by name", () => {
       const body = await res.text();
       expect([res.status, JSON.parse(body)]).toEqual([500, { error: "binding BUILDER_APP_KEY: the stored secret is not a PEM private key" }]);
       expect(body).not.toContain("fake-not-a-key");
+    } finally {
+      await mf.dispose();
+    }
+  });
+
+  test("a secret read that fails once at start: the next request is answered", { timeout: 60_000 }, async () => {
+    const entry = `
+import worker, { FactoryObject as Real } from "./server/worker.ts";
+let reads = 0;
+const seen = new WeakMap();
+const envOf = (env) => {
+  let e = seen.get(env);
+  if (e === undefined) seen.set(env, e = { ...env, WEBHOOK_SECRET: { get: () => reads++ === 0 ? Promise.reject(new Error("down")) : env.WEBHOOK_SECRET.get() } });
+  return e;
+};
+export class FactoryObject extends Real { constructor(ctx, env) { super(ctx, envOf(env)); } }
+export default { fetch: (req, env) => worker.fetch(req, envOf(env)) };
+`;
+    const outer = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
+    let mf: Miniflare;
+    try {
+      const durable = list(FACTORY, "durable_objects.bindings") as unknown as { name: string; class_name: string }[];
+      mf = new Miniflare({
+        name: FACTORY.name as string,
+        modules: [{ type: "ESModule", path: join(ROOT, "entry.js"), contents: entry }, ...modules(FACTORY.main as string)],
+        ...common(FACTORY),
+        durableObjects: Object.fromEntries(durable.map((d) => [d.name, { className: d.class_name, useSQLite: true }])),
+        r2Buckets: list(FACTORY, "r2_buckets").map((b) => b.binding),
+        bindings: { ...(FACTORY.vars as object), ...WORKER_SECRETS },
+      });
+    } finally {
+      if (outer === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = outer;
+    }
+    try {
+      for (const [binding, value] of Object.entries({ BUILDER_APP_KEY: BUILDER.privateKey, REVIEWER_APP_KEY: REVIEWER.privateKey, WEBHOOK_SECRET })) {
+        await (await mf.getSecretsStoreSecretAPI(binding))().create(value);
+      }
+      const get = () => mf.dispatchFetch("http://factory/factory", { headers: { authorization: `Bearer ${OWNER_TOKEN}` } });
+      const first = await get();
+      expect([first.status, await first.json()]).toEqual([500, { error: "binding WEBHOOK_SECRET: the Secrets Store could not be read" }]);
+      const second = await get();
+      await second.text();
+      expect(second.status).toBe(200);
     } finally {
       await mf.dispose();
     }

@@ -267,6 +267,27 @@ describe("GET /doctor/parked", () => {
     }
   });
 
+  test("the owner's GET /factory gives the same door as the doctor's read", async () => {
+    const w = await ApiWorld.open();
+    const same = async (door: object) => {
+      const f = await w.call(OWNER_TOKEN, "GET", "/factory");
+      expect(f.status).toBe(200);
+      expect([f.body.door, (await w.doctor()).door]).toEqual([door, door]);
+    };
+    await same({ open: true, why: null, proposals_left: CAP });
+    await w.send("DoorSet", { open: false });
+    await same({ open: false, why: "door-closed", proposals_left: CAP });
+    await w.send("DoorSet", { open: true });
+    await w.send("Halted", { reason: "owner", note: null });
+    expect(w.state.factory.door).toBe("open");
+    await same({ open: false, why: "systemic", proposals_left: CAP });
+    await w.send("Resumed", {});
+    await w.proposed();
+    await same({ open: true, why: null, proposals_left: CAP - 1 });
+    w.db.exec("UPDATE factory SET door = 'breaker', door_streak = 2");
+    await same({ open: false, why: "breaker", proposals_left: CAP - 1 });
+  });
+
   test("the latest 20 proposals, newest first", async () => {
     const w = await ApiWorld.open();
     const parent = await w.parked();

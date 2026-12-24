@@ -21,7 +21,7 @@ let mf: Miniflare;
 let jwt: string;
 
 async function send(method: string, path: string, headers: Record<string, string>, body?: unknown) {
-  const res = await mf.dispatchFetch(`http://factory${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const res = await mf.dispatchFetch(`http://factory${path}`, { method, ...(body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) }) });
   return { status: res.status, body: res.status === 204 ? null : ((await res.json()) as any) };
 }
 const owner = (method: string, path: string, body?: unknown, key = `k-${method}-${path}`) =>
@@ -52,6 +52,22 @@ test("the owner signs in with Access or the bearer token, and a stranger does no
   expect((await send("GET", "/factory", { "cf-access-jwt-assertion": `${jwt.slice(0, -4)}AAAA` })).status).toBe(401);
   expect((await send("GET", "/factory", { authorization: `Bearer ${OWNER_TOKEN}` })).status).toBe(200);
   expect((await send("GET", "/factory", {})).status).toBe(401);
+});
+
+test("every JSON answer, refusals too, is never stored and read as JSON only", async () => {
+  const calls = [
+    ["GET", "/healthz", {}, 200],
+    ["GET", "/factory", {}, 401],
+    ["POST", "/runner/lease", { "content-type": "application/json" }, 401],
+    ["GET", "/doctor/parked", {}, 401],
+    ["GET", "/github/webhook", {}, 405],
+  ] as const;
+  for (const [method, path, headers, status] of calls) {
+    const res = await mf.dispatchFetch(`http://factory${path}`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
+    await res.json();
+    expect([path, res.status, res.headers.get("content-type"), res.headers.get("cache-control"), res.headers.get("x-content-type-options")])
+      .toEqual([path, status, "application/json", "no-store", "nosniff"]);
+  }
 });
 
 test("the page's fonts are the published files, public and cached for a year; another font path is the owner's", async () => {

@@ -1,6 +1,7 @@
 // The owner's door: each command and its refusals, idempotency, and
 // who may knock. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { CAP } from "../core/door.ts";
 import { specHash } from "../core/step.ts";
 import type { JsonWebKey } from "./auth.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
@@ -393,6 +394,51 @@ describe("the Idempotency-Key", () => {
   });
 });
 
+describe("the SQL, fresh-start and import POSTs need an Idempotency-Key and a JSON content type", () => {
+  const KEY = { error: "Idempotency-Key: 1 to 200 printable characters" };
+  const TYPE = { error: "content-type: application/json" };
+  // `type` null: no content type at all (a string body would otherwise set text/plain).
+  async function post(w: World, path: string, key: string | null, type: string | null, headers: Record<string, string> = BEARER) {
+    const req = new Request(`http://factory${path}`, { method: "POST", headers, body: "{}" });
+    if (key !== null) req.headers.set("idempotency-key", key);
+    if (type === null) req.headers.delete("content-type");
+    else req.headers.set("content-type", type);
+    const res = await owner(w.factory, auth, req);
+    return { status: res.status, body: await res.json() };
+  }
+  const PATHS = ["/factory/sql", "/factory/fresh-start", "/factory/import"];
+
+  test.each(PATHS)("%s: a missing, empty or too long key is refused, then a content type that is not JSON", async (path) => {
+    const w = await world();
+    for (const key of [null, "", "k".repeat(201)]) expect(await post(w, path, key, "application/json")).toEqual({ status: 400, body: KEY });
+    expect(await post(w, path, null, "text/plain")).toEqual({ status: 400, body: KEY });
+    expect(await post(w, path, "k", "text/plain")).toEqual({ status: 400, body: TYPE });
+    expect(await post(w, path, "k", null)).toEqual({ status: 400, body: TYPE });
+    expect(await post(w, path, "k", "application/jsonx")).toEqual({ status: 400, body: TYPE });
+  });
+
+  test.each(PATHS)("%s: a good key and application/json, in any case and with parameters, get past both", async (path) => {
+    const w = await world();
+    for (const type of ["application/json", "application/json; charset=utf-8", "Application/JSON;charset=UTF-8"]) {
+      expect(await post(w, path, "k", type)).not.toMatchObject({ body: KEY });
+      expect(await post(w, path, "k", type)).not.toMatchObject({ body: TYPE });
+    }
+  });
+
+  test.each(PATHS)("%s: not signed in and without either header is 401", async (path) => {
+    const w = await world();
+    expect((await post(w, path, null, null, {})).status).toBe(401);
+  });
+
+  test("the GETs need neither header", async () => {
+    const w = await world();
+    for (const path of ["/factory/fresh-start", "/factory/import?prefix="]) {
+      const req = new Request(`http://factory${path}`, { headers: BEARER });
+      expect((await owner(w.factory, auth, req)).status).not.toBe(400);
+    }
+  });
+});
+
 describe("a body that is not the command's is refused before any event", () => {
   test.each([
     ["not JSON", "POST", "/tickets", "{"],
@@ -547,6 +593,11 @@ describe("reads", () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.repo).toBe(ENV.config.repo.name);
     expect(ENV.config.repo.name).toMatch(/^[\w.-]+\/[\w.-]+$/);
+  });
+
+  test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
+    const w = await world();
+    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP });
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {

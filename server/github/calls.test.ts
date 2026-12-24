@@ -650,6 +650,28 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
   });
 
+  test("rerunCi reruns the failed workflow while another workflow on the commit is still running", async () => {
+    const failed = { id: 900, check_suite_id: 700, status: "completed" };
+    const variants = [
+      [failed, { id: 950, check_suite_id: 750, status: "in_progress" }],
+      [{ id: 950, check_suite_id: 750, status: "in_progress" }, failed],
+      [failed, { id: 950, check_suite_id: 750, status: "queued" }],
+    ];
+    for (const workflowRuns of variants) {
+      const { adapter, mock } = await setup();
+      mock.commitCheckRuns = [
+        { id: 10, name: "ci", status: "completed", conclusion: "failure", check_suite: { id: 700 } },
+        { id: 40, name: "old-tests", status: "in_progress", conclusion: null, check_suite: { id: 750 } },
+      ];
+      mock.workflowRuns = workflowRuns;
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [10] })).resolves.toBeUndefined();
+      const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
+      expect(reruns).toHaveLength(1);
+      expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
+      await mock.stop();
+    }
+  });
+
   test("postStatus sets phase-specific commit status, ignores forged marker from another user, paginates comments, and is idempotent", async () => {
     const { adapter, mock } = await setup();
     const expectedStates: [Phase, string][] = [

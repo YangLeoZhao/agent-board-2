@@ -343,6 +343,17 @@ describe("schema migrations (#136, #165, #166)", () => {
       "CREATE INDEX idx_ev ON events (seq); DELETE FROM events",
       "UPDATE factory SET main_red = 0; DELETE FROM events",
       "UPDATE factory SET main_red = (SELECT 1 FROM events); UPDATE events SET payload = '{}'",
+      "SELECT '--'; DELETE FROM events",
+      "UPDATE tickets SET title = '--'; DELETE FROM events",
+      "UPDATE tickets SET title = '/*'; DELETE FROM events; SELECT '*/'",
+      "UPDATE factory SET halt_reason = '--'; DELETE FROM events",
+      "CREATE INDEX i ON events (seq) WHERE kind = '--'; DELETE FROM events",
+      "UPDATE tickets SET title = 'it''s --'; DELETE FROM events",
+      'UPDATE tickets SET "a--" = 1; DELETE FROM events',
+      "UPDATE tickets SET `a--` = 1; DELETE FROM events",
+      "UPDATE tickets SET [a--] = 1; DELETE FROM events",
+      "/* it's */ DELETE FROM events",
+      "-- it's\nDELETE FROM events",
     ];
 
     for (const stmt of bypasses) {
@@ -371,6 +382,12 @@ describe("schema migrations (#136, #165, #166)", () => {
         "CREATE TRIGGER events_rejected_insert BEFORE INSERT ON events WHEN NEW.rejected IS NOT NULL AND NEW.rejected NOT IN ('invalid', 'duplicate') BEGIN SELECT RAISE(ABORT, 'invalid events.rejected'); END",
       ),
     ).not.toThrow();
+    expect(() =>
+      assertNoEventsRewrite("UPDATE factory SET halt_reason = '--' WHERE (SELECT COUNT(*) FROM events) > 0"),
+    ).not.toThrow();
+    for (const m of MIGRATIONS) {
+      for (const stmt of m.statements) expect(() => assertNoEventsRewrite(stmt)).not.toThrow();
+    }
   });
 
   test("ignores Cloudflare Durable Object internal _cf_* tables on restart without hiding non-_cf_ tables", async () => {

@@ -6,9 +6,10 @@
 // with the same Idempotency-Key.
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
+import { json } from "./http.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
-import { BindingError, bindings, readSecrets } from "./prod/bindings.ts";
+import { BindingError, bindings, forget, readSecrets } from "./prod/bindings.ts";
 import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
 import { RunnerApi } from "./runner-api.ts";
@@ -69,7 +70,7 @@ const deployed = worker<Deployed>(
 
 const refused = (err: unknown): Response | null => {
   const m = /binding [\w.]+: .*/.exec(err instanceof Error ? err.message : "")?.[0];
-  return err instanceof BindingError || m !== undefined ? Response.json({ error: m ?? (err as Error).message }, { status: 500 }) : null;
+  return err instanceof BindingError || m !== undefined ? json(500, { error: m ?? (err as Error).message }) : null;
 };
 
 export default {
@@ -88,6 +89,7 @@ export default {
 
 export const FactoryObject = class extends deployed.FactoryObject {
   constructor(ctx: DurableState, env: Deployed) {
+    forget(env); // before super, so the wiring, the owner, the webhook secret and readSecrets share one new Bindings
     super(ctx, env);
     void ctx.blockConcurrencyWhile(() => readSecrets(bindings(env)));
   }

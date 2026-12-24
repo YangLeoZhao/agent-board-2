@@ -89,7 +89,7 @@ const refusals = async (w: World, phrase?: string) => {
 
 async function http(w: World, method: string, body?: unknown, token = OWNER_TOKEN): Promise<{ status: number; body: any }> {
   const res = await owner(w.factory, auth, new Request("http://factory/factory/fresh-start", {
-    method, headers: { authorization: `Bearer ${token}` }, body: method === "GET" || body === undefined ? null : JSON.stringify(body),
+    method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "fresh", "content-type": "application/json" }, body: method === "GET" || body === undefined ? null : JSON.stringify(body),
   }));
   return { status: res.status, body: await res.json() };
 }
@@ -247,10 +247,11 @@ describe("a fresh start", () => {
     // replay check takes its snapshot through the owner's door.
     wired(w, b);
     await w.factory.start();
+    let replayKey = 0;
     const o = {
       call: async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
         const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
-          method, headers: { authorization: `Bearer ${OWNER_TOKEN}` }, body: body === undefined ? null : JSON.stringify(body),
+          method, headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": `replay-${++replayKey}`, "content-type": "application/json" }, body: body === undefined ? null : JSON.stringify(body),
         }));
         return { status: res.status, body: await res.json() };
       },

@@ -168,10 +168,13 @@ const ALLOWED_EVENTS_STMTS: readonly RegExp[] = [
   /^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`[]?\w+["`\]]?\.)?["`[]?events_\w+_insert["`\]]?\s+BEFORE\s+INSERT\s+ON\s+["`[]?events["`\]]?\s+WHEN\s+(?:NEW\.\w+\s+IS\s+NOT\s+NULL\s+AND\s+)?NEW\.\w+\s+NOT\s+IN\s*\(\s*'[^']*'(?:\s*,\s*'[^']*')*\s*\)\s+BEGIN\s+SELECT\s+RAISE\s*\(\s*ABORT\s*,\s*'[^';]*'\s*\)\s*;\s*END$/i,
 ];
 
+// One left-to-right pass: a quoted piece ('', "", ``, [] with doubled quotes inside) or a comment
+// (`--` to end of line, `/* */` or an unclosed `/*` to the end), so a mark inside quotes is not a comment.
+const QUOTED_OR_COMMENT = /'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|`(?:``|[^`])*(?:`|$)|\[[^\]]*(?:\]|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+
 export function assertNoEventsRewrite(statement: string): void {
   const stripped = statement
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/--[^\n]*/g, " ")
+    .replace(QUOTED_OR_COMMENT, (piece) => (piece.startsWith("--") || piece.startsWith("/*") ? " " : piece))
     .replace(/\s+/g, " ")
     .replace(/;\s*$/, "")
     .trim();

@@ -1,7 +1,8 @@
 // GET /day (server/day.ts): every lease of the last 24 hours, read from the event log, with its
 // runner, times and outcome. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, expect, test } from "vitest";
-import type { BuildFailedStep, TicketId } from "../core/types.ts";
+import type { Waiting } from "../core/step.ts";
+import { LEAK_NOTE, type BuildFailedStep, type TicketId } from "../core/types.ts";
 import { mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { WINDOW_MS } from "./metrics.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
@@ -21,7 +22,10 @@ async function get(w: World, path: string): Promise<unknown> {
   return res.json();
 }
 const day = (w: World) =>
-  get(w, "/day") as Promise<{ window: { from: number; to: number }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] }>;
+  get(w, "/day") as Promise<{
+    window: { from: number; to: number }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[];
+    tickets: { id: TicketId; title: string; phase: string; waiting: Waiting }[];
+  }>;
 
 // A lease lasts as long as the test needs: no heartbeat is sent.
 const extend = (w: World) => w.db.exec("UPDATE jobs SET expires_at = expires_at + 7200000 WHERE state = 'leased'");
@@ -30,12 +34,12 @@ const extend = (w: World) => w.db.exec("UPDATE jobs SET expires_at = expires_at 
 const at = (w: World, t: TicketId, kind: "LeaseGranted" | "JobReported" | "LeaseExpired" | "Stopped") =>
   w.events(kind).filter((e) => e.ticket_id === t).at(-1)!.ts;
 
-// The leased build of `t` reports a failure at `step`.
-async function fail(w: World, t: TicketId, step: BuildFailedStep): Promise<void> {
+// The leased build of `t` reports a failure at `step`, with `note`.
+async function fail(w: World, t: TicketId, step: BuildFailedStep, note: string | null = null, leak = false): Promise<void> {
   const j = w.state.jobs[w.ticket(t).job_id!]!;
   await w.send("JobReported", {
     job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
-    result: { pushed: null, pr_number: null, failed_step: step, note: null, usage: null, leak: false },
+    result: { pushed: null, pr_number: null, failed_step: step, note, usage: null, leak },
   }, `runner:${j.runner_id}`);
 }
 
@@ -55,8 +59,8 @@ test("a build and a review that succeed are each one entry, with the runner, the
   const r = await day(w);
   expect(r.window).toEqual({ from: w.clock.now() - WINDOW_MS, to: w.clock.now() });
   expect(r.jobs).toEqual([
-    { job: build, runner: 2, kind: "build", ticket: t, pr: 50 + t, start: leased, end: pushed, outcome: "ok" },
-    { job: review, runner: 1, kind: "review", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok" },
+    { job: build, runner: 2, kind: "build", ticket: t, pr: 50 + t, start: leased, end: pushed, outcome: "ok", failed_step: null, reason: null },
+    { job: review, runner: 1, kind: "review", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok", failed_step: null, reason: null },
   ]);
 });
 
@@ -66,18 +70,48 @@ test("a build that fails is failed, and one that fails after the wall limit of b
   await w.approve(t);
   await w.lease(t);
   const first = w.ticket(t).job_id!;
-  await fail(w, t, "model");
+  await fail(w, t, "clone", "clone: limactl start failed (exit 1)");
   const quick = [at(w, t, "LeaseGranted"), at(w, t, "JobReported")];
   await w.lease(t);
   const second = w.ticket(t).job_id!;
   extend(w);
   w.clock.advance(ENV.config.limits.build.wall_s * 1000);
-  await fail(w, t, "model");
+  await fail(w, t, "model", "session failed: timed out after 3600 s; duration 3600.0s; turns 80\nmore");
   const r = await day(w);
-  expect(r.jobs.map((j) => [j.job, j.start, j.end, j.outcome])).toEqual([
-    [first, ...quick, "failed"],
-    [second, at(w, t, "LeaseGranted"), at(w, t, "JobReported"), "timeout"],
+  expect(r.jobs.map((j) => [j.job, j.start, j.end, j.outcome, j.failed_step, j.reason])).toEqual([
+    [first, ...quick, "failed", "clone", "VM did not start"],
+    [second, at(w, t, "LeaseGranted"), at(w, t, "JobReported"), "timeout", "model", "timed out after 3600 s"],
   ]);
+});
+
+// Each report's note is read by parseNote, which accepts only the lines the runner writes, then put in plain words.
+test("a failed job says its step and why in plain words, from the runner's own line only, never a model's words", async () => {
+  const w = await new World().start(1);
+  const notes: [BuildFailedStep, string | null, boolean][] = [
+    ["model", "session failed: exit code 1; duration 3.0s; turns 4", false],
+    ["clone", "clone: limactl create failed (exit 2)", false],
+    ["push", "push: git push failed\nthe rest of the note", false],
+    ["model", "I could not finish: the tests in <b>x</b> keep failing", false],
+    ["model", null, false],
+    ["model", null, true], // last: a leak pauses its runner
+  ];
+  for (const [step, note, leak] of notes) {
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await fail(w, t, step, note, leak);
+  }
+  const r = await day(w);
+  expect(r.jobs.map((j) => [j.outcome, j.failed_step, j.reason])).toEqual([
+    ["failed", "model", "exit code 1"],
+    ["failed", "clone", "VM did not start"],
+    ["failed", "push", "git push failed"],
+    ["failed", "model", null],
+    ["failed", "model", null],
+    ["failed", "model", LEAK_NOTE],
+  ]);
+  const text = JSON.stringify(r);
+  for (const words of ["I could not finish", "<b>x</b>", "keep failing", "the rest of the note", "duration"]) expect(text).not.toContain(words);
 });
 
 test("a lease that expired is lost, and the second lease of the same job is an entry of its own", async () => {
@@ -95,8 +129,8 @@ test("a lease that expired is lost, and the second lease of the same job is an e
   await w.push(t);
   const r = await day(w);
   expect(r.jobs).toEqual([
-    { job, runner: 1, kind: "build", ticket: t, pr: null, start: first, end: expired, outcome: "lost" },
-    { job, runner: 1, kind: "build", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok" },
+    { job, runner: 1, kind: "build", ticket: t, pr: null, start: first, end: expired, outcome: "lost", failed_step: null, reason: null },
+    { job, runner: 1, kind: "build", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok", failed_step: null, reason: null },
   ]);
 });
 
@@ -113,10 +147,10 @@ test("a job whose ticket the owner stopped is stopped, and a job that runs has n
   await w.ciPass(running);
   await w.lease(running, 2);
   const r = await day(w);
-  expect(r.jobs.map((j) => [j.ticket, j.kind, j.pr, j.end, j.outcome])).toEqual([
-    [stopped, "build", null, at(w, stopped, "Stopped"), "stopped"],
-    [running, "build", 50 + running, at(w, running, "JobReported"), "ok"],
-    [running, "review", 50 + running, null, "running"],
+  expect(r.jobs.map((j) => [j.ticket, j.kind, j.pr, j.end, j.outcome, j.failed_step, j.reason])).toEqual([
+    [stopped, "build", null, at(w, stopped, "Stopped"), "stopped", null, null],
+    [running, "build", 50 + running, at(w, running, "JobReported"), "ok", null, null],
+    [running, "review", 50 + running, null, "running", null, null],
   ]);
   expect(r.jobs[2]!.start).toBe(at(w, running, "LeaseGranted"));
 });
@@ -139,7 +173,7 @@ test("a job leased before the window that ends in it is given with its true star
   const r = await day(w);
   expect(r.window.from).toBe(start + 5_000);
   expect(r.jobs).toEqual([
-    { job: expect.any(Number), runner: 1, kind: "build", ticket: across, pr: 50 + across, start, end: at(w, across, "JobReported"), outcome: "ok" },
+    { job: expect.any(Number), runner: 1, kind: "build", ticket: across, pr: 50 + across, start, end: at(w, across, "JobReported"), outcome: "ok", failed_step: null, reason: null },
   ]);
 });
 
@@ -166,7 +200,7 @@ test("merges_by_hour counts the merges in each of the window's 24 hours, oldest 
   expect(r.merges_by_hour).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
   expect([hour(merged[1]!), hour(merged[2]!)]).toEqual([16, 21]);
   // Over every event, before the window too, the pure part gives the same 24 hours and nothing beside them.
-  const all = w.events().map((e) => ({ ...e, job: null, runner: null, job_kind: null, changed: false, pr: null }) as DayEvent);
+  const all = w.events().map((e) => ({ ...e, job: null, runner: null, job_kind: null, changed: false, pr: null, failed_step: null, leak: null, note: null }) as DayEvent);
   expect(mergesByHour(all, r.window.from)).toStrictEqual(r.merges_by_hour);
   const m = (await get(w, "/metrics")) as { counts: { merged: number } };
   expect(m.counts.merged).toBe(r.merges_by_hour.reduce((a, b) => a + b, 0));
@@ -235,9 +269,47 @@ test("GET /day walks one page of events back to the window, with no SCAN of even
   const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
   const registered = seen.filter(([q]) => /FROM events WHERE seq >= \? AND kind = 'RunnerRegistered'/.test(q));
   const runners = seen.filter(([q]) => /FROM runners/.test(q));
-  expect([walks.length, timelines.length, registered.length, runners.length, seen.length]).toEqual([1, 1, 1, 1, 4]);
+  expect([walks.length, timelines.length, registered.length, runners.length, seen.length]).toEqual([1, 1, 1, 2, 8]);
   const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
-  expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d))).toEqual([]);
+  // The open tickets walk the partial index `listed`: the live tickets only.
+  expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d) && d !== "SCAN tickets USING INDEX listed")).toEqual([]);
   expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
   expect(plans.some((d) => /^SEARCH j USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
+});
+
+// The open tickets, for the owner's page: four fields each, `waiting` as GET /tickets gives it.
+test("tickets lists every ticket neither archived nor merged, by id, with its phase and what it waits on", async () => {
+  const w = await new World().start(1);
+  const [idle, approved, leased, held, archived, merged] = [
+    await w.create(), await w.create(), await w.create(), await w.create(), await w.create(), await w.create(),
+  ];
+  await w.toMerging(merged);
+  await w.alarm(); // the merge call
+  for (const t of [approved, leased, held]) await w.approve(t);
+  await w.lease(leased);
+  await w.send("Stopped", { ticket: held });
+  await w.send("TicketArchived", { ticket: archived });
+  expect([idle, approved, leased, held, merged].map((t) => w.ticket(t).phase)).toEqual(["idle", "build", "build", "hold", "merged"]);
+  expect([approved, leased].map((t) => w.state.jobs[w.ticket(t).job_id!]!.state)).toEqual(["queued", "leased"]);
+  expect(w.ticket(archived).archived).toBe(true);
+  const r = await day(w);
+  const listed = (await get(w, "/tickets")) as { tickets: { id: TicketId; waiting: Waiting }[] };
+  const waiting = (t: TicketId) => listed.tickets.find((x) => x.id === t)!.waiting;
+  expect(r.tickets).toStrictEqual([idle, approved, leased, held].map((t) => (
+    { id: t, title: w.ticket(t).title, phase: w.ticket(t).phase, waiting: waiting(t) }
+  )));
+  for (const t of r.tickets) expect(Object.keys(t).sort()).toEqual(["id", "phase", "title", "waiting"]);
+});
+
+test("a ticket's body is nowhere in GET /day", async () => {
+  const w = await new World().start(1);
+  await w.send("TicketCreated", { title: "plain", body: "zanzibarquokka" });
+  const r = await day(w);
+  expect(r.tickets.map((t) => t.title)).toEqual(["plain"]);
+  expect(JSON.stringify(r)).not.toContain("zanzibarquokka");
+});
+
+test("a factory with no ticket lists none", async () => {
+  const w = await new World().start(1);
+  expect((await day(w)).tickets).toEqual([]);
 });

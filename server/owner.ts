@@ -4,14 +4,16 @@
 // the event's `dedup`. Whether it is taken is `step`'s to say: a refusal is a rejected
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
-// its event, so a repeated key gets the first answer, whatever its body.
-import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
+// its event, so a repeated key gets the first answer, whatever its body. The SQL, fresh-start
+// and import POSTs take a key and a JSON body too, but are not logged under the key.
+import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
+import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
@@ -104,9 +106,22 @@ function answer(db: Sql, seq: Seq): Response {
   return json(200, { seq });
 }
 
-async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
+// The request's Idempotency-Key, or the 400 that refuses it.
+function idempotencyKey(req: Request): string | Response {
   const key = req.headers.get("idempotency-key");
-  if (key === null || !/^[\x21-\x7e]{1,200}$/.test(key)) return json(400, { error: "Idempotency-Key: 1 to 200 printable characters" });
+  return key === null || !/^[\x21-\x7e]{1,200}$/.test(key) ? json(400, { error: "Idempotency-Key: 1 to 200 printable characters" }) : key;
+}
+
+// A key, then a JSON content type: the 400 that refuses either, or null.
+function keyAndJson(req: Request): Response | null {
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
+  return /^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "") ? null : json(400, { error: "content-type: application/json" });
+}
+
+async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
   const body = req.method === "DELETE" ? {} : await objectBody(req);
   if (body instanceof Response) return body;
   if (!c.body(body)) return json(400, { error: "body does not have this command's fields" });
@@ -196,21 +211,26 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
-// The same events give the merges in each of the window's 24 hours.
+// The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets).
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
-): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] } {
+): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[] } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
     `SELECT seq, ts, kind, ticket_id, actions, ticket_after IS NOT NULL AS changed, json_extract(ticket_after, '$.pr_number') AS pr,
       CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.job') END AS job,
       CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.runner') END AS runner,
-      CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind
+      CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.failed_step') END AS failed_step,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.leak') END AS leak,
+      CASE kind WHEN 'JobReported' THEN substr(json_extract(payload, '$.result.note'), 1, 1000) END AS note
      FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) AND actions != '[]' ORDER BY ticket_id, seq`,
     [JSON.stringify([...ids])],
   );
-  const events = rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1 }) as unknown as DayEvent);
+  const events = rows.map((e) => ({
+    ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1, leak: e.leak === null ? null : e.leak === 1,
+  }) as unknown as DayEvent);
   const wall_ms = { build: limits.build.wall_s * 1000, review: limits.review.wall_s * 1000 };
   const jobs = dayJobs(events, from, wall_ms);
   const registered = new Map(first === null ? [] : db.exec(
@@ -219,7 +239,24 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
-  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from) };
+  return {
+    window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
+    tickets: openTickets(db, now),
+  };
+}
+
+type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting };
+
+// Every ticket neither archived nor merged, by id, through the partial index `listed`: four fields each, picked by
+// name, `waiting` as GET /tickets gives it.
+function openTickets(db: Sql, now: Ts): OpenTicket[] {
+  const fr = factoryRow(db);
+  const seen = seenRunners(db, now);
+  const open = "id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged')";
+  return Object.values(byId<TicketRow>(db, "tickets", open)).map((t) => {
+    const { id, title, phase, waiting } = withWaiting(db, t, fr, seen);
+    return { id, title, phase, waiting };
+  });
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.
@@ -288,6 +325,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       commit: f.commit,
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
+      door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
       ...(exp === null ? {} : { export: exp }),
     });
   }
@@ -368,6 +406,10 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
+  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
+    const refused = keyAndJson(req);
+    if (refused !== null) return refused;
+  }
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
