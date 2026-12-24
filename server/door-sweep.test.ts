@@ -154,7 +154,7 @@ test("without both passes it is dropped at the alarm set for the limit, and a fr
   expect(now).toMatchObject({ resolved_seq: null, detail: { ticket: parent, reason: "budget-work", doctor: "timed-out" } });
   expect(faultAction(now)).toContain("did not get its two passes within 2 hours");
   expect(formatFaultBody(now, "leo")).toContain("- doctor: `timed-out`");
-});
+}, 60_000); // two hours of alarms: some 500, slow on a busy machine
 
 test("a veto drops it in the checker's own request, and a fresh alert says so; the parent's alert is raised once more, not for ever", async () => {
   const w = await DoorWorld.open();
@@ -400,7 +400,7 @@ test("a fresh alert never adopts the issue an earlier one's resolution is still 
   expect(await w.alerts.isClosed(now.issue_number!)).toBe(false);
 });
 
-describe("a step that is due but held is told once for each hold, though the parent's alert was acknowledged", () => {
+describe("a step that is due but held is told once for each cause, though the parent's alert was acknowledged", () => {
   test("both passes in, on a main that stays red after a resume", async () => {
     const w = await DoorWorld.open();
     const parent = await w.parked();
@@ -419,6 +419,10 @@ describe("a step that is due but held is told once for each hold, though the par
     expect(f).toMatchObject({ resolved_seq: null, detail: { reason: "held", cause: "main-red", proposal: p, ticket: parent } });
     expect(faultAction(f)).toMatch(new RegExp(`fix for T${parent} has its two passes.*main is red`));
     expect(formatFaultBody(f, "leo")).toContain("- cause: `main-red`");
+    expect(formatFaultBody(f, "leo")).toContain(`- proposal: \`${p}\``);
+    await w.send("FaultAcked", { fault: f.id });
+    await alarms(w, 4);
+    expect(w.state.faults[f.id]!.resolved_seq).toBeNull(); // read, not over: ended now, it would be raised again
     expect(titles(w, from)).toEqual([`doctor P${p}`]);
     w.github.main = { ...w.github.main, ci: "pass" };
     await w.send("MainObserved", w.github.main, "github");
@@ -430,7 +434,7 @@ describe("a step that is due but held is told once for each hold, though the par
 
   test.each([
     ["door-shut", "scripts/factory door open", { kind: "DoorSet", payload: { open: false } }, (w: DoorWorld) => w.send("DoorSet", { open: true })],
-    ["halted", "scripts/factory resume", { kind: "Halted", payload: { reason: "owner", note: null } }, (w: DoorWorld) => w.send("Resumed", {})],
+    ["halted", "scripts/factory resume", { kind: "Halted", payload: { reason: "baseline", note: null } }, (w: DoorWorld) => w.send("Resumed", {})],
   ] as const)("a merged fix's retry, held: %s", async (cause, command, begin, end) => {
     const w = await DoorWorld.open();
     const { parent, proposal } = await w.due();
@@ -447,6 +451,60 @@ describe("a step that is due but held is told once for each hold, though the par
     expect(w.ticket(parent).phase).toBe("build");
     await alarms(w, 1);
     expect(Object.values(w.state.faults).filter((x) => x.subject === `P${proposal}`).map((x) => x.resolved_seq === null)).toEqual([false]); // one, ended
+  });
+
+  test("each cause in its turn: a red main halts the factory, and the owner resumes it with main still red", async () => {
+    const w = await DoorWorld.open();
+    const parent = await w.parked();
+    await acked(w, parent);
+    const p = await w.propose(parent);
+    await w.check(p, 1);
+    await w.check(p, 2);
+    w.github.main = { ...w.github.main, ci: "fail" };
+    await w.send("MainObserved", w.github.main, "github");
+    await w.until(w.proposal(p).proposed_at + WINDOW_MS + 2 * ALARM_MS);
+    const cause = () => {
+      const open = Object.values(w.state.faults).filter((f) => f.subject === `P${p}` && f.resolved_seq === null);
+      expect(open).toHaveLength(1);
+      return [open[0]!.detail.cause, faultAction(open[0]!)!.includes("scripts/factory resume")];
+    };
+    expect(cause()).toEqual(["halted", true]);
+    await w.send("Resumed", {});
+    await alarms(w, 3);
+    expect(cause()).toEqual(["main-red", false]);
+    await alarms(w, 3);
+    expect(Object.values(w.state.faults).filter((f) => f.subject === `P${p}`)).toHaveLength(2);
+  }, 60_000);
+
+  test("the owner's own halt raises none, as at every deploy; a fault or a shut door under it still does", async () => {
+    const w = await DoorWorld.open();
+    const parent = await w.parked();
+    await acked(w, parent);
+    const p = await w.propose(parent);
+    await w.check(p, 1);
+    await w.check(p, 2);
+    await w.send("Halted", { reason: "owner", note: "deploy" });
+    await w.until(w.proposal(p).proposed_at + WINDOW_MS + 3 * ALARM_MS);
+    expect(w.proposal(p).state).toBe("open"); // held
+    expect(w.fault("doctor", `P${p}`)).toBeUndefined();
+    await w.send("FaultRaised", { class: "builds-failing", subject: "R1", detail: { runner: 1 } }, "timer");
+    await alarms(w, 1);
+    expect(w.fault("doctor", `P${p}`)!.detail.cause).toBe("builds-failing");
+    await w.send("FaultAcked", { fault: w.fault("builds-failing", "R1")!.id });
+    await alarms(w, 3);
+    expect(w.fault("doctor", `P${p}`)!.resolved_seq).not.toBeNull(); // the owner's halt is left, and is silent
+    await w.send("Resumed", {});
+    expect(w.proposal(p).state).toBe("approved");
+  }, 60_000);
+
+  test.each(["owner", "breaker"] as const)("a merged fix's retry behind a door shut by the %s is told under the owner's halt too", async (door) => {
+    const w = await DoorWorld.open();
+    const { parent, proposal } = await w.due();
+    w.db.exec("UPDATE factory SET door = ? WHERE id = 1", [door]);
+    await w.send("Halted", { reason: "owner", note: null });
+    await acked(w, parent);
+    await alarms(w, 2);
+    expect(w.fault("doctor", `P${proposal}`)).toMatchObject({ resolved_seq: null, detail: { cause: "door-shut" } });
   });
 
   test("a merged fix whose parent its owner has taken back holds nothing worth telling", async () => {
@@ -469,7 +527,7 @@ test("a parked fix's alert names the ticket it is for; the breaker's body does t
   const f = w.fault("parked", `T${fix}`)!;
   expect(f.detail).toMatchObject({ ticket: fix, reason: "budget-work", parent });
   expect(formatFaultBody(f, "leo")).toContain(`- parent: \`${parent}\``);
-  expect(faultAction(f)).toContain(`T${fix} is the doctor's fix for T${parent}`);
+  expect(faultAction(f)).toBe(`T${fix} is the doctor's fix for T${parent}: no other fix is tried for T${parent} until T${fix} merges or is archived.`); // true also once T1 builds again
   expect(w.fault("parked", `T${parent}`)!.detail.parent).toBeUndefined();
   expect(formatFaultBody({ ...f, class: "doctor", subject: "door", detail: { reason: "breaker", ticket: fix, parent } }, "leo")).toContain(`- parent: \`${parent}\``);
 });
