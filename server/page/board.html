@@ -73,6 +73,13 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
 .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .axis .end { right: 0; transform: none; }
+.health { padding: 6px 16px; }
+.row { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding: 11px 0; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row h3 { flex: none; padding-top: 2px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+.row div { text-align: right; } .row p { font-size: 12px; color: var(--muted); margin-top: 1px; }
+.row a { color: inherit; } .ok { color: var(--green); font-weight: 600; } .row .bad { font-weight: 600; }
+.sha { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11.5px; }
 </style>
 </head>
 <body>
@@ -111,11 +118,14 @@ async function read(path) {
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+// CI on main: true passing, false failing, null unknown (a baseline of another commit, or one still probing).
+const mainCi = (f) => (f.baseline_sha !== f.main_sha ? null : f.baseline === "green" ? true : f.baseline === "red" ? false : null);
+
 // One row: running or halted, whether main is deployed, CI on main, runners live, open faults, and when.
 function statusLine(day, factory, faults) {
   const f = factory.factory;
   const deployed = factory.commit === null || f.main_sha === null ? "?" : factory.commit === f.main_sha ? "=" : "≠";
-  const ci = f.baseline_sha !== f.main_sha ? null : f.baseline === "green" ? true : f.baseline === "red" ? false : null;
+  const ci = mainCi(f);
   const live = day.runners.filter((r) => r.enabled && r.online).length;
   const open = faults.faults.length;
   return el("header", "status",
@@ -295,6 +305,35 @@ function runnerCard(r, day) {
     ...timeline(r, day));
 }
 
+// The facts behind the status line, a row each: the deployed commit against main, CI on main as last
+// recorded, the doctor, and the open faults. Behind main is normal between deploys, so it is not coral;
+// GitHub lists what is not deployed, linked only for a plain repo name and two whole commits.
+const SHA = /^[0-9a-f]{40}$/i, REPO = /^[\w.-]+\/[\w.-]+$/;
+const sha = (c) => (c === null ? "unknown" : el("span", "sha", c.slice(0, 7)));
+const row = (name, ...value) => el("div", "row", el("h3", "", name), el("div", "", ...value));
+function health(factory, faults) {
+  const f = factory.factory, commit = factory.commit, main = f.main_sha;
+  const sync = commit !== null && commit === main;
+  let behind;
+  if (sync) behind = el("span", "ok", "In sync");
+  else if (typeof factory.repo === "string" && REPO.test(factory.repo) && SHA.test(commit ?? "") && SHA.test(main ?? "")) {
+    behind = el("a", "", "what is not deployed");
+    behind.href = `https://github.com/${factory.repo}/compare/${commit}...${main}`;
+    behind.rel = "noreferrer";
+  } else behind = "Not known";
+  const ci = mainCi(f);
+  const open = faults.faults;
+  return el("section", "panel health",
+    row("Deployed", sha(commit), ` ${sync ? "=" : "≠"} main `, sha(main), el("p", "", behind)),
+    row("Main CI",
+      ci === true ? el("span", "ok", "Passing") : ci === false ? el("span", "bad", "Failing") : el("span", "", "Unknown"),
+      f.main_seen_at === null ? null : el("p", "", `as recorded ${clock(f.main_seen_at)}`)),
+    row("Doctor", el("span", "", "Not built yet")),
+    row("Alarms",
+      open.length === 0 ? el("span", "ok", "None") : el("span", "bad", `${open.length} open`),
+      ...open.map((x) => el("p", "", `${x.class} ${x.subject}`))));
+}
+
 // Reads the three parts together and draws them, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
@@ -309,7 +348,8 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)));
+    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
+    label("Health", ""), health(factory, faults));
 }
 
 const visible = () => document.visibilityState === "visible";
