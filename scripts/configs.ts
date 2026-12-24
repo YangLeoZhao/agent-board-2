@@ -118,6 +118,8 @@ interface Definition { name: string; lines: string[]; uses: Set<string>; primed:
 
 // What may start a line at column 0 between the header and the closing line, besides a definition.
 const TOP = /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME)\b|^----/;
+// Line 1, whole: the model checker reads text after the header on it, and a ==== there ends the module.
+const HEADER = /^-{4,}\s*MODULE\s+\w+\s*-{4,}\s*$/;
 
 // The EXTENDS lines and the top-level definitions from the ---- MODULE line to the first ====
 // line, in the spec's order. A definition or an EXTENDS runs to the next line with text at column
@@ -125,7 +127,7 @@ const TOP = /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME)\b|^----/;
 // its file and line, unless it holds only line feeds and printable ASCII and, comments and strings
 // blanked, every line with text at column 0 starts a definition or one of TOP. The model checker
 // also takes a header or a closing line away from column 0 and a module inside the module, so the
-// only ---- MODULE must start line 1, and ==== may stand only at column 0.
+// only ---- MODULE must be line 1, alone on it, and ==== may stand only at column 0.
 function definitions(file: string, text: string): { extending: string[]; defs: Definition[] } {
   const odd = /[^\n\x20-\x7e]/.exec(text);
   if (odd) {
@@ -136,6 +138,9 @@ function definitions(file: string, text: string): { extending: string[]; defs: D
   const shown = blank(text, false).split("\n");
   const code = blank(text, true).split("\n");
   if (!/^-{4,}\s*MODULE\b/.test(code[0]!)) throw new Error(`${file}:1: a spec must start with its ---- MODULE line at column 0`);
+  if (!HEADER.test(text.split("\n", 1)[0]!)) {
+    throw new Error(`${file}:1: line 1 must be the ---- MODULE line and nothing else`);
+  }
   const end = code.findIndex((l, i) => i > 0 && l.startsWith("===="));
   if (end < 0) throw new Error(`${file}: no ==== line at column 0 after the ---- MODULE line`);
   for (let i = 1; i < end; i++) {

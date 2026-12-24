@@ -218,6 +218,11 @@ describe("propertyLines", () => {
     ["a header after other text", ["Some text", ...M_TLA], "spec/M.tla:1: a spec must start with its ---- MODULE line at column 0"],
     ["a second module inside the first", mWith("Unused == 7", "---- MODULE N ----", "Inner == 1", "===="), "spec/M.tla:8: a second ---- MODULE line"],
     ["an indented closing line", [...mWith("====", "  ===="), "===="], "spec/M.tla:18: ==== away from column 0"],
+    ["text after the header on line 1", mWith("---- MODULE M ----", "---- MODULE M ---- Extra == 1"), "spec/M.tla:1: line 1 must be the ---- MODULE line and nothing else"],
+    ["a closing line after the header on line 1", mWith("---- MODULE M ----", "---- MODULE M ---- ===="), "spec/M.tla:1: line 1 must be the ---- MODULE line and nothing else"],
+    ["a non-ASCII character", mWith("Unused == 7", "Unused == 7 \\* café"), "spec/M.tla:8: a spec may hold only line feeds and printable ASCII; found U+00E9"],
+    ["==== after other text on a line", mWith("    /\\ y \\in Range", "    /\\ y \\in Range ===="), "spec/M.tla:14: ==== away from column 0"],
+    ["text at column 0 on the last line before the closing line", mWith("====", "Oops", "===="), "spec/M.tla:18: text at column 0"],
   ])("a spec with %s is refused with exit 1 and the file named", (_, tla, refused) => {
     expect(() => mLines(tla)).toThrow(refused);
     const run = spawnSync("node", [join(ROOT, "scripts/configs.ts"), "properties"], { cwd: mDir(tla), encoding: "utf8" });
