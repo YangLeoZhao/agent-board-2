@@ -5,7 +5,7 @@
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
-import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
+import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
@@ -76,7 +76,8 @@ const COMMANDS: readonly Command[] = [
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
   { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
-    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }) },
+    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }),
+    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose and check each stand alone in a key: register one key for each" : null) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];

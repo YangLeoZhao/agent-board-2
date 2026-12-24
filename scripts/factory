@@ -18,7 +18,8 @@ const USAGE = `usage: scripts/factory <command>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume      (a note may not start with --)
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
-                                      and registers only its SHA-256; [--can review,build:<lane>] (repeatable)
+                                      and registers only its SHA-256; [--can review,build:<lane>] (repeatable),
+                                      or --can propose, or --can check: each alone in its key, and no jobs
   runner-disable <id>
   fresh-start                         discards the whole history, after archiving its export: halted and idle only
   import <prefix>                     loads an export into this factory, empty: after its storage was lost
@@ -196,7 +197,7 @@ const [name, ...given] = process.argv.slice(2);
 // Options are refused unless exactly right, before anything is sent or written: a capability or
 // lane silently dropped would register the default (#337).
 const FLAG_ON = { lane: ["create", "edit"], hard: ["create", "edit"], can: ["runner-add"] };
-const GRAMMAR = { lane: [/^[a-z][a-z0-9-]{0,31}$/, "a lane"], hard: [/^(true|false)$/, "true or false"], can: [/^(review|build:[a-z][a-z0-9-]{0,31})$/, "review or build:<lane>"] };
+const GRAMMAR = { lane: [/^[a-z][a-z0-9-]{0,31}$/, "a lane"], hard: [/^(true|false)$/, "true or false"], can: [/^(review|propose|check|build:[a-z][a-z0-9-]{0,31})$/, "review, build:<lane>, propose or check"] };
 const usage = (why) => (console.error(`${why}\n${USAGE}`), process.exit(2));
 const args = [];
 for (let i = 0; i < given.length; i++) {
@@ -213,6 +214,7 @@ for (let i = 0; i < given.length; i++) {
   if (f[1] !== "can" && (pieces.length > 1 || flags[f[1]].length > 0)) usage(`--${f[1]} takes one value, once`);
   if (f[1] === "can" && new Set([...flags.can, ...pieces]).size !== flags.can.length + pieces.length) usage("--can names a capability twice");
   flags[f[1]].push(...pieces);
+  if (flags.can.length > 1 && flags.can.some((c) => c === "propose" || c === "check")) usage("--can: propose and check each stand alone in a key: register one key for each");
 }
 const own = { "fresh-start": () => [], import: (_prefix) => [], diagnose: (_id) => [] }; // commands with custom handling below
 const command = Object.hasOwn(own, name ?? "") ? own[name] : Object.hasOwn(COMMANDS, name ?? "") ? COMMANDS[name] : undefined;

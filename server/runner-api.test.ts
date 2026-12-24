@@ -375,6 +375,32 @@ describe("capabilities (#337)", () => {
   });
 });
 
+describe("a key that takes no job (#406)", () => {
+  test.each(["propose", "check"])("a key holding only %s is answered 403 on every runner call, and leaves no trace", async (can) => {
+    const w = await world(1);
+    expect((await w.send("RunnerRegistered", { name: "door", token_hash: credentialHash(3), can: [can] })).rejected).toBeNull();
+    const t = await w.create();
+    await w.approve(t);
+    const token = await w.lease(t, 1);
+    const job = w.ticket(t).job_id!;
+    const before = dump(w.db);
+    // Each lease that would raise a config-mismatch from a runner, a well-formed call, and a malformed one.
+    for (const [path, body] of [
+      ["/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL, version: "x" }],
+      ["/runner/lease", { limited: true, config_hash: "0".repeat(64), protocol: RUNNER_PROTOCOL }],
+      ["/runner/lease", { limited: false, config_hash: serverHash, protocol: 0 }],
+      ["/runner/heartbeat", { job, token }],
+      ["/runner/report", { job, token, result: pushed(sha("x"), 1) }],
+      ["/runner/report", "{"],
+    ] as const) {
+      expect(await post(path, body, as(3))).toEqual({ status: 403, body: { error: "this key may not review or build" } });
+    }
+    expect(dump(w.db)).toEqual(before); // no event, no fault, no last_seen_at, the lease as it was
+    expect(w.state.faults).toEqual({});
+    expect(w.state.runners[2]).toMatchObject({ can: [can], last_seen_at: null, version: null, limited: false });
+  });
+});
+
 describe("a limited runner", () => {
   test("is recorded as limited once, given no job, and its waiting tickets say runner:model-limit", async () => {
     const w = await world(1);

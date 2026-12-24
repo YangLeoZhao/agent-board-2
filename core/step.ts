@@ -93,6 +93,11 @@ export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind">, t:
   return r.can.includes(needs(job, t));
 }
 
+// `propose` and `check` each stand alone in a key (#406): a key that opens a door can do nothing else.
+export const mixedCan = (can: readonly Capability[]): boolean => can.length > 1 && can.some((c) => c === "propose" || c === "check");
+// Whether a key may lease any job at all. scripts/deploy/deploy.sh waits only for these (`takes_jobs`).
+export const takesJobs = (r: Pick<RunnerRow, "can">): boolean => r.can.some((c) => c === "review" || c.startsWith("build:"));
+
 // The lanes some enabled runner may build (#337): a ticket goes only to one of them.
 export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
   const out = new Set<Lane>([DEFAULT_LANE]);
@@ -804,9 +809,9 @@ function isLaggingPushRead(c: Ctx, t: TicketRow, o: Observation): boolean {
 
 const SHA = /^[0-9a-f]{40}$/;
 const HASH = /^[0-9a-f]{64}$/;
-// A runner's capabilities: at least one, each once.
+// A runner's capabilities: at least one, each once, and `propose` or `check` alone.
 const validCan = (can: unknown): can is string[] =>
-  Array.isArray(can) && can.length > 0 && can.every((x) => typeof x === "string" && CAPABILITY.test(x)) && new Set(can).size === can.length;
+  Array.isArray(can) && can.length > 0 && can.every((x) => typeof x === "string" && CAPABILITY.test(x)) && new Set(can).size === can.length && !mixedCan(can);
 
 // A finding names a file the diff touches, and a line it adds unless it is about the whole file.
 const inDiff = (diff: readonly ChangedFile[] | null) => (f: Finding): boolean =>

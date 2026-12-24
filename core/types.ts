@@ -274,10 +274,11 @@ export interface RunnerRow {
 }
 
 // A ticket's lane names who builds it; a runner's capabilities are `review` and `build:<lane>` (#337).
+// A key may instead hold `propose` or `check` alone (#406): it takes no job (`mixedCan`, `takesJobs` in step.ts).
 export type Lane = string;
 export type Capability = string;
 export const LANE = /^[a-z][a-z0-9-]{0,31}$/;
-export const CAPABILITY = /^(review|build:[a-z][a-z0-9-]{0,31})$/;
+export const CAPABILITY = /^(review|propose|check|build:[a-z][a-z0-9-]{0,31})$/;
 export const DEFAULT_LANE: Lane = "factory";
 export const DEFAULT_CAN: readonly Capability[] = ["build:factory", "review"];
 

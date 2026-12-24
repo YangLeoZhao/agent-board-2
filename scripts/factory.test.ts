@@ -144,6 +144,11 @@ describe("runner-add", () => {
     expect(JSON.parse(seen[0]!.body).can).toEqual(["build:devin", "build:claude", "review"]);
   });
 
+  test.each(["propose", "check"])("--can %s alone is sent", async (can) => {
+    await run(["runner-add", "doctor", join(dir, `${can}.credential`), "--can", can]);
+    expect(JSON.parse(seen[0]!.body).can).toEqual([can]);
+  });
+
   // A flag dropped silently would register the default capabilities, review included (#337).
   test.each([
     [["runner-add", "r", "CRED", "--can", ""]],
@@ -169,6 +174,9 @@ describe("runner-add", () => {
     [["runner-add", "r", "CRED", "--can", "review,review"]],
     [["runner-add", "r", "CRED", "--can", "build:Devin"]],
     [["runner-add", "r", "CRED", "--can", "deploy"]],
+    [["runner-add", "r", "CRED", "--can", "propose,check"]],
+    [["runner-add", "r", "CRED", "--can", "review,propose"]],
+    [["runner-add", "r", "CRED", "--can", "check", "--can", "build:devin"]],
     [["create", "T", "-", "--lane", "Devin"]],
     [["create", "T", "-", "--hard"]],
     [["create", "T", "-", "--hard", "yes"]],

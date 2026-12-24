@@ -265,6 +265,19 @@ describe("commands that are taken", () => {
     expect((await call(w, "GET", "/factory")).body.runners.map((x: { can: string[] }) => x.can)).toEqual([["build:factory", "review"], ["build:devin"]]);
   });
 
+  test("a key may hold propose or check, each alone: a mix is refused 400 with why, and nothing is recorded (#406)", async () => {
+    const w = await world();
+    const events = w.events().length;
+    const register = (name: string, digit: string, can: string[]) => call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64), can } });
+    for (const can of [["propose", "check"], ["propose", "review"], ["propose", "build:devin"], ["check", "review"], ["build:factory", "check"], ["review", "build:factory", "propose"]]) {
+      expect(await register("doctor", "a", can)).toEqual({ status: 400, body: { error: "can: propose and check each stand alone in a key: register one key for each" } });
+    }
+    expect(w.events()).toHaveLength(events);
+    expect((await register("doctor", "a", ["propose"])).status).toBe(200);
+    expect((await register("instinct", "b", ["check"])).status).toBe(200);
+    expect((await call(w, "GET", "/factory")).body.runners.map((x: { can: string[] }) => x.can)).toEqual([["build:factory", "review"], ["propose"], ["check"]]);
+  });
+
   test("a ticket may be marked hard on create and edit, only with true or false; GET /tickets shows it (#368)", async () => {
     const w = await world();
     for (const hard of ["yes", 1, null]) expect((await call(w, "POST", "/tickets", { body: { title: "A", body: "b", hard } })).status).toBe(400);
