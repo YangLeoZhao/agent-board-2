@@ -465,6 +465,20 @@ describe("GET /checker/proposals", () => {
     await w.answer(OUTSIDE, other, { small_enough: false });
     expect(await w.waiting(2)).toEqual([]);
   });
+
+  test("a halted factory gives its own runners none to check; an outside checker still sees it, and an answer is still taken", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    expect(await w.waiting(1)).toHaveLength(1);
+    expect((await w.call(OWNER_TOKEN, "POST", "/factory/halt", {})).status).toBe(200);
+    expect(w.state.factory.halted).toBe(true);
+    expect(await w.waiting(1)).toEqual([]);
+    expect(await w.waiting(OUTSIDE)).toHaveLength(1);
+    expect(await w.answer(2, id)).toEqual(PASS);
+    expect(w.proposal(id).answers.map((a) => a.runner)).toEqual([2]);
+    expect((await w.call(OWNER_TOKEN, "POST", "/factory/resume", {})).status).toBe(200);
+    expect(await w.waiting(1)).toHaveLength(1);
+  });
 });
 
 describe("POST /checker/proposals/<id>/answer", () => {
