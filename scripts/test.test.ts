@@ -145,7 +145,7 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
   return repo;
 }
 
-const NOT_RUN_HERE = "test.sh: related: tests under server/sim and scripts/e2e are not run here; CI runs them";
+const NOT_RUN_HERE = "test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them";
 
 function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
@@ -194,11 +194,13 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
-    expect(r.markers).toContain("full:aggregate");
+    expect(r.markers).not.toContain("full:aggregate");
     expect(r.markers).toContain("test:a");
     expect(r.markers).toContain("test:b");
     expect(r.markers).toContain("lima:lima:runner.test.ts");
+    expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
   }, 30_000);
 
   test("a deleted .ts file falls back to full mode", () => {
@@ -207,8 +209,10 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
-    expect(r.markers).toContain("full:aggregate");
+    expect(r.markers).not.toContain("full:aggregate");
+    expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
   }, 30_000);
 
   test("a renamed .ts file falls back to full mode", () => {
@@ -217,9 +221,33 @@ test("new", () => {
     const r = runChanged(repo);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
-    expect(r.markers).toContain("full:aggregate");
+    expect(r.markers).not.toContain("full:aggregate");
+    expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
   }, 30_000);
+
+  test("a fallback with a file under server/sim or scripts/e2e runs everything (#407)", () => {
+    const cases: [string, (repo: string) => void][] = [
+      ["a new .json file under server/sim", (repo) => writeFileSync(join(repo, "server", "sim", "new.json"), "{}\n")],
+      ["a new .sh file under scripts/e2e", (repo) => writeFileSync(join(repo, "scripts", "e2e", "new.sh"), "#!/usr/bin/env bash\n")],
+      ["a simulation test moved out with git mv", (repo) => {
+        mkdirSync(join(repo, "src", "deep"), { recursive: true });
+        git(repo, "mv", "server/sim/two.test.ts", "src/deep/two.test.ts");
+      }],
+    ];
+    for (const [name, change] of cases) {
+      const repo = makeScratchRepo();
+      change(repo);
+      const r = runChanged(repo);
+      expect(r.status, name).toBe(0);
+      expect(r.stdout, name).toContain("test.sh: full (1 files)");
+      expect(r.stdout, name).not.toContain(NOT_RUN_HERE);
+      for (const mark of ["full:aggregate", "sim:one", "sim:two", "e2e:e", "test:a"]) {
+        expect(r.markers, `${name}: ${mark}`).toContain(mark);
+      }
+    }
+  }, 90_000);
 
   test("a .ts change under runner/ runs related mode plus the RUNNER_SANDBOX=lima guard", () => {
     const repo = makeScratchRepo();
@@ -318,12 +346,12 @@ test("new", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("test.sh: full (1 files, no related tests)");
     expect(r.stdout).not.toContain("test.sh: related");
+    expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
-    expect(r.markers).toContain("full:aggregate");
+    expect(r.markers).not.toContain("full:aggregate");
     expect(r.markers).toContain("test:a");
     expect(r.markers).toContain("test:b");
-    expect(r.markers).toContain("sim:one");
-    expect(r.markers).toContain("e2e:e");
+    expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
 
     // tsc --noEmit still catches type errors before falling back to full mode.
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");

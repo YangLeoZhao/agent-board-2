@@ -1,0 +1,147 @@
+// core/door.ts against TLC's state graph of core/test/Door.conf.cfg. Needs the graph:
+// scripts/tlc-graph.sh Door core/test/Door.conf.cfg
+import { readFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import * as D from "../door.ts";
+import type { By, DoorConst, DoorState, Party, Phase, Then, Ticket } from "../door.ts";
+import { conform, explain, type Action, type Report } from "./conform.ts";
+import { graphExists } from "./graph.ts";
+import { bool, fnByName, mvName, num, parseValue, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
+
+const root = new URL("../../", import.meta.url);
+const NAME = "Door.conf";
+const graph = new URL(`.tlc/graph/${NAME}.dot`, root).pathname;
+// No guard reads these, so the code does not keep them.
+const GHOSTS = ["bad", "builds", "chain", "stale"];
+const VARS = [
+  "after", "by", "door", "failed", "fixes", "healable", "origin", "parent", "passes", "phase", "proposer", "retries",
+  "ripe", "streak", "systemic", "used",
+];
+
+// The constants, read from the cfg so the two cannot drift.
+const cfg = new Map<string, TlaValue>();
+for (const m of readFileSync(new URL(`core/test/${NAME}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
+  cfg.set(m[1]!, parseValue(m[2]!));
+const names = (v: TlaValue | undefined): string[] => setItems(v).map(mvName).sort();
+const K: DoorConst = {
+  tickets: names(cfg.get("Tickets")),
+  req: names(cfg.get("Req")),
+  opt: names(cfg.get("Opt")),
+  passes: num(cfg.get("Passes")),
+  break: num(cfg.get("KBreak")),
+  cap: num(cfg.get("Cap")),
+};
+const PROPOSERS = names(cfg.get("Proposers"));
+const NONE = mvName(cfg.get("None"));
+const orNull = (v: TlaValue): string | null => (mvName(v) === NONE ? null : mvName(v));
+
+const decode = (v: TlaState): DoorState => {
+  expect([...v.keys()].sort()).toEqual(VARS);
+  return {
+    phase: fnByName(v.get("phase"), (x) => str(x) as Phase),
+    origin: fnByName(v.get("origin"), (x) => str(x) as "none" | "owner" | "doctor"),
+    parent: fnByName(v.get("parent"), orNull),
+    after: fnByName(v.get("after"), (x) => str(x) as "none" | Then),
+    healable: fnByName(v.get("healable"), bool),
+    fixes: fnByName(v.get("fixes"), names),
+    proposer: fnByName(v.get("proposer"), orNull),
+    passes: fnByName(v.get("passes"), names),
+    failed: fnByName(v.get("failed"), bool),
+    ripe: fnByName(v.get("ripe"), bool),
+    retries: fnByName(v.get("retries"), num),
+    by: fnByName(v.get("by"), (x) => str(x) as By),
+    used: num(v.get("used")),
+    systemic: bool(v.get("systemic")),
+    door: str(v.get("door")) as DoorState["door"],
+    streak: num(v.get("streak")),
+  };
+};
+
+type ByTicket =
+  | "OwnerCreate" | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Merge" | "Ripen" | "Expire"
+  | "ApproveFix" | "Drop" | "AfterFix";
+const BY_TICKET: readonly ByTicket[] = [
+  "OwnerCreate", "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Merge", "Ripen", "Expire",
+  "ApproveFix", "Drop", "AfterFix",
+];
+type Impl = Pick<typeof D, ByTicket | "Close" | "Reopen" | "Park" | "Systemic" | "CheckPass" | "CheckFail" | "Propose">;
+
+const table = (impl: Impl): Action<DoorState>[] => {
+  const who = [...K.req, ...K.opt];
+  return [
+    ...BY_TICKET.map((a) => ({ name: a, params: [K.tickets], fn: (s: DoorState, t: Ticket) => impl[a](K, s, t) })),
+    ...(["Close", "Reopen", "Systemic"] as const).map((a) => ({ name: a, params: [], fn: (s: DoorState) => impl[a](K, s) })),
+    { name: "Park", params: [K.tickets, [true, false]], fn: (s: DoorState, t: Ticket, h: boolean) => impl.Park(K, s, t, h) },
+    ...(["CheckPass", "CheckFail"] as const).map((a) => ({
+      name: a, params: [K.tickets, who], fn: (s: DoorState, c: Ticket, w: Party) => impl[a](K, s, c, w),
+    })),
+    {
+      name: "Propose",
+      params: [K.tickets, K.tickets, ["retry", "supersede"], PROPOSERS],
+      fn: (s: DoorState, p: Ticket, c: Ticket, a: Then, q: Party) => impl.Propose(K, s, p, c, a, q),
+    },
+  ];
+};
+
+// The state in which c answers its parent's current park, whatever it was made for.
+const pinned = (s: DoorState, c: Ticket): DoorState => {
+  const p = s.parent[c];
+  return p ? { ...s, fixes: { ...s.fixes, [p]: [c] } } : s;
+};
+
+// Deliberate mistakes. The check must report each one.
+const MUTANTS: { name: string; action: string; impl: Impl }[] = [
+  {
+    name: "ApproveFix with one required pass",
+    action: "ApproveFix",
+    impl: { ...D, ApproveFix: (k, s, c) => D.ApproveFix({ ...k, passes: 1 }, s, c) },
+  },
+  {
+    name: "ApproveFix for a park that is over",
+    action: "ApproveFix",
+    impl: { ...D, ApproveFix: (k, s, c) => { const n = D.ApproveFix(k, pinned(s, c), c); return n && { ...n, fixes: s.fixes }; } },
+  },
+  {
+    name: "AfterFix supersedes on a later park",
+    action: "AfterFix",
+    impl: { ...D, AfterFix: (k, s, c) => D.AfterFix(k, s.after[c] === "supersede" ? pinned(s, c) : s, c) },
+  },
+  {
+    name: "Merge counts towards the breaker as a park",
+    action: "Merge",
+    impl: { ...D, Merge: (k, s, t) => { const n = D.Merge(k, s, t), p = D.Park(k, s, t, true); return n && p && { ...n, streak: p.streak, door: p.door }; } },
+  },
+  {
+    name: "Reopen keeps the streak",
+    action: "Reopen",
+    impl: { ...D, Reopen: (k, s) => { const n = D.Reopen(k, s); return n && { ...n, streak: s.streak }; } },
+  },
+];
+
+// One walk of the graph checks the real code and every mutant.
+let run: Promise<Report> | undefined;
+const report = (): Promise<Report> => (run ??= conform({
+  graph, decode, actions: table(D), init: [D.Init(K)], ignore: GHOSTS,
+  mutants: MUTANTS.flatMap((x) => table(x.impl).filter((a) => a.name === x.action).map((action) => ({ name: x.name, action }))),
+}));
+
+test("the graph exists", () => {
+  expect(graphExists(graph), `missing ${graph}: run scripts/tlc-graph.sh Door core/test/${NAME}.cfg`).toBe(true);
+});
+
+test("core/door.ts makes exactly the transitions of TLC's graph", async () => {
+  const r = await report();
+  const mb = Math.round(process.resourceUsage().maxRSS / 1024);
+  console.log(`${NAME}: ${r.states} states, ${r.distinct} without the ghosts, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
+  expect(r.failures.map(explain)).toEqual([]);
+  expect(r.states).toBeGreaterThan(0);
+  expect(Object.keys(r.labels).sort()).toEqual(table(D).map((a) => a.name).sort()); // every action fires
+  expect(r.bounded).toEqual({});
+});
+
+for (const x of MUTANTS)
+  test(`the check reports a mutant: ${x.name}`, async () => {
+    const failures = (await report()).mutants[x.name] ?? [];
+    expect(failures.length).toBeGreaterThan(0);
+    console.log(`${x.name}:\n${explain(failures[0]!)}`);
+  });
