@@ -277,14 +277,14 @@ export const INVARIANTS: readonly Invariant[] = [
   (j) => j.ticket_id)],
   ["MergedStays", (x) => find(x.tickets, (t) => x.before.tickets[t.id]?.phase === "merged" && t.phase !== "merged", (t) => t.id)],
   // The owner's rule for the door (#406), read from the rows alone: a ticket is born at work only from a proposal of
-  // the same words, for a ticket of the owner's, with two passes from different runners that may review, neither
+  // the same words, for a ticket of the owner's, with two passes from different runners enabled and able to review, neither
   // the proposer, no veto, and its window closed; the door open and the factory running.
   ["DoorApproval", (x) => find(x.tickets, (t) => {
     if (x.before.tickets[t.id] !== undefined || t.phase === "idle") return false;
     const ps = Object.values(x.after.proposals);
     const p = ps.find((q) => q.ticket === t.id);
     if (p === undefined || p.title !== t.title || p.body !== t.body || ps.some((q) => q.ticket === p.parent)) return true;
-    const passes = new Set(p.answers.map((a) => a.runner).filter((r) => r !== p.proposer && x.after.runners[r]?.can.includes("review")));
+    const passes = new Set(p.answers.map((a) => a.runner).filter((r) => r !== p.proposer && x.after.runners[r]?.enabled && x.after.runners[r].can.includes("review")));
     const { door, halted } = x.before.factory;
     return passes.size < PASSES || p.answers.some((a) => QUESTIONS.some((q) => a[q] !== true)) || x.ts - p.proposed_at < WINDOW_MS || door !== "open" || halted;
   }, (t) => t.id)],

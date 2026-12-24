@@ -31,6 +31,7 @@ interface Sent {
   readonly path: string;
   readonly body: object;
   readonly idempotency: string;
+  readonly taken: boolean;
   readonly answer: string; // status and body
 }
 
@@ -60,7 +61,7 @@ export class SimDoor {
   private async post(api: DoorApi, key: DoorKey, path: string, body: object): Promise<{ status: number; body: Record<string, unknown> }> {
     const idempotency = `d${++this.n}`;
     const r = await this.call(api, key, path, body, idempotency);
-    this.last = { key, path, body, idempotency, answer: JSON.stringify(r) };
+    this.last = { key, path, body, idempotency, taken: r.status === 200, answer: JSON.stringify(r) };
     return r;
   }
 
@@ -115,7 +116,7 @@ export class SimDoor {
       const all = [...this.asked.keys()];
       if (ids.length > 0) await this.answer(api, key, rng.pick(ids), rng.bool(0.85));
       else if (all.length > 0 && rng.bool(0.3)) await this.answer(api, key, rng.pick(all), rng.bool(0.5)); // answered, or closed
-    } else if (roll < 0.86 && this.last !== null) {
+    } else if (roll < 0.86 && this.last !== null && (this.last.taken || this.last.key !== this.doctor)) { // a refused proposal is decided afresh
       const { key, path, body, idempotency, answer } = this.last;
       const again = JSON.stringify(await this.call(api, key, path, body, idempotency));
       if (again !== answer) this.violations.push(`${path} sent again was answered ${again}, first ${answer}`);

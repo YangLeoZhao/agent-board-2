@@ -17,6 +17,13 @@ export const TITLE_MAX = 200; // characters, on one line
 export const BODY_MAX = 10_000;
 export const NOTE_MAX = 500;
 
+// What a title, a body and a note may be. A title is one printable line: no control character, line or paragraph
+// separator, lone surrogate or bidirectional control. A body and a note may hold newlines and tabs, and no other control.
+const text = (v: unknown, max: number, bad: RegExp): v is string => typeof v === "string" && v.length <= max && !bad.test(v);
+export const titleOk = (v: unknown): v is string => text(v, TITLE_MAX, /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u) && v.trim() !== "";
+export const bodyOk = (v: unknown): v is string => text(v, BODY_MAX, /(?![\n\t])\p{Cc}/u) && v.trim() !== "";
+export const noteOk = (v: unknown): v is string => text(v, NOTE_MAX, /(?![\n\t])\p{Cc}/u);
+
 export type Ticket = string; // a member of Tickets
 export type Party = string; // a member of Req, Opt or Proposers
 export type Phase =

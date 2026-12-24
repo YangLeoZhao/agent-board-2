@@ -153,8 +153,9 @@ export class Observer {
     this.mainAt = this.x.clock.now() + this.x.env.config.timers.sweep_active_s * 1000;
     // Main read since this one began (by a PR's reading): this reading may be of an older main.
     if (payload === null || factoryRow(this.x.db).main_seen_at !== seen) return;
-    // Read for the door alone and red still, it says nothing new: it must not halt again a factory its owner resumed.
-    if (payload.ci === "fail" && !this.busy()) return;
+    // At rest, a main known to be red stays so until it is green: pending is no news that the door may act on, and red
+    // again must not halt a factory its owner resumed. Any other reading counts, though its last busy ticket came to rest.
+    if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).baseline === "red") return;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
   }
 }
