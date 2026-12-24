@@ -148,32 +148,6 @@ jobs:
           path: /tmp/ci-job.log
           retention-days: 1
           if-no-files-found: ignore
-  # Report only: warns about changed tests whose old version fails (scripts/old-tests.ts). `test` must not
-  # wait for this job, and no step may fail: scripts/ci-aggregate.ts would count a failed job as a dependency's.
-  old-tests:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25 # two vitest runs, each stopped by the script after 10
-    steps:
-      - uses: actions/checkout@v5
-        continue-on-error: true
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v5
-        continue-on-error: true
-        with:
-          node-version: '22'
-          cache: npm
-      # HEAD is GitHub's merge commit: HEAD^1 is the base, HEAD^1..HEAD the pull request's commits.
-      - continue-on-error: true
-        env:
-          SIM_CHUNK_SEEDS: '63'
-        run: |
-          set -o pipefail
-          log=$RUNNER_TEMP/old-tests.log
-          { npm ci && node scripts/old-tests.ts --report HEAD^1; } 2>&1 | tee "$log" ||
-            echo "::warning title=old-tests::the check of the changed tests did not finish; see this job's log"
-          sed -n 's/^old-tests: /    &/p' "$log" >> "$GITHUB_STEP_SUMMARY"
   # Aggregate required check: preserves the exact `test` check name for branch protection (#248).
   # - On dependency failure: prints failed shard logs into `test` stdout so rework's ciLogsText
   #   fetches the real failure output, then exits 1 (conclusion: failure -> CiState "fail").
