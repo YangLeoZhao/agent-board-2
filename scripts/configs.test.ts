@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
-import { configLine, configLines } from "./configs.ts";
+import { configLine, configLines, propertyLines } from "./configs.ts";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 
@@ -54,6 +54,32 @@ describe("scripts/configs.ts", () => {
     expect(run.stderr).toContain(`spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found ${code}`);
   });
 
+  test("a config with a vertical tab is refused with exit 1 and the file named", () => {
+    const run = runOver("SPECIFICATION Spec\n\vINVARIANT Safe\n");
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found U+000B");
+  });
+
+  test("a config that starts with a byte-order mark is refused", () => {
+    const run = runOver("\ufeffSPECIFICATION Spec\nINVARIANT Safe\n");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found U+FEFF");
+  });
+
+  test("a no-break space inside a comment line is refused, as one outside a comment is", () => {
+    const refused = "spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found U+00A0";
+    expect(() => configLine("spec/X.cfg", "SPECIFICATION Spec\n\\* a\u00a0note\nINVARIANT Safe\n")).toThrow(refused);
+    expect(() => configLine("spec/X.cfg", "SPECIFICATION Spec\nINVARIANT Safe \\* a\u00a0note\n")).toThrow(refused);
+  });
+
+  test("a config with tabs between its words is pinned as the same config with spaces", () => {
+    const spaces = "SPECIFICATION Spec\nCONSTANTS\n    Max = 2\nINVARIANTS Safe Live\n";
+    const first = "\\* expect: pass\n";
+    expect(configLine("spec/X.cfg", first + spaces.replaceAll(" ", "\t"))).toBe(configLine("spec/X.cfg", first + spaces));
+    expect(runOver("SPECIFICATION\tSpec\nINVARIANT\tSafe\n").stdout).toBe("spec/X.cfg | no expect line | SPECIFICATION Spec INVARIANT Safe\n");
+  });
+
   test("a config with a comment marker inside a quoted string is refused with exit 1 and the file named", () => {
     const refused = "spec/X.cfg: a config may not put a comment marker inside a quoted string";
     const text = 'SPECIFICATION Spec\nCONSTANTS\n    Name = "a \\* b" INVARIANT Safe\n';
@@ -78,10 +104,96 @@ describe("scripts/configs.ts", () => {
     expect(lines.some((l) => l.includes(" PROPERTIES "))).toBe(true);
   });
 
+  test("the definitions the configs check equal scripts/properties.pin", () => {
+    const pinned = readFileSync(resolve(ROOT, "scripts/properties.pin"), "utf8").split("\n").filter((l) => l !== "");
+    expect(propertyLines(ROOT), "a checked definition changed; for a meant change run: node scripts/configs.ts properties > scripts/properties.pin").toEqual(pinned);
+  });
+
+  test("the pin has CiLinear, AtFront and the line of each of the four specs", () => {
+    const pin = readFileSync(resolve(ROOT, "scripts/properties.pin"), "utf8").split("\n");
+    expect(pin.some((l) => l.startsWith("CiLinear =="))).toBe(true);
+    expect(pin.some((l) => l.startsWith("AtFront(t) =="))).toBe(true);
+    for (const m of ["Door", "Lease", "Queue", "Ticket"]) expect(pin).toContain(`spec/${m}.tla`);
+  });
+
   test("run by node through a symbolic link, in a directory whose name holds a space, it prints scripts/configs.pin", () => {
     const link = join(tempDir("configs pin-"), "repo link");
     symlinkSync(ROOT, link);
     const out = execFileSync("node", [join(link, "scripts/configs.ts")], { cwd: ROOT, encoding: "utf8" });
     expect(out).toBe(readFileSync(resolve(ROOT, "scripts/configs.pin"), "utf8"));
+  });
+});
+
+// A made-up spec M and its config, in a directory of their own, as propertyLines reads them.
+const M_TLA = [
+  "---- MODULE M ----",
+  "(* a header (* nested *) comment *)",
+  "VARIABLES x, y",
+  "Low == 0",
+  "Range == Low..3   \\* a helper",
+  "Unused == 7",
+  "Step == /\\ x' = x + 1",
+  "        /\\ UNCHANGED y",
+  "Moves == Step",
+  "Safe ==",
+  "    /\\ x \\in Range (* in *) /\\ y = \"(* no comment *)\"",
+  "    /\\ y \\in Range",
+  "",
+  "Live == [][Moves => x' > x]_x",
+  "Spec == x = 0 /\\ [][Moves]_x",
+  "====",
+  "Decoy == 1",
+];
+const M_CFG = "SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Live\n";
+
+function mLines(tla: string[], cfg = M_CFG): string[] {
+  const dir = tempDir("configs properties-");
+  mkdirSync(join(dir, "spec"));
+  mkdirSync(join(dir, "core/test"), { recursive: true });
+  writeFileSync(join(dir, "spec/M.tla"), tla.join("\n"));
+  writeFileSync(join(dir, "spec/M.cfg"), cfg);
+  return propertyLines(dir);
+}
+
+describe("propertyLines", () => {
+  test("prints the listed definitions and their helpers as the spec has them, comments as spaces, actions and unused ones left out", () => {
+    expect(mLines(M_TLA)).toEqual([
+      "spec/M.tla",
+      "Low == 0",
+      "Range == Low..3",
+      "Safe ==",
+      "    /\\ x \\in Range          /\\ y = \"(* no comment *)\"",
+      "    /\\ y \\in Range",
+      "Live == [][Moves => x' > x]_x",
+      "Spec == x = 0 /\\ [][Moves]_x",
+    ]);
+  });
+
+  test("moving one /\\ to another column changes the output", () => {
+    const moved = M_TLA.map((l) => (l === "    /\\ y \\in Range" ? "      /\\ y \\in Range" : l));
+    expect(mLines(moved)).not.toEqual(mLines(M_TLA));
+    expect(mLines(moved)).toContain("      /\\ y \\in Range");
+  });
+
+  test("a decoy definition after ==== changes nothing", () => {
+    const decoy = [...M_TLA, "Safe == TRUE", "Low == 1"];
+    expect(mLines(decoy)).toEqual(mLines(M_TLA));
+  });
+
+  test("a listed name without a definition is refused, with the file and the name", () => {
+    expect(() => mLines(M_TLA, M_CFG + "INVARIANT Missing\n")).toThrow("spec/M.tla: no definition of Missing");
+  });
+
+  test("two definitions of one name are refused, with the file and the name", () => {
+    expect(() => mLines([...M_TLA.slice(0, -2), "Low == 1", ...M_TLA.slice(-2)])).toThrow("spec/M.tla: two definitions of Low");
+  });
+
+  test("run with properties it prints the lines; with any other argument it prints a usage line and exits 2", () => {
+    const out = execFileSync("node", [join(ROOT, "scripts/configs.ts"), "properties"], { cwd: ROOT, encoding: "utf8" });
+    expect(out).toBe(readFileSync(resolve(ROOT, "scripts/properties.pin"), "utf8"));
+    const run = spawnSync("node", [join(ROOT, "scripts/configs.ts"), "property"], { cwd: ROOT, encoding: "utf8" });
+    expect(run.status).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("usage: node scripts/configs.ts [properties]");
   });
 });

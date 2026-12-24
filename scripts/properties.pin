@@ -1,0 +1,219 @@
+spec/Door.tla
+tick == <<origin, parent, after>>
+check == <<proposer, passes, failed, ripe>>
+glob == <<systemic, door, streak, off>>
+ghost == <<stale, bad>>
+vars == <<phase, tick, healable, fixes, check, retries, by, chain, used, builds,
+          glob, ghost>>
+Phases == {"none", "proposed", "working", "parked", "landed", "merged",
+           "archived", "superseded", "dropped"}
+Unfinished == {"proposed", "working", "landed", "parked"}
+Checkers == Req \cup Opt
+Kids(p) == {c \in Tickets : parent[c] = p}
+Doctors == {t \in Tickets : origin[t] = "doctor"}
+TypeOK ==
+    /\ phase \in [Tickets -> Phases]
+    /\ origin \in [Tickets -> {"none", "owner", "doctor"}]
+    /\ parent \in [Tickets -> Tickets \cup {None}]
+    /\ after \in [Tickets -> {"none", "retry", "supersede"}]
+    /\ healable \in [Tickets -> BOOLEAN] /\ fixes \in [Tickets -> SUBSET Tickets]
+    /\ proposer \in [Tickets -> Proposers \cup {None}]
+    /\ passes \in [Tickets -> SUBSET Checkers]
+    /\ failed \in [Tickets -> BOOLEAN] /\ ripe \in [Tickets -> BOOLEAN]
+    /\ retries \in [Tickets -> 0..2] /\ chain \in [Tickets -> 0..4]
+    /\ by \in [Tickets -> {"none", "owner", "door", "retry"}]
+    /\ used \in Nat /\ builds \in Nat /\ systemic \in BOOLEAN
+    /\ door \in {"open", "breaker", "killed"} /\ streak \in 0..KBreak
+    /\ stale \in BOOLEAN /\ off \subseteq Checkers
+    /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe"}
+MayFix(p) ==
+    /\ phase[p] = "parked"
+    /\ NeedHealable => healable[p]
+    /\ OwnerOnly => origin[p] = "owner"
+    /\ OnePerPark => fixes[p] = {}
+    /\ \A k \in Kids(p) : phase[k] \notin Unfinished
+    /\ CapGuard => used < Cap
+SafeSpec == Init /\ [][Next]_vars
+Spec        == SafeSpec /\ WF_vars(Settle) /\ WF_vars(Clock) /\ SF_vars(Machine)
+SpecWeak    == SafeSpec /\ WF_vars(Settle) /\ WF_vars(Clock) /\ WF_vars(Machine)
+SpecNoClock == SafeSpec /\ WF_vars(Settle) /\ SF_vars(Machine)
+NoApprovalWithoutChecks == "unchecked" \notin bad
+NoSelfCheck == \A c \in Tickets : proposer[c] \notin passes[c]
+VetoHolds == "vetoed" \notin bad
+WindowHolds == "unripe" \notin bad
+LateAnswerRefused == \A c \in Tickets, k \in Opt : ripe[c] => ~ENABLED (CheckPass(c, k) \/ CheckFail(c, k))
+DisabledRefused == \A c \in Tickets, k \in off : ~ENABLED (CheckPass(c, k) \/ CheckFail(c, k))
+BreakerHolds == "breaker" \notin bad
+ClosedMeansClosed == "killed" \notin bad
+SystemicHolds == "systemic" \notin bad
+BreakerTrips == streak = KBreak => door # "open"
+NoStaleAct == ~stale
+ClaimEnds == \A t \in Tickets : fixes[t] # {} => phase[t] = "parked" /\ healable[t]
+NoFixOfFix == \A c \in Doctors : parent[c] # None /\ origin[parent[c]] # "doctor"
+CapHolds == used <= Cap /\ (~Days => Cardinality(Doctors) <= Cap)
+OneFixPerPark == \A p \in Tickets :
+    /\ Cardinality(fixes[p]) <= 1
+    /\ Cardinality({c \in Kids(p) : phase[c] \in {"proposed", "working"}}) <= 1
+MachineRetryOnce == \A t \in Tickets : retries[t] <= 1
+WorkIsApproved == \A t \in Tickets : phase[t] = "working" =>
+    /\ healable[t]
+    /\ \/ by[t] = "owner"
+       \/ /\ by[t] = "door" /\ origin[t] = "doctor" /\ retries[t] = 0
+          /\ parent[t] # None /\ origin[parent[t]] = "owner"
+          /\ ~stale /\ bad = {}
+       \/ /\ by[t] = "retry" /\ origin[t] = "owner" /\ retries[t] = 1
+          /\ ~stale /\ bad = {}
+          /\ \E c \in Kids(t) : phase[c] = "merged" /\ after[c] = "retry"
+BoundedMachineWork == builds <= 2 * Cap
+PerApproval == \A t \in Tickets : chain[t] <= 3
+FailedFixStops == \A c \in Doctors :
+    /\ phase[c] = "parked" => ~MayFix(c) /\ ~MayFix(parent[c])
+    /\ phase[c] = "dropped" /\ c \in fixes[parent[c]] => ~MayFix(parent[c])
+FixIn(t, S)   == phase[t] = "parked" /\ \E c \in fixes[t] : phase[c] \in S
+Moving(t)     == FixIn(t, {"working"}) \/ (FixIn(t, {"proposed", "landed"}) /\ door = "open" /\ ~systemic)
+Held(t)       == FixIn(t, {"proposed", "landed"}) /\ (door # "open" \/ systemic)
+Unfixed(t)    == phase[t] = "parked" /\ fixes[t] = {}
+Dropped(t)    == FixIn(t, {"dropped"})
+FixFailed(t)  == FixIn(t, {"parked", "archived"})
+Replaced(t)   == phase[t] = "superseded" /\ \E c \in Kids(t) : phase[c] = "merged"
+NoSilentLoss == \A t \in Tickets : phase[t] \in {"parked", "superseded"} =>
+    Moving(t) \/ Held(t) \/ Unfixed(t) \/ Dropped(t) \/ FixFailed(t) \/ Replaced(t)
+NoSpentRetry == \A t \in Tickets : ~FixIn(t, {"merged"})
+CheckersOnlyVeto == [][Checks => UNCHANGED <<phase, tick, healable, fixes, proposer, ripe,
+                                             retries, by, chain, used, builds, glob>>]_vars
+OnlyParksCount == [][streak' > streak \/ (door' = "breaker" /\ door # "breaker") =>
+    \E t \in Tickets : phase[t] = "working" /\ by[t] = "door" /\ phase'[t] = "parked"]_vars
+MachineStops == OwnerActsForever \/ <>[][~Works]_vars
+Quiesces     == OwnerActsForever \/ <>[](~ENABLED Works)
+Rests        == OwnerActsForever \/ <>[](\A t \in Tickets :
+    /\ phase[t] # "working"
+    /\ phase[t] = "proposed" => systemic
+    /\ phase[t] = "landed" => systemic \/ door # "open")
+NeverTripped == ~(door = "breaker" /\ \E p \in Tickets : MayFix(p))
+Symm == Permutations(Tickets)
+spec/Lease.tla
+MaxTok == Cardinality(Jobs) * MaxGen
+Outs == {"ok", "fail", "leak"}
+Msgs == [job: Jobs, tok: 1..MaxTok, out: Outs]
+vars == <<st, gen, tok, holder, next, rjob, rtok, paused, net, stale, nTrip, main, low, old>>
+TypeOK ==
+    /\ st \in [Jobs -> {"queued", "leased", "succeeded", "parked"}]
+    /\ gen \in [Jobs -> 0..MaxGen]
+    /\ tok \in [Jobs -> 0..MaxTok]
+    /\ holder \in [Jobs -> Runners \cup {NoRunner}]
+    /\ next \in 1..(MaxTok + 1)
+    /\ rjob \in [Runners -> Jobs \cup {NoJob}]
+    /\ rtok \in [Runners -> 0..MaxTok]
+    /\ paused \in [Runners -> BOOLEAN]
+    /\ net \subseteq Msgs
+    /\ stale \in BOOLEAN
+    /\ nTrip \in 0..MaxTrip
+    /\ main \in 1..MaxMain /\ low \in [Runners -> 0..MaxMain] /\ old \in BOOLEAN
+Settled(j) == st[j] \in {"succeeded", "parked"}
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+        /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
+        /\ WF_vars(\E j \in Jobs: Expire(j))
+        /\ WF_vars(\E m \in Msgs: Deliver(m))
+        /\ WF_vars(\E r \in Runners: Ack(r))
+SpecNoExpire == /\ Init /\ [][Next]_vars
+                /\ WF_vars(\E r \in Runners, j \in Jobs: Lease(r, j))
+                /\ WF_vars(\E r \in Runners, o \in Outs: Finish(r, o))
+                /\ WF_vars(\E m \in Msgs: Deliver(m))
+                /\ WF_vars(\E r \in Runners: Ack(r))
+OneLiveHolder == \A j \in Jobs:
+    Cardinality({r \in Runners: rjob[r] = j /\ tok[j] # 0 /\ rtok[r] = tok[j]}) <= 1
+LeaseShape == \A j \in Jobs:
+    /\ (st[j] = "leased") <=> (tok[j] # 0)
+    /\ (tok[j] # 0) <=> (holder[j] # NoRunner)
+LiveTokenIsHolders == \A r \in Runners:
+    (rjob[r] # NoJob /\ rtok[r] = tok[rjob[r]]) => holder[rjob[r]] = r
+NoStaleAccept == ~stale
+FreshBase == ~old
+NoLeaseWhilePaused == [][\A r \in Runners, j \in Jobs:
+    (holder[j] # r /\ holder'[j] = r) => ~paused[r]]_vars
+AllSettle == \A j \in Jobs: <>Settled(j)
+SettledStays == [][\A j \in Jobs: Settled(j) => st'[j] = st[j]]_vars
+spec/Queue.tla
+MaxMain == Cardinality(Tickets) + MaxAdvance
+vars == <<st, base, tested, work, queue, holder, main, grants, upd, nAdvance,
+          nFail, bad>>
+States == {"work", "queued", "front", "testing", "merging", "merged", "parked"}
+AtFront(t) == st[t] \in {"front", "testing", "merging"}
+Settled(t) == st[t] \in {"merged", "parked"}
+TypeOK ==
+    /\ st \in [Tickets -> States]
+    /\ base \in [Tickets -> 0..MaxMain]
+    /\ tested \in [Tickets -> BOOLEAN]
+    /\ work \in [Tickets -> 0..MaxWork]
+    /\ queue \in Seq(Tickets)
+    /\ holder \in Tickets \cup {None}
+    /\ main \in 0..MaxMain
+    /\ grants \in [Tickets -> Nat] /\ upd \in [Tickets -> Nat]
+    /\ nAdvance \in 0..MaxAdvance /\ nFail \in 0..MaxFail
+    /\ bad \in BOOLEAN
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(Arrive) /\ WF_vars(Turn) /\ WF_vars(Front)
+        /\ WF_vars(CiEnds) /\ WF_vars(Answer)
+SpecNoFront == /\ Init /\ [][Next]_vars
+               /\ WF_vars(Arrive) /\ WF_vars(Turn)
+               /\ WF_vars(CiEnds) /\ WF_vars(Answer)
+SlotShape ==
+    /\ \A t \in Tickets: AtFront(t) <=> holder = t
+    /\ \A t \in Tickets: (st[t] = "queued") <=> (\E i \in 1..Len(queue): queue[i] = t)
+    /\ Len(queue) = Cardinality({t \in Tickets: st[t] = "queued"})
+MainGreen == ~bad
+FrontTested == \A t \in Tickets: st[t] = "front" => tested[t]
+CiLinear == \A t \in Tickets: upd[t] <= grants[t] + nAdvance
+NoStarve == \A t \in Tickets: (st[t] = "queued") ~> (st[t] # "queued")
+AllSettle == \A t \in Tickets: <>Settled(t)
+SettledStays == [][\A t \in Tickets: Settled(t) => st'[t] = st[t]]_vars
+spec/Ticket.tla
+vars == <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried, upToDate,
+          ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work, envs,
+          nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed,
+          nRevoke, mrec, breach>>
+Phases == {"idle", "build", "ci", "review", "owner", "queued", "merge",
+           "merging", "merged", "hold", "parked"}
+Busy == {"build", "ci", "review", "queued", "merge", "merging"}
+Rest == {"idle", "hold", "parked", "owner", "merged"}
+Current == approved /\ specOk
+TypeOK ==
+    /\ phase \in Phases
+    /\ job \in {"none", "build", "review"}
+    /\ jobFresh \in BOOLEAN /\ approved \in BOOLEAN /\ specOk \in BOOLEAN
+    /\ pr \in {"none", "open", "closed"}
+    /\ ci \in {"none", "pending", "pass", "fail", "error"}
+    /\ ciRetried \in BOOLEAN
+    /\ upToDate \in BOOLEAN /\ ownerLane \in BOOLEAN /\ ownerOk \in BOOLEAN
+    /\ revOk \in BOOLEAN /\ revAt \in 0..MaxApprove /\ pinned \in BOOLEAN
+    /\ slot \in BOOLEAN /\ halted \in BOOLEAN /\ breach \in BOOLEAN
+    /\ work \in 0..MaxWork /\ envs \in 0..MaxEnv
+    /\ nApprove \in 0..MaxApprove /\ nRetry \in 0..MaxRetry /\ nEdit \in 0..MaxEdit
+    /\ nStop \in 0..MaxStop /\ nHalt \in 0..MaxHalt /\ nPush \in 0..MaxPush
+    /\ nAdvance \in 0..MaxAdvance /\ nClose \in 0..MaxClose
+    /\ nRed \in 0..MaxRed /\ nRevoke \in 0..MaxRevoke
+    /\ mrec \in [set: BOOLEAN, tested: BOOLEAN, reviewed: BOOLEAN,
+                 owner: BOOLEAN, approved: BOOLEAN]
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+        /\ WF_vars(Factory) /\ WF_vars(Answer)
+SpecNoFactory == /\ Init /\ [][Next]_vars
+                 /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+                 /\ WF_vars(Answer)
+MainGreen     == mrec.set => mrec.tested
+ReviewedMerge == mrec.set => mrec.reviewed
+OwnerMerge    == mrec.set => mrec.owner
+ApprovedMerge == mrec.set => mrec.approved
+WorkNeedsApproval == phase \in Busy \cup {"owner"} => Current
+OneJob == /\ (job = "build") <=> (phase = "build")
+          /\ (job = "review") <=> (phase = "review")
+MergeRecorded == (phase = "merged") <=> mrec.set
+SlotShape == /\ phase \in {"merge", "merging"} => slot
+             /\ slot => phase \in {"merge", "ci", "merging"}
+NoHaltBreach == ~breach
+Settles == <>[](phase \in Rest \/ halted)
+MergedStays == [][phase = "merged" => phase' = "merged"]_vars
+SlotFromGrant == [][(~slot /\ slot') => (phase = "queued" /\ phase' = "merge")]_vars
+OnlyOwnerRenews == [][(~Current /\ Current') => nApprove' = nApprove + 1]_vars
+NeverOwnerMerge == ~(mrec.set /\ ownerLane)
