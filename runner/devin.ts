@@ -21,7 +21,7 @@ import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, Revie
 import { holdsToken, LEAKED } from "./account.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
-import { ciLogsText, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
+import { ciLogsText, commitMessage, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
 import { sleep } from "./main.ts";
 
 // ---------------------------------------------------------------- the API (docs.devin.ai, v3)
@@ -370,8 +370,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     // the measured tree, the start as parent (and main's commit for a conflict).
     const t = inputs.ticket;
     const tree = (await git.run(["rev-parse", `${head}^{tree}`])).trim();
-    const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${g.job}\n`;
-    const sha = (await git.run(["commit-tree", tree, "-p", start, ...(main === null ? [] : ["-p", main]), "-F", "-"], message)).trim();
+    const sha = (await git.run(["commit-tree", tree, "-p", start, ...(main === null ? [] : ["-p", main]), "-F", "-"], commitMessage(t, g.job))).trim();
     try {
       await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(g.head_at_lease, "head_at_lease"));
     } catch (e) {
