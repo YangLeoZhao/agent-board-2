@@ -260,9 +260,9 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
   const { inputs, head_at_lease, main_sha } = d.grant;
   const git = hostGit(d);
   try {
-    const { sandbox, fill, before, markers } = await step(d, "clone", async () => {
+    const { sandbox, fill, before, markers, base } = await step(d, "clone", async () => {
       const fill = await promptFill(d, d.config.models.effort);
-      await timed(d, "clone-git", async () => {
+      const first = await timed(d, "clone-git", async () => {
         await git.clone();
         // A new PR starts from the main this clone fetched. An existing one
         // from exactly the head the lease saw.
@@ -270,6 +270,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
         if (inputs.pr_number === null) start = await fetchedMain(d, git, main_sha);
         else await git.need((start = need(head_at_lease, "head_at_lease")));
         await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
+        return inputs.pr_number === null ? start : null;
       });
       const merged = inputs.context.cause === "conflict" ? await fetchedMain(d, git, inputs.context.main_sha) : null;
       const markers = merged === null ? null : await mergeMain(git, merged);
@@ -285,7 +286,10 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
         files["ci-logs.txt"] = await ciLogsText(d, inputs.context.runs);
       }
       await timed(d, "copy-inputs", () => jobFiles(d, sandbox, files));
-      return { sandbox, fill, before, markers };
+      // The main this build is based on, for the report: the one a conflict build
+      // merged, or the one a first build started from; null if it kept the ticket's head.
+      const base = merged ?? first;
+      return { sandbox, fill, before, markers, base };
     });
 
     const { outcome, changed } = await step(d, "model", async () => {
@@ -320,7 +324,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       return { outcome, changed };
     });
     const hasMerge = inputs.context.cause === "conflict" && (await hasMergeHead(git));
-    if (changed.files === 0 && !hasMerge) return buildResult(inputs, null, null, outcome);
+    if (changed.files === 0 && !hasMerge) return { ...buildResult(inputs, null, null, outcome), base };
 
     return await step(d, "push", async () => {
       try {
@@ -346,7 +350,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
         throw e;
       }
       const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
-      return buildResult(inputs, sha, pr, outcome);
+      return { ...buildResult(inputs, sha, pr, outcome), base };
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
@@ -536,9 +540,10 @@ function sealed<R extends BuildResult | ReviewResult>(d: JobDeps, r: R): R {
   const findings = "findings" in r ? r.findings.map((f) => `${f.path}\n${f.text}`) : [];
   if (![r.note ?? "", ...findings].some((t) => holdsToken(t, d.modelToken))) return r;
   d.log?.(`runner: J${d.grant.job}: the model token is in the session's output; it is not sent`);
-  return "findings" in r
-    ? { ...r, verdict: null, findings: [], ...LEAKED }
-    : { ...r, ...LEAKED };
+  if ("findings" in r) return { ...r, verdict: null, findings: [], ...LEAKED };
+  // A leak reports no base: the server refuses one with a commit there.
+  const { base: _base, ...rest } = r;
+  return { ...rest, ...LEAKED } as R;
 }
 
 // The paths, link targets and contents of every file the session added or changed.

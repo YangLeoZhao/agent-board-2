@@ -254,18 +254,27 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     const result = await worker.run({ grant: g, githubToken: () => github.token, githubTokens: () => [...seenGithubTokens], signal });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
     if (result.failed_step === "account") limit(d, g.inputs.model);
-    for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
+    let report = result;
+    for (let wait = 1_000; !signal.aborted;) {
       try {
-        const reply = await d.server.report({ job: g.job, token: g.token, result });
+        const reply = await d.server.report({ job: g.job, token: g.token, result: report });
         d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
         return false;
       } catch (err) {
         if (isFinal(err)) {
+          // A server from before `base` refuses a report that has it: send it once more without.
+          if (err.status === 400 && "base" in report) {
+            const { base: _base, ...rest } = report as BuildResult;
+            report = rest;
+            d.log(`runner: J${g.job}: report refused with its base; sending it once more without`);
+            continue;
+          }
           d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
           return false;
         }
       }
       await sleep(wait, signal);
+      wait = Math.min(wait * 2, 30_000);
     }
   } catch (e) {
     if (!(e instanceof LeaseLost)) d.log(`runner: J${g.job}: ${String(e)}`);

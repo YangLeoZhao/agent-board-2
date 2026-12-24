@@ -352,6 +352,9 @@ export interface BuildResult {
   note: string | null;
   usage: Usage | null;
   leak: boolean; // the runner found the model token in what the session produced (§3.7)
+  // The main a first build started from, or a conflict build merged; null when the build kept the ticket's own head;
+  // left out by an older runner, a failed build and a leak. A fact for the log: nothing depends on it.
+  base?: Sha | null;
 }
 
 export interface ReviewResult {

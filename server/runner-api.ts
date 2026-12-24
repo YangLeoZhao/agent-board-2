@@ -42,15 +42,18 @@ const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
-// `leak` is required, and when `true` the result must be sealed (design §3.7).
+const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
+// `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner.
 const result = (v: unknown) =>
-  (shaped({ pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak: flag })(v) ||
+  (shaped(
+    { pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak: flag, base: maybe(sha40) },
+    ["base"],
+  )(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
       failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak: flag,
     })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
-const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 const BODIES = {
   "/runner/lease": shaped(
     { limited: flag, config_hash: nonEmpty, version: maybe(sha40), protocol: positive },

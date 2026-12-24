@@ -705,6 +705,64 @@ describe("report", () => {
     });
   });
 
+  describe("a build's base (T201)", () => {
+    async function building() {
+      const w = await world();
+      const t = await w.create();
+      await w.approve(t);
+      const g = await lease();
+      return { w, t, g };
+    }
+    const stored = (w: World, job: number) => [(w.events("JobReported").at(-1)!.payload as any).result, w.state.jobs[job]!.result];
+    const unchanged: BuildResult = { pushed: null, pr_number: null, failed_step: null, note: null, usage: null, leak: false };
+
+    test("a first build's base is taken and stored with its result", async () => {
+      const { w, t, g } = await building();
+      w.github.prs.set(77, w.sync(t, { pr_number: 77, head_sha: sha("h") }));
+      expect(await report(g.job, g.token, { ...pushed(sha("h"), 77), base: sha("m1") })).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions).toEqual(["Deliver", "BuildPush"]);
+      expect(stored(w, g.job).map((r) => r.base)).toEqual([sha("m1"), sha("m1")]);
+    });
+
+    test.each([
+      ["a build that changed nothing, with a base", { ...unchanged, base: sha("m1") }],
+      ["a build with a null base", { ...unchanged, base: null }],
+    ])("%s is taken and stored as sent", async (_, r) => {
+      const { w, g } = await building();
+      expect(await report(g.job, g.token, r)).toEqual({ accepted: true });
+      expect(stored(w, g.job)).toEqual([r, r]);
+    });
+
+    test("a build without one, as an older runner sends, is taken and stored without it", async () => {
+      const { w, g } = await building();
+      expect(await report(g.job, g.token, unchanged)).toEqual({ accepted: true });
+      expect(stored(w, g.job)).toEqual([unchanged, unchanged]);
+      for (const r of stored(w, g.job)) expect(Object.hasOwn(r, "base")).toBe(false);
+    });
+
+    test.each([
+      ["39 characters", sha("m1").slice(1)],
+      ["upper-case letters", sha("m1").toUpperCase()],
+      ["empty", ""],
+      ["a number", 1],
+    ])("a base that is %s is refused, and the lease stays live", async (_, base) => {
+      const { w, g } = await building();
+      expect((await post("/runner/report", { job: g.job, token: g.token, result: { ...unchanged, base } })).status).toBe(400);
+      expect(w.events("JobReported")).toEqual([]);
+      expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token, outcome: null, result: null });
+    });
+
+    test("a review's result with a base is refused", async () => {
+      const w = await world();
+      const t = await w.create();
+      await toReview(w, t);
+      const g = await lease(2);
+      const r = { ...reviewed(g.head_at_lease!, "approve", []), base: sha("m1") };
+      expect((await post("/runner/report", { job: g.job, token: g.token, result: r }, as(2))).status).toBe(400);
+      expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token, outcome: null, result: null });
+    });
+  });
+
   test("a first build naming another ticket's open PR is invalid, and attaches nothing", async () => {
     const w = await world();
     const a = await w.create();
@@ -1001,6 +1059,7 @@ describe("a report with leak", () => {
       { ...leaked(), pr_number: 1 },
       { ...leaked(), leak: "yes" },
       { ...leaked(), leak: null },
+      { ...leaked(), base: sha("m1") },
       missing,
     ]) {
       expect((await post("/runner/report", { job, token, result: bad })).status).toBe(400);
@@ -1034,6 +1093,11 @@ describe("a report with leak", () => {
     // Sealed leak with null note is accepted too.
     expect(await report(rJob, rTok, { ...revSealed, note: null })).toEqual({ accepted: true });
     expect(w.ticket(t2)).toMatchObject({ phase: "parked", park_reason: "token-leak" });
+
+    // A build leak with a null base holds nothing more, and is accepted.
+    const b = await leased(w, 2);
+    expect(await report(b.job, b.token, { ...leaked(), base: null }, 2)).toEqual({ accepted: true });
+    expect(w.state.jobs[b.job]).toMatchObject({ state: "succeeded", outcome: "token-leak" });
   });
 
   test("rework build leak with the ticket's pr_number is accepted, parks the ticket, and pauses the runner (#204)", async () => {
