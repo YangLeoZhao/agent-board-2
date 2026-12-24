@@ -42,6 +42,17 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .needs h2 { letter-spacing: 0.14em; color: var(--muted); }
 .label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .label h2 { letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 12px; margin-bottom: 12px; }
+.head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+.head h3 { font-size: 15px; font-weight: 600; }
+.head .can { font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--faint); letter-spacing: 0.06em; margin-left: 7px; }
+.now { display: inline-flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.now .dot { width: 7px; height: 7px; }
+.busy { display: flex; height: 8px; border-radius: 99px; background: var(--track); margin-top: 12px; overflow: hidden; }
+.busy .build { background: var(--green); } .busy .review { background: var(--blue); }
+.stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-top: 11px; color: var(--muted); }
+.stats b { color: var(--text); font-weight: 600; font-size: 15px; margin-right: 4px; }
+.stats .bad, .stats .bad b { color: var(--coral); } .stats .of { color: var(--faint); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -100,6 +111,53 @@ function statusLine(day, factory, faults) {
 // The things that need the owner go here; this slot is reserved.
 const needsYou = () => el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "reserved — nothing here yet"));
 
+// What a runner may lease, in words: `build:factory` is BUILDS FACTORY, `review` is REVIEWS.
+const VERBS = { build: "BUILDS", review: "REVIEWS" };
+const canText = (can) => can.map((c) => {
+  const [verb, ...rest] = c.split(":");
+  return [VERBS[verb] ?? verb.toUpperCase(), ...rest.map((x) => x.toUpperCase())].join(" ");
+}).join(" · ");
+
+// What a runner does now: its running job, else why it cannot work, else how long it has been idle.
+function now(r, day) {
+  const to = day.window.to;
+  const own = day.jobs.filter((j) => j.runner === r.id);
+  const job = own.find((j) => j.end === null);
+  if (job !== undefined) {
+    const build = job.kind === "build";
+    return [build ? "dot pulse" : "dot blue pulse", `${build ? "building" : "reviewing"} T${job.ticket} · ${span(to - job.start)} in`];
+  }
+  if (!r.enabled) return ["dot dim", "disabled"];
+  if (!r.online) return ["dot dim", r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`];
+  const ends = own.map((j) => j.end).filter((e) => e !== null);
+  const last = ends.length === 0 ? "no job in 24 h" : `last job ${span(to - Math.max(...ends))} ago`;
+  return ["dot dim", `${r.limited ? "paused: usage limit" : "idle"} · ${last}`];
+}
+
+// A number in bold and its word, muted.
+const stat = (cls, n, word) => el("span", cls, el("b", "", String(n)), word);
+
+// One runner's card: its name, what it can do and does now; its busy bar; its numbers. The shares
+// are of the time it could work in the window, from `since`, not of 24 hours.
+function runnerCard(r, day) {
+  const avail = day.window.to - r.since;
+  const of = (ms) => (avail > 0 ? ms / avail : 0);
+  const [dot, doing] = now(r, day);
+  return el("article", "card",
+    el("div", "head",
+      el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
+      el("span", "now", el("i", dot), doing)),
+    el("div", "busy",
+      place(el("i", "build"), { width: pct(of(r.build_ms)) }),
+      place(el("i", "review"), { width: pct(of(r.review_ms)) })),
+    el("div", "stats",
+      stat("", r.builds, r.builds === 1 ? "build" : "builds"),
+      stat("", r.reviews, r.reviews === 1 ? "review" : "reviews"),
+      stat(r.failed > 0 ? "bad" : "", r.failed, "failed"),
+      stat("", share(r.build_ms + r.review_ms, avail), "busy"),
+      r.since > day.window.from ? el("span", "of", `of ${(avail / HOUR).toFixed(1)} h since added`) : null));
+}
+
 // Reads the three parts together and draws them, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
@@ -113,7 +171,8 @@ async function load() {
   }
   if (n !== latest) return;
   const [day, factory, faults] = parts;
-  board.replaceChildren(statusLine(day, factory, faults), needsYou());
+  board.replaceChildren(statusLine(day, factory, faults), needsYou(),
+    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)));
 }
 
 const visible = () => document.visibilityState === "visible";
