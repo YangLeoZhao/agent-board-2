@@ -128,24 +128,51 @@ EOF
     # address: the runbook calls it the Worker's URL. Until worker-secrets has run, every
     # request answers 500 with {"error":"binding OWNER_TOKEN_HASH: missing"}: that is expected.
     [[ $(store_id) != STORE_ID ]] || die "run check first: the store's ID is not in wrangler.toml"
-    wait_s=${DEPLOY_WAIT_S:-180}
+    wait_s=${DEPLOY_WAIT_S:-600}
     poll_s=${DEPLOY_POLL_S:-5}
     [[ $wait_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_WAIT_S must be a non-negative number (got '$wait_s')"
     [[ $poll_s =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "DEPLOY_POLL_S must be a non-negative number (got '$poll_s')"
     changes=$(git status --porcelain) || die "git could not read this checkout"
     [[ -z $changes ]] || die "the checkout has changes: deploy a commit"
     commit=$(git rev-parse HEAD) || die "git could not read HEAD"
+    token_file=${FACTORY_TOKEN_FILE:-$FACTORY_DIR/owner-token}
+    url=${2:-${FACTORY_URL:-}}
+    # A checkout older than the database's schema would not start. Unreadable is no refusal:
+    # a first deploy, or a factory down for this very reason, which only a deploy repairs.
+    if [[ -n $url && -f $token_file ]]; then
+      FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file node --experimental-strip-types --no-warnings --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { LATEST_MIGRATION } from "./server/migrations.ts";
+        const url = process.env.FACTORY_URL.replace(/\/$/, "");
+        const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
+        const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+        let db = null;
+        try {
+          const res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: "SELECT MAX(version) AS v FROM schema_migrations", params: [] }), signal: AbortSignal.timeout(15_000) });
+          if (res.status === 200) {
+            const v = (await res.json())?.rows?.[0]?.v;
+            if (typeof v === "number" && Number.isFinite(v)) db = v;
+          }
+        } catch {}
+        if (db === null) {
+          console.log("deploy.sh: could not read the database\x27s schema version; deploying anyway");
+        } else if (db > LATEST_MIGRATION) {
+          console.error(`deploy.sh: database schema version is ${db}, newer than this checkout\x27s LATEST_MIGRATION (${LATEST_MIGRATION}); nothing was deployed: check out a current commit`);
+          process.exit(1);
+        }
+      ' || exit 1
+    fi
     out=$(mktemp)
     trap 'rm -f "$out"' EXIT
-    wrangler deploy --var "BUILD_COMMIT:$commit" | tee "$out"
+    wrangler deploy --var "BUILD_COMMIT:$commit" | tee "$out" || die "wrangler deploy failed"
     echo "deploy.sh: deployed commit $commit"
     url=${2:-${FACTORY_URL:-$(grep -Eo 'https?://[^[:space:]]+' "$out" | tail -1 || true)}}
     rm -f "$out"
-    token_file=${FACTORY_TOKEN_FILE:-$FACTORY_DIR/owner-token}
     if [[ -z $url || ! -f $token_file ]]; then
       echo "deploy.sh: skipping commit wait (no URL or no owner token at $token_file yet)"
       exit 0
     fi
+    echo "deploy.sh: waiting up to ${wait_s}s for the object to run commit $commit"
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$token_file DEPLOY_COMMIT=$commit DEPLOY_WAIT_S=$wait_s DEPLOY_POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
@@ -160,7 +187,7 @@ EOF
           const left = deadline - Date.now();
           if (left <= 0) {
             console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
-            process.exit(1);
+            process.exit(75);
           }
           try {
             const res = await fetch(`${url}/factory`, {
@@ -183,7 +210,7 @@ EOF
           }
           if (Date.now() >= deadline) {
             console.error(`deploy.sh: the object still runs ${last}; wait and read again, do not deploy twice`);
-            process.exit(1);
+            process.exit(75);
           }
           await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
         }
@@ -464,8 +491,12 @@ EOF
       echo "deploy.sh: rollout step 6/9: Worker already runs commit ${head}, skipping deploy"
     else
       echo "deploy.sh: rollout step 6/9: deploying Worker commit ${head}"
-      if ! FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE "$SELF" deploy "$FACTORY_URL"; then
-        stop_halted 6 "Worker deploy or commit switchover failed"
+      deploy_status=0
+      FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE "$SELF" deploy "$FACTORY_URL" || deploy_status=$?
+      if [[ $deploy_status -eq 75 ]]; then
+        stop_halted 6 "the Worker is deployed, but the factory does not run commit ${head} yet. Wait until \`scripts/factory get factory\` shows commit ${head}, then run \`${rerun}\` again"
+      elif [[ $deploy_status -ne 0 ]]; then
+        stop_halted 6 "the Worker deploy failed"
       fi
     fi
 
