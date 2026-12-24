@@ -145,9 +145,10 @@ export async function probe(sandboxes: Sandboxes, config: Config, model: string,
   stop.addEventListener("abort", kill);
   try {
     if (stop.aborted) return null;
-    sandbox = await sandboxes.create();
+    sandbox = await sandboxes.create(stop);
     if (stop.aborted) return null;
-    const ok = (await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS)).ok;
+    const { ok } = await runAgent(sandbox, config.agent.probe, fill, token, PROBE_WALL_MS);
+    if (stop.aborted) return null; // it was ended, which says nothing of the account
     log(`runner: the probe ${ok ? "passed" : "failed"}`);
     return ok;
   } catch (e) {

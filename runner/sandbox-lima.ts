@@ -47,6 +47,7 @@ export interface RunOpts {
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   maxStdout?: number; // the command is killed and rejected past this many bytes
+  signal?: AbortSignal; // kills the command, as its timeout does
 }
 export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdResult>;
 
@@ -111,9 +112,16 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
   const [cmd, ...args] = argv;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], env: opts.env });
-    const timer = opts.timeoutMs === undefined ? null : setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
-    const fail = (e: Error) => {
+    const kill = () => void child.kill("SIGKILL");
+    const timer = opts.timeoutMs === undefined ? null : setTimeout(kill, opts.timeoutMs);
+    opts.signal?.addEventListener("abort", kill);
+    if (opts.signal?.aborted) kill();
+    const settled = () => {
       if (timer !== null) clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", kill);
+    };
+    const fail = (e: Error) => {
+      settled();
       child.kill("SIGKILL");
       reject(e);
     };
@@ -140,7 +148,7 @@ export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise
     // uncaught exception and the runner dies without unwinding the job.
     child.stdin.on("error", fail);
     child.on("close", (code) => {
-      if (timer !== null) clearTimeout(timer);
+      settled();
       resolve({ code, stdout: into === null ? Buffer.concat(out) : into.subarray(0, size) });
     });
     child.stdin.end(opts.input);
@@ -218,7 +226,7 @@ export class LimaSandboxes implements Sandboxes {
     return reclaimed;
   }
 
-  async create(): Promise<Sandbox> {
+  async create(signal?: AbortSignal): Promise<Sandbox> {
     const name = this.nextName();
     try {
       await lstat(this.image);
@@ -233,8 +241,8 @@ export class LimaSandboxes implements Sandboxes {
     await writeFile(file, yaml);
     const started = Date.now();
     try {
-      await this.must([this.limactl, "create", "--name", name, file], 600_000, "create");
-      await this.must([this.limactl, "start", name], 900_000, "start");
+      await this.must([this.limactl, "create", "--name", name, file], 600_000, "create", signal);
+      await this.must([this.limactl, "start", name], 900_000, "start", signal);
     } catch (e) {
       await this.delete(name);
       throw e;
@@ -250,7 +258,10 @@ export class LimaSandboxes implements Sandboxes {
       maxArchive: this.maxArchive,
       cleanup: async () => void (await this.delete(name)),
     });
+    const kill = () => void sandbox.destroy().catch(() => {});
+    signal?.addEventListener("abort", kill);
     try {
+      if (signal?.aborted) throw new Error("the sandbox's start was ended");
       // The fence check: the OUTPUT policy must already be DROP. The image's
       // unit sets it before sshd starts; this proves it, per job, rather
       // than trusting the boot order.
@@ -260,6 +271,8 @@ export class LimaSandboxes implements Sandboxes {
     } catch (e) {
       await sandbox.destroy();
       throw e;
+    } finally {
+      signal?.removeEventListener("abort", kill);
     }
     return sandbox;
   }
@@ -299,8 +312,8 @@ export class LimaSandboxes implements Sandboxes {
     return (await this.instances())?.includes(name) ?? true;
   }
 
-  private async must(argv: readonly string[], timeoutMs: number, what: string): Promise<void> {
-    const r = await this.run(argv, { timeoutMs });
+  private async must(argv: readonly string[], timeoutMs: number, what: string, signal?: AbortSignal): Promise<void> {
+    const r = await this.run(argv, { timeoutMs, ...(signal === undefined ? {} : { signal }) });
     if (r.code !== 0) throw new Error(`limactl ${what} failed (exit ${r.code})`);
   }
 }

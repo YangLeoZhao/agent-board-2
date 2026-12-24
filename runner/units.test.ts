@@ -884,6 +884,8 @@ describe("config_hash on /runner/lease (#68)", () => {
           },
           heartbeat: async () => ({ live: true, github: null }),
           report: async () => ({ accepted: true }),
+          proposals: () => Promise.reject(new Error("a limited runner does not check")),
+          answer: () => Promise.reject(new Error("a limited runner does not check")),
         },
         sandboxes: {} as never,
         limited: { model: "claude-opus-4-6", probeAt: Date.now() + 60_000 },

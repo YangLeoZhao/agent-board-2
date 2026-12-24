@@ -13,6 +13,8 @@ export interface Plan {
   readonly review?: readonly ("approve" | "changes")[];
   // The review asks for changes while the diff adds this line, whatever the attempt (agent.ts).
   readonly changes_on?: string;
+  // In a doctor's proposal: what the first and the second runner's checks of it say (the local stack only).
+  readonly check?: readonly ("yes" | "no" | "silent")[];
 }
 
 export interface World {
