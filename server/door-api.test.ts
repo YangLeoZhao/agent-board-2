@@ -13,7 +13,7 @@ import { factoryRow, init, rebuild } from "./store.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { YES } from "./test/door.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
-import { ENV, World, credential, credentialHash } from "./test/world.ts";
+import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
 
 const [DOCTOR, OUTSIDE, DOCTOR2, OUTSIDE2] = [4, 5, 6, 7]; // the rest build and review
 const BUILDERS = [1, 2, 3, 8, 9, 10, 11, 12];
@@ -209,25 +209,22 @@ describe("each key opens one door", () => {
     }
   });
 
-  test("a one-door key is never seen as a runner that takes jobs; a runner that checks is", async () => {
+  test("no key is seen as there to take jobs by asking here: a factory runner that only checks hides no missing runner", async () => {
     const w = await ApiWorld.open();
     const parent = await w.parked();
-    await w.doctor();
+    w.factory.seen(1, "a".repeat(40)); // it asked for work once, at this version
+    const at = w.clock.t;
     const id = await w.proposed(parent);
-    await w.waiting(OUTSIDE);
-    await w.answer(OUTSIDE, id);
-    expect([DOCTOR, OUTSIDE].map((r) => w.state.runners[r]!.last_seen_at)).toEqual([null, null]);
-    // A queued job is still waited for by a runner, and with none seen the alert is still raised.
     const t = await w.create();
     await w.approve(t);
     w.clock.advance(ENV.config.timers.no_runner_s * 1000);
     await w.doctor();
-    await w.waiting(OUTSIDE);
+    for (const r of [1, 2, OUTSIDE]) expect((await w.as(r, "GET", "/checker/proposals")).status).toBe(200);
+    expect((await w.answer(2, id)).status).toBe(200);
+    expect([1, 2, DOCTOR, OUTSIDE].map((r) => [w.state.runners[r]!.last_seen_at, w.state.runners[r]!.version])).toEqual([[at, "a".repeat(40)], [null, null], [null, null], [null, null]]);
     await w.alarm();
     expect(Object.values(w.state.faults).filter((f) => f.class === "no-runner")).toHaveLength(1);
     expect((await w.call(OWNER_TOKEN, "GET", `/tickets/${t}`)).body.ticket.waiting).toEqual({ on: "runner:none-online", detail: null });
-    await w.waiting(1);
-    expect(w.state.runners[1]).toMatchObject({ last_seen_at: w.clock.t, version: null });
   });
 });
 
@@ -305,6 +302,8 @@ describe("POST /doctor/proposals", () => {
     ["an empty title", (b) => ({ ...b, title: "  " })],
     ["a title of two lines", (b) => ({ ...b, title: "a\nb" })],
     ["a title too long", (b) => ({ ...b, title: "x".repeat(TITLE_MAX + 1) })],
+    ...["\0", "\t", "\x1b", "\x7f", "\x85", "\u2028", "\u202e", "\ud800"].map((c): [string, (b: Record<string, unknown>) => unknown] => [`${JSON.stringify(c)} in its title`, (b) => ({ ...b, title: `a${c}b` })]),
+    ...["\0", "\r", "\x1b", "\x7f", "\x85"].map((c): [string, (b: Record<string, unknown>) => unknown] => [`${JSON.stringify(c)} in its text`, (b) => ({ ...b, body: `a${c}b` })]),
     ["an empty body", (b) => ({ ...b, body: "" })],
     ["a body too long", (b) => ({ ...b, body: "x".repeat(BODY_MAX + 1) })],
     ["a list", (b) => [b]],
@@ -322,6 +321,13 @@ describe("POST /doctor/proposals", () => {
     const w = await ApiWorld.open();
     await w.proposed(undefined, { title: "x".repeat(TITLE_MAX), body: "y".repeat(BODY_MAX) });
     expect((await w.ask(await w.parked(), { body: "y".repeat(1 << 20) })).status).toBe(413);
+  });
+
+  test("newlines and tabs are taken in a body and a note, and any script in a title", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed(undefined, { title: "Répare le n° 1 – 修理 👩‍🔧", body: "a\n\tb" });
+    expect(await w.answer(1, id, { note: "a\n\tb" })).toEqual(PASS);
+    expect(w.proposal(id)).toMatchObject({ title: "Répare le n° 1 – 修理 👩‍🔧", body: "a\n\tb", answers: [{ note: "a\n\tb" }] });
   });
 
   test("an Idempotency-Key is needed, and printable", async () => {
@@ -345,22 +351,32 @@ describe("POST /doctor/proposals", () => {
     ["retry-used", async (w) => { const { parent, fix } = await built(w); await merged(w, fix); await w.fail(parent); return parent; }],
     ["cap", async (w) => { for (let i = 0; i < CAP; i++) await w.proposed(); return w.parked(); }],
   ];
-  test.each(cases)("refused 409 with only the code: %s, the one GET shows, and the first answer for good", async (why, make) => {
+  test.each(cases)("refused 409 with only the code: %s, the one GET shows, and nothing is written, however often", async (why, make) => {
     const w = await ApiWorld.open();
     const parent = await make(w);
     const shown = (await w.doctor()).parked.find((t: { id: number }) => t.id === parent);
     if (why !== "not-parked") expect(shown.refused.retry).toBe(why);
-    const n = w.state.next.proposal;
-    expect(await w.ask(parent, {}, "one")).toEqual({ status: 409, body: { why } });
-    expect(w.events("FixProposed").at(-1)).toMatchObject({ rejected: "not-enabled", actions: [], payload: { refused: why, runner: DOCTOR } });
-    expect(w.state.next.proposal).toBe(n);
-    // Whatever changes, that request had its answer.
-    w.db.exec("UPDATE factory SET door = 'open', door_streak = 0, halted = 0, halt_reason = NULL, halt_seq = NULL");
-    w.clock.advance(2 * DAY_MS);
-    const count = w.events("FixProposed").length;
-    expect(await w.ask(parent, {}, "one")).toEqual({ status: 409, body: { why } });
-    expect(w.events("FixProposed")).toHaveLength(count);
-    expect(w.state.next.proposal).toBe(n);
+    const before = w.rows();
+    for (const key of ["one", "one", "two"]) expect(await w.ask(parent, { body: "y".repeat(BODY_MAX) }, key)).toEqual({ status: 409, body: { why } });
+    expect(w.rows()).toBe(before);
+    if (why === "door-closed") return;
+    await w.send("DoorSet", { open: false });
+    const shut = w.rows();
+    expect(await w.ask(parent)).toEqual({ status: 409, body: { why: "door-closed" } });
+    expect(w.rows()).toBe(shut);
+  });
+
+  test("a repeat of a refused request is decided afresh; once taken, its answer stands", async () => {
+    const w = await ApiWorld.open();
+    const parent = await w.parked();
+    await w.send("Halted", { reason: "owner", note: null });
+    expect(await w.ask(parent, {}, "one")).toEqual({ status: 409, body: { why: "systemic" } });
+    await w.send("Resumed", {});
+    const taken = await w.ask(parent, {}, "one");
+    expect(taken).toMatchObject({ status: 200, body: { proposal: 1 } });
+    await w.send("DoorSet", { open: false });
+    expect(await w.ask(parent, {}, "one")).toEqual(taken);
+    expect(w.events("FixProposed")).toHaveLength(1);
   });
 
   test("a ticket that does not exist is not parked, and a park that is over is not either", async () => {
@@ -385,7 +401,7 @@ describe("POST /doctor/proposals", () => {
     expect((await w.doctor()).parked[0]).toMatchObject({ id: parent, refused: { retry: null } });
     // Noticed now, it parks, and its runner's second park in a row raises `builds-failing`.
     expect(await w.ask(parent, {}, "one")).toEqual({ status: 409, body: { why: "systemic" } });
-    expect(w.events("FixProposed").map((e) => [e.rejected, e.payload.refused])).toEqual([["not-enabled", "systemic"]]);
+    expect(w.events("FixProposed")).toEqual([]);
   });
 
   test("a repeated request gets the first answer, whatever its body; another runner's same key is another request", async () => {
@@ -520,6 +536,7 @@ describe("POST /checker/proposals/<id>/answer", () => {
     ["a question unanswered", ({ within_ask: _, ...b }) => b],
     ["an answer that is not yes or no", (b) => ({ ...b, small_enough: "true" })],
     ["no note", ({ note: _, ...b }) => b],
+    ...["\0", "\r", "\x1b", "\x7f", "\x85"].map((c): [string, (b: Record<string, unknown>) => unknown] => [`${JSON.stringify(c)} in its note`, (b) => ({ ...b, note: `a${c}b` })]),
     ["a note too long", (b) => ({ ...b, note: "x".repeat(NOTE_MAX + 1) })],
     ["no JSON", () => "yes"],
   ])("a body with %s is refused 400, with no effect", async (_, make) => {
@@ -636,6 +653,88 @@ test("a red main that turned green is noticed with every ticket at rest: what it
   expect((await w.ask(waits)).status).toBe(200);
 });
 
+describe("a red main with every ticket at rest", () => {
+  const held = async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    const at = w.clock.t;
+    w.github.main = { ...w.github.main, ci: "fail" };
+    await w.send("MainObserved", w.github.main, "github");
+    await w.send("Resumed", {});
+    for (const r of [1, 2]) expect(await w.answer(r, id)).toEqual(PASS);
+    w.clock.t = at + WINDOW_MS;
+    // One reading of main, moved to another commit if `sha` is given.
+    const read = async (ci: "pass" | "fail" | "pending", sha = w.github.main.main_sha) => {
+      w.github.main = { main_sha: sha, ci };
+      const n = w.github.count("observeMain");
+      w.clock.advance(ENV.config.timers.sweep_active_s * 1000);
+      await w.alarm();
+      expect(w.github.count("observeMain")).toBe(n + 1);
+      return [w.proposal(id).state, w.state.factory.baseline, w.state.factory.halted, (await w.doctor()).door.why];
+    };
+    return { w, read };
+  };
+  const HELD = ["open", "red", false, "systemic"];
+
+  test("then pending, then green: nothing is approved before green", async () => {
+    const { read } = await held();
+    expect(await read("pending")).toEqual(HELD);
+    expect(await read("pending", "d".repeat(40))).toEqual(HELD);
+    expect(await read("pass")).toEqual(["approved", "green", false, null]);
+  });
+
+  test("then pending, then red again: held, still read, and not halted again", async () => {
+    const { read } = await held();
+    expect(await read("pending", "d".repeat(40))).toEqual(HELD);
+    expect(await read("fail")).toEqual(HELD);
+    expect(await read("pass", "e".repeat(40))).toEqual(["approved", "green", false, null]);
+  });
+});
+
+test("a red reading of main counts though the last busy ticket came to rest while it was out", async () => {
+  const w = await ApiWorld.open();
+  await w.parked();
+  const t = await w.create();
+  await w.approve(t);
+  const g = gate();
+  w.github.gates.observeMain = g.promise;
+  w.github.main = { ...w.github.main, ci: "fail" };
+  w.clock.advance(ENV.config.timers.sweep_active_s * 1000);
+  const n = w.github.count("observeMain");
+  await w.factory.alarm();
+  expect(w.github.count("observeMain")).toBe(n + 1);
+  await w.send("Stopped", { ticket: t });
+  g.open();
+  await w.factory.settled();
+  expect(w.state.factory).toMatchObject({ baseline: "red", halted: true, halt_reason: "baseline" });
+});
+
+describe("a pass counts only while its runner is enabled", () => {
+  test("a runner disabled inside the window voids its pass: another's is needed", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    const at = w.clock.t;
+    for (const r of [1, 2]) expect(await w.answer(r, id)).toEqual(PASS);
+    await w.send("RunnerDisabled", { runner: 2 });
+    w.clock.t = at + WINDOW_MS;
+    await w.alarm();
+    expect(w.proposal(id).state).toBe("open");
+    expect(await w.answer(3, id)).toEqual(PASS);
+    expect(w.proposal(id).state).toBe("approved");
+  });
+
+  test("with none in its place, the proposal times out at the limit", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    const at = w.clock.t;
+    for (const r of [1, 2]) await w.answer(r, id);
+    await w.send("RunnerDisabled", { runner: 1 });
+    w.clock.t = at + LIMIT_MS;
+    await w.alarm();
+    expect(w.proposal(id)).toMatchObject({ state: "dropped", reason: "timeout" });
+  });
+});
+
 test("main is read for the door only while it is open and main is red", async () => {
   const w = await ApiWorld.open();
   await w.parked();
@@ -653,11 +752,10 @@ test("main is read for the door only while it is open and main is red", async ()
   expect(await reads()).toBe(0);
 });
 
-test("the log of a run through the door rebuilds the same tables, refusals and all", async () => {
+test("the log of a run through the door rebuilds the same tables", async () => {
   const first = factoryRow((await new World().start(0)).db);
   const w = await ApiWorld.open();
   const { parent, fix } = await built(w);
-  await w.ask(parent);
   await merged(w, fix);
   expect(w.ticket(parent).phase).toBe("build"); // proposed, checked, built, merged and retried, with no one but the keys' answers
   const fresh = memory();

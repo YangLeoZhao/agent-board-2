@@ -5,24 +5,21 @@
 // Who proposes and who answers is the key's own runner, never anything the request says. A body has exactly its
 // call's fields: another is refused. What a ticket or a proposal says is material to judge, passed on as it is; no
 // review's finding, checker's note or runner's free text is passed on at all (diagnose.ts `failureLines`).
-import { BODY_MAX, CAP, LIMIT_MS, NOTE_MAX, TITLE_MAX, WINDOW_MS, shut, type Refusal } from "../core/door.ts";
-import { doorAbstract, fixRefusal, takesJobs } from "../core/step.ts";
-import { QUESTIONS, type Answers, type EventPayloads, type EventRejection, type ProposalId, type ProposalRow, type RunnerRow, type TicketRow, type Ts } from "../core/types.ts";
+import { CAP, LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
+import { doorAbstract, fixRefusal } from "../core/step.ts";
+import { QUESTIONS, type Answers, type EventPayloads, type ProposalId, type ProposalRow, type RunnerRow, type TicketRow, type Ts } from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { stamp } from "./fresh.ts";
-import { flag, idOf, json, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
+import { flag, idOf, json, objectBody, oneOf, positive, shaped } from "./http.ts";
 import { keyRunner } from "./runner-api.ts";
 import { LIVE_FIX, UNSETTLED, byId, loadForEvent, row, type Incoming } from "./store.ts";
 
 export const LATEST_PROPOSALS = 20;
 
 // `step`'s own limits, so that a body it would call invalid never becomes an event.
-const words = (max: number): Check => (v) => typeof v === "string" && v.trim() !== "" && v.length <= max;
-const PROPOSAL = shaped({
-  parent: positive, park: positive, title: (v) => words(TITLE_MAX)(v) && !/[\r\n]/.test(v as string), body: words(BODY_MAX), then: oneOf(["retry", "supersede"]),
-});
-const ANSWER = shaped({ ...Object.fromEntries(QUESTIONS.map((q) => [q, flag])), note: (v) => typeof v === "string" && v.length <= NOTE_MAX });
+const PROPOSAL = shaped({ parent: positive, park: positive, title: titleOk, body: bodyOk, then: oneOf(["retry", "supersede"]) });
+const ANSWER = shaped({ ...Object.fromEntries(QUESTIONS.map((q) => [q, flag])), note: noteOk });
 
 // ISO 8601 in UTC, to the millisecond.
 const iso = (ts: Ts): string => stamp(ts).replace(/-(\d\d)-(\d\d)Z$/, `:$1:$2.${String(ts % 1000).padStart(3, "0")}Z`);
@@ -56,8 +53,8 @@ export class DoorApi {
     const key = await keyRunner(this.f.x.db, req);
     if (key === null || !key.enabled) return json(401, { error: "not a key of this factory" });
     if (!may(key, call)) return json(403, { error: "this key does not open this door" });
-    // A runner that takes jobs is up if it asks here. The other keys take none, and must not look as if they did.
-    if (takesJobs(key)) this.f.seen(key.id);
+    // No key is seen (`last_seen_at`) by asking here, a factory runner's neither: only a runner that asks for work, or
+    // works, is there to take it (`no-runner`, `waitingOn`).
     if (call === "parked") return json(200, this.parked());
     if (call === "waiting") return json(200, { proposals: this.waiting(key) });
 
@@ -65,7 +62,7 @@ export class DoorApi {
     if (idempotency === null || !/^[\x21-\x7e]{1,200}$/.test(idempotency)) return json(400, { error: "Idempotency-Key: 1 to 200 printable characters" });
     const body = await objectBody(req);
     if (body instanceof Response) return body;
-    if (!(call === "propose" ? PROPOSAL : ANSWER)(body)) return json(400, { error: "body does not have this call's fields, or one is too long" });
+    if (!(call === "propose" ? PROPOSAL : ANSWER)(body)) return json(400, { error: "body does not have this call's fields, or one is too long or holds a control character" });
     // The body may have been slow to come: the key as it is now. Nothing else happens from here to the event.
     const r = row<RunnerRow>(this.f.x.db, "runners", key.id);
     if (r === undefined || !r.enabled) return json(401, { error: "not a key of this factory" });
@@ -106,22 +103,24 @@ export class DoorApi {
     };
   }
 
-  // A refused proposal is logged with the reason it was given, so that the same request again gets the same answer.
-  // The reason is read off the very state `step` then refuses it on (Factory.submit), by `step`'s own function.
+  // A proposal taken is an event, and a repeat of its request gets its answer. One refused is none: neither the cap nor
+  // a shut door bounds how often a doctor asks, and the log keeps all it is given. A repeat of it is decided afresh.
+  // The reason is read off the very state `step` would refuse it on (Factory.submit), by `step`'s own function.
   private async propose(r: RunnerRow, key: string, b: Proposed): Promise<Response> {
     const { db, env } = this.f.x;
-    const { seq } = await this.f.submit((): Incoming => {
+    const dedup = `propose:${r.id}:${key}`;
+    let why: Refusal | null = null;
+    const taken = await this.f.submit((): Incoming | null => {
       const payload: EventPayloads["FixProposed"] = { runner: r.id, parent: b.parent, park: b.park, title: b.title, body: b.body, then: b.then };
-      const e = (p: typeof payload): Incoming => ({ ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup: `propose:${r.id}:${key}`, kind: "FixProposed", payload: p });
-      const first = e(payload);
-      const v = loadForEvent(db, env, first);
-      const refused: Refusal | null = v.tickets[b.parent] === undefined ? "not-parked" : fixRefusal(v, payload, first.ts);
-      return refused === null ? first : { ...first, payload: { ...payload, refused } } as Incoming;
+      const e: Incoming = { ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "FixProposed", payload };
+      if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
+      const v = loadForEvent(db, env, e);
+      why = v.tickets[b.parent] === undefined ? "not-parked" : fixRefusal(v, payload, e.ts);
+      return why === null ? e : null;
     });
-    const e = db.exec("SELECT payload, rejected FROM events WHERE seq = ?", [seq])[0]!;
-    const p = JSON.parse(e.payload as string) as EventPayloads["FixProposed"];
-    // Refused for no reason of the door's, an invariant broke: the factory has halted.
-    if ((e.rejected as EventRejection | null) !== null) return json(409, { why: p.refused ?? "systemic" });
+    if (taken === null) return json(409, { why });
+    if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
+    const p = JSON.parse(db.exec("SELECT payload FROM events WHERE seq = ?", [taken.seq])[0]!.payload as string) as EventPayloads["FixProposed"];
     const x = db.exec("SELECT id, proposed_at FROM proposals WHERE parent = ? AND park_seq = ?", [p.parent, p.park])[0]!;
     return json(200, { proposal: x.id, closes_at: iso((x.proposed_at as Ts) + WINDOW_MS) });
   }

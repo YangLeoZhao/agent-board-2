@@ -326,7 +326,9 @@ export function doorAbstract(
   const ps = Object.values(v.proposals);
   const parents = [...new Set([...ps.map((x) => x.parent), ...(extra.parent === undefined ? [] : [extra.parent])])].map((id) => v.tickets[id]!);
   const isFix = new Set(ps.map((x) => x.ticket));
-  const may = (can: Capability) => Object.values(v.runners).filter((r) => r.can.includes(can)).map((r) => runnerName(r.id));
+  // The spec's Req and Opt, as the rows are now: a runner its owner has disabled is in neither, and a pass it gave
+  // before counts no more. Its veto stands.
+  const may = (can: Capability) => Object.values(v.runners).filter((r) => r.enabled && r.can.includes(can)).map((r) => runnerName(r.id));
   const req = may("review");
   const fn = <V>(t: (t: TicketRow) => V, x: (x: ProposalRow, fix: TicketRow | null) => V, none: V): Record<D.Ticket, V> => Object.fromEntries([
     ...parents.map((p) => [ticketName(p.id), t(p)]),
@@ -1192,8 +1194,7 @@ function apply(c: Ctx): void {
     case "FixProposed": {
       const { runner, parent, park, title, body, then } = e.payload;
       need(e.actor === `runner:${runner}`, "invalid");
-      const line = (s: unknown, max: number) => typeof s === "string" && s.trim() !== "" && s.length <= max;
-      need(line(title, D.TITLE_MAX) && !/[\r\n]/.test(title) && line(body, D.BODY_MAX) && (then === "retry" || then === "supersede"), "invalid");
+      need(D.titleOk(title) && D.bodyOk(body) && (then === "retry" || then === "supersede"), "invalid");
       const t = c.ticket(parent);
       const r = c.runners[runner];
       need(r !== undefined, "invalid");
@@ -1212,7 +1213,7 @@ function apply(c: Ctx): void {
       const x = c.proposals[proposal];
       const r = c.runners[runner];
       need(x !== undefined && r !== undefined && QUESTIONS.every((q) => typeof given[q] === "boolean"), "invalid");
-      need(typeof given.note === "string" && given.note.length <= D.NOTE_MAX, "invalid");
+      need(D.noteOk(given.note), "invalid");
       need(r.enabled && c.doorAction(passed({ runner, ...given }) ? "CheckPass" : "CheckFail", x.parent, [proposalName(x.id), runnerName(runner)]) !== null);
       c.proposals[x.id] = { ...x, answers: [...x.answers, { runner, ...given }] };
       return;

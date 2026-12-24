@@ -195,15 +195,17 @@ export class Factory {
   }
 
   // One event from outside: an owner command, a runner's message, a webhook's reading. Given as a function, it is
-  // made from the state it is applied to: after what time has made due here, with nothing in between.
-  async submit(given: Incoming | (() => Incoming)): Promise<Answer> {
+  // made from the state it is applied to, after what time has made due here, with nothing in between; null makes none.
+  async submit(e: Incoming): Promise<Answer>;
+  async submit(make: () => Incoming | null): Promise<Answer | null>;
+  async submit(given: Incoming | (() => Incoming | null)): Promise<Answer | null> {
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
     const e = typeof given === "function" ? given() : given;
-    const last = e.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
-    const answer = apply(this.x.db, this.x.env, e);
-    this.acked(e, answer, last);
+    const last = e?.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
+    const answer = e === null ? null : apply(this.x.db, this.x.env, e);
+    if (e !== null && answer !== null) this.acked(e, answer, last);
     this.trip(); // and a report may have, before a woken poll leases
     this.guard(() => this.door()); // a failure here is the next alarm's to throw: the event was taken
     this.wake();
