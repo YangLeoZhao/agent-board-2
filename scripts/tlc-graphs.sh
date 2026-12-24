@@ -9,6 +9,7 @@ scripts/tlc-graph.sh Lease spec/Lease.can.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.conf.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.reapprove.cfg
 scripts/tlc-graph.sh Ticket core/test/Ticket.budgets.cfg
+scripts/tlc-graph.sh Ticket core/test/Ticket.machine.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg

@@ -1,9 +1,10 @@
-// core/ticket.ts against TLC's state graphs of three configurations:
+// core/ticket.ts against TLC's state graphs of four configurations:
 //   Ticket.conf      one approval, one rework, every other bound at 1
 //   Ticket.reapprove two approvals: Approve again from hold and parked, after
 //                    a review, with budgets spent and a closed PR. One approval
 //                    never reaches those, so a wrong Approve would pass.
 //   Ticket.budgets   MaxWork 2, MaxEnv 3: a count told from a constant, one budget from the other.
+//   Ticket.machine.conf  a ticket born approved, and one machine retry.
 // Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -16,7 +17,7 @@ import { bool, num, parseValue, recField, str, type TlaState, type TlaValue } fr
 const root = new URL("../../", import.meta.url);
 
 // Model-only: they bound TLC's search and the code has none of them.
-const COUNTERS = ["nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke"];
+const COUNTERS = ["nRetry", "nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke"];
 const KEPT = [
   "approved", "breach", "ci", "ciRetried", "envs", "halted", "job", "jobFresh", "mrec", "nApprove", "ownerLane",
   "ownerOk", "phase", "pinned", "pr", "revAt", "revOk", "slot", "specOk", "upToDate", "work",
@@ -31,7 +32,7 @@ class Config {
     this.graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
     for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
       this.cfg.set(m[1]!, parseValue(m[2]!));
-    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
+    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates", "RetryGuard"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
   }
   K(name: string): number {
     return num(this.cfg.get(name));
@@ -123,6 +124,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
     { name: "UpdateBranch", params: [T.UPDATE_OUTCOMES], fn: (s: S, o: UpdateOutcome) => impl.UpdateBranch(s, o) },
     plain("UpdateError", impl.UpdateError),
     plain("RequestMerge", impl.RequestMerge),
+    plain("MachineRetry", impl.MachineRetry, under("nRetry", "MaxRetry")),
     plain("PrClosed", impl.PrClosed),
     plain("MergeOk", impl.MergeOk),
     plain("MergeRefused", impl.MergeRefused),
@@ -137,6 +139,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
 const conf = new Config("Ticket.conf");
 const reapprove = new Config("Ticket.reapprove");
 const budgets = new Config("Ticket.budgets");
+const machine = new Config("Ticket.machine.conf");
 const ACTIONS = table(conf, T).map((a) => a.name);
 
 // Run each config's graph once, checking both T and all mutants targeting that config in one pass.
@@ -149,11 +152,12 @@ const runConfig = (c: Config): Promise<Report> => {
       if (action === undefined) throw new Error(`mutant ${m.name}: unknown action ${m.action}`);
       return { name: m.name, action };
     });
+    const [maxWork, maxEnv] = [c.K("MaxWork"), c.K("MaxEnv")];
     p = conform({
       graph: c.graph,
       decode: c.decode,
       actions: table(c, T),
-      init: [T.Init(c.K("MaxWork"), c.K("MaxEnv"))],
+      init: [T.Init(maxWork, maxEnv), ...(bool(c.cfg.get("Born")) ? [T.Born(maxWork, maxEnv)] : [])],
       ignore: COUNTERS,
       // Wait is UNCHANGED vars, where the ticket is at rest or halted.
       stutter: ["Wait"],
@@ -220,6 +224,24 @@ const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = 
     config: budgets,
     impl: { ...T, MergeError: (s) => { const n = T.MergeError(s); return n && n.envs !== s.envs ? { ...n, envs: 1 } : n; } },
   },
+  {
+    name: "MachineRetry without a current approval",
+    action: "MachineRetry",
+    config: machine,
+    impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry({ ...s, approved: true, specOk: true }); return n && { ...n, approved: s.approved, specOk: s.specOk }; } },
+  },
+  {
+    name: "MachineRetry that keeps revOk",
+    action: "MachineRetry",
+    config: machine,
+    impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry(s); return n && { ...n, revOk: s.revOk }; } },
+  },
+  {
+    name: "MachineRetry without the halt guard",
+    action: "MachineRetry",
+    config: machine,
+    impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry({ ...s, halted: false }); return n && { ...n, halted: s.halted }; } },
+  },
 ];
 
 const report = (c: Config, r: Report): void => {
@@ -230,7 +252,7 @@ const report = (c: Config, r: Report): void => {
 
 describe("Ticket conformance", () => {
   test("the graphs exist", () => {
-    for (const c of [conf, reapprove, budgets])
+    for (const c of [conf, reapprove, budgets, machine])
       expect(graphExists(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
   });
 
@@ -238,8 +260,10 @@ describe("Ticket conformance", () => {
     const r = await runConfig(conf);
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
-    expect(ACTIONS).toHaveLength(40);
-    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS, "Wait"].sort()); // all 40 fire, and no Next
+    expect(ACTIONS).toHaveLength(41);
+    // All but MachineRetry fire, and no Next: MaxRetry is 0 here, and Ticket.machine.conf fires it.
+    expect(conf.K("MaxRetry")).toBe(0);
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS.filter((a) => a !== "MachineRetry"), "Wait"].sort());
     expect(r.labels).not.toHaveProperty("Next");
   });
 
@@ -261,6 +285,15 @@ describe("Ticket conformance", () => {
     // The actions that spend a budget, or retry on one.
     for (const a of ["BuildFail", "BuildEnvFail", "ReviewEnvFail", "CiBlame", "CiEnv", "UpdateBranch", "UpdateError", "MergeError"])
       expect(r.labels[a] ?? 0, a).toBeGreaterThan(0);
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.machine.conf", async () => {
+    expect(bool(machine.cfg.get("Born"))).toBe(true); // so TLC's initial states are Init's and Born's
+    const r = await runConfig(machine);
+    report(machine, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+    expect(r.labels["MachineRetry"] ?? 0).toBeGreaterThan(0);
   });
 
   for (const m of MUTANTS)
