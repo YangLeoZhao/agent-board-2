@@ -597,7 +597,7 @@ describe("reads", () => {
 
   test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
     const w = await world();
-    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP });
+    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP, checking: 0, building: 0 });
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
