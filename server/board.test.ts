@@ -3,7 +3,7 @@ process.env.TZ = "America/Toronto";
 // its status line, and what it says when it cannot read.
 import { expect, test } from "vitest";
 import type { Element, HTMLElement } from "happy-dom";
-import { openBoard, type Board } from "./test/board.ts";
+import { BOARD_STYLE, openBoard, type Board } from "./test/board.ts";
 
 const MAIN = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -91,6 +91,15 @@ test("an open fault is an alarm, in coral", async () => {
   expect([...b.document.querySelectorAll("header.status .bad")].map((e) => e.textContent)).toEqual(["1 alarm"]);
 });
 
+// happy-dom draws no pseudo-element and has no layout, so these pin the style by its text.
+test("a tap leaves no wash on the timeline, and the status dots stand before a part, clipped where it begins a line", () => {
+  expect(BOARD_STYLE).toContain("overflow: hidden; cursor: pointer; -webkit-tap-highlight-color: transparent; }");
+  expect(BOARD_STYLE).toContain(".status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 27px; overflow: hidden;");
+  expect(BOARD_STYLE).toContain(".status > span:not(.run, .when) { position: relative; }");
+  expect(BOARD_STYLE).toContain('.status > span:not(.run, .when)::before { content: "·"; position: absolute; right: 100%; margin-right: 10px; color: var(--faint); }');
+  expect(BOARD_STYLE).not.toContain('::after { content: "·"');
+});
+
 test("the page reads its three parts, and reads them again on refresh", async () => {
   const b = openBoard(reads());
   await drawn(b);
@@ -141,6 +150,14 @@ test("a runner building: what it can do, its ticket with a green pulsing dot, it
   expect(stats(c)).toEqual([["31", "31builds", ""], ["31", "31reviews", ""], ["3", "3failed", "bad"], ["21%", "21%busy", ""]]);
   expect(c.querySelector(".stats .of")).toBeNull();
   expect(widths(c)).toEqual(["12.500%", "8.333%"]);
+});
+
+test("the busy bar's fill ends round: on the review segment if there was review time, else on the build one", async () => {
+  const b = openBoard(day([{ build_ms: 3 * 3600000, review_ms: 2 * 3600000 }, { build_ms: 3 * 3600000 }]));
+  await cardsDrawn(b);
+  const classes = (c: Element) => [...c.querySelectorAll(".busy i")].map((i) => i.className);
+  expect(cards(b).slice(0, 2).map(classes)).toEqual([["build", "review tail"], ["build tail", "review"]]);
+  expect(BOARD_STYLE).toContain(".busy .tail { border-radius: 0 99px 99px 0; }");
 });
 
 test("a runner reviewing has a blue pulsing dot; one of each is singular and 0 failed is not coral", async () => {
@@ -351,6 +368,20 @@ test("a tap chooses the job nearest the finger in the half tapped, and says it",
   tap(b, c, 112, "lower");
   chosenIs(c, 1);
   expect(read(c)[1]).toBe("REVIEW · T151 · 16:05–16:15 · 10m · reviewed");
+});
+
+test("the chosen job is drawn as unbreakable parts, each after the first beginning with its dot", async () => {
+  const b = openBoard(day([{}], [{ ...job(1, "build", 154, FROM + 100 * MIN, FROM + 160 * MIN, "timeout"), pr: 327 }]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  tap(b, c, 130, "upper");
+  expect(read(c)).toEqual(["readout bad", "BUILD · T154 · PR #327 · 15:45–16:45 · 1h 0m · TIMED OUT"]);
+  expect([...c.querySelectorAll(".readout > .part")].map((p) => p.textContent))
+    .toEqual(["BUILD", " · T154", " · PR #327", " · 15:45–16:45", " · 1h 0m", " · TIMED OUT"]);
+  expect([...c.querySelectorAll(".readout > .part > .sep")].map((s) => s.textContent)).toEqual(Array(5).fill(" · "));
+  expect(BOARD_STYLE).toContain(".readout:not(.hint) { display: flex; flex-wrap: wrap; column-gap: 3ch; overflow: hidden; }");
+  expect(BOARD_STYLE).toContain(".readout .part { position: relative; white-space: nowrap; }");
+  expect(BOARD_STYLE).toContain(".readout .sep { position: absolute; right: 100%; white-space: pre; }");
 });
 
 test("a failed review stands in both halves: a tap in the upper half chooses it, in coral", async () => {
