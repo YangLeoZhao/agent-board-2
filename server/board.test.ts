@@ -193,3 +193,74 @@ test("a runner's name is text, never markup", async () => {
   expect(h3.firstChild!.textContent).toBe("<b>x</b>");
   expect(h3.querySelector("b")).toBeNull();
 });
+
+// The timeline under each card: the runner's jobs on the 24 hours of the window, and the axis of local hours.
+const marks = (c: Element) => [...c.querySelectorAll(".timeline button.mark")] as HTMLElement[];
+const box = (e: HTMLElement) => [e.className, e.style.left, e.style.width, e.style.right];
+const FROM = NOW - 1440 * MIN;
+
+test("a mark starts at its job's true place for its true length; one begun before the window starts at the left edge", async () => {
+  const b = openBoard(day([{}], [
+    job(1, "build", 150, FROM - 5 * MIN, FROM + 10 * MIN),
+    job(1, "review", 151, FROM + 720 * MIN, FROM + 726 * MIN, "failed"),
+    job(1, "build", 160, NOW - 6 * MIN, null, "running"),
+  ]));
+  await cardsDrawn(b);
+  const m = marks(cards(b)[0]!);
+  expect(m.map(box)).toEqual([
+    ["mark build ok", "calc(min(0.000%, 100% - 4px))", "0.694%", ""],
+    ["mark review failed", "calc(min(50.000%, 100% - 4px))", "0.417%", ""],
+    ["mark build running pulse", "calc(min(99.583%, 100% - 4px))", "", "0px"],
+  ]);
+  expect(m.map((e) => [e.tagName, e.getAttribute("type")])).toEqual([["BUTTON", "button"], ["BUTTON", "button"], ["BUTTON", "button"]]);
+});
+
+test("each mark says its job in full, ending in its outcome", async () => {
+  const at = (h: number, m: number) => NOW - ((14 - h) * 60 + 5 - m) * MIN; // h:m today in Toronto
+  const b = openBoard(day([{}], [
+    { ...job(1, "build", 113, at(8, 51), at(8, 54)), pr: 327 },
+    { ...job(1, "review", 114, at(9, 0), at(9, 12)), pr: 328 },
+    job(1, "build", 115, at(9, 20), at(9, 25), "failed"),
+    job(1, "build", 116, at(9, 30), at(10, 15), "timeout"),
+    job(1, "review", 117, at(10, 20), at(10, 40), "lost"),
+    job(1, "build", 118, at(11, 0), at(11, 2), "stopped"),
+    { ...job(1, "build", 119, at(13, 59), null, "running"), pr: 330 },
+  ]));
+  await cardsDrawn(b);
+  expect(marks(cards(b)[0]!).map((e) => e.getAttribute("aria-label"))).toEqual([
+    "BUILD · T113 · PR #327 · 08:51–08:54 · 3m · done",
+    "REVIEW · T114 · PR #328 · 09:00–09:12 · 12m · reviewed",
+    "BUILD · T115 · 09:20–09:25 · 5m · FAILED",
+    "BUILD · T116 · 09:30–10:15 · 45m · TIMED OUT",
+    "REVIEW · T117 · 10:20–10:40 · 20m · RUNNER LOST",
+    "BUILD · T118 · 11:00–11:02 · 2m · stopped",
+    "BUILD · T119 · PR #330 · 13:59–now · 6m · RUNNING",
+  ]);
+});
+
+test("a runner added in the window has the time before hatched, with when it was added above; one there before has neither", async () => {
+  const b = openBoard(day([{ since: NOW - 228 * MIN }, {}]));
+  await cardsDrawn(b);
+  const [added, before] = cards(b) as [Element, Element];
+  const joined = added.querySelector(".joined") as HTMLElement;
+  expect([joined.textContent, joined.style.width]).toEqual(["added 10:17", "calc(max(84.167%, 8em))"]);
+  expect(joined.nextElementSibling!.className).toBe("timeline");
+  const away = added.querySelectorAll(".timeline i.away") as unknown as HTMLElement[];
+  expect([...away].map((e) => e.style.width)).toEqual(["84.167%"]);
+  expect([before.querySelector(".joined"), before.querySelector(".away")]).toEqual([null, null]);
+});
+
+test("the axis: local whole hours divisible by four at their true places, none near the edges, and now", async () => {
+  const to = Date.UTC(2026, 11, 24, 2, 7); // 21:07 in Toronto
+  const r = day([{ since: to - 1440 * MIN }]);
+  const b = openBoard({ ...r, "/day": { ...r["/day"], window: { from: to - 1440 * MIN, to } } });
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  const at = (min: number) => `${((min / 1440) * 100).toFixed(3)}%`;
+  const lines = [173, 413, 653, 893, 1133, 1373].map(at);
+  expect([...c.querySelectorAll(".timeline i.grid")].map((e) => (e as HTMLElement).style.left)).toEqual(lines);
+  expect([...c.querySelectorAll(".axis span")].map((s) => [s.className, s.textContent, (s as HTMLElement).style.left])).toEqual([
+    ["", "00:00", at(173)], ["", "04:00", at(413)], ["", "08:00", at(653)], ["", "12:00", at(893)], ["", "16:00", at(1133)], ["end", "now", ""],
+  ]);
+  expect(c.querySelector(".timeline")!.previousElementSibling!.className).toBe("stats");
+});
