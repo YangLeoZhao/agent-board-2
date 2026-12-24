@@ -507,6 +507,7 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
           method: "POST",
           headers: {
             "content-type": "application/json",
+            "idempotency-key": "sql",
             ...(authed ? { authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify(body),

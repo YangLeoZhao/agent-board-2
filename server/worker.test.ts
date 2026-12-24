@@ -21,7 +21,7 @@ let mf: Miniflare;
 let jwt: string;
 
 async function send(method: string, path: string, headers: Record<string, string>, body?: unknown) {
-  const res = await mf.dispatchFetch(`http://factory${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const res = await mf.dispatchFetch(`http://factory${path}`, { method, ...(body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) }) });
   return { status: res.status, body: res.status === 204 ? null : ((await res.json()) as any) };
 }
 const owner = (method: string, path: string, body?: unknown, key = `k-${method}-${path}`) =>

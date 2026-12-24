@@ -382,7 +382,7 @@ test("through the owner's door: the plan, a refusal as 409, and the import", asy
   const w = await empty(bucket);
   const http = async (method: string, path: string, body?: unknown) => {
     const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
-      method, headers: { authorization: `Bearer ${OWNER_TOKEN}` }, body: body === undefined ? null : JSON.stringify(body),
+      method, headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "import", "content-type": "application/json" }, body: body === undefined ? null : JSON.stringify(body),
     }));
     return { status: res.status, body: await res.json() as any };
   };
