@@ -32,12 +32,12 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 .bad { color: var(--coral); }
-.status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 27px; overflow: hidden; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .status .run { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 600; letter-spacing: 0.06em; }
 .status .run.bad, .status .bad { color: var(--coral); }
-.status > span:not(.when)::after { content: "·"; color: var(--faint); margin-left: 10px; }
+.status > span:not(.run, .when) { position: relative; }
+.status > span:not(.run, .when)::before { content: "·"; position: absolute; right: 100%; margin-right: 10px; color: var(--faint); }
 .status .when { margin-left: auto; color: var(--faint); }
-.status > .run::after { margin-left: 3px; font-weight: 400; }
 .needs { margin-top: 12px; border: 1px dashed var(--line-2); border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .needs h2 { letter-spacing: 0.14em; color: var(--muted); }
 .label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
@@ -50,11 +50,12 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .now .dot { width: 7px; height: 7px; }
 .busy { display: flex; height: 8px; border-radius: 99px; background: var(--track); margin-top: 12px; overflow: hidden; }
 .busy .build { background: var(--green); } .busy .review { background: var(--blue); }
+.busy .tail { border-radius: 0 99px 99px 0; }
 .stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-top: 11px; color: var(--muted); }
 .stats b { color: var(--text); font-weight: 600; font-size: 15px; margin-right: 4px; }
 .stats .bad, .stats .bad b { color: var(--coral); } .stats .of { color: var(--faint); font-size: 12px; }
 .joined { height: 12px; margin: 2px 0; text-align: right; font-family: var(--mono); font-size: 9px; line-height: 12px; color: var(--faint); }
-.timeline { position: relative; height: 42px; margin-top: 14px; background: var(--timeline); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+.timeline { position: relative; height: 42px; margin-top: 14px; background: var(--timeline); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .joined + .timeline { margin-top: 0; }
 .timeline::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line); }
 .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); opacity: 0.55; }
@@ -70,6 +71,9 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .density i { flex: 1 1 0; background: var(--density); border-radius: 1px 1px 0 0; }
 .readout { margin-top: 7px; min-height: 16px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .readout.bad { color: var(--coral); } .readout.hint { color: var(--faint); }
+.readout:not(.hint) { display: flex; flex-wrap: wrap; column-gap: 3ch; overflow: hidden; }
+.readout .part { position: relative; white-space: nowrap; }
+.readout .sep { position: absolute; right: 100%; white-space: pre; }
 .axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
 .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .axis .end { right: 0; transform: none; }
@@ -200,12 +204,15 @@ function ticks({ from, to }) {
 
 // A job's last word, and the whole job in words for its mark: `BUILD · T113 · PR #327 · 08:51–08:54 · 3m · done`.
 const ENDED = { failed: "FAILED", timeout: "TIMED OUT", lost: "RUNNER LOST", stopped: "stopped", running: "RUNNING" };
-function jobText(j, to) {
+function jobParts(j, to) {
   const word = j.outcome === "ok" ? (j.kind === "build" ? "done" : "reviewed") : ENDED[j.outcome] ?? j.outcome;
   return [j.kind.toUpperCase(), `T${j.ticket}`, j.pr === null ? null : `PR #${j.pr}`,
     `${clock(j.start)}–${j.end === null ? "now" : clock(j.end)}`, span((j.end ?? to) - j.start), word]
-    .filter((x) => x !== null).join(" · ");
+    .filter((x) => x !== null);
 }
+const jobText = (j, to) => jobParts(j, to).join(" · ");
+// Each part is unbreakable; the dot before it stands in the gap, and is clipped where the part starts a line.
+const jobSpans = (j, to) => jobParts(j, to).map((p, i) => el("span", "part", i > 0 ? el("span", "sep", " · ") : null, p));
 
 // One job's mark: from its true start, or the window's left edge, for its true length, at least 3 px
 // (the style); a running one reaches the right edge. The left edge stays 4 px inside the box. min()
@@ -262,7 +269,7 @@ function timeline(r, day) {
       readout.replaceChildren("Tap the timeline to read a job.");
     } else {
       readout.className = TROUBLE.includes(jobs[i].outcome) ? "readout bad" : "readout";
-      readout.replaceChildren(jobText(jobs[i], to));
+      readout.replaceChildren(...jobSpans(jobs[i], to));
     }
   };
   const pick = (i) => (chosen.set(r.id, jobs[i].start), show(i));
@@ -313,8 +320,8 @@ function runnerCard(r, day) {
       el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
       el("span", "now", el("i", dot), doing)),
     el("div", "busy",
-      place(el("i", "build"), { width: pct(of(r.build_ms)) }),
-      place(el("i", "review"), { width: pct(of(r.review_ms)) })),
+      place(el("i", r.review_ms > 0 ? "build" : "build tail"), { width: pct(of(r.build_ms)) }),
+      place(el("i", r.review_ms > 0 ? "review tail" : "review"), { width: pct(of(r.review_ms)) })),
     el("div", "stats",
       stat("", r.builds, r.builds === 1 ? "build" : "builds"),
       stat("", r.reviews, r.reviews === 1 ? "review" : "reviews"),
