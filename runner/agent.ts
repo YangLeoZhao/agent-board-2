@@ -34,8 +34,10 @@ const BASH_DEFAULT_TIMEOUT_MS = 900_000;
 const BASH_MAX_TIMEOUT_MS = 1_500_000;
 
 // The agent's whole environment. Nothing is inherited from the host.
+// The sandbox's own variables come first, so none can replace the runner's.
 export function agentEnv(token: string, sandbox: Sandbox): Record<string, string> {
   return {
+    ...sandbox.env,
     CLAUDE_CODE_OAUTH_TOKEN: token,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     BASH_DEFAULT_TIMEOUT_MS: String(BASH_DEFAULT_TIMEOUT_MS),

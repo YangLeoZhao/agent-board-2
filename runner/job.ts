@@ -328,8 +328,7 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
         throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, { ...outcome, note: UNRESOLVED_MERGE_NOTE }, false, true);
       }
       const t = inputs.ticket;
-      const message = `T${t.id}: ${firstLine(t.title)}\n\nTicket: T${t.id}\nJob: J${d.grant.job}\n`;
-      await git.run(["commit", "-q", "-F", "-"], message);
+      await git.run(["commit", "-q", "-F", "-"], commitMessage(t, d.grant.job));
       const sha = (await git.run(["rev-parse", "HEAD"])).trim();
       // A ticket with no PR yet has nothing to protect: the branch is the
       // factory's own, and an earlier lease may have pushed to it and died.
@@ -599,6 +598,13 @@ function ticketText(inputs: JobInputs): string {
 
 export function firstLine(s: string): string {
   return s.split("\n")[0]!.trim();
+}
+
+// The factory's commit message: the ticket's title, number and the job, then
+// each whole line of the ticket's body that is `Changes test: <path>`, for CI.
+export function commitMessage(ticket: JobInputs["ticket"], job: number): string {
+  const tests = ticket.body.match(/^Changes test: \S+$/gm) ?? [];
+  return `T${ticket.id}: ${firstLine(ticket.title)}\n\nTicket: T${ticket.id}\nJob: J${job}\n${tests.map((l) => `${l}\n`).join("")}`;
 }
 
 function buildResult(inputs: JobInputs, pushed: string | null, pr: number | null, o: Outcome | null): BuildResult {

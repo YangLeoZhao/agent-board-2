@@ -81,6 +81,13 @@ test("finished with a push: handed in, pull request opened, session ended, scrat
   keyKept(s);
 });
 
+test("the factory's commit carries the ticket's \"Changes test:\" line after the Job line", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
+  s.w.grant("build", {}, { body: "The body.\nChanges test: src/b.test.ts" });
+  await run(s);
+  expect(git(s.w.origin, "log", "-1", "--format=%B", s.w.head(BRANCH)!)).toBe("T12: Add a feature\n\nTicket: T12\nJob: J40\nChanges test: src/b.test.ts");
+});
+
 test("the settings file's devin_mode is the mode the session is created in", { timeout: T }, async () => {
   const s = await stand([finished()]);
   writeFileSync(join(s.w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7, devin_mode: "ultra" }));

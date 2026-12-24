@@ -8,6 +8,7 @@ run_lima_guard() {
   RUNNER_SANDBOX=lima node_modules/.bin/vitest run runner/runner.test.ts runner/runner-account.test.ts runner/runner-account-probe.test.ts runner/runner-lease.test.ts -t '\[local\]$|^local sandbox under RUNNER_SANDBOX=lima '
 }
 
+not_run_here="test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them"
 sim_dir=""
 list_dir=""
 cleanup() {
@@ -16,9 +17,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# With arguments (the --exclude options), runs every other test and leaves the simulation to CI,
+# so the aggregate check, which reads only the simulation's summaries, is not run either.
 run_full() {
   scripts/text-budget.sh
   node_modules/.bin/tsc --noEmit
+  if [[ $# -gt 0 ]]; then
+    echo "$not_run_here"
+    scripts/vitest-tmp.sh "$@"
+    run_lima_guard
+    return 0
+  fi
   sim_dir=$(mktemp -d)
   SIM_SUMMARY_DIR=$sim_dir scripts/vitest-tmp.sh
   node server/sim/check-aggregate.ts "$sim_dir"
@@ -37,6 +46,8 @@ run_changed() {
   git ls-files --others --exclude-standard -z >"$list_dir/untracked"
 
   local -a changed=()
+  # The paths the server/sim and scripts/e2e rule looks at: changed, plus a rename's old path.
+  local -a renamed_from=()
   local need_full=0
   local has_runner=0
   local st p old_p
@@ -48,6 +59,7 @@ run_changed() {
         IFS= read -r -d '' old_p || break
         IFS= read -r -d '' p || break
         changed+=("$p")
+        renamed_from+=("$old_p")
         need_full=1
         ;;
       *)
@@ -75,9 +87,17 @@ run_changed() {
     return 0
   fi
 
+  # A change with no file under server/sim/ or scripts/e2e/ leaves the tests there to CI (#310, #407).
+  local -a skip_args=(--exclude 'server/sim/**' --exclude 'scripts/e2e/**')
+  for p in "${changed[@]}" ${renamed_from[@]+"${renamed_from[@]}"}; do
+    if [[ $p == server/sim/* || $p == scripts/e2e/* ]]; then
+      skip_args=()
+    fi
+  done
+
   if [[ $need_full -eq 1 ]]; then
     echo "test.sh: full (${#changed[@]} files)"
-    run_full
+    run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
 
@@ -95,15 +115,7 @@ run_changed() {
     fi
   done
 
-  # A change with no file under server/sim/ or scripts/e2e/ leaves the tests there to CI (#310).
-  # If that leaves no related tests, the run is main's: the change is to what only they import.
-  local -a skip_args=(--exclude 'server/sim/**' --exclude 'scripts/e2e/**')
-  for p in "${changed[@]}"; do
-    if [[ $p == server/sim/* || $p == scripts/e2e/* ]]; then
-      skip_args=()
-    fi
-  done
-
+  # If skipping leaves no related tests, the run is main's: the change is to what only they import.
   node_modules/.bin/tsc --noEmit
   local rel_out="$list_dir/related.out"
   local rel_status=0
@@ -120,12 +132,12 @@ run_changed() {
   fi
   if [[ $rel_status -eq 0 ]] && grep -q "No affected test files found" "$rel_out"; then
     echo "test.sh: full (${#changed[@]} files, no related tests)"
-    run_full
+    run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
   echo "test.sh: related (${#changed[@]} files)"
   if [[ $excluded -eq 1 ]]; then
-    echo "test.sh: related: tests under server/sim and scripts/e2e are not run here; CI runs them"
+    echo "$not_run_here"
   fi
   cat "$rel_out"
   if [[ $rel_status -ne 0 ]]; then
