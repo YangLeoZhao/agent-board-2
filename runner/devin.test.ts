@@ -557,6 +557,15 @@ test("refuses to start on a key file others can read, or a wrong key", { timeout
   expect(s.w.log.at(-1)).toBe("devin: refusing to start: the Devin API refused the key (401)");
 });
 
+test("the adapter never asks for a proposal to check, with one open", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
+  s.w.proposals = [{ id: 1, parent: { id: 9, title: "t", body: "b", park_reason: "budget-work" }, failure: [], proposal: { title: "f", body: "b", then: "retry" } }];
+  s.w.grant("build", {});
+  // Past the report, to its next lease request: a whole turn of its loop.
+  expect(await run(s, () => s.w.reports.length > 0 && s.w.leases > 1)).toBe(0);
+  expect(new Set(s.w.calls)).toEqual(new Set(["POST /runner/lease", "POST /runner/report"]));
+});
+
 test("the prompt for each cause", () => {
   const inputs = (context: JobContext) => ({ ticket: { id: 1, title: "T", body: "B", spec_hash: "h" }, repo: "o/r", branch: "b", pr_number: 2, prompt: { file: "f", hash: "h" }, model: "m", limits: { wall_s: 1, max_turns: 1, max_files: 1, max_bytes: 1 }, context, config_hash: "c" });
   expect(promptText(inputs({ cause: "approve" }), "devin/T1-j2", "")).not.toContain("earlier work");

@@ -10,6 +10,8 @@
 // says so on a lease request every LIMITED_PAUSE_MS, and probes the account
 // every `probe_s` seconds until a probe passes (account.ts). Each probe reads
 // the token file again, so a token replaced meanwhile is the one tried.
+// Before each lease request a runner that is not limited checks at most one
+// open proposal of the doctor's (check.ts).
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,13 +20,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
-import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ProposalId, type ReviewResult } from "../core/types.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
+import { checkOnce } from "./check.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { LimaSandboxes } from "./sandbox-lima.ts";
-import { HttpServer, ServerHttpError, type Server } from "./server.ts";
+import { HttpServer, isFinal, type Checker, type Server } from "./server.ts";
+import { every, sleep } from "./timers.ts";
+
+export { sleep };
 
 const execFileAsync = promisify(execFile);
 
@@ -65,17 +71,18 @@ const RUNNER_KEYS = ["server", "credential_file", "token_file", "work_dir", "git
 type RunnerConfig = Record<(typeof RUNNER_KEYS)[number], string>;
 
 export interface Deps {
-  server: Server;
+  server: Server & Checker;
   config: Config;
   configHash: Hash;
   runner: RunnerConfig;
   sandboxes: Sandboxes;
   log: (line: string) => void;
   limited?: Limited | null;
+  checks?: Map<ProposalId, number>; // sessions started, by proposal (check.ts)
   version?: string | null;
 }
 
-// When the next probe is due, and the model it probes: the failed job's.
+// When the next probe is due, and the model it probes: the failed session's.
 interface Limited {
   probeAt: number;
   model: string;
@@ -164,10 +171,19 @@ export interface LeasedJob {
   signal: AbortSignal; // aborted when the lease is lost or the worker stops
 }
 
-export type LeaseDeps = Pick<Deps, "server" | "config" | "configHash" | "log" | "limited" | "version">;
+// No Checker: what only leases (the Devin adapter) checks nothing.
+export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version">;
 
-// One lease request, and the job it brings.
-export function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
+// At most one check, then one lease request and the job it brings: a check
+// never comes twice before the runner has asked for work.
+export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
+  if (!d.limited) {
+    const { server, config, sandboxes, log } = d;
+    const tries = (d.checks ??= new Map());
+    const failed = await checkOnce({ server, config, sandboxes, log, tries, tokenFile: d.runner.token_file, workDir: d.runner.work_dir }, stop);
+    if (failed === "account") limit(d, config.models.review);
+    if (stop.aborted) return;
+  }
   return leaseOnce(d, runnerWorker(d), stop);
 }
 
@@ -196,6 +212,11 @@ export function runnerWorker(d: Deps): Worker {
       return token === null ? null : probe(d.sandboxes, d.config, model, token, d.log, stop);
     },
   };
+}
+
+function limit(d: LeaseDeps, model: string): void {
+  d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model };
+  d.log("runner: the model account failed its probe: limited");
 }
 
 export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<void> {
@@ -233,16 +254,13 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     d.log(`runner: J${g.job}: ${g.kind} for T${g.inputs.ticket.id}`);
     const result = await worker.run({ grant: g, githubToken: () => github.token, githubTokens: () => [...seenGithubTokens], signal });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
-    if (result.failed_step === "account") {
-      d.limited = { probeAt: Date.now() + d.config.agent.probe_s * 1000, model: g.inputs.model };
-      d.log("runner: the model account failed its probe: limited");
-    }
+    if (result.failed_step === "account") limit(d, g.inputs.model);
     for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
       try {
         const reply = await d.server.report({ job: g.job, token: g.token, result });
         return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
       } catch (err) {
-        if (err instanceof ServerHttpError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+        if (isFinal(err)) {
           return d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
         }
       }
@@ -268,27 +286,6 @@ async function limitedOnce(d: LeaseDeps, limited: Limited, worker: Worker, stop:
     limited.probeAt = Date.now() + d.config.agent.probe_s * 1000;
   }
   await sleep(Math.min(LIMITED_PAUSE_MS, Math.max(0, limited.probeAt - Date.now())), stop);
-}
-
-async function every(ms: number, signal: AbortSignal, fn: () => Promise<void>): Promise<void> {
-  for (;;) {
-    await sleep(ms, signal);
-    if (signal.aborted) return;
-    await fn();
-  }
-}
-
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const done = () => {
-      clearTimeout(t);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const t = setTimeout(done, ms);
-    signal.addEventListener("abort", done);
-  });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

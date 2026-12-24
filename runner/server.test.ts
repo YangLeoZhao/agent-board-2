@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import type { Config, LeaseGrant } from "../core/types.ts";
-import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
+import { parseAnswerReply, parseHeartbeatReply, parseLeaseGrant, parseProposals, parseReportReply } from "./replies.ts";
 import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -250,4 +250,58 @@ describe("parseReportReply", () => {
   ])("refuses %j", (r, named) => {
     expect(() => parseReportReply(r)).toThrow(`${named} must be`);
   });
+});
+
+// As server/door-api.ts writes it; the runner never reads the times.
+const proposal = () => ({
+  id: 12, proposed_at: "2026-12-24T02:10:00.000Z", closes_at: "2026-12-24T04:10:00.000Z",
+  parent: { id: 154, title: "A ticket", body: "", park_reason: "budget-work" },
+  failure: [{ job: 318, step: "model", reason: "timed out" }, { job: null, step: "park", reason: "budget-work" }],
+  proposal: { title: "Fix it", body: "Why, what, how.", then: "retry" },
+});
+
+describe("parseProposals", () => {
+  test("accepts what the server writes, and an empty list", () => {
+    expect(parseProposals({ proposals: [proposal()] })).toEqual([proposal()]);
+    expect(parseProposals({ proposals: [] })).toEqual([]);
+  });
+
+  test.each<[string, (p: any) => unknown]>([
+    ["checks.proposals[0].id", (p) => (p.id = "12")],
+    ["checks.proposals[0].id", (p) => (p.id = 0)],
+    ["checks.proposals[0].parent", (p) => (p.parent = null)],
+    ["checks.proposals[0].parent.id", (p) => (p.parent.id = null)],
+    ["checks.proposals[0].parent.body", (p) => delete p.parent.body],
+    ["checks.proposals[0].parent.park_reason", (p) => delete p.parent.park_reason],
+    ["checks.proposals[0].failure", (p) => (p.failure = {})],
+    ["checks.proposals[0].failure[1].job", (p) => delete p.failure[1].job],
+    ["checks.proposals[0].failure[0].reason", (p) => (p.failure[0].reason = 5)],
+    ["checks.proposals[0].proposal.title", (p) => (p.proposal.title = null)],
+    ["checks.proposals[0].proposal.then", (p) => (p.proposal.then = "merge")],
+  ])("refuses a bad %s", (named, edit) => {
+    const p = proposal();
+    edit(p);
+    expect(() => parseProposals({ proposals: [p] })).toThrow(`${named} must be`);
+  });
+
+  test.each([null, {}, { proposals: null }, []])("refuses %j", (v) => {
+    expect(() => parseProposals(v)).toThrow("must be");
+  });
+});
+
+test("parseAnswerReply takes only a recorded verdict", () => {
+  expect(parseAnswerReply({ recorded: true, verdict: "pass" })).toBe("pass");
+  expect(parseAnswerReply({ recorded: true, verdict: "veto" })).toBe("veto");
+  for (const v of [null, {}, { verdict: "pass" }, { recorded: false, verdict: "pass" }, { recorded: true }, { recorded: true, verdict: "yes" }]) {
+    expect(() => parseAnswerReply(v), JSON.stringify(v)).toThrow("must be");
+  }
+});
+
+// 404 or 401 is a server from before the door (its owner's calls take every other path), 403 a runner without `review`.
+test.each([401, 403, 404])("a %i to the question of what to check is nothing to check", async (status) => {
+  expect(await (await serving(status, { error: "no" })).proposals()).toEqual([]);
+});
+
+test.each([409, 429, 500, 503])("a %i to the question of what to check is no answer", async (status) => {
+  await expect((await serving(status)).proposals()).rejects.toThrow(`server checker/proposals: ${status}`);
 });

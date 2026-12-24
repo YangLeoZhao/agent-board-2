@@ -666,7 +666,7 @@ async function clearKept(root: string, keep: Keep, rel = ""): Promise<void> {
 
 export const REVIEW_MAX = 1 << 20;
 
-async function readRegular(file: string, max: number): Promise<string> {
+export async function readRegular(file: string, max: number): Promise<string> {
   const f = await open(file, C.O_RDONLY | C.O_NOFOLLOW);
   try {
     const st = await f.stat();
@@ -856,7 +856,7 @@ export function parseReview(text: string, lines: Map<string, Set<number>>): { ve
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }
 
-function exactKeys(v: unknown, keys: string[]): boolean {
+export function exactKeys(v: unknown, keys: string[]): boolean {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const own = Object.keys(v);
   return own.length === keys.length && keys.every((k) => own.includes(k));

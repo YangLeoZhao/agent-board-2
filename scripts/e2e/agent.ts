@@ -12,9 +12,11 @@
 // A review answers for the attempt at the head it reviews, or "changes" while the diff adds the
 // line `changes_on` (a head a person pushed: the attempt has not moved); "changes" carries one
 // finding on the first line the diff adds. With no ticket (the account probe) it only answers.
+// Given a doctor's proposal to check (`../job/proposal.md`, runner/check.ts) it says yes to all four
+// questions, or fails if the sandbox holds anything but that check's three files.
 // It ends with status 1 once its tree is gone (#384): the stack deletes it under an agent it killed
 // only the runner of, and node's recursive mkdir of a nested relative path there never returns.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 interface Build {
@@ -41,6 +43,13 @@ const done = (result: string) => {
     usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
   }));
 };
+
+if (existsSync(join(job, "proposal.md"))) {
+  if (readdirSync(root).length > 0 || readdirSync(job).sort().join(" ") !== "failure.json parent.md proposal.md") process.exit(1);
+  writeFileSync(join(job, "check.json"), JSON.stringify({ addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "The scripted check passes." }));
+  done("check: pass");
+  process.exit(0);
+}
 
 const ticketFile = join(job, "ticket.md");
 if (!existsSync(ticketFile)) {
