@@ -73,6 +73,7 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .readout.bad { color: var(--coral); } .readout.hint { color: var(--faint); }
 .readout:not(.hint) { display: flex; flex-wrap: wrap; column-gap: 3ch; overflow: hidden; }
 .readout .part { position: relative; white-space: nowrap; }
+.readout .part.why { white-space: normal; }
 .readout .sep { position: absolute; right: 100%; white-space: pre; }
 .axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
 .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
@@ -205,16 +206,25 @@ function ticks({ from, to }) {
 }
 
 // A job's last word, and the whole job in words for its mark: `BUILD · T113 · PR #327 · 08:51–08:54 · 3m · done`.
+// A failed job says why: `failed: <reason>`, else `failed in <step>`, else `FAILED`.
 const ENDED = { failed: "FAILED", timeout: "TIMED OUT", lost: "RUNNER LOST", stopped: "stopped", running: "RUNNING" };
+function lastWord(j) {
+  if (j.outcome === "ok") return j.kind === "build" ? "done" : "reviewed";
+  if (j.outcome === "failed" && typeof j.reason === "string") return `failed: ${j.reason}`;
+  if (j.outcome === "failed" && typeof j.failed_step === "string") return `failed in ${j.failed_step}`;
+  return ENDED[j.outcome] ?? j.outcome;
+}
 function jobParts(j, to) {
-  const word = j.outcome === "ok" ? (j.kind === "build" ? "done" : "reviewed") : ENDED[j.outcome] ?? j.outcome;
+  const word = lastWord(j);
   return [j.kind.toUpperCase(), `T${j.ticket}`, j.pr === null ? null : `PR #${j.pr}`,
     `${clock(j.start)}–${j.end === null ? "now" : clock(j.end)}`, span((j.end ?? to) - j.start), word]
     .filter((x) => x !== null);
 }
 const jobText = (j, to) => jobParts(j, to).join(" · ");
 // Each part is unbreakable; the dot before it stands in the gap, and is clipped where the part starts a line.
-const jobSpans = (j, to) => jobParts(j, to).map((p, i) => el("span", "part", i > 0 ? el("span", "sep", " · ") : null, p));
+// A failed job's last part, which may hold a reason wider than a phone, may wrap.
+const jobSpans = (j, to) => jobParts(j, to).map((p, i, all) =>
+  el("span", i === all.length - 1 && j.outcome === "failed" ? "part why" : "part", i > 0 ? el("span", "sep", " · ") : null, p));
 
 // One job's mark: from its true start, or the window's left edge, for its true length, at least 3 px
 // (the style); a running one reaches the right edge. The left edge stays 4 px inside the box. min()
