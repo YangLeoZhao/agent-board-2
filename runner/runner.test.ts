@@ -23,7 +23,7 @@ describe("a build", () => {
     const r = w.result;
     expect(r).toEqual({
       pushed: w.head(BRANCH), pr_number: 57, failed_step: null, note: "I added b",
-      usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 }, leak: false,
+      usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 }, leak: false, base: w.main_sha,
     });
     expect(commitOf(w, r.pushed!)).toEqual({ author: FACTORY, committer: FACTORY, parents: [w.main_sha], message: MESSAGE });
     expect(show(w, r.pushed!, "src/b.ts")).toBe("new");
@@ -358,6 +358,65 @@ describe("a build", () => {
     }, { max_bytes: 20 });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "model" });
+  }, T);
+});
+
+describe("the base a build reports", () => {
+  test("a first build whose main moved after the lease reports the main it started from", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    const fresh = w.commit("main", { "m.txt": "after the lease\n" });
+    await w.run();
+    expect(w.result).toMatchObject({ failed_step: null, base: fresh });
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([fresh]);
+  }, T);
+
+  test("a first build that changes nothing reports the main it started from", async () => {
+    const w = await world();
+    w.grant("build", { result: "nothing to do" });
+    const fresh = w.commit("main", { "m.txt": "after the lease\n" });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: null, base: fresh });
+  }, T);
+
+  test("a conflict build whose main moved after context.main_sha reports the main it merged", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    const main = w.commit("main", { "src/a.ts": "theirs\n" });
+    w.main_sha = main;
+    w.grant("build", { write: { "src/a.ts": "resolved\n" } },
+      { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+    const fresh = w.commit("main", { "m.txt": "after the lease\n" });
+    await w.run();
+    expect(w.result).toMatchObject({ failed_step: null, base: fresh });
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([head, fresh]);
+  }, T);
+
+  test("a rebuild that keeps the ticket's head reports base: null", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "build-failed" } });
+    await w.run();
+    expect(w.result).toMatchObject({ failed_step: null, base: null });
+    expect(w.result.pushed).not.toBeNull();
+  }, T);
+
+  test("a build that fails in clone has no base", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "x\n" } });
+    g.inputs.prompt.hash = "0".repeat(64);
+    await w.run();
+    expect(w.result.failed_step).toBe("clone");
+    expect(w.result).not.toHaveProperty("base");
+  }, T);
+
+  test("a build that fails in model has no base", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "0123456789" } }, { max_bytes: 9 });
+    await w.run();
+    expect(w.result.failed_step).toBe("model");
+    expect(w.result).not.toHaveProperty("base");
   }, T);
 });
 

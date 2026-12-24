@@ -647,7 +647,86 @@ describe("runner report 4xx finality (#203)", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    expect(reportCalls).toBe(1);
+    // The build has a base: sent once more without it, and that 400 is final.
+    expect(reportCalls).toBe(2);
+    expect(logs.filter((l) => l.includes("report refused with its base; sending it once more without"))).toHaveLength(1);
+    expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
+  }, T);
+
+  // Runs one lease of `g` against a server whose /runner/report answers with
+  // `answer` for each report it is sent; returns the reports and the log.
+  const reportTo = async (w: World, g: ReturnType<World["grant"]>, answer: (result: Record<string, unknown>) => number) => {
+    const { createServer } = await import("node:http");
+    const reports: Record<string, unknown>[] = [];
+    const server = createServer((req, res) => {
+      if (req.url === "/runner/lease") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(g));
+        return;
+      }
+      if (req.url === "/runner/heartbeat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ live: true, github: null }));
+        return;
+      }
+      if (req.url === "/runner/report") {
+        let body = "";
+        req.on("data", (c: Buffer) => (body += c.toString()));
+        req.on("end", () => {
+          const result = (JSON.parse(body) as { result: Record<string, unknown> }).result;
+          reports.push(result);
+          const status = answer(result);
+          res.writeHead(status, { "content-type": "application/json" });
+          res.end(JSON.stringify(status === 200 ? { accepted: true } : { error: "body does not have this call's fields" }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const { sandboxes, config } = local(w);
+    const runner = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Parameters<typeof runOnce>[0]["runner"];
+    const logs: string[] = [];
+    try {
+      await runOnce({
+        server: new HttpServer(`http://127.0.0.1:${port}`, "cred", config),
+        config,
+        configHash: "c".repeat(64),
+        runner: { ...runner, server: `http://127.0.0.1:${port}` },
+        sandboxes,
+        log: (l) => void logs.push(l),
+        version: "a".repeat(40),
+      }, new AbortController().signal);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    return { reports, logs };
+  };
+
+  test("a server from before base refuses a report with it and accepts it without: sent twice, accepted, logged once [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
+    const { reports, logs } = await reportTo(w, g, (r) => ("base" in r ? 400 : 200));
+    expect(reports).toHaveLength(2);
+    const [first, second] = reports as [Record<string, unknown>, Record<string, unknown>];
+    expect(first).toMatchObject({ failed_step: null, base: w.main_sha });
+    const { base: _base, ...rest } = first;
+    expect(second).toStrictEqual(rest);
+    expect(logs.filter((l) => l === `runner: J${g.job}: report refused with its base; sending it once more without`)).toHaveLength(1);
+    expect(logs).toContain(`runner: J${g.job}: report accepted`);
+  }, T);
+
+  test("a failed build has no base: its report is sent once and a 400 is final [local]", async () => {
+    const w = await world();
+    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
+    g.inputs.prompt.hash = "0".repeat(64);
+    const { reports, logs } = await reportTo(w, g, () => 400);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ failed_step: "clone" });
+    expect(reports[0]).not.toHaveProperty("base");
+    expect(logs.some((l) => l.includes("report refused with its base"))).toBe(false);
     expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
   }, T);
 
