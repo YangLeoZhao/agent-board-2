@@ -363,7 +363,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   interface FakeJob { id: number; ticket_id: number; kind: string; state: "queued" | "leased" | "succeeded" | "parked"; runner_id?: number | null; config_hash?: string }
   interface FakeTicket { id: number; phase: string; title: string; archived?: number; spec_hash?: string }
-  interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null }
+  interface FakeRunner { id: number; name: string; enabled: boolean; limited: boolean; last_seen_at: number | null; version: string | null; can?: string[] }
   interface FakeFault { id: number; class: string; subject: string; resolved_seq: number | null }
 
   interface FakeState {
@@ -835,6 +835,64 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  // Keys that take no job (#406) never report a commit: no step of the rollout may wait for one or judge it.
+  // Each test names what fails if the filter is dropped at one of the four places that read the runner list.
+  describe("with a doctor and a checker key registered", () => {
+    const mac = (version: string): FakeRunner => ({ id: 1, name: "leo-mac", enabled: true, limited: false, last_seen_at: Date.now(), version, can: ["build:factory", "review"] });
+    const keys: FakeRunner[] = [["doctor", "propose"], ["instinct", "check"]].map(([name, can], i) =>
+      ({ id: i + 2, name: name!, enabled: true, limited: false, last_seen_at: null, version: null, can: [can!] }));
+
+    test("a rollout whose runner is behind waits for that runner only, verifies and resumes (the wait, the verify)", async () => {
+      let after = 0;
+      await withRolloutFactory({
+        runners: [mac(OLD_COMMIT), ...keys],
+        onDeploy: (s) => { s.commit = NEW_COMMIT; },
+        // Behind when step 7 looks, on the commit a few polls later.
+        onFactoryPoll: (_n, s) => { if (s.commit === NEW_COMMIT && ++after >= 4) s.runners[0] = mac(NEW_COMMIT); },
+      }, async (url, state, log) => {
+        const r = await runRollout(url);
+        expect(r.stderr).toBe("");
+        expect(r.status).toBe(0);
+        expect(r.stdout).toContain(`runners behind (leo-mac(${OLD_COMMIT}));`);
+        expect(r.stdout).toContain(`runners: leo-mac@${NEW_COMMIT.slice(0, 7)}, elapsed`);
+        expect(log.resumes).toBe(1);
+        expect(state.halted).toBe(false);
+      });
+    });
+
+    test("a rollout whose runner already reports the commit installs nothing (step 7's first look)", async () => {
+      await withRolloutFactory({
+        runners: [mac(OLD_COMMIT), ...keys],
+        onDeploy: (s) => { s.commit = NEW_COMMIT; s.runners[0] = mac(NEW_COMMIT); },
+      }, async (url, _state, log) => {
+        const r = await runRollout(url);
+        expect(r.status).toBe(0);
+        expect(r.stdout).toContain("step 7/9: all enabled runners already report");
+        expect(log.resumes).toBe(1);
+      });
+    });
+
+    test("a rollout run again after it completed only verifies: no halt, no resume (the preflight)", async () => {
+      await withRolloutFactory({ commit: NEW_COMMIT, runners: [mac(NEW_COMMIT), ...keys] }, async (url, _state, log) => {
+        const r = await runRollout(url);
+        expect(r.status).toBe(0);
+        expect(log).toMatchObject({ halts: [], deploys: 0, resumes: 0 });
+      });
+    });
+
+    test.each([["review"], ["build:devin"]])("a runner holding only %s is still waited for", async (can) => {
+      await withRolloutFactory({
+        runners: [mac(OLD_COMMIT), { ...mac(OLD_COMMIT), id: 2, name: "behind", can: [can] }],
+        onDeploy: (s) => { s.commit = NEW_COMMIT; s.runners[0] = mac(NEW_COMMIT); },
+      }, async (url, state) => {
+        const r = await runRollout(url);
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain(`timed out waiting for runners (behind(${OLD_COMMIT}))`);
+        expect(state.halted).toBe(true);
+      });
     });
   });
 
