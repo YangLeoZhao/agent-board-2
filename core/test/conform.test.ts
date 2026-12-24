@@ -2,7 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { conform, type Action, type ConformSpec } from "./conform.ts";
+import { conform, explain, type Action, type ConformSpec } from "./conform.ts";
 import { num, type TlaState } from "./tla.ts";
 import { tempDir } from "./temp.ts";
 
@@ -76,6 +76,15 @@ describe("conform", () => {
   test("a wrong init is reported", async () => {
     const r = await check(counter(), { init: [{ x: 1 }] });
     expect(r.failures).toEqual([{ action: "Init", state: "init", at: "", extra: ['{"x":1}'], missing: ['{"x":0} (TLC state -1)'] }]);
+  });
+
+  test("a failure names the state it is at, as a real action and as a mutant", async () => {
+    const wrong: Action<X> = { ...inc, fn: (s: X) => (s.x < 2 ? { x: s.x + 2 } : null) };
+    const r = await check(counter(), { actions: [wrong, reset], mutants: [{ name: "wrong", action: wrong }] });
+    expect(explain(r.failures[0]!)).toBe(
+      ['Inc differs at state -1: {"x":0}', '  the code also reaches {"x":2}', '  TLC also reaches {"x":1} (TLC state 2)'].join("\n"),
+    );
+    expect(r.mutants.wrong![0]).toMatchObject({ action: "Inc", state: "-1", at: '{"x":0}', extra: ['{"x":2}'] });
   });
 });
 

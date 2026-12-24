@@ -244,14 +244,16 @@ test("new", () => {
     expect(r.markers).toEqual(["test:a"]);
   }, 30_000);
 
-  test("a changed simulation test runs with its related tests as on main (#310)", () => {
+  test("a change outside together with an end-to-end file runs related as on main (#310)", () => {
     const repo = makeScratchRepo();
-    writeFileSync(join(repo, "server", "sim", "two.test.ts"), readFileSync(join(repo, "server", "sim", "two.test.ts"), "utf8") + "// edited\n");
+    for (const file of [join(repo, "src", "b.test.ts"), join(repo, "scripts", "e2e", "e.test.ts")]) {
+      writeFileSync(file, readFileSync(file, "utf8") + "// edited\n");
+    }
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: related (1 files)");
+    expect(r.stdout).toContain("test.sh: related (2 files)");
     expect(r.stdout).not.toContain(NOT_RUN_HERE);
-    expect(r.markers).toEqual(["sim:two"]);
+    expect([...r.markers].sort()).toEqual(["e2e:e", "test:b"]);
   }, 30_000);
 
   test("a changed simulation helper runs the simulation tests (#310)", () => {
