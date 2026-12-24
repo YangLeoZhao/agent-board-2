@@ -13,3 +13,4 @@ scripts/tlc-graph.sh Ticket core/test/Ticket.machine.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.noslot-nostrict.conf.cfg
 scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg
+scripts/tlc-graph.sh Door core/test/Door.conf.cfg
