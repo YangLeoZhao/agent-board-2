@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
@@ -246,6 +246,28 @@ test("a is right", () => {
     expect(r.out).toContain("old-tests: src/c.test.ts: fewer of its tests ran: 1 in its old version, 0 now (no longer run: a is right)");
   }, 60_000);
 
+  test("a test turned off and two trivial ones added, so that more tests run: exit 1, the test is named", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "a.test.ts"), SKIP_A(TEST_A(1, TRIVIAL + 'test("trivial too", () => {});\n')));
+    commit(repo, "swap a test for two");
+    const r = run(repo);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("old-tests: src/a.test.ts: tests of its old version no longer run: a is right");
+  }, 60_000);
+
+  // Declaring the old path leaves the deleted file out, and the new one alone is never compared.
+  test("a test file moved with a test turned off, only the old path declared: exit 0", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.test.ts"));
+    writeFileSync(join(repo, "src", "c.test.ts"), SKIP_A(TEST_A(1)));
+    commit(repo, "move the test\n\nChanges test: src/a.test.ts");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("old-tests: src/a.test.ts: declared, left out");
+    expect(r.out).toContain("0 old versions to run");
+    expect(r.out).not.toContain(DECLARE);
+  }, 60_000);
+
   test("a test file moved and unchanged: exit 0", () => {
     const repo = makeScratchRepo();
     git(repo, "mv", "src/a.test.ts", "src/c.test.ts");
@@ -297,6 +319,38 @@ test("a is right", () => {
     const report = run(repo, ["--report"], "main", { actions: "true" });
     expect(report.status).toBe(0);
     expect(report.out).toContain("\n::warning file=src/a.test.ts::src/a.test.ts: its old version fails: a is right\n");
+  }, 60_000);
+
+  test("a path with a comma and a colon is escaped in the annotation's file", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "b,c:d.test.ts"), 'import { test } from "vitest";\ntest.todo("later");\n');
+    commit(repo, "todo");
+    const r = run(repo, [], "main", { actions: "true" });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("\n::error file=src/b%2Cc%3Ad.test.ts::src/b,c:d.test.ts: turns off 1 more tests");
+  }, 60_000);
+
+  test("an error of the script's own: exit 2", () => {
+    const repo = makeScratchRepo();
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "drop the test");
+    // A stand-in for vitest whose report the script cannot read: assertionResults is not a list.
+    rmSync(join(repo, "node_modules"));
+    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules", "vitest"), join(repo, "node_modules", "vitest"));
+    const report = { testResults: [{ name: "src/a.test.ts", status: "failed", assertionResults: {} }] };
+    writeFileSync(join(repo, "node_modules", ".bin", "vitest"), `#!/usr/bin/env node
+const out = process.argv.find((a) => a.startsWith("--outputFile.json=")).slice("--outputFile.json=".length);
+process.getBuiltinModule("node:fs").writeFileSync(out, ${JSON.stringify(JSON.stringify(report))});
+process.exit(1);
+`);
+    chmodSync(join(repo, "node_modules", ".bin", "vitest"), 0o755);
+    const tmp = tempDir("old-tests-tmp-");
+    const r = spawnSync("node", ["scripts/old-tests.ts", "main"], { cwd: repo, encoding: "utf8", env: { ...GIT_ENV, TMPDIR: tmp } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("TypeError");
+    expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(readdirSync(tmp)).toEqual([]);
   }, 60_000);
 
   test("an old version that does not load is named: exit 1", () => {
@@ -448,7 +502,76 @@ writeFileSync(new URL("./__snapshots__/written.txt", import.meta.url), "x");
     expect(readFileSync(join(outside, "a.test.ts"), "utf8")).toBe("outside\n");
   }, 60_000);
 
-  test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("%s while an old test runs: it stops and leaves nothing behind", async (signal, code) => {
+  test("a file the old and new versions write directly in node_modules stays out of the checkout's", () => {
+    const name = `old-tests-written-${process.pid}`;
+    const writes = TEST_A(1, `import { writeFileSync } from "node:fs";
+writeFileSync(new URL("../node_modules/${name}", import.meta.url), "x");
+`);
+    const repo = makeScratchRepo({ "src/a.test.ts": writes });
+    writeFileSync(join(repo, "src", "a.test.ts"), writes + "// changed\n");
+    commit(repo, "comment");
+    try {
+      const r = run(repo);
+      expect(r.status).toBe(0);
+      expect(r.out).toContain("1 old versions to run");
+      expect(existsSync(join(ROOT, "node_modules", name))).toBe(false);
+    } finally {
+      // The scratch repository's node_modules is a link to this one's.
+      rmSync(join(ROOT, "node_modules", name), { force: true });
+    }
+  }, 60_000);
+
+  test("a worktree of a run still alive is left alone", () => {
+    const repo = makeScratchRepo();
+    const dir = join(realpathSync(tempDir("old-tests-tmp-")), `old-tests-${process.pid}-abcdef`, "old");
+    git(repo, "worktree", "add", "-q", "--detach", dir, "HEAD");
+    try {
+      const r = spawnSync("node", ["scripts/old-tests.ts", "main"], { cwd: repo, encoding: "utf8", env: { ...GIT_ENV, TMPDIR: tempDir("old-tests-tmp-") } });
+      expect(r.status).toBe(0);
+      expect(git(repo, "worktree", "list", "--porcelain")).toContain(`worktree ${dir}\n`);
+      expect(existsSync(join(dir, "src", "a.ts"))).toBe(true);
+    } finally {
+      git(repo, "worktree", "remove", "--force", "--force", dir);
+    }
+  }, 60_000);
+
+  test.each([false, true])("a run killed by SIGKILL is cleaned up by the next one (its directory removed by hand: %s)", async (byHand) => {
+    const mark = join(tempDir("old-tests-mark-"), "pid");
+    const repo = makeScratchRepo({
+      "src/a.test.ts": `import { existsSync, writeFileSync } from "node:fs";
+import { test } from "vitest";
+test("waits", async () => {
+  const mark = ${JSON.stringify(mark)};
+  if (existsSync(mark)) return;
+  writeFileSync(mark, String(process.ppid));
+  await new Promise((r) => setTimeout(r, 60_000));
+}, 120_000);
+`,
+    });
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "drop the test");
+    const tmp = tempDir("old-tests-tmp-");
+    const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp } });
+    const exited = new Promise<unknown>((done) => child.on("exit", done));
+    for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(mark)).toBe(true);
+    child.kill("SIGKILL");
+    await exited;
+    // vitest has a process group of its own, which SIGKILL to the script does not reach.
+    const vitest = Number(readFileSync(mark, "utf8"));
+    process.kill(-vitest, "SIGKILL");
+    for (let i = 0; i < 50; i++) {
+      try { process.kill(-vitest, 0); await new Promise((r) => setTimeout(r, 100)); } catch { break; }
+    }
+    const left = readdirSync(tmp);
+    expect(left).toHaveLength(1);
+    if (byHand) rmSync(join(tmp, left[0]!), { recursive: true });
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(readdirSync(tmp)).toEqual([]);
+  }, 60_000);
+
+  test.each([["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const)("%s while an old test runs: it stops and leaves nothing behind", async (signal, code) => {
     const outside = tempDir("old-tests-mark-");
     const mark = join(outside, "pid");
     const repo = makeScratchRepo({
