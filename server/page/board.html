@@ -53,6 +53,22 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-top: 11px; color: var(--muted); }
 .stats b { color: var(--text); font-weight: 600; font-size: 15px; margin-right: 4px; }
 .stats .bad, .stats .bad b { color: var(--coral); } .stats .of { color: var(--faint); font-size: 12px; }
+.joined { height: 12px; margin: 2px 0; text-align: right; font-family: var(--mono); font-size: 9px; line-height: 12px; color: var(--faint); }
+.timeline { position: relative; height: 42px; margin-top: 14px; background: var(--timeline); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+.joined + .timeline { margin-top: 0; }
+.timeline::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line); }
+.grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); opacity: 0.55; }
+.away { position: absolute; top: 0; bottom: 0; left: 0; background: repeating-linear-gradient(45deg, transparent 0 6px, var(--hatch) 6px 7px); border-right: 1px dashed var(--line-2); }
+.mark { position: absolute; z-index: 1; min-width: 3px; height: 13px; padding: 0; border: 0; border-radius: 2px; cursor: pointer; }
+.mark.build { top: 4px; background: var(--green); } .mark.review { bottom: 4px; background: var(--blue); }
+.mark.stopped { background: var(--faint); }
+.mark.failed, .mark.timeout, .mark.lost { top: 3px; bottom: 3px; height: auto; min-width: 4px; z-index: 3; background: var(--coral); }
+.mark.timeout, .mark.lost { border: 1px solid var(--coral); background: repeating-linear-gradient(45deg, var(--coral) 0 3px, transparent 3px 6px); }
+.mark[aria-pressed="true"] { z-index: 4; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text); }
+.mark:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.axis .end { right: 0; transform: none; }
 </style>
 </head>
 <body>
@@ -137,7 +153,58 @@ function now(r, day) {
 // A number in bold and its word, muted.
 const stat = (cls, n, word) => el("span", cls, el("b", "", String(n)), word);
 
-// One runner's card: its name, what it can do and does now; its busy bar; its numbers. The shares
+// The whole hours divisible by four in the window, by the viewer's own clock, each at its share of
+// the window. Stepping a quarter hour at a time keeps half-hour zones and clock changes right.
+function ticks({ from, to }) {
+  const out = [];
+  for (let t = Math.ceil(from / 900000) * 900000; t < to; t += 900000) {
+    const d = new Date(t);
+    if (d.getMinutes() === 0 && d.getHours() % 4 === 0) out.push({ at: (t - from) / DAY, text: clock(t) });
+  }
+  return out;
+}
+
+// A job's last word, and the whole job in words for its mark: `BUILD · T113 · PR #327 · 08:51–08:54 · 3m · done`.
+const ENDED = { failed: "FAILED", timeout: "TIMED OUT", lost: "RUNNER LOST", stopped: "stopped", running: "RUNNING" };
+function jobText(j, to) {
+  const word = j.outcome === "ok" ? (j.kind === "build" ? "done" : "reviewed") : ENDED[j.outcome] ?? j.outcome;
+  return [j.kind.toUpperCase(), `T${j.ticket}`, j.pr === null ? null : `PR #${j.pr}`,
+    `${clock(j.start)}–${j.end === null ? "now" : clock(j.end)}`, span((j.end ?? to) - j.start), word]
+    .filter((x) => x !== null).join(" · ");
+}
+
+// One job's mark: from its true start, or the window's left edge, for its true length, at least 3 px
+// (the style); a running one reaches the right edge. The left edge stays 4 px inside the box. min()
+// and max() are in calc() because a DOM without a browser (happy-dom) drops them bare.
+function mark(j, { from, to }) {
+  const start = Math.max(j.start, from);
+  const e = el("button", `mark ${j.kind} ${j.outcome}${j.end === null ? " pulse" : ""}`);
+  e.type = "button";
+  e.setAttribute("aria-label", jobText(j, to));
+  const left = `calc(min(${pct((start - from) / (to - from))}, 100% - 4px))`;
+  return place(e, j.end === null ? { left, right: "0" } : { left, width: pct((j.end - start) / (to - from)) });
+}
+
+// A runner's 24 hours: the "added" note when it came in the window, the box with its hour lines, the
+// time before it came hatched, its jobs; under it the axis of local hours.
+function timeline(r, day) {
+  const { from, to } = day.window;
+  const at = (ts) => (ts - from) / (to - from);
+  const hours = ticks(day.window);
+  const added = r.since > from;
+  return [
+    added ? place(el("div", "joined", `added ${clock(r.since)}`), { width: `calc(max(${pct(at(r.since))}, 8em))` }) : null,
+    el("div", "timeline",
+      ...hours.map((h) => place(el("i", "grid"), { left: pct(h.at) })),
+      added ? place(el("i", "away"), { width: pct(at(r.since)) }) : null,
+      ...day.jobs.filter((j) => j.runner === r.id).map((j) => mark(j, day.window))),
+    el("div", "axis",
+      ...hours.filter((h) => h.at >= 0.04 && h.at <= 0.92).map((h) => place(el("span", "", h.text), { left: pct(h.at) })),
+      el("span", "end", "now")),
+  ];
+}
+
+// One runner's card: its name, what it can do and does now; its busy bar; its numbers; its timeline. The shares
 // are of the time it could work in the window, from `since`, not of 24 hours.
 function runnerCard(r, day) {
   const avail = day.window.to - r.since;
@@ -155,7 +222,8 @@ function runnerCard(r, day) {
       stat("", r.reviews, r.reviews === 1 ? "review" : "reviews"),
       stat(r.failed > 0 ? "bad" : "", r.failed, "failed"),
       stat("", share(r.build_ms + r.review_ms, avail), "busy"),
-      r.since > day.window.from ? el("span", "of", `of ${(avail / HOUR).toFixed(1)} h since added`) : null));
+      r.since > day.window.from ? el("span", "of", `of ${(avail / HOUR).toFixed(1)} h since added`) : null),
+    ...timeline(r, day));
 }
 
 // Reads the three parts together and draws them, unless a newer read began meanwhile.
