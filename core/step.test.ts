@@ -1569,6 +1569,25 @@ describe("lanes and capabilities (#337)", () => {
       expect(run.send("RunnerRegistered", { name: `x${can.length}`, token_hash: hash(3), can }).rejected).toBe("invalid");
     expect(run.send("RunnerRegistered", { name: "r", token_hash: hash(3), can: ["review"] }).rejected).toBeNull();
   });
+
+  test("propose and check each stand alone in a key, which opens no lane and is refused every job (#406)", () => {
+    const run = new Run();
+    const register = (name: string, n: number, can?: string[]) => run.send("RunnerRegistered", { name, token_hash: hash(n), ...(can === undefined ? {} : { can }) }).rejected;
+    for (const can of [["propose", "check"], ["propose", "review"], ["review", "check"], ["propose", "build:devin"], ["build:factory", "check"], ["propose", "propose"]])
+      expect(register("mixed", 3, can)).toBe("invalid");
+    const lanes = openLanes(Object.values(run.state.runners));
+    expect(register("doctor", 4, ["propose"])).toBeNull();
+    expect(register("instinct", 5, ["check"])).toBeNull();
+    expect(openLanes(Object.values(run.state.runners))).toEqual(lanes);
+    const t = run.create();
+    run.approve(t);
+    for (const r of Object.values(run.state.runners).filter((x) => x.name === "doctor" || x.name === "instinct")) {
+      expect(run.send("LeaseGranted", { job: run.ticket(t).job_id!, runner: r.id, token: run.state.factory.next_token, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBe("not-enabled");
+    }
+    // What the log already holds still replays: no `can`, and each mix of today's capabilities.
+    for (const [i, can] of [undefined, ["build:factory", "review"], ["review"], ["build:devin", "build:claude", "review"]].entries())
+      expect(register(`old-${i}`, 6 + i, can)).toBeNull();
+  });
 });
 
 describe("a hard ticket (#368)", () => {
