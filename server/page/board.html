@@ -66,6 +66,10 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .mark.timeout, .mark.lost { border: 1px solid var(--coral); background: repeating-linear-gradient(45deg, var(--coral) 0 3px, transparent 3px 6px); }
 .mark[aria-pressed="true"] { z-index: 4; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text); }
 .mark:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.density { display: flex; align-items: flex-end; gap: 1px; height: 15px; margin-top: 6px; }
+.density i { flex: 1 1 0; background: var(--density); border-radius: 1px 1px 0 0; }
+.readout { margin-top: 7px; min-height: 16px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.readout.bad { color: var(--coral); } .readout.hint { color: var(--faint); }
 .axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
 .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .axis .end { right: 0; transform: none; }
@@ -88,7 +92,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <main id="board">Reading…</main>
 <script>
 // The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
-// door (server/owner.ts) and draws them. It holds no state and no credential. Every text from
+// door (server/owner.ts) and draws them. It holds no credential, and no state but the job chosen on
+// each runner's timeline. Every text from
 // the server is put in the page as text, never as markup.
 "use strict";
 
@@ -198,22 +203,86 @@ function mark(j, { from, to }) {
   return place(e, j.end === null ? { left, right: "0" } : { left, width: pct((j.end - start) / (to - from)) });
 }
 
+// How many of a runner's jobs began in each of the window's 96 quarter hours, as bars: the busiest is
+// full height, any other at least 18 per cent, none is no bar. A job begun before the window is not counted.
+function density(jobs, { from, to }) {
+  const counts = new Array(96).fill(0);
+  for (const j of jobs) {
+    const q = Math.floor(((j.start - from) / (to - from)) * 96);
+    if (q >= 0 && q < 96) counts[q] += 1;
+  }
+  const most = Math.max(...counts);
+  return el("div", "density", ...counts.map((n) => place(el("i", ""), { height: pct(n === 0 ? 0 : Math.max(0.18, n / most)) })));
+}
+
+// The job chosen on each runner's timeline, by runner id: the start of the job. It outlives a redraw.
+const chosen = new Map();
+
 // A runner's 24 hours: the "added" note when it came in the window, the box with its hour lines, the
-// time before it came hatched, its jobs; under it the axis of local hours.
+// time before it came hatched, its jobs; under it how many jobs began in each quarter hour, the axis of
+// local hours, and the chosen job in words. A tap chooses the job nearest the finger in the half tapped.
 function timeline(r, day) {
   const { from, to } = day.window;
   const at = (ts) => (ts - from) / (to - from);
   const hours = ticks(day.window);
   const added = r.since > from;
+  const jobs = day.jobs.filter((j) => j.runner === r.id);
+  const marks = jobs.map((j) => mark(j, day.window));
+  const line = el("div", "timeline",
+    ...hours.map((h) => place(el("i", "grid"), { left: pct(h.at) })),
+    added ? place(el("i", "away"), { width: pct(at(r.since)) }) : null,
+    ...marks);
+  const readout = el("p", "readout");
+
+  // Rings the i-th mark (none when -1) and says its job; Tab reaches the chosen mark, else the last.
+  const show = (i) => {
+    const tab = i >= 0 ? i : marks.length - 1;
+    marks.forEach((m, k) => {
+      m.setAttribute("aria-pressed", String(k === i));
+      m.tabIndex = k === tab ? 0 : -1;
+    });
+    if (i < 0) {
+      readout.className = "readout hint";
+      readout.replaceChildren("Tap the timeline to read a job.");
+    } else {
+      readout.className = TROUBLE.includes(jobs[i].outcome) ? "readout bad" : "readout";
+      readout.replaceChildren(jobText(jobs[i], to));
+    }
+  };
+  const pick = (i) => (chosen.set(r.id, jobs[i].start), show(i));
+
+  line.addEventListener("click", (e) => {
+    const own = marks.indexOf(e.target);
+    if (own >= 0 && e.detail === 0) return pick(own);
+    const box = line.getBoundingClientRect(), x = (e.clientX - box.left) / box.width, top = e.clientY - box.top < box.height / 2;
+    let best = -1, far = Infinity;
+    jobs.forEach((j, i) => {
+      if (!TROUBLE.includes(j.outcome) && (j.kind === "build") !== top) return;
+      const d = Math.max(at(j.start) - x, x - at(j.end ?? to), 0);
+      if (d < far) [best, far] = [i, d];
+    });
+    if (best >= 0) pick(best);
+  });
+  line.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key], own = marks.indexOf(e.target);
+    if (step === undefined || own < 0) return;
+    e.preventDefault();
+    const i = Math.min(Math.max(own + step, 0), marks.length - 1);
+    if (i === own) return;
+    pick(i);
+    marks[i].focus();
+  });
+
+  const kept = chosen.has(r.id) ? jobs.findIndex((j) => j.start === chosen.get(r.id)) : -1;
+  show(kept >= 0 ? kept : jobs.findLastIndex((j) => TROUBLE.includes(j.outcome)));
   return [
     added ? place(el("div", "joined", `added ${clock(r.since)}`), { width: `calc(max(${pct(at(r.since))}, 8em))` }) : null,
-    el("div", "timeline",
-      ...hours.map((h) => place(el("i", "grid"), { left: pct(h.at) })),
-      added ? place(el("i", "away"), { width: pct(at(r.since)) }) : null,
-      ...day.jobs.filter((j) => j.runner === r.id).map((j) => mark(j, day.window))),
+    line,
+    density(jobs, day.window),
     el("div", "axis",
       ...hours.filter((h) => h.at >= 0.04 && h.at <= 0.92).map((h) => place(el("span", "", h.text), { left: pct(h.at) })),
       el("span", "end", "now")),
+    readout,
   ];
 }
 
