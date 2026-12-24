@@ -34,12 +34,13 @@ const READS: Record<string, unknown> = {
       job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok"),
       // The second runner's readout says this one: a reason of about 80 characters, one long word among them.
       { ...job(6, 2, "build", TO - 3 * HOUR, TO - 3 * HOUR + 10 * MIN, "failed"), failed_step: "push", reason: "GitHub PUT /repos/an-owner/a-repository-with-a-long-name/pulls/306/merge: 405" }],
-    // One or more in every group, among them the build of job 4, a long title with a word of 60, and twelve ready.
+    // One or more in every group, among them the build of job 4, long titles with a word of 60, and twelve ready.
     tickets: [
       ticket(90, "parked", "owner:approve", "workflow-change"), ticket(91, "hold", "owner:approve", "edited"), ticket(92, "owner", "owner:github-review"),
       ticket(93, "review", "runner:model-limit"), ticket(94, "build", "runner:none-online"),
       ticket(95, "ci", "owner:resume", "baseline", `Let ${"a".repeat(60)} hold a title of about one hundred and twenty characters`),
-      ticket(96, "queued", "merge-slot"), ticket(104, "build", "job:running"),
+      ticket(96, "queued", "merge-slot"), ticket(97, "owner", "owner:github-review", null, `Let ${"b".repeat(60)} hold a title in the owner's review of about one hundred characters`),
+      ticket(104, "build", "job:running"),
       ...Array.from({ length: 12 }, (_, i) => ticket(110 + i, "idle", "owner:approve")),
     ],
   },

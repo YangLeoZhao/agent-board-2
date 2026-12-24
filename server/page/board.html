@@ -198,21 +198,24 @@ let allReady = false;
 // adds nothing: the server gives `runner:busy` also when no runner it sees can take this kind of job.
 const DOING = { build: "building", review: "reviewing", ci: "in CI", queued: "in line to merge", merge: "merging", merging: "merging" };
 const REASON = { "owner:resume": "factory halted", "runner:none-online": "no runner online", "runner:model-limit": "runners at their usage limit" };
-const STOPPED = ["owner", "hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
+const STOPPED = ["hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
 
-// Which group a ticket is in: stopped, moving, waiting for a runner, or ready.
-function groupOf(t) {
+// Which group a ticket is in: stopped, moving, in the owner's review, waiting for a runner, or ready. A ticket in
+// the owner's review is stopped only once the factory has raised its alarm for it: `late` holds those subjects.
+function groupOf(t, late) {
+  if (t.phase === "owner") return late.has(`T${t.id}`) ? "stopped" : "owner";
   if (STOPPED.includes(t.phase)) return "stopped";
   if (MOVING.includes(t.phase)) return "moving";
   if (t.phase === "build" || t.phase === "review") return t.waiting.on === "job:running" ? "moving" : "waiting";
   return t.phase === "idle" ? "ready" : null;
 }
 
-// What a ticket not ready says after its title, and its dot.
+// What a ticket not ready says after its title, and its dot. The owner's review is a normal step: a steady blue dot.
 function doing(t, group, day) {
   const why = (w) => (w.detail === null || w.detail === "stopped" ? "" : ` · ${w.detail}`);
+  if (group === "owner") return ["dot blue", "in the owner's review"];
   if (group === "stopped") {
-    return ["dot bad", t.phase === "owner" ? "waits for your review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
+    return ["dot bad", t.phase === "owner" ? "waits for the owner's review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
   }
   const reason = Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
   if (group === "waiting") return ["dot dim", [`to ${t.phase}`, reason].filter((x) => x !== null).join(" · ")];
@@ -223,10 +226,12 @@ function doing(t, group, day) {
 }
 
 // The open tickets: how many are ready, moving and waiting for a runner, a coral sentence when few are ready,
-// and the tickets in their groups, each by id. A press on the button shows all the ready ones, or the oldest again.
-function backlog(day) {
-  const groups = { stopped: [], moving: [], waiting: [], ready: [] };
-  for (const t of day.tickets) groups[groupOf(t)]?.push(t);
+// and the tickets in their groups, each by id. The open `wait-owner` alarms of `faults` tell which tickets in the
+// owner's review are stopped. A press on the button shows all the ready ones, or the oldest again.
+function backlog(day, faults) {
+  const late = new Set(faults.faults.filter((f) => f.class === "wait-owner").map((f) => f.subject));
+  const groups = { stopped: [], moving: [], owner: [], waiting: [], ready: [] };
+  for (const t of day.tickets) groups[groupOf(t, late)]?.push(t);
   const ready = groups.ready.length, low = ready < LOW;
   const moving = groups.moving.length, waiting = groups.waiting.length;
   const sentence = !low ? null
@@ -248,7 +253,7 @@ function backlog(day) {
     all.type = "button";
     all.addEventListener("click", () => {
       allReady = !allReady;
-      const next = backlog(day);
+      const next = backlog(day, faults);
       panel.replaceWith(next);
       next.querySelector("button.all").focus();
     });
@@ -260,6 +265,7 @@ function backlog(day) {
     sentence === null ? null : el("p", "quiet", sentence),
     ...group("stopped", "Stopped, needs a person", "", groups.stopped),
     ...group("moving", "In progress", "", groups.moving),
+    ...group("owner", "In the owner's review", "", groups.owner),
     ...group("waiting", "Released, waiting for a runner", "", groups.waiting),
     ...group("ready", "Ready, not released", "oldest first", allReady ? groups.ready : groups.ready.slice(0, SHOWN)),
     all === null ? null : el("div", "item", el("span", ""), all));
@@ -530,7 +536,7 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Backlog", `low under ${LOW} ready`), backlog(day),
+    label("Backlog", `low under ${LOW} ready`), backlog(day, faults),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
     label("Health", ""), health(factory, faults), more());
