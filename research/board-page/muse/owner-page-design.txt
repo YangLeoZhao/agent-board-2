@@ -1,0 +1,430 @@
+Agent Board 2 — the owner page
+
+One page, phone first, that answers one question: is the factory doing its job? The centre of the page is what each runner did in the last 24 hours — runner time is the factory's capacity, and waiting for a runner was the largest share of approval-to-merge time. Throughput and health sit around it. The specimens below are built on the real totals for the 24 hours to Dec 24, 02:07 UTC (Dec 23, 21:07 in Toronto): 37 merges; leo-mac 31 builds / 31 reviews / 3 failed / 21% busy; jessie 9 / 9 / 1 / 37% of her 3.8 hours online; devin 3 builds. Where the brief gave no number — the placement of jobs within the day, the hourly merge split, current activities, commit and CI values — the specimens use plausible stand-ins, marked as such in the closing note.
+
+ONE PAGE
+PHONE FIRST
+24 H WINDOW — FIXED, NO SWITCH
+NO FRAMEWORK · NO BUILD STEP
+TAP A MARK ON ANY TIMELINE
+The page
+
+Order on the page follows what matters: a one-line status, the reserved Needs you slot, the runner cards as the centre, then throughput, then health in full. The timelines are interactive — tap any mark to read the exact job.
+
+RUNNING
+·
+deployed = main
+·
+CI passing
+·
+3 runners live
+21:07
+NEEDS YOU
+reserved — nothing here yet
+RUNNERS · 24 H
+builds above · reviews below
+leo-macCLAUDE · MAC
+building #404 · 6m in
+31builds
+31reviews
+3failed
+21%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #408 · 22:49–22:51 · 2m · FAILED
+jessieCLAUDE · MAC
+reviewing #405 · 1m in
+9builds
+9reviews
+1failed
+37%busy
+of 3.8 h online
+added 17:19 
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #413 · 19:51–19:54 · 3m · FAILED
+devinCLOUD · CREDITS
+idle · last job 3h 42m ago · credits low
+3builds
+0reviews
+0failed
+4%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+Tap a mark to inspect a job.
+THROUGHPUT
+merged per hour · Toronto time
+37
+MERGED · LAST 24 H
+8 of the last 24 hours had no merges · longest gap 2 h
+1.5
+PER HOUR
+4
+JOBS FAILED
+15%
+RUNNER BUSY · ALL
+HEALTH
+DEPLOYED
+7d6116c  =  main 7d6116c
+In sync · deployed 21:02
+MAIN CI
+Passing
+build · test · review gate · finished 21:05
+DOCTOR
+In build
+will report stuck tickets here when live
+ALARMS
+None
+PHONE · NIGHT — THE PRIMARY VIEW
+RUNNING
+·
+deployed = main
+·
+CI passing
+·
+3 runners live
+21:07
+NEEDS YOU
+reserved — nothing here yet
+RUNNERS · 24 H
+builds above · reviews below
+leo-macCLAUDE · MAC
+building #404 · 6m in
+31builds
+31reviews
+3failed
+21%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #408 · 22:49–22:51 · 2m · FAILED
+jessieCLAUDE · MAC
+reviewing #405 · 1m in
+9builds
+9reviews
+1failed
+37%busy
+of 3.8 h online
+added 17:19 
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #413 · 19:51–19:54 · 3m · FAILED
+devinCLOUD · CREDITS
+idle · last job 3h 42m ago · credits low
+3builds
+0reviews
+0failed
+4%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+Tap a mark to inspect a job.
+THROUGHPUT
+merged per hour · Toronto time
+37
+MERGED · LAST 24 H
+8 of the last 24 hours had no merges · longest gap 2 h
+1.5
+PER HOUR
+4
+JOBS FAILED
+15%
+RUNNER BUSY · ALL
+HEALTH
+DEPLOYED
+7d6116c  =  main 7d6116c
+In sync · deployed 21:02
+MAIN CI
+Passing
+build · test · review gate · finished 21:05
+DOCTOR
+In build
+will report stuck tickets here when live
+ALARMS
+None
+PHONE · DAY — SAME TOKENS, LIGHT SCHEME
+RUNNING
+·
+deployed = main
+·
+CI passing
+·
+3 runners live
+21:07
+NEEDS YOU
+reserved — nothing here yet
+RUNNERS · 24 H
+builds above · reviews below
+leo-macCLAUDE · MAC
+building #404 · 6m in
+31builds
+31reviews
+3failed
+21%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #408 · 22:49–22:51 · 2m · FAILED
+jessieCLAUDE · MAC
+reviewing #405 · 1m in
+9builds
+9reviews
+1failed
+37%busy
+of 3.8 h online
+added 17:19 
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #413 · 19:51–19:54 · 3m · FAILED
+devinCLOUD · CREDITS
+idle · last job 3h 42m ago · credits low
+3builds
+0reviews
+0failed
+4%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+Tap a mark to inspect a job.
+THROUGHPUT
+merged per hour · Toronto time
+37
+MERGED · LAST 24 H
+8 of the last 24 hours had no merges · longest gap 2 h
+1.5
+PER HOUR
+4
+JOBS FAILED
+15%
+RUNNER BUSY · ALL
+HEALTH
+DEPLOYED
+7d6116c  =  main 7d6116c
+In sync · deployed 21:02
+MAIN CI
+Passing
+build · test · review gate · finished 21:05
+DOCTOR
+In build
+will report stuck tickets here when live
+ALARMS
+None
+LAPTOP · NIGHT — RUNNER CARDS STAY FULL-WIDTH; THE TIMELINE GETS THE WIDTH
+RUNNING
+·
+deployed = main
+·
+CI passing
+·
+3 runners live
+21:07
+NEEDS YOU
+reserved — nothing here yet
+RUNNERS · 24 H
+builds above · reviews below
+leo-macCLAUDE · MAC
+building #404 · 6m in
+31builds
+31reviews
+3failed
+21%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #408 · 22:49–22:51 · 2m · FAILED
+jessieCLAUDE · MAC
+reviewing #405 · 1m in
+9builds
+9reviews
+1failed
+37%busy
+of 3.8 h online
+added 17:19 
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+BUILD #413 · 19:51–19:54 · 3m · FAILED
+devinCLOUD · CREDITS
+idle · last job 3h 42m ago · credits low
+3builds
+0reviews
+0failed
+4%busy
+21:00
+01:00
+05:00
+09:00
+13:00
+17:00
+now
+Tap a mark to inspect a job.
+THROUGHPUT
+merged per hour · Toronto time
+37
+MERGED · LAST 24 H
+8 of the last 24 hours had no merges · longest gap 2 h
+1.5
+PER HOUR
+4
+JOBS FAILED
+15%
+RUNNER BUSY · ALL
+HEALTH
+DEPLOYED
+7d6116c  =  main 7d6116c
+In sync · deployed 21:02
+MAIN CI
+Passing
+build · test · review gate · finished 21:05
+DOCTOR
+In build
+will report stuck tickets here when live
+ALARMS
+None
+LAPTOP · DAY
+Making 3-minute jobs legible on a 24-hour axis
+
+Most builds run 1–6 minutes and reviews 1–3 — at phone width, one minute is about a quarter of a pixel. The timeline therefore does not try to draw duration honestly for short jobs. Marks answer “when, and how dense”; numbers answer “how long.”
+
+01Two lanes, never stacked
+
+Builds run in the top lane (green), reviews in the bottom lane (light blue). A 2-minute review can never hide behind a build, and each lane reads as its own rhythm.
+
+02Minimum mark width
+
+Every job gets at least a 3 px mark (≈13 minutes at phone width, ≈4 minutes on laptop). Short jobs become ticks of equal visual weight; their true duration lives in the readout, not the mark.
+
+03Failures break the lane
+
+A failed job is a full-height coral post across both lanes; a timeout is the same post, striped. Trouble is visible at any zoom, at any density, without reading a single number.
+
+04The long tail draws true
+
+The few 40–45 minute builds are drawn at real width. The contrast is the information: a wall of ticks with two long bars reads instantly as “normal day, two slow builds.”
+
+05Density strip underneath
+
+A 15-minute-bucket histogram under each timeline counts jobs per bucket. Where ticks merge into a solid run, the strip still shows how busy the runner actually was, and where the day went quiet.
+
+06Tap for the exact job
+
+Tapping any mark fills the readout line: ticket, start–end, duration, outcome. No hover anywhere — the page is designed for a thumb, and every mark is a real button for keyboard and voice control too.
+
+07Idle is the track; unavailable is hatched
+
+Empty track means the runner was online with nothing to do — that emptiness is the capacity story. Time before a runner joined (jessie, 17:19 Toronto) or offline is hatched instead, so the two never get confused. Today the API cannot tell them apart; see the data section.
+
+08One axis, shared
+
+All three timelines and the throughput bars use the same rolling 24 hours, Toronto time, with the “now” edge at the right. Patterns line up vertically: a merge burst under a build burst is visible at a glance.
+
+Needs you — room left, design deferred
+
+The slot is reserved directly under the status line, where it will sit when it exists. It is deliberately not designed yet. My view on how it should work, for when you take it up:
+
+Only three kinds of thing should ever appear there — anything else is the coordinator's job, and a section that cries wolf will be ignored within a week:
+
+Guarded-path approvals outside the coordinator's delegated scope. Approvals themselves stay on GitHub; the row is a pointer, not a second approval surface — what changed, why it needs the owner specifically, how long it has waited, one tap to the PR.
+The factory halted, or the doctor escalated something it cannot heal. Stuck work the doctor handles on its own never appears; only its failures to heal do.
+Capacity dead while work queues — e.g. devin's credits exhausted with tickets waiting. This is an owner decision (spend or wait), not an agent one.
+
+Rules that keep it trustworthy: the count also rides in the status line, so the answer is visible without scrolling; rows sort by age, oldest first; and when it is empty the section collapses to the single dashed line already in the specimen — “Needs you — nothing” is a state the owner should be able to confirm in under a second.
+
+Tokens
+
+One token set, two schemes. The page follows the system setting — there is no theme toggle. The two IBM Plex families are self-hosted with the page — including in this specimen; the page loads nothing from other sites.
+
+TOKEN	NIGHT	DAY	USED FOR
+--bg	#0B0E0C	#F2F4F1	Page background
+--panel	#121614	#FFFFFF	Cards and panels
+--panel-2	#171C19	#F7F9F6	Inset fills — SHA chips, code
+--line	#232B26	#DEE4DC	Hairlines, card borders, timeline grid
+--line-2	#2E3833	#C9D2C8	Stronger borders — reserved slot, frames
+--text	#E8ECE9	#182019	Names, numbers, values
+--muted	#93A198	#5C6B5F	Words next to numbers, now-lines, readouts
+--faint	#5F6D64	#8B978D	Axis labels, keys, timestamps
+--green	#3FB968	#1F9D57	Builds · progress · go · running
+--blue	#7CC4FF	#3E8EDE	Reviews · the second series
+--coral	#FF6B57	#E5482E	Trouble only — failures, timeouts, empty hours, alarms
+--track	#1D2420	#E4EAE3	Busy-bar track = idle time
+--density	#46564C	#9DB4A4	Density strip bars
+
+Type. IBM Plex Sans for names, numbers and prose; IBM Plex Mono for labels, axes, SHAs and readouts. Labels are 10 px mono, uppercase, letter-spaced 0.14em. Stat numbers are 15–17 px semibold against muted words; the throughput number is 44 px (54 on laptop). Shape. Cards at 14 px radius on 1 px hairlines, panels divided by hairlines rather than nested boxes; the busy bar and ticks are fully rounded / 2 px. Colour discipline. Green is builds and go, light blue is reviews and the second series, coral is only ever trouble — failures, timeouts, empty hours, alarms. Nothing else is coloured.
+
+Components
+
+The whole page is eight components. Each is plain HTML/CSS rendered from one JSON read — no framework, no build step, one file served by the factory.
+
+COMPONENT	WHAT IT DOES	STATES THAT MATTER
+StatusLine	One mono line: running or halted, deployed = main, CI, runners live, last update. The whole health answer in one glance.	Running (green pulse) · Halted (coral, steady) · Alarm count appears here in coral when > 0
+NeedsYouSlot	Reserved band under the status line. Ships as the collapsed empty state only.	Empty (dashed, one line) · Populated — not designed yet
+RunnerCard	One runner's 24 hours: now-line, busy bar, stat row, timeline, density strip, axis, job readout.	Busy / idle now · Joined mid-window (hatched pre-join) · Offline (hatched) · Has failures (coral in stat row)
+BusyBar	Two-colour progress bar: green build time + light-blue review time against the runner's available window; the rest of the track is idle.	Denominator is available time, not 24 h, when a runner joined late
+JobTimeline	Two-lane 24 h axis. Builds top, reviews bottom; failures full-height coral; timeouts striped; running job pulses at the now edge.	Tick (short job) · True-width bar (long job) · Failed · Timeout · Running · Selected (outline)
+DensityStrip	96 buckets of 15 minutes; bar height = jobs started in the bucket. Carries the density story where ticks merge.	Empty bucket renders as nothing — gaps stay visible
+ThroughputPanel	Big merge count, 24 hourly bars, coral note for empty hours, and a hairline-divided mini-stat row (per hour · failed jobs · runner busy).	Empty hour = 3 px coral baseline, never a gap — an absent bar would read as missing data
+HealthPanel	Hairline rows: deployed vs main, main's CI, doctor, alarms.	In sync / behind by N commits · CI passing / failing / running · Doctor: in build → watching → escalated
+Data each part needs
+
+All reads share one window — a rolling 24 hours ending at a single to timestamp — so every panel on the page agrees with every other. Two reads are new; the jobs read is the one that matters.
+
+PART	READ IT NEEDS	STATUS
+StatusLine	Factory state: state (running / halted), updated_at; alarm count from the alarms read.	EXISTS
+RunnerCard — now-line	Runners read, extended with current_job { kind, ticket, since } per runner (null when idle, with last_job_at).	PARTIAL
+BusyBar · StatRow · JobTimeline · DensityStrip	One new read: GET /owner/jobs?from&to → jobs[] { runner, kind: build|review, ticket, pr, start, end, outcome: ok|failed|timeout|running }. Counts, busy minutes, ticks and density all derive client-side from this single response.	NEW — REPLACES ~8 REQUESTS
+Idle vs unavailable	Runner availability intervals: availability[] { runner, from, to, online } (or heartbeat timestamps on the runners read, gaps = offline). Drives the hatching and the busy-% denominator — jessie's 37% is of 3.8 available hours, not 24.	NEW — UNTIL IT LANDS, OFFLINE RENDERS AS IDLE
+ThroughputPanel	metrics.merges_by_hour[24] bucketed server-side to the same window (derivable from merge events in the event log, but the panel should not pay for that per load).	PARTIAL
+HealthPanel — commit compare	state.deployed_sha and state.deployed_at, plus the repo's current main HEAD sha. “Behind by N” needs the two SHAs and a commit count between them.	PARTIAL — MAIN HEAD IS THE MISSING FIELD
+HealthPanel — main CI	state.main_ci { status: passing|failing|running, finished_at } for the main branch only — not per-PR CI.	NEW FIELD
+HealthPanel — doctor	doctor { state: building|watching|escalated, stuck_count } once the doctor exists; until then the row renders its “in build” state from a constant.	NEW — WITH THE DOCTOR
+NeedsYouSlot	Nothing yet. When designed, it will need its own read; the slot's size and position are reserved so adding it moves nothing else.	DEFERRED
+What is real and what is placed: the totals — 37 merges; leo-mac 31 / 31 / 3 failed / 21% busy; jessie 9 / 9 / 1 / 37%; devin 3 builds — are the factory's actual numbers for the 24 hours to Dec 24, 02:07 UTC. Placed to match those totals and the day's duration profile (most builds 1–6 min, reviews 1–3, two builds at 42–44 min): individual job times and ticket numbers, the hourly merge split (and so the empty-hours note and devin's busy share), the jobs in progress at 21:07, and the health values (commit, CI, deploy time). Production form: a single HTML file served by the factory, self-hosted fonts, data from the owner API reads listed above.
