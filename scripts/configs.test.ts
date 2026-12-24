@@ -1,11 +1,21 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, symlinkSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 import { configLine, configLines } from "./configs.ts";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
+
+// The script run by node over a working directory that holds one config, spec/X.cfg, with this text.
+function runOver(text: string): { status: number | null; stdout: string; stderr: string } {
+  const dir = tempDir("configs refused-");
+  mkdirSync(join(dir, "spec"));
+  mkdirSync(join(dir, "core/test"), { recursive: true });
+  writeFileSync(join(dir, "spec/X.cfg"), text);
+  const run = spawnSync("node", [join(ROOT, "scripts/configs.ts")], { cwd: dir, encoding: "utf8" });
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+}
 
 describe("scripts/configs.ts", () => {
   test("the configs under spec/ and core/test/ equal scripts/configs.pin", () => {
@@ -30,6 +40,30 @@ describe("scripts/configs.ts", () => {
     const refused = "spec/X.cfg: a config may not use (* *) comments; use \\*";
     expect(() => configLine("spec/X.cfg", "SPECIFICATION Spec\n(* INVARIANT Safe *)\n")).toThrow(refused);
     expect(() => configLine("spec/X.cfg", "SPECIFICATION Spec \\* see (* here\n")).toThrow(refused);
+  });
+
+  test.each([
+    ["a form feed before an INVARIANT section", "SPECIFICATION Spec\n\fINVARIANT Safe\n", "U+000C"],
+    ["a no-break space", "SPECIFICATION Spec\nINVARIANT\u00a0Safe\n", "U+00A0"],
+    ["a Unicode line separator", "SPECIFICATION Spec\u2028INVARIANT Safe\n", "U+2028"],
+  ])("a config with %s is refused with exit 1 and the file named", (_, text, code) => {
+    expect(() => configLine("spec/X.cfg", text)).toThrow(`spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found ${code}`);
+    const run = runOver(text);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(`spec/X.cfg: a config may hold only tabs, line ends and printable ASCII; found ${code}`);
+  });
+
+  test("a config with a comment marker inside a quoted string is refused with exit 1 and the file named", () => {
+    const refused = "spec/X.cfg: a config may not put a comment marker inside a quoted string";
+    const text = 'SPECIFICATION Spec\nCONSTANTS\n    Name = "a \\* b" INVARIANT Safe\n';
+    expect(() => configLine("spec/X.cfg", text)).toThrow(refused);
+    expect(() => configLine("spec/X.cfg", 'CONSTANTS Name = "a\\" \\* b"\n')).toThrow(refused);
+    expect(configLine("spec/X.cfg", 'CONSTANTS Name = "a" \\* a "note"\n')).toBe('spec/X.cfg | no expect line | CONSTANTS Name = "a"');
+    const run = runOver(text);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(refused);
   });
 
   test("PROPERTIES with two names and PROPERTY with one are in the line", () => {
