@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { agentEnv } from "./agent.ts";
 import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
@@ -103,6 +104,19 @@ describe("the image's sshd and the agent user", () => {
     expect(script.indexOf("install -m 644 -o root -g root /tmp/tla2tools.jar /opt/tla/tla2tools.jar")).toBeLessThan(script.indexOf("apt-get clean"));
     // Fetched at build time only: a job never reaches the jar's host.
     expect(allowedHosts(lima("allowed-hosts.txt")).some((h) => h.includes("github"))).toBe(false);
+  });
+
+  test("a session in the VM has TLA2TOOLS, the path provision-image.sh installs the jar at, and the scripts read it", () => {
+    const installed = /^install -m 644 -o root -g root \/tmp\/tla2tools\.jar (\S+)$/m.exec(lima("provision-image.sh"))?.[1];
+    expect(installed).toBe("/opt/tla/tla2tools.jar");
+    const sandbox = new LimaSandbox("factory-test-1", {
+      limactl: "limactl", run: fakeRun("-P OUTPUT DROP").run, sshConfig: "/nonexistent/ssh.config", hostHome: "/nonexistent",
+      startupMs: 0, maxArchive: MAX_ARCHIVE, cleanup: async () => {},
+    });
+    expect(agentEnv("token", sandbox)["TLA2TOOLS"]).toBe(installed);
+    for (const f of ["tlc.sh", "tlc-graph.sh"]) {
+      expect(readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8")).toContain("jar=${TLA2TOOLS:-");
+    }
   });
 
   // Ubuntu 24.04's own sshd_config, which includes the drop-ins first.

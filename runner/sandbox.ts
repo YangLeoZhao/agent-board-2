@@ -47,6 +47,9 @@ export interface Sandbox {
   readonly job: string; // the job's files: `${work}/../job`
   readonly path: string; // a plain PATH inside the sandbox
   readonly home: string; // an empty HOME inside the sandbox
+  // Variables naming where the sandbox's image keeps a tool (TLA2TOOLS).
+  // They never replace one of the runner's own (agentEnv).
+  readonly env?: Readonly<Record<string, string>>;
   // These three reject once destroy has begun: a lost lease starts nothing more.
   copyIn(from: string, to: string, keep: Keep): Promise<void>;
   exec(argv: readonly string[], opts: ExecOptions): Promise<ExecResult>;
