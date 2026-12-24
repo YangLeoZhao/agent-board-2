@@ -3,6 +3,7 @@
 // loses its runner and lease time (core/step.ts). This is the pure part: the events of the
 // tickets with an event in the window in, one entry per lease out; then each runner's sums of them.
 import type { JobId, JobKind, RunnerId, RunnerRow, Seq, TicketId, Ts } from "../core/types.ts";
+import { WINDOW_MS } from "./metrics.ts";
 
 // One event of a ticket's timeline, as the route reads it: an accepted one (its actions are not empty).
 export interface DayEvent {
@@ -71,6 +72,16 @@ export function dayJobs(events: readonly DayEvent[], from: Ts, wall_ms: Readonly
     out.push({ seq, job, runner, kind, ticket, pr: pr.get(ticket) ?? null, start, end: null, outcome: "running" });
   }
   return out.sort((a, b) => a.start - b.start || a.seq - b.seq).map(({ seq: _, ...j }) => j);
+}
+
+// The merges in each of the 24 equal parts of the window that starts at `from`, oldest first: an event with
+// MergeOk at or after `from`. The last part also holds an event at the very time of the read.
+export function mergesByHour(events: readonly DayEvent[], from: Ts): number[] {
+  const hours = new Array<number>(24).fill(0);
+  for (const e of events) {
+    if (e.ts >= from && e.actions.includes("MergeOk")) hours[Math.min(23, Math.floor((e.ts - from) / (WINDOW_MS / 24)))]! += 1;
+  }
+  return hours;
 }
 
 // A runner as GET /factory gives it, without its credential.

@@ -9,7 +9,7 @@ import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
-import { dayJobs, dayRunners, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
+import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
@@ -192,9 +192,10 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
+// The same events give the merges in each of the window's 24 hours.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
-): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[] } {
+): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
@@ -214,7 +215,7 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
-  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS) };
+  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from) };
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.
