@@ -73,8 +73,9 @@ export function Init(maxWork: number, maxEnv: number): TicketState {
   };
 }
 
-export function Born(maxWork: number, maxEnv: number): TicketState {
-  return { ...Init(maxWork, maxEnv), approved: true, specOk: true, ...StartJob("build") };
+// Null while the factory is halted: a birth starts work.
+export function Born(maxWork: number, maxEnv: number, halted: boolean): TicketState | null {
+  return halted ? null : { ...Init(maxWork, maxEnv), approved: true, specOk: true, ...StartJob("build") };
 }
 
 // ---------------------------------------------------------------- helpers

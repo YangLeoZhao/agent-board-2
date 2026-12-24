@@ -1,20 +1,22 @@
 // step(state, event): one event in, the changed rows, the effects and the
 // spec actions out. It reads only its arguments.
 //
-// Every transition goes through a reducer of core/ticket.ts or core/lease.ts:
+// Every transition goes through a reducer of core/ticket.ts, core/lease.ts or core/door.ts:
 // the row is abstracted, the reducer is called, its fields are written back,
 // and only then are the concrete fields set. Nothing here decides a phase.
 // The concrete rules are the design's tables for actions (§5.1, §5.2),
 // events (§4.2) and effects (core/types.ts); the rules for readings are core/observe.ts.
 import { createHash } from "node:crypto";
+import * as D from "./door.ts";
 import * as L from "./lease.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
-import { DEFAULT_CAN, DEFAULT_LANE, CAPABILITY, LANE, LEAK_NOTE } from "./types.ts";
+import { DEFAULT_CAN, DEFAULT_LANE, CAPABILITY, LANE, LEAK_NOTE, QUESTIONS } from "./types.ts";
 import type {
-  Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventRejection, FactoryRow,
-  FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Observation,
+  Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventPayloads, EventRejection, FactoryRow,
+  FaultClass, FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Json, Observation,
+  ProposalId, ProposalReason, ProposalRow,
   Capability, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
 } from "./types.ts";
 
@@ -33,8 +35,11 @@ export interface State {
   readonly jobs: Readonly<Record<JobId, JobRow>>;
   readonly runners: Readonly<Record<RunnerId, RunnerRow>>;
   readonly faults: Readonly<Record<FaultId, FaultRow>>;
+  readonly proposals: Readonly<Record<ProposalId, ProposalRow>>;
   // The next id of each table: the rows step creates are numbered here.
-  readonly next: { readonly ticket: TicketId; readonly job: JobId; readonly effect: EffectId; readonly fault: FaultId; readonly runner: RunnerId };
+  readonly next: {
+    readonly ticket: TicketId; readonly job: JobId; readonly effect: EffectId; readonly fault: FaultId; readonly runner: RunnerId; readonly proposal: ProposalId;
+  };
 }
 
 // `ticket_id` is read only by EffectFailed, whose payload names the effect and not the ticket.
@@ -51,7 +56,8 @@ export interface Snapshot {
 // One applied spec action, with the rows around it, for the tests that hold step to the reducers.
 export type Applied =
   | { readonly spec: "Ticket"; readonly action: TicketAction; readonly args: readonly TicketArg[]; readonly ticket: TicketId | null; readonly before: Snapshot; readonly after: Snapshot }
-  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly runnerPaused: boolean; readonly runnerCan: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot };
+  | { readonly spec: "Lease"; readonly action: LeaseAction; readonly runner: RunnerId | null; readonly runnerBusy: boolean; readonly runnerPaused: boolean; readonly runnerCan: boolean; readonly out: L.Out | null; readonly tok: number | null; readonly job: JobId; readonly before: Snapshot; readonly after: Snapshot }
+  | { readonly spec: "Door"; readonly action: DoorAction; readonly args: readonly DoorArg[]; readonly ticket: TicketId | null }; // the ticket its event is filed under
 
 export interface StepResult {
   readonly state: State;
@@ -61,6 +67,7 @@ export interface StepResult {
     readonly jobs: readonly JobRow[];
     readonly runners: readonly RunnerRow[];
     readonly faults: readonly FaultRow[];
+    readonly proposals: readonly ProposalRow[];
   };
   readonly effects: readonly NewEffect[];
   readonly actions: readonly string[];
@@ -73,10 +80,16 @@ export type TicketAction =
   | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail" | "BuildWorkflow" | "BuildLeak"
   | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "ReviewLeak" | "CIDone"
   | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
-  | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "PrClosed"
+  | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "MachineRetry" | "PrClosed"
   | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose" | "OwnerLaneChange";
 export type TicketArg = T.Head | T.CiResult | T.UpdateOutcome;
 export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
+// Logged as `Door.<action>`: Door shares names with the other two. Ripen, Expire and Systemic are not
+// here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
+export type DoorAction =
+  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Park" | "Merge"
+  | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix";
+export type DoorArg = string | boolean;
 
 // ---------------------------------------------------------------- abstraction
 
@@ -108,7 +121,7 @@ export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
 // Why `step` refused an owner command about a ticket, in the words of the owner's answer,
 // from the command and the ticket as it stood. It names a refusal; it decides none.
 // `lanes` are the open lanes as they stand (openLanes); a create is refused only for its lane.
-export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase";
+export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived";
 export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<Lane>): OwnerRefusal | null {
   if (e.kind === "TicketCreated") return "lane";
   if (t === null) return null;
@@ -122,7 +135,8 @@ export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<L
       return t.phase === "merging" ? "merging" : "phase";
     }
     case "Approved":
-      return e.payload.spec_hash !== t.spec_hash ? "hash" : "phase";
+      if (e.payload.spec_hash !== t.spec_hash) return "hash";
+      return t.archived && ["hold", "parked"].includes(t.phase) ? "archived" : "phase"; // the doctor's archived fix
     case "Stopped":
       return t.phase === "merging" ? "merging" : "phase";
     case "TicketArchived":
@@ -274,6 +288,99 @@ export function callLease(
   }
 }
 
+// What the door reads of the state (#406, spec Door).
+export type DoorView = Pick<State, "factory" | "tickets" | "proposals" | "runners" | "faults">;
+const ticketName = (id: TicketId): D.Ticket => `T${id}`;
+const proposalName = (id: ProposalId): D.Ticket => `P${id}`; // in the spec a proposal and its fix share one id
+
+// The spec's `healable`, for a ticket at rest: a spent budget parked it, the approval it has is the owner's
+// (or the door's) of the text it has, and its pull request was not closed or merged by hand.
+// Any other park needs a person. False for good once an edit, a stop or a close came: only an approval ends that.
+export const healable = (t: TicketRow): boolean =>
+  t.phase === "parked" && (t.park_reason === "budget-work" || t.park_reason === "budget-env") &&
+  !t.archived && t.pr !== "closed" && t.approved && t.approved_hash === t.spec_hash;
+
+// The spec's `systemic`: what is wrong is not one ticket. The machine then starts nothing.
+export const systemic = (v: Pick<State, "factory" | "faults">): boolean =>
+  v.factory.halted || v.factory.baseline === "red" ||
+  Object.values(v.faults).some((f) => f.class === "builds-failing" && f.resolved_seq === null);
+
+// The server's phases as the spec's. A held ticket is at rest until its owner acts, as a parked one is; one that
+// waits for the code owner has not parked: it goes on by itself once approved on GitHub.
+function doorPhase(t: TicketRow): D.Phase {
+  if (t.phase === "merged") return "merged";
+  if (t.archived) return "archived";
+  return t.phase === "idle" ? "none" : t.phase === "hold" || t.phase === "parked" ? "parked" : "working";
+}
+
+const DOOR = { open: "open", breaker: "breaker", owner: "killed" } as const;
+const passed = (a: ProposalRow["answers"][number]): boolean => QUESTIONS.every((q) => a[q]);
+
+// The Door state at `ts`: every proposal, and the tickets they are for. `extra` adds the parked ticket and the
+// id of a new proposal. Three things are read off the clock, with no action of their own: the window
+// (Ripen), the limit (Expire) and the proposals of the last 24 hours (`used`).
+export function doorAbstract(
+  v: DoorView, ts: Ts, extra: { readonly parent?: TicketId; readonly proposal?: ProposalId } = {},
+): { k: D.DoorConst; s: D.DoorState } {
+  const ps = Object.values(v.proposals);
+  const parents = [...new Set([...ps.map((x) => x.parent), ...(extra.parent === undefined ? [] : [extra.parent])])].map((id) => v.tickets[id]!);
+  const isFix = new Set(ps.map((x) => x.ticket));
+  const may = (can: Capability) => Object.values(v.runners).filter((r) => r.can.includes(can)).map((r) => runnerName(r.id));
+  const req = may("review");
+  const fn = <V>(t: (t: TicketRow) => V, x: (x: ProposalRow, fix: TicketRow | null) => V, none: V): Record<D.Ticket, V> => Object.fromEntries([
+    ...parents.map((p) => [ticketName(p.id), t(p)]),
+    ...ps.map((p) => [proposalName(p.id), x(p, p.state === "approved" ? v.tickets[p.ticket!]! : null)]),
+    ...(extra.proposal === undefined ? [] : [[proposalName(extra.proposal), none]]),
+  ]);
+  const passes = (x: ProposalRow) => (x.state === "open" ? x.answers.filter(passed).map((a) => runnerName(a.runner)).sort() : []);
+  const retries = (t: TicketRow) => ps.filter((x) => x.parent === t.id && x.state === "retried" && x.parent_approval === t.approval_no).length;
+  const working = (t: TicketRow | null) => t !== null && doorPhase(t) === "working";
+  const k: D.DoorConst = {
+    tickets: Object.keys(fn(() => 0, () => 0, 0)), req, opt: may("check"), passes: D.PASSES, break: D.BREAK, cap: D.CAP,
+  };
+  return {
+    k,
+    s: {
+      phase: fn<D.Phase>(
+        (t) => (t.archived && ps.some((x) => x.parent === t.id && x.state === "superseded") ? "superseded" : doorPhase(t)),
+        (x, fix) => {
+          if (fix !== null) return fix.phase === "merged" ? "landed" : doorPhase(fix);
+          return x.state === "open" ? "proposed" : x.state === "dropped" ? "dropped" : x.reason === "archived" ? "archived" : "merged";
+        }, "none"),
+      origin: fn<"none" | "owner" | "doctor">((t) => (isFix.has(t.id) ? "doctor" : "owner"), () => "doctor", "none"),
+      parent: fn<D.Ticket | null>(() => null, (x) => ticketName(x.parent), null),
+      after: fn<"none" | D.Then>(() => "none", (x) => x.after_merge, "none"),
+      healable: fn((t) => working(t) || healable(t), (_, fix) => fix !== null && (working(fix) || healable(fix)), false),
+      // A claim is for one park, and ends with it: no other needs a record of its end.
+      fixes: fn((t) => (healable(t) ? ps.filter((x) => x.parent === t.id && x.park_seq === t.phase_seq).map((x) => proposalName(x.id)) : []), () => [], []),
+      proposer: fn((): D.Party | null => null, (x) => (x.state === "open" ? runnerName(x.proposer) : null), null),
+      passes: fn(() => [], passes, []),
+      failed: fn(() => false, (x) => x.state === "open" && (x.answers.some((a) => !passed(a)) ||
+        (ts >= x.proposed_at + D.LIMIT_MS && passes(x).filter((r) => req.includes(r)).length < D.PASSES)), false),
+      ripe: fn(() => false, (x) => x.state === "open" && ts >= x.proposed_at + D.WINDOW_MS, false),
+      retries: fn(retries, () => 0, 0),
+      by: fn<D.By>((t) => (!working(t) ? "none" : retries(t) > 0 ? "retry" : "owner"),
+        (_, fix) => (!working(fix) ? "none" : fix!.approval_no === 0 ? "door" : "owner"), "none"),
+      used: ps.filter((x) => x.proposed_at > ts - D.DAY_MS).length,
+      systemic: systemic(v),
+      door: DOOR[v.factory.door],
+      streak: v.factory.door_streak,
+    },
+  };
+}
+
+export const callDoor = (action: DoorAction, k: D.DoorConst, s: D.DoorState, args: readonly DoorArg[]): D.DoorState | null =>
+  (D[action] as (k: D.DoorConst, s: D.DoorState, ...args: readonly DoorArg[]) => D.DoorState | null)(k, s, ...args);
+
+// Why the doctor's proposal is refused, or null: `step`'s own guard, and the reason to give the doctor.
+// `park` names the park it read about: one that is over is "not-parked", whatever came after it.
+export function fixRefusal(v: DoorView, p: Pick<EventPayloads["FixProposed"], "parent" | "park" | "then">, ts: Ts): D.Refusal | null {
+  const { k, s } = doorAbstract(v, ts, { parent: p.parent });
+  const why = D.mayFix(k, s, ticketName(p.parent), p.then);
+  const shut = why === "door-closed" || why === "breaker" || why === "systemic";
+  return !shut && v.tickets[p.parent]!.phase_seq !== p.park ? "not-parked" : why;
+}
+
 // ---------------------------------------------------------------- the event
 
 class Rejected extends Error {
@@ -291,7 +398,7 @@ const SWEEP_ACTIVE = new Set(["ci", "queued", "merge", "merging", "owner"]);
 // The cause of the job an action starts. EnvRetry starts no job: Lease requeues the same one.
 const JOB_CAUSE: Partial<Record<TicketAction, JobCause>> = {
   Approve: "approve", BuildNoChange: "no-change", BuildFail: "build-failed", ReviewChanges: "review-changes",
-  CiBlame: "ci-failed", UpdateBranch: "conflict", CiPass: "ci-passed", NeedReview: "ci-passed",
+  CiBlame: "ci-failed", UpdateBranch: "conflict", CiPass: "ci-passed", NeedReview: "ci-passed", MachineRetry: "approve",
 };
 
 const PARK_REASON: Partial<Record<TicketAction, TicketParkReason | "closed">> = {
@@ -325,7 +432,8 @@ class Ctx {
   jobs: Record<JobId, JobRow>;
   runners: Record<RunnerId, RunnerRow>;
   faults: Record<FaultId, FaultRow>;
-  next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; runner: RunnerId };
+  proposals: Record<ProposalId, ProposalRow>;
+  next: { -readonly [K in keyof State["next"]]: State["next"][K] };
   readonly effects: NewEffect[] = [];
   readonly actions: string[] = [];
   readonly trace: Applied[] = [];
@@ -342,6 +450,7 @@ class Ctx {
     this.jobs = { ...s.jobs };
     this.runners = { ...s.runners };
     this.faults = { ...s.faults };
+    this.proposals = { ...s.proposals };
     this.next = { ...s.next };
   }
 
@@ -375,6 +484,21 @@ class Ctx {
     return id;
   }
 
+  // A fault raised with the event that caused it, so that no restart can lose it. One still open for the subject
+  // is ended first: its cause was an earlier one.
+  raise(cls: FaultClass, subject: string, detail: { [key: string]: Json }): void {
+    for (const f of Object.values(this.faults)) {
+      if (f.class !== cls || f.subject !== subject || f.resolved_seq !== null) continue;
+      this.faults[f.id] = { ...f, resolved_seq: this.e.seq };
+      this.emit("Notify", null, { fault: f.id });
+    }
+    const id = this.next.fault++;
+    this.faults[id] = {
+      id, class: cls, subject, detail, raised_seq: this.e.seq, acked_seq: null, resolved_seq: null, notified_at: null, notify_count: 0, issue_number: null,
+    };
+    this.emit("Notify", null, { fault: id });
+  }
+
   halt(halted: boolean, reason: HaltReason): void {
     if (halted === this.factory.halted) return;
     this.factory = halted
@@ -395,9 +519,10 @@ class Ctx {
     let t = writeBack(t0, s1);
     t = this.concrete(action, t0, t, s1, args, x);
     t = this.normalize(action, t0, t);
-    this.tickets[id] = t;
     this.trace.push({ spec: "Ticket", action, args, ticket: id, before, after: this.snap(t) });
     this.actions.push(action);
+    if (action !== "MachineRetry") this.doorMove(t0, t); // the retry is part of the door's own AfterFix
+    this.tickets[id] = t;
     // A job the ticket no longer has, and that is still live, is cancelled in the same event.
     if (job0 !== null && t.job_id !== job0.id) {
       const j = this.job(job0.id);
@@ -414,6 +539,47 @@ class Ctx {
     this.trace.push({ spec: "Ticket", action, args: [], ticket: null, before, after: this.snap(null) });
     this.actions.push(action);
     return true;
+  }
+
+  // A Door action, on the rows as they are. Writes back the door and its count, and returns the state after it, from
+  // which the caller changes the rows of the proposal and the tickets. Null when its guard does not hold.
+  doorAction(action: DoorAction, ticket: TicketId | null, args: readonly DoorArg[], extra: Parameters<typeof doorAbstract>[2] = {}): D.DoorState | null {
+    const { k, s } = doorAbstract(this, this.e.ts, extra);
+    const s1 = callDoor(action, k, s, args);
+    if (s1 === null) return null;
+    const door = s1.door === "killed" ? "owner" : s1.door;
+    const tripped = door === "breaker" && this.factory.door !== "breaker";
+    if (door !== this.factory.door || s1.streak !== this.factory.door_streak) this.factory = { ...this.factory, door, door_streak: s1.streak };
+    this.trace.push({ spec: "Door", action, args, ticket });
+    this.actions.push(`Door.${action}`);
+    if (tripped) this.raise("doctor", "door", { reason: "breaker", ticket, parent: this.proposalOf(ticket!)!.parent });
+    return s1;
+  }
+
+  // The proposal a fix was made from.
+  proposalOf(ticket: TicketId): ProposalRow | undefined {
+    return Object.values(this.proposals).find((x) => x.ticket === ticket);
+  }
+
+  // The name of a ticket the door still watches: a fix until its step is done, or a ticket that had a proposal.
+  doorName(t: TicketRow): D.Ticket | null {
+    const own = this.proposalOf(t.id);
+    if (own !== undefined) return own.state === "approved" ? proposalName(own.id) : null;
+    return !t.archived && Object.values(this.proposals).some((x) => x.parent === t.id) ? ticketName(t.id) : null;
+  }
+
+  // What a Ticket action was to the door, in the same event: so the park that trips the breaker shuts the door.
+  private doorMove(t0: TicketRow, t: TicketRow): void {
+    const name = this.doorName(t0);
+    if (name === null) return;
+    const [was, is] = [doorPhase(t0), doorPhase(t)];
+    const move: readonly [DoorAction, ...DoorArg[]] | null =
+      was === "parked" ? (is === "working" ? ["OwnerApprove"] : healable(t0) && !healable(t) ? ["OwnerEdit"] : null)
+        : was !== "working" || is === "working" ? null
+          : is === "merged" ? ["Merge"] : t.phase === "hold" ? ["OwnerHold"] : ["Park", healable(t)];
+    if (move === null) return;
+    const [action, ...args] = move;
+    if (this.doorAction(action, t.id, [name, ...args]) === null) throw new Error(`door: ${action} on ${name} (T${t.id}) is not enabled`);
   }
 
   leaseAction(id: JobId, action: LeaseAction, runner: RunnerId | null = null, msg: L.Msg | null = null): boolean {
@@ -464,8 +630,9 @@ class Ctx {
       return { ...r, ci_since: ts, ci_red: redMain() };
     };
     switch (action) {
-      case "Approve": {
-        t = { ...t, approved_by: this.e.actor, approved_seq: this.e.seq };
+      case "Approve":
+      case "MachineRetry": {
+        if (action === "Approve") t = { ...t, approved_by: this.e.actor, approved_seq: this.e.seq };
         if (t0.pr === "closed") {
           t = {
             ...t, pr_number: null, head_sha: null, diff_fp: null, owner_reviews: null, observed_at: null,
@@ -536,7 +703,7 @@ class Ctx {
     return t;
   }
 
-  private newJob(t: TicketRow, kind: JobKind, cause: JobCause, x: Extra): TicketRow {
+  newJob(t: TicketRow, kind: JobKind, cause: JobCause, x: Extra): TicketRow {
     const id = this.next.job++;
     const c = this.cfg;
     const context: JobContext =
@@ -841,6 +1008,62 @@ function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, dif
   return { out: "fail", action: "ReviewEnvFail", outcome: null } as const; // a review that gave no verdict is the environment's
 }
 
+// A ticket as it is first written.
+function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq): TicketRow {
+  return {
+    id, title, body, lane, hard, spec_hash: specHash(title, body, lane, hard), version: 1, created_seq: seq, archived: false,
+    phase: "idle", phase_seq: seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
+    queued_seq: null, effect_id: null,
+    approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
+    max_work: 0, max_env: 0, work_used: 0, env_used: 0,
+    pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
+    owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
+    ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0,
+    pinned: false, merge_sha: null, merge_rec: null,
+  };
+}
+
+// The one step the door owes a proposal now: drop it, make it a ticket that is already building, or, once that
+// ticket has merged, act on the ticket it was for. Refused while it owes none.
+function fixStep(c: Ctx, x: ProposalRow): void {
+  const [name, parent] = [proposalName(x.id), c.ticket(x.parent)];
+  const end = (state: ProposalRow["state"], reason: ProposalReason | null = null) => void (c.proposals[x.id] = { ...x, state, reason });
+  const { s } = doorAbstract(c, c.e.ts);
+  if (c.doorAction("Drop", parent.id, [name]) !== null) {
+    end("dropped", x.answers.some((a) => !passed(a)) ? "veto" : s.failed[name] ? "timeout" : s.door !== "open" ? "door-closed" : "park-over");
+    return;
+  }
+  const id = c.next.ticket;
+  if (c.doorAction("ApproveFix", id, [name]) !== null) {
+    const { max_work, max_env } = c.cfg.budgets;
+    const born = T.Born(max_work, max_env, c.factory.halted);
+    need(born !== null);
+    c.next.ticket++;
+    const t = newTicket(id, x.title, x.body, DEFAULT_LANE, false, c.e.seq);
+    c.tickets[id] = c.newJob(
+      writeBack({ ...t, max_work, max_env, approved_by: "door", approved_seq: c.e.seq, pr_gen: 1, branch: `factory/T${id}-1` }, born), "build", "approve", {},
+    );
+    c.proposals[x.id] = { ...x, state: "approved", ticket: id };
+    return;
+  }
+  const after = c.doorAction("AfterFix", parent.id, [name]);
+  need(after !== null);
+  const now = after.phase[ticketName(parent.id)]!;
+  switch (now === s.phase[ticketName(parent.id)] ? "none" : now) { // unchanged: its owner acted, and may have it building again
+    case "working":
+      end("retried");
+      need(c.ticketAction(parent.id, "MachineRetry"));
+      return;
+    case "superseded":
+      end("superseded");
+      c.tickets[parent.id] = { ...parent, archived: true };
+      c.raise("doctor", `T${parent.id}`, { reason: "superseded", ticket: parent.id, fix: x.ticket });
+      return;
+    default:
+      end("lapsed", "park-over");
+  }
+}
+
 function apply(c: Ctx): void {
   const e = c.e;
   const settled: TicketId[] = [];
@@ -851,17 +1074,7 @@ function apply(c: Ctx): void {
       const { title, body, lane = DEFAULT_LANE, hard = false } = e.payload;
       need(typeof lane === "string" && LANE.test(lane) && typeof hard === "boolean", "invalid");
       need(openLanes(Object.values(c.runners)).has(lane));
-      c.tickets[id] = {
-        id, title, body, lane, hard, spec_hash: specHash(title, body, lane, hard), version: 1, created_seq: e.seq, archived: false,
-        phase: "idle", phase_seq: e.seq, park_reason: null, job_id: null, job_fresh: false, slot: false, slot_seq: null,
-        queued_seq: null, effect_id: null,
-        approved: false, approved_hash: null, approval_no: 0, approved_by: null, approved_seq: null,
-        max_work: 0, max_env: 0, work_used: 0, env_used: 0,
-        pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
-        owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
-        ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0,
-        pinned: false, merge_sha: null, merge_rec: null,
-      };
+      c.tickets[id] = newTicket(id, title, body, lane, hard, e.seq);
       return;
     }
     case "TicketEdited": {
@@ -876,6 +1089,8 @@ function apply(c: Ctx): void {
     case "Approved": {
       const t = c.ticket(e.payload.ticket);
       need(e.payload.spec_hash === t.spec_hash);
+      // Spec Door: `archived` is final for a fix. Approved again, it could run beside its parent's next one.
+      need(!(t.archived && c.proposalOf(t.id) !== undefined));
       c.tickets[t.id] = { ...t, max_work: c.cfg.budgets.max_work, max_env: c.cfg.budgets.max_env };
       need(c.ticketAction(t.id, "Approve"));
       settled.push(t.id);
@@ -903,7 +1118,13 @@ function apply(c: Ctx): void {
     case "TicketArchived": {
       const t = c.ticket(e.payload.ticket);
       need(REST_PHASES.has(t.phase) && !t.archived);
-      c.tickets[t.id] = { ...t, archived: true };
+      const name = c.doorName(t);
+      const fix = c.proposalOf(t.id);
+      // A live fix is over for good. One waiting for the code owner is stopped first: an approval on GitHub cannot merge it.
+      if (name !== null && fix !== undefined && t.phase === "owner") need(c.ticketAction(t.id, "Stop"));
+      if (name !== null) c.doorAction("OwnerArchive", t.id, [name]); // null: a parent that merged or waits for the code owner, with no claim to end
+      if (name !== null && fix !== undefined) c.proposals[fix.id] = { ...fix, state: "lapsed", reason: "archived" };
+      c.tickets[t.id] = { ...c.ticket(t.id), archived: true };
       return;
     }
     case "FaultAcked": {
@@ -951,6 +1172,43 @@ function apply(c: Ctx): void {
             : { ...r, limited: false, limited_since: null };
       return;
     }
+    // ------------------------------------------------ the doctor's door (#406)
+    case "DoorSet":
+      need(typeof e.payload.open === "boolean", "invalid");
+      need(c.doorAction(e.payload.open ? "Reopen" : "Close", null, []) !== null);
+      return;
+    case "FixProposed": {
+      const { runner, parent, park, title, body, then } = e.payload;
+      const line = (s: unknown, max: number) => typeof s === "string" && s.trim() !== "" && s.length <= max;
+      need(line(title, D.TITLE_MAX) && !/[\r\n]/.test(title) && line(body, D.BODY_MAX) && (then === "retry" || then === "supersede"), "invalid");
+      const t = c.ticket(parent);
+      const r = c.runners[runner];
+      need(r !== undefined, "invalid");
+      need(r.enabled && r.can.includes("propose") && fixRefusal(c, e.payload, e.ts) === null);
+      const id = c.next.proposal++;
+      need(c.doorAction("Propose", t.id, [ticketName(t.id), proposalName(id), then, runnerName(runner)], { parent, proposal: id }) !== null);
+      c.proposals[id] = {
+        id, parent, park_seq: park, parent_approval: t.approval_no, proposer: runner, proposed_at: e.ts, after_merge: then, title, body,
+        answers: [], state: "open", reason: null, ticket: null,
+      };
+      return;
+    }
+    case "FixChecked": {
+      const { proposal, runner, ...given } = e.payload;
+      const x = c.proposals[proposal];
+      const r = c.runners[runner];
+      need(x !== undefined && r !== undefined && QUESTIONS.every((q) => typeof given[q] === "boolean"), "invalid");
+      need(typeof given.note === "string" && given.note.length <= D.NOTE_MAX, "invalid");
+      need(r.enabled && c.doorAction(passed({ runner, ...given }) ? "CheckPass" : "CheckFail", x.parent, [proposalName(x.id), runnerName(runner)]) !== null);
+      c.proposals[x.id] = { ...x, answers: [...x.answers, { runner, ...given }] };
+      return;
+    }
+    case "FixStep": {
+      const x = c.proposals[e.payload.proposal];
+      need(x !== undefined, "invalid");
+      fixStep(c, x);
+      return;
+    }
     // ------------------------------------------------ runners and timers
     case "LeaseGranted": {
       const { job: jid, runner: rid, token, head_at_lease, main_sha } = e.payload;
@@ -992,12 +1250,7 @@ function apply(c: Ctx): void {
       // raised with the report that says so, so that no restart can lose it. Once per job:
       // a job's report is accepted once.
       if (result.leak === true) {
-        const id = c.next.fault++;
-        c.faults[id] = {
-          id, class: "token-leak", subject: `J${j.id}`, detail: { job: j.id, ticket: t.id, runner: e.payload.runner },
-          raised_seq: e.seq, acked_seq: null, resolved_seq: null, notified_at: null, notify_count: 0, issue_number: null,
-        };
-        c.emit("Notify", null, { fault: id });
+        c.raise("token-leak", `J${j.id}`, { job: j.id, ticket: t.id, runner: e.payload.runner });
       }
       const pushed = m.action === "BuildPush" ? (result as BuildResult).pushed! : null;
       const matched = pushed !== null && o !== null && o.head_sha === pushed;
@@ -1053,9 +1306,7 @@ function apply(c: Ctx): void {
     case "FaultRaised": {
       const { class: cls, subject, detail } = e.payload;
       need(!Object.values(c.faults).some((f) => f.class === cls && f.subject === subject && f.resolved_seq === null));
-      const id = c.next.fault++;
-      c.faults[id] = { id, class: cls, subject, detail, raised_seq: e.seq, acked_seq: null, resolved_seq: null, notified_at: null, notify_count: 0, issue_number: null };
-      c.emit("Notify", null, { fault: id });
+      c.raise(cls, subject, detail);
       return;
     }
     case "FaultResolved": {
@@ -1166,7 +1417,7 @@ export function step(state: State, event: StepEvent): StepResult {
     apply(c);
   } catch (err) {
     if (!(err instanceof Rejected)) throw err;
-    return { state, rows: { factory: null, tickets: [], jobs: [], runners: [], faults: [] }, effects: [], actions: [], rejected: err.reason, trace: [] };
+    return { state, rows: { factory: null, tickets: [], jobs: [], runners: [], faults: [], proposals: [] }, effects: [], actions: [], rejected: err.reason, trace: [] };
   }
   // One status per ticket whose phase changed, with the review findings this event accepted.
   for (const t of Object.values(c.tickets)) {
@@ -1178,7 +1429,7 @@ export function step(state: State, event: StepEvent): StepResult {
   const changed = <V>(now: Record<number, V>, was: Readonly<Record<number, V>>): V[] =>
     Object.keys(now).map(Number).filter((k) => now[k] !== was[k]).map((k) => now[k]!);
   const next: State = {
-    ...state, factory: c.factory, tickets: c.tickets, jobs: c.jobs, runners: c.runners, faults: c.faults, next: c.next,
+    ...state, factory: c.factory, tickets: c.tickets, jobs: c.jobs, runners: c.runners, faults: c.faults, proposals: c.proposals, next: c.next,
   };
   return {
     state: next,
@@ -1188,6 +1439,7 @@ export function step(state: State, event: StepEvent): StepResult {
       jobs: changed(c.jobs, state.jobs),
       runners: changed(c.runners, state.runners),
       faults: changed(c.faults, state.faults),
+      proposals: changed(c.proposals, state.proposals),
     },
     effects: c.effects,
     actions: c.actions,

@@ -302,6 +302,18 @@ export class World {
     }, `runner:${j.runner_id}`);
   }
 
+  // Builds that fail until the work budget is spent: the ticket parks.
+  async exhaust(id: TicketId, runner = 1): Promise<void> {
+    while (this.ticket(id).phase === "build") {
+      await this.lease(id, runner);
+      const j = this.state.jobs[this.ticket(id).job_id!]!;
+      await this.send("JobReported", {
+        job: j.id, token: j.token!, runner, observation: null, diff: null,
+        result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false },
+      }, `runner:${runner}`);
+    }
+  }
+
   async ciPass(id: TicketId): Promise<void> {
     const t = this.ticket(id);
     await this.send("PrObserved", this.sync(id, { ci: { sha: t.head_sha!, state: "pass", runs: [id * 100] } }), "github");

@@ -2,12 +2,14 @@
 // them in, repeated events, and each runtime invariant.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
+import { DAY_MS, WINDOW_MS } from "../core/door.ts";
 import { step, type NewEffect, type State, type StepEvent } from "../core/step.ts";
 import { events, prng, type Rng } from "../core/test/events.ts";
-import { Run, fp, initial, reading, sha } from "../core/test/fixture.ts";
-import type { EffectKind, JobRow, TicketId, TicketRow } from "../core/types.ts";
+import { Run, fp, initial, reading, sha, withDoctor } from "../core/test/fixture.ts";
+import type { EffectKind, JobRow, ProposalRow, TicketId, TicketRow } from "../core/types.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
+import { DoorRun, OUTSIDE } from "./test/door.ts";
 import { SCHEMA, backed, dump, envOf, incoming, memory, opened, seeded } from "./test/harness.ts";
 
 const StoreRun = backed(Run);
@@ -16,7 +18,7 @@ test("init writes the schema and the factory row; load reads an empty factory", 
   const s = initial(0);
   const db = memory();
   init(db, SCHEMA, s.factory);
-  expect(load(db, envOf(s))).toEqual({ ...s, next: { ticket: 1, job: 1, effect: 1, fault: 1, runner: 1 } });
+  expect(load(db, envOf(s))).toEqual({ ...s, next: { ticket: 1, job: 1, effect: 1, fault: 1, runner: 1, proposal: 1 } });
 });
 
 test("a ticket giving up the slot is written before the one taking it, whatever their ids", () => {
@@ -144,7 +146,7 @@ describe("the runtime invariants", () => {
       tickets: { ...S.tickets, ...Object.fromEntries(tickets.map((t) => [t.id, t])) },
       jobs: { ...S.jobs, ...Object.fromEntries(jobs.map((j) => [j.id, j])) },
     };
-    return { before: o.before ?? S, after, tickets, jobs, effects: o.effects ?? [] };
+    return { before: o.before ?? S, after, tickets, jobs, effects: o.effects ?? [], ts: 0 };
   }
   const breach = (name: string, t: Transition) => INVARIANTS.find(([n]) => n === name)![1](t);
   const rec = { tested: true, reviewed: true, owner: true, approved: true };
@@ -154,7 +156,7 @@ describe("the runtime invariants", () => {
   test("are the list of design §13.4, and all hold on a legal transition", () => {
     expect(INVARIANTS.map(([n]) => n)).toEqual([
       "OneJob", "WorkNeedsApproval", "SlotShape", "FrontTested", "MergeRecorded", "MainGreen", "ReviewedMerge", "OwnerMerge",
-      "ApprovedMerge", "NoHaltBreach", "LeaseShape", "OneLiveHolder", "MergedStays",
+      "ApprovedMerge", "NoHaltBreach", "LeaseShape", "OneLiveHolder", "MergedStays", "DoorApproval", "MachineRetryOnce",
     ]);
     const legal = x([A, B], [JB]);
     for (const [, check] of INVARIANTS) expect(check(legal)).toBeNull();
@@ -210,6 +212,60 @@ describe("the runtime invariants", () => {
   ] as const)("%s holds on the nearest legal transition", (name, t) => {
     expect(breach(name, t)).toBeNull();
   });
+});
+
+describe("the runtime invariants of the door (#406), read from the rows alone", () => {
+  const run = new DoorRun();
+  opened.splice(opened.indexOf(run), 1);
+  const { parent, proposal, fix } = run.landed();
+  const landed = run.state;
+  run.step1(proposal);
+  // As `commit` sees each: the fix's birth, and its parent's retry.
+  const child = { ...landed.tickets[fix]!, phase: "build" as const };
+  const p = landed.proposals[proposal]!;
+  const birth = (over: { p?: Partial<ProposalRow>; t?: Partial<TicketRow>; f?: Partial<State["factory"]>; ts?: number; none?: true } = {}): Transition => {
+    const t = { ...child, ...over.t };
+    const { [fix]: _, ...tickets } = landed.tickets;
+    const proposals = over.none ? {} : { [p.id]: { ...p, ...over.p } };
+    return {
+      before: { ...landed, factory: { ...landed.factory, ...over.f }, tickets }, after: { ...landed, tickets: { ...tickets, [fix]: t }, proposals },
+      tickets: [t], jobs: [], effects: [], ts: over.ts ?? p.proposed_at + WINDOW_MS,
+    };
+  };
+  const retry = (over: { p?: Partial<ProposalRow>; was?: Partial<TicketRow>; fix?: Partial<TicketRow> } = {}): Transition => ({
+    before: { ...landed, tickets: { ...landed.tickets, [parent]: { ...landed.tickets[parent]!, ...over.was } } },
+    after: { ...run.state, tickets: { ...run.state.tickets, [fix]: { ...landed.tickets[fix]!, ...over.fix } }, proposals: { [p.id]: { ...run.state.proposals[p.id]!, ...over.p } } },
+    tickets: [run.state.tickets[parent]!], jobs: [], effects: [], ts: 0,
+  });
+  const breach = (name: string, x: Transition) => INVARIANTS.find(([n]) => n === name)![1](x);
+  const no = p.answers.map((a) => ({ ...a, within_ask: false }));
+
+  test("hold on the machine's two steps", () => {
+    expect(breach("DoorApproval", birth())).toBeNull();
+    expect(breach("DoorApproval", birth({ t: { phase: "idle" }, none: true }))).toBeNull(); // a ticket of the owner's
+    expect(breach("MachineRetryOnce", retry())).toBeNull();
+  });
+
+  test.each([
+    ["no proposal", birth({ none: true })],
+    ["other words", birth({ t: { body: "other" } })],
+    ["one pass", birth({ p: { answers: p.answers.slice(0, 1) } })],
+    ["one runner's pass twice", birth({ p: { answers: [p.answers[0]!, p.answers[0]!] } })],
+    ["an outside pass", birth({ p: { answers: [p.answers[0]!, { ...p.answers[1]!, runner: OUTSIDE }] } })],
+    ["the proposer's own pass", birth({ p: { proposer: p.answers[0]!.runner } })],
+    ["a veto beside two passes", birth({ p: { answers: [...p.answers, { ...no[0]!, runner: OUTSIDE }] } })],
+    ["an open window", birth({ ts: p.proposed_at + WINDOW_MS - 1 })],
+    ["a shut door", birth({ f: { door: "breaker" } })],
+    ["a halted factory", birth({ f: { halted: true, halt_reason: "owner" } })],
+  ])("DoorApproval: born with %s", (_, x) => expect(breach("DoorApproval", x)).toBe(fix));
+
+  test.each([
+    ["no fix", retry({ p: { state: "approved" } })],
+    ["a fix for an earlier approval", retry({ p: { parent_approval: 0 } })],
+    ["a fix that has not merged", retry({ fix: { phase: "parked" } })],
+    ["an archived ticket", retry({ was: { archived: true } })],
+    ["edited words", retry({ was: { approved_hash: null } })],
+  ])("MachineRetryOnce: retried with %s", (_, x) => expect(breach("MachineRetryOnce", x)).toBe(parent));
 });
 
 describe("rebuild against a log that step no longer agrees with", () => {
@@ -388,7 +444,7 @@ test("loadForEvent matches full load() for step and invariants on every random e
   let lagged = 0;
   for (let seed = 1; seed <= 10; seed++) {
     const g = prng(seed);
-    const start = initial(3);
+    const start = withDoctor(initial(3));
     const db = seeded(start);
     const env = envOf(start);
     const effectKinds = new Map<number, EffectKind>();
@@ -406,8 +462,8 @@ test("loadForEvent matches full load() for step and invariants on every random e
         const rBounded = step(bounded, e);
         const at = `seed ${seed} seq ${e.seq} ${e.kind}`;
         same([rBounded.rejected, rBounded.actions, rBounded.effects, rBounded.rows], [rFull.rejected, rFull.actions, rFull.effects, rFull.rows], at);
-        const tFull: Transition = { before: full, after: rFull.state, tickets: rFull.rows.tickets, jobs: rFull.rows.jobs, effects: rFull.effects };
-        const tBounded: Transition = { before: bounded, after: rBounded.state, tickets: rBounded.rows.tickets, jobs: rBounded.rows.jobs, effects: rBounded.effects };
+        const tFull: Transition = { before: full, after: rFull.state, tickets: rFull.rows.tickets, jobs: rFull.rows.jobs, effects: rFull.effects, ts: e.ts };
+        const tBounded: Transition = { before: bounded, after: rBounded.state, tickets: rBounded.rows.tickets, jobs: rBounded.rows.jobs, effects: rBounded.effects, ts: e.ts };
         same(INVARIANTS.map(([, inv]) => inv(tBounded)), INVARIANTS.map(([, inv]) => inv(tFull)), at);
         same(apply(db, env, inc), { seq: e.seq, actions: rFull.actions, rejected: rFull.rejected }, at);
         for (const ef of rFull.effects) effectKinds.set(ef.id, ef.kind);
@@ -418,7 +474,7 @@ test("loadForEvent matches full load() for step and invariants on every random e
       run.send("HistoryStarted", {
         archive: "a", export_prefix: "p", previous: { last_seq: 9, tickets: 9 },
         next: { ticket: 400 + seed, job: 600 + seed, effect: 800 + seed, fault: 200 + seed, token: 50 + seed },
-        runners: Object.values(start.runners).map((r) => ({ id: r.id, name: r.name, token_hash: String(r.id).repeat(64), enabled: true, limited: false, limited_since: null })),
+        runners: Object.values(start.runners).map((r) => ({ id: r.id, name: r.name, token_hash: String(r.id).repeat(64), enabled: true, limited: false, limited_since: null, can: r.can })),
       });
       expect(run.last!.rejected).toBeNull();
       run.send("Resumed", {});
@@ -477,6 +533,11 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
   db.exec(`${many(10000)} INSERT INTO jobs (${jc}, ticket_id) SELECT ${jc}, ? - i / 2 FROM jobs, n WHERE jobs.id = ?`, [top("tickets"), job.id]);
   db.exec(`${many(10000)} INSERT INTO events (seq, ts, kind, actor, ticket_id, job_id, payload, actions, config_hash)
     SELECT 100000 + i, 0, 'LeaseExpired', 'timer', ? - i / 2, ? - i, '{}', '[]', 'c' FROM n`, [top("tickets"), top("jobs")]);
+  // Finished proposals pile up too (#406), one of them for the live ticket.
+  db.exec(`${many(3000)} INSERT INTO proposals (parent, park_seq, parent_approval, proposer, proposed_at, after_merge, title, body, state, reason, ticket)
+    SELECT ? - i, 1, 1, 1, ?, 'retry', 't', 'b', CASE i % 2 WHEN 0 THEN 'dropped' ELSE 'retried' END, CASE i % 2 WHEN 0 THEN 'veto' END, CASE i % 2 WHEN 0 THEN NULL ELSE ? - i END FROM n`,
+  [top("tickets"), -2 * DAY_MS, top("tickets") - 3000]);
+  db.exec("INSERT INTO proposals (parent, park_seq, parent_approval, proposer, proposed_at, after_merge, title, body, state, reason) VALUES (?, 1, 1, 1, ?, 'retry', 't', 'b', 'dropped', 'veto')", [live, -2 * DAY_MS]);
   const t = run.ticket(live);
   const j = run.jobOf(live);
   const ofKind = (kind: string, payload: object, ticket_id: TicketId | null = null): Incoming =>
@@ -487,6 +548,8 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
     ofKind("JobReported", { job: j.id, token: j.token, runner: 1 }),
     ofKind("FaultAcked", { fault: 1 }),
     ofKind("MainObserved", { main_sha: sha("m9"), ci: "pass" }),
+    ofKind("FixProposed", { runner: 1, parent: old, park: 1, title: "x", body: "y", then: "retry" }),
+    ofKind("FixStep", { proposal: 7 }),
   ];
   const partial = new Set(db.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '% WHERE %'").map((r) => r.name as string));
   for (const e of cases) {
@@ -494,6 +557,8 @@ test("loadForEvent's queries read no table whole, and its rows do not grow with 
     const s = loadForEvent({ ...db, exec: (q, p = []) => (seen.push([q, p]), db.exec(q, p)) }, envOf(run.state), e);
     expect(Object.keys(s.tickets).length, e.kind).toBeLessThanOrEqual(15);
     expect(Object.keys(s.jobs).length, e.kind).toBeLessThanOrEqual(5);
+    expect(Object.values(s.proposals).map((x) => x.parent), e.kind).toContain(live);
+    expect(Object.keys(s.proposals).length, e.kind).toBeLessThanOrEqual(3);
     for (const [q, p] of seen) {
       for (const { detail } of db.exec(`EXPLAIN QUERY PLAN ${q}`, p)) {
         const scan = /^SCAN (\w+)(?: USING (?:COVERING )?INDEX (\w+))?/.exec(detail as string);

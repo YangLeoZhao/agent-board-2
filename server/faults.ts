@@ -262,6 +262,12 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
     ended: "ack",
   },
+  // Raised by `step` with the event that caused it (#406): the breaker shut the doctor's door, which only the
+  // owner opens again; or a merged fix closed a ticket in its owner's place, which he should know of.
+  doctor: {
+    raise: () => [],
+    ended: (f, v) => (f.detail.reason === "breaker" ? v.factory.door !== "breaker" : f.acked_seq !== null),
+  },
 };
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),

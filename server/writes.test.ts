@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 import { expect, test } from "vitest";
 import { UNLOGGED, type Table } from "./store.ts";
 
-const TABLES: readonly Table[] = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults"];
+const TABLES: readonly Table[] = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults", "proposals"];
 const SERVER = new URL(".", import.meta.url).pathname;
 
 // file: the start of the statement, as written. Each is `step`'s own write or a copy of whole rows.

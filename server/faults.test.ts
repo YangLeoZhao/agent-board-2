@@ -852,8 +852,10 @@ describe("faultEvents", () => {
       if (!m) throw new Error(`unexpected §3.12 fault table row: ${line}`);
       return m[1]!;
     });
-    expect(new Set(docClasses)).toEqual(new Set(FAULT_CLASSES));
-    expect(docClasses).toEqual([...FAULT_CLASSES]);
+    // The document gains nothing since the owner's rule of 2026-12-24 (#406): a class added after it is named here, and
+    // its meaning is the comment beside its condition in server/faults.ts.
+    const since = ["doctor"];
+    expect([...docClasses, ...since]).toEqual([...FAULT_CLASSES]);
   });
 
 });

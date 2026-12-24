@@ -6,15 +6,18 @@
 // - determinism: settle never finds two factory actions enabled (it throws).
 // - queue refinement: each Ticket action is a Queue action or changes nothing in Queue.
 // - a job parks with budget-env at exactly the event its ticket does.
+// - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
+//   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
 // It also checks the single-row invariants the schema enforces, and that every action is reached.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
+import * as D from "./door.ts";
 import * as Q from "./queue.ts";
-import { abstract, callLease, callTicket, factoryAbstract, leaseAbstract, type Applied, type State, type StepResult } from "./step.ts";
+import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, type Applied, type State, type StepResult } from "./step.ts";
 import * as T from "./ticket.ts";
 import { events, prng } from "./test/events.ts";
-import { Run, initial } from "./test/fixture.ts";
-import type { EffectKind, JobRow, TicketId, TicketRow } from "./types.ts";
+import { Run, initial, withDoctor } from "./test/fixture.ts";
+import type { EffectKind, JobRow, TicketId, TicketRow, Ts } from "./types.ts";
 
 const SEEDS = 100;
 const EVENTS = 1000;
@@ -62,7 +65,7 @@ function checkCommuting(before: State, r: StepResult): void {
         if (!isDeepStrictEqual(leaseOf(a.after.job), { st: "queued", gen: 0, tok: 0, holder: null })) fail("a new job is not Lease's Init", a.after.job);
         jobs.set(a.after.job.id, leaseOf(a.after.job));
       }
-    } else {
+    } else if (a.spec === "Lease") {
       const j0 = a.before.job!;
       if (!isDeepStrictEqual(jobs.get(j0.id), leaseOf(j0)) || a.before.factory.next_token !== next) fail(`${a.action}: the lease changed outside an action`, a);
       const { k, s, j } = leaseAbstract(j0, a.before.factory, a.runner, a.runnerBusy, a.runnerPaused, a.runnerCan);
@@ -77,9 +80,15 @@ function checkCommuting(before: State, r: StepResult): void {
   const end = r.state;
   if (end.factory.halted !== halted) fail("halted changed outside an action", r.actions);
   if (end.factory.next_token !== next) fail("next_token changed outside an action", r.actions);
+  const born = r.trace.flatMap((a) => (a.spec === "Door" && a.action === "ApproveFix" ? [a.ticket] : []));
   for (const t of Object.values(end.tickets)) {
     const k = known.get(t.id);
-    if (k === undefined) {
+    if (k === undefined && born.includes(t.id)) {
+      const { max_work, max_env } = end.config.budgets;
+      if (!isDeepStrictEqual(absOf(end, t), strip(T.Born(max_work, max_env, before.factory.halted)!))) fail(`T${t.id} was born in a state other than Born`, t);
+      if (!isDeepStrictEqual(leaseOf(end.jobs[t.job_id!]!), { st: "queued", gen: 0, tok: 0, holder: null })) fail("a new job is not Lease's Init", t);
+      jobs.set(t.job_id!, leaseOf(end.jobs[t.job_id!]!));
+    } else if (k === undefined) {
       if (!isDeepStrictEqual(absOf(end, t), strip(T.Init(0, 0)))) fail(`T${t.id} was created in a state other than Init`, t);
     } else if (!isDeepStrictEqual(absOf(end, t), k)) fail(`T${t.id}: the end state is not the actions' composition`, { k, end: absOf(end, t), actions: r.actions });
   }
@@ -116,7 +125,7 @@ function checkQueue(before: State, r: StepResult): void {
     if (isDeepStrictEqual(qProj(q0), qProj(q1))) continue;
     const t = String(a.ticket);
     // A new approval starts a new Queue ticket.
-    if (a.action === "Approve" && q1.st[t] === "work" && isDeepStrictEqual(q0.queue, q1.queue) && q0.holder === q1.holder) continue;
+    if ((a.action === "Approve" || a.action === "MachineRetry") && q1.st[t] === "work" && isDeepStrictEqual(q0.queue, q1.queue) && q0.holder === q1.holder) continue;
     const k = { ...K, tickets: Object.keys(q0.st) };
     const tries: [string, Q.QueueState | null][] = [
       ["Ready", Q.Ready(k, q0, t, q0.base[t]!)], ["Grant", Q.Grant(k, q0, t)], ["Update", Q.Update(k, q0, t)],
@@ -137,9 +146,49 @@ function checkBudgetEnv(before: State, r: StepResult): void {
     .filter((j) => j.park_reason === "budget-env" && before.jobs[j.id]?.state !== "parked")
     .map((j) => j.id);
   const byTicket = r.trace
-    .filter((a) => a.spec === "Ticket" && (a.action === "BuildEnvFail" || a.action === "ReviewEnvFail") && a.after.ticket!.phase === "parked")
-    .map((a) => a.before.ticket!.job_id!);
+    .flatMap((a) => (a.spec === "Ticket" && (a.action === "BuildEnvFail" || a.action === "ReviewEnvFail") && a.after.ticket!.phase === "parked" ? [a.before.ticket!.job_id!] : []));
   if (!isDeepStrictEqual(jobsParked.sort(), byTicket.sort())) fail("a job and its ticket parked with budget-env at different events", { jobsParked, byTicket, actions: r.actions });
+}
+
+// The Door state, less what no rule reads: whether a ticket not parked may heal, and all but its end of a parent
+// that was archived, which the door no longer watches (its server phase may move on, from `owner`).
+function doorProj(s: D.DoorState, st: State): unknown[] {
+  return Object.keys(s.phase).sort().map((t): unknown[] => {
+    const over = t.startsWith("T") && (st.tickets[Number(t.slice(1))]!.archived || s.phase[t] === "merged");
+    return over ? [t, "over", s.phase[t] === "superseded", s.fixes[t]] : [
+      t, s.phase[t], s.origin[t], s.parent[t], s.after[t], s.phase[t] === "parked" && s.healable[t], s.fixes[t], s.proposer[t], s.passes[t], s.failed[t], s.ripe[t], s.retries[t], s.by[t],
+    ];
+  }).concat([[s.used, s.systemic, s.door, s.streak]]);
+}
+
+function checkDoor(before: State, r: StepResult, was: Ts, ts: Ts): void {
+  // Time first, alone: the window closes, the limit passes, a day ends.
+  let clock = doorAbstract(before, was).s;
+  const { k: k0, s: now } = doorAbstract(before, ts);
+  for (const x of Object.keys(now.phase)) {
+    if (now.ripe[x] !== clock.ripe[x]) clock = D.Ripen(k0, clock, x) ?? fail(`${x}: ripe, and Ripen is not enabled`, clock);
+    if (now.failed[x] !== clock.failed[x]) clock = D.Expire(k0, clock, x) ?? fail(`${x}: failed, and Expire is not enabled`, clock);
+  }
+  if (now.used > clock.used || !isDeepStrictEqual(doorProj({ ...clock, used: now.used }, before), doorProj(now, before))) fail("time changed the door", { clock, now });
+  const made = r.trace.flatMap((a) => (a.spec === "Door" && a.action === "Propose" ? [a.args as string[]] : []))[0];
+  let { k, s } = doorAbstract(before, ts, made === undefined ? {} : { parent: Number(made[0]!.slice(1)), proposal: Number(made[1]!.slice(1)) });
+  for (const a of r.trace) if (a.spec === "Door") s = callDoor(a.action, k, s, a.args) ?? fail(`Door.${a.action}: not enabled on the state before`, { a, s });
+  const end = doorAbstract(r.state, ts).s;
+  // `systemic` is the factory's and the faults': the environment's to change.
+  const [want, got] = [doorProj({ ...s, systemic: end.systemic }, r.state), doorProj(end, r.state)];
+  if (!isDeepStrictEqual(got, want)) {
+    const [w, g] = [want, got].map((x, i, all) => x.filter((_, j) => !isDeepStrictEqual(x[j], all[1 - i]![j])));
+    fail(`the door is not the recorded actions' composition (${r.actions.join(", ")})`, { want: w, got: g });
+  }
+}
+
+// A refused FixStep: the door owes that proposal nothing. A step it wrongly refused would be owed for ever.
+function checkOwed(before: State, run: Run): void {
+  const e = run.sent!;
+  if (e.kind !== "FixStep") return;
+  const { k, s } = doorAbstract(before, e.ts);
+  const owed = (["Drop", "ApproveFix", "AfterFix"] as const).filter((a) => callDoor(a, k, s, [`P${e.payload.proposal}`]) !== null);
+  if (owed.length > 0) fail(`a FixStep was refused with ${owed.join(" and ")} enabled`, s);
 }
 
 function checkRows(r: StepResult): void {
@@ -190,29 +239,36 @@ const TICKET_ACTIONS = [
   "Approve", "Edit", "Stop", "Halt", "Resume", "OwnerApprove", "OwnerRevoke", "BuildPush", "BuildNoChange", "BuildFail",
   "BuildEnvFail", "BuildWorkflow", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "CIDone", "CiPass", "CiRetry", "CiBlame", "Baseline",
   "CiEnv", "CiAgain", "Unqueue", "NeedReview", "ToOwner", "FromOwner", "SlotGrant", "UpdateBranch", "UpdateError",
-  "RequestMerge", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
+  "RequestMerge", "MachineRetry", "PrClosed", "MergeOk", "MergeRefused", "MergeError", "OtherPush", "MainAdvances", "OtherClose", "OwnerLaneChange",
 ];
 const LEASE_ACTIONS = ["Lease", "Expire", "Cancel", "Deliver"];
+const DOOR_ACTIONS = [
+  "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Close", "Reopen", "Park", "Merge", "CheckPass", "CheckFail",
+  "Propose", "ApproveFix", "Drop", "AfterFix",
+].map((a) => `Door.${a}`);
 
 describe("step on random events", () => {
-  test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env`, () => {
+  test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env, the door`, () => {
     const seen = new Map<string, number>();
+    const ends = new Set<string>(); // how proposals ended
     let rejected = 0;
     let merged = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const g = prng(seed);
-      const run = new Run(initial(3));
+      const run = new Run(withDoctor(initial(3)));
       const effectKinds = new Map<number, EffectKind>();
       let n = 0;
       const fresh = () => String(seed * 1_000_000 + ++n);
       for (let i = 0; i < EVENTS; i++) {
         const before = run.state;
+        const was = run.ts;
         try {
           for (const send of events(run, g, effectKinds, fresh)) send();
           const r = run.last!;
           if (r.rejected !== null) {
             rejected++;
             if (run.state !== before) fail("a rejected event changed the state", r.rejected);
+            checkOwed(before, run);
             continue;
           }
           for (const e of r.effects) effectKinds.set(e.id, e.kind);
@@ -220,6 +276,8 @@ describe("step on random events", () => {
           checkCommuting(before, r);
           checkQueue(before, r);
           checkBudgetEnv(before, r);
+          checkDoor(before, r, was, run.ts);
+          for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
           checkRows(r);
         } catch (err) {
           throw new Error(`seed ${seed}, event ${i}: ${(err as Error).message}`);
@@ -228,7 +286,11 @@ describe("step on random events", () => {
       merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
     }
     console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${rejected}, tickets merged: ${merged}`);
-    const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS].filter((a) => !seen.has(a));
+    const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS, ...DOOR_ACTIONS].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
+    for (const then of ["retry", "supersede"]) {
+      const over = ["dropped veto", "dropped timeout", "dropped park-over", "dropped door-closed", "lapsed park-over", "lapsed archived", then === "retry" ? "retried null" : "superseded null"];
+      expect(over.filter((x) => !ends.has(`${then} ${x}`))).toEqual([]);
+    }
   }, 120_000);
 });

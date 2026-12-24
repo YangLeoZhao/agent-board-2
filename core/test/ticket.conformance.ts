@@ -157,7 +157,7 @@ const runConfig = (c: Config): Promise<Report> => {
       graph: c.graph,
       decode: c.decode,
       actions: table(c, T),
-      init: [T.Init(maxWork, maxEnv), ...(bool(c.cfg.get("Born")) ? [T.Born(maxWork, maxEnv)] : [])],
+      init: [T.Init(maxWork, maxEnv), ...(bool(c.cfg.get("Born")) ? [T.Born(maxWork, maxEnv, false)!] : [])],
       ignore: COUNTERS,
       // Wait is UNCHANGED vars, where the ticket is at rest or halted.
       stutter: ["Wait"],

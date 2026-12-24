@@ -45,6 +45,14 @@ describe("export and restore (issues #24, #192)", () => {
 
   test("a snapshot of whole rows restores into an empty database as data: every table, the id counters, the migrations", async () => {
     const w = await busy();
+    // And the doctor's proposal (#406), for a ticket that parked.
+    await w.send("Resumed", {});
+    await w.send("RunnerRegistered", { name: "doctor", token_hash: "d".repeat(64), can: ["propose"] });
+    await w.send("DoorSet", { open: true });
+    const t2 = await w.create();
+    await w.approve(t2);
+    await w.exhaust(t2);
+    await w.send("FixProposed", { runner: 2, parent: t2, park: w.ticket(t2).phase_seq, title: "Fix it", body: "how", then: "retry" }, "runner:2");
     const bucket = new MemoryBucket();
     const r = await exportSnapshot(w.db, bucket, w.clock.now(), 4);
     const m = JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest;

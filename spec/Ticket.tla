@@ -32,7 +32,7 @@ CONSTANTS
     MaxRevoke,   \* times the owner withdraws an approval on GitHub
     StrictBase,  \* GitHub refuses to merge a head that is behind main
     PinnedMerge, \* the merge call names the head SHA it was decided for
-    HaltGates,   \* a halted factory issues no merge call, branch update or machine retry
+    HaltGates,   \* a halted factory issues no merge call, branch update, machine retry or birth
     RetryGuard,  \* a machine retry needs an approval that is still current
     Born         \* the factory may create the ticket already approved
 ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxRetry, MaxEdit, MaxStop, MaxHalt,
@@ -61,7 +61,7 @@ VARIABLES
     nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
                 \* bounds on what humans, other people and the machine retry do
     mrec,       \* ghost: the facts at the moment of the merge
-    breach      \* ghost: a merge call, branch update or machine retry came while halted
+    breach      \* ghost: a merge call, branch update, machine retry or birth came while halted
 
 env  == <<pr, ci, ciRetried, upToDate, ownerLane, ownerOk>>
 cnt  == <<nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke>>
@@ -98,17 +98,21 @@ TypeOK ==
                  owner: BOOLEAN, approved: BOOLEAN]
 
 \* A ticket starts idle, or born approved: its first build is already running
-\* on an approval that is not a human's, so nApprove is 0.
+\* on an approval that is not a human's, so nApprove is 0. The factory may be
+\* halted before the ticket exists, and then none is born: a birth starts work.
 Init ==
     /\ \/ /\ phase = "idle" /\ job = "none" /\ jobFresh = FALSE
           /\ approved = FALSE /\ specOk = FALSE
+          /\ halted = FALSE
        \/ /\ Born
           /\ phase = "build" /\ job = "build" /\ jobFresh = TRUE
           /\ approved = TRUE /\ specOk = TRUE
+          /\ halted \in BOOLEAN /\ (HaltGates => ~halted)
+    /\ breach = halted
     /\ pr = "none" /\ ci = "none" /\ ciRetried = FALSE /\ upToDate = TRUE
     /\ ownerLane = FALSE /\ ownerOk = FALSE
     /\ revOk = FALSE /\ revAt = 0 /\ pinned = FALSE
-    /\ slot = FALSE /\ halted = FALSE /\ breach = FALSE
+    /\ slot = FALSE
     /\ work = 0 /\ envs = 0
     /\ nApprove = 0 /\ nRetry = 0 /\ nEdit = 0 /\ nStop = 0 /\ nHalt = 0
     /\ nPush = 0 /\ nAdvance = 0 /\ nClose = 0 /\ nRed = 0 /\ nRevoke = 0
@@ -469,6 +473,15 @@ MachineRetry ==
     /\ UNCHANGED <<approved, specOk, revAt, halted, nApprove, nEdit, nStop, nHalt,
                    nPush, nAdvance, nClose, nRed, nRevoke, mrec>>
 
+\* Negative control, put in MachineRetry's place by Ticket.renewing.cfg.
+RenewingRetry ==
+    /\ phase = "parked"
+    /\ nRetry < MaxRetry /\ nRetry' = nRetry + 1
+    /\ approved' = TRUE /\ specOk' = TRUE
+    /\ Restart
+    /\ UNCHANGED <<revAt, halted, nApprove, nEdit, nStop, nHalt, nPush, nAdvance,
+                   nClose, nRed, nRevoke, mrec, breach>>
+
 PrClosed ==
     /\ phase \in {"build", "ci", "review", "owner", "queued", "merge"}
     /\ pr = "closed"
@@ -598,13 +611,17 @@ MergeRecorded == (phase = "merged") <=> mrec.set
 \* the factory's own branch update.
 SlotShape == /\ phase \in {"merge", "merging"} => slot
              /\ slot => phase \in {"merge", "ci", "merging"}
-NoHaltBreach == ~breach  \* no merge call, branch update or machine retry starts while halted
+NoHaltBreach == ~breach  \* no merge call, branch update, machine retry or birth while halted
 
 \* Every run ends at rest, or halted by a human: no livelock, no deadlock.
 Settles == <>[](phase \in Rest \/ halted)
 MergedStays == [][phase = "merged" => phase' = "merged"]_vars
 \* Only SlotGrant can give a ticket the merge slot.
 SlotFromGrant == [][(~slot /\ slot') => (phase = "queued" /\ phase' = "merge")]_vars
+
+\* Once an edit or a stop ended an approval, only an owner's gives a new one: a
+\* machine retry never renews it.
+OnlyOwnerRenews == [][(~Current /\ Current') => nApprove' = nApprove + 1]_vars
 
 \* Reachability: TLC must find a state violating this (an owner-lane merge).
 NeverOwnerMerge == ~(mrec.set /\ ownerLane)

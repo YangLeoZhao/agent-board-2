@@ -25,6 +25,8 @@ CREATE TABLE factory (
   next_token    INTEGER NOT NULL DEFAULT 1,
   config_hash   TEXT NOT NULL,
   tick_at       INTEGER NOT NULL DEFAULT 0,
+  door          TEXT NOT NULL DEFAULT 'owner',
+  door_streak   INTEGER NOT NULL DEFAULT 0,
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
 );
 CREATE TRIGGER factory_halt_reason_insert BEFORE INSERT ON factory
@@ -39,6 +41,12 @@ CREATE TRIGGER factory_baseline_insert BEFORE INSERT ON factory
 CREATE TRIGGER factory_baseline_update BEFORE UPDATE OF baseline ON factory
   WHEN NEW.baseline NOT IN ('unknown', 'probing', 'green', 'red')
   BEGIN SELECT RAISE(ABORT, 'invalid factory.baseline'); END;
+CREATE TRIGGER factory_door_insert BEFORE INSERT ON factory
+  WHEN NEW.door NOT IN ('open', 'breaker', 'owner')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.door'); END;
+CREATE TRIGGER factory_door_update BEFORE UPDATE OF door ON factory
+  WHEN NEW.door NOT IN ('open', 'breaker', 'owner')
+  BEGIN SELECT RAISE(ABORT, 'invalid factory.door'); END;
 
 CREATE TABLE tickets (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -260,7 +268,7 @@ CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_kind_insert BEFORE INSERT ON events
-  WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')
+  WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet')
   BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END;
 CREATE TRIGGER events_rejected_insert BEFORE INSERT ON events
   WHEN NEW.rejected IS NOT NULL AND NEW.rejected NOT IN ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')
@@ -315,11 +323,54 @@ CREATE TABLE faults (
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
 CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
+
+-- The doctor's proposals (#406): core/types.ts ProposalRow, spec Door. Its text is never changed.
+CREATE TABLE proposals (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent          INTEGER NOT NULL REFERENCES tickets (id),
+  park_seq        INTEGER NOT NULL,
+  parent_approval INTEGER NOT NULL,
+  proposer        INTEGER NOT NULL REFERENCES runners (id),
+  proposed_at     INTEGER NOT NULL,
+  after_merge     TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  body            TEXT NOT NULL,
+  answers         TEXT NOT NULL DEFAULT '[]',
+  state           TEXT NOT NULL DEFAULT 'open',
+  reason          TEXT,
+  ticket          INTEGER REFERENCES tickets (id),
+  -- a fix is a ticket from its approval on, and no sooner
+  CHECK ((ticket IS NULL) = (state IN ('open', 'dropped'))),
+  CHECK ((reason IS NOT NULL) = (state IN ('dropped', 'lapsed')))
+);
+-- one proposal for a park, one unfinished fix for a ticket, one proposal for a fix
+CREATE UNIQUE INDEX one_per_park ON proposals (parent, park_seq);
+CREATE UNIQUE INDEX live_fix ON proposals (parent) WHERE state IN ('open', 'approved');
+CREATE UNIQUE INDEX fix_ticket ON proposals (ticket);
+CREATE INDEX proposed ON proposals (proposed_at);
+CREATE TRIGGER proposals_after_merge_insert BEFORE INSERT ON proposals
+  WHEN NEW.after_merge NOT IN ('retry', 'supersede')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.after_merge'); END;
+CREATE TRIGGER proposals_after_merge_update BEFORE UPDATE OF after_merge ON proposals
+  WHEN NEW.after_merge NOT IN ('retry', 'supersede')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.after_merge'); END;
+CREATE TRIGGER proposals_state_insert BEFORE INSERT ON proposals
+  WHEN NEW.state NOT IN ('open', 'approved', 'dropped', 'retried', 'superseded', 'lapsed')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.state'); END;
+CREATE TRIGGER proposals_state_update BEFORE UPDATE OF state ON proposals
+  WHEN NEW.state NOT IN ('open', 'approved', 'dropped', 'retried', 'superseded', 'lapsed')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.state'); END;
+CREATE TRIGGER proposals_reason_insert BEFORE INSERT ON proposals
+  WHEN NEW.reason IS NOT NULL AND NEW.reason NOT IN ('veto', 'timeout', 'park-over', 'door-closed', 'archived')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.reason'); END;
+CREATE TRIGGER proposals_reason_update BEFORE UPDATE OF reason ON proposals
+  WHEN NEW.reason IS NOT NULL AND NEW.reason NOT IN ('veto', 'timeout', 'park-over', 'door-closed', 'archived')
+  BEGIN SELECT RAISE(ABORT, 'invalid proposals.reason'); END;
 
 CREATE TABLE schema_migrations (
   version       INTEGER PRIMARY KEY,
