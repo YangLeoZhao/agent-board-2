@@ -105,7 +105,7 @@ function splitLine(line: string): { pattern: string; owners: string[] } | null {
     i++;
   }
   // GitHub CODEOWNERS does not support negation patterns.
-  if (pattern === "" || pattern.startsWith("!")) return null;
+  if (pattern === "") return null;
 
   const rest = trimmed.slice(i).trim();
   const owners: string[] = [];

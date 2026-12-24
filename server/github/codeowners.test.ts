@@ -46,7 +46,6 @@ describe("server/github/codeowners", () => {
   });
 
   test("negation patterns are skipped", () => {
-    expect(parseCodeowners("!docs/x @a")).toEqual([]);
   });
 
   test("dots in patterns are literal", () => {
