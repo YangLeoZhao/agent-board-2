@@ -107,6 +107,10 @@ export class SimGitHub implements GitHubPort {
   private tokSeq = 0;
 
   mainSha: Sha = simSha("main-0");
+  // Every value `mainSha` has had, in order (setMain), and what it was when each token was made (mintToken):
+  // the server makes a lease's token just before it grants the lease.
+  readonly mainHistory: Sha[] = [this.mainSha];
+  readonly mainAtToken = new Map<string, Sha>();
   mainCi: "pass" | "fail" | "pending" = "pass";
   readonly prs = new Map<number, SimPr>();
   readonly prByTicket = new Map<TicketId, number>();
@@ -161,6 +165,8 @@ export class SimGitHub implements GitHubPort {
   readonly compareCounts = { lagged: 0, refused: 0, emptyDiffs: 0, vouched: 0, unverified: 0, truncated: 0, updateKeptUnverified: 0 };
   // UpdateKept (#201): branch updates GitHub made that the adapter's decision answered `error`.
   readonly updatesAnsweredError: string[] = [];
+  // FreshBase (spec/Lease.tla): builds whose base was older than main when their lease was granted.
+  readonly staleBases: string[] = [];
   // ReadsBound: when each `main...head` was first refused. Past the settling window a refusal is a reading for ever.
   private readonly refusedSince = new Map<string, Ts>();
   readonly readsUnbounded: string[] = [];
@@ -411,7 +417,7 @@ export class SimGitHub implements GitHubPort {
     pr.state = "closed";
     pr.merged = true;
     pr.merge_sha = mergeSha;
-    this.mainSha = mergeSha;
+    this.setMain(mergeSha);
     this.mainCi = "pass";
     this.mergedTrees.push({
       pr_number: pr.pr_number,
@@ -532,7 +538,14 @@ export class SimGitHub implements GitHubPort {
 
   async mintToken(kind: JobKind): Promise<GitHubGrant> {
     this.maybeFail("mintToken");
-    return { token: `sim-gh-${kind}-${++this.tokSeq}`, expires: this.clock.now() + 3_600_000 };
+    const token = `sim-gh-${kind}-${++this.tokSeq}`;
+    this.mainAtToken.set(token, this.mainSha);
+    return { token, expires: this.clock.now() + 3_600_000 };
+  }
+
+  private setMain(sha: Sha): void {
+    this.mainSha = sha;
+    this.mainHistory.push(sha);
   }
 
   // ------------------------------------------------------------------ world mutations
@@ -607,7 +620,7 @@ export class SimGitHub implements GitHubPort {
   }
 
   advanceMain(ci: "pass" | "fail" | "pending" = "pass"): Sha {
-    this.mainSha = simSha(`main-${++this.mainSeq}`);
+    this.setMain(simSha(`main-${++this.mainSeq}`));
     this.mainCi = ci;
     return this.mainSha;
   }
@@ -676,7 +689,7 @@ export class SimGitHub implements GitHubPort {
     pr.state = "closed";
     pr.merged = true;
     pr.merge_sha = mergeSha;
-    this.mainSha = mergeSha;
+    this.setMain(mergeSha);
     this.mergedTrees.push({
       pr_number: pr.pr_number,
       ticket_id: pr.ticket_id,

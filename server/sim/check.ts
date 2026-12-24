@@ -123,6 +123,9 @@ export function checkStep(
   if (github.unexpected.length > 0) fail(seed, step, "UnexpectedCall", github.unexpected[0]!);
   if (github.readsUnbounded.length > 0) fail(seed, step, "ReadsBound", github.readsUnbounded[0]!);
   if (github.updatesAnsweredError.length > 0) fail(seed, step, "UpdateKept", github.updatesAnsweredError[0]!);
+  // FreshBase (spec/Lease.tla): only a first build's start and the main a conflict build merges. Other rebuilds
+  // and reviews start from the ticket's own head by design.
+  if (github.staleBases.length > 0) fail(seed, step, "FreshBase", github.staleBases[0]!);
 
   // EffectErrors: the server catches every error of an effect's attempt (effects.ts carryOut), so a bug
   // there would only look like GitHub failing. An attempt may fail only on a call the fake failed on

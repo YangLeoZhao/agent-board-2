@@ -132,6 +132,56 @@ describe("a build", () => {
     expect(show(w, w.result.pushed!, "src/a.ts")).toBe("resolved");
   }, T);
 
+  const BEHIND = /git's main is behind the one the lease names/;
+
+  test("a first build starts from the main it fetched, not the older one the lease names", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" } });
+    const fresh = w.commit("main", { "m.txt": "after the lease\n" });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([fresh]);
+    expect(w.log.filter((l) => BEHIND.test(l))).toEqual([]);
+  }, T);
+
+  test("a first build starts from the lease's main when git's main is behind it, and says so once", async () => {
+    const w = await world();
+    git(w.seed, "checkout", "-q", "-B", "ahead", w.main_sha);
+    const ahead = w.commit("ahead", { "m.txt": "not yet served as main\n" });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { main_sha: ahead });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([ahead]);
+    expect(w.log.filter((l) => BEHIND.test(l))).toEqual([`runner: J40: git's main is behind the one the lease names; using ${ahead}`]);
+  }, T);
+
+  test("a conflict build merges the main it fetched and names it in context.json", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    const main = w.commit("main", { "src/a.ts": "theirs\n" });
+    w.main_sha = main;
+    w.grant("build", { write: { "src/a.ts": "resolved\n" }, show: "job" },
+      { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
+    const fresh = w.commit("main", { "m.txt": "after the lease\n" });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([head, fresh]);
+    const job = JSON.parse(w.result.note!) as Record<string, string>;
+    expect(JSON.parse(job["context.json"]!)).toEqual({ cause: "conflict", main_sha: fresh, conflicts: [{ path: "src/a.ts", kind: "both modified" }] });
+  }, T);
+
+  test("a rebuild starts from the head at the lease, however main has moved", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    w.commit("main", { "m.txt": "after the lease\n" });
+    w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "build-failed" } });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([head]);
+  }, T);
+
   test("hands the agent conflict markers when main conflicts", async () => {
     const w = await world();
     const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
@@ -232,6 +282,7 @@ describe("a build", () => {
   test("opens the PR against the configured main", async () => {
     const w = await world();
     w.config((c) => void (c.repo.main = "trunk"));
+    git(w.origin, "update-ref", "refs/heads/trunk", w.main_sha);
     w.grant("build", { write: { "x.txt": "x\n" } });
     await w.run();
     expect(w.pulls.map((p) => p.base)).toEqual(["trunk"]);
@@ -495,6 +546,7 @@ describe("failed_step", () => {
     const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
     git(w.seed, "checkout", "-q", "--orphan", "unrelated");
     const main = w.commit("unrelated", { "src/a.ts": "no common history\n" });
+    git(w.origin, "update-ref", "refs/heads/main", main);
     w.grant("build", { write: { "x.txt": "x\n" } }, { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main } });
     await w.run();
     expect(w.result).toMatchObject({ pushed: null, failed_step: "clone" });

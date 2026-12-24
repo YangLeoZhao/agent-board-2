@@ -29,6 +29,7 @@ export class SimRunner {
   readonly zombies: ZombieGrant[] = [];
   lastReport: ReportRequest | null = null;
   private readonly granted = new Map<string, LeaseGrant>(); // every lease this runner was given, by job:token
+  private readonly fetched = new Map<string, Sha>(); // the main each lease's clone fetched, by job:token
   private readonly dead = new Set<string>(); // job:token of leases this runner knows have ended
   private readonly ended = new Set<string>(); // job:token of leases already ended on the server (reported or live=false)
   readonly violations: string[] = []; // NoStaleAccept breaches seen from here; world.ts fails the step
@@ -82,6 +83,8 @@ export class SimRunner {
     if (res === null || res.status === 204) return null;
     const grant = (await res.json()) as LeaseGrant;
     this.granted.set(`${grant.job}:${grant.token}`, grant);
+    // Taken at the grant, as the runner's clone does: main may still move during the build.
+    this.fetched.set(`${grant.job}:${grant.token}`, this.github.mainSha);
     this.active = grant;
     return grant;
   }
@@ -198,7 +201,7 @@ export class SimRunner {
       const existingPr = z.grant.inputs.pr_number;
       const ownerLane = this.rng.bool(0.25);
       this.github.runnerPush(z.grant.inputs.ticket.id, z.grant.inputs.branch, {
-        baseMainSha: z.grant.main_sha,
+        baseMainSha: this.baseOf(z.grant),
         ownerLane,
         existingPr,
       });
@@ -226,7 +229,22 @@ export class SimRunner {
     return false;
   }
 
+  // The main a build starts from (a first build) or merges (a conflict build): the one its clone fetched, as
+  // runner/job.ts does. FreshBase: never older than main when the lease's token was made. Any other rebuild
+  // starts from the ticket's own head, by design, and is not checked.
+  private baseOf(grant: LeaseGrant): Sha {
+    if (grant.inputs.pr_number !== null && grant.inputs.context.cause !== "conflict") return grant.main_sha;
+    const base = this.fetched.get(`${grant.job}:${grant.token}`)!;
+    const atGrant = this.github.mainAtToken.get(grant.github.token);
+    const history = this.github.mainHistory;
+    if (atGrant !== undefined && history.indexOf(base) < history.indexOf(atGrant)) {
+      this.github.staleBases.push(`J${grant.job} (token ${grant.token}) built on ${base}, older than main ${atGrant} at its grant`);
+    }
+    return base;
+  }
+
   private runBuild(grant: LeaseGrant, forceSuccess: boolean): BuildResult {
+    const base = this.baseOf(grant);
     if (this.noChangeTicket === grant.inputs.ticket.id && grant.inputs.pr_number !== null) {
       this.noChangeTicket = null;
       return { pushed: null, pr_number: null, failed_step: null, note: "no change", usage: null, leak: false };
@@ -260,7 +278,7 @@ export class SimRunner {
     }
     const ownerLane = !forceSuccess && this.rng.bool(0.25);
     const { pr_number, head_sha } = this.github.runnerPush(grant.inputs.ticket.id, grant.inputs.branch, {
-      baseMainSha: grant.main_sha,
+      baseMainSha: base,
       ownerLane,
       existingPr: grant.inputs.pr_number,
     });
