@@ -14,13 +14,16 @@
 // --report, 0 whatever was named. In GitHub Actions each finding is also an annotation, on its
 // file when it names one.
 //
-// The runs happen in temporary worktrees of HEAD, never in the checkout. What cannot be seen: a
-// test whose body the change wraps in `if (false)` or ends with an early `return` still runs and
-// passes, so neither the names of tests run nor the text search notices it.
+// The runs happen in temporary worktrees of HEAD, never in the checkout; a run removes what a dead
+// earlier run left. What cannot be seen: a test whose body the change wraps in `if (false)` or
+// ends with an early `return` still runs and passes, so neither the names of tests run nor the
+// text search notices it. A worktree's node_modules holds a link to each of the checkout's
+// packages: a file a test writes directly in node_modules stays in the worktree, but a write
+// inside an installed package reaches the checkout's (a copy of node_modules per run costs too much).
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseAst } from "vitest/node";
 
@@ -35,7 +38,7 @@ const USAGE = "usage: node scripts/old-tests.ts [--report] <base>";
 const OFF = new Set(["skip", "todo", "skipIf", "runIf", "fails"]);
 const API = new Set(["test", "it", "describe", "suite"]);
 const TIMEOUT_MS = 10 * 60 * 1000;
-const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
+const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const;
 
 // A run that could not be done: a one-line message and exit 2, apart from a finding's exit 1.
 class Broken extends Error {}
@@ -85,7 +88,7 @@ export function declared(messages: string): Set<string> {
   return out;
 }
 
-// Everything the script has made and must take away, also on SIGINT and SIGTERM.
+// Everything the script has made and must take away, also on SIGHUP, SIGINT and SIGTERM.
 const live: { tmp?: string | undefined; trees: string[]; child?: ChildProcess | undefined; stopped?: keyof typeof SIGNALS } = { trees: [] };
 
 function killChild(): void {
@@ -100,12 +103,36 @@ function cleanup(): void {
   live.tmp = undefined;
 }
 
-// A temporary worktree of HEAD with the checkout's node_modules linked in; its real path.
+// The worktrees and temporary directory of each dead earlier run, named by its process id; a run
+// still alive, or a worktree the script did not make, is left alone.
+function prune(): void {
+  for (const line of git("worktree", "list", "--porcelain").split("\n")) {
+    if (!line.startsWith("worktree ")) continue;
+    const path = line.slice("worktree ".length);
+    const pid = /^old-tests-(\d+)-\w{6}$/.exec(basename(dirname(path)))?.[1];
+    if (pid === undefined) continue;
+    try {
+      process.kill(Number(pid), 0);
+      continue;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    spawnSync("git", ["worktree", "remove", "--force", "--force", path], { env: GIT_ENV, stdio: "ignore" });
+    rmSync(dirname(path), { recursive: true, force: true });
+  }
+}
+
+// A temporary worktree of HEAD whose node_modules links to each of the checkout's packages and to
+// its .bin; its real path.
 function worktree(name: string): string {
   const dir = join(live.tmp!, name);
   git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", dir, "HEAD");
   live.trees.push(dir);
-  symlinkSync(resolve("node_modules"), join(dir, "node_modules"));
+  const modules = resolve("node_modules");
+  mkdirSync(join(dir, "node_modules"));
+  for (const entry of readdirSync(modules)) {
+    if (!entry.startsWith(".") || entry === ".bin") symlinkSync(join(modules, entry), join(dir, "node_modules", entry));
+  }
   return realpathSync(dir);
 }
 
@@ -172,7 +199,7 @@ const testName = (t: { fullName?: string; title: string }): string => t.fullName
 // ones, each new path compared with its old path.
 async function runTests(mergeBase: string, old: string[], modified: Pair[]): Promise<Finding[]> {
   const found: Finding[] = [];
-  live.tmp = realpathSync(mkdtempSync(join(tmpdir(), "old-tests-")));
+  live.tmp = realpathSync(mkdtempSync(join(tmpdir(), `old-tests-${process.pid}-`)));
   const oldTree = worktree("old");
   const toRun: string[] = [];
   for (const f of old) {
@@ -229,6 +256,7 @@ async function runTests(mergeBase: string, old: string[], modified: Pair[]): Pro
 
 async function check(report: boolean, base: string): Promise<number> {
   if (git("status", "--porcelain") !== "") throw new Broken("the checkout is not clean; commit or stash first");
+  prune();
   const mb = spawnSync("git", ["merge-base", base, "HEAD"], { encoding: "utf8", env: GIT_ENV });
   if (mb.status !== 0) throw new Broken(`no merge base of ${base} and HEAD${mb.stderr.trim() !== "" ? `: ${mb.stderr.trim().split("\n")[0]}` : ""}`);
   const mergeBase = mb.stdout.trim();
