@@ -6,13 +6,14 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body. The SQL, fresh-start
 // and import POSTs take a key and a JSON body too, but are not logged under the key.
-import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
+import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
+import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
@@ -210,10 +211,10 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
-// The same events give the merges in each of the window's 24 hours.
+// The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets).
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
-): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] } {
+): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[] } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
@@ -238,7 +239,24 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
-  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from) };
+  return {
+    window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
+    tickets: openTickets(db, now),
+  };
+}
+
+type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting };
+
+// Every ticket neither archived nor merged, by id, through the partial index `listed`: four fields each, picked by
+// name, `waiting` as GET /tickets gives it.
+function openTickets(db: Sql, now: Ts): OpenTicket[] {
+  const fr = factoryRow(db);
+  const seen = seenRunners(db, now);
+  const open = "id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged')";
+  return Object.values(byId<TicketRow>(db, "tickets", open)).map((t) => {
+    const { id, title, phase, waiting } = withWaiting(db, t, fr, seen);
+    return { id, title, phase, waiting };
+  });
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.
@@ -307,6 +325,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       commit: f.commit,
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
+      door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
       ...(exp === null ? {} : { export: exp }),
     });
   }
