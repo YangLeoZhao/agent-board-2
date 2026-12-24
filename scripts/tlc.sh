@@ -35,7 +35,7 @@ for cfg in spec/*.cfg; do
       prop=${expect#violates-temporal }
       [[ $code -ne 0 ]] &&
         grep -q 'Error: Temporal properties were violated\.' "$log" &&
-        [[ "$(awk '{sub(/\\\*.*/,"")} /^PROPERTY[[:space:]]/{for(i=2;i<=NF;i++) print $i; next} /^PROPERTIES([[:space:]]|$)/{f=1; for(i=2;i<=NF;i++) print $i; next} /^[A-Z]/{f=0} f{for(i=1;i<=NF;i++) print $i}' "$cfg")" == "$prop" ]]
+        [[ "$(awk '{sub(/\\\*.*/,""); for(i=1;i<=NF;i++) if($i=="PROPERTY"||$i=="PROPERTIES") f=1; else if($i~/^(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK)$/) f=0; else if(f) print $i}' "$cfg")" == "$prop" ]]
       ;;
     "violates-action "*) [[ $code -ne 0 ]] && grep -q "Action property ${expect#violates-action } is violated" "$log" ;;
     *) false ;;

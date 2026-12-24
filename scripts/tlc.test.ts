@@ -27,9 +27,12 @@ const PINNED: Pinned[] = readFileSync(join(ROOT, "scripts", "configs.pin"), "utf
 const ALL = PINNED.map((p) => p.name).sort();
 const hasProperties = (p: Pinned) => p.body.includes("PROPERTY") || p.body.includes("PROPERTIES");
 
-// Answers as the model checker does for the config's expect: line, or as $MODE says:
-// expected (as expected), pass (no error for all), other (a violation of Other for all),
-// notemporal (as expected, without the line saying temporal properties were checked).
+// Answers as the model checker does for the config's expect: line (no error found when there is
+// none), or as $MODE says: expected (as expected), pass (no error for all), other (a violation of
+// Other for all), notemporal (as expected, without the line saying temporal properties were
+// checked), silent (no output, exit 1), killed (no output, exit 137), codeonly (the right exit
+// code, no verdict), wrongcode (the right verdict, exit 1 for pass and 0 for a violation), temporal
+// (a temporal violation for all, exit 13), otheraction (a violation of action property Other).
 const JAVA = `#!/usr/bin/env bash
 cfg=
 while [[ $# -gt 1 ]]; do
@@ -38,31 +41,55 @@ while [[ $# -gt 1 ]]; do
 done
 echo "$cfg $1" >> "$CALLS"
 expect=$(sed -n '1s/^\\\\\\* expect: //p' "$cfg")
-[[ $MODE == notemporal ]] || echo 'Checking temporal properties for the complete state space'
+[[ -n $expect ]] || expect=pass
 case $MODE in
+  silent) exit 1 ;;
+  killed) exit 137 ;;
   pass) expect=pass ;;
   other) expect='violates Other' ;;
 esac
+[[ $MODE == notemporal ]] || echo 'Checking temporal properties for the complete state space'
 case $expect in
-  pass) echo 'Model checking completed. No error has been found.'; exit 0 ;;
-  "violates "*) echo "Error: Invariant \${expect#violates } is violated." ;;
-  "violates-temporal "*) echo 'Error: Temporal properties were violated.' ;;
-  "violates-action "*) echo "Error: Action property \${expect#violates-action } is violated." ;;
-  *) echo "stand-in: no expect line in $cfg"; exit 3 ;;
+  pass) text='Model checking completed. No error has been found.'; code=0; right=0 ;;
+  "violates "*) text="Error: Invariant \${expect#violates } is violated."; code=12; right=12 ;;
+  "violates-temporal "*) text='Error: Temporal properties were violated.'; code=12; right=13 ;;
+  "violates-action "*) text="Error: Action property \${expect#violates-action } is violated."; code=12; right=13 ;;
 esac
-exit 12
+case $MODE in
+  codeonly) text=; code=$right ;;
+  wrongcode) [[ $code -eq 0 ]] && code=1 || code=0 ;;
+  temporal) text='Error: Temporal properties were violated.'; code=13 ;;
+  otheraction) text='Error: Action property Other is violated.'; code=13 ;;
+esac
+[[ -n $text ]] && echo "$text"
+exit $code
 `;
 
-type Mode = "expected" | "pass" | "other" | "notemporal";
+type Mode =
+  | "expected"
+  | "pass"
+  | "other"
+  | "notemporal"
+  | "silent"
+  | "killed"
+  | "codeonly"
+  | "wrongcode"
+  | "temporal"
+  | "otheraction";
 
-function scratch(configs = true): string {
+// A scratch copy of the repository's scripts/tlc.sh with every spec/*.cfg, none, or the given ones.
+function scratch(configs: boolean | Record<string, string> = true): string {
   const dir = tempDir("tlc-sh-");
   mkdirSync(join(dir, "scripts"));
   mkdirSync(join(dir, "spec"));
   mkdirSync(join(dir, "bin"));
   copyFileSync(join(ROOT, "scripts", "tlc.sh"), join(dir, "scripts", "tlc.sh"));
-  for (const f of configs ? readdirSync(join(ROOT, "spec")).filter((f) => f.endsWith(".cfg")) : []) {
-    copyFileSync(join(ROOT, "spec", f), join(dir, "spec", f));
+  if (typeof configs === "object") {
+    for (const [name, text] of Object.entries(configs)) writeFileSync(join(dir, "spec", name), text);
+  } else {
+    for (const f of configs ? readdirSync(join(ROOT, "spec")).filter((f) => f.endsWith(".cfg")) : []) {
+      copyFileSync(join(ROOT, "spec", f), join(dir, "spec", f));
+    }
   }
   writeFileSync(join(dir, "bin", "java"), JAVA);
   chmodSync(join(dir, "bin", "java"), 0o755);
@@ -175,5 +202,69 @@ describe("scripts/tlc.sh with a stand-in java", { timeout: 120_000 }, () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain("no spec/*.cfg ran");
     expect(r.calls).toEqual([]);
+  });
+  test.each<[Mode, string]>([
+    ["silent", "no output, exit 1"],
+    ["killed", "no output, exit 137"],
+    ["codeonly", "the right exit code without a verdict"],
+    ["wrongcode", "the right verdict with the wrong exit code"],
+    ["otheraction", "a violation of an action property no config expects"],
+  ])("%s (%s): every config fails", (mode) => {
+    const r = run(scratch(), mode);
+    expect(r.status).toBe(1);
+    expect(r.fail).toEqual(ALL);
+    expect(r.ok).toEqual([]);
+  });
+
+  test("a temporal violation for every config: only the temporal controls are ok", () => {
+    const r = run(scratch(), "temporal");
+    expect(r.status).toBe(1);
+    const temporal = PINNED.filter((p) => p.expect.startsWith("violates-temporal ")).map((p) => p.name).sort();
+    expect(temporal.length).toBeGreaterThan(0);
+    expect(r.ok).toEqual(temporal);
+    expect(r.fail).toEqual(ALL.filter((n) => !temporal.includes(n)));
+  });
+
+  test("a config without its expect: line fails, though the model checker finds no error", () => {
+    const dir = scratch();
+    const file = join(dir, "spec", "Queue.noslot.cfg");
+    const text = readFileSync(file, "utf8");
+    const stripped = text.replace(/^\\\* expect: .*\n/, "");
+    expect(stripped).not.toBe(text);
+    writeFileSync(file, stripped);
+    const r = run(dir, "expected");
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain("spec/Queue.noslot.cfg spec/Queue.tla");
+    expect(r.fail).toEqual(["Queue.noslot"]);
+    expect(r.ok).toEqual(ALL.filter((n) => n !== "Queue.noslot"));
+  });
+
+  // Before T188 the script read the properties line by line, with PROPERTY at the start of a line:
+  // it missed B in the first two shapes, so B failing was ok for A, and found none when indented.
+  test.each<[string, 0 | 1, string]>([
+    ["PROPERTY A, then an indented PROPERTY B", 1, "PROPERTY A\n  PROPERTY B\n"],
+    ["PROPERTY A, then B", 1, "PROPERTY A\nB\n"],
+    ["PROPERTY A B", 1, "PROPERTY A B\n"],
+    ["an indented PROPERTY A, then an indented INVARIANT I", 0, "  PROPERTY A\n\tINVARIANT I\n"],
+  ])("a temporal control for property A with %s: exit %i", (_, status, props) => {
+    const cfg = `\\* expect: violates-temporal A\nSPECIFICATION Spec\n${props}`;
+    const r = run(scratch({ "Queue.temporal.cfg": cfg }), "expected");
+    expect(r.calls).toEqual(["spec/Queue.temporal.cfg spec/Queue.tla"]);
+    expect(r.status, r.out).toBe(status);
+    expect(status === 0 ? r.ok : r.fail).toEqual(["Queue.temporal"]);
+  });
+
+  test("a config skipped after the model checker ran is missing from the configs run", () => {
+    const dir = scratch();
+    const script = join(dir, "scripts", "tlc.sh");
+    const text = readFileSync(script, "utf8");
+    const skipping = text.replace(/^(\s*)case \$expect in$/m, "$1[[ $$cfg == spec/Queue.noslot.cfg ]] && continue\n$&");
+    expect(skipping).not.toBe(text);
+    writeFileSync(script, skipping);
+    const keyed = join(dir, "keyed");
+    writeFileSync(keyed, PINNED.map((p) => p.path).join("\n") + "\n");
+    const r = run(dir, "expected", keyed);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("the configs run differ from the keyed spec/*.cfg");
   });
 });
