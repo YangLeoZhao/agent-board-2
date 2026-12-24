@@ -118,6 +118,19 @@ ${extra}test("${mark}", () => {
 `,
     );
   }
+  // Unit tests under server/ and scripts/ outside the simulation and end-to-end directories.
+  for (const [file, mark] of [["server/unit.test.ts", "test:server"], ["scripts/unit.test.ts", "test:scripts"]] as const) {
+    writeFileSync(
+      join(repo, file),
+      `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+test("${mark}", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "${mark}\\n");
+  expect(1).toBe(1);
+});
+`,
+    );
+  }
   writeFileSync(join(repo, "data.json"), "{}\n");
   writeFileSync(join(repo, "runner", "helper.ts"), "export const h = 1;\n");
   for (const name of [
@@ -147,10 +160,10 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
 
 const NOT_RUN_HERE = "test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them";
 
-function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
+function runTestSh(repo: string, args: string[], extraEnv: Record<string, string> = {}) {
   const marker = join(repo, "markers.log");
   if (existsSync(marker)) rmSync(marker);
-  const res = spawnSync("bash", ["scripts/test.sh", "--changed", ...args], {
+  const res = spawnSync("bash", ["scripts/test.sh", ...args], {
     cwd: repo,
     encoding: "utf8",
     env: { ...GIT_ENV, MARKER_FILE: marker, ...extraEnv },
@@ -159,6 +172,15 @@ function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, 
     ? readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)
     : [];
   return { ...res, markers };
+}
+
+function runChanged(repo: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
+  return runTestSh(repo, ["--changed", ...args], extraEnv);
+}
+
+/** `scripts/test.sh` with no argument: the full check, as CI runs it. */
+function runAll(repo: string) {
+  return runTestSh(repo, []);
 }
 
 describe("scripts/test.sh --changed", () => {
@@ -193,7 +215,7 @@ test("new", () => {
     writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain("test.sh: reduced (1 files)");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
@@ -203,12 +225,21 @@ test("new", () => {
     expect(r.markers.filter((m) => m.startsWith("sim:") || m.startsWith("e2e:"))).toEqual([]);
   }, 30_000);
 
+  test("the reduced fallback still runs the unit tests under server/ and scripts/", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.markers).toContain("test:server");
+    expect(r.markers).toContain("test:scripts");
+  }, 30_000);
+
   test("a deleted .ts file falls back to full mode", () => {
     const repo = makeScratchRepo();
     rmSync(join(repo, "src", "b.ts"));
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain("test.sh: reduced (1 files)");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
@@ -220,7 +251,7 @@ test("new", () => {
     git(repo, "mv", "src/b.ts", "src/b2.ts");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: full (1 files)");
+    expect(r.stdout).toContain("test.sh: reduced (1 files)");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
@@ -344,7 +375,7 @@ test("new", () => {
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = 3;\n");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: full (1 files, no related tests)");
+    expect(r.stdout).toContain("test.sh: reduced (1 files, no related tests)");
     expect(r.stdout).not.toContain("test.sh: related");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
@@ -407,4 +438,51 @@ exec "${realGit}" "$@"
       expect(r.stdout).not.toContain("nothing to run");
     }
   }, 30_000);
+});
+
+describe("scripts/test.sh full check", () => {
+  test("with no argument runs every test, the simulation's aggregate check, and the lima guard", () => {
+    const repo = makeScratchRepo();
+    const r = runAll(repo);
+    expect(r.status).toBe(0);
+    for (const mark of [
+      "full:text-budget",
+      "full:aggregate",
+      "sim:one",
+      "sim:two",
+      "e2e:e",
+      "test:a",
+      "test:server",
+      "test:scripts",
+      "lima:lima:runner.test.ts",
+    ]) {
+      expect(r.markers, mark).toContain(mark);
+    }
+    expect(r.stdout).not.toContain(NOT_RUN_HERE);
+    expect(r.stdout).not.toContain("reduced");
+  }, 60_000);
+
+  test("a committed type error fails the fallback and the full check before any test runs", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
+    git(repo, "commit", "-q", "-am", "type error");
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    for (const [name, r] of [["--changed", runChanged(repo)], ["no argument", runAll(repo)]] as const) {
+      expect(r.status, name).not.toBe(0);
+      expect(r.markers, name).toEqual(["full:text-budget"]);
+    }
+  }, 60_000);
+
+  test("a committed failing test fails the fallback and the full check, and stops them there", () => {
+    const repo = makeScratchRepo();
+    const file = join(repo, "src", "b.test.ts");
+    writeFileSync(file, readFileSync(file, "utf8").replace("expect(2).toBe(2);", "expect(2).toBe(3);"));
+    git(repo, "commit", "-q", "-am", "failing test");
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    for (const [name, r] of [["--changed", runChanged(repo)], ["no argument", runAll(repo)]] as const) {
+      expect(r.status, name).not.toBe(0);
+      expect(r.markers, name).toContain("test:b");
+      expect(r.markers.filter((m) => m.startsWith("lima:lima:")), name).toEqual([]);
+    }
+  }, 60_000);
 });

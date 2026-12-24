@@ -94,9 +94,13 @@ run_changed() {
       skip_args=()
     fi
   done
+  local fallback=full
+  if [[ ${#skip_args[@]} -gt 0 ]]; then
+    fallback=reduced
+  fi
 
   if [[ $need_full -eq 1 ]]; then
-    echo "test.sh: full (${#changed[@]} files)"
+    echo "test.sh: $fallback (${#changed[@]} files)"
     run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
@@ -131,7 +135,7 @@ run_changed() {
     scripts/vitest-tmp.sh related --run "${related_args[@]}" >"$rel_out" 2>&1 || rel_status=$?
   fi
   if [[ $rel_status -eq 0 ]] && grep -q "No affected test files found" "$rel_out"; then
-    echo "test.sh: full (${#changed[@]} files, no related tests)"
+    echo "test.sh: $fallback (${#changed[@]} files, no related tests)"
     run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
