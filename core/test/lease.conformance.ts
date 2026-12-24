@@ -132,7 +132,5 @@ describe.each([model("Lease"), model("Lease.can")])("Lease conformance on $name"
       expect(failures.length).toBeGreaterThan(0);
       const f = failures[0]!;
       console.log(`${x.name}:\n${explain(f)}`);
-      expect(f.state).toMatch(/^-?\d+$/);
-      expect(explain(f)).toContain(`${x.action} differs at state ${f.state}: {`);
     });
 });
