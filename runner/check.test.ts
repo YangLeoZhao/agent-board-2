@@ -251,6 +251,19 @@ describe("checkOnce", () => {
     }
   }, T);
 
+  test("a probe's machine whose start hangs is ended at the probe's limit [local]", async () => {
+    const s = await stand({ exit: 1 });
+    const inner = s.d.sandboxes;
+    let made = 0;
+    let ended = false;
+    s.d.sandboxes = {
+      create: (signal) => (made++ === 0 ? inner.create() : new Promise((_, reject) => signal?.addEventListener("abort", () => ((ended = true), reject(new Error("limactl start failed")))))),
+    };
+    expect(await checkOnce({ ...s.d, probeMs: 300, teardownMs: 300 }, going().signal)).toBeNull();
+    expect(ended).toBe(true);
+    expect(s.w.log.filter((l) => l.includes("without waiting for it"))).toEqual([]);
+  }, T);
+
   test("a probe is ended at its own limit, and then says nothing of the account [local]", async () => {
     const s = await stand({ exit: 1 });
     const inner = s.d.sandboxes;
@@ -407,6 +420,29 @@ describe("checkOnce", () => {
     expect(s.w.proposals).toHaveLength(1); // still open, without this runner's pass
   }, T);
 
+  // The check's own limit takes the form away after it was read: the machine is slow to go, or the limit passes in the copy.
+  test.each(["destroy", "copyOut"] as const)("a no read just before the limit, with a %s that outlasts it, is never judged again: nothing is sent [local]", async (slow) => {
+    let sessions = 0;
+    const s = await stand({ job: { "check.json": form({ weakens_nothing: false }) } });
+    const inner = s.d.sandboxes;
+    s.d.sandboxes = {
+      create: async () => {
+        const box = await inner.create();
+        if (sessions++ > 0) return box;
+        const wait = () => waitFor(() => s.w.log.some((l) => l.includes(slow === "destroy" ? "without waiting for it" : "limit of")));
+        return Object.assign(Object.create(box) as Sandbox, slow === "destroy"
+          ? { destroy: () => wait().then(() => box.destroy()) }
+          : { copyOut: (...a: Parameters<Sandbox["copyOut"]>) => box.copyOut(...a).then(wait) });
+      },
+    };
+    expect(await checkOnce({ ...s.d, wallMs: 2_500, copyMs: 0, teardownMs: 200 }, going().signal)).toBeNull();
+    expect(readFileSync(join(s.seen, "args"), "utf8")).not.toBe(""); // the session ran
+    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() } }));
+    for (let i = 0; i < 2; i++) await checkOnce(s.d, going().signal);
+    expect(s.w.answers).toEqual([]);
+    expect(sessions).toBe(1);
+  }, T);
+
   test("the token's no, not delivered, is never judged again either [local]", async () => {
     const s = await stand({ job: { "check.json": TOKEN } });
     s.w.answerWith = [400];
@@ -480,6 +516,16 @@ describe("runOnce", () => {
     expect(s.w.calls).toEqual(["POST /runner/lease", "POST /runner/report"]);
     await runOnce(s.runner, stop.signal);
     expect(s.w.calls.slice(2)).toEqual(["POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/12/answer"]);
+  }, T);
+
+  // Its last word from the server was that it holds nothing: neither its config nor its version is known to be right.
+  test("no check follows a job whose lease was lost [local]", async () => {
+    const s = await stand({ job: { "check.json": form() } });
+    s.w.heartbeat = () => ({ live: false });
+    s.w.grant("build", { sleep_ms: 60_000 }, { heartbeat_s: 1 });
+    await runOnce(s.runner, going().signal);
+    expect(s.w.log.some((l) => l.includes("lease lost"))).toBe(true);
+    expect(s.w.calls).toEqual(["POST /runner/lease"]);
   }, T);
 
   test("its tries are remembered from one turn to the next [local]", async () => {

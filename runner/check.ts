@@ -104,8 +104,6 @@ export async function checkOnce(d: CheckDeps, stop: AbortSignal): Promise<"accou
       return ok === false ? "account" : null;
     }
     if (got === null) return null;
-    // This is the answer, delivered or not: another session could say yes where this one said no.
-    tries.set(x.id, TRIES);
     await send(d, x.id, got, stop);
   } catch (e) {
     d.log(`runner: check: ${e instanceof Error ? e.message : String(e)}`);
@@ -156,6 +154,9 @@ async function within<T>(ms: number, d: CheckDeps, stop: AbortSignal, work: (sig
 async function judge(d: CheckDeps, x: OpenProposal, n: number, token: string, ending: AbortSignal): Promise<Answers | "failed" | null> {
   const started = performance.now();
   const log = (l: string) => d.log(`runner: P${x.id}: ${l}`);
+  // Once a form is read it is this process's answer, whether or not it still gets out of here and is delivered:
+  // another session could say yes where this one said no.
+  const settled = () => void d.memory.tries.set(x.id, TRIES);
   const dir = join(d.workDir, `check-${x.id}-${n}`);
   const closed = new AbortController();
   const signal = AbortSignal.any([closed.signal, ending]);
@@ -189,12 +190,14 @@ async function judge(d: CheckDeps, x: OpenProposal, n: number, token: string, en
     // Before anything else is read from it, and however the session ended: a no is always safe to send.
     if (holdsToken(text ?? "", token) || holdsToken(JSON.stringify(outcome.result), token)) {
       log("the model token is in the session's output: a no is sent, without the session's words");
+      settled();
       return LEAK_VETO;
     }
+    const answers = outcome.ok && text !== null ? parseCheck(text) : null;
+    if (answers !== null) settled();
     if (signal.aborted) return null;
     // Of what the model wrote, nothing goes into the log: the summary alone, without the last lines of its output.
     if (!outcome.ok) return log(`nothing is sent: ${outcome.failure!.split("\n")[0]}`), "failed";
-    const answers = text === null ? null : parseCheck(text);
     if (answers === null) log("check.json is not a valid form, nothing is sent");
     return answers;
   } catch (e) {
