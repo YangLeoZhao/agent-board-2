@@ -427,3 +427,75 @@ test("the density strip: 96 bars under the box, each the share of the busiest qu
   expect(bars.length).toBe(96);
   expect([bars[0], bars[3], bars[5], bars[7], bars[95]]).toEqual(["0.000%", "100.000%", "50.000%", "18.000%", "0.000%"]);
 });
+
+// The health panel, last: the deployed commit against main, CI on main, the doctor, and the alarms.
+const healthRows = (b: Board) => [...b.document.querySelectorAll("section.panel.health > div.row")].map((r) => {
+  const value = r.querySelector("div")!;
+  return [r.querySelector("h3")!.textContent, [...value.childNodes].filter((n) => n.nodeName !== "P").map((n) => n.textContent).join(""),
+    [...value.querySelectorAll("p")].map((p) => p.textContent)];
+});
+const healthDrawn = (b: Board) => expect.poll(() => b.board.querySelector("section.health") !== null).toBe(true);
+const link = (b: Board) => b.document.querySelector("section.health a");
+
+test("a healthy factory: in sync, CI passing as recorded, no doctor yet, no alarm; the panel comes last under its heading", async () => {
+  const b = openBoard(reads());
+  await healthDrawn(b);
+  expect(healthRows(b)).toEqual([
+    ["Deployed", "aaaaaaa = main aaaaaaa", ["In sync"]],
+    ["Main CI", "Passing", ["as recorded 14:04"]],
+    ["Doctor", "Not built yet", []],
+    ["Alarms", "None", []],
+  ]);
+  const panel = b.document.querySelector("section.health")!;
+  expect(b.board.lastElementChild).toBe(panel);
+  expect(panel.previousElementSibling!.querySelector("h2")!.textContent).toBe("Health");
+  expect([...panel.querySelectorAll(".row:first-child span.sha")].map((s) => s.textContent)).toEqual(["aaaaaaa", "aaaaaaa"]);
+  expect([...panel.querySelectorAll(".ok")].map((e) => e.textContent)).toEqual(["In sync", "Passing", "None"]);
+  expect([panel.querySelectorAll(".bad").length, link(b)]).toEqual([0, null]);
+});
+
+test("a deploy behind main links to what is not deployed, and is not coral", async () => {
+  const b = openBoard(reads({}, [], OTHER));
+  await healthDrawn(b);
+  expect(healthRows(b)[0]).toEqual(["Deployed", "bbbbbbb ≠ main aaaaaaa", ["what is not deployed"]]);
+  const a = link(b)!;
+  expect([a.getAttribute("href"), a.getAttribute("rel")]).toEqual([`https://github.com/o/r/compare/${OTHER}...${MAIN}`, "noreferrer"]);
+  expect(b.document.querySelectorAll("section.health .bad").length).toBe(0);
+});
+
+test("an unknown deployed commit says so, and that what is not deployed is not known", async () => {
+  const b = openBoard(reads({}, [], null));
+  await healthDrawn(b);
+  expect(healthRows(b)[0]).toEqual(["Deployed", "unknown ≠ main aaaaaaa", ["Not known"]]);
+  expect(b.document.querySelectorAll("section.health span.sha").length).toBe(1);
+  expect(link(b)).toBeNull();
+});
+
+test("a repo that is not a plain owner/name gives no link", async () => {
+  const r = reads({}, [], OTHER);
+  const b = openBoard({ ...r, "/factory": { ...r["/factory"], repo: "javascript:a/b" } });
+  await healthDrawn(b);
+  expect(healthRows(b)[0]).toEqual(["Deployed", "bbbbbbb ≠ main aaaaaaa", ["Not known"]]);
+  expect(link(b)).toBeNull();
+});
+
+test("CI red on main is failing in coral; with no reading of main, there is no time", async () => {
+  const red = openBoard(reads({ baseline: "red" }));
+  await healthDrawn(red);
+  expect(healthRows(red)[1]).toEqual(["Main CI", "Failing", ["as recorded 14:04"]]);
+  expect([...red.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(["Failing"]);
+  const unseen = openBoard(reads({ main_seen_at: null, baseline: "probing" }));
+  await healthDrawn(unseen);
+  expect(healthRows(unseen)[1]).toEqual(["Main CI", "Unknown", []]);
+});
+
+test("two open faults: the alarms in coral, a line each, as text", async () => {
+  const b = openBoard(reads({}, [
+    { id: 7, class: "stuck", subject: "T73", resolved_seq: null, acked_seq: null },
+    { id: 8, class: "config-mismatch", subject: "<b>R1</b>", resolved_seq: null, acked_seq: null },
+  ]));
+  await healthDrawn(b);
+  expect(healthRows(b)[3]).toEqual(["Alarms", "2 open", ["stuck T73", "config-mismatch <b>R1</b>"]]);
+  expect([...b.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(["2 open"]);
+  expect(b.document.querySelector("section.health b")).toBeNull();
+});
