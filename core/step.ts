@@ -121,9 +121,10 @@ export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
 // Why `step` refused an owner command about a ticket, in the words of the owner's answer,
 // from the command and the ticket as it stood. It names a refusal; it decides none.
 // `lanes` are the open lanes as they stand (openLanes); a create is refused only for its lane.
-export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived";
+export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived" | "already";
 export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<Lane>): OwnerRefusal | null {
   if (e.kind === "TicketCreated") return "lane";
+  if (e.kind === "DoorSet") return "already"; // open, or shut by the owner
   if (t === null) return null;
   switch (e.kind) {
     case "TicketEdited": {

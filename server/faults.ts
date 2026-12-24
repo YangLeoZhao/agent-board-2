@@ -2,7 +2,7 @@
 // time: which faults to raise, which to resolve, and when an alert is due again.
 // The server turns them into FaultRaised and FaultResolved events (server/do.ts).
 import type {
-  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, RunnerId, RunnerRow, Seq, TicketId,
+  Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
 import { mayTake, needs } from "../core/step.ts";
@@ -36,6 +36,8 @@ export interface Tables {
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
   // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
   readonly unverifiedSince: (ticket: TicketId, since: Seq) => Ts | null;
+  // Why the doctor's proposal for this park of the ticket was dropped, if one was (#406).
+  readonly dropped?: (ticket: TicketId, park: Seq) => ProposalReason | null;
   // Failed build attempts of the ticket's current approval, for `parked` build-budget alerts (#251).
   readonly failedAttempts?: (ticket: TicketId) => readonly FailedAttempt[];
   // The latest BUILDS_FAILING_TICKETS tickets, newest first, that a failed job parked in a row, with no
@@ -97,6 +99,12 @@ const waiting = (phase: string, s: (t: Config["timers"]) => number): Condition =
   },
 });
 
+// What became of the doctor's one proposal for this park (#406), once the door will do no more for it.
+const doctorSaid = (t: TicketRow, v: Tables): string | null => {
+  const why = v.dropped?.(t.id, t.phase_seq) ?? null;
+  return why === "veto" ? "vetoed" : why === "timeout" ? "timed-out" : null;
+};
+
 export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   parked: {
     raise: (v) =>
@@ -108,11 +116,14 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
             const attempts = v.failedAttempts?.(t.id) ?? [];
             if (attempts.length > 0) detail.attempts = attemptsToJson(attempts);
           }
+          const doctor = doctorSaid(t, v);
+          if (doctor !== null) detail.doctor = doctor;
           return { subject: T(t.id), detail };
         }),
+    // It ends too when the doctor's proposal was dropped since, so that a fresh alert says a person is needed (as #201 does).
     ended: (f, v) => {
       const t = ticketOf(f, v);
-      return t?.phase !== "parked" || t.archived;
+      return t?.phase !== "parked" || t.archived || (f.detail.doctor ?? null) !== doctorSaid(t, v);
     },
   },
   halted: {
@@ -289,6 +300,19 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     return EXPORT_REFUSALS[f.detail.error as keyof typeof EXPORT_REFUSALS];
   }
   if (f.class === "builds-failing") return buildsFailingAction(f);
+  const t = (k: string) => (Number.isSafeInteger(f.detail[k]) ? `T${f.detail[k]}` : "T?");
+  if (f.class === "parked" && f.detail.doctor !== undefined) {
+    return `The doctor's fix for ${t("ticket")} ${f.detail.doctor === "vetoed" ? "was refused by a checker" : "did not get its two passes within 2 hours"}: ` +
+      "nothing more is tried for this park. Read it with `scripts/factory get proposals`.";
+  }
+  if (f.class === "doctor" && f.detail.reason === "breaker") {
+    return `The doctor's last two fixes parked, the second ${t("ticket")}, for ${t("parent")}: its door is shut, and nothing is proposed, approved or retried. ` +
+      "Read them with `scripts/factory get proposals`; then open it with `scripts/factory door open`.";
+  }
+  if (f.class === "doctor") {
+    return `The doctor's fix ${t("fix")} merged, and closed ${t("ticket")} in its place. That it merged does not show that it does all ${t("ticket")} asked: ` +
+      `compare them, and create a ticket for what is missing. \`scripts/factory ack ${f.id !== undefined ? f.id : "<fault>"}\` stops the reminders.`;
+  }
   if (f.class === "slow-query") {
     const cost = typeof f.detail.ms === "number" ? `took ${f.detail.ms} ms` : `read ${Number.isSafeInteger(f.detail.rows_read) ? f.detail.rows_read : "?"} rows`;
     const fid = f.id !== undefined ? String(f.id) : "<fault>";

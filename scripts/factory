@@ -17,6 +17,7 @@ const USAGE = `usage: scripts/factory <command>
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume      (a note may not start with --)
+  door <open|close>                   lets the doctor propose fixes for parked tickets, or not; get proposals
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256; [--can review,build:<lane>] (repeatable),
                                       or --can propose, or --can check: each alone in its key, and no jobs
@@ -48,6 +49,7 @@ const COMMANDS = {
   ack: (id) => ["POST", `faults/${id}/ack`, {}],
   halt: (...note) => ["POST", "factory/halt", note.length === 0 ? {} : { note: note.join(" ") }],
   resume: () => ["POST", "factory/resume", {}],
+  door: (to) => (to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }] : usage(`door open, or door close, not "${to}"`)),
   "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file), ...(flags.can.length === 0 ? {} : { can: flags.can }) }],
   "runner-disable": (id) => ["DELETE", `runners/${id}`],
 };

@@ -259,10 +259,10 @@ export function parkedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
   return failedBuildAttempts(db, ticket);
 }
 
-// Read all failed build attempts of a ticket's current approval from SQLite.
+// Read all failed build attempts of a ticket since its approval, or the machine's retry of it (#406), from SQLite.
 export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
   const approved = db.exec(
-    "SELECT seq FROM events WHERE ticket_id = ? AND kind = 'Approved' AND rejected IS NULL ORDER BY seq DESC LIMIT 1",
+    "SELECT seq FROM events WHERE ticket_id = ? AND (kind = 'Approved' OR (kind = 'FixStep' AND instr(actions, '\"MachineRetry\"') > 0)) AND rejected IS NULL ORDER BY seq DESC LIMIT 1",
     [ticket],
   )[0];
   const since = typeof approved?.seq === "number" ? approved.seq : 0;

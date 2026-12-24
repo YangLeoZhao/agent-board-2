@@ -65,7 +65,7 @@ function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations:
     const { door: _, door_streak: __, ...old } = initial().factory;
     init(db, schema, old as FactoryRow, migrations);
   }
-  return new Factory(
+  const f = new Factory(
     db,
     {
       schema,
@@ -78,6 +78,8 @@ function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations:
     },
     () => Promise.resolve(),
   );
+  if (!schema.includes("CREATE TABLE proposals")) f.nextAlarm = () => clock.now(); // that code read no proposals
+  return f;
 }
 
 describe("schema migrations (#136, #165, #166)", () => {

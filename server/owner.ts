@@ -7,7 +7,7 @@
 // its event, so a repeated key gets the first answer, whatever its body.
 import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -28,6 +28,7 @@ export interface OwnerAuth {
 // A runner not seen for this long is offline (design §3.6).
 export const ONLINE_MS = 120_000;
 export const EVENTS_PAGE = 500;
+export const PROPOSALS_PAGE = 50;
 // The merged tickets the list keeps, the latest by id: merged tickets are never archived by themselves.
 export const RECENT_MERGED = 10;
 
@@ -72,6 +73,9 @@ const COMMANDS: readonly Command[] = [
     build: (_, b) => ({ kind: "Halted", payload: { reason: "owner", note: (b.note ?? null) as string | null } }) },
   { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: none,
     build: () => ({ kind: "Resumed", payload: {} }) },
+  // The doctor's door (#406): the owner's switch, and the only way the breaker is reset.
+  { method: "POST", path: /^\/factory\/door$/, ticket: false, body: shaped({ open: flag }),
+    build: (_, b) => ({ kind: "DoorSet", payload: { open: b.open as boolean } }) },
   { method: "POST", path: /^\/faults\/([^/]+)\/ack$/, ticket: false, body: none,
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
@@ -88,7 +92,7 @@ function answer(db: Sql, seq: Seq): Response {
   const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
   if (e.rejected !== null) {
     const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
-    const why = event.kind === "TicketCreated" || stood !== null ? ownerRefusal(event, stood, openLanes(Object.values(byId<RunnerRow>(db, "runners")))) : null;
+    const why = event.kind === "TicketCreated" || event.kind === "DoorSet" || stood !== null ? ownerRefusal(event, stood, openLanes(Object.values(byId<RunnerRow>(db, "runners")))) : null;
     return json(409, { seq, rejected: e.rejected, why });
   }
   if (event.kind === "TicketCreated") return json(200, { seq, ticket: e.ticket_id });
@@ -174,7 +178,7 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const rows = db.exec(
     `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
-      CASE kind WHEN 'TicketCreated' THEN json_extract(payload, '$.title') END AS title,
+      CASE kind WHEN 'TicketCreated' THEN json_extract(payload, '$.title') WHEN 'FixStep' THEN json_extract(ticket_after, '$.title') END AS title,
       CASE WHEN kind = 'JobReported' THEN CASE
         WHEN json_type(payload, '$.result.pushed') IS NOT NULL THEN 'build'
         WHEN json_type(payload, '$.result.verdict') IS NOT NULL THEN 'review' END END AS job_kind,
@@ -290,6 +294,10 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   if (path === "/faults") {
     const open = query.get("open") === "1"; // the open ones only, through their index
     return json(200, { faults: Object.values(byId<FaultRow>(db, "faults", open ? "resolved_seq IS NULL" : "")).map((f) => ({ ...f, action: faultAction(f) })) });
+  }
+  // The doctor's latest proposals (#406), newest first, whole: their words are what a fix is built from.
+  if (path === "/proposals") {
+    return json(200, { proposals: Object.values(byId<ProposalRow>(db, "proposals", `id IN (SELECT id FROM proposals ORDER BY id DESC LIMIT ${PROPOSALS_PAGE})`)).reverse() });
   }
   if (path === "/metrics") return json(200, metricsNow(db, now, { models: f.x.env.config.models, prices: f.x.env.config.prices }));
   if (path === "/day") return json(200, dayNow(db, now, f.x.env.config.limits));

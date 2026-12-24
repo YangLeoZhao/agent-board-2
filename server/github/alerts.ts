@@ -30,6 +30,9 @@ export interface GitHubAlertsConfig {
 // included except `model-account`'s `note`, which is rendered separately as a quote.
 const STRUCTURED_KEYS: readonly string[] = [
   "ticket",
+  "parent",
+  "fix",
+  "doctor",
   "reason",
   "invariant",
   "event",
