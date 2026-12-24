@@ -189,10 +189,15 @@ describe("deploy.sh deploy commit wait and scripts/factory fresh-start text (#20
   const OLD_COMMIT = "1".repeat(40);
   const NEW_COMMIT = "2".repeat(40);
 
-  async function withFakeFactory(commits: readonly string[], fn: (url: string) => Promise<void> | void) {
+  async function withFakeFactory(commits: readonly string[], fn: (url: string) => Promise<void> | void, schemaVersion?: number) {
     const { createServer } = await import("node:http");
     let idx = 0;
     const server = createServer((req, res) => {
+      if (req.url === "/factory/sql" && req.method === "POST" && schemaVersion !== undefined) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ rows: [{ v: schemaVersion }] }));
+        return;
+      }
       if (req.url === "/factory") {
         const c = commits[Math.min(idx++, commits.length - 1)]!;
         res.writeHead(200, { "content-type": "application/json" });
@@ -268,7 +273,7 @@ echo "  ${url}"
   test("stops with a clear message when /factory never switches to the deployed commit", async () => {
     await withFakeFactory([OLD_COMMIT], async (url) => {
       const r = await runDeploy(url, { DEPLOY_WAIT_S: "0.15", DEPLOY_POLL_S: "0.03" });
-      expect(r.status).toBe(1);
+      expect(r.status).toBe(75);
       expect(r.stderr).toContain(`the object still runs ${OLD_COMMIT}; wait and read again, do not deploy twice`);
     });
   });
@@ -284,12 +289,35 @@ echo "  ${url}"
       const start = Date.now();
       const r = await runDeploy(`http://127.0.0.1:${port}`, { DEPLOY_WAIT_S: "0.2", DEPLOY_POLL_S: "0.05" });
       expect(Date.now() - start).toBeLessThan(3_000);
-      expect(r.status).toBe(1);
+      expect(r.status).toBe(75);
       expect(r.stderr).toContain("the object still runs unreachable; wait and read again, do not deploy twice");
     } finally {
       for (const s of sockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  test("refuses a checkout older than the database before wrangler, waits 600s by default, and goes on when the version cannot be read", async () => {
+    const { LATEST_MIGRATION } = await import("../../server/migrations.ts");
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { FACTORY_URL: url });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`database schema version is ${LATEST_MIGRATION + 1}, newer than this checkout's LATEST_MIGRATION (${LATEST_MIGRATION})`);
+      expect(r.stderr).toContain("nothing was deployed");
+      expect(r.wranglerArgs).toBe("");
+    }, LATEST_MIGRATION + 1);
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { FACTORY_URL: url, DEPLOY_WAIT_S: "" });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain(`waiting up to 600s for the object to run commit ${NEW_COMMIT}`);
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+    }, LATEST_MIGRATION);
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { FACTORY_URL: url });
+      expect(r.status).toBe(0);
+      expect(r.stdout + r.stderr).toContain("could not read the database's schema version");
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+    });
   });
 
   test("rejects non-numeric DEPLOY_WAIT_S or DEPLOY_POLL_S before deploying", async () => {
@@ -785,6 +813,8 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       const r = await runRollout(url);
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("step 6/9");
+      expect(r.stderr).toContain(NEW_COMMIT);
+      expect(r.stderr).toContain("scripts/deploy/deploy.sh rollout --by tester");
       expect(r.stderr).toContain("the factory remains halted");
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
