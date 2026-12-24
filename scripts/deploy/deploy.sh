@@ -19,6 +19,7 @@
 # Paired rollout: run `scripts/deploy/deploy.sh rollout [--commit <sha>] [--by <name>] [--install-by-hand]`.
 # It checks preconditions before changing anything, halts, waits for leased jobs, deploys the Worker,
 # installs or waits for every enabled runner, verifies commit/runners/faults/migrations, and resumes.
+# A key that may neither review nor build (runner-add --can propose or check) runs no commit: it is not waited for.
 # Step 7 also reinstalls the Devin adapter (install.sh --devin) and every runner installed by name
 # (install.sh --name N) where its service is installed.
 #
@@ -244,6 +245,9 @@ EOF
     call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
     devin_plist=${ROLLOUT_DEVIN_PLIST:-/Library/LaunchDaemons/com.agentboard2.devin.plist}
     launchd_dir=${ROLLOUT_LAUNCHD_DIR:-/Library/LaunchDaemons}
+    # JavaScript, for the node steps below: an enabled runner that takes jobs (takesJobs in core/step.ts).
+    # A server from before capabilities names none: each of its runners takes jobs.
+    takes_jobs='(r) => Boolean(r.enabled) && (r.can ?? ["review"]).some((c) => c === "review" || c.startsWith("build:"))'
     for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
@@ -362,7 +366,7 @@ EOF
         const commit = typeof body.commit === "string" ? body.commit : "";
         // Not halted, Worker and every enabled runner already on this commit: an earlier run got as
         // far as its resume (perhaps one that timed out). Verify only: no halt, no resume.
-        const enabled = (body.runners ?? []).filter((r) => Boolean(r.enabled));
+        const enabled = (body.runners ?? []).filter('"$takes_jobs"');
         const resumed = !f.halted && commit === want && enabled.every((r) => r.version === want && typeof r.last_seen_at === "number" && Date.now() - r.last_seen_at <= freshMs);
         process.stdout.write(`${haltedByUs}\t${commit}\t${resumed ? 1 : 0}`);
       })();
@@ -512,7 +516,7 @@ EOF
         const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) process.exit(2);
         const body = await res.json();
-        const enabled = (body.runners ?? []).filter((r) => Boolean(r.enabled));
+        const enabled = (body.runners ?? []).filter('"$takes_jobs"');
         const behind = enabled.filter((r) => r.version !== want);
         process.stdout.write(behind.length === 0 ? "ok" : behind.map((r) => `${r.name}(${r.version ?? "none"})`).join(", "));
       })().catch(() => process.exit(2));
@@ -567,7 +571,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
               });
               if (res.status === 200) {
                 const body = await res.json();
-                const enabled = (body.runners ?? []).filter((r) => Boolean(r.enabled));
+                const enabled = (body.runners ?? []).filter('"$takes_jobs"');
                 const behind = enabled.filter((r) => r.version !== want);
                 if (behind.length === 0) {
                   console.log(`deploy.sh: rollout step 7/9: all enabled runners report ${want}`);
@@ -621,7 +625,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         const f = fac.factory;
         if (fac.commit !== want) problems.push(`server commit is ${fac.commit ?? "unknown"}, expected ${want}`);
         const now = Date.now();
-        const enabled = (fac.runners ?? []).filter((r) => Boolean(r.enabled));
+        const enabled = (fac.runners ?? []).filter('"$takes_jobs"');
         for (const r of enabled) {
           if (r.version !== want) problems.push(`runner ${r.name} reports version ${r.version ?? "none"}, expected ${want}`);
           if (typeof r.last_seen_at !== "number" || now - r.last_seen_at > freshMs) {

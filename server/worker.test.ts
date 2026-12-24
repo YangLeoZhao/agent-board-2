@@ -156,3 +156,17 @@ test("paired-rollout handoff rehearsal: halt, drain, verify Worker commit, refus
   const okReport = { pushed: null, pr_number: null, failed_step: "clone", note: null, usage: null, leak: false };
   expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result: okReport })).body)).toEqual({ accepted: true });
 });
+
+test("the owner's page at /board is public, and its policy names the hashes of the style and script it served", async () => {
+  const res = await mf.dispatchFetch("http://factory/board");
+  const html = await res.text();
+  expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-store"]);
+  expect([res.headers.get("x-content-type-options"), res.headers.get("referrer-policy")]).toEqual(["nosniff", "no-referrer"]);
+  const hash = (text: string) => createHash("sha256").update(text).digest("base64");
+  const style = /<style>([^<]*)<\/style>/.exec(html)![1]!;
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
+  expect(res.headers.get("content-security-policy")).toBe([
+    "default-src 'none'", `script-src 'sha256-${hash(script)}'`, "connect-src 'self'", "font-src 'self'", "img-src data:",
+    `style-src 'sha256-${hash(style)}'`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "require-trusted-types-for 'script'",
+  ].join("; "));
+});

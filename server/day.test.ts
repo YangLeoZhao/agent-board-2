@@ -2,13 +2,13 @@
 // runner, times and outcome. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, expect, test } from "vitest";
 import type { BuildFailedStep, TicketId } from "../core/types.ts";
-import { mergesByHour, type DayEvent, type DayJob } from "./day.ts";
+import { mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { WINDOW_MS } from "./metrics.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { memory } from "./test/harness.ts";
-import { ENV, World } from "./test/world.ts";
+import { credentialHash, ENV, World } from "./test/world.ts";
 
 let auth: OwnerAuth;
 beforeAll(async () => {
@@ -20,7 +20,8 @@ async function get(w: World, path: string): Promise<unknown> {
   expect(res.status).toBe(200);
   return res.json();
 }
-const day = (w: World) => get(w, "/day") as Promise<{ window: { from: number; to: number }; jobs: DayJob[]; merges_by_hour: number[] }>;
+const day = (w: World) =>
+  get(w, "/day") as Promise<{ window: { from: number; to: number }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] }>;
 
 // A lease lasts as long as the test needs: no heartbeat is sent.
 const extend = (w: World) => w.db.exec("UPDATE jobs SET expires_at = expires_at + 7200000 WHERE state = 'leased'");
@@ -171,6 +172,47 @@ test("merges_by_hour counts the merges in each of the window's 24 hours, oldest 
   expect(m.counts.merged).toBe(r.merges_by_hour.reduce((a, b) => a + b, 0));
 });
 
+// Runner 1 builds across the window's start; runner 2 is disabled with no job; runner 3 is registered three hours
+// before now and has a review, a failed build and a running one. Each `send` moves the clock a second first.
+test("each runner's day: the jobs that ended, the busy time inside the window, and since when it could work", async () => {
+  const w = await new World().start(1);
+  await w.send("RunnerRegistered", { name: "off", token_hash: credentialHash(2) });
+  await w.send("RunnerDisabled", { runner: 2 });
+  const [across, reviewed, failed, running] = [await w.create(), await w.create(), await w.create(), await w.create()];
+  for (const t of [across, reviewed, failed, running]) await w.approve(t);
+  await w.lease(reviewed, 1);
+  await w.push(reviewed); // built before the window
+  await w.lease(across, 1);
+  const start = at(w, across, "LeaseGranted");
+  const from = start + 600_000; // the build began ten minutes before the window
+  const now = from + WINDOW_MS;
+  extend(w);
+  w.clock.t = from + 300_000 - 1_000;
+  await w.push(across); // and ended five minutes into it
+  w.clock.t = now - 3 * 3_600_000 - 1_000;
+  await w.send("RunnerRegistered", { name: "late", token_hash: credentialHash(3) });
+  await w.ciPass(reviewed);
+  await w.lease(reviewed, 3);
+  await w.review(reviewed);
+  await w.lease(failed, 3);
+  await fail(w, failed, "model");
+  await w.lease(running, 3);
+  w.clock.t = now;
+  w.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = 1", [now - 5_000]);
+  const r = await day(w);
+  expect(r.window).toEqual({ from, to: now });
+  const span = (t: TicketId) => at(w, t, "JobReported") - at(w, t, "LeaseGranted");
+  const card = { can: ["build:factory", "review"], enabled: true, limited: false, reviews: 0 };
+  expect(r.runners).toEqual([
+    { ...card, id: 1, name: "r1", last_seen_at: now - 5_000, online: true, since: from, builds: 1, failed: 0, build_ms: 300_000, review_ms: 0 },
+    {
+      ...card, id: 3, name: "late", last_seen_at: null, online: false, since: now - 3 * 3_600_000, builds: 1, reviews: 1, failed: 1,
+      build_ms: span(failed) + now - at(w, running, "LeaseGranted"), review_ms: span(reviewed),
+    },
+  ]);
+  expect(JSON.stringify(r)).not.toContain("token_hash");
+});
+
 // The same two reads by index as GET /metrics: the walk back by `seq` stops at the first event older than
 // the window, and the window's tickets' events are read through `ticket_events`, each lease's job by key.
 test("GET /day walks one page of events back to the window, with no SCAN of events, jobs or tickets", async () => {
@@ -191,7 +233,9 @@ test("GET /day walks one page of events back to the window, with no SCAN of even
   expect(r.jobs.map((j) => [j.ticket, j.outcome])).toEqual([[t, "running"]]);
   const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
   const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
-  expect([walks.length, timelines.length, seen.length]).toEqual([1, 1, 2]);
+  const registered = seen.filter(([q]) => /FROM events WHERE seq >= \? AND kind = 'RunnerRegistered'/.test(q));
+  const runners = seen.filter(([q]) => /FROM runners/.test(q));
+  expect([walks.length, timelines.length, registered.length, runners.length, seen.length]).toEqual([1, 1, 1, 1, 4]);
   const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
   expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d))).toEqual([]);
   expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);

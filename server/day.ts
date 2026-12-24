@@ -1,8 +1,8 @@
 // GET /day: every job of the last 24 hours, one entry per lease, with its runner, times and
 // outcome, for the owner's timeline per runner. Only the event log has them: a job that ends
 // loses its runner and lease time (core/step.ts). This is the pure part: the events of the
-// tickets with an event in the window in, one entry per lease out.
-import type { JobId, JobKind, RunnerId, Seq, TicketId, Ts } from "../core/types.ts";
+// tickets with an event in the window in, one entry per lease out; then each runner's sums of them.
+import type { JobId, JobKind, RunnerId, RunnerRow, Seq, TicketId, Ts } from "../core/types.ts";
 import { WINDOW_MS } from "./metrics.ts";
 
 // One event of a ticket's timeline, as the route reads it: an accepted one (its actions are not empty).
@@ -82,4 +82,48 @@ export function mergesByHour(events: readonly DayEvent[], from: Ts): number[] {
     if (e.ts >= from && e.actions.includes("MergeOk")) hours[Math.min(23, Math.floor((e.ts - from) / (WINDOW_MS / 24)))]! += 1;
   }
   return hours;
+}
+
+// A runner as GET /factory gives it, without its credential.
+export type DayRunnerRow = Pick<RunnerRow, "id" | "name" | "can" | "enabled" | "limited" | "last_seen_at">;
+
+// One runner's day: since when it could work in the window, the jobs that ended in it, and the time
+// spent on each kind inside it. `failed` counts the jobs whose work did not survive; a stopped job is the owner's.
+export interface DayRunner extends DayRunnerRow {
+  readonly online: boolean; // seen within the online span
+  readonly since: Ts;
+  readonly builds: number;
+  readonly reviews: number;
+  readonly failed: number;
+  readonly build_ms: number;
+  readonly review_ms: number;
+}
+
+const FAILED: readonly DayOutcome[] = ["failed", "timeout", "lost"];
+
+// Each runner's sums over `jobs` (dayJobs), in id order. `registered` is when each runner registered in the
+// window, by name; one not in it was there before, so its `since` is `from`. The factory keeps no record of
+// when a runner was offline, so an offline hour after `since` counts as available. A job that began before
+// the window is counted from `from`, a running one up to `to`. A disabled runner with no job is left out.
+export function dayRunners(
+  runners: readonly DayRunnerRow[], registered: ReadonlyMap<string, Ts>, jobs: readonly DayJob[],
+  window: { readonly from: Ts; readonly to: Ts }, online_ms: number,
+): DayRunner[] {
+  const { from, to } = window;
+  return [...runners].sort((a, b) => a.id - b.id).flatMap((r) => {
+    const own = jobs.filter((j) => j.runner === r.id);
+    if (!r.enabled && own.length === 0) return [];
+    const ended = (kind: JobKind) => own.filter((j) => j.kind === kind && j.end !== null).length;
+    const busy = (kind: JobKind) => own.filter((j) => j.kind === kind).reduce((ms, j) => ms + (j.end ?? to) - Math.max(j.start, from), 0);
+    return [{
+      id: r.id, name: r.name, can: r.can, enabled: r.enabled, limited: r.limited, last_seen_at: r.last_seen_at,
+      online: r.last_seen_at !== null && r.last_seen_at > to - online_ms,
+      since: Math.max(from, registered.get(r.name) ?? from),
+      builds: ended("build"),
+      reviews: ended("review"),
+      failed: own.filter((j) => FAILED.includes(j.outcome)).length,
+      build_ms: busy("build"),
+      review_ms: busy("review"),
+    }];
+  });
 }
