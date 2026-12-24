@@ -4,6 +4,7 @@
 #   \* expect: pass                        TLC finds no error
 #   \* expect: violates <Invariant>        TLC must find exactly that invariant violation
 #   \* expect: violates-temporal <Prop>    TLC must report temporal violation for that sole property
+#   \* expect: violates-action <Prop>      TLC must find a step that breaks exactly that [][A]_vars
 # A negative control that stops failing means a safeguard has become vacuous.
 # A cfg with PROPERTY/PROPERTIES must show TLC checked them on the complete state space.
 # Under scripts/keyed-run.sh ($KEYED_FILES), the configs run must be exactly the keyed spec/*.cfg.
@@ -37,10 +38,12 @@ for cfg in spec/*.cfg; do
         grep -q 'Error: Temporal properties were violated\.' "$log" &&
         [[ "$(awk '{sub(/\\\*.*/,"")} /^PROPERTY[[:space:]]/{for(i=2;i<=NF;i++) print $i; next} /^PROPERTIES([[:space:]]|$)/{f=1; for(i=2;i<=NF;i++) print $i; next} /^[A-Z]/{f=0} f{for(i=1;i<=NF;i++) print $i}' "$cfg")" == "$prop" ]]
       ;;
+    "violates-action "*) [[ $code -ne 0 ]] && grep -q "Action property ${expect#violates-action } is violated" "$log" ;;
     *) false ;;
   esac
   ok=$?
-  if [[ $ok -eq 0 ]] && grep -qE '^PROPERT(Y|IES)\b' "$cfg" &&
+  # A broken step ends the search at once, so only that control has no complete state space.
+  if [[ $ok -eq 0 && $expect != "violates-action "* ]] && grep -qE '^PROPERT(Y|IES)\b' "$cfg" &&
      ! grep -q 'temporal properties for the complete state space' "$log"; then ok=1; fi
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then

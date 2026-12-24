@@ -74,7 +74,7 @@ const WORK_PHASES: ReadonlySet<Phase> = new Set([
 
 const ANSWERED: ReadonlySet<string> = new Set(["MergePr", "UpdateBranch"]);
 
-const TABLES = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults"] as const;
+const TABLES = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults", "proposals"] as const;
 
 export function dumpTables(db: Sql): string {
   return JSON.stringify(TABLES.map((t) => db.exec(`SELECT * FROM ${t} ORDER BY rowid`)));
@@ -684,7 +684,7 @@ function checkBudget(seed: number, seq: number, a: Applied): void {
   const t = a.after.ticket!;
   const say = (what: string) => fail(seed, -1, "BudgetCharged",
     `event ${seq} ${a.action} on T${a.ticket} ${what}: work ${b.work_used}->${t.work_used}/${b.max_work}, env ${b.env_used}->${t.env_used}/${b.max_env}, phase ${b.phase}->${t.phase}`);
-  if (a.action === "Approve") {
+  if (a.action === "Approve" || a.action === "MachineRetry") {
     if (t.work_used !== 0 || t.env_used !== 0) say("did not start the budgets again");
     return;
   }
@@ -703,7 +703,7 @@ function checkBudget(seed: number, seq: number, a: Applied): void {
 // spec bounds it as someone else's push, so neither it nor conformance can see the factory's own update taken for one.
 function checkErrorCharged(seed: number, seq: number, e: Incoming, trace: readonly Applied[]): void {
   if (e.kind !== "BranchAnswered" || e.payload.outcome !== "updated") return;
-  const mine = trace.filter((a) => a.spec === "Ticket" && a.ticket === e.payload.ticket);
+  const mine = trace.filter((a): a is Extract<Applied, { spec: "Ticket" }> => a.spec === "Ticket" && a.ticket === e.payload.ticket);
   const b = mine[0]?.before;
   // As the new head replaces the errored one: CI may already have ended on it too, and that is charged by its own action.
   const t = (mine.find((a) => a.after.ticket!.ci !== "error") ?? mine.at(-1))?.after.ticket;

@@ -5,10 +5,12 @@
 // A transition that breaks an invariant or a constraint is rolled back. A
 // second transaction then records the event as rejected and feeds
 // InvariantViolated through `step`, which halts the factory.
+import { DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type {
-  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, RunnerRow, Seq, TicketId, TicketRow, Ts,
+  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, ProposalRow, RunnerRow, Seq, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
+import { QUESTIONS } from "../core/types.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
 import { ConstraintError, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 
@@ -30,7 +32,7 @@ export interface Answer {
 
 // ---------------------------------------------------------------- rows
 
-export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
+export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults" | "proposals";
 
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
@@ -41,6 +43,7 @@ const BOOL: Record<Table, readonly string[]> = {
   events: [],
   effects: [],
   faults: [],
+  proposals: [],
 };
 const JSON_COLS: Record<Table, readonly string[]> = {
   factory: [],
@@ -50,6 +53,7 @@ const JSON_COLS: Record<Table, readonly string[]> = {
   events: ["payload", "actions", "ticket_after"],
   effects: ["payload"],
   faults: ["detail"],
+  proposals: ["answers"],
 };
 function sets(cols: Record<Table, readonly string[]>): Record<Table, ReadonlySet<string>> {
   const out = {} as Record<Table, ReadonlySet<string>>;
@@ -97,6 +101,9 @@ export const UNSETTLED =
 // The partial index `working` (server/schema.sql), word for word.
 export const WORKING = "phase NOT IN ('idle', 'hold', 'parked', 'merged')";
 
+// The partial index `live_fix` (server/schema.sql), word for word: proposals being checked, or fixes unfinished.
+export const LIVE_FIX = "state IN ('open', 'approved')";
+
 export function byId<R extends { id: number }>(db: Sql, table: Table, where = "", params: readonly SqlValue[] = []): Record<number, R> {
   const rows = db.exec(`SELECT * FROM ${table}${where === "" ? "" : ` WHERE ${where}`}`, params).map((r) => decode<R>(table, r));
   return Object.fromEntries(rows.map((r) => [r.id, r]));
@@ -109,8 +116,8 @@ function nextIds(db: Sql): State["next"] {
   const at = (table: Table, kind: string) =>
     `MAX(${next(table)}, COALESCE((SELECT json_extract(payload, '$.next.${kind}') FROM first), 1)) AS ${kind}`;
   const r = db.exec(`WITH first AS (SELECT payload FROM events WHERE seq = 1 AND kind = 'HistoryStarted' AND rejected IS NULL)
-    SELECT ${at("tickets", "ticket")}, ${at("jobs", "job")}, ${at("effects", "effect")}, ${at("faults", "fault")}, ${next("runners")} AS runner`)[0]!;
-  return { ticket: r.ticket as number, job: r.job as number, effect: r.effect as number, fault: r.fault as number, runner: r.runner as number };
+    SELECT ${at("tickets", "ticket")}, ${at("jobs", "job")}, ${at("effects", "effect")}, ${at("faults", "fault")}, ${at("proposals", "proposal")}, ${next("runners")} AS runner`)[0]!;
+  return { ticket: r.ticket as number, job: r.job as number, effect: r.effect as number, fault: r.fault as number, runner: r.runner as number, proposal: r.proposal as number };
 }
 const nextSeq = (db: Sql): Seq => db.exec("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events")[0]!.n as number;
 
@@ -131,6 +138,7 @@ export function load(db: Sql, env: Env): State {
     jobs: byId(db, "jobs"),
     runners: byId(db, "runners"),
     faults: byId(db, "faults"),
+    proposals: byId(db, "proposals"),
     next: nextIds(db),
   };
 }
@@ -140,17 +148,28 @@ export function load(db: Sql, env: Env): State {
 // ticket at rest, held or parked, is read only when named), the tickets the event names
 // (by id, by its open PR, by its job), their live jobs and the event's, the pushed builds the stale
 // post-push guard reads (`isLaggingPushRead`: found through the ticket's own events, where every
-// lease of a job is filed), the open faults and the one it names. A list of ids is bound as one
+// lease of a job is filed), the open faults and the one it names; and what the door reads (#406): the live
+// proposals, those of the last 24 hours and the ones the event or a loaded ticket names, then for each every
+// proposal of its parent, that parent, and the fixes, at rest or not. A list of ids is bound as one
 // JSON parameter: a Durable Object binds at most 100. UNION ALL, as UNION would
 // sort by id and so read `jobs` whole.
 export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
   const p = e.payload as Record<string, unknown>;
   const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
-  const named = [e.ticket_id, num(p.ticket)].filter((id) => id !== null);
+  const named = [e.ticket_id, num(p.ticket), num(p.parent)].filter((id) => id !== null);
   const job = num(p.job);
   const tickets = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${WORKING}
     UNION ALL SELECT value FROM json_each(?) UNION ALL SELECT id FROM tickets WHERE pr = 'open' AND pr_number = ?
     UNION ALL SELECT ticket_id FROM jobs WHERE id = ?)`, [JSON.stringify(named), num(p.pr_number), job]);
+  const loaded = JSON.stringify(Object.keys(tickets).map(Number));
+  const next = nextIds(db);
+  // None was ever made: nothing to read, and an event costs what it did before the door.
+  const proposals = next.proposal === 1 ? {} : byId<ProposalRow>(db, "proposals", `parent IN (SELECT parent FROM proposals WHERE ${LIVE_FIX}
+    UNION ALL SELECT parent FROM proposals WHERE proposed_at > ? UNION ALL SELECT parent FROM proposals WHERE id = ?
+    UNION ALL SELECT parent FROM proposals WHERE ticket IN (SELECT value FROM json_each(?))
+    UNION ALL SELECT value FROM json_each(?))`, [e.ts - DAY_MS, num(p.proposal), loaded, loaded]);
+  const kin = Object.values(proposals).flatMap((x) => (x.ticket === null ? [x.parent] : [x.parent, x.ticket])).filter((id) => tickets[id] === undefined);
+  if (kin.length > 0) Object.assign(tickets, byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", [JSON.stringify(kin)]));
   const ts = Object.values(tickets);
   const referenced = [...ts.map((t) => t.job_id), job].filter((id) => id !== null);
   const lagging = ts.filter((t) => t.pr === "open" && t.observed_at === null).map((t) => t.id);
@@ -168,7 +187,8 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     jobs,
     runners: byId(db, "runners"),
     faults,
-    next: nextIds(db),
+    proposals,
+    next,
   };
 }
 
@@ -202,6 +222,7 @@ export interface Transition {
   readonly tickets: readonly TicketRow[];
   readonly jobs: readonly JobRow[];
   readonly effects: readonly NewEffect[];
+  readonly ts: Ts; // the event's
 }
 
 // An invariant names the ticket it finds broken, or null if it holds.
@@ -255,6 +276,26 @@ export const INVARIANTS: readonly Invariant[] = [
     j.state === "leased" && Object.values(x.after.jobs).some((k) => k.id !== j.id && k.state === "leased" && k.runner_id === j.runner_id),
   (j) => j.ticket_id)],
   ["MergedStays", (x) => find(x.tickets, (t) => x.before.tickets[t.id]?.phase === "merged" && t.phase !== "merged", (t) => t.id)],
+  // The owner's rule for the door (#406), read from the rows alone: a ticket is born at work only from a proposal of
+  // the same words, for a ticket of the owner's, with two passes from different runners that may review, neither
+  // the proposer, no veto, and its window closed; the door open and the factory running.
+  ["DoorApproval", (x) => find(x.tickets, (t) => {
+    if (x.before.tickets[t.id] !== undefined || t.phase === "idle") return false;
+    const ps = Object.values(x.after.proposals);
+    const p = ps.find((q) => q.ticket === t.id);
+    if (p === undefined || p.title !== t.title || p.body !== t.body || ps.some((q) => q.ticket === p.parent)) return true;
+    const passes = new Set(p.answers.map((a) => a.runner).filter((r) => r !== p.proposer && x.after.runners[r]?.can.includes("review")));
+    const { door, halted } = x.before.factory;
+    return passes.size < PASSES || p.answers.some((a) => QUESTIONS.some((q) => a[q] !== true)) || x.ts - p.proposed_at < WINDOW_MS || door !== "open" || halted;
+  }, (t) => t.id)],
+  // A parked ticket goes back to work without a new approval of its owner's only once for each, for a merged fix,
+  // and on the words that approval was for.
+  ["MachineRetryOnce", (x) => find(x.tickets, (t) => {
+    const was = x.before.tickets[t.id];
+    if (was?.phase !== "parked" || t.phase === "parked" || t.approval_no !== was.approval_no) return false;
+    const fixes = Object.values(x.after.proposals).filter((p) => p.parent === t.id && p.state === "retried" && p.parent_approval === t.approval_no);
+    return was.archived || was.approved_hash !== was.spec_hash || fixes.length !== 1 || x.after.tickets[fixes[0]!.ticket!]?.phase !== "merged";
+  }, (t) => t.id)],
 ];
 
 class Violation extends Error {
@@ -273,7 +314,7 @@ class Violation extends Error {
 function subject(e: Incoming, r: StepResult): TicketId | null {
   if (e.ticket_id !== null) return e.ticket_id;
   for (const a of r.trace) {
-    if (a.spec === "Lease") return r.state.jobs[a.job]!.ticket_id;
+    if (a.spec === "Lease") return r.state.jobs[a.job]!.ticket_id; // a Door action names its ticket, as a Ticket action does
     if (a.ticket !== null) return a.ticket;
   }
   return r.rows.tickets[0]?.id ?? null;
@@ -305,12 +346,14 @@ function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
   const r = step(before, { ...e, seq } as StepEvent);
   if (keep !== undefined && !keep(r, before)) throw new Unkept();
   const ticket = subject(e, r);
-  const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects };
+  const x: Transition = { before, after: r.state, tickets: r.rows.tickets, jobs: r.rows.jobs, effects: r.effects, ts: e.ts };
   for (const [name, breach] of INVARIANTS) {
     const t = breach(x);
     if (t !== null) throw new Violation(name, t);
   }
   try {
+    // A fix is born with its job, and each names the other: the keys are checked at the commit.
+    if (r.rows.proposals.some((p) => p.ticket !== null)) db.exec("PRAGMA defer_foreign_keys = ON");
     if (r.rows.factory !== null) upsert(db, "factory", r.rows.factory);
     for (const row of r.rows.runners) upsert(db, "runners", row);
     for (const row of r.rows.faults) upsert(db, "faults", row);
@@ -320,6 +363,7 @@ function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
     }
     // `one_slot` is checked at each statement: a ticket giving up the slot is written before one taking it.
     for (const row of [...r.rows.tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
+    for (const row of r.rows.proposals) upsert(db, "proposals", row); // after the tickets it names
     return record(db, e, seq, ticket, r, before.factory.config_hash);
   } catch (err) {
     if (err instanceof ConstraintError) throw new Violation("constraint", ticket);
@@ -526,13 +570,14 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
+      door: "owner", door_streak: 0, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {
       ts: e.ts, actor: e.actor, ticket_id: null, dedup: null, kind: "HistoryStarted",
       payload: {
         archive: e.archive, export_prefix: e.export_prefix, previous: { last_seq: was.last_seq, tickets: was.tickets },
-        next: { ticket: next.ticket, job: next.job, effect: next.effect, fault: next.fault, token: old.next_token },
+        next: { ticket: next.ticket, job: next.job, effect: next.effect, fault: next.fault, token: old.next_token, proposal: next.proposal },
         runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since, can }) => ({ id, name, token_hash, enabled, limited, limited_since, can })),
       },
     };

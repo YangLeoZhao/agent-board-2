@@ -1,6 +1,8 @@
 // Seeded random events for step, cut from core/step.random.test.ts so that the
 // store's random test (server/random.test.ts) drives the same sequences.
+import { DAY_MS, LIMIT_MS, WINDOW_MS } from "../door.ts";
 import type { EffectKind, JobRow, Observation, TicketRow } from "../types.ts";
+import { healable } from "../step.ts";
 import { type Run, fp, reading, sha } from "./fixture.ts";
 
 // mulberry32
@@ -37,13 +39,46 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
   if (active.length < 3 && tickets.length < 12) out.push([1, () => run.create(`t${fresh()}`, "body")]);
   const ci = () => g.weighted<"pending" | "pass" | "fail" | "error">([[2, "pending"], [5, "pass"], [2, "fail"], [0.5, "error"]]);
 
+  // The doctor and the checkers, where the run has their keys (withDoctor). Time jumps while a proposal waits.
+  const proposals = Object.values(s.proposals);
+  const live = proposals.filter((x) => x.state === "open" || x.state === "approved");
+  const claimed = new Set(live.map((x) => x.parent));
+  // Left alone more often than the rest, or no fix would ever merge with its parent still parked.
+  const calm = new Set(live.flatMap((x) => (x.ticket === null ? [x.parent] : [x.parent, x.ticket])));
+  const keys = (can: string) => Object.values(s.runners).filter((r) => r.can.includes(can)).map((r) => r.id);
+  const doctor = keys("propose")[0];
+  if (doctor !== undefined) {
+    if (live.some((x) => x.state === "open") && g.chance(0.06)) run.ts += g.pick([WINDOW_MS, WINDOW_MS, WINDOW_MS, LIMIT_MS]);
+    if (g.chance(0.02)) run.ts += DAY_MS / 2;
+    out.push([s.factory.door !== "open" ? 3 : live.some((x) => x.state === "open") ? 0.3 : 0.03, () => run.send("DoorSet", { open: s.factory.door !== "open" || g.chance(0.2) })]);
+    for (const t of tickets) {
+      if (tickets.length > 24 || t.phase !== "parked" || t.archived) continue;
+      const doer = g.chance(0.95) ? doctor : 1;
+      out.push([claimed.has(t.id) ? 0.1 : healable(t) ? 25 : 1, () => run.send("FixProposed", {
+        runner: doer, parent: t.id, park: g.chance(0.95) ? t.phase_seq : t.phase_seq - 1, title: `fix ${fresh()}`, body: "why, what, how", then: g.pick(["retry", "supersede"] as const),
+      })]);
+    }
+    for (const x of proposals) {
+      const yes = () => g.chance(0.98);
+      if (x.state === "open") {
+        const all = [...keys("review"), ...keys("check"), doctor];
+        const due = all.filter((r) => r !== doctor && !x.answers.some((a) => a.runner === r));
+        out.push([4, () => run.send("FixChecked", {
+          proposal: x.id, runner: g.pick(due.length > 0 && g.chance(0.8) ? due : all), note: "", addresses_failure: yes(), within_ask: yes(), weakens_nothing: yes(), small_enough: yes(),
+        })]);
+      }
+      out.push([live.includes(x) ? 3 : 0.02, () => run.send("FixStep", { proposal: x.id })]);
+    }
+  }
+
   for (const t of tickets) {
     const job = t.job_id === null ? null : s.jobs[t.job_id]!;
-    out.push([["idle", "hold", "parked"].includes(t.phase) ? 3 : 0.1, () => run.approve(t.id)]);
+    out.push([claimed.has(t.id) ? 0.03 : ["idle", "hold", "parked"].includes(t.phase) ? 3 : 0.1, () => run.approve(t.id)]);
     out.push([0.05, () => run.send("Approved", { ticket: t.id, spec_hash: "stale" })]);
-    out.push([0.2, () => run.send("TicketEdited", { ticket: t.id, version: g.chance(0.9) ? t.version : t.version - 1, title: t.title, body: `b${fresh()}` })]);
-    out.push([0.2, () => run.send("Stopped", { ticket: t.id })]);
-    out.push([0.03, () => run.send("TicketArchived", { ticket: t.id })]);
+    const rare = calm.has(t.id) ? 0.1 : 1;
+    out.push([0.2 * rare, () => run.send("TicketEdited", { ticket: t.id, version: g.chance(0.9) ? t.version : t.version - 1, title: t.title, body: `b${fresh()}` })]);
+    out.push([0.2 * rare, () => run.send("Stopped", { ticket: t.id })]);
+    out.push([calm.has(t.id) && t.phase === "merged" ? 0.5 : 0.03, () => run.send("TicketArchived", { ticket: t.id })]);
     if (job?.state === "queued") {
       out.push([4, () => run.send("LeaseGranted", {
         job: job.id, runner: 1 + g.int(3), token: g.chance(0.95) ? s.factory.next_token : s.factory.next_token + 1,
@@ -52,10 +87,10 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     }
     if (job?.state === "leased") {
       out.push([4, () => report(run, g, t, job, fresh)]);
-      out.push([0.5, () => run.send("LeaseExpired", { job: job.id, token: job.token! })]);
+      out.push([0.5 * rare, () => run.send("LeaseExpired", { job: job.id, token: job.token! })]);
       out.push([0.2, () => run.send("LeaseExpired", { job: job.id, token: job.token! + 1 })]);
     }
-    if (t.pr === "open" && t.effect_id === null) out.push([3, () => run.send("PrObserved", observe(run, g, t, fresh, ci))]);
+    if (t.pr === "open" && t.effect_id === null) out.push([claimed.has(t.id) ? 0.2 : 3, () => run.send("PrObserved", observe(run, g, t, fresh, ci))]);
     if (t.pr === "open" && t.effect_id !== null) out.push([0.1, () => run.send("PrObserved", reading(s, t))]);
     if (t.effect_id !== null) out.push([3, () => answer(run, g, t, effectKinds.get(t.effect_id!)!, fresh)]);
     if (t.ci === "pending" && t.head_sha !== null) {

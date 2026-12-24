@@ -1,5 +1,7 @@
 // Schema migrations (issue #136, #165, #166, design §8).
 import { describe, expect, test } from "vitest";
+import { initial } from "../core/test/fixture.ts";
+import type { FactoryRow } from "../core/types.ts";
 import { FAILED_JOB_PARK, BUILT } from "./diagnose.ts";
 import { Factory } from "./do.ts";
 import { dumpAll, exportSnapshot, restoreSnapshot } from "./export.ts";
@@ -15,13 +17,20 @@ import {
   type Migration,
 } from "./migrations.ts";
 import { ConstraintError } from "./sql.ts";
+import { init } from "./store.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V8_SCHEMA = SCHEMA.replace("  hard          INTEGER NOT NULL DEFAULT 0,\n", "");
+const V9_SCHEMA = SCHEMA
+  .replace("  door          TEXT NOT NULL DEFAULT 'owner',\n  door_streak   INTEGER NOT NULL DEFAULT 0,\n", "")
+  .replace(/CREATE TRIGGER factory_door_\w+ [\s\S]*?END;\n/g, "")
+  .replace(/-- The doctor's proposals[\s\S]*?(?=CREATE TABLE schema_migrations)/, "")
+  .replace(", 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet')", ")")
+  .replaceAll("'slow-query', 'doctor')", "'slow-query')");
+const V8_SCHEMA = V9_SCHEMA.replace("  hard          INTEGER NOT NULL DEFAULT 0,\n", "");
 const V7_SCHEMA = V8_SCHEMA
   .replace("  lane          TEXT NOT NULL DEFAULT 'factory',\n", "")
   .replace(`  version       TEXT,\n  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n`, "  version       TEXT\n");
@@ -51,6 +60,11 @@ const V2_SCHEMA = V3_SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
+  // The code of a schema before migration 10 wrote no door into the factory row.
+  if (!schema.includes("door_streak") && currentVersion(db) === 0 && db.exec("SELECT 1 FROM sqlite_master").length === 0) {
+    const { door: _, door_streak: __, ...old } = initial().factory;
+    init(db, schema, old as FactoryRow, migrations);
+  }
   return new Factory(
     db,
     {
@@ -114,7 +128,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
     const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
-      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted')";
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
     const nextSchema = SCHEMA
@@ -589,10 +603,30 @@ describe("schema migrations (#136, #165, #166)", () => {
     await makeFactory(db, V8_SCHEMA, MIGRATIONS.filter((m) => m.version <= 8)).start();
     db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('t', 'b', ?, 1, 1)", ["s".repeat(64)]);
 
-    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    await makeFactory(db, V9_SCHEMA, MIGRATIONS.filter((m) => m.version <= 9)).start();
     expect(currentVersion(db)).toBe(9);
-    expect(LATEST_MIGRATION).toBe(9);
     expect(db.exec("SELECT hard FROM tickets")).toEqual([{ hard: 0 }]);
+    verifySchema(db, V9_SCHEMA);
+  });
+
+  test("migration 10 upgrades a v9 database: the doctor's door is there, shut, with no proposal (#406)", async () => {
+    expect(V9_SCHEMA).not.toMatch(/door|proposals|doctor|Fix(Proposed|Checked|Step)|DoorSet/);
+    const db = memory();
+    await makeFactory(db, V9_SCHEMA, MIGRATIONS.filter((m) => m.version <= 9)).start();
+    db.exec("INSERT INTO runners (name, token_hash) VALUES ('mac', ?)", ["h".repeat(64)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase, park_reason, phase_seq) VALUES ('t', 'b', ?, 1, 'parked', 'budget-work', 1)", ["s".repeat(64)]);
+    const was = db.exec("SELECT * FROM tickets");
+
+    const f = makeFactory(db, SCHEMA, MIGRATIONS);
+    await f.start();
+    expect(currentVersion(db)).toBe(10);
+    expect(LATEST_MIGRATION).toBe(10);
     verifySchema(db, SCHEMA);
+    expect(db.exec("SELECT * FROM tickets")).toEqual(was);
+    expect(db.exec("SELECT door, door_streak FROM factory")).toEqual([{ door: "owner", door_streak: 0 }]);
+    expect(db.exec("SELECT * FROM proposals")).toEqual([]);
+    const e = { ts: 5, actor: "owner:leo", ticket_id: null, dedup: null } as const;
+    expect(await f.submit({ ...e, kind: "DoorSet", payload: { open: true } })).toMatchObject({ actions: ["Door.Reopen"], rejected: null });
+    expect(db.exec("SELECT door FROM factory")).toEqual([{ door: "open" }]);
   });
 });
