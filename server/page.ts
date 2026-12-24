@@ -1,7 +1,9 @@
 // The status page (issue 19): one HTML file and one script, served as they are, to anyone
 // who reaches the Worker. Neither holds data or a credential: every read and command goes
 // through the owner's door (server/owner.ts), which signs the owner in. The policy lets the
-// page run its own script and style, talk to its own origin, and nothing else.
+// page run its own script and style, talk to its own origin, and nothing else. Its fonts
+// (server/page/fonts.ts) are served here too, since the page loads nothing from another site.
+import { FONTS } from "./page/fonts.ts";
 import HTML from "./page/index.html";
 import SCRIPT from "./page/page.js";
 
@@ -27,5 +29,9 @@ export async function page(req: Request): Promise<Response | null> {
     return new Response(HTML, { headers: { ...COMMON, "content-type": "text/html; charset=utf-8", "content-security-policy": await POLICY } });
   }
   if (path === "/page.js") return new Response(SCRIPT, { headers: { ...COMMON, "content-type": "text/javascript; charset=utf-8" } });
+  if (Object.hasOwn(FONTS, path)) {
+    const bytes = Uint8Array.from(atob(FONTS[path]!), (c) => c.charCodeAt(0));
+    return new Response(bytes, { headers: { ...COMMON, "content-type": "font/woff2", "cache-control": "public, max-age=31536000, immutable" } });
+  }
   return null;
 }
