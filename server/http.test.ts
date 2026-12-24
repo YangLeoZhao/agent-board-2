@@ -1,7 +1,7 @@
 // The guards on both doors: a body is read as a JSON object, an event is checked against
 // its shape, and a path's id is a plain positive integer, or the request is refused.
 import { describe, expect, test } from "vitest";
-import { MAX_BODY, count, idOf, list, maybe, objectBody, oneOf, positive, shaped, text } from "./http.ts";
+import { MAX_BODY, count, idOf, json, list, maybe, objectBody, oneOf, positive, shaped, text } from "./http.ts";
 
 const post = (body: string) => new Request("https://board.test/", { method: "POST", body });
 
@@ -19,6 +19,21 @@ async function refused(body: string, status: number, error: string) {
   expect(res.status).toBe(status);
   expect(await res.json()).toEqual({ error });
 }
+
+describe("json", () => {
+  test("answers with the status and body given, never stored and read as JSON only", async () => {
+    for (const [status, body] of [[200, { ok: true, n: [1, 2] }], [409, { error: "conflict" }]] as const) {
+      const res = json(status, body);
+      expect(res.status).toBe(status);
+      expect([...res.headers]).toEqual([
+        ["cache-control", "no-store"],
+        ["content-type", "application/json"],
+        ["x-content-type-options", "nosniff"],
+      ]);
+      expect(await res.json()).toEqual(body);
+    }
+  });
+});
 
 describe("objectBody", () => {
   test("returns the object for a JSON object", async () => {
