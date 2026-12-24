@@ -853,7 +853,7 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
         // Behind when step 7 looks, on the commit a few polls later.
         onFactoryPoll: (_n, s) => { if (s.commit === NEW_COMMIT && ++after >= 4) s.runners[0] = mac(NEW_COMMIT); },
       }, async (url, state, log) => {
-        const r = await runRollout(url);
+        const r = await runRollout(url, { extraEnv: { ROLLOUT_RUNNER_WAIT_S: "3" } });
         expect(r.stderr).toBe("");
         expect(r.status).toBe(0);
         expect(r.stdout).toContain(`runners behind (leo-mac(${OLD_COMMIT}));`);
