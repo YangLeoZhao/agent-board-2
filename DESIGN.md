@@ -74,9 +74,8 @@ stops failing means a safeguard has become vacuous.
 The job's virtual machine holds one secret, the model subscription token. Its firewall lets out only
 DNS, and HTTPS to the addresses of the hosts in `runner/lima/allowed-hosts.txt`. The runner,
 outside it, holds the GitHub tokens and refuses to push or report anything containing the model
-token. There are two GitHub Apps: the
-builder pushes branches and opens PRs, and the reviewer reviews and merges.
-Neither can push to main.
+token. There are two GitHub Apps: the builder pushes branches and opens PRs, and the reviewer
+reviews and merges. Neither can push to main.
 
 **Job contract.** The runner, not the model, writes the result (`BuildResult`, `ReviewResult` in
 `core/types.ts`). The failure class comes from the mechanical step that failed, never from prose.
