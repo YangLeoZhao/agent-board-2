@@ -126,8 +126,14 @@ export function access(env: Readonly<Record<string, unknown>>): OwnerAuth["acces
 }
 
 // One Bindings per env object, so its secrets are read once. Only a built one is kept: a missing
-// or malformed binding throws on every call.
+// or malformed binding throws on every call. When the object's start fails, workerd builds a new
+// object with the same env, and the reads the old one began may never settle: each new object
+// calls `forget` first, so it reads its secrets anew and never waits for an earlier object's read.
 const built = new WeakMap<object, Bindings>();
+
+export function forget(env: object): void {
+  built.delete(env);
+}
 
 export function bindings(env: Readonly<Record<string, unknown>>): Bindings {
   let b = built.get(env);
