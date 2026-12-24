@@ -46,6 +46,34 @@ test.each(CASES)("mayFix answers %s: %s", (want, _why, steps, on = "p", then = "
   expect(D.Propose(K, s, on, "q", then, "d") === null).toBe(want !== null);
 });
 
+test("mayFix gives the first reason, in this order", () => {
+  // p breaks every rule at once; each repair uncovers the next reason.
+  let s: DoorState = {
+    ...run(...parked, propose("c"), ...approved("c")), door: "killed", systemic: true, used: D.CAP,
+    phase: { p: "working", c: "working", e: "none", q: "none" }, origin: { p: "doctor", c: "doctor", e: "none", q: "none" },
+    healable: { p: false, c: true, e: false, q: false }, retries: { p: 1, c: 0, e: 0, q: 0 },
+  };
+  const repairs: [Refusal, (x: DoorState) => Partial<DoorState>][] = [
+    ["door-closed", () => ({ door: "breaker" })],
+    ["breaker", () => ({ door: "open" })],
+    ["systemic", () => ({ systemic: false })],
+    ["not-parked", (x) => ({ phase: { ...x.phase, p: "parked" } })],
+    ["fix-of-fix", (x) => ({ origin: { ...x.origin, p: "owner" } })],
+    ["not-healable", (x) => ({ healable: { ...x.healable, p: true } })],
+    ["already-proposed", (x) => ({ fixes: { ...x.fixes, p: [] } })],
+    ["unfinished-fix", (x) => ({ phase: { ...x.phase, c: "merged" } })],
+    ["retry-used", (x) => ({ retries: { ...x.retries, p: 0 } })],
+    ["cap", () => ({ used: 0 })],
+  ];
+  const got: (Refusal | null)[] = [];
+  for (const [, repair] of repairs) {
+    got.push(D.mayFix(K, s, "p", "retry"));
+    s = { ...s, ...repair(s) };
+  }
+  expect(got).toEqual(repairs.map(([code]) => code));
+  expect(D.mayFix(K, s, "p", "retry")).toBeNull();
+});
+
 // Two proposals side by side: each action must act on the ticket and the checker named.
 const two = (): DoorState => run(...parked, (s) => D.OwnerCreate(K, s, "q"), park("q"), propose("c"), (s) => D.Propose(K, s, "q", "e", "supersede", "r1"));
 const changed = (a: DoorState, b: DoorState | null) =>

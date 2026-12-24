@@ -28,6 +28,7 @@ CONSTANTS
     OthersCheck,  \* whoever proposed never checks
     HeedVeto,     \* a proposal with a "no" is not approved
     Window,       \* approval waits until the window has closed
+    EndClaim,     \* the owner's archiving of a ticket ends the claim of its fix
     PinApprove,   \* a proposal is approved only for the park it was made for
     PinAct,       \* a merged fix acts only on the park it was made for
     NeedHealable, \* no fix for a park that needs a person
@@ -125,7 +126,8 @@ OwnerApprove(t) ==
 \* Final here. Archiving a merged fix calls off its step on the parent.
 OwnerArchive(t) ==
     /\ phase[t] \in {"parked", "landed"}
-    /\ phase' = [phase EXCEPT ![t] = "archived"] /\ fixes' = [fixes EXCEPT ![t] = {}]
+    /\ phase' = [phase EXCEPT ![t] = "archived"]
+    /\ fixes' = IF EndClaim THEN [fixes EXCEPT ![t] = {}] ELSE fixes
     /\ UNCHANGED <<tick, healable, check, retries, by, chain, used, builds, glob, ghost>>
 
 \* An edit or a stop while parked: still parked, but only the owner restarts it.
@@ -349,6 +351,9 @@ SystemicHolds == "systemic" \notin bad
 \* Reaching KBreak closes the door in the same step.
 BreakerTrips == streak = KBreak => door # "open"
 NoStaleAct == ~stale
+\* The pins above read the record "fixes", so the record itself must be true: a
+\* ticket the owner approved, edited, stopped or archived has no fix waiting to act.
+ClaimEnds == \A t \in Tickets : fixes[t] # {} => phase[t] = "parked" /\ healable[t]
 
 NoFixOfFix == \A c \in Doctors : parent[c] # None /\ origin[parent[c]] # "doctor"
 CapHolds == used <= Cap /\ (~Days => Cardinality(Doctors) <= Cap)
@@ -392,6 +397,9 @@ NoSpentRetry == \A t \in Tickets : ~FixIn(t, {"merged"})
 \* A checker's step changes only the answers.
 CheckersOnlyVeto == [][Checks => UNCHANGED <<phase, tick, healable, fixes, proposer, ripe,
                                              retries, by, chain, used, builds, glob>>]_vars
+\* Nothing but the park of a fix the door approved, so never a merge, moves the breaker on.
+OnlyParksCount == [][streak' > streak \/ (door' = "breaker" /\ door # "breaker") =>
+    \E t \in Tickets : phase[t] = "working" /\ by[t] = "door" /\ phase'[t] = "parked"]_vars
 Works == Machine \/ Checks \/ Clock
 OwnerActsForever == []<><<Owner>>_vars
 MachineStops == OwnerActsForever \/ <>[][~Works]_vars   \* needs no fairness
