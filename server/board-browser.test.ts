@@ -29,7 +29,9 @@ const READS: Record<string, unknown> = {
   "/day": {
     window: { from: FROM, to: TO }, runners: [runner(1, FROM), runner(2, TO - 4 * HOUR)], merges_by_hour: [0, 0, ...Array(22).fill(2)],
     jobs: [job(1, 1, "build", FROM - MIN, FROM + MIN, "ok"), job(2, 1, "build", FROM + 5 * HOUR, FROM + 5 * HOUR + 45 * MIN, "timeout"),
-      job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok")],
+      job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok"),
+      // The second runner's readout says this one: a reason of about 80 characters, one long word among them.
+      { ...job(6, 2, "build", TO - 3 * HOUR, TO - 3 * HOUR + 10 * MIN, "failed"), failed_step: "push", reason: "GitHub PUT /repos/an-owner/a-repository-with-a-long-name/pulls/306/merge: 405" }],
   },
   "/factory": {
     factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40) },
