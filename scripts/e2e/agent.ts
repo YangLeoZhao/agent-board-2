@@ -12,6 +12,8 @@
 // A review answers for the attempt at the head it reviews, or "changes" while the diff adds the
 // line `changes_on` (a head a person pushed: the attempt has not moved); "changes" carries one
 // finding on the first line the diff adds. With no ticket (the account probe) it only answers.
+// It ends with status 1 once its tree is gone (#384): the stack deletes it under an agent it killed
+// only the runner of, and node's recursive mkdir of a nested relative path there never returns.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -28,7 +30,10 @@ interface Plan {
   changes_on?: string;
 }
 
-const job = join(process.cwd(), "..", "job");
+const root = process.cwd();
+const job = join(root, "..", "job");
+// By the absolute path: it always has an existing ancestor, so the call returns even with the tree gone.
+const mkdirIn = (dir: string) => mkdirSync(join(root, dir), { recursive: true });
 const done = (result: string) => {
   console.log(JSON.stringify({ type: "system", subtype: "init" }));
   console.log(JSON.stringify({
@@ -71,7 +76,7 @@ if (existsSync(join(job, "diff.patch"))) {
 } else {
   const step = pick(plan.build, attempt) ?? { write: { [`e2e/change-${attempt + 1}.txt`]: `attempt ${attempt + 1}\n` } };
   for (const [path, text] of Object.entries(step.write ?? {})) {
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirIn(dirname(path));
     writeFileSync(path, text);
   }
   for (const path of step.remove ?? []) rmSync(path, { force: true, recursive: true });
@@ -79,21 +84,24 @@ if (existsSync(join(job, "diff.patch"))) {
     const rule = `.e2e/ci/T${/^# T(\d+):/.exec(readFileSync(ticketFile, "utf8"))![1]}`;
     if (step.ci === null) rmSync(rule, { force: true });
     else {
-      mkdirSync(".e2e/ci", { recursive: true });
+      mkdirIn(".e2e/ci");
       writeFileSync(rule, `${step.ci}\n`);
     }
   }
   if (step.until_ms !== undefined) {
     // A killed or cancelled first attempt never commits `.e2e/attempts/<key>`, so the retry
     // still sees attempt 0; record the hold once in work_dir so the retry does not sleep again.
-    const held = join(process.cwd(), "..", "..", ".e2e-held", (plan.key ?? "none").replace(/[^\w-]/g, ""));
+    const held = join(root, "..", "..", ".e2e-held", (plan.key ?? "none").replace(/[^\w-]/g, ""));
     if (!existsSync(held)) {
       mkdirSync(dirname(held), { recursive: true });
       writeFileSync(held, "1");
-      await new Promise((r) => setTimeout(r, Math.max(0, step.until_ms! - Date.now())));
+      while (Date.now() < step.until_ms) {
+        await new Promise((r) => setTimeout(r, Math.min(200, step.until_ms! - Date.now())));
+        if (!existsSync(root)) process.exit(1);
+      }
     }
   }
-  mkdirSync(dirname(counter), { recursive: true });
+  mkdirIn(dirname(counter));
   writeFileSync(counter, String(attempt + 1));
   done(`build: attempt ${attempt + 1}`);
 }
