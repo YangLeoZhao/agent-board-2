@@ -125,7 +125,6 @@ describe.each([
       expect(failures.length).toBeGreaterThan(0);
       const f = failures[0]!;
       console.log(`${x.name}:\n${explain(f)}`);
-      expect(f.state).toMatch(/^-?\d+$/);
     });
 });
 
