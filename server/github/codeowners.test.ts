@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { isOwnerLane, normalizeOwner, ownersForFile, parseCodeowners } from "./codeowners.ts";
 
@@ -61,5 +62,27 @@ describe("server/github/codeowners", () => {
     expect(isOwnerLane(rules, ["owned/x.txt"])).toBe(true);
     expect(normalizeOwner("@YangLeoZhao")).toBe("yangleozhao");
     expect(normalizeOwner("yangleozhao")).toBe("yangleozhao");
+  });
+
+  test("the repository's CODEOWNERS gives the owner every guarded path", () => {
+    const rules = parseCodeowners(readFileSync(new URL("../../.github/CODEOWNERS", import.meta.url), "utf8"));
+    const owned = [
+      ".github/CODEOWNERS",
+      ".github/workflows/ci.yml",
+      "spec/Ticket.tla",
+      "core/ticket.ts",
+      "scripts/test.sh",
+      "prompts/build.md",
+      "factory.config.json",
+      "factory.deploy.json",
+      "wrangler.toml",
+      "wrangler.health.toml",
+      "CLAUDE.md",
+      "server/CLAUDE.md",
+      "DESIGN.md",
+      "runner/devin.ts",
+    ];
+    for (const path of owned) expect(ownersForFile(rules, path), path).toEqual(["@YangLeoZhao"]);
+    for (const path of ["README.md", "server/do.ts", "runner/job.ts"]) expect(ownersForFile(rules, path), path).toEqual([]);
   });
 });
