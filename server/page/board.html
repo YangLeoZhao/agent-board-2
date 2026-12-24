@@ -69,6 +69,19 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .axis { position: relative; height: 15px; margin-top: 3px; font-family: var(--mono); font-size: 9px; color: var(--faint); }
 .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .axis .end { right: 0; transform: none; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.top { display: flex; gap: 22px; align-items: flex-end; }
+.big b { display: block; font-size: 44px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
+.big span { display: block; margin-top: 7px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.bars { flex: 1; display: flex; align-items: flex-end; gap: 2px; height: 62px; min-width: 0; }
+.bars i { flex: 1 1 0; background: var(--green); border-radius: 2px 2px 0 0; }
+.bars i.none { height: 3px; background: var(--coral); opacity: 0.75; }
+.quiet { display: flex; gap: 8px; align-items: baseline; margin-top: 12px; font-size: 12px; color: var(--coral); }
+.quiet::before { content: ""; width: 7px; height: 7px; background: var(--coral); border-radius: 2px; flex: none; }
+.mini { display: flex; flex-wrap: wrap; gap: 6px 0; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
+.mini div { padding: 0 12px; border-left: 1px solid var(--line); } .mini div:first-child { padding-left: 0; border-left: 0; }
+.mini b { display: block; font-size: 16px; font-weight: 600; line-height: 1.25; }
+.mini span { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
 </style>
 </head>
 <body>
@@ -226,6 +239,31 @@ function runnerCard(r, day) {
     ...timeline(r, day));
 }
 
+// The merges of the window's 24 hours: the total, one bar per hour at its share of the best hour (an
+// hour with none a coral stub, never a gap), the empty hours and their longest run, and three numbers.
+function throughput(day) {
+  const hours = day.merges_by_hour;
+  const total = hours.reduce((a, n) => a + n, 0);
+  const best = Math.max(0, ...hours);
+  let empty = 0, run = 0, gap = 0;
+  for (const n of hours) {
+    run = n === 0 ? run + 1 : 0;
+    if (n === 0) empty += 1;
+    gap = Math.max(gap, run);
+  }
+  const sum = (f) => day.runners.reduce((a, r) => a + f(r), 0);
+  const mini = (value, word) => el("div", "", el("b", "", value), el("span", "", word));
+  return el("section", "panel throughput",
+    el("div", "top",
+      el("div", "big", el("b", "", String(total)), el("span", "", "MERGED · LAST 24 H")),
+      el("div", "bars", ...hours.map((n) => n === 0 ? el("i", "none") : place(el("i", ""), { height: pct(n / best) })))),
+    empty > 0 ? el("p", "quiet", `${empty} of the last 24 hours had no merges · longest gap ${gap} h`) : null,
+    el("div", "mini",
+      mini((total / 24).toFixed(1), "PER HOUR"),
+      mini(String(sum((r) => r.failed)), "JOBS FAILED"),
+      mini(share(sum((r) => r.build_ms + r.review_ms), sum((r) => day.window.to - r.since)), "RUNNER BUSY · ALL")));
+}
+
 // Reads the three parts together and draws them, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
@@ -240,7 +278,8 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)));
+    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
+    label("Throughput", "merged per hour · last 24 h"), throughput(day));
 }
 
 const visible = () => document.visibilityState === "visible";

@@ -26,6 +26,7 @@ function reads(factory: Partial<typeof factoryRow> | Record<string, unknown> = {
       window: { from: NOW - 86400000, to: NOW },
       jobs: [],
       runners: [runner(1, true, true), runner(2, true, true), runner(3, true, true), runner(4, true, false), runner(5, false, true)],
+      merges_by_hour: Array<number>(24).fill(1),
     },
     "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [] },
     "/faults?open=1": { faults },
@@ -263,4 +264,63 @@ test("the axis: local whole hours divisible by four at their true places, none n
     ["", "00:00", at(173)], ["", "04:00", at(413)], ["", "08:00", at(653)], ["", "12:00", at(893)], ["", "16:00", at(1133)], ["end", "now", ""],
   ]);
   expect(c.querySelector(".timeline")!.previousElementSibling!.className).toBe("stats");
+});
+
+// The throughput panel, after the runner cards: the merges in each of the window's 24 hours.
+const panel = (b: Board) => b.document.querySelector("section.panel.throughput");
+const panelDrawn = (b: Board) => expect.poll(() => panel(b) !== null).toBe(true);
+const merges = (hours: number[], runners: Record<string, unknown>[] = [{}]) => {
+  const r = day(runners);
+  return { ...r, "/day": { ...r["/day"], merges_by_hour: hours } };
+};
+const bars = (b: Board) => [...panel(b)!.querySelectorAll(".bars i")] as HTMLElement[];
+const quiet = (b: Board) => panel(b)!.querySelector("p.quiet")?.textContent ?? null;
+const mini = (b: Board) => [...panel(b)!.querySelectorAll(".mini > div")].map((d) => [d.querySelector("b")!.textContent, d.querySelector("span")!.textContent]);
+const HOURS = [2, 4, 0, 1, 0, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]; // 27 merges, best hour 4
+
+test("the throughput panel comes after the cards: the total, and one bar per hour at its share of the best hour", async () => {
+  const b = openBoard(merges(HOURS));
+  await panelDrawn(b);
+  const p = panel(b)!;
+  const label = p.previousElementSibling!;
+  expect([label.className, label.querySelector("h2")!.textContent, label.querySelector("span")!.textContent]).toEqual(["label", "Throughput", "merged per hour · last 24 h"]);
+  expect(label.previousElementSibling!.closest("article.card")).not.toBeNull();
+  expect([p.querySelector(".top .big b")!.textContent, p.querySelector(".top .big span")!.textContent]).toEqual(["27", "MERGED · LAST 24 H"]);
+  expect(bars(b).length).toBe(24);
+  expect(bars(b).filter((i) => i.className === "none").length).toBe(3);
+  expect(bars(b).filter((i) => i.className === "none").map((i) => i.style.height)).toEqual(["", "", ""]);
+  expect([bars(b)[0]!.style.height, bars(b)[1]!.style.height]).toEqual(["50.000%", "100.000%"]);
+});
+
+test("hours with no merge are counted in a coral line with the longest run of them", async () => {
+  const b = openBoard(merges([0, 0, 3, 0, 1, ...Array<number>(19).fill(1)]));
+  await panelDrawn(b);
+  expect(quiet(b)).toBe("3 of the last 24 hours had no merges · longest gap 2 h");
+  expect(bars(b).map((i) => i.className).slice(0, 5)).toEqual(["none", "none", "", "none", ""]);
+});
+
+test("no coral line when every hour has a merge", async () => {
+  const b = openBoard(merges(Array<number>(24).fill(2)));
+  await panelDrawn(b);
+  expect(quiet(b)).toBeNull();
+  expect(bars(b).map((i) => i.style.height)).toEqual(Array<string>(24).fill("100.000%"));
+});
+
+test("a day with no merge at all: 24 coral stubs, a gap of 24 h, and nothing divided by zero", async () => {
+  const b = openBoard(merges(Array<number>(24).fill(0)));
+  await panelDrawn(b);
+  expect(panel(b)!.querySelector(".big b")!.textContent).toBe("0");
+  expect(bars(b).map((i) => [i.className, i.style.height])).toEqual(Array(24).fill(["none", ""]));
+  expect(quiet(b)).toBe("24 of the last 24 hours had no merges · longest gap 24 h");
+  expect(mini(b)[0]).toEqual(["0.0", "PER HOUR"]);
+});
+
+test("the three small numbers: merges per hour, jobs failed, and busy of the time the runners could work", async () => {
+  const b = openBoard(merges(HOURS, [
+    { failed: 2, build_ms: 5 * 3600000, review_ms: 2 * 3600000 },
+    { since: NOW - 4 * 3600000, failed: 1, build_ms: 3600000, review_ms: 0 },
+  ]));
+  await panelDrawn(b);
+  // 8 h busy of 24 h + 4 h: 29 %, not 8 of 48 h.
+  expect(mini(b)).toEqual([["1.1", "PER HOUR"], ["3", "JOBS FAILED"], ["29%", "RUNNER BUSY · ALL"]]);
 });
