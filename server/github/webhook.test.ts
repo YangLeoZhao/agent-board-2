@@ -84,6 +84,35 @@ describe("GitHub webhook intake", () => {
     expect((await handleWebhook(streamed, cfg)).status).toBe(413);
   });
 
+  test("takes a body of exactly maxBodyBytes (read and declared) and rejects it one byte lower", async () => {
+    const w = await new World().start();
+    let mainPushes = 0;
+    const raw = JSON.stringify({ repository: { full_name: REPO }, ref: "refs/heads/main", head_commit: { message: "café" } });
+    const limit = new TextEncoder().encode(raw).byteLength;
+    expect(limit).toBeGreaterThan(raw.length);
+    const cfg = { secret: SECRET, repoFullName: REPO, db: w.db, clock: w.clock, maxBodyBytes: limit, onMainPush: () => mainPushes++ };
+
+    // 1. No content-length: the limit rests on the bytes read.
+    const read = webhookReq("push", null, { raw });
+    expect(read.headers.get("content-length")).toBeNull();
+    const readRes = await handleWebhook(read, cfg);
+    expect(readRes.status).toBe(200);
+    expect(await readRes.json()).toEqual({ ok: true, matched: 0 });
+    expect(mainPushes).toBe(1);
+
+    // 2. content-length declared as exactly the limit.
+    const declared = webhookReq("push", null, { raw, headers: { "content-length": String(limit) } });
+    const declaredRes = await handleWebhook(declared, cfg);
+    expect(declaredRes.status).toBe(200);
+    expect(await declaredRes.json()).toEqual({ ok: true, matched: 0 });
+    expect(mainPushes).toBe(2);
+
+    // One byte lower, the same delivery is refused: the limit above is the true edge.
+    const under = await handleWebhook(webhookReq("push", null, { raw }), { ...cfg, maxBodyBytes: limit - 1 });
+    expect(under.status).toBe(413);
+    expect(mainPushes).toBe(2);
+  });
+
   test("ignores deliveries for other repositories with 202, unknown events, and closed PRs", async () => {
     const w = await new World().start();
     const t = await w.create();
