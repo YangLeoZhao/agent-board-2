@@ -147,8 +147,8 @@ test("a read refused for want of a sign-in says so, with the way to the old page
 // The backlog, between the Needs-you slot and the runners: the open tickets of /day in their groups.
 const ticket = (id: number, phase: string, on = "nothing", detail: string | null = null, title = `ticket ${id}`) =>
   ({ id, title, phase, waiting: { on, detail } });
-function backlog(tickets: Record<string, unknown>[], jobs: Record<string, unknown>[] = []) {
-  const r = reads();
+function backlog(tickets: Record<string, unknown>[], jobs: Record<string, unknown>[] = [], faults: unknown[] = []) {
+  const r = reads({}, faults);
   return { ...r, "/day": { ...r["/day"], tickets, jobs } };
 }
 const work = (b: Board) => b.document.querySelector("section.work")!;
@@ -202,17 +202,19 @@ test("every phase in its group, in the order of the groups and then of the ids, 
   await workDrawn(b);
   expect(counts(b)).toEqual(["big low", "1", "7", "4", "ready", "in progress", "waiting"]);
   expect(sentence(b)).toEqual(["Running low: under 5 tickets. Time to write more."]);
+  const owner = (id: number) => [`T${id}`, `ticket ${id}`, ["doing", "dot blue", "in the owner's review"]];
   const stopped = (id: number, words: string) => [`T${id}`, `ticket ${id}`, ["doing bad", "dot bad", words]];
   const moving = (id: number, dot: string, words: string) => [`T${id}`, `ticket ${id}`, ["doing", dot, words]];
   const waiting = (id: number, words: string) => [`T${id}`, `ticket ${id}`, ["doing", "dot dim", words]];
   expect(rows(b)).toEqual([
     ["Stopped, needs a person", ""],
-    stopped(106, "stopped"), stopped(107, "stopped · edited"), stopped(108, "parked · budget-work"),
-    stopped(109, "waits for your review on GitHub"), stopped(117, "parked"),
+    stopped(106, "stopped"), stopped(107, "stopped · edited"), stopped(108, "parked · budget-work"), stopped(117, "parked"),
     ["In progress", ""],
     moving(102, "dot pulse", "building · mac-2 · 6m in"), moving(104, "dot blue pulse", "reviewing · R9 · 3m in"),
     moving(110, "dot pulse", "in CI · factory halted"), moving(111, "dot pulse", "in line to merge"),
     moving(112, "dot pulse", "merging"), moving(113, "dot pulse", "merging"), moving(115, "dot pulse", "in CI"),
+    ["In the owner's review", ""],
+    owner(109),
     ["Released, waiting for a runner", ""],
     waiting(103, "to build"), waiting(105, "to review · no runner online"),
     waiting(114, "to build · runners at their usage limit"), waiting(116, "to review"),
@@ -273,6 +275,50 @@ test("of seven ready the five oldest are shown; the button shows all and back, k
   const five = openBoard(backlog(Array.from({ length: 5 }, (_, i) => ticket(i + 1, "idle", "owner:approve"))));
   await workDrawn(five);
   expect([readyIds(five).length, button(five)]).toEqual([5, null]);
+});
+
+test("the owner's review is a normal step in blue; only an open wait-owner alarm for the ticket stops it, in coral", async () => {
+  const tickets = [ticket(1, "idle", "owner:approve"), ticket(2, "ci", "ci"), ticket(3, "build", "runner:busy"),
+    ticket(4, "hold", "owner:approve", "stopped"), ticket(5, "parked", "owner:approve", "budget-work"),
+    ticket(9, "owner", "owner:github-review")];
+  const review = ["T9", "ticket 9", ["doing", "dot blue", "in the owner's review"]];
+  const late = ["T9", "ticket 9", ["doing bad", "dot bad", "waits for the owner's review on GitHub"]];
+  const stopped = [["Stopped, needs a person", ""], ["T4", "ticket 4", ["doing bad", "dot bad", "stopped"]],
+    ["T5", "ticket 5", ["doing bad", "dot bad", "parked · budget-work"]]];
+  const moving = [["In progress", ""], ["T2", "ticket 2", ["doing", "dot pulse", "in CI"]]];
+  const rest = [["Released, waiting for a runner", ""], ["T3", "ticket 3", ["doing", "dot dim", "to build"]],
+    ["Ready, not released", "oldest first"], ["T1", "ticket 1"]];
+  const inReview = [...stopped, ...moving, ["In the owner's review", ""], review, ...rest];
+  const counted = ["big low", "1", "1", "1", "ready", "in progress", "waiting"];
+  for (const faults of [[], [{ class: "wait-owner", subject: "T8" }], [{ class: "parked", subject: "T9" }], [{ class: "stuck", subject: "T9" }]]) {
+    const b = openBoard(backlog(tickets, [], faults));
+    await workDrawn(b);
+    expect([faults, rows(b), counts(b)]).toEqual([faults, inReview, counted]);
+    expect(work(b).querySelector(".bad .dot.blue, .dot.blue.pulse")).toBeNull();
+  }
+  const b = openBoard(backlog(tickets, [], [{ class: "stuck", subject: "T2" }, { class: "wait-owner", subject: "T9" }]));
+  await workDrawn(b);
+  expect(rows(b)).toEqual([...stopped, late, ...moving, ...rest]);
+  expect(counts(b)).toEqual(counted);
+});
+
+test("the button's redraw keeps a ticket in the owner's review, and one stopped by its alarm stopped", async () => {
+  const ready = Array.from({ length: 7 }, (_, i) => ticket(i + 1, "idle", "owner:approve"));
+  const b = openBoard(backlog([...ready, ticket(8, "owner", "owner:github-review"), ticket(9, "owner", "owner:github-review")], [],
+    [{ class: "wait-owner", subject: "T9" }]));
+  await workDrawn(b);
+  const groups = () => [...work(b).querySelectorAll(".group h3")].map((h) => h.textContent);
+  const where = () => [groups(), rows(b).find((r) => r[0] === "T8"), rows(b).find((r) => r[0] === "T9")];
+  const expected = [["Stopped, needs a person", "In the owner's review", "Ready, not released"],
+    ["T8", "ticket 8", ["doing", "dot blue", "in the owner's review"]],
+    ["T9", "ticket 9", ["doing bad", "dot bad", "waits for the owner's review on GitHub"]]];
+  expect(where()).toEqual(expected);
+  button(b)!.click();
+  expect(readyIds(b)).toEqual(["T1", "T2", "T3", "T4", "T5", "T6", "T7"]);
+  expect(where()).toEqual(expected);
+  button(b)!.click();
+  expect(readyIds(b).length).toBe(5);
+  expect(where()).toEqual(expected);
 });
 
 test("a ticket's title is text, never markup", async () => {
