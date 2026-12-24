@@ -316,6 +316,26 @@ exit "\${WRANGLER_EXIT:-0}"
     });
   });
 
+  test("says the schema version was not checked for want of a factory URL when only the URL is missing, and deploys", async () => {
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toContain("deploy.sh: schema version not checked: no factory URL\n");
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+      expect(r.stdout).toContain(`deploy.sh: object now runs commit ${NEW_COMMIT}`);
+    });
+  });
+
+  test("says the schema version was not checked for want of a token file when only the token file is missing, and deploys", async () => {
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { FACTORY_URL: url, FACTORY_TOKEN_FILE: join(tmpdir(), "deploy-test-no-such-token") });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toContain("deploy.sh: schema version not checked: no token file\n");
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+      expect(r.stdout).toContain("deploy.sh: skipping commit wait");
+    });
+  });
+
   test("aborts a hanging /factory request when DEPLOY_WAIT_S expires", async () => {
     const { createServer } = await import("node:http");
     const sockets = new Set<import("node:net").Socket>();
@@ -349,6 +369,7 @@ exit "\${WRANGLER_EXIT:-0}"
       expect(r.status).toBe(0);
       expect(r.stdout).toContain(`waiting up to 600s for the object to run commit ${NEW_COMMIT}`);
       expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+      expect(r.stderr).not.toContain("schema version not checked");
     }, LATEST_MIGRATION);
     await withFakeFactory([NEW_COMMIT], async (url) => {
       const r = await runDeploy(url, { FACTORY_URL: url });

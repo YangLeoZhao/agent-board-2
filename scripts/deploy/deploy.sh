@@ -163,7 +163,13 @@ EOF
         }
       ' || exit 1
     else
-      echo "deploy.sh: schema version not checked: no factory URL or no token file" >&2
+      if [[ -f $token_file ]]; then
+        echo "deploy.sh: schema version not checked: no factory URL" >&2
+      elif [[ -n $url ]]; then
+        echo "deploy.sh: schema version not checked: no token file" >&2
+      else
+        echo "deploy.sh: schema version not checked: no factory URL or no token file" >&2
+      fi
     fi
     out=$(mktemp)
     trap 'rm -f "$out"' EXIT
