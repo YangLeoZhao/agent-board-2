@@ -36,7 +36,7 @@ export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "eff
 
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
-  factory: ["halted"],
+  factory: ["halted", "main_red"],
   tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned", "hard"],
   jobs: [],
   runners: ["enabled", "limited"],
@@ -570,7 +570,7 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
-      door: "owner", door_streak: 0, // shut until the owner opens it
+      door: "owner", door_streak: 0, main_red: false, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {

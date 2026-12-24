@@ -27,6 +27,7 @@ CREATE TABLE factory (
   tick_at       INTEGER NOT NULL DEFAULT 0,
   door          TEXT NOT NULL DEFAULT 'owner',
   door_streak   INTEGER NOT NULL DEFAULT 0,
+  main_red      INTEGER NOT NULL DEFAULT 0,
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
 );
 CREATE TRIGGER factory_halt_reason_insert BEFORE INSERT ON factory

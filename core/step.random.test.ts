@@ -198,6 +198,7 @@ function checkRows(r: StepResult): void {
   const s = r.state;
   const f = s.factory;
   if (f.halted !== (f.halt_reason !== null)) fail("factory: halted without a reason", f);
+  if ((f.baseline === "red" && !f.main_red) || (f.baseline === "green" && f.main_red)) fail("factory: main_red is not what main's last verdict was", f);
   const ts = Object.values(s.tickets);
   if (ts.filter((t) => t.slot).length > 1) fail("two tickets hold the slot", ts.filter((t) => t.slot).map((t) => t.id));
   const open = ts.filter((t) => t.pr === "open").map((t) => t.pr_number);

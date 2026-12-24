@@ -135,6 +135,14 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER proposals_reason_update BEFORE UPDATE OF reason ON proposals WHEN NEW.reason IS NOT NULL AND NEW.reason NOT IN ('veto', 'timeout', 'park-over', 'door-closed', 'archived') BEGIN SELECT RAISE(ABORT, 'invalid proposals.reason'); END",
     ],
   },
+  {
+    version: 11,
+    description: "factory.main_red: main failed CI and has not passed since, for the door's hold (#406)",
+    statements: [
+      "ALTER TABLE factory ADD COLUMN main_red INTEGER NOT NULL DEFAULT 0",
+      "UPDATE factory SET main_red = 1 WHERE baseline = 'red'",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

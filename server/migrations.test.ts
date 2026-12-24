@@ -21,10 +21,11 @@ import { init } from "./store.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V9_SCHEMA = SCHEMA
+const V10_SCHEMA = SCHEMA.replace("  main_red      INTEGER NOT NULL DEFAULT 0,\n", "");
+const V9_SCHEMA = V10_SCHEMA
   .replace("  door          TEXT NOT NULL DEFAULT 'owner',\n  door_streak   INTEGER NOT NULL DEFAULT 0,\n", "")
   .replace(/CREATE TRIGGER factory_door_\w+ [\s\S]*?END;\n/g, "")
   .replace(/-- The doctor's proposals[\s\S]*?(?=CREATE TABLE schema_migrations)/, "")
@@ -60,10 +61,11 @@ const V2_SCHEMA = V3_SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
-  // The code of a schema before migration 10 wrote no door into the factory row.
-  if (!schema.includes("door_streak") && currentVersion(db) === 0 && db.exec("SELECT 1 FROM sqlite_master").length === 0) {
-    const { door: _, door_streak: __, ...old } = initial().factory;
-    init(db, schema, old as FactoryRow, migrations);
+  // The code of a schema before migration 10 wrote no door into the factory row, and before 11 no main_red.
+  if (!schema.includes("main_red") && currentVersion(db) === 0 && db.exec("SELECT 1 FROM sqlite_master").length === 0) {
+    const { main_red: _, ...ten } = initial().factory;
+    const { door: __, door_streak: ___, ...nine } = ten;
+    init(db, schema, (schema.includes("door_streak") ? ten : nine) as FactoryRow, migrations);
   }
   const f = new Factory(
     db,
@@ -78,7 +80,7 @@ function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations:
     },
     () => Promise.resolve(),
   );
-  if (!schema.includes("CREATE TABLE proposals")) f.nextAlarm = () => clock.now(); // that code read no proposals
+  if (!schema.includes("main_red")) f.nextAlarm = () => clock.now(); // that code read no main_red, and before 10 no proposals
   return f;
 }
 
@@ -619,16 +621,30 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase, park_reason, phase_seq) VALUES ('t', 'b', ?, 1, 'parked', 'budget-work', 1)", ["s".repeat(64)]);
     const was = db.exec("SELECT * FROM tickets");
 
-    const f = makeFactory(db, SCHEMA, MIGRATIONS);
-    await f.start();
+    await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
     expect(currentVersion(db)).toBe(10);
-    expect(LATEST_MIGRATION).toBe(10);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V10_SCHEMA);
     expect(db.exec("SELECT * FROM tickets")).toEqual(was);
     expect(db.exec("SELECT door, door_streak FROM factory")).toEqual([{ door: "owner", door_streak: 0 }]);
     expect(db.exec("SELECT * FROM proposals")).toEqual([]);
+    const f = makeFactory(db, SCHEMA, MIGRATIONS); // the latest code opens it
+    await f.start();
     const e = { ts: 5, actor: "owner:leo", ticket_id: null, dedup: null } as const;
     expect(await f.submit({ ...e, kind: "DoorSet", payload: { open: true } })).toMatchObject({ actions: ["Door.Reopen"], rejected: null });
     expect(db.exec("SELECT door FROM factory")).toEqual([{ door: "open" }]);
+  });
+
+  test.each([["red", 1], ["green", 0], ["unknown", 0]])("migration 11 upgrades a v10 database: a main whose baseline is %s holds the door: %i (#406)", async (baseline, main_red) => {
+    expect(V10_SCHEMA).not.toBe(SCHEMA);
+    expect(V10_SCHEMA).not.toContain("main_red");
+    const db = memory();
+    await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
+    db.exec("UPDATE factory SET baseline = ?", [baseline]);
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(11);
+    expect(LATEST_MIGRATION).toBe(11);
+    verifySchema(db, SCHEMA);
+    expect(db.exec("SELECT baseline, main_red FROM factory")).toEqual([{ baseline, main_red }]);
   });
 });

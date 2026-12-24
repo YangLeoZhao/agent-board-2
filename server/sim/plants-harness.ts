@@ -159,7 +159,7 @@ export const PLANTS: readonly Plant[] = [
     /^DoorPasses/, 120, 2,
     ["server/store.ts", [[' && x.after.runners[r]?.enabled && x.after.runners[r].can.includes("review")', ""]]]],
   ["a fix started while halted", "core/step.ts",
-    [['v.factory.halted || v.factory.baseline === "red" ||', 'v.factory.baseline === "red" ||'], ["T.Born(max_work, max_env, c.factory.halted)", "T.Born(max_work, max_env, false)"]],
+    [["v.factory.halted || v.factory.main_red ||", "v.factory.main_red ||"], ["T.Born(max_work, max_env, c.factory.halted)", "T.Born(max_work, max_env, false)"]],
     /^HaltGates: .* started work by the machine/, 200, 38,
     ["server/store.ts", [[' || door !== "open" || halted;', ' || door !== "open";']]]],
   ["a second fix while one is unfinished", "core/door.ts",

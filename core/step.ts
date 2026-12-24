@@ -303,7 +303,7 @@ export const healable = (t: TicketRow): boolean =>
 
 // The spec's `systemic`: what is wrong is not one ticket. The machine then starts nothing.
 export const systemic = (v: Pick<State, "factory" | "faults">): boolean =>
-  v.factory.halted || v.factory.baseline === "red" ||
+  v.factory.halted || v.factory.main_red ||
   Object.values(v.faults).some((f) => f.class === "builds-failing" && f.resolved_seq === null);
 
 // The server's phases as the spec's. A held ticket is at rest until its owner acts, as a parked one is; one that
@@ -1351,7 +1351,9 @@ function apply(c: Ctx): void {
       const { main_sha, ci } = e.payload;
       const baseline = ci === "pass" ? "green" : ci === "fail" ? "red" : "unknown";
       const moved = f.main_sha !== null && main_sha !== f.main_sha;
-      c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha };
+      // For the door, a main that failed is red until it passes: `baseline` judges a ticket's CI, and pending clears it.
+      const main_red = baseline === "red" || (f.main_red && baseline !== "green");
+      c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha, main_red };
       if (moved) c.staleCiReadings();
       if (baseline === "red") {
         taintPendingCi(c);

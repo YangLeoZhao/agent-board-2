@@ -653,8 +653,9 @@ test("a red main that turned green is noticed with every ticket at rest: what it
   expect((await w.ask(waits)).status).toBe(200);
 });
 
-describe("a red main with every ticket at rest", () => {
-  const held = async () => {
+describe("a red main", () => {
+  // `busy`: a ticket builds all the while, so main is read as for any ticket.
+  const held = async (busy = false) => {
     const w = await ApiWorld.open();
     const id = await w.proposed();
     const at = w.clock.t;
@@ -663,6 +664,8 @@ describe("a red main with every ticket at rest", () => {
     await w.send("Resumed", {});
     for (const r of [1, 2]) expect(await w.answer(r, id)).toEqual(PASS);
     w.clock.t = at + WINDOW_MS;
+    const t = busy ? await w.create() : null;
+    if (t !== null) await w.approve(t);
     // One reading of main, moved to another commit if `sha` is given.
     const read = async (ci: "pass" | "fail" | "pending", sha = w.github.main.main_sha) => {
       w.github.main = { main_sha: sha, ci };
@@ -672,22 +675,51 @@ describe("a red main with every ticket at rest", () => {
       expect(w.github.count("observeMain")).toBe(n + 1);
       return [w.proposal(id).state, w.state.factory.baseline, w.state.factory.halted, (await w.doctor()).door.why];
     };
-    return { w, read };
+    return { w, read, t: t! };
   };
   const HELD = ["open", "red", false, "systemic"];
 
-  test("then pending, then green: nothing is approved before green", async () => {
+  test("at rest, then pending, then green: nothing is approved before green", async () => {
     const { read } = await held();
     expect(await read("pending")).toEqual(HELD);
     expect(await read("pending", "d".repeat(40))).toEqual(HELD);
     expect(await read("pass")).toEqual(["approved", "green", false, null]);
   });
 
-  test("then pending, then red again: held, still read, and not halted again", async () => {
+  test("at rest, then pending, then red again: held, still read, and not halted again", async () => {
     const { read } = await held();
     expect(await read("pending", "d".repeat(40))).toEqual(HELD);
     expect(await read("fail")).toEqual(HELD);
     expect(await read("pass", "e".repeat(40))).toEqual(["approved", "green", false, null]);
+  });
+
+  // The baseline says what a ticket's CI is judged by, as before the door: pending is `unknown`. The door is held all the same.
+  const PENDING = ["open", "unknown", false, "systemic"];
+
+  test("with a ticket busy, then pending, then green: nothing is approved before green", async () => {
+    const { w, read } = await held(true);
+    expect(await read("pending")).toEqual(PENDING);
+    expect(await read("pending", "d".repeat(40))).toEqual(PENDING);
+    expect(w.state.factory.main_red).toBe(true);
+    expect(await read("pass")).toEqual(["approved", "green", false, null]);
+    expect(w.state.factory.main_red).toBe(false);
+  });
+
+  test("pending while a ticket is busy, which then rests, then red: main is still read, and the door held until green", async () => {
+    const { w, read, t } = await held(true);
+    expect(await read("pending", "d".repeat(40))).toEqual(PENDING);
+    await w.send("Stopped", { ticket: t });
+    for (let i = 0; i < 5; i++) expect(await read("fail")).toEqual(PENDING);
+    w.factory = w.restart(); // it is on the factory's row, not in the object's memory
+    await w.factory.start();
+    expect(await read("fail")).toEqual(PENDING);
+    expect(await read("pass", "e".repeat(40))).toEqual(["approved", "green", false, null]);
+  });
+
+  test("with a ticket busy, the next red reading halts again a factory its owner resumed", async () => {
+    const { w, read } = await held(true);
+    expect(await read("fail")).toEqual(["open", "red", true, "systemic"]);
+    expect(w.state.factory.halt_reason).toBe("baseline");
   });
 });
 

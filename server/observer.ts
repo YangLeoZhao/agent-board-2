@@ -90,7 +90,7 @@ export class Observer {
   // When main is next read on its own, if it is: while a ticket is busy; and while the doctor's door is open and only
   // a red main may hold it (#406), or a main that turned green with every ticket at rest would hold it for ever.
   mainDueAt(): Ts | null {
-    const held = () => this.x.db.exec(`SELECT 1 FROM factory WHERE door = 'open' AND baseline = 'red'
+    const held = () => this.x.db.exec(`SELECT 1 FROM factory WHERE door = 'open' AND main_red = 1
       AND (EXISTS (SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase = 'parked') OR EXISTS (SELECT 1 FROM proposals WHERE ${LIVE_FIX}))`);
     return this.busy() || held().length > 0 ? this.mainAt : null;
   }
@@ -153,9 +153,9 @@ export class Observer {
     this.mainAt = this.x.clock.now() + this.x.env.config.timers.sweep_active_s * 1000;
     // Main read since this one began (by a PR's reading): this reading may be of an older main.
     if (payload === null || factoryRow(this.x.db).main_seen_at !== seen) return;
-    // At rest, a main known to be red stays so until it is green: pending is no news that the door may act on, and red
-    // again must not halt a factory its owner resumed. Any other reading counts, though its last busy ticket came to rest.
-    if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).baseline === "red") return;
+    // At rest, a main known to be red stays so until it is green, and red again must not halt a factory its owner
+    // resumed. Any other reading counts, though its last busy ticket came to rest.
+    if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).main_red) return;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
   }
 }

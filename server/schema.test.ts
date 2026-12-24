@@ -31,7 +31,7 @@ function insert(db: Sql, table: string, row: Row): void {
 // Two runners, two idle tickets with a finished job each, an event, an effect and an open fault.
 function base(): Sql {
   const db = memory();
-  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0 });
+  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0, main_red: false });
   for (const id of [1, 2]) insert(db, "runners", { ...NEW.runners, id, name: `r${id}` });
   for (const id of [1, 2]) insert(db, "tickets", { ...NEW.tickets, id });
   for (const id of [1, 2]) insert(db, "jobs", { ...NEW.jobs, id, ticket_id: id });

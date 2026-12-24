@@ -113,7 +113,7 @@ const holding = (v: Tables): string | null => {
   const f = v.factory;
   if (f.door !== "open") return "door-shut";
   if (f.halted && f.halt_reason !== "owner") return "halted";
-  if (f.baseline === "red") return "main-red";
+  if (f.main_red) return "main-red";
   return v.faults.some((x) => x.class === "builds-failing" && x.resolved_seq === null) ? "builds-failing" : null;
 };
 
