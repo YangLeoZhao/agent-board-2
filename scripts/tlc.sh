@@ -19,7 +19,6 @@ summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 printf '| config | expect | result |\n|---|---|---|\n' >> "$summary"
 for cfg in spec/*.cfg; do
   [[ -e $cfg ]] || continue
-  ran+=("$cfg")
   name=$(basename "$cfg" .cfg)
   module=${name%%.*}
   expect=$(sed -n '1s/^\\\* expect: //p' "$cfg")
@@ -36,14 +35,14 @@ for cfg in spec/*.cfg; do
       prop=${expect#violates-temporal }
       [[ $code -ne 0 ]] &&
         grep -q 'Error: Temporal properties were violated\.' "$log" &&
-        [[ "$(awk '{sub(/\\\*.*/,"")} /^PROPERTY[[:space:]]/{for(i=2;i<=NF;i++) print $i; next} /^PROPERTIES([[:space:]]|$)/{f=1; for(i=2;i<=NF;i++) print $i; next} /^[A-Z]/{f=0} f{for(i=1;i<=NF;i++) print $i}' "$cfg")" == "$prop" ]]
+        [[ "$(awk '{sub(/\\\*.*/,""); for(i=1;i<=NF;i++) if($i=="PROPERTY"||$i=="PROPERTIES") f=1; else if($i~/^(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK)$/) f=0; else if(f) print $i}' "$cfg")" == "$prop" ]]
       ;;
     "violates-action "*) [[ $code -ne 0 ]] && grep -q "Action property ${expect#violates-action } is violated" "$log" ;;
     *) false ;;
   esac
   ok=$?
   # A broken step ends the search at once, so only that control has no complete state space.
-  if [[ $ok -eq 0 && $expect != "violates-action "* ]] && grep -qE '^PROPERT(Y|IES)\b' "$cfg" &&
+  if [[ $ok -eq 0 && $expect != "violates-action "* ]] && grep -qE '^[[:blank:]]*PROPERT(Y|IES)\b' "$cfg" &&
      ! grep -q 'temporal properties for the complete state space' "$log"; then ok=1; fi
   line="$name: expect '$expect', exit $code, ${states:-no state count}, $((SECONDS - start))s"
   if [[ $ok -eq 0 ]]; then
@@ -56,6 +55,7 @@ for cfg in spec/*.cfg; do
     fail=1
   fi
   echo "| $name | $expect | $([[ $ok -eq 0 ]] && echo ok || echo FAIL): exit $code, ${states:-no state count} |" >> "$summary"
+  ran+=("$cfg")
 done
 if [[ ${#ran[@]} -eq 0 ]]; then
   echo "FAIL no spec/*.cfg ran"
