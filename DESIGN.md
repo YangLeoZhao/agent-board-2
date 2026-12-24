@@ -62,7 +62,7 @@ approve -> build -> ci -> review -> queued -> merge -> merged
 
 The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 1 retry, and one each of every outside action. Lease: 2 jobs, 2 runners,
-2 leases per job. Queue: 3 tickets, 1 rework each. Door: 4 tickets, 3 proposals, 3 checkers. CI prints the state counts.
+2 leases per job. Queue: 3 tickets, 1 rework each. CI prints the state counts.
 
 | Property | Meaning |
 |---|---|
@@ -82,7 +82,6 @@ The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
 | OneLiveHolder, LeaseShape (Lease) | at most one runner holds a job's live lease |
 | NoStaleAccept (Lease) | a report from an expired lease is never accepted |
 | AllSettle (Lease) | every job ends succeeded or parked, despite crashes and zombies, if a runner may take it (#337) |
-| all of Door | the doctor's door (#406; no code calls it yet): a fix starts only after two passes from our own runners, none the proposer's, no veto, and the window; one fix per park, one machine retry per approval, and nothing past a shut door |
 
 **Negative controls.** These configs remove one safeguard each, and CI requires
 TLC to find the violation. If one stops failing, its safeguard has become vacuous.
@@ -95,7 +94,6 @@ TLC to find the violation. If one stops failing, its safeguard has become vacuou
 | Ticket.reach | none: shows an owner-lane merge is reachable | NeverOwnerMerge |
 | Queue.noslot | the merge slot | CiLinear |
 | Lease.nofence | fencing tokens on job reports | NoStaleAccept |
-| Door.no*, .fewpasses, .outsidepass, .selfcheck, .repropose, .weak | one rule of the door each, named in `spec/Door.tla` | the property on the config's first line |
 
 ## Components
 
