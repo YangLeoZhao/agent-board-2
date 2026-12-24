@@ -4,7 +4,8 @@
 // the event's `dedup`. Whether it is taken is `step`'s to say: a refusal is a rejected
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
-// its event, so a repeated key gets the first answer, whatever its body.
+// its event, so a repeated key gets the first answer, whatever its body. The SQL, fresh-start
+// and import POSTs take a key and a JSON body too, but are not logged under the key.
 import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
@@ -104,9 +105,22 @@ function answer(db: Sql, seq: Seq): Response {
   return json(200, { seq });
 }
 
-async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
+// The request's Idempotency-Key, or the 400 that refuses it.
+function idempotencyKey(req: Request): string | Response {
   const key = req.headers.get("idempotency-key");
-  if (key === null || !/^[\x21-\x7e]{1,200}$/.test(key)) return json(400, { error: "Idempotency-Key: 1 to 200 printable characters" });
+  return key === null || !/^[\x21-\x7e]{1,200}$/.test(key) ? json(400, { error: "Idempotency-Key: 1 to 200 printable characters" }) : key;
+}
+
+// A key, then a JSON content type: the 400 that refuses either, or null.
+function keyAndJson(req: Request): Response | null {
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
+  return /^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "") ? null : json(400, { error: "content-type: application/json" });
+}
+
+async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
   const body = req.method === "DELETE" ? {} : await objectBody(req);
   if (body instanceof Response) return body;
   if (!c.body(body)) return json(400, { error: "body does not have this command's fields" });
@@ -368,6 +382,10 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
+  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
+    const refused = keyAndJson(req);
+    if (refused !== null) return refused;
+  }
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);

@@ -14,7 +14,7 @@ const door = async (w: World): Promise<Owner> => {
   return {
     call: async (method: string, path: string, body?: unknown) => {
       const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
-        method, headers: { authorization: `Bearer ${OWNER_TOKEN}` }, body: body === undefined ? null : JSON.stringify(body),
+        method, headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": crypto.randomUUID(), "content-type": "application/json" }, body: body === undefined ? null : JSON.stringify(body),
       }));
       return { status: res.status, body: await res.json() };
     },

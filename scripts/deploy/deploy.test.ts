@@ -7,6 +7,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+// As the Worker does (server/owner.ts): a POST /factory/sql without a valid Idempotency-Key or a JSON
+// content type is answered 400. True when it answered.
+function refusedSql(req: IncomingMessage, res: ServerResponse): boolean {
+  const key = req.headers["idempotency-key"];
+  const error = typeof key !== "string" || !/^[\x21-\x7e]{1,200}$/.test(key) ? "Idempotency-Key: 1 to 200 printable characters"
+    : !/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "") ? "content-type: application/json" : null;
+  if (error === null) return false;
+  res.writeHead(400, { "content-type": "application/json" });
+  res.end(JSON.stringify({ error }));
+  return true;
+}
 
 const stubs = mkdtempSync(join(tmpdir(), "deploy-stubs-"));
 afterAll(() => rmSync(stubs, { recursive: true, force: true }));
@@ -193,6 +206,7 @@ describe("deploy.sh deploy commit wait and scripts/factory fresh-start text (#20
     const { createServer } = await import("node:http");
     let idx = 0;
     const server = createServer((req, res) => {
+      if (req.url === "/factory/sql" && req.method === "POST" && refusedSql(req, res)) return;
       if (req.url === "/factory/sql" && req.method === "POST" && schemaVersion !== undefined) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ rows: [{ v: schemaVersion }] }));
@@ -375,6 +389,36 @@ exit "\${WRANGLER_EXIT:-0}"
       }
     });
   });
+
+  test("smoke sends its POST /factory/sql with an Idempotency-Key and a JSON content type", async () => {
+    const { createServer } = await import("node:http");
+    const sql: import("node:http").IncomingHttpHeaders[] = [];
+    const server = createServer((req, res) => {
+      if (req.url === "/factory/sql" && req.method === "POST") {
+        sql.push(req.headers);
+        if (refusedSql(req, res)) return;
+      }
+      const body = req.url === "/healthz" ? { tick_at: 1 } : req.url === "/factory" ? { commit: OLD_COMMIT } : { rows: [] };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const dir = mkdtempSync(join(tmpdir(), "deploy-smoke-"));
+    try {
+      mkdirSync(join(dir, ".factory"));
+      writeFileSync(join(dir, ".factory", "owner-token"), "fake-owner-token\n", { mode: 0o600 });
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const r = await runAsync("bash", [new URL("deploy.sh", import.meta.url).pathname, "smoke", url], { PATH: process.env.PATH ?? "", HOME: dir });
+      expect(r.status).toBe(0);
+      expect(sql).toHaveLength(1);
+      expect(sql[0]!.authorization).toBe("Bearer fake-owner-token");
+      expect(sql[0]!["idempotency-key"]).toMatch(/^smoke-[0-9]+$/);
+      expect(sql[0]!["content-type"]).toBe("application/json");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe("deploy.sh rollout (#339)", () => {
@@ -538,6 +582,7 @@ describe("deploy.sh rollout (#339)", () => {
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/sql") {
+        if (refusedSql(req, res)) return;
         const body = JSON.parse(await readBody(req) || "{}") as { sql: string; params?: (string | number | null)[] };
         if (body.sql.includes("state = 'leased'")) {
           leasedPolls++;

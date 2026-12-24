@@ -149,7 +149,7 @@ EOF
         const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
         let db = null;
         try {
-          const res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: "SELECT MAX(version) AS v FROM schema_migrations", params: [] }), signal: AbortSignal.timeout(15_000) });
+          const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: "SELECT MAX(version) AS v FROM schema_migrations", params: [] }), signal: AbortSignal.timeout(15_000) });
           if (res.status === 200) {
             const v = (await res.json())?.rows?.[0]?.v;
             if (typeof v === "number" && Number.isFinite(v)) db = v;
@@ -311,7 +311,7 @@ EOF
       }
       async function sql(query, params = []) {
         let res;
-        try { res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) }); }
+        try { res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) }); }
         catch { fail(`factory at ${url} did not answer POST /factory/sql`); }
         if (res.status !== 200) fail(`POST /factory/sql answered HTTP ${res.status}`);
         try { return (await res.json()).rows ?? []; } catch { fail(`POST /factory/sql returned non-JSON`); }
@@ -416,7 +416,7 @@ EOF
           try {
             const res = await fetch(`${url}/factory/sql`, {
               method: "POST",
-              headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+              headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
               body: JSON.stringify({ sql: "SELECT id, ticket_id, kind, runner_id FROM jobs WHERE state = \x27leased\x27 ORDER BY id", params: [] }),
               signal: AbortSignal.timeout(Math.max(1000, Math.min(15_000, left > 0 ? left : 1000))),
             });
@@ -456,7 +456,7 @@ EOF
       const note = process.env.ROLLOUT_NOTE;
       const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
       async function sql(query, params = []) {
-        const res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
+        const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
         return (await res.json()).rows ?? [];
       }
@@ -615,7 +615,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         return res.json();
       }
       async function sql(query, params = []) {
-        const res = await fetch(`${url}/factory/sql`, { method: "POST", headers, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
+        const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
         return (await res.json()).rows ?? [];
       }
@@ -759,7 +759,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
     echo
     FACTORY_URL=$url FACTORY_TOKEN_FILE=$FACTORY_DIR/owner-token node scripts/factory get factory
     curl -fsS -X POST "$url/factory/sql" -H @<(printf 'authorization: Bearer %s\n' "$(tr -d '\n' <"$FACTORY_DIR/owner-token")") \
-      -H 'content-type: application/json' -d '{"sql": "SELECT id, name, enabled, last_seen_at FROM runners"}'
+      -H 'content-type: application/json' -H "idempotency-key: smoke-$(date +%s)" -d '{"sql": "SELECT id, name, enabled, last_seen_at FROM runners"}'
     echo
     echo "deploy.sh: now $(date +%s)000 ms; open the Access hostname in a private window: Access asks you to sign in, then the status page loads"
     ;;
