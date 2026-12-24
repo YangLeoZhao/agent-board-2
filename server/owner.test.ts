@@ -55,7 +55,7 @@ describe("who may send a command or read", () => {
   });
 
   const ROUTES: [string, string][] = [
-    ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"], ["GET", "/metrics"],
+    ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"], ["GET", "/metrics"], ["GET", "/day"],
     ["POST", "/tickets"], ["PUT", "/tickets/1"], ["POST", "/tickets/1/approve"], ["POST", "/tickets/1/stop"],
     ["POST", "/tickets/1/archive"], ["POST", "/factory/halt"], ["POST", "/factory/resume"], ["POST", "/faults/1/ack"],
     ["POST", "/runners"], ["DELETE", "/runners/1"], ["GET", "/nowhere"], ["POST", "/nowhere"],

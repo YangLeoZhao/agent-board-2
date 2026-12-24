@@ -1,0 +1,169 @@
+// GET /day (server/day.ts): every lease of the last 24 hours, read from the event log, with its
+// runner, times and outcome. Requests go to `owner` on a factory with fake ports.
+import { beforeAll, expect, test } from "vitest";
+import type { BuildFailedStep, TicketId } from "../core/types.ts";
+import type { DayJob } from "./day.ts";
+import { WINDOW_MS } from "./metrics.ts";
+import { owner, type OwnerAuth } from "./owner.ts";
+import type { Sql, SqlValue } from "./sql.ts";
+import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
+import { memory } from "./test/harness.ts";
+import { ENV, World } from "./test/world.ts";
+
+let auth: OwnerAuth;
+beforeAll(async () => {
+  auth = await ownerAuth(async () => []);
+});
+
+async function day(w: World): Promise<{ window: { from: number; to: number }; jobs: DayJob[] }> {
+  const res = await owner(w.factory, auth, new Request("http://factory/day", { headers: { authorization: `Bearer ${OWNER_TOKEN}` } }));
+  expect(res.status).toBe(200);
+  return res.json() as never;
+}
+
+// A lease lasts as long as the test needs: no heartbeat is sent.
+const extend = (w: World) => w.db.exec("UPDATE jobs SET expires_at = expires_at + 7200000 WHERE state = 'leased'");
+
+// The ts of the last event of this kind of the ticket.
+const at = (w: World, t: TicketId, kind: "LeaseGranted" | "JobReported" | "LeaseExpired" | "Stopped") =>
+  w.events(kind).filter((e) => e.ticket_id === t).at(-1)!.ts;
+
+// The leased build of `t` reports a failure at `step`.
+async function fail(w: World, t: TicketId, step: BuildFailedStep): Promise<void> {
+  const j = w.state.jobs[w.ticket(t).job_id!]!;
+  await w.send("JobReported", {
+    job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
+    result: { pushed: null, pr_number: null, failed_step: step, note: null, usage: null, leak: false },
+  }, `runner:${j.runner_id}`);
+}
+
+test("a build and a review that succeed are each one entry, with the runner, the times and the PR", async () => {
+  const w = await new World().start(2);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t, 2);
+  const build = w.ticket(t).job_id!;
+  const leased = at(w, t, "LeaseGranted");
+  await w.push(t);
+  const pushed = at(w, t, "JobReported");
+  await w.ciPass(t);
+  await w.lease(t, 1);
+  const review = w.ticket(t).job_id!;
+  await w.review(t);
+  const r = await day(w);
+  expect(r.window).toEqual({ from: w.clock.now() - WINDOW_MS, to: w.clock.now() });
+  expect(r.jobs).toEqual([
+    { job: build, runner: 2, kind: "build", ticket: t, pr: 50 + t, start: leased, end: pushed, outcome: "ok" },
+    { job: review, runner: 1, kind: "review", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok" },
+  ]);
+});
+
+test("a build that fails is failed, and one that fails after the wall limit of builds is a timeout", async () => {
+  const w = await new World().start(1);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  const first = w.ticket(t).job_id!;
+  await fail(w, t, "model");
+  const quick = [at(w, t, "LeaseGranted"), at(w, t, "JobReported")];
+  await w.lease(t);
+  const second = w.ticket(t).job_id!;
+  extend(w);
+  w.clock.advance(ENV.config.limits.build.wall_s * 1000);
+  await fail(w, t, "model");
+  const r = await day(w);
+  expect(r.jobs.map((j) => [j.job, j.start, j.end, j.outcome])).toEqual([
+    [first, ...quick, "failed"],
+    [second, at(w, t, "LeaseGranted"), at(w, t, "JobReported"), "timeout"],
+  ]);
+});
+
+test("a lease that expired is lost, and the second lease of the same job is an entry of its own", async () => {
+  const w = await new World().start(1);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  const job = w.ticket(t).job_id!;
+  const first = at(w, t, "LeaseGranted");
+  w.clock.advance(ENV.config.timers.lease_ttl_s * 1000);
+  await w.alarm();
+  const expired = at(w, t, "LeaseExpired");
+  expect(w.ticket(t).job_id).toBe(job);
+  await w.lease(t);
+  await w.push(t);
+  const r = await day(w);
+  expect(r.jobs).toEqual([
+    { job, runner: 1, kind: "build", ticket: t, pr: null, start: first, end: expired, outcome: "lost" },
+    { job, runner: 1, kind: "build", ticket: t, pr: 50 + t, start: at(w, t, "LeaseGranted"), end: at(w, t, "JobReported"), outcome: "ok" },
+  ]);
+});
+
+test("a job whose ticket the owner stopped is stopped, and a job that runs has no end, and the PR known now", async () => {
+  const w = await new World().start(2);
+  const stopped = await w.create();
+  await w.approve(stopped);
+  await w.lease(stopped, 1);
+  await w.send("Stopped", { ticket: stopped });
+  const running = await w.create();
+  await w.approve(running);
+  await w.lease(running, 2);
+  await w.push(running);
+  await w.ciPass(running);
+  await w.lease(running, 2);
+  const r = await day(w);
+  expect(r.jobs.map((j) => [j.ticket, j.kind, j.pr, j.end, j.outcome])).toEqual([
+    [stopped, "build", null, at(w, stopped, "Stopped"), "stopped"],
+    [running, "build", 50 + running, at(w, running, "JobReported"), "ok"],
+    [running, "review", 50 + running, null, "running"],
+  ]);
+  expect(r.jobs[2]!.start).toBe(at(w, running, "LeaseGranted"));
+});
+
+test("a job leased before the window that ends in it is given with its true start; a build ended before it is not", async () => {
+  const w = await new World().start(2);
+  const before = await w.create();
+  const across = await w.create();
+  await w.approve(before);
+  await w.approve(across);
+  await w.lease(before, 2);
+  await w.push(before); // ended before the window
+  await w.lease(across, 1);
+  const start = at(w, across, "LeaseGranted");
+  extend(w);
+  w.clock.advance(10_000);
+  await w.push(across);
+  w.clock.t = start + 5_000 + WINDOW_MS - 1_000;
+  await w.ciPass(before); // an event of its ticket in the window
+  const r = await day(w);
+  expect(r.window.from).toBe(start + 5_000);
+  expect(r.jobs).toEqual([
+    { job: expect.any(Number), runner: 1, kind: "build", ticket: across, pr: 50 + across, start, end: at(w, across, "JobReported"), outcome: "ok" },
+  ]);
+});
+
+// The same two reads by index as GET /metrics: the walk back by `seq` stops at the first event older than
+// the window, and the window's tickets' events are read through `ticket_events`, each lease's job by key.
+test("GET /day walks one page of events back to the window, with no SCAN of events, jobs or tickets", async () => {
+  const inner = memory();
+  const seen: [string, readonly SqlValue[]][] = [];
+  let log = false;
+  const w = await new World({ ...inner, exec: (q, p = []) => (log && seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
+  w.db.exec(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000)
+     INSERT INTO events (ts, kind, actor, payload, config_hash) SELECT ?, 'MainObserved', 'github', '{}', 'c' FROM n`, [w.clock.now()]);
+  w.clock.advance(WINDOW_MS + 3_600_000);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  log = true;
+  const r = await day(w);
+  log = false;
+  expect(r.jobs.map((j) => [j.ticket, j.outcome])).toEqual([[t, "running"]]);
+  const walks = seen.filter(([q]) => /FROM events WHERE seq < \?/.test(q));
+  const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
+  expect([walks.length, timelines.length, seen.length]).toEqual([1, 1, 2]);
+  const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
+  expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d))).toEqual([]);
+  expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
+  expect(plans.some((d) => /^SEARCH j USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
+});
