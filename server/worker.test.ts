@@ -54,6 +54,25 @@ test("the owner signs in with Access or the bearer token, and a stranger does no
   expect((await send("GET", "/factory", {})).status).toBe(401);
 });
 
+test("the page's fonts are the published files, public and cached for a year; another font path is the owner's", async () => {
+  const fonts = [
+    ["/fonts/plex-sans.woff2", "e2291e842cf5af167122a22881a740c7f2dda7716f1e8cd76680264f4a859470"],
+    ["/fonts/plex-mono-400.woff2", "7ced53420784c93cecccb7c27237594f0e41e5a7990581565f0aef8eda9e9d2f"],
+    ["/fonts/plex-mono-600.woff2", "cecb8f0bc58b996a828bc0a23e2814e4acec33f0f531adf565c0248e242061e1"],
+  ];
+  for (const [path, sha256] of fonts) {
+    const res = await mf.dispatchFetch(`http://factory${path}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    expect([path, res.status, res.headers.get("content-type"), res.headers.get("cache-control")])
+      .toEqual([path, 200, "font/woff2", "public, max-age=31536000, immutable"]);
+    expect([res.headers.get("x-content-type-options"), res.headers.get("referrer-policy")]).toEqual(["nosniff", "no-referrer"]);
+    expect([path, createHash("sha256").update(bytes).digest("hex")]).toEqual([path, sha256]);
+  }
+  const other = await mf.dispatchFetch("http://factory/fonts/other.woff2");
+  await other.arrayBuffer();
+  expect(other.status).toBe(401);
+});
+
 test("a ticket goes from the owner to a runner and back, over HTTP", async () => {
   const hash = createHash("sha256").update(RUNNER_CREDENTIAL).digest("hex");
   expect((await owner("POST", "/runners", { name: "mac-1", token_hash: hash })).body).toMatchObject({ runner: 1 });
