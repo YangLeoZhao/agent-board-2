@@ -87,7 +87,7 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // Logged as `Door.<action>`: Door shares names with the other two. Ripen, Expire and Systemic are not
 // here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
 export type DoorAction =
-  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Park" | "Merge"
+  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Disable" | "Park" | "Merge"
   | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix";
 export type DoorArg = string | boolean;
 
@@ -326,10 +326,9 @@ export function doorAbstract(
   const ps = Object.values(v.proposals);
   const parents = [...new Set([...ps.map((x) => x.parent), ...(extra.parent === undefined ? [] : [extra.parent])])].map((id) => v.tickets[id]!);
   const isFix = new Set(ps.map((x) => x.ticket));
-  // The spec's Req and Opt, as the rows are now: a runner its owner has disabled is in neither, and a pass it gave
-  // before counts no more. Its veto stands.
-  const may = (can: Capability) => Object.values(v.runners).filter((r) => r.enabled && r.can.includes(can)).map((r) => runnerName(r.id));
+  const may = (can: Capability, off = false) => Object.values(v.runners).filter((r) => r.can.includes(can) && !(off && r.enabled)).map((r) => runnerName(r.id));
   const req = may("review");
+  const off = [...may("review", true), ...may("check", true)].sort();
   const fn = <V>(t: (t: TicketRow) => V, x: (x: ProposalRow, fix: TicketRow | null) => V, none: V): Record<D.Ticket, V> => Object.fromEntries([
     ...parents.map((p) => [ticketName(p.id), t(p)]),
     ...ps.map((p) => [proposalName(p.id), x(p, p.state === "approved" ? v.tickets[p.ticket!]! : null)]),
@@ -359,7 +358,7 @@ export function doorAbstract(
       proposer: fn((): D.Party | null => null, (x) => (x.state === "open" ? runnerName(x.proposer) : null), null),
       passes: fn(() => [], passes, []),
       failed: fn(() => false, (x) => x.state === "open" && (x.answers.some((a) => !passed(a)) ||
-        (ts >= x.proposed_at + D.LIMIT_MS && passes(x).filter((r) => req.includes(r)).length < D.PASSES)), false),
+        (ts >= x.proposed_at + D.LIMIT_MS && passes(x).filter((r) => req.includes(r) && !off.includes(r)).length < D.PASSES)), false),
       ripe: fn(() => false, (x) => x.state === "open" && ts >= x.proposed_at + D.WINDOW_MS, false),
       retries: fn(retries, () => 0, 0),
       by: fn<D.By>((t) => (!working(t) ? "none" : retries(t) > 0 ? "retry" : "owner"),
@@ -368,6 +367,7 @@ export function doorAbstract(
       systemic: systemic(v),
       door: DOOR[v.factory.door],
       streak: v.factory.door_streak,
+      off,
     },
   };
 }
@@ -1174,6 +1174,9 @@ function apply(c: Ctx): void {
     case "RunnerRecovered": {
       const r = c.runners[e.payload.runner];
       need(r !== undefined, "invalid");
+      // It is the door's to know only while a proposal is being checked: then a pass it gave is void.
+      if (e.kind === "RunnerDisabled" && r.enabled && (r.can.includes("review") || r.can.includes("check")) && Object.values(c.proposals).some((x) => x.state === "open"))
+        need(c.doorAction("Disable", null, [runnerName(r.id)]) !== null);
       // A runner asks for work every 25 seconds: only a change of its flag is an event.
       if (e.kind !== "RunnerDisabled") need(r.limited === (e.kind === "RunnerRecovered"));
       c.runners[r.id] =
