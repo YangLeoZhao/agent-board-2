@@ -28,6 +28,18 @@ const passes = (r: RunnerRow): boolean => r.can.includes("review");
 // When this checker's answer is too late: an outside one's with the window, a factory runner's with the limit.
 const closes = (r: RunnerRow, x: ProposalRow): Ts => x.proposed_at + (passes(r) ? LIMIT_MS : WINDOW_MS);
 
+// The state as `step` would see it for a fix of this parent, or of none.
+const view = (f: Factory, parent: number | null, now: Ts) =>
+  loadForEvent(f.x.db, f.x.env, { ts: now, actor: "server", ticket_id: parent, dedup: null, kind: "FixStep", payload: { proposal: 0 } });
+
+// The doctor's door as it stands: open, else why not (`shut`), and how many proposals may still be made today.
+// The doctor reads it at /doctor/parked, the owner at /factory.
+export function doorNow(f: Factory, now: Ts): { open: boolean; why: ReturnType<typeof shut>; proposals_left: number } {
+  const { s } = doorAbstract(view(f, null, now), now);
+  const why = shut(s);
+  return { open: why === null, why, proposals_left: Math.max(0, CAP - s.used) };
+}
+
 type Call = "parked" | "propose" | "waiting" | "answer";
 const CALLS: readonly (readonly [method: string, path: RegExp, call: Call])[] = [
   ["GET", /^\/doctor\/parked$/, "parked"],
@@ -79,17 +91,14 @@ export class DoorApi {
 
   // Every parked ticket, why it parked, and whether a fix may be proposed for it now: null, or `step`'s own reason.
   private parked() {
-    const { db, env } = this.f.x;
+    const { db } = this.f.x;
     const now = this.now();
-    const view = (parent: number | null) => loadForEvent(db, env, { ts: now, actor: "server", ticket_id: parent, dedup: null, kind: "FixStep", payload: { proposal: 0 } });
-    const { s } = doorAbstract(view(null), now);
-    const why = shut(s);
     const tickets = Object.values(byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED})`)).filter((t) => t.phase === "parked" && !t.archived);
     const latest = Object.values(byId<ProposalRow>(db, "proposals", `id IN (SELECT id FROM proposals ORDER BY id DESC LIMIT ${LATEST_PROPOSALS})`)).reverse();
     return {
-      door: { open: why === null, why, proposals_left: Math.max(0, CAP - s.used) },
+      door: doorNow(this.f, now),
       parked: tickets.map((t) => {
-        const v = view(t.id);
+        const v = view(this.f, t.id, now);
         const refusal = (then: "retry" | "supersede") => fixRefusal(v, { parent: t.id, park: t.phase_seq, then }, now);
         const d = diagnoseTicket(db, t.id, now);
         return {

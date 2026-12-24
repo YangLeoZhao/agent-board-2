@@ -13,6 +13,7 @@ import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./a
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
+import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
@@ -307,6 +308,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       commit: f.commit,
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
+      door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
       ...(exp === null ? {} : { export: exp }),
     });
   }
