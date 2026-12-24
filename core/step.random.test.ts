@@ -8,12 +8,15 @@
 // - a job parks with budget-env at exactly the event its ticket does.
 // - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
+// - an outside reviewer's answer (T196), tried every tenth event and thrown away: taken, and it moves nothing
+//   but its job's `outside`. Not one of the events: that would change every sequence.
 // It also checks the single-row invariants the schema enforces, and that every action is reached.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
 import * as D from "./door.ts";
 import * as Q from "./queue.ts";
-import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, type Applied, type State, type StepResult } from "./step.ts";
+import { reviewHead } from "./outside.ts";
+import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, step, type Applied, type State, type StepResult } from "./step.ts";
 import * as T from "./ticket.ts";
 import { events, prng } from "./test/events.ts";
 import { Run, initial, withDoctor } from "./test/fixture.ts";
@@ -237,6 +240,26 @@ function checkRows(r: StepResult): void {
   if (f.halted && r.effects.some((e) => ["MergePr", "UpdateBranch", "RerunCi"].includes(e.kind))) fail("NoHaltBreach", r.effects);
 }
 
+// An answer to the newest review job by the enabled `check` key, on the state reached; false when there is no such
+// job or key. It must be taken with no action, effect or trace, and change nothing but that job's `outside`.
+function checkOutside(run: Run): boolean {
+  const s = run.state;
+  const job = Object.values(s.jobs).filter((j) => j.kind === "review").sort((a, b) => b.id - a.id)[0];
+  const key = Object.values(s.runners).find((r) => r.enabled && r.can.includes("check"));
+  if (job === undefined || key === undefined) return false;
+  const head = reviewHead(job, s.tickets[job.ticket_id]!);
+  if (head === null) return false;
+  const r = step(s, {
+    seq: run.seq + 1, ts: run.ts, actor: `runner:${key.id}`, ticket_id: null, kind: "OutsideReviewed",
+    payload: { runner: key.id, job: job.id, head, verdict: "changes", findings: [{ path: null, line: null, text: "outside" }] },
+  });
+  if (r.rejected !== null || r.actions.length > 0 || r.effects.length > 0 || r.trace.length > 0) fail("an outside answer was refused, or did something", r);
+  const outside = r.state.jobs[job.id]!.outside;
+  if (outside.length !== job.outside.length + 1) fail("an outside answer was not recorded", outside);
+  if (!isDeepStrictEqual(r.state, { ...s, jobs: { ...s.jobs, [job.id]: { ...job, outside } } })) fail("an outside answer changed more than its job's answers", r.rows);
+  return true;
+}
+
 // ---------------------------------------------------------------- the runs
 
 const TICKET_ACTIONS = [
@@ -257,6 +280,7 @@ describe("step on random events", () => {
     const ends = new Set<string>(); // how proposals ended
     let rejected = 0;
     let merged = 0;
+    let outside = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const g = prng(seed);
       const run = new Run(withDoctor(initial(3)));
@@ -268,6 +292,7 @@ describe("step on random events", () => {
         const was = run.ts;
         try {
           for (const send of events(run, g, effectKinds, fresh)) send();
+          if (i % 10 === 9 && checkOutside(run)) outside++;
           const r = run.last!;
           if (r.rejected !== null) {
             rejected++;
@@ -289,9 +314,10 @@ describe("step on random events", () => {
       }
       merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
     }
-    console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${rejected}, tickets merged: ${merged}`);
+    console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${rejected}, tickets merged: ${merged}, outside answers: ${outside}`);
     const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS, ...DOOR_ACTIONS].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
+    expect(outside).toBeGreaterThan(1_000);
     for (const then of ["retry", "supersede"]) {
       const over = ["dropped veto", "dropped timeout", "dropped park-over", "dropped door-closed", "lapsed park-over", "lapsed archived", then === "retry" ? "retried null" : "superseded null"];
       expect(over.filter((x) => !ends.has(`${then} ${x}`))).toEqual([]);

@@ -21,10 +21,15 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 
-// The schemas as migrations 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V10_SCHEMA = SCHEMA.replace("  main_red      INTEGER NOT NULL DEFAULT 0,\n", "");
+const V11_SCHEMA = SCHEMA
+  .replace("  outside       TEXT NOT NULL DEFAULT '[]',\n", "")
+  .replace(/-- the review jobs, newest first[^\n]*\nCREATE INDEX review_jobs ON [^\n]*\n/, "")
+  .replace(`  can           TEXT NOT NULL DEFAULT '["build:factory","review"]',\n  asked_at      INTEGER\n`, `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n`)
+  .replace(", 'DoorSet', 'OutsideReviewed')", ", 'DoorSet')");
+const V10_SCHEMA = V11_SCHEMA.replace("  main_red      INTEGER NOT NULL DEFAULT 0,\n", "");
 const V9_SCHEMA = V10_SCHEMA
   .replace("  door          TEXT NOT NULL DEFAULT 'owner',\n  door_streak   INTEGER NOT NULL DEFAULT 0,\n", "")
   .replace(/CREATE TRIGGER factory_door_\w+ [\s\S]*?END;\n/g, "")
@@ -132,7 +137,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
     const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
-      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet')";
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
     const nextSchema = SCHEMA
@@ -287,8 +292,8 @@ describe("schema migrations (#136, #165, #166)", () => {
     // Code with a migration that cannot run twice (ADD COLUMN) refuses the export, naming the
     // migration to restore it at; restored at that one, the newer code's start migrates it once.
     const schemaWithZz = SCHEMA.replace(
-      `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n);`,
-      `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]',\n  zz            TEXT\n);`,
+      "  asked_at      INTEGER\n);",
+      "  asked_at      INTEGER,\n  zz            TEXT\n);",
     );
     expect(schemaWithZz).not.toBe(SCHEMA);
     const migrationsWithZz: readonly Migration[] = [
@@ -685,8 +690,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(db.exec("SELECT baseline FROM factory")).toEqual([{ baseline }]);
 
     migrate(db, SCHEMA, 2_000);
-    expect(currentVersion(db)).toBe(11);
-    expect(LATEST_MIGRATION).toBe(11);
+    expect(currentVersion(db)).toBe(LATEST_MIGRATION);
     verifySchema(db, SCHEMA);
     expect(db.exec("SELECT baseline, main_red FROM factory")).toEqual([{ baseline, main_red }]);
     const fresh = memory();
@@ -703,5 +707,28 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(db.exec(`EXPLAIN QUERY PLAN ${query}`).map((r) => r.detail)).toEqual(["SCAN events"]); // by its key, newest first: no TEMP B-TREE
     migrate(db, SCHEMA, 2_000);
     expect(db.exec("SELECT main_red FROM factory")).toEqual([{ main_red: 0 }]);
+  });
+
+  test("migration 12 upgrades a v11 database: a review job has no outside answer, a runner never asked, and OutsideReviewed is taken (T196)", async () => {
+    expect(V11_SCHEMA).not.toMatch(/^ {2}(outside|asked_at) |review_jobs|OutsideReviewed/m);
+    const db = memory();
+    await makeFactory(db, V11_SCHEMA, MIGRATIONS.filter((m) => m.version <= 11)).start();
+    db.exec(`INSERT INTO runners (name, token_hash, can) VALUES ('outside', ?, '["check"]')`, ["h".repeat(64)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq, head_sha) VALUES ('t', 'b', ?, 1, 1, ?)", ["s".repeat(64), "a".repeat(40)]);
+    db.exec("INSERT INTO jobs (ticket_id, kind, approval_no, cause, inputs, state, max_gen, created_seq) VALUES (1, 'review', 1, 'ci-passed', '{}', 'queued', 1, 1)");
+    db.exec("UPDATE tickets SET phase = 'review', job_id = 1, approved = 1, approved_hash = spec_hash WHERE id = 1");
+    const answer = "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'OutsideReviewed', 'runner:1', '{}', ?)";
+    expect(() => db.exec(answer, ["a".repeat(64)])).toThrow(ConstraintError);
+    const was = { tickets: db.exec("SELECT * FROM tickets"), jobs: db.exec("SELECT * FROM jobs"), runners: db.exec("SELECT * FROM runners") };
+
+    await makeFactory(db, SCHEMA, MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(12);
+    expect(LATEST_MIGRATION).toBe(12);
+    verifySchema(db, SCHEMA);
+    expect(db.exec("SELECT * FROM tickets")).toEqual(was.tickets);
+    expect(db.exec("SELECT * FROM jobs")).toEqual(was.jobs.map((j) => ({ ...j, outside: "[]" })));
+    expect(db.exec("SELECT * FROM runners")).toEqual(was.runners.map((r) => ({ ...r, asked_at: null })));
+    expect(() => db.exec(answer, ["a".repeat(64)])).not.toThrow();
+    expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'runner:1', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
   });
 });

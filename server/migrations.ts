@@ -145,6 +145,18 @@ export const MIGRATIONS: readonly Migration[] = [
       "UPDATE factory SET main_red = COALESCE((SELECT json_extract(payload, '$.ci') = 'fail' FROM events WHERE kind = 'MainObserved' AND rejected IS NULL AND json_extract(payload, '$.ci') IN ('pass', 'fail') ORDER BY seq DESC LIMIT 1), 0)",
     ],
   },
+  {
+    version: 12,
+    // No row is backfilled: no answer exists before this.
+    description: "jobs.outside, runners.asked_at, the review_jobs index and the OutsideReviewed event kind: an outside reviewer's answers (T196)",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN outside TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE runners ADD COLUMN asked_at INTEGER",
+      "CREATE INDEX review_jobs ON jobs (created_seq) WHERE kind = 'review'",
+      "DROP TRIGGER events_kind_insert",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

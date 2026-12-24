@@ -185,6 +185,7 @@ CREATE TABLE jobs (
   usage         TEXT,
   created_seq   INTEGER NOT NULL,
   settled_seq   INTEGER,
+  outside       TEXT NOT NULL DEFAULT '[]',
 
   -- LeaseShape: leased, a live token and a holder go together
   CHECK ((state = 'leased') = (token IS NOT NULL)),
@@ -201,6 +202,8 @@ CREATE INDEX waiting_jobs ON jobs (kind DESC, created_seq) WHERE state = 'queued
 CREATE INDEX expiring ON jobs (expires_at) WHERE state = 'leased';
 -- the tripwire's last successful build (server/diagnose.ts BUILT)
 CREATE INDEX built ON jobs (settled_seq) WHERE kind = 'build' AND outcome IN ('pushed', 'no-change');
+-- the review jobs, newest first, for an outside reviewer's list (core/outside.ts)
+CREATE INDEX review_jobs ON jobs (created_seq) WHERE kind = 'review';
 CREATE TRIGGER jobs_kind_insert BEFORE INSERT ON jobs
   WHEN NEW.kind NOT IN ('build', 'review')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.kind'); END;
@@ -241,7 +244,8 @@ CREATE TABLE runners (
   limited       INTEGER NOT NULL DEFAULT 0,
   limited_since INTEGER,
   version       TEXT,
-  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'
+  can           TEXT NOT NULL DEFAULT '["build:factory","review"]',
+  asked_at      INTEGER
 );
 
 CREATE TABLE events (
@@ -269,7 +273,7 @@ CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER events_kind_insert BEFORE INSERT ON events
-  WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet')
+  WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed')
   BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END;
 CREATE TRIGGER events_rejected_insert BEFORE INSERT ON events
   WHEN NEW.rejected IS NOT NULL AND NEW.rejected NOT IN ('stale-token', 'not-enabled', 'invalid', 'duplicate', 'invariant')
