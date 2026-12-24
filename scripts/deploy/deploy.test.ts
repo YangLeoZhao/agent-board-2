@@ -241,10 +241,12 @@ case "$1" in
   rev-parse) echo ${NEW_COMMIT} ;;
 esac
 `, { mode: 0o755 });
+      // WRANGLER_EXIT, when set, is the status the stub exits with.
       writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash
 printf '%s\n' "$@" > ${JSON.stringify(argsFile)}
 echo "Deployed agent-board-2"
 echo "  ${url}"
+exit "\${WRANGLER_EXIT:-0}"
 `, { mode: 0o755 });
       const r = await runAsync("bash", [new URL("deploy.sh", import.meta.url).pathname, "deploy"], {
         PATH: `${dir}:${process.env.PATH}`,
@@ -275,6 +277,28 @@ echo "  ${url}"
       const r = await runDeploy(url, { DEPLOY_WAIT_S: "0.15", DEPLOY_POLL_S: "0.03" });
       expect(r.status).toBe(75);
       expect(r.stderr).toContain(`the object still runs ${OLD_COMMIT}; wait and read again, do not deploy twice`);
+    });
+  });
+
+  test.each(["1", "75"])("a wrangler that exits %s fails the deploy with a status that is not 75, and does not wait", async (status) => {
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { WRANGLER_EXIT: status });
+      expect(r.status).not.toBe(0);
+      expect(r.status).not.toBe(75);
+      expect(r.stderr).toContain("deploy.sh: wrangler deploy failed");
+      expect(r.stdout).not.toContain("waiting up to");
+      expect(r.stdout).not.toContain("deploy.sh: deployed commit");
+    });
+  });
+
+  test("says the schema version was not checked when there is no factory URL and no token file, and deploys", async () => {
+    await withFakeFactory([NEW_COMMIT], async (url) => {
+      const r = await runDeploy(url, { FACTORY_TOKEN_FILE: join(tmpdir(), "deploy-test-no-such-token") });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toContain("deploy.sh: schema version not checked: no factory URL or no token file\n");
+      expect(r.wranglerArgs).toContain(`BUILD_COMMIT:${NEW_COMMIT}`);
+      expect(r.stdout).toContain(`deploy.sh: deployed commit ${NEW_COMMIT}`);
+      expect(r.stdout).toContain("deploy.sh: skipping commit wait");
     });
   });
 
@@ -664,6 +688,7 @@ esac
 curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" "${url}/_test/deploy" >/dev/null
 echo "Deployed agent-board-2"
 echo "  ${url}"
+exit "\${WRANGLER_EXIT:-0}"
 `, { mode: 0o755 });
       writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
 curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${url}/_test/sudo" >/dev/null
@@ -816,6 +841,20 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       expect(r.stderr).toContain(NEW_COMMIT);
       expect(r.stderr).toContain("scripts/deploy/deploy.sh rollout --by tester");
       expect(r.stderr).toContain("the factory remains halted");
+      expect(state.halted).toBe(true);
+      expect(log.resumes).toBe(0);
+      expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);
+    });
+  });
+
+  test("stops at step 6 with the factory halted when the upload fails, without the wait-and-run-again advice", async () => {
+    await withRolloutFactory({ config_hash: LOCAL_CONFIG_HASH }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { WRANGLER_EXIT: "1" } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout stopped at step 6/9: the Worker deploy failed; the factory remains halted");
+      expect(r.stderr).not.toContain("Wait until");
+      expect(r.stdout + r.stderr).not.toContain("scripts/deploy/deploy.sh rollout");
+      expect(log.deploys).toBe(1);
       expect(state.halted).toBe(true);
       expect(log.resumes).toBe(0);
       expect(r.stdout + r.stderr).not.toContain(SECRET_TOKEN);

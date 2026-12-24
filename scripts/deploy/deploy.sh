@@ -162,6 +162,8 @@ EOF
           process.exit(1);
         }
       ' || exit 1
+    else
+      echo "deploy.sh: schema version not checked: no factory URL or no token file" >&2
     fi
     out=$(mktemp)
     trap 'rm -f "$out"' EXIT
