@@ -1,10 +1,13 @@
-// The status page (issue 19): one HTML file and one script, served as they are, to anyone
-// who reaches the Worker. Neither holds data or a credential: every read and command goes
-// through the owner's door (server/owner.ts), which signs the owner in. The policy lets the
-// page run its own script and style, talk to its own origin, and nothing else. Its fonts
-// (server/page/fonts.ts) are served here too, since the page loads nothing from another site.
-// The owner's new page (server/page/board.html) is served beside it at /board, with its
-// script inline: its policy names the hashes of its one script and one style.
+// The owner's pages (issue 19): HTML, a script and fonts, served as they are, to anyone who reaches
+// the Worker. None holds data or a credential: every read and command goes through the owner's door
+// (server/owner.ts), which signs the owner in. Its fonts (server/page/fonts.ts) are served here too,
+// since a page loads nothing from another site.
+// - `/` is the front page (server/page/board.html): what each runner did in the last 24 hours, the
+//   merges per hour, and the factory's health. Its script is inline: its policy names the hashes of
+//   its one script and one style.
+// - `/work` is the old page (server/page/index.html, with /page.js): the tickets, and the only buttons
+//   to approve, stop, halt, resume and acknowledge, until the front page's "Needs you" holds them.
+//   Its policy lets it run its own script and style, talk to its own origin, and nothing else.
 import BOARD from "./page/board.html";
 import { FONTS } from "./page/fonts.ts";
 import HTML from "./page/index.html";
@@ -36,10 +39,10 @@ const COMMON = { "cache-control": "no-store", "x-content-type-options": "nosniff
 export async function page(req: Request): Promise<Response | null> {
   if (req.method !== "GET") return null;
   const path = new URL(req.url).pathname;
-  if (path === "/") {
+  if (path === "/work") {
     return new Response(HTML, { headers: { ...COMMON, "content-type": "text/html; charset=utf-8", "content-security-policy": await POLICY } });
   }
-  if (path === "/board") {
+  if (path === "/") {
     return new Response(BOARD, { headers: { ...COMMON, "content-type": "text/html; charset=utf-8", "content-security-policy": await BOARD_POLICY } });
   }
   if (path === "/page.js") return new Response(SCRIPT, { headers: { ...COMMON, "content-type": "text/javascript; charset=utf-8" } });

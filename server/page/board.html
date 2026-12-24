@@ -96,6 +96,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .row h3 { flex: none; padding-top: 2px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
 .row div { text-align: right; } .row p { font-size: 12px; color: var(--muted); margin-top: 1px; }
 .row a { color: inherit; } .ok { color: var(--green); font-weight: 600; } .row .bad { font-weight: 600; }
+.more { margin-top: 18px; text-align: center; font-family: var(--mono); font-size: 11px; }
+.more a { color: var(--muted); }
 .sha { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11.5px; }
 @media (min-width: 900px) {
   body { padding: 24px 28px 26px; font-size: 14px; }
@@ -385,7 +387,14 @@ function health(factory, faults) {
       ...open.map((x) => el("p", "", `${x.class} ${x.subject}`))));
 }
 
-// Reads the three parts together and draws them, unless a newer read began meanwhile.
+// The way to the old page (server/page.ts), which still has the tickets and the owner's commands.
+function more() {
+  const a = el("a", "", "Tickets and commands");
+  a.href = "/work";
+  return el("p", "more", a);
+}
+
+// Reads the three parts together and draws them, then the way to the old page, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
   const n = ++latest;
@@ -393,7 +402,7 @@ async function load() {
   try {
     parts = await Promise.all([read("/day"), read("/factory"), read("/faults?open=1")]);
   } catch (e) {
-    if (n === latest) board.replaceChildren(el("p", "bad", `Could not read the factory: ${e.message}`));
+    if (n === latest) board.replaceChildren(el("p", "bad", `Could not read the factory: ${e.message}`), more());
     return;
   }
   if (n !== latest) return;
@@ -401,7 +410,7 @@ async function load() {
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
-    label("Health", ""), health(factory, faults));
+    label("Health", ""), health(factory, faults), more());
 }
 
 const visible = () => document.visibilityState === "visible";
