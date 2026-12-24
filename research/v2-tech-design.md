@@ -1247,7 +1247,7 @@ access can merge around the factory. The factory detects that and reports it
 as `merged-outside`. It cannot prevent it.
 
 Protecting a branch of a private repository needs a paid GitHub plan. That is
-`DESIGN.md`'s open decision 1, and it still decides whether this section
+decision D6 (§15), and it still decides whether this section
 applies as written.
 
 ---
@@ -1268,7 +1268,7 @@ no separate metrics pipeline to disagree with the state.
 | Unattended merges | merged tickets whose only owner events are approvals |
 | Time to awareness | from a fault raised to its acknowledgement |
 
-The first three are `DESIGN.md`'s headline numbers. A scheduled summary may
+The first three are the headline numbers. A scheduled summary may
 describe them in prose. It controls nothing.
 
 The status page shows, for every ticket that is not archived: its phase, what
@@ -1516,7 +1516,7 @@ Leo ruled all but D10 on Dec 6, 2026. D10 is open, with a recommendation.
 ## 16. Not in version 0
 
 From `DESIGN.md`, unchanged: dependencies between tickets, epics, a design
-stage, several repositories, priorities, money budgets, dashboards and chat.
+stage, several repositories, priorities, money budgets and chat.
 
 Considered for this design and left out. Each returns as a spec change first,
 when a measurement asks for it.
