@@ -5,11 +5,11 @@
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer, whatever its body.
-import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
+import { mixedCan, openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
-import { dayJobs, dayRunners, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
+import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
@@ -76,7 +76,8 @@ const COMMANDS: readonly Command[] = [
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
   { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
-    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }) },
+    build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }),
+    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose and check each stand alone in a key: register one key for each" : null) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];
@@ -191,9 +192,10 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
+// The same events give the merges in each of the window's 24 hours.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
-): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[] } {
+): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[] } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
@@ -213,7 +215,7 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
-  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS) };
+  return { window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from) };
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.

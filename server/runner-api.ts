@@ -19,7 +19,7 @@ import type {
   Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
-import { isSealedLeak, mayTake } from "../core/step.ts";
+import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -99,6 +99,8 @@ export class RunnerApi {
     if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
     const r = await this.runner(req);
     if (r === null) return json(401, { error: "not a runner" });
+    // Before any effect: a key that takes no job (#406) leaves no trace here.
+    if (!takesJobs(r)) return json(403, { error: "this key may not review or build" });
     this.forgetEnded();
     const body = await objectBody(req);
     if (body instanceof Response) return body;
