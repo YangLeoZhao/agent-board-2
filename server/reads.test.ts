@@ -34,7 +34,7 @@ class Recorder implements Sql {
 }
 
 // The partial indexes of live rows. `runners` holds machines, not history.
-const LIVE = /^SCAN \w+ USING (COVERING )?INDEX (unsettled|open_fault|waiting_jobs|expiring|unraised|violations)$|^SCAN runners$/;
+const LIVE = /^SCAN \w+ USING (COVERING )?INDEX (unsettled|open_fault|waiting_jobs|expiring|unraised|violations|live_fix)$|^SCAN runners$/;
 
 // The steps of the query plans of the statements `run` gives, that scan a table other than through a live index.
 function scans(r: Recorder, run: () => void): string[] {

@@ -70,8 +70,9 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
   };
 }
 
-const actorOf = (kind: EventKind): Actor =>
-  ["LeaseGranted", "JobReported", "RunnerLimited", "RunnerRecovered", "FixProposed", "FixChecked"].includes(kind)
+const actorOf = (kind: EventKind, payload: object): Actor =>
+  kind === "FixProposed" || kind === "FixChecked" ? `runner:${(payload as { runner: number }).runner}` :
+  ["LeaseGranted", "JobReported", "RunnerLimited", "RunnerRecovered"].includes(kind)
     ? "runner:1"
     : ["PrObserved", "MainObserved", "BranchAnswered", "MergeAnswered"].includes(kind)
       ? "github"
@@ -93,10 +94,10 @@ export class Run {
     this.state = state;
   }
 
-  send<K extends EventKind>(kind: K, payload: EventPayloads[K], ticket_id: TicketId | null = null): StepResult {
+  send<K extends EventKind>(kind: K, payload: EventPayloads[K], ticket_id: TicketId | null = null, actor: Actor = actorOf(kind, payload)): StepResult {
     this.seq += 1;
     this.ts += 1000;
-    const e = { seq: this.seq, ts: this.ts, actor: actorOf(kind), ticket_id, kind, payload } as StepEvent & Event;
+    const e = { seq: this.seq, ts: this.ts, actor, ticket_id, kind, payload } as StepEvent & Event;
     const r = this.step(this.state, e);
     this.state = r.state;
     this.last = r;
