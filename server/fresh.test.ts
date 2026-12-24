@@ -220,7 +220,7 @@ describe("a fresh start", () => {
       seq: 1, kind: "HistoryStarted", actor: "owner:cli", actions: ["Halt"], rejected: null,
       payload: {
         archive: r.body.archive, export_prefix: r.body.export_prefix, previous: { last_seq: last, tickets: 2 },
-        next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token },
+        next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token, proposal: old.next.proposal },
         runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, can: ["build:factory", "review"] }],
       },
     })]);
@@ -230,7 +230,7 @@ describe("a fresh start", () => {
       { halted: 1, halt_reason: "owner", halt_seq: 1, ...factory, main_sha: null, baseline: "unknown" },
     ]);
     // Reset: every other table empty; the schema is schema.sql's, stamped at the latest migration.
-    for (const t of ["tickets", "jobs", "effects", "faults"]) expect(w.db.exec(`SELECT COUNT(*) AS n FROM ${t}`)).toEqual([{ n: 0 }]);
+    for (const t of ["tickets", "jobs", "effects", "faults", "proposals"]) expect(w.db.exec(`SELECT COUNT(*) AS n FROM ${t}`)).toEqual([{ n: 0 }]);
     expect(() => verifySchema(w.db, SCHEMA)).not.toThrow();
     expect(w.db.exec("SELECT version FROM schema_migrations ORDER BY version").map((x) => x.version)).toEqual(MIGRATIONS.map((m) => m.version));
     expect(LATEST_MIGRATION).toBeGreaterThanOrEqual(1);

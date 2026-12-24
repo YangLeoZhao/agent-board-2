@@ -108,6 +108,33 @@ export const MIGRATIONS: readonly Migration[] = [
     description: "tickets.hard: its author's mark, carried in every job's inputs (#368)",
     statements: ["ALTER TABLE tickets ADD COLUMN hard INTEGER NOT NULL DEFAULT 0"],
   },
+  {
+    version: 10,
+    description: "the doctor's door: proposals, factory.door and door_streak, four event kinds and the doctor fault class (#406)",
+    statements: [
+      "ALTER TABLE factory ADD COLUMN door TEXT NOT NULL DEFAULT 'owner'",
+      "ALTER TABLE factory ADD COLUMN door_streak INTEGER NOT NULL DEFAULT 0",
+      "CREATE TRIGGER factory_door_insert BEFORE INSERT ON factory WHEN NEW.door NOT IN ('open', 'breaker', 'owner') BEGIN SELECT RAISE(ABORT, 'invalid factory.door'); END",
+      "CREATE TRIGGER factory_door_update BEFORE UPDATE OF door ON factory WHEN NEW.door NOT IN ('open', 'breaker', 'owner') BEGIN SELECT RAISE(ABORT, 'invalid factory.door'); END",
+      "DROP TRIGGER events_kind_insert",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
+      "DROP TRIGGER faults_class_insert",
+      "CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "DROP TRIGGER faults_class_update",
+      "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "CREATE TABLE proposals ( id INTEGER PRIMARY KEY AUTOINCREMENT, parent INTEGER NOT NULL REFERENCES tickets (id), park_seq INTEGER NOT NULL, parent_approval INTEGER NOT NULL, proposer INTEGER NOT NULL REFERENCES runners (id), proposed_at INTEGER NOT NULL, after_merge TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open', reason TEXT, ticket INTEGER REFERENCES tickets (id), CHECK ((ticket IS NULL) = (state IN ('open', 'dropped'))), CHECK ((reason IS NOT NULL) = (state IN ('dropped', 'lapsed'))) )",
+      "CREATE UNIQUE INDEX one_per_park ON proposals (parent, park_seq)",
+      "CREATE UNIQUE INDEX live_fix ON proposals (parent) WHERE state IN ('open', 'approved')",
+      "CREATE UNIQUE INDEX fix_ticket ON proposals (ticket)",
+      "CREATE INDEX proposed ON proposals (proposed_at)",
+      "CREATE TRIGGER proposals_after_merge_insert BEFORE INSERT ON proposals WHEN NEW.after_merge NOT IN ('retry', 'supersede') BEGIN SELECT RAISE(ABORT, 'invalid proposals.after_merge'); END",
+      "CREATE TRIGGER proposals_after_merge_update BEFORE UPDATE OF after_merge ON proposals WHEN NEW.after_merge NOT IN ('retry', 'supersede') BEGIN SELECT RAISE(ABORT, 'invalid proposals.after_merge'); END",
+      "CREATE TRIGGER proposals_state_insert BEFORE INSERT ON proposals WHEN NEW.state NOT IN ('open', 'approved', 'dropped', 'retried', 'superseded', 'lapsed') BEGIN SELECT RAISE(ABORT, 'invalid proposals.state'); END",
+      "CREATE TRIGGER proposals_state_update BEFORE UPDATE OF state ON proposals WHEN NEW.state NOT IN ('open', 'approved', 'dropped', 'retried', 'superseded', 'lapsed') BEGIN SELECT RAISE(ABORT, 'invalid proposals.state'); END",
+      "CREATE TRIGGER proposals_reason_insert BEFORE INSERT ON proposals WHEN NEW.reason IS NOT NULL AND NEW.reason NOT IN ('veto', 'timeout', 'park-over', 'door-closed', 'archived') BEGIN SELECT RAISE(ABORT, 'invalid proposals.reason'); END",
+      "CREATE TRIGGER proposals_reason_update BEFORE UPDATE OF reason ON proposals WHEN NEW.reason IS NOT NULL AND NEW.reason NOT IN ('veto', 'timeout', 'park-over', 'door-closed', 'archived') BEGIN SELECT RAISE(ABORT, 'invalid proposals.reason'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

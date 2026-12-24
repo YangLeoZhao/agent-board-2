@@ -11,7 +11,7 @@ import { nodeSql, type Sql } from "../sql.ts";
 import { apply, init, load, rebuild, type Env, type Incoming } from "../store.ts";
 
 export const SCHEMA = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
-export const TABLES = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults"] as const;
+export const TABLES = ["factory", "tickets", "jobs", "runners", "events", "effects", "faults", "proposals"] as const;
 
 export const memory = (): Sql => nodeSql(new DatabaseSync(":memory:"));
 
@@ -25,7 +25,7 @@ export function seeded(s: State): Sql {
   const db = memory();
   init(db, SCHEMA, s.factory);
   for (const r of Object.values(s.runners)) {
-    db.exec("INSERT INTO runners (id, name, token_hash, enabled, limited) VALUES (?, ?, ?, ?, ?)", [r.id, r.name, r.token_hash, Number(r.enabled), Number(r.limited)]);
+    db.exec("INSERT INTO runners (id, name, token_hash, enabled, limited, can) VALUES (?, ?, ?, ?, ?, ?)", [r.id, r.name, r.token_hash, Number(r.enabled), Number(r.limited), JSON.stringify(r.can)]);
   }
   return db;
 }

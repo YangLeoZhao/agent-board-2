@@ -9,7 +9,7 @@ import { init } from "./store.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
 
 type Row = Record<string, SqlValue>;
-type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults";
+type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "effects" | "faults" | "proposals";
 
 // A new row for each table, legal on top of the base rows below.
 const NEW: Record<Table, Row> = {
@@ -20,6 +20,7 @@ const NEW: Record<Table, Row> = {
   events: { ts: 0, kind: "TicketCreated", actor: "server", payload: "{}", config_hash: "c" },
   effects: { kind: "Notify", payload: "{}", due: 0, created_seq: 1 },
   faults: { class: "parked", subject: "T3", detail: "{}", raised_seq: 1 },
+  proposals: { parent: 1, park_seq: 2, parent_approval: 1, proposer: 1, proposed_at: 0, after_merge: "retry", title: "t", body: "b", state: "dropped", reason: "veto" },
 };
 
 function insert(db: Sql, table: string, row: Row): void {
@@ -30,13 +31,14 @@ function insert(db: Sql, table: string, row: Row): void {
 // Two runners, two idle tickets with a finished job each, an event, an effect and an open fault.
 function base(): Sql {
   const db = memory();
-  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0 });
+  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0 });
   for (const id of [1, 2]) insert(db, "runners", { ...NEW.runners, id, name: `r${id}` });
   for (const id of [1, 2]) insert(db, "tickets", { ...NEW.tickets, id });
   for (const id of [1, 2]) insert(db, "jobs", { ...NEW.jobs, id, ticket_id: id });
   insert(db, "events", { ...NEW.events, dedup: "k" });
   insert(db, "effects", NEW.effects);
   insert(db, "faults", { ...NEW.faults, subject: "T1" });
+  for (const p of [{ park_seq: 1 }, { parent: 2, park_seq: 1 }]) insert(db, "proposals", { ...NEW.proposals, ...p });
   return db;
 }
 
@@ -113,6 +115,18 @@ const CASES: readonly Case[] = [
 
   unique("events", "events.dedup UNIQUE", "events.dedup", undefined, { dedup: "k" }, { dedup: "k2" }),
 
+  check("proposals", "(ticket IS NULL) = (state IN ('open', 'dropped'))", { state: "approved", reason: null }, { state: "approved", reason: null, ticket: 1 }),
+  check("proposals", "(ticket IS NULL) = (state IN ('open', 'dropped'))", { ticket: 1 }, {}),
+  check("proposals", "(reason IS NOT NULL) = (state IN ('dropped', 'lapsed'))", { state: "open" }, { state: "open", reason: null }),
+  check("proposals", "(reason IS NOT NULL) = (state IN ('dropped', 'lapsed'))", { reason: null }, {}),
+  unique("proposals", "one_per_park", "proposals.parent, proposals.park_seq", undefined, { park_seq: 1 }, { park_seq: 2 }),
+  unique("proposals", "live_fix", "proposals.parent", "UPDATE proposals SET state = 'open', reason = NULL WHERE id = 1", { state: "open", reason: null }, {}),
+  unique("proposals", "fix_ticket", "proposals.ticket", "UPDATE proposals SET state = 'retried', reason = NULL, ticket = 1 WHERE id = 1",
+    { state: "retried", reason: null, ticket: 1 }, { state: "retried", reason: null, ticket: 2 }),
+  fk("proposals", "parent", { parent: 99 }, { parent: 2 }),
+  fk("proposals", "proposer", { proposer: 99 }, { proposer: 2 }),
+  fk("proposals", "ticket", { state: "retried", reason: null, ticket: 99 }, { state: "retried", reason: null, ticket: 1 }),
+
   unique("faults", "open_fault", "faults.class, faults.subject", undefined, { subject: "T1" }, { subject: "T1", resolved_seq: 2 }),
 ];
 
@@ -127,6 +141,7 @@ interface EnumCase {
 const ENUM_CASES: readonly EnumCase[] = [
   { table: "factory", column: "halt_reason", bad: { halted: 1, halt_reason: "bored" }, good: { halted: 1, halt_reason: "invariant" }, setup: "DELETE FROM factory" },
   { table: "factory", column: "baseline", bad: { baseline: "pink" }, good: { baseline: "red" }, setup: "DELETE FROM factory" },
+  { table: "factory", column: "door", bad: { door: "ajar" }, good: { door: "breaker" }, setup: "DELETE FROM factory" },
   { table: "tickets", column: "phase", bad: { phase: "done" }, good: { phase: "hold" } },
   { table: "tickets", column: "park_reason", bad: { phase: "parked", park_reason: "tired" }, good: { phase: "parked", park_reason: "pr-closed" } },
   { table: "tickets", column: "pr", bad: { pr: "gone", pr_number: 9 }, good: { pr: "closed", pr_number: 9 } },
@@ -140,7 +155,10 @@ const ENUM_CASES: readonly EnumCase[] = [
   { table: "events", column: "rejected", bad: { rejected: "tired" }, good: { rejected: "invariant" } },
   { table: "effects", column: "kind", bad: { kind: "Email" }, good: { kind: "PostStatus" } },
   { table: "effects", column: "state", bad: { state: "lost" }, good: { state: "dropped" } },
-  { table: "faults", column: "class", bad: { class: "boredom" }, good: { class: "stuck" } },
+  { table: "faults", column: "class", bad: { class: "boredom" }, good: { class: "doctor" } },
+  { table: "proposals", column: "after_merge", bad: { after_merge: "redo" }, good: { after_merge: "supersede" } },
+  { table: "proposals", column: "state", bad: { state: "lost", ticket: 1, reason: null }, good: { state: "superseded", ticket: 1, reason: null } },
+  { table: "proposals", column: "reason", bad: { reason: "whim" }, good: { reason: "timeout" } },
 ];
 
 const squash = (s: string) => s.replace(/\s+/g, " ");
@@ -235,7 +253,7 @@ test("every constraint and trigger in the schema has a case", () => {
     for (const c of body.matchAll(/^ {2}(\w+) .*\bREFERENCES\b/gm)) found.add(`${table}.${c[1]} REFERENCES`);
   }
   for (const m of SCHEMA.matchAll(/CREATE UNIQUE INDEX (\w+)/g)) found.add(m[1]!);
-  expect(found.size).toBe(21 + 4 + 2 + 5);
+  expect(found.size).toBe(23 + 7 + 2 + 8);
   expect(new Set(CASES.map((c) => c.constraint))).toEqual(found);
 
   const expectedTriggers = [

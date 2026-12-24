@@ -117,3 +117,10 @@ describe("MergeOk records the facts at the merge", () => {
     expect(T.MergeOk(x)).toEqual(merged(x, { ...all, approved: false }));
   });
 });
+
+describe("Born", () => {
+  test("a ticket is born building on a current approval that is nobody's yet; never while the factory is halted", () => {
+    expect(T.Born(2, 3, false)).toEqual({ ...init, approved: true, specOk: true, phase: "build", job: "build", jobFresh: true });
+    expect(T.Born(2, 3, true)).toBeNull();
+  });
+});

@@ -16,7 +16,7 @@ export interface MetricsEvent {
   readonly actions: readonly string[];
   readonly phase: string | null; // from `ticket_after`: null keeps the phase before
   readonly park_reason: string | null; // from `ticket_after`
-  readonly title: string | null; // from a TicketCreated payload
+  readonly title: string | null; // from a TicketCreated payload, or the doctor's fix as the FixStep that made it left it (#406)
   // From a JobReported payload's result: a build's carries `pushed`, a review's `verdict`.
   readonly job_kind: "build" | "review" | null;
   readonly usage: Usage | null;
@@ -192,7 +192,7 @@ function walk(es: readonly MetricsEvent[], from: Ts, window: Counts, table: Pric
     if (e.phase !== null) phase = e.phase;
     if (phase === "ci" && before !== "ci") counts.ci_runs++;
     if (phase === "parked" && before !== "parked") [parked_at, park_reason] = [e.ts, e.park_reason];
-    if (e.kind === "TicketCreated" && title === null) title = e.title;
+    if (title === null) title = e.title;
     tally(counts, e);
     if (e.ts >= from) tally(window, e);
     if (i >= start && i < end) time[stateOf(phase, leased)] += Math.max(0, es[i + 1]!.ts - e.ts);

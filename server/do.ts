@@ -7,10 +7,12 @@
 // All time comes from the Clock. The columns written here outside `step` are
 // store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`,
 // `runners.last_seen_at`, and the fault read's `effects.fault_id`.
+import { LIMIT_MS, WINDOW_MS } from "../core/door.ts";
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
-  Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
+  Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, ProposalReason, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
+import { stepHeld } from "../core/step.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
@@ -20,7 +22,7 @@ import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone,
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
-import { UNSETTLED, apply, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
+import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
 const IMPORTING = "an import is running: wait for it to end";
@@ -112,6 +114,7 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
+        door: "owner", door_streak: 0, // it ships shut
       }, this.migrations);
     } else {
       migrate(db, this.schema, this.now(), this.migrations);
@@ -200,6 +203,7 @@ export class Factory {
     const answer = apply(this.x.db, this.x.env, e);
     this.acked(e, answer, last);
     this.trip(); // and a report may have, before a woken poll leases
+    this.guard(() => this.door()); // a failure here is the next alarm's to throw: the event was taken
     this.wake();
     await this.schedule();
     return answer;
@@ -279,6 +283,7 @@ export class Factory {
 
   private async after(p: Promise<void>): Promise<void> {
     this.out.delete(p);
+    this.guard(() => this.door());
     this.guard(() => this.kick());
     await this.schedule().catch((err: unknown) => void this.failures.push(err));
   }
@@ -518,6 +523,7 @@ export class Factory {
           throw err;
         }
       },
+      () => this.door(), // after the sweep, which may have ended the fault a step waited for
       () => this.kick(), // the raised faults' first alerts
       () => this.scheduledExport(now),
     ];
@@ -559,6 +565,21 @@ export class Factory {
     for (const e of tripEvents(parks, faults)) this.offer(e.kind, e.payload as never, null);
   }
 
+  // The doctor's door (#406): each proposal that may be owed a step is offered it, and `step` says if it is due. It
+  // runs after every event, whatever applied it, and in every alarm, so that no fault that ends, no door that
+  // opens and no time that passes goes unseen: a fault that comes and goes could starve a rarer look for ever.
+  private door(): void {
+    if (this.importing) return;
+    const { db, env } = this.x;
+    for (const e of this.steps()) this.guard(() => applyIf(db, env, e, (x) => x.rejected === null)); // one that fails keeps no other waiting
+  }
+
+  // A FixStep for each proposal being checked, and each merged fix whose step is not done.
+  private steps(): (Incoming & { readonly kind: "FixStep" })[] {
+    return this.x.db.exec(`SELECT id FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`)
+      .map((r) => ({ ts: this.now(), actor: "timer", ticket_id: null, dedup: null, kind: "FixStep", payload: { proposal: r.id as number } }));
+  }
+
   // What the fault conditions read: the rows that can raise or end a fault, not the history.
   // Each table is reached through a partial index of those rows (schema.sql), or by key:
   // `x IN (SELECT id ...)` is what leads SQLite to the index.
@@ -597,6 +618,13 @@ export class Factory {
         const r = db.exec("SELECT payload FROM events WHERE kind = 'InvariantViolated' ORDER BY seq DESC LIMIT 1")[0]!;
         return JSON.parse(r.payload as string);
       },
+      dropped: (ticket, park) => (db.exec("SELECT reason FROM proposals WHERE parent = ? AND park_seq = ? AND state = 'dropped'", [ticket, park])[0]?.reason ?? null) as ProposalReason | null,
+      parentOf: (ticket) => (db.exec("SELECT parent FROM proposals WHERE ticket = ?", [ticket])[0]?.parent ?? null) as TicketId | null,
+      held: this.steps().flatMap((e) => {
+        const id = e.payload.proposal;
+        const s = loadForEvent(db, this.x.env, e);
+        return stepHeld(s, id, e.ts) ? [s.proposals[id]!] : [];
+      }),
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,
@@ -616,8 +644,8 @@ export class Factory {
     };
   }
 
-  // The next alarm: the earliest due effect, lease end, PR or main reading, CI timeout or
-  // repeat alert, and at the latest ALARM_MS from now.
+  // The next alarm: the earliest due effect, lease end, PR or main reading, CI timeout, end of a
+  // proposal's window or limit, or repeat alert, and at the latest ALARM_MS from now.
   nextAlarm(): Ts {
     const { db, env } = this.x;
     const now = this.now();
@@ -629,6 +657,7 @@ export class Factory {
       this.observer.mainDueAt() ?? Infinity,
       // A timeout already past waits for a reading of its PR, which has its own time.
       ...Object.values(byId<TicketRow>(db, "tickets", `${UNSETTLED} AND pr = 'open' AND ci = 'pending'`)).map((t) => this.ciDeadline(t)).filter((at) => at > now),
+      ...db.exec(`SELECT proposed_at AS at FROM proposals WHERE ${LIVE_FIX} AND state = 'open'`).flatMap((r) => [(r.at as Ts) + WINDOW_MS, (r.at as Ts) + LIMIT_MS]).filter((at) => at > now),
       ...this.alerts().map(([, at]) => at),
       ...this.waiting.values(),
       ...(this.exportCfg !== null && !this.exporting ? [this.exportAt] : []),

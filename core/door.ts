@@ -9,7 +9,8 @@ import { at, except, type Fn as F } from "./fn.ts";
 
 export const WINDOW_MS = 15 * 60_000; // Ripen: outside checkers may answer until then
 export const LIMIT_MS = 2 * 60 * 60_000; // Expire: the required passes must be in by then
-export const CAP = 3; // proposals per 24 hours
+export const CAP = 3; // proposals per DAY_MS
+export const DAY_MS = 24 * 60 * 60_000; // any 24 hours, not a calendar day
 export const BREAK = 2; // parked fixes in a row that close the door
 export const PASSES = 2; // required passes, from different runners that may review
 export const TITLE_MAX = 200; // characters, on one line
