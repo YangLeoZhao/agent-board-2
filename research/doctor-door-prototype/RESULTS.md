@@ -1,5 +1,7 @@
 # The doctor's door: model-checking results
 
+**Two versions.** This first part is the one-step door (`Doctor.tla`); the current design is in "Version 2" below.
+
 **Result.** The rules as first written break one of their own invariants and allow one harmful act. With two changes to the door every invariant and temporal property holds, and every negative control fails as it should.
 
 Based on `origin/main` e662ac0. The bounds: 5 ticket ids for safety, 4 for liveness, `Cap` 2 unless a config says otherwise. A pass is exhaustive within those bounds, not a proof for every size.
@@ -112,3 +114,112 @@ Not covered at all: whether the doctor's text is safe or sensible, and changes t
 ## Files and how to run
 
 `Doctor.tla`, `DoctorSteps.tla`, `TicketDoctor.tla`, their `.cfg` files (from `gen.py` and `ticket.py`), and `logs/` with TLC's full output. Run `./run.sh <absolute path to tla2tools.jar> [config.cfg ...]`; it uses the options of `scripts/tlc.sh`. The jar went away with the worktree; `scripts/fetch-tlc.sh` gets it again.
+
+---
+
+# Version 2: propose, check, approve (`Doctor2.tla`)
+
+**Result.** Every invariant and temporal property passes, and every negative control fails as expected. The two corrections above are kept. The rules needed the decisions listed next; the machine's approval needs its own action in `Ticket.tla`.
+
+The bounds: `K` = 2 checkers, breaker at 2. Safety: 4 ids with `Cap` 3 (enough to trip the breaker with cap to spare) and 5 ids with `Cap` 2. Temporal: 3 ids.
+
+## What had to be decided
+
+**When something systemic starts (rule 3):**
+
+| In flight | Decision |
+|---|---|
+| a proposal | it waits, and keeps its passes. Checkers may still answer |
+| a proposal with all passes | not approved until the fault clears; dropped if its park ended meanwhile |
+| a fix being built | it finishes, as work in flight does under `Halt` today |
+| a merged fix whose step on the parent is due (retry or supersede) | **delayed, not lost**: it runs once the fault clears. If the owner acted on the parent meanwhile, it does nothing |
+
+- **The delayed step must be triggered by the fault clearing.** If the fault comes and goes, a machine that only looks now and then can miss every gap (`Doctor2.weak` fails; the passing configs need strong fairness on the machine).
+- **Stop the checkers' time limit during a fault**, or the fault itself will veto proposals. The model allows those vetoes, so this is about usefulness, not safety.
+
+**When the door closes (rule 4), by the breaker or the owner:**
+
+- **Proposals are dropped**, not kept, so nothing approved by checkers long ago starts at `Reopen`. A `Reopen` that comes before the drop saves the proposal.
+- **The machine retry stops too.** Rule 4 named only `Propose` and `ApproveFix`, but a retry is machine-started work, so `BreakerHolds` needs it. The step waits for `Reopen`.
+- **Running work may finish**: any fix or retry already being built, through review, CI and merge. Its merge starts nothing.
+- **What counts towards the breaker:** the first park of each fix the door approved. If the owner approves that fix again, a second park is not counted. A merge resets the count but never opens a closed door; `Reopen` also resets it.
+- Parks during a systemic fault count too. That closes the door sooner than needed, which is the safe side; not counting them is a reasonable alternative.
+
+**Others:**
+
+- **An owner edit or stop of the parked parent ends that park**, as approve and archive do. The door then stays shut until the owner approves the parent again. The machine retry never renews the owner's approval.
+- **An owner edit of the proposal itself voids it**: the checkers read other words.
+- **A vetoed proposal uses up its park and one unit of the cap.**
+- **The cap is per day, not a sliding window.** The reset may come at any moment, which allows every order of proposals a window allows, so the other results carry over. `CapHolds` itself was checked for days only: up to `2 * Cap` proposals can fall close together around a reset.
+- **Not modelled: the owner approving a proposal directly.** `Ticket.tla` would allow it, since a proposal is an idle ticket. Either refuse it or read `NoApprovalWithoutChecks` as "unless the owner approved it".
+
+## Invariants
+
+| Name | Meaning now |
+|---|---|
+| NoFixOfFix, CapHolds, MachineRetryOnce, NoStaleAct | as before; the cap counts proposals, and NoStaleAct also covers approving a proposal for a park that is over |
+| OneFixPerPark | one proposal per park, and never two proposed or running fixes for one ticket |
+| WorkIsApproved | the ticket's text is current, and it was approved by the owner; or by the door, after all K passes, for the right park, with the door open and nothing systemic; or as the single machine retry |
+| BoundedMachineWork, PerApproval | as before: `2 * Cap` builds if the cap never resets; 2 fixes and 1 retry per owner approval |
+| FailedFixStops | a parked or vetoed fix keeps the door shut for its parent |
+| NoApprovalWithoutChecks | no doctor ticket works without K passes |
+| BreakerHolds, ClosedMeansClosed, SystemicHolds | no proposal, approval, retry or supersede happens while the breaker, the owner or a systemic fault forbids it |
+| BreakerTrips | reaching the limit closes the door in the same step |
+| NoSilentLoss | every parked or superseded ticket is moving, or in a state below |
+
+**Tell a person when:** the four earlier states (Unfixed, FixFailed, RetrySpent, Replaced); **Vetoed** (the proposal was dropped and the park gets no other); **Held** (a proposal or a merged fix is waiting on a systemic fault or a closed door); and once, for the whole factory, **the breaker closed the door**. As before this classifies states; sending the alert is not modelled.
+
+**CheckersOnlyVeto** passes: a checker's step changes only its own answer. That checkers can only reduce work follows from the definitions: passes are read in one place, as an extra condition on `ApproveFix`, and a fail is read only there and in `Drop`, which starts nothing. "K passes" must mean K *different* checkers; the model counts each once, and the code must enforce it.
+
+**Temporal** (each "or the owner acts for ever"): **MachineStops**, machine and checker steps end with no fairness, also when the cap resets daily. **Quiesces**, eventually nothing is enabled, given strong fairness on the machine and a time limit on checkers (`Doctor2.notimeout` fails without it). **Rests**, eventually nothing runs, and nothing waits except on a fault or a closed door.
+
+## Longest sequence after one owner action
+
+Creating one ticket: **10 steps by the machine and its checkers**: 6 machine steps (propose, approve, final step, twice) and 4 checker answers. With 4 park or merge events, 14 in all. Still 3 machine builds. For K checkers: `6 + 2K`; only K = 2 was checked. Pauses for systemic faults are not counted.
+
+## Does "created unapproved, approved later by the machine" fit `Ticket.tla`?
+
+**Creation fits as it is**: a proposal is an idle ticket. No second initial state is needed, unlike version 1. **The approval needs its own action**, as the retry did, for a similar reason:
+
+- `Edit` leaves an idle ticket idle, and `Approve` marks whatever text is there as approved. If the text changes after the checkers passed it, a machine calling `Approve` approves words no checker read: `TicketDoctor2.reuse`, a 4-state trace. `WorkNeedsApproval` does not notice (`TicketDoctor2.reuse-blind` passes).
+- So `MachineApprove` needs a new fact, "the checkers passed the current text", which `Edit` clears. In code: approve only if the text's hash is the one the checkers read.
+- `Approve` also accepts hold and parked, and ignores a halt. `MachineApprove` must accept only an idle ticket never approved before, and not while halted. It must not count as an owner approval.
+- With that action, every existing invariant and property of `Ticket.tla` passes (`TicketDoctor2`, one owner approval instead of two). The machine retry is checked separately, in `TicketDoctor`; the two were not combined.
+- `Ticket.tla` has no "dropped". Archiving the idle ticket would do, if an archived ticket cannot be approved again.
+
+## TLC output
+
+| config | expected (and got) | TLC: states | depth | time |
+|---|---|---|---|---|
+| Doctor2 | pass | 3439649 generated, 497840 distinct, queue empty | 37 | 13s |
+| Doctor2.five | pass | 20281317 generated, 2373812 distinct, queue empty | 35 | 03min 24s |
+| Doctor2.live | pass | 861585 generated, 156616 distinct, queue empty | 27 | 25s |
+| Doctor2.nofair | pass | 861585 generated, 156616 distinct, queue empty | 27 | 11s |
+| Doctor2.days | pass | 7954831 generated, 1177132 distinct, queue empty | 45 | 03min 28s |
+| Doctor2.days4 | pass | 53924039 generated, 6498640 distinct, queue empty | 63 | 03min 20s |
+| Doctor2.fewpasses | violates NoApprovalWithoutChecks | 1015 generated, 339 distinct, 218 left on queue | 8 | 00s |
+| Doctor2.noapprovepin | violates NoStaleAct | 4129 generated, 1167 distinct, 696 left on queue | 9 | 00s |
+| Doctor2.nobreaker | violates BreakerHolds | 893160 generated, 138192 distinct, 34171 left on queue | 18 | 03s |
+| Doctor2.nosystemic | violates SystemicHolds | 478 generated, 161 distinct, 101 left on queue | 8 | 00s |
+| Doctor2.repropose | violates OneFixPerPark | 3464 generated, 1041 distinct, 666 left on queue | 9 | 00s |
+| Doctor2.nokill | violates ClosedMeansClosed | 253 generated, 88 distinct, 55 left on queue | 7 | 00s |
+| Doctor2.noactpin | violates NoStaleAct | 50816 generated, 10073 distinct, 4696 left on queue | 12 | 01s |
+| Doctor2.noorigin | violates NoFixOfFix | 23691 generated, 5276 distinct, 2760 left on queue | 11 | 01s |
+| Doctor2.norecord | violates MachineRetryOnce | 3011717 generated, 417996 distinct, 134925 left on queue | 19 | 28s |
+| Doctor2.nocap | violates CapHolds | 962 generated, 304 distinct, 189 left on queue | 8 | 00s |
+| Doctor2.nocurrent | violates WorkIsApproved | 43987 generated, 8895 distinct, 4134 left on queue | 13 | 01s |
+| Doctor2.norecord-days | violates-temporal MachineStops | 12355861 generated, 1821556 distinct, queue empty | - | 02min 06s |
+| Doctor2.weak | violates-temporal Quiesces | 861585 generated, 156616 distinct, queue empty | - | 15s |
+| Doctor2.notimeout | violates-temporal Quiesces | 861585 generated, 156616 distinct, queue empty | - | 16s |
+| Doctor2.reach-heldretry | violates NeverHeldRetry | 25680 generated, 5562 distinct, 2811 left on queue | 11 | 01s |
+| Doctor2.reach-three | violates NeverThree | 341449 generated, 54254 distinct, 16853 left on queue | 17 | 02s |
+| Doctor2.reach-tripped | violates NeverTripped | 894615 generated, 138541 distinct, 34161 left on queue | 19 | 04s |
+| Doctor2.reach-vetoed | violates NeverVetoed | 1008 generated, 318 distinct, 201 left on queue | 8 | 00s |
+| Doctor2Steps.all13 | violates AllBound | 1634 generated, 1634 distinct, 231 left on queue | 16 | 00s |
+| Doctor2Steps | pass | 1816 generated, 1816 distinct, queue empty | 16 | 00s |
+| Doctor2Steps.mach5 | violates MachBound | 1526 generated, 1526 distinct, 248 left on queue | 16 | 00s |
+| TicketDoctor2 | pass | 37680428 generated, 6171534 distinct, queue empty | 31 | 05min 24s |
+| TicketDoctor2.reuse-blind | pass | 46454548 generated, 7652106 distinct, queue empty | 31 | 02min 22s |
+| TicketDoctor2.reuse | violates MachineReadsChecks | 732 generated, 426 distinct, 350 left on queue | 5 | 00s |
+
+The five controls asked for: `fewpasses` (K-1 passes), `noapprovepin` (parent approved again), `nobreaker`, `nosystemic`, `repropose`. The `reach-*` configs show that the breaker trips with work still wanted, a retry can be held by a fault, and a veto and three builds are reachable. The configs come from `gen2.py` and `ticket2.py`.
