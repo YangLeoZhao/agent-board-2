@@ -264,16 +264,19 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
       const fill = await promptFill(d, d.config.models.effort);
       await timed(d, "clone-git", async () => {
         await git.clone();
-        // A new PR starts from main. An existing one from exactly the head the lease saw.
-        const start = inputs.pr_number === null ? main_sha : need(head_at_lease, "head_at_lease");
-        await git.need(start);
+        // A new PR starts from the main this clone fetched. An existing one
+        // from exactly the head the lease saw.
+        let start: string;
+        if (inputs.pr_number === null) start = await fetchedMain(d, git, main_sha);
+        else await git.need((start = need(head_at_lease, "head_at_lease")));
         await git.run(["checkout", "-q", "--no-track", "-B", inputs.branch, start]);
       });
-      const markers = inputs.context.cause === "conflict" ? await mergeMain(git, inputs.context.main_sha) : null;
+      const merged = inputs.context.cause === "conflict" ? await fetchedMain(d, git, inputs.context.main_sha) : null;
+      const markers = merged === null ? null : await mergeMain(git, merged);
       const before = await manifest(git.dir, keepBuild);
       const sandbox = await sandboxFor();
       await timed(d, "copy-in", () => sandbox.copyIn(git.dir, sandbox.work, keepBuild));
-      const context = markers === null ? inputs.context : { ...inputs.context, conflicts: markers.conflicts };
+      const context = markers === null ? inputs.context : { ...inputs.context, main_sha: merged, conflicts: markers.conflicts };
       const files: Record<string, string> = {
         "ticket.md": ticketText(inputs),
         "context.json": JSON.stringify(context, null, 2),
@@ -402,6 +405,14 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
 
 function hostGit(d: JobDeps): Git {
   return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
+}
+
+// The main this clone fetched, or `known` (from the lease) when git's main is
+// behind it: the safe choice when git lags, not a proven one.
+async function fetchedMain(d: JobDeps, git: Git, known: string): Promise<string> {
+  const { sha, lags } = await git.main(d.config.repo.main, known);
+  if (lags) d.log?.(`runner: J${d.grant.job}: git's main is behind the one the lease names; using ${sha}`);
+  return sha;
 }
 
 function need(sha: string | null, what: string): string {

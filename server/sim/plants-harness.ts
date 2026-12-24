@@ -166,6 +166,9 @@ export const PLANTS: readonly Plant[] = [
     [["if (k.tickets.some((c) => at(s.parent, c) === p && UNFINISHED.has(at(s.phase, c)))) return \"unfinished-fix\";", "void UNFINISHED;"]],
     /^OneLiveFix/, 110, 18,
     ["server/schema.sql", [["CREATE UNIQUE INDEX live_fix", "CREATE INDEX live_fix"]]]],
+  // A build on the lease's main, which can be older than the main the runner fetched (FreshBase).
+  ["a build on the lease's main and not the one its runner fetched", "server/sim/runner.ts",
+    [["const base = this.fetched.get(`${grant.job}:${grant.token}`)!;", "const base = grant.main_sha;"]], /^FreshBase/, 20, 1],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());

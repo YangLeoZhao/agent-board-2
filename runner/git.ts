@@ -130,6 +130,20 @@ export class Git {
     await this.run(["fetch", "-q", "origin", sha]);
   }
 
+  // The main this clone fetched, unless it is an ancestor of `known`, the one
+  // the lease names: then git lags behind GitHub's API, and `known` is the
+  // safe choice. Not proven: if git lags, `known` can itself be older than
+  // main at the grant (spec/Lease.tla's FreshBase assumes no lag).
+  async main(branch: string, known: string): Promise<{ sha: string; lags: boolean }> {
+    await this.need(known);
+    const fetched = (await this.run(["rev-parse", `refs/remotes/origin/${branch}^{commit}`])).trim();
+    if (fetched === known) return { sha: fetched, lags: false };
+    // merge-base exits 1 when the two have no common history.
+    const base = (await this.runRaw(["merge-base", fetched, known], undefined, [0, 1])).trim();
+    if (base === fetched) return { sha: known, lags: true };
+    return { sha: fetched, lags: false };
+  }
+
   has(sha: string): Promise<boolean> {
     return this.run(["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
   }
