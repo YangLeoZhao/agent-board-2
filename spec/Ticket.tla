@@ -21,6 +21,7 @@ CONSTANTS
     MaxWork,     \* rework cycles the change may cause per approval
     MaxEnv,      \* environment failures per approval
     MaxApprove,  \* human approvals; each resets both budgets
+    MaxRetry,    \* machine retries of a parked ticket; each resets both budgets
     MaxEdit,     \* human edits of the spec
     MaxStop,     \* human stops
     MaxHalt,     \* human halts of the whole factory
@@ -31,16 +32,18 @@ CONSTANTS
     MaxRevoke,   \* times the owner withdraws an approval on GitHub
     StrictBase,  \* GitHub refuses to merge a head that is behind main
     PinnedMerge, \* the merge call names the head SHA it was decided for
-    HaltGates    \* a halted factory issues no merge call or branch update
-ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxEdit, MaxStop, MaxHalt, MaxPush,
-           MaxAdvance, MaxClose, MaxRed, MaxRevoke} \subseteq Nat
-       /\ {StrictBase, PinnedMerge, HaltGates} \subseteq BOOLEAN
+    HaltGates,   \* a halted factory issues no merge call, branch update or machine retry
+    RetryGuard,  \* a machine retry needs an approval that is still current
+    Born         \* the factory may create the ticket already approved
+ASSUME /\ {MaxWork, MaxEnv, MaxApprove, MaxRetry, MaxEdit, MaxStop, MaxHalt,
+           MaxPush, MaxAdvance, MaxClose, MaxRed, MaxRevoke} \subseteq Nat
+       /\ {StrictBase, PinnedMerge, HaltGates, RetryGuard, Born} \subseteq BOOLEAN
 
 VARIABLES
     phase,      \* the factory's phase for this ticket
     job,        \* the job in flight: "none", "build" or "review"
     jobFresh,   \* the PR head has not moved since the job started
-    approved,   \* a human approved, and has not stopped it since
+    approved,   \* a human approved, or it was born approved, and no human stopped it since
     specOk,     \* the approval covers the current spec text
     pr,         \* "none", "open" or "closed"
     ci,         \* CI on the current head: none, pending, pass, fail, error
@@ -55,17 +58,17 @@ VARIABLES
     halted,     \* the factory is halted: nothing new starts
     work,       \* rework cycles used
     envs,       \* environment failures used
-    nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
-                \* bounds on what humans and other people do
+    nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
+                \* bounds on what humans, other people and the machine retry do
     mrec,       \* ghost: the facts at the moment of the merge
-    breach      \* ghost: a merge call or branch update was issued while halted
+    breach      \* ghost: a merge call, branch update or machine retry came while halted
 
 env  == <<pr, ci, ciRetried, upToDate, ownerLane, ownerOk>>
-cnt  == <<nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke>>
+cnt  == <<nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke>>
 vars == <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried, upToDate,
           ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work, envs,
-          nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
-          mrec, breach>>
+          nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed,
+          nRevoke, mrec, breach>>
 
 Phases == {"idle", "build", "ci", "review", "owner", "queued", "merge",
            "merging", "merged", "hold", "parked"}
@@ -87,22 +90,27 @@ TypeOK ==
     /\ revOk \in BOOLEAN /\ revAt \in 0..MaxApprove /\ pinned \in BOOLEAN
     /\ slot \in BOOLEAN /\ halted \in BOOLEAN /\ breach \in BOOLEAN
     /\ work \in 0..MaxWork /\ envs \in 0..MaxEnv
-    /\ nApprove \in 0..MaxApprove /\ nEdit \in 0..MaxEdit
+    /\ nApprove \in 0..MaxApprove /\ nRetry \in 0..MaxRetry /\ nEdit \in 0..MaxEdit
     /\ nStop \in 0..MaxStop /\ nHalt \in 0..MaxHalt /\ nPush \in 0..MaxPush
     /\ nAdvance \in 0..MaxAdvance /\ nClose \in 0..MaxClose
     /\ nRed \in 0..MaxRed /\ nRevoke \in 0..MaxRevoke
     /\ mrec \in [set: BOOLEAN, tested: BOOLEAN, reviewed: BOOLEAN,
                  owner: BOOLEAN, approved: BOOLEAN]
 
+\* A ticket starts idle, or born approved: its first build is already running
+\* on an approval that is not a human's, so nApprove is 0.
 Init ==
-    /\ phase = "idle" /\ job = "none" /\ jobFresh = FALSE
-    /\ approved = FALSE /\ specOk = FALSE
+    /\ \/ /\ phase = "idle" /\ job = "none" /\ jobFresh = FALSE
+          /\ approved = FALSE /\ specOk = FALSE
+       \/ /\ Born
+          /\ phase = "build" /\ job = "build" /\ jobFresh = TRUE
+          /\ approved = TRUE /\ specOk = TRUE
     /\ pr = "none" /\ ci = "none" /\ ciRetried = FALSE /\ upToDate = TRUE
     /\ ownerLane = FALSE /\ ownerOk = FALSE
     /\ revOk = FALSE /\ revAt = 0 /\ pinned = FALSE
     /\ slot = FALSE /\ halted = FALSE /\ breach = FALSE
     /\ work = 0 /\ envs = 0
-    /\ nApprove = 0 /\ nEdit = 0 /\ nStop = 0 /\ nHalt = 0
+    /\ nApprove = 0 /\ nRetry = 0 /\ nEdit = 0 /\ nStop = 0 /\ nHalt = 0
     /\ nPush = 0 /\ nAdvance = 0 /\ nClose = 0 /\ nRed = 0 /\ nRevoke = 0
     /\ mrec = NoRec
 
@@ -138,6 +146,17 @@ HumanTurn == phase \notin {"merging", "merged"}
 \* An edit or a stop cancels the job in flight at once.
 Hold == EndJob(IF phase \in {"idle", "parked"} THEN phase ELSE "hold")
 
+\* A build from the start: new budgets, and a new review. A closed PR is
+\* abandoned: the build opens a new one.
+Restart ==
+    /\ work' = 0 /\ envs' = 0 /\ revOk' = FALSE
+    /\ StartJob("build")
+    /\ IF pr = "closed"
+       THEN /\ pr' = "none" /\ ci' = "none" /\ ciRetried' = FALSE
+            /\ upToDate' = TRUE /\ ownerLane' = FALSE /\ ownerOk' = FALSE
+            /\ pinned' = FALSE
+       ELSE UNCHANGED <<env, pinned>>
+
 (* ----------------------------- humans ---------------------------------- *)
 
 Approve ==
@@ -145,31 +164,25 @@ Approve ==
     /\ nApprove < MaxApprove
     /\ nApprove' = nApprove + 1
     /\ approved' = TRUE /\ specOk' = TRUE
-    /\ work' = 0 /\ envs' = 0 /\ revOk' = FALSE  \* a new approval needs a new review
-    /\ StartJob("build")
-    /\ IF pr = "closed"  \* a closed PR is abandoned: the build opens a new one
-       THEN /\ pr' = "none" /\ ci' = "none" /\ ciRetried' = FALSE
-            /\ upToDate' = TRUE /\ ownerLane' = FALSE /\ ownerOk' = FALSE
-            /\ pinned' = FALSE
-       ELSE UNCHANGED <<env, pinned>>
-    /\ UNCHANGED <<nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
-                   revAt, halted, mrec, breach>>
+    /\ Restart
+    /\ UNCHANGED <<nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed,
+                   nRevoke, revAt, halted, mrec, breach>>
 
 Edit ==
     /\ HumanTurn /\ nEdit < MaxEdit
     /\ nEdit' = nEdit + 1 /\ specOk' = FALSE
     /\ Hold
     /\ UNCHANGED <<approved, env, revOk, revAt, pinned, halted, work, envs,
-                   nApprove, nStop, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
-                   mrec, breach>>
+                   nApprove, nRetry, nStop, nHalt, nPush, nAdvance, nClose, nRed,
+                   nRevoke, mrec, breach>>
 
 Stop ==
     /\ HumanTurn /\ approved /\ nStop < MaxStop
     /\ nStop' = nStop + 1 /\ approved' = FALSE
     /\ Hold
     /\ UNCHANGED <<specOk, env, revOk, revAt, pinned, halted, work, envs,
-                   nApprove, nEdit, nHalt, nPush, nAdvance, nClose, nRed, nRevoke,
-                   mrec, breach>>
+                   nApprove, nRetry, nEdit, nHalt, nPush, nAdvance, nClose, nRed,
+                   nRevoke, mrec, breach>>
 
 \* The owner halts the whole factory. Work in flight may finish; nothing new
 \* that spends CI or changes the repository starts until Resume.
@@ -177,8 +190,8 @@ Halt ==
     /\ ~halted /\ nHalt < MaxHalt
     /\ nHalt' = nHalt + 1 /\ halted' = TRUE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, env, revOk, revAt,
-                   pinned, slot, work, envs, nApprove, nEdit, nStop, nPush,
-                   nAdvance, nClose, nRed, nRevoke, mrec, breach>>
+                   pinned, slot, work, envs, nApprove, nRetry, nEdit, nStop,
+                   nPush, nAdvance, nClose, nRed, nRevoke, mrec, breach>>
 
 Resume ==
     /\ halted /\ halted' = FALSE
@@ -201,8 +214,8 @@ OwnerRevoke ==
     /\ ownerOk' = FALSE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
                    upToDate, ownerLane, revOk, revAt, pinned, slot, halted,
-                   work, envs, nApprove, nEdit, nStop, nHalt, nPush, nAdvance,
-                   nClose, nRed, mrec, breach>>
+                   work, envs, nApprove, nRetry, nEdit, nStop, nHalt, nPush,
+                   nAdvance, nClose, nRed, mrec, breach>>
 
 (* ------------------- job outcomes, as the runner observes them ---------- *)
 
@@ -330,8 +343,8 @@ Baseline ==
     /\ halted' = TRUE /\ ci' = "none" /\ ciRetried' = FALSE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, upToDate,
                    ownerLane, ownerOk, revOk, revAt, pinned, slot, work, envs,
-                   nApprove, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRevoke,
-                   mrec, breach>>
+                   nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose,
+                   nRevoke, mrec, breach>>
 
 \* CI itself broke: run it again on the environment budget, or park. A head
 \* behind main gets no rerun: UpdateBranch brings main in, on the same budget.
@@ -443,6 +456,19 @@ RequestMerge ==
     /\ UNCHANGED <<approved, specOk, env, revOk, revAt, halted, work, envs, cnt,
                    mrec>>
 
+\* A parked ticket builds once more without a human, on the approval it has. So
+\* it is not an approval: it neither renews one an edit or a stop withdrew
+\* (RetryGuard) nor counts as one. When it is due is decided outside this module.
+MachineRetry ==
+    /\ phase = "parked"
+    /\ nRetry < MaxRetry /\ nRetry' = nRetry + 1
+    /\ RetryGuard => Current
+    /\ HaltGates => ~halted
+    /\ breach' = (breach \/ halted)
+    /\ Restart
+    /\ UNCHANGED <<approved, specOk, revAt, halted, nApprove, nEdit, nStop, nHalt,
+                   nPush, nAdvance, nClose, nRed, nRevoke, mrec>>
+
 PrClosed ==
     /\ phase \in {"build", "ci", "review", "owner", "queued", "merge"}
     /\ pr = "closed"
@@ -497,24 +523,24 @@ OtherPush ==
     /\ NewHead /\ upToDate' \in BOOLEAN /\ ownerLane' \in BOOLEAN
     /\ ownerOk' = FALSE /\ revOk' = FALSE /\ pinned' = FALSE /\ jobFresh' = FALSE
     /\ UNCHANGED <<phase, job, approved, specOk, pr, revAt, slot, halted, work,
-                   envs, nApprove, nEdit, nStop, nHalt, nAdvance, nClose, nRed,
-                   nRevoke, mrec, breach>>
+                   envs, nApprove, nRetry, nEdit, nStop, nHalt, nAdvance, nClose,
+                   nRed, nRevoke, mrec, breach>>
 
 MainAdvances ==
     /\ phase # "merged" /\ nAdvance < MaxAdvance
     /\ nAdvance' = nAdvance + 1 /\ upToDate' = FALSE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
                    ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work,
-                   envs, nApprove, nEdit, nStop, nHalt, nPush, nClose, nRed,
-                   nRevoke, mrec, breach>>
+                   envs, nApprove, nRetry, nEdit, nStop, nHalt, nPush, nClose,
+                   nRed, nRevoke, mrec, breach>>
 
 OtherClose ==
     /\ pr = "open" /\ phase # "merged" /\ nClose < MaxClose
     /\ nClose' = nClose + 1 /\ pr' = "closed"
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, ci, ciRetried,
                    upToDate, ownerLane, ownerOk, revOk, revAt, pinned, slot,
-                   halted, work, envs, nApprove, nEdit, nStop, nHalt, nPush,
-                   nAdvance, nRed, nRevoke, mrec, breach>>
+                   halted, work, envs, nApprove, nRetry, nEdit, nStop, nHalt,
+                   nPush, nAdvance, nRed, nRevoke, mrec, breach>>
 
 \* CODEOWNERS on main changes so an open PR enters or leaves the owner lane
 \* without its head moving. Applied between merge calls, like OwnerRevoke:
@@ -525,8 +551,8 @@ OwnerLaneChange ==
     /\ ownerLane' = ~ownerLane /\ ownerOk' = FALSE
     /\ UNCHANGED <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried,
                    upToDate, revOk, revAt, pinned, slot, halted, work, envs,
-                   nApprove, nEdit, nStop, nHalt, nAdvance, nClose, nRed,
-                   nRevoke, mrec, breach>>
+                   nApprove, nRetry, nEdit, nStop, nHalt, nAdvance, nClose,
+                   nRed, nRevoke, mrec, breach>>
 
 \* Done, or waiting on a human: stuttering here is not a deadlock.
 Wait == (phase \in Rest \/ halted) /\ UNCHANGED vars
@@ -543,12 +569,12 @@ Answer     == MergeOk \/ MergeRefused \/ MergeError
 Next ==
     \/ Approve \/ Edit \/ Stop \/ Halt \/ Resume \/ OwnerApprove \/ OwnerRevoke
     \/ BuildEnds \/ ReviewEnds \/ CIDone
-    \/ Factory \/ Answer
+    \/ Factory \/ MachineRetry \/ Answer
     \/ OtherPush \/ MainAdvances \/ OtherClose \/ OwnerLaneChange
     \/ Wait
 
 \* Jobs, CI, GitHub and the factory always answer eventually. Humans and
-\* other people never have to act.
+\* other people never have to act, and a machine retry never has to come.
 Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
         /\ WF_vars(Factory) /\ WF_vars(Answer)
@@ -572,7 +598,7 @@ MergeRecorded == (phase = "merged") <=> mrec.set
 \* the factory's own branch update.
 SlotShape == /\ phase \in {"merge", "merging"} => slot
              /\ slot => phase \in {"merge", "ci", "merging"}
-NoHaltBreach == ~breach  \* no merge call or branch update starts while halted
+NoHaltBreach == ~breach  \* no merge call, branch update or machine retry starts while halted
 
 \* Every run ends at rest, or halted by a human: no livelock, no deadlock.
 Settles == <>[](phase \in Rest \/ halted)
