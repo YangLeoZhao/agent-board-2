@@ -572,7 +572,7 @@ export class Factory {
     const { db, env } = this.x;
     for (const r of db.exec(`SELECT id FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`)) {
       const e: Incoming = { ts: this.now(), actor: "timer", ticket_id: null, dedup: null, kind: "FixStep", payload: { proposal: r.id as number } };
-      applyIf(db, env, e, (x) => x.rejected === null);
+      this.guard(() => applyIf(db, env, e, (x) => x.rejected === null)); // one that fails keeps no other waiting
     }
   }
 
