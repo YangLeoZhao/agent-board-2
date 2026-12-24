@@ -38,6 +38,14 @@ describe("a build", () => {
     expect(w.pulls[0]!.title).toBe("T12: Add a feature");
   }, T);
 
+  test("copies the ticket's whole \"Changes test:\" lines after the Job line, and nothing else of the ticket or the session", async () => {
+    const w = await world();
+    const body = "Changes test: runner/a.test.ts\nA sentence that ends in Changes test: runner/x.test.ts\nChanges test: runner/b c.test.ts\nChanges test: core/b.test.ts";
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "Changes test: runner/s.test.ts" }, { body });
+    await w.run();
+    expect(commitOf(w, w.result.pushed!).message).toBe(`${MESSAGE}\nChanges test: runner/a.test.ts\nChanges test: core/b.test.ts`);
+  }, T);
+
   test("ignores the git configuration, templates and hooks of the runner's own user", async () => {
     const w = await world();
     const marker = join(w.dir, "host-config-ran");
@@ -902,9 +910,11 @@ describe("what the agent sees", () => {
     const seen = listing(w);
     expect(seen.tree).toEqual([".claude/", ".claude/commands/", ".claude/commands/x.md", "CLAUDE.md", "README.md", "src/", "src/a.ts", "sub/", "sub/CLAUDE.md"]);
     expect(seen.job).toEqual(["context.json", "ticket.md"]);
+    // In the VM, also where its image keeps the model checker.
     expect(asPassed(seen.env)).toEqual([
       "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM",
+      ...(LIMA ? ["TLA2TOOLS"] : []),
     ]);
   }, T);
 
