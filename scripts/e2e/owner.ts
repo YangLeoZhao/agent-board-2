@@ -1,7 +1,7 @@
 // The owner's interface over HTTP (server/owner.ts), as the scenarios drive it: commands
 // with an Idempotency-Key, and the reads they assert on. Nothing else reaches the factory.
 import { randomUUID } from "node:crypto";
-import type { EventKind, Phase, TicketRow } from "../../core/types.ts";
+import type { EventKind, Phase, ProposalRow, TicketRow } from "../../core/types.ts";
 
 export interface Ticket extends TicketRow {
   readonly waiting: { readonly on: string; readonly detail: string | null };
@@ -74,8 +74,8 @@ export class Owner {
   async resume(): Promise<void> {
     await this.ok("POST", "/factory/resume", {});
   }
-  async runnerAdd(name: string, tokenHash: string): Promise<number> {
-    return (await this.ok("POST", "/runners", { name, token_hash: tokenHash })).runner as number;
+  async runnerAdd(name: string, tokenHash: string, can?: readonly string[]): Promise<number> {
+    return (await this.ok("POST", "/runners", { name, token_hash: tokenHash, ...(can === undefined ? {} : { can }) })).runner as number;
   }
 
   async ticket(id: number): Promise<Ticket> {
@@ -89,6 +89,13 @@ export class Owner {
   }
   async factory(): Promise<any> {
     return (await this.ok("GET", "/factory")).factory;
+  }
+  // The doctor's door (#406): the owner's switch, and every proposal, the latest first.
+  async door(open: boolean): Promise<void> {
+    await this.ok("POST", "/factory/door", { open });
+  }
+  async proposals(): Promise<ProposalRow[]> {
+    return (await this.ok("GET", "/proposals")).proposals as ProposalRow[];
   }
   async runners(): Promise<{ id: number; name: string; enabled: boolean; last_seen_at: number | null }[]> {
     return (await this.ok("GET", "/factory")).runners;

@@ -81,8 +81,9 @@ describe("server/github/codeowners", () => {
       "server/CLAUDE.md",
       "DESIGN.md",
       "runner/devin.ts",
+      "runner/check-prompt.ts",
     ];
     for (const path of owned) expect(ownersForFile(rules, path), path).toEqual(["@YangLeoZhao"]);
-    for (const path of ["README.md", "server/do.ts", "runner/job.ts"]) expect(ownersForFile(rules, path), path).toEqual([]);
+    for (const path of ["README.md", "server/do.ts", "runner/job.ts", "runner/check.ts"]) expect(ownersForFile(rules, path), path).toEqual([]);
   });
 });

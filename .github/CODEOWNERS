@@ -8,7 +8,8 @@
 /factory.deploy.json @YangLeoZhao
 /wrangler.toml @YangLeoZhao
 /wrangler.health.toml @YangLeoZhao
-# What agents are told: instructions at any depth, the design they read, the Devin prompt
+# What agents are told: instructions at any depth, the design they read, the Devin prompt, the checkers' prompt
 CLAUDE.md @YangLeoZhao
 /DESIGN.md @YangLeoZhao
 /runner/devin.ts @YangLeoZhao
+/runner/check-prompt.ts @YangLeoZhao

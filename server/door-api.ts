@@ -13,7 +13,7 @@ import type { Factory } from "./do.ts";
 import { stamp } from "./fresh.ts";
 import { flag, idOf, json, objectBody, oneOf, positive, shaped } from "./http.ts";
 import { keyRunner } from "./runner-api.ts";
-import { LIVE_FIX, UNSETTLED, byId, loadForEvent, row, type Incoming } from "./store.ts";
+import { LIVE_FIX, UNSETTLED, byId, factoryRow, loadForEvent, row, type Incoming } from "./store.ts";
 
 export const LATEST_PROPOSALS = 20;
 
@@ -127,9 +127,11 @@ export class DoorApi {
 
   // ------------------------------------------------------------ the checkers
 
-  // The proposals this checker may still answer.
+  // The proposals this checker may still answer. A halted factory approves nothing, so its own runners are given none
+  // to check then: a check started in a rollout's halt would hold the rollout. An outside checker keeps its veto.
   private waiting(r: RunnerRow) {
     const { db } = this.f.x;
+    if (passes(r) && factoryRow(db).halted) return [];
     const now = this.now();
     return Object.values(byId<ProposalRow>(db, "proposals", `${LIVE_FIX} AND state = 'open'`))
       .filter((x) => refusedAnswer(r, x, now) === null)

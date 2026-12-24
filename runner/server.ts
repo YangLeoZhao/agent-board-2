@@ -1,15 +1,21 @@
-// The runner's side of the protocol of server/runner-api.ts. The server never calls a
-// runner. A thrown error is "no answer": the caller asks again.
+// The runner's side of the protocol of server/runner-api.ts, and of the checkers'
+// door (server/door-api.ts). The server never calls a runner. A thrown error is "no answer": the caller asks again.
 
 import type {
-  Config, HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ReportReply, ReportRequest,
+  Answers, Config, HeartbeatReply, HeartbeatRequest, LeaseGrant, LeaseRequest, ProposalId, ReportReply, ReportRequest,
 } from "../core/types.ts";
-import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "./replies.ts";
+import { parseAnswerReply, parseHeartbeatReply, parseLeaseGrant, parseProposals, parseReportReply, type OpenProposal } from "./replies.ts";
 
 export interface Server {
   lease(req: LeaseRequest): Promise<LeaseGrant | null>; // null: no work (204)
   heartbeat(req: HeartbeatRequest): Promise<HeartbeatReply>;
   report(req: ReportRequest): Promise<ReportReply>;
+}
+
+// The doctor's proposals, for a runner that may check them (check.ts).
+export interface Checker {
+  proposals(): Promise<OpenProposal[]>; // the ones this runner may still answer
+  answer(id: ProposalId, key: string, answers: Answers): Promise<"pass" | "veto">; // the same key again is the same answer
 }
 
 // A server that never answers would otherwise hold the runner. The server
@@ -28,7 +34,11 @@ export class ServerHttpError extends Error {
   }
 }
 
-export class HttpServer implements Server {
+// Refused for what it says or when it comes: the same request again gets the same answer.
+export const isFinal = (e: unknown): e is ServerHttpError =>
+  e instanceof ServerHttpError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+
+export class HttpServer implements Server, Checker {
   private readonly url: string;
   private readonly credential: string;
   private readonly config: Config; // a grant is checked against it
@@ -55,11 +65,25 @@ export class HttpServer implements Server {
     return parseReportReply(await (await this.post("report", req, this.timeoutsMs.report)).json());
   }
 
-  private async post(path: string, body: object, timeoutMs: number): Promise<Response> {
-    const res = await fetch(`${this.url}/runner/${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${this.credential}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
+  async proposals(): Promise<OpenProposal[]> {
+    return parseProposals(await (await this.call("GET", "checker/proposals", this.timeoutsMs.heartbeat)).json());
+  }
+
+  async answer(id: ProposalId, key: string, answers: Answers): Promise<"pass" | "veto"> {
+    const res = await this.call("POST", `checker/proposals/${id}/answer`, this.timeoutsMs.report, answers, { "idempotency-key": key });
+    return parseAnswerReply(await res.json());
+  }
+
+  private post(call: string, body: object, timeoutMs: number): Promise<Response> {
+    return this.call("POST", `runner/${call}`, timeoutMs, body, {}, call);
+  }
+
+  private async call(method: string, path: string, timeoutMs: number, body?: object, headers: Record<string, string> = {}, name = path): Promise<Response> {
+    const res = await fetch(`${this.url}/${path}`, {
+      method,
+      redirect: path.startsWith("checker/") ? "error" : "follow", // an answer goes to this server or nowhere
+      headers: { authorization: `Bearer ${this.credential}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status !== 200 && res.status !== 204) {
@@ -88,7 +112,7 @@ export class HttpServer implements Server {
       } catch {
         // Unreadable error body: fall back to status code only.
       }
-      throw new ServerHttpError(path, res.status, reason);
+      throw new ServerHttpError(name, res.status, reason);
     }
     return res;
   }

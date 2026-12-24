@@ -708,6 +708,29 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(stops).toBe(1); // and the cleanup itself ran exactly once
   });
 
+  // A check's limit covers the machine's start (check.ts): the command is killed, and the machine deleted.
+  test.each(["create", "start", "shell"])("a signal during limactl %s ends the start: the command is killed and the machine deleted", async (during) => {
+    const home = tempDir("lima-home-");
+    const image = join(home, "image.qcow2");
+    writeFileSync(image, "qcow2");
+    const stop = new AbortController();
+    const subs: string[] = [];
+    let stopped: () => void = () => {};
+    const run: RunCmd = (argv, opts) => {
+      const [, sub] = argv as [string, string];
+      subs.push(sub);
+      if (sub === "stop") stopped();
+      if (sub !== during) return Promise.resolve({ code: 0, stdout: Buffer.alloc(0) });
+      setTimeout(() => stop.abort(), 10);
+      // The guest's command ends as its machine is stopped; limactl's own, by the signal.
+      if (sub === "shell") return new Promise((r) => (stopped = () => r({ code: 255, stdout: Buffer.alloc(0) })));
+      return defaultRun(["sleep", "60"], opts);
+    };
+    const sandboxes = new LimaSandboxes({ home, image, run, name: () => "factory-test-1" });
+    await expect(sandboxes.create(stop.signal)).rejects.toThrow(/failed/);
+    expect(subs.slice(subs.indexOf(during) + 1)).toEqual(["stop", "delete", "list"]);
+  }, 10_000);
+
   test("a delete that never takes leaves the instance and its directory to Lima", async () => {
     const home = tempDir("lima-home-");
     const image = join(home, "image.qcow2");

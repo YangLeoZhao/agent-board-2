@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Miniflare } from "miniflare";
 import { signWebhook } from "../../server/github/webhook.ts";
 import { parseToml, type Toml } from "../../server/test/toml.ts";
-import { MAIN, ROOT, modules } from "../../server/test/workerd.ts";
+import { MAIN, ROOT, modules, type Module } from "../../server/test/workerd.ts";
 import { FakeGitHub } from "./fake-github.ts";
 import { Owner } from "./owner.ts";
 import type { Plan, World } from "./world.ts";
@@ -24,6 +24,10 @@ const AGENT = join(ROOT, "scripts/e2e/agent.ts");
 const OWNER_TOKEN = "fake-owner-token";
 const WEBHOOK_SECRET = "fake-webhook-secret";
 const RUNNER_CREDENTIAL = "fake-runner-credential";
+const CLOCK_USES: Record<string, [from: string, to: (ahead: number) => string]> = {
+  "server/prod/clock.ts": ["Date.now()", (ms) => `Date.now() + ${ms}`],
+  "server/do.ts": ["ctx.storage.setAlarm(at)", (ms) => `ctx.storage.setAlarm(at - ${ms})`],
+};
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const pem = () => generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 
@@ -34,6 +38,7 @@ export function e2eConfig(): string {
   c.agent.probe = [AGENT, ...c.agent.probe.slice(1)];
   c.agent.probe_s = 5;
   Object.assign(c.timers, { heartbeat_s: 1, lease_ttl_s: 4, ci_timeout_s: 60, sweep_active_s: 2, sweep_job_s: 2 });
+  c.alerts.repo = c.repo.name; // the one repository the fake GitHub has: an alert to another would fail
   c.limits.build.wall_s = 120;
   c.limits.review.wall_s = 120;
   return `${JSON.stringify(c, null, 2)}\n`;
@@ -49,6 +54,8 @@ export class LocalStack implements World {
   private readonly keys = { BUILDER_APP_KEY: pem(), REVIEWER_APP_KEY: pem(), WEBHOOK_SECRET };
   private mf: Miniflare | null = null;
   private runner: ChildProcess | null = null;
+  private second: ChildProcess | null = null; // a second runner, once a test asks for one
+  private ahead = 0; // how far the Worker's clock runs ahead of this machine's
   private port = 0;
   private serverAbort = new AbortController();
   private readonly deliveries = new Set<Promise<unknown>>();
@@ -107,7 +114,7 @@ export class LocalStack implements World {
   private async startServer(): Promise<void> {
     const signal = this.serverAbort.signal; // bound to this Miniflare instance so a disposed outbound continuation cannot read the next server's signal
     const list = (t: Toml, key: string) => (t[key] ?? []) as Record<string, string>[];
-    const mods = modules(MAIN).map((m) => (m.path.endsWith("/factory.deploy.json") ? { ...m, contents: this.configText } : m));
+    const mods = modules(MAIN).map((m) => (m.path.endsWith("/factory.deploy.json") ? { ...m, contents: this.configText } : this.shifted(m)));
     const outer = process.env.TMPDIR;
     process.env.TMPDIR = this.dir;
     try {
@@ -156,6 +163,14 @@ export class LocalStack implements World {
     this.log("server: started");
   }
 
+  // The Worker's two uses of the clock, moved ahead: what it reads, and when workerd, on this machine's time, wakes it.
+  private shifted(m: Module): Module {
+    const at = Object.entries(CLOCK_USES).find(([file]) => m.path === join(ROOT, file))?.[1];
+    if (at === undefined || this.ahead === 0) return m;
+    if (m.contents.split(at[0]).length !== 2) throw new Error(`${m.path} does not hold ${at[0]} once: the stack cannot set its clock`);
+    return { ...m, contents: m.contents.replace(at[0], at[1](this.ahead)) };
+  }
+
   body(words: string, plan: Plan): string {
     return `${words}\n\n\`\`\`e2e\n${JSON.stringify({ key: randomUUID(), ...plan })}\n\`\`\`\n`;
   }
@@ -183,21 +198,47 @@ export class LocalStack implements World {
   }
 
   async startRunner(): Promise<void> {
-    const child = spawn(process.execPath, [join(ROOT, "scripts/e2e/run-runner.ts"), join(this.dir, "runner.json")], {
+    this.runner = this.spawnRunner("runner.json");
+    this.log("runner: started");
+  }
+
+  // A second runner, with its own key and its own work directory. It stays until the stack closes.
+  async startSecondRunner(): Promise<number> {
+    const credential = "fake-second-credential";
+    writeFileSync(join(this.dir, "credential-2"), `${credential}\n`, { mode: 0o600 });
+    const first = JSON.parse(readFileSync(join(this.dir, "runner.json"), "utf8"));
+    writeFileSync(join(this.dir, "runner-2.json"), JSON.stringify({ ...first, credential_file: join(this.dir, "credential-2"), work_dir: join(this.dir, "work-2") }));
+    const id = await this.owner.runnerAdd("local-2", sha256(credential));
+    this.second = this.spawnRunner("runner-2.json");
+    this.log("second runner: started");
+    return id;
+  }
+
+  // The Worker started again with its clock this much further ahead: a wait the factory measures, without waiting.
+  async advance(ms: number): Promise<void> {
+    this.ahead += ms;
+    await this.restartServer();
+  }
+
+  private spawnRunner(settings: string): ChildProcess {
+    const child = spawn(process.execPath, [join(ROOT, "scripts/e2e/run-runner.ts"), join(this.dir, settings)], {
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(this.dir, "home"), RUNNER_UNSAFE_LOCAL: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     for (const out of [child.stdout!, child.stderr!]) out.on("data", (d: Buffer) => d.toString().split("\n").filter(Boolean).forEach((l) => this.log(l)));
-    this.runner = child;
-    this.log("runner: started");
+    return child;
   }
 
-  async killRunner(): Promise<void> {
-    const child = this.runner;
-    if (child === null || child.exitCode !== null) return;
+  private async kill(child: ChildProcess | null): Promise<boolean> {
+    if (child === null || child.exitCode !== null) return false;
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGKILL");
     await exited;
+    return true;
+  }
+
+  async killRunner(): Promise<void> {
+    if (!(await this.kill(this.runner))) return;
     this.runner = null;
     this.log("runner: killed");
   }
@@ -224,6 +265,7 @@ export class LocalStack implements World {
 
   async close(): Promise<void> {
     await this.killRunner();
+    await this.kill(this.second);
     this.serverAbort.abort();
     await this.mf?.dispose();
     await Promise.allSettled(this.deliveries);

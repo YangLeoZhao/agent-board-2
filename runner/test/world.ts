@@ -13,9 +13,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onTestFinished } from "vitest";
 import type {
-  BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, ReportReply, ReviewResult,
+  Answers, BuildResult, Config, HeartbeatReply, JobContext, JobKind, LeaseGrant, ReportReply, ReviewResult,
 } from "../../core/types.ts";
 import { main, type Os } from "../main.ts";
+import type { OpenProposal } from "../replies.ts";
 import { GitHttp } from "./git-http.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -61,6 +62,13 @@ export class World {
   failReports = 0; // answer the first N report attempts with 500
   heartbeats = 0;
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
+  // The checkers' door. Null: a server from before it, which knows no such call.
+  proposals: OpenProposal[] | null = null;
+  checkerStatus = 200; // of every answer to the question of what to check
+  refuseLease: object | null = null; // the body of a 409 to every lease request
+  answers: { id: number; key: string | undefined; body: Answers }[] = []; // every answer sent, taken or not
+  answerWith: (number | "drop")[] = []; // the next answers get these statuses, or no reply at all
+  calls: string[] = []; // each call to the factory's server but the heartbeats, in order
   pulls: Pr[] = [];
   jobLogs = new Map<number, string | number | { status?: number; body?: string; redirect?: string }>();
   githubToken = "ghs_first";
@@ -240,10 +248,26 @@ export class World {
       res.end(v === undefined ? undefined : JSON.stringify(v));
     };
     const auth = req.headers.authorization ?? "";
+    if (/^\/(runner|checker)\//.test(req.url ?? "") && req.url !== "/runner/heartbeat") this.calls.push(`${req.method} ${req.url}`);
+    if (req.url?.startsWith("/checker/") && this.proposals !== null) {
+      if (auth !== "Bearer runner-credential") return send(401);
+      if (req.method === "GET" && this.checkerStatus !== 200) return send(this.checkerStatus, { error: "as the test says" });
+      if (req.method === "GET") return send(200, { proposals: this.proposals });
+      const id = Number(/^\/checker\/proposals\/(\d+)\/answer$/.exec(req.url)?.[1]);
+      const answers = JSON.parse(body) as Answers;
+      this.answers.push({ id, key: req.headers["idempotency-key"] as string | undefined, body: answers });
+      const status = this.answerWith.shift();
+      if (status === "drop") return void req.socket.destroy();
+      if (status !== undefined) return send(status, { error: "as the test says" });
+      this.proposals = this.proposals.filter((p) => p.id !== id);
+      const { note: _, ...said } = answers;
+      return send(200, { recorded: true, verdict: Object.values(said).every((v) => v) ? "pass" : "veto" });
+    }
     if (req.url?.startsWith("/runner/")) {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
         if (++this.leases <= this.failLeases) return send(503);
+        if (this.refuseLease !== null) return send(409, this.refuseLease);
         this.limitedFlags.push((JSON.parse(body) as { limited: boolean }).limited);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);

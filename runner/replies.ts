@@ -1,11 +1,12 @@
-// The server's three replies (server/runner-api.ts), checked before the runner reads
+// The server's replies (server/runner-api.ts, server/door-api.ts), checked before the runner reads
 // them. A parser checks every field the runner uses: its type and shape, and,
 // where the runner's own config has the answer, its value (the repository,
 // the model, the heartbeat against the lease's lifetime). It throws on
 // anything else, which the caller treats as "no answer". A field the runner
 // never reads is not checked.
 
-import type { Config, HeartbeatReply, LeaseGrant, ReportReply } from "../core/types.ts";
+import type { Then } from "../core/door.ts";
+import type { Config, HeartbeatReply, LeaseGrant, ProposalId, ReportReply, TicketId } from "../core/types.ts";
 import { JOB_CAUSES, JOB_KINDS, REPORT_REFUSALS } from "../core/types.ts";
 
 type Check = (v: unknown, path: string) => void;
@@ -51,6 +52,9 @@ const timerSeconds = int(1, Math.floor(0x7fffffff / 1000));
 
 const boolean: Check = (v, path) => {
   if (typeof v !== "boolean") bad(path, "a boolean");
+};
+const isTrue: Check = (v, path) => {
+  if (v !== true) bad(path, "true");
 };
 const string: Check = (v, path) => {
   if (typeof v !== "string") bad(path, "a string");
@@ -119,4 +123,38 @@ export function parseReportReply(v: unknown): ReportReply {
   object({ accepted: boolean })(v, "report");
   if (!(v as { accepted: boolean }).accepted) object({ reason: oneOf(REPORT_REFUSALS) })(v, "report");
   return v as ReportReply;
+}
+
+// An open proposal, as a checker reads it. Its words, and its parent's, are data for the model.
+export interface OpenProposal {
+  id: ProposalId;
+  parent: { id: TicketId; title: string; body: string; park_reason: string | null };
+  failure: { job: number | null; step: string; reason: string }[];
+  proposal: { title: string; body: string; then: Then };
+}
+
+function listOf(check: Check): Check {
+  return (v, path) => {
+    if (!Array.isArray(v)) bad(path, "a list");
+    v.forEach((x, i) => check(x, `${path}[${i}]`));
+  };
+}
+
+const openProposals = object({
+  proposals: listOf(object({
+    id: positive,
+    parent: object({ id: positive, title: string, body: string, park_reason: nullable(string) }),
+    failure: listOf(object({ job: nullable(positive), step: string, reason: string })),
+    proposal: object({ title: string, body: string, then: oneOf(["retry", "supersede"]) }),
+  })),
+});
+
+export function parseProposals(v: unknown): OpenProposal[] {
+  openProposals(v, "checks");
+  return (v as { proposals: OpenProposal[] }).proposals;
+}
+
+export function parseAnswerReply(v: unknown): "pass" | "veto" {
+  object({ recorded: isTrue, verdict: oneOf(["pass", "veto"]) })(v, "answer");
+  return (v as { verdict: "pass" | "veto" }).verdict;
 }
