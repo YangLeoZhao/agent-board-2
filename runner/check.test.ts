@@ -1,16 +1,19 @@
 // A runner's check of a doctor's proposal (check.ts, #406), against the fake server and the scripted agent: what the
 // sandbox holds, what is sent, and every way a check ends with nothing sent. All on the local sandbox.
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NOTE_MAX } from "../core/door.ts";
 import { QUESTIONS, type Answers } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE } from "./account.ts";
 import { CHECK_PROMPT } from "./check-prompt.ts";
-import { ASK_MS, CHECK_WALL_MS, checkFiles, checkOnce, parseCheck, POSTS, type CheckDeps } from "./check.ts";
+import {
+  CHECK_WALL_MS, CheckMemory, checkFiles, checkOnce, COPY_MS, parseCheck, POSTS, PROBE_LIMIT_MS, RETRY_MS, TEARDOWN_MS, UNSEEN_MAX_MS, type CheckDeps,
+} from "./check.ts";
 import { runOnce, type Deps } from "./main.ts";
 import type { OpenProposal } from "./replies.ts";
-import { HttpServer } from "./server.ts";
+import type { Sandbox } from "./sandbox.ts";
+import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
 import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
 
@@ -59,7 +62,7 @@ exec '${FAKE_AGENT}' -- "$(cat '${join(w.dir, "script.json")}')"
   onTestFinished(() => expect(holdsToken(w.log.join("\n"), TOKEN), "the log holds the token").toBe(false));
   return {
     w, seen,
-    d: { server, config, sandboxes, tokenFile: runner.token_file, workDir: runner.work_dir, tries: new Map(), log, retryMs: 1 },
+    d: { server, config, sandboxes, tokenFile: runner.token_file, workDir: runner.work_dir, memory: new CheckMemory(), log, retryMs: 1 },
     runner: { server, config, configHash: "c".repeat(64), runner, sandboxes, log },
   };
 }
@@ -77,6 +80,9 @@ describe("parseCheck", () => {
     for (const q of QUESTIONS) expect(parseCheck(form({ [q]: false }))).toEqual({ ...YES, [q]: false });
     expect(parseCheck(form({ note: "x".repeat(NOTE_MAX) }))).not.toBeNull();
     expect(parseCheck(`\n ${form({ note: "" })}\n`)).toEqual({ ...YES, note: "" });
+    // Words that look like keys are the note's, and newlines and tabs are the server's to take.
+    const note = 'a "within_ask": false, \\" and {"note": 1}\n\t: end';
+    expect(parseCheck(form({ note }))).toEqual({ ...YES, note });
   });
 
   const without = (k: string) => JSON.stringify(Object.fromEntries(Object.entries(YES).filter(([x]) => x !== k)));
@@ -85,6 +91,11 @@ describe("parseCheck", () => {
     ["null", "null"], ["a list", `[${form()}]`], ["a string", JSON.stringify(form())],
     ...[...QUESTIONS, "note"].map((k): [string, string] => [`no ${k}`, without(k)]),
     ["an extra key", form({ verdict: "pass" })],
+    ...[...QUESTIONS, "note"].map((k): [string, string] => [`${k} twice`, form().replace("{", `{${JSON.stringify(k)}: false, `)]),
+    ["a no after its yes", form().replace(/}$/, ', "within_ask": false}')],
+    ["a key twice, once with an escape", form().replace("{", '{"within\\u005fask": false, ')],
+    ["the same answer twice", form().replace("{", '{"small_enough" : true, ')],
+    ["a note with a control character", form({ note: "a\rb" })], ["a note with an escape code", form({ note: "\u001b[31mno" })],
     ...QUESTIONS.flatMap((q) => ["true", 1, null].map((v): [string, string] => [`${q}: ${JSON.stringify(v)}`, form({ [q]: v })])),
     ["a note that is no string", form({ note: null })], ["a note over the limit", form({ note: "x".repeat(NOTE_MAX + 1) })],
   ])("refuses %s", (_, text) => {
@@ -154,7 +165,8 @@ describe("checkOnce", () => {
     const s = await stand(script);
     expect(await checkOnce(s.d, going().signal)).toBeNull();
     expect(s.w.answers).toEqual([]);
-    expect(s.w.log.at(-1)).toBe("runner: P12: check.json is not a valid form, nothing is sent");
+    // The whole log: nothing the model wrote is in it.
+    expect(s.w.log).toEqual(["runner: P12: checking the fix proposed for T154, try 1", "runner: P12: check.json is not a valid form, nothing is sent"]);
     expect(probes(s.w)).toBe(0);
     await nothingLeft(s.w);
   }, T);
@@ -164,13 +176,14 @@ describe("checkOnce", () => {
     ["exits 1", { exit: 1 }, undefined],
     ["ends in an error", { is_error: true }, undefined],
     ["has no result line", { no_result: true }, undefined],
-    ["runs past the wall limit", { sleep_ms: 60_000 }, 1_500],
+    ["runs past the wall limit", { sleep_ms: 60_000 }, 3_000],
   ])("a session that %s sends nothing, whatever form it left; the probe passes and the runner is not limited [local]", async (_, script, wallMs) => {
-    const s = await stand({ job: { "check.json": form() }, ...script });
-    expect(await checkOnce({ ...s.d, ...(wallMs === undefined ? {} : { wallMs }) }, going().signal)).toBeNull();
+    const s = await stand({ job: { "check.json": form() }, result: "THE MODEL'S WORDS", ...script });
+    expect(await checkOnce({ ...s.d, ...(wallMs === undefined ? {} : { wallMs, copyMs: 2_000 }) }, going().signal)).toBeNull();
     expect(existsSync(join(s.seen, "args")), "the session ran").toBe(true);
     expect(s.w.answers).toEqual([]);
-    expect(s.w.log.filter((l) => l.includes("the session failed, nothing is sent"))).toHaveLength(1);
+    expect(s.w.log.filter((l) => /^runner: P12: nothing is sent: session failed: .*$/.test(l))).toHaveLength(1);
+    expect(s.w.log.join("\n")).not.toMatch(/THE MODEL'S WORDS|removes the cause/);
     expect(s.w.log).toContain("runner: the probe passed");
     await nothingLeft(s.w);
   }, T);
@@ -202,11 +215,70 @@ describe("checkOnce", () => {
       },
     };
     await checkOnce(s.d, going().signal);
-    expect(CHECK_WALL_MS).toBeLessThan(s.d.config.timers.no_runner_s * 1000);
     expect(walls).toHaveLength(1);
-    expect(walls[0]).toBeLessThanOrEqual(CHECK_WALL_MS - 290);
-    expect(walls[0]).toBeGreaterThan(CHECK_WALL_MS - 20_000);
+    expect(walls[0]).toBeLessThanOrEqual(CHECK_WALL_MS - COPY_MS - 290);
+    expect(walls[0]).toBeGreaterThan(CHECK_WALL_MS - COPY_MS - 20_000);
   }, T);
+
+  test("a machine that starts too slowly for a session gets none, and no probe [local]", async () => {
+    let made = 0;
+    const s = await stand({ job: { "check.json": form() } }, [open()], { created: () => void made++ });
+    const inner = s.d.sandboxes;
+    s.d.sandboxes = { create: () => new Promise((r) => setTimeout(r, 300)).then(() => inner.create()) };
+    expect(await checkOnce({ ...s.d, wallMs: 5_000, copyMs: 4_800 }, going().signal)).toBeNull();
+    expect(made).toBe(1);
+    expect(existsSync(s.seen)).toBe(false);
+    expect(s.w.log.at(-1)).toBe("runner: P12: its machine took too long to start: no session");
+    await nothingLeft(s.w);
+  }, T);
+
+  test("a machine whose start hangs is ended at the limit; one that does not even end is left behind [local]", async () => {
+    for (const ends of [true, false]) {
+      const s = await stand({});
+      let told = false;
+      s.d.sandboxes = {
+        create: (signal) => new Promise((_, reject) => signal!.addEventListener("abort", () => {
+          told = true;
+          if (ends) reject(new Error("limactl start failed"));
+        })),
+      };
+      const started = performance.now();
+      expect(await checkOnce({ ...s.d, wallMs: 300, teardownMs: 300 }, going().signal)).toBeNull();
+      expect(told).toBe(true);
+      expect(performance.now() - started).toBeLessThan(2_500);
+      expect(probes(s.w)).toBe(0);
+      expect(s.w.log.filter((l) => l.includes("goes on without waiting"))).toHaveLength(ends ? 0 : 1);
+    }
+  }, T);
+
+  test("a probe is ended at its own limit, and then says nothing of the account [local]", async () => {
+    const s = await stand({ exit: 1 });
+    const inner = s.d.sandboxes;
+    let made = 0;
+    s.d.sandboxes = {
+      create: async () => {
+        const box = await inner.create();
+        const hangs = made++ === 1;
+        return Object.assign(Object.create(box) as Sandbox, hangs ? { exec: (_: unknown, o: Parameters<Sandbox["exec"]>[1]) => box.exec(["sleep", "60"], o) } : {});
+      },
+    };
+    const started = performance.now();
+    expect(await checkOnce({ ...s.d, probeMs: 500 }, going().signal)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(made).toBe(2);
+    await nothingLeft(s.w);
+  }, T);
+
+  // From one lease request, the last time the server saw the runner, to the next: every limit in between, one after another.
+  test("the longest a checking runner goes unseen is 510 s, well under the 600 s that raise `no-runner`", () => {
+    const posts = POSTS * SERVER_TIMEOUTS_MS.report + RETRY_MS + 2 * RETRY_MS;
+    expect(UNSEEN_MAX_MS).toBe(SERVER_TIMEOUTS_MS.lease + SERVER_TIMEOUTS_MS.heartbeat + CHECK_WALL_MS + TEARDOWN_MS + Math.max(PROBE_LIMIT_MS + TEARDOWN_MS, posts));
+    expect(UNSEEN_MAX_MS).toBe(510_000);
+    for (const f of ["factory.config.json", "factory.deploy.json"]) {
+      const { timers } = JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url), "utf8"));
+      expect(UNSEEN_MAX_MS, f).toBeLessThanOrEqual(timers.no_runner_s * 1000 - 60_000);
+    }
+  });
 
   const b64 = Buffer.from(TOKEN).toString("base64");
   test.each<[string, object]>([
@@ -214,6 +286,7 @@ describe("checkOnce", () => {
     ["the note, encoded", { job: { "check.json": form({ note: b64 }) } }],
     ["a form that is not valid", { job: { "check.json": TOKEN } }],
     ["the last message", { job: { "check.json": form() }, result: `done ${TOKEN}` }],
+    ["the file of a failed session", { job: { "check.json": form({ note: TOKEN }) }, exit: 1 }],
     ["the last message of a failed session", { job: { "check.json": form() }, result: `${"x".repeat(3000)}${TOKEN}`, exit: 1 }],
   ])("the model token in %s: a no with the fixed note is sent, and logged [local]", async (_, script) => {
     const s = await stand(script);
@@ -262,9 +335,95 @@ describe("checkOnce", () => {
     await nothingLeft(s.w, pid);
   }, T);
 
-  test("it asks often enough to stay seen: well inside the server's two minutes", () => {
-    expect(ASK_MS).toBe(30_000);
-  });
+  test("a proposal that closes while the form is copied out: the form is not sent [local]", async () => {
+    const s = await stand({ job: { "check.json": form() } });
+    const inner = s.d.sandboxes;
+    s.d.sandboxes = {
+      create: async () => {
+        const box = await inner.create();
+        return Object.assign(Object.create(box) as Sandbox, { copyOut: async (...a: Parameters<Sandbox["copyOut"]>) => {
+          await box.copyOut(...a);
+          s.w.proposals = [];
+          await waitFor(() => s.w.log.some((l) => l.includes("closed while it was checked")));
+        } });
+      },
+    };
+    expect(await checkOnce({ ...s.d, askMs: 20 }, going().signal)).toBeNull();
+    expect(s.w.answers).toEqual([]);
+  }, T);
+
+  // Asking marks no runner as seen (server/door-api.ts), so it has no use once the session is over.
+  test("a failed session's machine is gone, and the asking over, before the probe's machine is made [local]", async () => {
+    const events: string[] = [];
+    const s = await stand({ exit: 1 }, [open()], {
+      created: () => void events.push("made"),
+      destroyed: () => void events.push("destroyed"),
+      exec: (_, n) => (n === 1 && events.push(`asked ${s.w.calls.length}`), undefined),
+    });
+    const inner = s.d.sandboxes;
+    let made = 0;
+    s.d.sandboxes = { create: async () => (made++ === 1 && await new Promise((r) => setTimeout(r, 300)), inner.create()) };
+    let asked = 0;
+    const server = s.d.server;
+    s.d.server = { proposals: () => (made > 1 && asked++, server.proposals()), answer: (...a) => server.answer(...a) };
+    await checkOnce({ ...s.d, askMs: 20 }, going().signal);
+    expect(events.slice(0, 3)).toEqual(["made", "destroyed", "made"]);
+    expect(asked).toBe(0);
+  }, T);
+
+  test("what an earlier runner left in the check's directory does not reach the sandbox [local]", async () => {
+    const s = await stand({ job: { "check.json": form({ small_enough: false }) } });
+    const left = join(s.d.workDir, "check-12-1");
+    mkdirSync(join(left, "job"), { recursive: true });
+    for (const f of ["job/old.md", "check.json"]) writeFileSync(join(left, f), form());
+    await checkOnce(s.d, going().signal);
+    expect(readFileSync(join(s.seen, "job"), "utf8")).not.toContain("old.md");
+    expect(sent(s.w)).toEqual([{ ...YES, small_enough: false }]);
+    await nothingLeft(s.w);
+  }, T);
+
+  test("a sandbox that cannot be removed does not lose the form [local]", async () => {
+    const s = await stand({ job: { "check.json": form() } });
+    const inner = s.d.sandboxes;
+    s.d.sandboxes = { create: async () => Object.assign(Object.create(await inner.create()) as Sandbox, { destroy: () => Promise.reject(new Error("limactl delete failed")) }) };
+    await checkOnce(s.d, going().signal);
+    expect(sent(s.w)).toEqual([YES]);
+    expect(existsSync(join(s.d.workDir, "check-12-1"))).toBe(false);
+  }, T);
+
+  // The reviewer's two sequences: the first session says no and it cannot be delivered; the second would have said yes.
+  test.each<[string, (number | "drop")[], number]>([
+    ["five 503s", [503, 503, 503, 503, 503], POSTS], ["one 400", [400], 1], ["no reply at all", ["drop", "drop", "drop"], POSTS],
+  ])("a no that is not delivered (%s) is never judged again: no pass follows [local]", async (_, statuses, posts) => {
+    let sessions = 0;
+    const s = await stand({ job: { "check.json": form({ weakens_nothing: false }) } }, [open()], { created: () => void sessions++ });
+    s.w.answerWith = statuses;
+    await checkOnce(s.d, going().signal);
+    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() } }));
+    for (let i = 0; i < 3; i++) await checkOnce(s.d, going().signal);
+    expect(sessions).toBe(1);
+    expect(s.w.answers).toHaveLength(posts);
+    for (const a of sent(s.w)) expect(a).toEqual({ ...YES, weakens_nothing: false });
+    expect(s.w.proposals).toHaveLength(1); // still open, without this runner's pass
+  }, T);
+
+  test("the token's no, not delivered, is never judged again either [local]", async () => {
+    const s = await stand({ job: { "check.json": TOKEN } });
+    s.w.answerWith = [400];
+    await checkOnce(s.d, going().signal);
+    writeFileSync(join(s.w.dir, "script.json"), JSON.stringify({ job: { "check.json": form() } }));
+    await checkOnce(s.d, going().signal);
+    expect(sent(s.w).map((a) => a.note)).toEqual([LEAK_NOTE]);
+  }, T);
+
+  test("a runner without `review` checks nothing and says so once; a server from before the door is no news [local]", async () => {
+    for (const [status, lines] of [[403, 1], [401, 0], [404, 0]] as const) {
+      const s = await stand({});
+      s.w.checkerStatus = status;
+      for (let i = 0; i < 3; i++) await checkOnce(s.d, going().signal);
+      expect(s.w.log).toEqual(Array(lines).fill("runner: check: the server refuses this runner's key (403): it is registered without `review`, so it checks no proposal"));
+    }
+  }, T);
 
   test.each([400, 401, 403, 404, 409, 410])("a %i to the answer is final: it is not sent again [local]", async (status) => {
     const s = await stand({ job: { "check.json": form() } });
@@ -274,11 +433,11 @@ describe("checkOnce", () => {
     expect(s.w.log.at(-1)).toBe(`runner: P12: answer: ServerHttpError: server checker/proposals/12/answer: ${status} (as the test says); not sent again`);
   }, T);
 
-  test("an answer that gets no reply, or a server error, is sent again under the same key [local]", async () => {
+  test.each<[(number | "drop")[]]>([[["drop", 500]], [[429, 408]]])("an answer that gets %j is sent again, the same under the same key [local]", async (statuses) => {
     const s = await stand({ job: { "check.json": form() } });
-    s.w.answerWith = ["drop", 500, 429];
+    s.w.answerWith = [...statuses];
     await checkOnce(s.d, going().signal);
-    expect(sent(s.w)).toEqual([YES, YES, YES, YES]);
+    expect(sent(s.w)).toEqual([YES, YES, YES]);
     expect(new Set(s.w.answers.map((a) => a.key)).size).toBe(1);
     expect(s.w.log.at(-1)).toBe("runner: P12: answered: pass");
   }, T);
@@ -302,15 +461,25 @@ describe("checkOnce", () => {
 });
 
 describe("runOnce", () => {
-  test("one check, then a lease request, before the next check [local]", async () => {
+  test("a lease request first, then one check, then the next lease request [local]", async () => {
     const s = await stand({ job: { "check.json": form() } }, [open(12), open(13)]);
     const stop = going();
     for (let i = 0; i < 3; i++) await runOnce(s.runner, stop.signal);
     expect(s.w.calls).toEqual([
-      "GET /checker/proposals", "POST /checker/proposals/12/answer", "POST /runner/lease",
-      "GET /checker/proposals", "POST /checker/proposals/13/answer", "POST /runner/lease",
-      "GET /checker/proposals", "POST /runner/lease",
+      "POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/12/answer",
+      "POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/13/answer",
+      "POST /runner/lease", "GET /checker/proposals",
     ]);
+  }, T);
+
+  test("waiting work comes before a check, and the next lease request before one too [local]", async () => {
+    const s = await stand({ job: { "check.json": form() } });
+    s.w.grant("build", {}); // it changes nothing
+    const stop = going();
+    await runOnce(s.runner, stop.signal);
+    expect(s.w.calls).toEqual(["POST /runner/lease", "POST /runner/report"]);
+    await runOnce(s.runner, stop.signal);
+    expect(s.w.calls.slice(2)).toEqual(["POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/12/answer"]);
   }, T);
 
   test("its tries are remembered from one turn to the next [local]", async () => {
@@ -325,38 +494,48 @@ describe("runOnce", () => {
   test("a server from before the door is leased from as ever [local]", async () => {
     const s = await stand({}, null);
     await runOnce(s.runner, going().signal);
-    expect(s.w.calls).toEqual(["GET /checker/proposals", "POST /runner/lease"]);
+    expect(s.w.calls).toEqual(["POST /runner/lease", "GET /checker/proposals"]);
     expect(s.w.log).toEqual([]);
   }, T);
 
   test("a server that cannot say what to check is still asked for work [local]", async () => {
     const s = await stand({});
     s.runner.server = Object.assign(Object.create(s.runner.server), { proposals: () => Promise.reject(new Error("fetch failed")) });
+    for (let i = 0; i < 2; i++) await runOnce(s.runner, going().signal);
+    expect(s.w.leases).toBe(2);
+    expect(s.w.log).toEqual(["runner: check: fetch failed", "runner: check: fetch failed"]);
+  }, T);
+
+  // The server answers 409 to a runner whose config or protocol is not its own (server/runner-api.ts).
+  test.each([
+    { error: "config_hash mismatch", runner_config_hash: "a", server_config_hash: "b" },
+    { error: "runner protocol mismatch", runner_protocol: 1, server_protocol: 2 },
+  ])("a runner refused for a mismatch does not check: $error [local]", async (body) => {
+    const s = await stand({ job: { "check.json": form() } });
+    s.w.refuseLease = body;
+    await runOnce(s.runner, going().signal); // a whole turn, with its pause of 5 s
+    expect(s.w.calls).toEqual(["POST /runner/lease"]);
+    expect(s.w.log).toEqual([expect.stringContaining("409")]);
+  }, T);
+
+  test("a check that shows the account failing limits the runner, and a limited runner does not check [local]", async () => {
+    const s = await stand({ exit: 1 }, [open(12), open(13)], {}, false);
+    await runOnce(s.runner, going().signal);
+    expect(s.runner.limited).toMatchObject({ model: "claude-haiku-5-5" });
+    expect(s.w.log).toContain("runner: the model account failed its probe: limited");
+    s.runner.limited!.probeAt = Date.now(); // its pause ends with a probe, which passes: a whole turn, and still no check
+    s.runner.config.agent.probe[s.runner.config.agent.probe.length - 1] = "0";
+    s.w.calls = [];
     await runOnce(s.runner, going().signal);
     expect(s.w.calls).toEqual(["POST /runner/lease"]);
-    expect(s.w.log).toEqual(["runner: check: fetch failed"]);
+    expect(s.w.limitedFlags).toEqual([false, true]);
   }, T);
 
-  test("a check that shows the account failing limits the runner at once, and a limited runner does not check [local]", async () => {
-    const s = await stand({ exit: 1 }, [open(12), open(13)], {}, false);
-    for (const leases of [1, 2]) {
-      const stop = going();
-      void waitFor(() => s.w.leases === leases).then(() => stop.abort()); // or it would pause for 25 s
-      await runOnce(s.runner, stop.signal);
-    }
-    expect(s.runner.limited).toMatchObject({ model: "claude-haiku-5-5" });
-    expect(s.w.limitedFlags).toEqual([true, true]);
-    expect(s.w.calls).toEqual(["GET /checker/proposals", "POST /runner/lease", "POST /runner/lease"]);
-    expect(s.w.log).toContain("runner: the model account failed its probe: limited");
-  }, T);
-
-  test("a runner stopped while it checks asks for no work [local]", async () => {
-    const s = await stand({ sleep_ms: 60_000 });
+  test("a runner stopped while it asks for work does not check [local]", async () => {
+    const s = await stand({});
     const stop = going();
-    const done = runOnce(s.runner, stop.signal);
-    await waitFor(() => existsSync(join(s.seen, "args")));
-    stop.abort();
-    await done;
-    expect(s.w.leases).toBe(0);
+    s.runner.server = Object.assign(Object.create(s.runner.server), { lease: () => (stop.abort(), Promise.resolve(null)) });
+    await runOnce(s.runner, stop.signal);
+    expect(s.w.calls).toEqual([]);
   }, T);
 });

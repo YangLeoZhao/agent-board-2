@@ -64,6 +64,8 @@ export class World {
   heartbeat: () => HeartbeatReply = () => ({ live: true, github: null });
   // The checkers' door. Null: a server from before it, which knows no such call.
   proposals: OpenProposal[] | null = null;
+  checkerStatus = 200; // of every answer to the question of what to check
+  refuseLease: object | null = null; // the body of a 409 to every lease request
   answers: { id: number; key: string | undefined; body: Answers }[] = []; // every answer sent, taken or not
   answerWith: (number | "drop")[] = []; // the next answers get these statuses, or no reply at all
   calls: string[] = []; // each call to the factory's server but the heartbeats, in order
@@ -249,6 +251,7 @@ export class World {
     if (/^\/(runner|checker)\//.test(req.url ?? "") && req.url !== "/runner/heartbeat") this.calls.push(`${req.method} ${req.url}`);
     if (req.url?.startsWith("/checker/") && this.proposals !== null) {
       if (auth !== "Bearer runner-credential") return send(401);
+      if (req.method === "GET" && this.checkerStatus !== 200) return send(this.checkerStatus, { error: "as the test says" });
       if (req.method === "GET") return send(200, { proposals: this.proposals });
       const id = Number(/^\/checker\/proposals\/(\d+)\/answer$/.exec(req.url)?.[1]);
       const answers = JSON.parse(body) as Answers;
@@ -264,6 +267,7 @@ export class World {
       if (auth !== "Bearer runner-credential") return send(401);
       if (req.url === "/runner/lease") {
         if (++this.leases <= this.failLeases) return send(503);
+        if (this.refuseLease !== null) return send(409, this.refuseLease);
         this.limitedFlags.push((JSON.parse(body) as { limited: boolean }).limited);
         const g = this.grants.shift();
         if (g === undefined) return void setTimeout(() => send(204), 50);

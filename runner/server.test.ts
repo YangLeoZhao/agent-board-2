@@ -297,11 +297,19 @@ test("parseAnswerReply takes only a recorded verdict", () => {
   }
 });
 
-// 404 or 401 is a server from before the door (its owner's calls take every other path), 403 a runner without `review`.
-test.each([401, 403, 404])("a %i to the question of what to check is nothing to check", async (status) => {
-  expect(await (await serving(status, { error: "no" })).proposals()).toEqual([]);
+test("a checker's call follows no redirect: neither the key nor an answer goes elsewhere", async () => {
+  const reached: string[] = [];
+  const elsewhere = createServer((req, res) => (reached.push(req.url!), res.writeHead(200).end(JSON.stringify({ proposals: [], recorded: true, verdict: "pass" }))));
+  await new Promise<void>((r) => elsewhere.listen(0, "127.0.0.1", r));
+  const http = createServer((req, res) => res.writeHead(307, { location: `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}${req.url}` }).end());
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void [http, elsewhere].map((s) => (s.closeAllConnections(), s.close())));
+  const s = new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG);
+  await expect(s.proposals()).rejects.toThrow("fetch failed");
+  await expect(s.answer(12, "k", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" })).rejects.toThrow("fetch failed");
+  expect(reached).toEqual([]);
 });
 
-test.each([409, 429, 500, 503])("a %i to the question of what to check is no answer", async (status) => {
+test.each([401, 403, 404, 409, 429, 500, 503])("a %i to the question of what to check is no answer", async (status) => {
   await expect((await serving(status)).proposals()).rejects.toThrow(`server checker/proposals: ${status}`);
 });

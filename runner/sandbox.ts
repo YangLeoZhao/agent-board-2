@@ -65,7 +65,9 @@ export interface Sandbox {
 }
 
 export interface Sandboxes {
-  create(): Promise<Sandbox>;
+  // `signal` ends a start under way: nothing is left behind, and it rejects. One that
+  // starts at once may ignore it, so the caller looks at the signal when it has the sandbox.
+  create(signal?: AbortSignal): Promise<Sandbox>;
 }
 
 export const STDOUT_KEEP = 4 << 20;

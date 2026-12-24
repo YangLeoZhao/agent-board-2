@@ -38,6 +38,7 @@ export function e2eConfig(): string {
   c.agent.probe = [AGENT, ...c.agent.probe.slice(1)];
   c.agent.probe_s = 5;
   Object.assign(c.timers, { heartbeat_s: 1, lease_ttl_s: 4, ci_timeout_s: 60, sweep_active_s: 2, sweep_job_s: 2 });
+  c.alerts.repo = c.repo.name; // the one repository the fake GitHub has: an alert to another would fail
   c.limits.build.wall_s = 120;
   c.limits.review.wall_s = 120;
   return `${JSON.stringify(c, null, 2)}\n`;

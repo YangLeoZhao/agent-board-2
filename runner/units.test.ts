@@ -796,7 +796,6 @@ describe("config_hash on /runner/lease (#68)", () => {
     const seenBodies: unknown[] = [];
     const stop = new AbortController();
     const srv = createServer((req, res) => {
-      if (req.url !== "/runner/lease") return void res.writeHead(404).end(); // no checkers' door (check.ts)
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => {

@@ -10,8 +10,8 @@
 // says so on a lease request every LIMITED_PAUSE_MS, and probes the account
 // every `probe_s` seconds until a probe passes (account.ts). Each probe reads
 // the token file again, so a token replaced meanwhile is the one tried.
-// Before each lease request a runner that is not limited checks at most one
-// open proposal of the doctor's (check.ts).
+// After a lease request that brought no work, a runner that is not limited
+// checks at most one open proposal of the doctor's (check.ts).
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,9 +20,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseConfig } from "../core/config.ts";
-import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ProposalId, type ReviewResult } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
-import { checkOnce } from "./check.ts";
+import { CheckMemory, checkOnce } from "./check.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
@@ -78,7 +78,7 @@ export interface Deps {
   sandboxes: Sandboxes;
   log: (line: string) => void;
   limited?: Limited | null;
-  checks?: Map<ProposalId, number>; // sessions started, by proposal (check.ts)
+  checks?: CheckMemory;
   version?: string | null;
 }
 
@@ -174,17 +174,15 @@ export interface LeasedJob {
 // No Checker: what only leases (the Devin adapter) checks nothing.
 export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version">;
 
-// At most one check, then one lease request and the job it brings: a check
-// never comes twice before the runner has asked for work.
+// One lease request, and the job it brings. If it brings none, one check at
+// most: the server has just seen this runner and its version, holds the same
+// config and protocol, and has no work for it.
 export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
-  if (!d.limited) {
-    const { server, config, sandboxes, log } = d;
-    const tries = (d.checks ??= new Map());
-    const failed = await checkOnce({ server, config, sandboxes, log, tries, tokenFile: d.runner.token_file, workDir: d.runner.work_dir }, stop);
-    if (failed === "account") limit(d, config.models.review);
-    if (stop.aborted) return;
-  }
-  return leaseOnce(d, runnerWorker(d), stop);
+  if (!(await leaseOnce(d, runnerWorker(d), stop)) || stop.aborted) return;
+  const { server, config, sandboxes, log } = d;
+  const memory = (d.checks ??= new CheckMemory());
+  const failed = await checkOnce({ server, config, sandboxes, log, memory, tokenFile: d.runner.token_file, workDir: d.runner.work_dir }, stop);
+  if (failed === "account") limit(d, config.models.review);
 }
 
 export function runnerWorker(d: Deps): Worker {
@@ -219,16 +217,17 @@ function limit(d: LeaseDeps, model: string): void {
   d.log("runner: the model account failed its probe: limited");
 }
 
-export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<void> {
-  if (d.limited) return limitedOnce(d, d.limited, worker, stop);
+// True if the server took the request and has no work for this worker.
+export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<boolean> {
+  if (d.limited) return limitedOnce(d, d.limited, worker, stop).then(() => false);
   let grant: LeaseGrant | null;
   try {
     grant = await d.server.lease({ limited: false, config_hash: d.configHash, version: d.version ?? null, protocol: RUNNER_PROTOCOL });
   } catch (e) {
     d.log(`runner: lease: ${String(e)}`);
-    return sleep(5_000, stop);
+    return sleep(5_000, stop).then(() => false);
   }
-  if (grant === null) return;
+  if (grant === null) return true;
   const g = grant;
   const lost = new AbortController();
   const signal = AbortSignal.any([lost.signal, stop]);
@@ -258,10 +257,12 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 30_000)) {
       try {
         const reply = await d.server.report({ job: g.job, token: g.token, result });
-        return d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
+        d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
+        return false;
       } catch (err) {
         if (isFinal(err)) {
-          return d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
+          d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
+          return false;
         }
       }
       await sleep(wait, signal);
@@ -272,6 +273,7 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     beating.abort();
     await beats;
   }
+  return false;
 }
 
 // A limited runner takes no work, even if offered: the lease expires.

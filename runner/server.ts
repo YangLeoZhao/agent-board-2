@@ -65,15 +65,8 @@ export class HttpServer implements Server, Checker {
     return parseReportReply(await (await this.post("report", req, this.timeoutsMs.report)).json());
   }
 
-  // None, too, from a server without this door, and for a key it does not open to: a server from before the door
-  // answers 401 or 404, this one 403 to a runner without `review`. A key that is bad altogether shows at the lease.
   async proposals(): Promise<OpenProposal[]> {
-    try {
-      return parseProposals(await (await this.call("GET", "checker/proposals", this.timeoutsMs.heartbeat)).json());
-    } catch (e) {
-      if (e instanceof ServerHttpError && [401, 403, 404].includes(e.status)) return [];
-      throw e;
-    }
+    return parseProposals(await (await this.call("GET", "checker/proposals", this.timeoutsMs.heartbeat)).json());
   }
 
   async answer(id: ProposalId, key: string, answers: Answers): Promise<"pass" | "veto"> {
@@ -88,6 +81,7 @@ export class HttpServer implements Server, Checker {
   private async call(method: string, path: string, timeoutMs: number, body?: object, headers: Record<string, string> = {}, name = path): Promise<Response> {
     const res = await fetch(`${this.url}/${path}`, {
       method,
+      redirect: path.startsWith("checker/") ? "error" : "follow", // an answer goes to this server or nowhere
       headers: { authorization: `Bearer ${this.credential}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(timeoutMs),
