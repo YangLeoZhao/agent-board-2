@@ -34,8 +34,8 @@ const READS: Record<string, unknown> = {
       { ...job(6, 2, "build", TO - 3 * HOUR, TO - 3 * HOUR + 10 * MIN, "failed"), failed_step: "push", reason: "GitHub PUT /repos/an-owner/a-repository-with-a-long-name/pulls/306/merge: 405" }],
   },
   "/factory": {
-    factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40) },
-    repo: "owner/name", commit: "b".repeat(40),
+    factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
+    repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 3 },
   },
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };

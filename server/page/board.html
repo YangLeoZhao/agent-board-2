@@ -147,9 +147,16 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 // CI on main: true passing, false failing, null unknown (a baseline of another commit, or one still probing).
 const mainCi = (f) => (f.baseline_sha !== f.main_sha ? null : f.baseline === "green" ? true : f.baseline === "red" ? false : null);
 
-// One row: running or halted, whether main is deployed, CI on main, runners live, open faults, and when.
+// The timer runs at least every 15 s (ALARM_MS, server/do.ts) and stamps `tick_at` after each run: past two minutes,
+// eight runs in a row have been missed, which a slow run or a restart does not reach. A runner unseen as long is offline.
+const CLOCK_STOPPED_MS = 2 * 60000;
+
+// One row: running, halted or its clock stopped, whether main is deployed, CI on main, runners live, open faults, and
+// when. The last tick is weighed against the time of the read, both by the server's clock.
 function statusLine(day, factory, faults) {
   const f = factory.factory;
+  const stopped = typeof f.tick_at === "number" && day.window.to - f.tick_at > CLOCK_STOPPED_MS;
+  const clockStopped = `CLOCK STOPPED (last tick ${clock(f.tick_at)})`;
   const deployed = factory.commit === null || f.main_sha === null ? "?" : factory.commit === f.main_sha ? "=" : "≠";
   const ci = mainCi(f);
   const live = day.runners.filter((r) => r.enabled && r.online).length;
@@ -157,7 +164,9 @@ function statusLine(day, factory, faults) {
   return el("header", "status",
     f.halted
       ? el("span", "run bad", el("i", "dot bad"), f.halt_reason === null ? "HALTED" : `HALTED (${f.halt_reason})`)
+      : stopped ? el("span", "run bad", el("i", "dot bad"), clockStopped)
       : el("span", "run", el("i", "dot pulse"), "RUNNING"),
+    f.halted && stopped ? el("span", "bad", clockStopped) : null,
     el("span", "", `deployed ${deployed} main`),
     ci === true ? el("span", "", "CI passing") : ci === false ? el("span", "bad", "CI failing") : el("span", "", "CI unknown"),
     el("span", "", plural(live, "runner") + " live"),
@@ -369,11 +378,25 @@ function throughput(day) {
 }
 
 // The facts behind the status line, a row each: the deployed commit against main, CI on main as last
-// recorded, the doctor, and the open faults. Behind main is normal between deploys, so it is not coral;
+// recorded, the doctor's door, and the open faults. Behind main is normal between deploys, so it is not coral;
 // GitHub lists what is not deployed, linked only for a plain repo name and two whole commits.
 const SHA = /^[0-9a-f]{40}$/i, REPO = /^[\w.-]+\/[\w.-]+$/;
 const sha = (c) => (c === null ? "unknown" : el("span", "sha", c.slice(0, 7)));
 const row = (name, ...value) => el("div", "row", el("h3", "", name), el("div", "", ...value));
+// The doctor's door as the doctor reads it: open, or shut and why, in plain words where the page knows the reason.
+// Only the breaker is coral: it alone waits for the owner.
+const SHUT = {
+  "door-closed": "closed by the owner",
+  breaker: "fixes in a row failed: only the owner can open it again",
+  systemic: "held while the factory is halted, main is red or builds keep failing",
+};
+function doctor(door) {
+  if (door === undefined || door === null) return row("Doctor", el("span", "", "Unknown"));
+  const left = el("p", "", `${plural(door.proposals_left, "proposal")} left today`);
+  if (door.open) return row("Doctor", el("span", "ok", "Open"), left);
+  const words = Object.hasOwn(SHUT, door.why) ? el("p", "", SHUT[door.why]) : null;
+  return row("Doctor", el("span", door.why === "breaker" ? "bad" : "", `Shut: ${door.why}`), words, left);
+}
 function health(factory, faults) {
   const f = factory.factory, commit = factory.commit, main = f.main_sha;
   const sync = commit !== null && commit === main;
@@ -391,7 +414,7 @@ function health(factory, faults) {
     row("Main CI",
       ci === true ? el("span", "ok", "Passing") : ci === false ? el("span", "bad", "Failing") : el("span", "", "Unknown"),
       f.main_seen_at === null ? null : el("p", "", `as recorded ${clock(f.main_seen_at)}`)),
-    row("Doctor", el("span", "", "Not built yet")),
+    doctor(factory.door),
     row("Alarms",
       open.length === 0 ? el("span", "ok", "None") : el("span", "bad", `${open.length} open`),
       ...open.map((x) => el("p", "", `${x.class} ${x.subject}`))));

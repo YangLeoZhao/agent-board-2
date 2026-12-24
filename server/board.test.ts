@@ -28,7 +28,7 @@ function reads(factory: Partial<typeof factoryRow> | Record<string, unknown> = {
       runners: [runner(1, true, true), runner(2, true, true), runner(3, true, true), runner(4, true, false), runner(5, false, true)],
       merges_by_hour: Array<number>(24).fill(1),
     },
-    "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [] },
+    "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [], door: { open: true, why: null, proposals_left: 2 } },
     "/faults?open=1": { faults },
   };
 }
@@ -89,6 +89,27 @@ test("an open fault is an alarm, in coral", async () => {
   await drawn(b);
   expect(status(b)).toBe("RUNNING · deployed = main · CI passing · 3 runners live · 1 alarm · 14:05");
   expect([...b.document.querySelectorAll("header.status .bad")].map((e) => e.textContent)).toEqual(["1 alarm"]);
+});
+
+test("a last tick more than two minutes before the read is a stopped clock, in coral with a steady dot; at two minutes it is not", async () => {
+  const stopped = openBoard(reads({ tick_at: NOW - 2 * MIN - 1000 }));
+  await drawn(stopped);
+  expect(status(stopped)).toBe("CLOCK STOPPED (last tick 14:02) · deployed = main · CI passing · 3 runners live · 14:05");
+  const run = stopped.document.querySelector("header.status > span.run")!;
+  expect([run.className, run.querySelector("i")!.className]).toEqual(["run bad", "dot bad"]);
+  const at = openBoard(reads({ tick_at: NOW - 2 * MIN }));
+  await drawn(at);
+  expect(status(at)).toBe("RUNNING · deployed = main · CI passing · 3 runners live · 14:05");
+  const never = openBoard(reads({ tick_at: null }));
+  await drawn(never);
+  expect(status(never)).toBe("RUNNING · deployed = main · CI passing · 3 runners live · 14:05");
+});
+
+test("a halted factory with an old tick says both: the halt first, then the stopped clock as a part of its own, in coral", async () => {
+  const b = openBoard(reads({ halted: true, halt_reason: "baseline", tick_at: NOW - 7 * MIN }));
+  await drawn(b);
+  expect(status(b)).toBe("HALTED (baseline) · CLOCK STOPPED (last tick 13:58) · deployed = main · CI passing · 3 runners live · 14:05");
+  expect([...b.document.querySelectorAll("header.status > span")].slice(0, 2).map((s) => s.className)).toEqual(["run bad", "bad"]);
 });
 
 // happy-dom draws no pseudo-element and has no layout, so these pin the style by its text.
@@ -509,20 +530,20 @@ const healthRows = (b: Board) => [...b.document.querySelectorAll("section.panel.
 const healthDrawn = (b: Board) => expect.poll(() => b.board.querySelector("section.health") !== null).toBe(true);
 const link = (b: Board) => b.document.querySelector("section.health a");
 
-test("a healthy factory: in sync, CI passing as recorded, no doctor yet, no alarm; the panel comes last under its heading", async () => {
+test("a healthy factory: in sync, CI passing as recorded, the doctor's door open, no alarm; the panel comes last under its heading", async () => {
   const b = openBoard(reads());
   await healthDrawn(b);
   expect(healthRows(b)).toEqual([
     ["Deployed", "aaaaaaa = main aaaaaaa", ["In sync"]],
     ["Main CI", "Passing", ["as recorded 14:04"]],
-    ["Doctor", "Not built yet", []],
+    ["Doctor", "Open", ["2 proposals left today"]],
     ["Alarms", "None", []],
   ]);
   const panel = b.document.querySelector("section.health")!;
   expect(panel.nextElementSibling).toBe(b.board.lastElementChild);
   expect(panel.previousElementSibling!.querySelector("h2")!.textContent).toBe("Health");
   expect([...panel.querySelectorAll(".row:first-child span.sha")].map((s) => s.textContent)).toEqual(["aaaaaaa", "aaaaaaa"]);
-  expect([...panel.querySelectorAll(".ok")].map((e) => e.textContent)).toEqual(["In sync", "Passing", "None"]);
+  expect([...panel.querySelectorAll(".ok")].map((e) => e.textContent)).toEqual(["In sync", "Passing", "Open", "None"]);
   expect([panel.querySelectorAll(".bad").length, link(b)]).toEqual([0, null]);
 });
 
@@ -559,6 +580,39 @@ test("CI red on main is failing in coral; with no reading of main, there is no t
   const unseen = openBoard(reads({ main_seen_at: null, baseline: "probing" }));
   await healthDrawn(unseen);
   expect(healthRows(unseen)[1]).toEqual(["Main CI", "Unknown", []]);
+});
+
+// The /factory read of a healthy factory with its doctor's door replaced, or taken out with undefined.
+const withDoor = (door: unknown) => {
+  const r = reads();
+  const { door: _, ...rest } = r["/factory"];
+  return { ...r, "/factory": door === undefined ? rest : { ...rest, door } };
+};
+
+test.each([
+  ["door-closed", "closed by the owner", []],
+  ["breaker", "fixes in a row failed: only the owner can open it again", ["Shut: breaker"]],
+  ["systemic", "held while the factory is halted, main is red or builds keep failing", []],
+])("a door shut by %s says so, and why in plain words; only the breaker is coral", async (why, words, coral) => {
+  const b = openBoard(withDoor({ open: false, why, proposals_left: 1 }));
+  await healthDrawn(b);
+  expect(healthRows(b)[2]).toEqual(["Doctor", `Shut: ${why}`, [words, "1 proposal left today"]]);
+  expect([...b.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(coral);
+  expect(b.document.querySelectorAll("section.health .ok").length).toBe(3);
+});
+
+test("a reason the page does not know is shown as text, with no line of words and not in coral", async () => {
+  const b = openBoard(withDoor({ open: false, why: "<b>x</b>", proposals_left: 0 }));
+  await healthDrawn(b);
+  expect(healthRows(b)[2]).toEqual(["Doctor", "Shut: <b>x</b>", ["0 proposals left today"]]);
+  expect(b.document.querySelector("section.health b")).toBeNull();
+  expect(b.document.querySelectorAll("section.health .bad").length).toBe(0);
+});
+
+test("no door in the read: the doctor is unknown", async () => {
+  const b = openBoard(withDoor(undefined));
+  await healthDrawn(b);
+  expect(healthRows(b)[2]).toEqual(["Doctor", "Unknown", []]);
 });
 
 test("two open faults: the alarms in coral, a line each, as text", async () => {

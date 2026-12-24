@@ -1,6 +1,7 @@
 // The owner's door: each command and its refusals, idempotency, and
 // who may knock. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { CAP } from "../core/door.ts";
 import { specHash } from "../core/step.ts";
 import type { JsonWebKey } from "./auth.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
@@ -592,6 +593,11 @@ describe("reads", () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.repo).toBe(ENV.config.repo.name);
     expect(ENV.config.repo.name).toMatch(/^[\w.-]+\/[\w.-]+$/);
+  });
+
+  test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
+    const w = await world();
+    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP });
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
