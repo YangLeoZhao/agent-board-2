@@ -1,5 +1,5 @@
-// core/door.ts against TLC's state graph of core/test/Door.conf.cfg. Needs the graph:
-// scripts/tlc-graph.sh Door core/test/Door.conf.cfg
+// core/door.ts against TLC's state graphs of core/test/Door.conf.cfg and Door.disable.conf.cfg, in
+// which the owner also disables checkers. Needs the graphs: scripts/tlc-graph.sh Door core/test/<name>.cfg
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import * as D from "../door.ts";
@@ -9,30 +9,37 @@ import { graphExists } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
-const NAME = "Door.conf";
-const graph = new URL(`.tlc/graph/${NAME}.dot`, root).pathname;
+const NAMES = ["Door.conf", "Door.disable.conf"] as const;
+type Name = (typeof NAMES)[number];
+const graphOf = (name: Name): string => new URL(`.tlc/graph/${name}.dot`, root).pathname;
 // No guard reads these, so the code does not keep them.
 const GHOSTS = ["bad", "builds", "chain", "stale"];
 const VARS = [
-  "after", "by", "door", "failed", "fixes", "healable", "origin", "parent", "passes", "phase", "proposer", "retries",
+  "after", "by", "door", "failed", "fixes", "healable", "off", "origin", "parent", "passes", "phase", "proposer", "retries",
   "ripe", "streak", "systemic", "used",
 ];
 
-// The constants, read from the cfg so the two cannot drift.
-const cfg = new Map<string, TlaValue>();
-for (const m of readFileSync(new URL(`core/test/${NAME}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
-  cfg.set(m[1]!, parseValue(m[2]!));
+// The constants, read from each cfg so the two cannot drift.
 const names = (v: TlaValue | undefined): string[] => setItems(v).map(mvName).sort();
-const K: DoorConst = {
-  tickets: names(cfg.get("Tickets")),
-  req: names(cfg.get("Req")),
-  opt: names(cfg.get("Opt")),
-  passes: num(cfg.get("Passes")),
-  break: num(cfg.get("KBreak")),
-  cap: num(cfg.get("Cap")),
-};
-const PROPOSERS = names(cfg.get("Proposers"));
-const NONE = mvName(cfg.get("None"));
+function constants(name: Name): { K: DoorConst; proposers: string[]; disables: boolean } {
+  const cfg = new Map<string, TlaValue>();
+  for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
+    cfg.set(m[1]!, parseValue(m[2]!));
+  expect(mvName(cfg.get("None"))).toBe(NONE);
+  return {
+    K: {
+      tickets: names(cfg.get("Tickets")),
+      req: names(cfg.get("Req")),
+      opt: names(cfg.get("Opt")),
+      passes: num(cfg.get("Passes")),
+      break: num(cfg.get("KBreak")),
+      cap: num(cfg.get("Cap")),
+    },
+    proposers: names(cfg.get("Proposers")),
+    disables: bool(cfg.get("Disables")),
+  };
+}
+const NONE = "None";
 const orNull = (v: TlaValue): string | null => (mvName(v) === NONE ? null : mvName(v));
 
 const decode = (v: TlaState): DoorState => {
@@ -54,6 +61,7 @@ const decode = (v: TlaState): DoorState => {
     systemic: bool(v.get("systemic")),
     door: str(v.get("door")) as DoorState["door"],
     streak: num(v.get("streak")),
+    off: names(v.get("off")),
   };
 };
 
@@ -64,9 +72,9 @@ const BY_TICKET: readonly ByTicket[] = [
   "OwnerCreate", "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Merge", "Ripen", "Expire",
   "ApproveFix", "Drop", "AfterFix",
 ];
-type Impl = Pick<typeof D, ByTicket | "Close" | "Reopen" | "Park" | "Systemic" | "CheckPass" | "CheckFail" | "Propose">;
+type Impl = Pick<typeof D, ByTicket | "Close" | "Reopen" | "Park" | "Systemic" | "CheckPass" | "CheckFail" | "Propose" | "Disable">;
 
-const table = (impl: Impl): Action<DoorState>[] => {
+const table = (impl: Impl, { K, proposers, disables }: ReturnType<typeof constants>): Action<DoorState>[] => {
   const who = [...K.req, ...K.opt];
   return [
     ...BY_TICKET.map((a) => ({ name: a, params: [K.tickets], fn: (s: DoorState, t: Ticket) => impl[a](K, s, t) })),
@@ -77,9 +85,10 @@ const table = (impl: Impl): Action<DoorState>[] => {
     })),
     {
       name: "Propose",
-      params: [K.tickets, K.tickets, ["retry", "supersede"], PROPOSERS],
+      params: [K.tickets, K.tickets, ["retry", "supersede"], proposers],
       fn: (s: DoorState, p: Ticket, c: Ticket, a: Then, q: Party) => impl.Propose(K, s, p, c, a, q),
     },
+    ...(disables ? [{ name: "Disable", params: [who], fn: (s: DoorState, w: Party) => impl.Disable(K, s, w) }] : []),
   ];
 };
 
@@ -90,7 +99,7 @@ const pinned = (s: DoorState, c: Ticket): DoorState => {
 };
 
 // Deliberate mistakes. The check must report each one.
-const MUTANTS: { name: string; action: string; impl: Impl }[] = [
+const MUTANTS: { name: string; action: string; impl: Impl; in?: Name }[] = [
   {
     name: "ApproveFix with one required pass",
     action: "ApproveFix",
@@ -116,32 +125,52 @@ const MUTANTS: { name: string; action: string; impl: Impl }[] = [
     action: "Reopen",
     impl: { ...D, Reopen: (k, s) => { const n = D.Reopen(k, s); return n && { ...n, streak: s.streak }; } },
   },
+  {
+    name: "ApproveFix counts the pass of a disabled checker",
+    action: "ApproveFix",
+    impl: { ...D, ApproveFix: (k, s, c) => { const n = D.ApproveFix(k, { ...s, off: [] }, c); return n && { ...n, off: s.off }; } },
+    in: "Door.disable.conf",
+  },
+  {
+    name: "CheckPass by a disabled checker",
+    action: "CheckPass",
+    impl: { ...D, CheckPass: (k, s, c, w) => { const n = D.CheckPass(k, { ...s, off: [] }, c, w); return n && { ...n, off: s.off }; } },
+    in: "Door.disable.conf",
+  },
 ];
 
-// One walk of the graph checks the real code and every mutant.
-let run: Promise<Report> | undefined;
-const report = (): Promise<Report> => (run ??= conform({
-  graph, decode, actions: table(D), init: [D.Init(K)], ignore: GHOSTS,
-  mutants: MUTANTS.flatMap((x) => table(x.impl).filter((a) => a.name === x.action).map((action) => ({ name: x.name, action }))),
-}));
+// One walk of each graph checks the real code and that graph's mutants.
+const runs = new Map<Name, Promise<Report>>();
+function report(name: Name): Promise<Report> {
+  const c = constants(name);
+  const run = runs.get(name) ?? conform({
+    graph: graphOf(name), decode, actions: table(D, c), init: [D.Init(c.K)], ignore: GHOSTS,
+    mutants: MUTANTS.filter((x) => (x.in ?? "Door.conf") === name)
+      .flatMap((x) => table(x.impl, c).filter((a) => a.name === x.action).map((action) => ({ name: x.name, action }))),
+  });
+  runs.set(name, run);
+  return run;
+}
 
-test("the graph exists", () => {
-  expect(graphExists(graph), `missing ${graph}: run scripts/tlc-graph.sh Door core/test/${NAME}.cfg`).toBe(true);
-});
+for (const name of NAMES) {
+  test(`the graph of ${name} exists`, () => {
+    expect(graphExists(graphOf(name)), `missing ${graphOf(name)}: run scripts/tlc-graph.sh Door core/test/${name}.cfg`).toBe(true);
+  });
 
-test("core/door.ts makes exactly the transitions of TLC's graph", async () => {
-  const r = await report();
-  const mb = Math.round(process.resourceUsage().maxRSS / 1024);
-  console.log(`${NAME}: ${r.states} states, ${r.distinct} without the ghosts, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
-  expect(r.failures.map(explain)).toEqual([]);
-  expect(r.states).toBeGreaterThan(0);
-  expect(Object.keys(r.labels).sort()).toEqual(table(D).map((a) => a.name).sort()); // every action fires
-  expect(r.bounded).toEqual({});
-});
+  test(`core/door.ts makes exactly the transitions of TLC's graph of ${name}`, async () => {
+    const r = await report(name);
+    const mb = Math.round(process.resourceUsage().maxRSS / 1024);
+    console.log(`${name}: ${r.states} states, ${r.distinct} without the ghosts, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.states).toBeGreaterThan(0);
+    expect(Object.keys(r.labels).sort()).toEqual(table(D, constants(name)).map((a) => a.name).sort()); // every action fires
+    expect(r.bounded).toEqual({});
+  });
+}
 
 for (const x of MUTANTS)
   test(`the check reports a mutant: ${x.name}`, async () => {
-    const failures = (await report()).mutants[x.name] ?? [];
+    const failures = (await report(x.in ?? "Door.conf")).mutants[x.name] ?? [];
     expect(failures.length).toBeGreaterThan(0);
     console.log(`${x.name}:\n${explain(failures[0]!)}`);
   });

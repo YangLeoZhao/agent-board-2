@@ -160,6 +160,7 @@ export interface FactoryRow {
   tick_at: Ts;
   door: DoorSwitch;
   door_streak: number; // the doctor's fixes that parked in a row
+  main_red: boolean; // main failed CI, and has not passed since: it holds the door (#406)
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.

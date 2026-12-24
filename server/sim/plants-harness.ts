@@ -155,11 +155,11 @@ export const PLANTS: readonly Plant[] = [
     [['lagging || (may && e.payload.outcome === "updated" && t.ci === "error")', "lagging"]], /^ErrorCharged: .*OtherPush/, 175, 9],
   // #406: the doctor's door, in the seeds with a doctor. Each also removes the store's own guard behind the rule.
   ["a fix approved on an outside checker's pass", "core/door.ts",
-    [["return at(s.passes, c).filter((who) => k.req.includes(who)).length >= k.passes;", "return at(s.passes, c).length >= k.passes;"]],
+    [["return at(s.passes, c).filter((who) => k.req.includes(who) && !s.off.includes(who)).length >= k.passes;", "return at(s.passes, c).length >= k.passes;"]],
     /^DoorPasses/, 120, 2,
     ["server/store.ts", [[' && x.after.runners[r]?.enabled && x.after.runners[r].can.includes("review")', ""]]]],
   ["a fix started while halted", "core/step.ts",
-    [['v.factory.halted || v.factory.baseline === "red" ||', 'v.factory.baseline === "red" ||'], ["T.Born(max_work, max_env, c.factory.halted)", "T.Born(max_work, max_env, false)"]],
+    [["v.factory.halted || v.factory.main_red ||", "v.factory.main_red ||"], ["T.Born(max_work, max_env, c.factory.halted)", "T.Born(max_work, max_env, false)"]],
     /^HaltGates: .* started work by the machine/, 200, 38,
     ["server/store.ts", [[' || door !== "open" || halted;', ' || door !== "open";']]]],
   ["a second fix while one is unfinished", "core/door.ts",

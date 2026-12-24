@@ -59,6 +59,7 @@ export interface DoorState {
   readonly systemic: boolean; // factory halted, main red, or builds failing everywhere
   readonly door: "open" | "breaker" | "killed";
   readonly streak: number; // fixes parked in a row
+  readonly off: readonly Party[]; // a set, kept sorted: the checkers whose keys the owner has disabled
 }
 
 export type Refusal =
@@ -92,6 +93,7 @@ export function Init(k: DoorConst): DoorState {
     systemic: false,
     door: "open",
     streak: 0,
+    off: [],
   };
 }
 
@@ -153,6 +155,12 @@ export function Reopen(_k: DoorConst, s: DoorState): DoorState | null {
   return s.door !== "open" ? { ...s, door: "open", streak: 0 } : null;
 }
 
+// who answers and proposes no more, and a pass it gave counts no more; its "no" stands. For good: no event enables a key.
+export function Disable(k: DoorConst, s: DoorState, who: Party): DoorState | null {
+  if (!((k.req.includes(who) || k.opt.includes(who)) && !s.off.includes(who))) return null;
+  return { ...s, off: [...s.off, who].sort() };
+}
+
 // ---- the environment
 
 // The ticket gives up. h: a spent budget, which a fix may heal, or a park that
@@ -191,7 +199,7 @@ export function Systemic(_k: DoorConst, s: DoorState): DoorState {
 
 // k may still answer: once each, never the proposer, an outside checker only inside the window.
 function MayAnswer(k: DoorConst, s: DoorState, c: Ticket, who: Party): boolean {
-  return at(s.phase, c) === "proposed" && !at(s.failed, c) && !at(s.passes, c).includes(who) &&
+  return at(s.phase, c) === "proposed" && !at(s.failed, c) && !at(s.passes, c).includes(who) && !s.off.includes(who) &&
     who !== at(s.proposer, c) && (k.req.includes(who) || (k.opt.includes(who) && !at(s.ripe, c)));
 }
 
@@ -212,7 +220,7 @@ export function Ripen(_k: DoorConst, s: DoorState, c: Ticket): DoorState | null 
 }
 
 function Enough(k: DoorConst, s: DoorState, c: Ticket): boolean {
-  return at(s.passes, c).filter((who) => k.req.includes(who)).length >= k.passes;
+  return at(s.passes, c).filter((who) => k.req.includes(who) && !s.off.includes(who)).length >= k.passes;
 }
 
 // LIMIT_MS have passed, and the required passes are not in.
@@ -247,7 +255,7 @@ export function mayFix(k: DoorConst, s: DoorState, p: Ticket, then: Then): Refus
 
 // q proposes c for p. Nothing is built.
 export function Propose(k: DoorConst, s: DoorState, p: Ticket, c: Ticket, then: Then, q: Party): DoorState | null {
-  if (!(mayFix(k, s, p, then) === null && at(s.phase, c) === "none")) return null;
+  if (!(mayFix(k, s, p, then) === null && at(s.phase, c) === "none" && !s.off.includes(q))) return null;
   return {
     ...s,
     phase: except(s.phase, c, "proposed"),

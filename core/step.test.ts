@@ -721,6 +721,24 @@ describe("6.6 CI fails: four different causes", () => {
     expect(run.send("MainObserved", { main_sha: sha("m9"), ci: "fail" }).actions).toEqual(["Halt"]);
     expect(run.state.factory).toMatchObject({ halted: true, halt_reason: "baseline", baseline: "red" });
   });
+
+  test("only a pass clears a red main for the door; a ticket's CI is judged by the baseline alone, as before (#406)", () => {
+    const { run, t } = inCi();
+    const main = sha("m9");
+    run.send("MainObserved", { main_sha: main, ci: "fail" });
+    run.send("Resumed", {});
+    for (const [ci, moved] of [["pending", main], ["error", main], ["pending", sha("m10")]] as const) {
+      run.send("MainObserved", { main_sha: moved, ci });
+      expect(run.state.factory).toMatchObject({ halted: false, baseline: "unknown", main_red: true });
+    }
+    // Failed twice on a main not known: it is probed, not taken for red, and the probe's green blames the ticket.
+    run.ci(t, "fail", [1], { main_sha: sha("m10") });
+    const probe = run.ci(t, "fail", [2], { main_sha: sha("m10") });
+    expect([run.state.factory.halted, run.state.factory.baseline, run.state.factory.main_red]).toEqual([false, "probing", true]);
+    expect(probe.effects.map((e) => e.kind)).toContain("ProbeMain");
+    expect(run.send("MainObserved", { main_sha: sha("m10"), ci: "pass" }).actions).toEqual(["CiBlame"]);
+    expect(run.state.factory).toMatchObject({ baseline: "green", main_red: false });
+  });
 });
 
 describe("6.7 the owner intervenes", () => {
