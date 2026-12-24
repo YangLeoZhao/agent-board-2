@@ -200,6 +200,28 @@ test("wait-approve: an archived ticket in hold raises nothing, archiving resolve
   expect(f.resolved_seq).not.toBeNull();
 });
 
+test("wait-approve: tickets waiting in idle for their approval raise nothing, however long they wait; one stopped in hold still raises", async () => {
+  const w = await new World().start();
+  const first = await w.create();
+  const edited = await w.create();
+  await w.send("TicketEdited", { ticket: edited, version: 1, title: "Edited", body: "new words" });
+  expect(w.ticket(edited)).toMatchObject({ title: "Edited", version: 2 });
+
+  for (let day = 0; day < 30; day++) (w.clock.advance(1440 * MIN), await w.alarm());
+  expect([w.ticket(first).phase, w.ticket(edited).phase]).toEqual(["idle", "idle"]);
+  expect(w.events("FaultRaised")).toEqual([]);
+  expect(w.effect("Notify")).toEqual([]);
+
+  // The same alarms do raise, once the wait is in `hold`.
+  await w.approve(first);
+  await w.send("Stopped", { ticket: first });
+  w.clock.advance(timers.wait_approve_s * 1000);
+  await w.alarm();
+  const raised = w.events("FaultRaised").map((e) => e.payload as { class: string; subject: string });
+  expect(raised).toContainEqual(expect.objectContaining({ class: "wait-approve", subject: `T${first}` }));
+  expect(raised.filter((p) => p.subject === `T${edited}`)).toEqual([]);
+});
+
 test("wait-owner: an archived ticket in owner raises nothing, and archiving resolves an open fault (#238)", async () => {
   const w = await new World().start();
   await w.create();
@@ -461,6 +483,15 @@ describe("faultEvents", () => {
     expect(resolves({ phase: "owner", phase_seq: 4 })).toBe(0);
     expect(resolves({ phase: "owner", phase_seq: 6 })).toBe(1);
     expect(resolves({ phase: "queued", phase_seq: 4 })).toBe(1);
+  });
+
+  test("a ticket in idle raises no wait-approve however long it waits; the same ticket in hold does", async () => {
+    const w = await w0();
+    const later = 1000 + 30 * 1440 * MIN;
+    expect(faultEvents(tables(w, { tickets: [ticket(w, { phase: "idle", phase_seq: 1 })] }), later, timers)).toEqual([]);
+    expect(faultEvents(tables(w, { tickets: [ticket(w, { phase: "hold", phase_seq: 1 })] }), later, timers)).toEqual([
+      { kind: "FaultRaised", payload: { class: "wait-approve", subject: "T1", detail: { ticket: 1 } } },
+    ]);
   });
 
   test("halted by the owner raises nothing", async () => {
