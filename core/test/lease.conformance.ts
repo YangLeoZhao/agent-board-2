@@ -1,5 +1,5 @@
-// core/lease.ts against TLC's state graphs of spec/Lease.cfg and spec/Lease.can.cfg (one job
-// only one runner may take, #337). Needs the graphs: scripts/tlc-graph.sh Lease spec/<config>
+// core/lease.ts against TLC's state graphs of spec/Lease.cfg, spec/Lease.can.cfg (one job only
+// one runner may take, #337) and spec/Lease.main.cfg (main moves, #453). Needs the graphs: scripts/tlc-graph.sh Lease spec/<config>
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import * as L from "../lease.ts";
@@ -9,11 +9,11 @@ import { graphExists } from "./graph.ts";
 import { bool, fnByName, mvName, num, parseValue, recField, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
-const VARS = ["gen", "holder", "net", "next", "paused", "rjob", "rtok", "st", "stale", "tok"];
+const VARS = ["gen", "holder", "low", "main", "net", "next", "old", "paused", "rjob", "rtok", "st", "stale", "tok"];
 // Model-only: nTrip bounds how often TLC lets the environment Trip (#259); the code has no such count.
 const COUNTERS = ["nTrip"];
 const orNull = (none: string) => (v: TlaValue) => (mvName(v) === none ? null : mvName(v));
-type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Trip" | "Ack">;
+type Impl = Pick<typeof L, "Lease" | "Finish" | "Crash" | "LeaseLost" | "Expire" | "Cancel" | "Deliver" | "Trip" | "Ack" | "Fetch" | "MainMoves">;
 
 function model(name: string) {
   const graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
@@ -28,6 +28,7 @@ function model(name: string) {
     fenced: bool(cfg.get("Fenced")),
     picky: setItems(cfg.get("Picky")).map(mvName),
     picker: setItems(cfg.get("Picker")).map(mvName),
+    maxMain: num(cfg.get("MaxMain")),
   };
   const noJob = mvName(cfg.get("NoJob"));
   const noRunner = mvName(cfg.get("NoRunner"));
@@ -48,6 +49,9 @@ function model(name: string) {
       .map((m): Msg => ({ job: mvName(recField(m, "job")), tok: num(recField(m, "tok")), out: str(recField(m, "out")) as Out }))
       .sort(L.msgOrder),
     stale: bool(v.get("stale")),
+    main: num(v.get("main")),
+    low: fnByName(v.get("low"), num),
+    old: bool(v.get("old")),
   };
   };
 
@@ -61,6 +65,8 @@ function model(name: string) {
     { name: "Deliver", params: [L.msgs(K)], fn: (s: LeaseState, m: Msg) => impl.Deliver(K, s, m) },
     { name: "Trip", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Trip(K, s, r), bound: (v) => num(v.get("nTrip")) < maxTrip },
     { name: "Ack", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Ack(K, s, r) },
+    { name: "Fetch", params: [K.runners], fn: (s: LeaseState, r: string) => impl.Fetch(K, s, r) },
+    { name: "MainMoves", params: [], fn: (s: LeaseState) => impl.MainMoves(K, s) },
   ];
 
   // One walk of the graph checks the real code and every mutant named for it.
@@ -106,9 +112,15 @@ const MUTANTS: { name: string; action: string; on: string; impl: Impl }[] = [
     action: "Trip",
     impl: { ...L, Trip: (k, s, r) => { const n = L.Trip(k, s, r); return n && { ...n, rjob: { ...n.rjob, [r]: null } }; } },
   },
+  {
+    name: "Fetch keeps the main of the lease for good (a wrong field)",
+    on: "Lease.main",
+    action: "Fetch",
+    impl: { ...L, Fetch: (k, s, r) => { const n = L.Fetch(k, s, r); return n && { ...n, low: s.low }; } },
+  },
 ];
 
-describe.each([model("Lease"), model("Lease.can")])("Lease conformance on $name", (m) => {
+describe.each([model("Lease"), model("Lease.can"), model("Lease.main")])("Lease conformance on $name", (m) => {
   test("the graph exists", () => {
     expect(graphExists(m.graph), `missing ${m.graph}: run scripts/tlc-graph.sh Lease spec/${m.name}.cfg`).toBe(true);
   });
@@ -119,10 +131,12 @@ describe.each([model("Lease"), model("Lease.can")])("Lease conformance on $name"
     console.log(`${m.name}: ${r.states} states, ${r.distinct} distinct without nTrip, ${r.edges} edges, ${r.ms} ms, peak RSS ${mb} MB, labels ${JSON.stringify(r.labels)}`);
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.states).toBeGreaterThan(0);
-    // nTrip is Lease's one model-only variable: dropping it merges states, and its bound is reached.
-    expect(r.distinct).toBeLessThan(r.states);
+    const main = m.name === "Lease.main"; // main moves and nobody trips; in the others the reverse
+    // nTrip is Lease's one model-only variable: dropping it merges states, unless nobody trips. Its bound is reached.
+    if (main) expect(r.distinct).toBe(r.states);
+    else expect(r.distinct).toBeLessThan(r.states);
     expect(r.bounded.Trip).toBeGreaterThan(0);
-    expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Finish", "Lease", "LeaseLost", "Trip"]);
+    expect(Object.keys(r.labels).sort()).toEqual(["Ack", "Cancel", "Crash", "Deliver", "Done", "Expire", "Fetch", "Finish", "Lease", "LeaseLost", main ? "MainMoves" : "Trip"]);
     expect(r.labels).not.toHaveProperty("Next");
   });
 

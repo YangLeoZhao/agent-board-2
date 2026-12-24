@@ -7,7 +7,7 @@ import * as L from "./lease.ts";
 import type { LeaseConst, LeaseState, Msg } from "./lease.ts";
 
 // spec/Lease.cfg
-const K: LeaseConst = { jobs: ["j1", "j2"], runners: ["r1", "r2"], maxGen: 2, fenced: true, picky: [], picker: [] };
+const K: LeaseConst = { jobs: ["j1", "j2"], runners: ["r1", "r2"], maxGen: 2, fenced: true, picky: [], picker: [], maxMain: 1 };
 const UNFENCED: LeaseConst = { ...K, fenced: false };
 const msg = (job: string, tok: number, out: L.Out): Msg => ({ job, tok, out });
 
@@ -15,25 +15,25 @@ describe("Lease(r, j)", () => {
   // Both runners idle, both jobs queued; j1 was leased once before.
   const s: LeaseState = {
     st: { j1: "queued", j2: "queued" }, gen: { j1: 1, j2: 0 }, tok: { j1: 0, j2: 0 }, holder: { j1: null, j2: null },
-    next: 2, rjob: { r1: null, r2: null }, rtok: { r1: 0, r2: 0 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false,
+    next: 2, rjob: { r1: null, r2: null }, rtok: { r1: 0, r2: 0 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false, main: 1, low: { r1: 0, r2: 0 }, old: false,
   };
   // st[j] = "leased", gen[j] = @ + 1, tok[j] = next, holder[j] = r, rjob[r] = j, rtok[r] = next, next' = next + 1
   test("r1 takes j1", () => {
     expect(L.Lease(K, s, "r1", "j1")).toEqual({
       ...s, st: { j1: "leased", j2: "queued" }, gen: { j1: 2, j2: 0 }, tok: { j1: 2, j2: 0 }, holder: { j1: "r1", j2: null },
-      next: 3, rjob: { r1: "j1", r2: null }, rtok: { r1: 2, r2: 0 },
+      next: 3, rjob: { r1: "j1", r2: null }, rtok: { r1: 2, r2: 0 }, low: { r1: 1, r2: 0 },
     });
   });
   test("r1 takes j2", () => {
     expect(L.Lease(K, s, "r1", "j2")).toEqual({
       ...s, st: { j1: "queued", j2: "leased" }, gen: { j1: 1, j2: 1 }, tok: { j1: 0, j2: 2 }, holder: { j1: null, j2: "r1" },
-      next: 3, rjob: { r1: "j2", r2: null }, rtok: { r1: 2, r2: 0 },
+      next: 3, rjob: { r1: "j2", r2: null }, rtok: { r1: 2, r2: 0 }, low: { r1: 1, r2: 0 },
     });
   });
   test("r2 takes j1", () => {
     expect(L.Lease(K, s, "r2", "j1")).toEqual({
       ...s, st: { j1: "leased", j2: "queued" }, gen: { j1: 2, j2: 0 }, tok: { j1: 2, j2: 0 }, holder: { j1: "r2", j2: null },
-      next: 3, rjob: { r1: null, r2: "j1" }, rtok: { r1: 0, r2: 2 },
+      next: 3, rjob: { r1: null, r2: "j1" }, rtok: { r1: 0, r2: 2 }, low: { r1: 0, r2: 1 },
     });
   });
   test("a job in Picky goes only to a runner in Picker (#337)", () => {
@@ -45,7 +45,7 @@ describe("Lease(r, j)", () => {
   test("r2 takes j2", () => {
     expect(L.Lease(K, s, "r2", "j2")).toEqual({
       ...s, st: { j1: "queued", j2: "leased" }, gen: { j1: 1, j2: 1 }, tok: { j1: 0, j2: 2 }, holder: { j1: null, j2: "r2" },
-      next: 3, rjob: { r1: null, r2: "j2" }, rtok: { r1: 0, r2: 2 },
+      next: 3, rjob: { r1: null, r2: "j2" }, rtok: { r1: 0, r2: 2 }, low: { r1: 0, r2: 1 },
     });
   });
 
@@ -60,7 +60,7 @@ describe("Lease(r, j)", () => {
     expect(L.Lease(K, busy, "r2", "j2")).toBeNull();
     expect(L.Lease(K, busy, "r2", "j1")).toEqual({
       ...busy, st: { j1: "leased", j2: "leased" }, gen: { j1: 1, j2: 1 }, tok: { j1: 2, j2: 1 }, holder: { j1: "r2", j2: "r1" },
-      next: 3, rjob: { r1: "j2", r2: "j1" }, rtok: { r1: 1, r2: 2 },
+      next: 3, rjob: { r1: "j2", r2: "j1" }, rtok: { r1: 1, r2: 2 }, low: { r1: 0, r2: 1 },
     });
   });
   test("a paused runner cannot lease, and Ack unpauses it", () => {
@@ -75,7 +75,7 @@ describe("Lease(r, j)", () => {
 // r1 works on j1 under token 3, r2 on j2 under token 2. One report is out already.
 const working: LeaseState = {
   st: { j1: "leased", j2: "leased" }, gen: { j1: 2, j2: 1 }, tok: { j1: 3, j2: 2 }, holder: { j1: "r1", j2: "r2" },
-  next: 4, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 2 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false,
+  next: 4, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 2 }, paused: { r1: false, r2: false }, net: [msg("j1", 1, "fail")], stale: false, main: 1, low: { r1: 0, r2: 0 }, old: false,
 };
 
 describe("Finish(r, o)", () => {
@@ -113,6 +113,38 @@ describe("Finish(r, o)", () => {
   });
 });
 
+describe("MainMoves and Fetch(r)", () => {
+  const k: LeaseConst = { ...K, maxMain: 3 };
+  // r1 was leased j1 when main was 1, r2 was leased j2 when it was 2. Neither has its base.
+  const s: LeaseState = { ...working, main: 2, low: { r1: 1, r2: 2 } };
+  test("main moves up to MaxMain", () => {
+    expect(L.MainMoves(k, s)).toEqual({ ...s, main: 3 });
+    expect(L.MainMoves(k, { ...s, main: 3 })).toBeNull();
+  });
+  test("a lease records main as it is then", () => {
+    const idle: LeaseState = { ...s, st: { j1: "queued", j2: "leased" }, rjob: { r1: null, r2: "j2" }, low: { r1: 0, r2: 1 } };
+    expect(L.Lease(k, idle, "r1", "j1")!.low).toEqual({ r1: 2, r2: 1 });
+  });
+  test("a runner takes the main there is now, once", () => {
+    expect(L.Fetch(k, s, "r1")).toEqual({ ...s, low: { r1: 0, r2: 2 } });
+    expect(L.Fetch(k, s, "r2")).toEqual({ ...s, low: { r1: 1, r2: 0 } });
+    expect(L.Fetch(k, L.Fetch(k, s, "r1")!, "r1")).toBeNull();
+  });
+  // old' = (old \/ b < low[r]). Main never goes back, so no reachable state has main < low[r].
+  test("a base older than main at the lease is recorded for good", () => {
+    const back: LeaseState = { ...s, main: 1 };
+    const n = L.Fetch(k, back, "r2")!;
+    expect(n).toEqual({ ...back, low: { r1: 1, r2: 0 }, old: true });
+    expect(L.Fetch(k, n, "r1")!.old).toBe(true);
+  });
+  test("without a base a runner can only fail, and that clears it", () => {
+    expect(L.Finish(k, s, "r1", "ok")).toBeNull();
+    expect(L.Finish(k, s, "r1", "leak")).toBeNull();
+    expect(L.Finish(k, s, "r1", "fail")!.low).toEqual({ r1: 0, r2: 2 });
+    expect(L.Crash(k, s, "r2")!.low).toEqual({ r1: 1, r2: 0 });
+  });
+});
+
 describe("Crash(r)", () => {
   // Forget(r) /\ UNCHANGED <<st, gen, tok, holder, next, net, stale>>
   test("r1 forgets j1; j1 stays leased to it", () => {
@@ -127,7 +159,7 @@ describe("LeaseLost(r)", () => {
   // j1's lease to r1 (token 1) expired and j1 was leased again to r2 (token 3).
   const s: LeaseState = {
     st: { j1: "leased", j2: "queued" }, gen: { j1: 2, j2: 0 }, tok: { j1: 3, j2: 0 }, holder: { j1: "r2", j2: null },
-    next: 4, rjob: { r1: "j1", r2: "j1" }, rtok: { r1: 1, r2: 3 }, paused: { r1: false, r2: false }, net: [], stale: false,
+    next: 4, rjob: { r1: "j1", r2: "j1" }, rtok: { r1: 1, r2: 3 }, paused: { r1: false, r2: false }, net: [], stale: false, main: 1, low: { r1: 0, r2: 0 }, old: false,
   };
   // rjob[r] # NoJob /\ tok[rjob[r]] # rtok[r]
   test("r1, the zombie, stops", () => {
@@ -182,7 +214,7 @@ describe("Deliver(m)", () => {
     st: { j1: "leased", j2: "leased" }, gen: { j1: 1, j2: 2 }, tok: { j1: 3, j2: 4 }, holder: { j1: "r1", j2: "r2" },
     next: 5, rjob: { r1: "j1", r2: "j2" }, rtok: { r1: 3, r2: 4 }, paused: { r1: false, r2: false },
     net: [msg("j1", 1, "ok"), msg("j1", 3, "fail"), msg("j1", 3, "leak"), msg("j1", 3, "ok"), msg("j2", 4, "fail"), msg("j2", 4, "ok")],
-    stale: false,
+    stale: false, main: 1, low: { r1: 0, r2: 0 }, old: false,
   };
   // IF m.out = "fail" THEN Retry(m.job) ELSE st' = [st EXCEPT ![m.job] = "succeeded"]. Release(m.job).
   test("leak for j1: j1 succeeds and r1 is paused", () => {
