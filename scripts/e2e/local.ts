@@ -118,6 +118,7 @@ export class LocalStack implements World {
         durableObjectsPersist: join(this.dir, "do"),
         r2Buckets: list(TOML, "r2_buckets").map((b) => b.binding!), r2Persist: join(this.dir, "r2"),
         secretsStoreSecrets: Object.fromEntries(list(TOML, "secrets_store_secrets").map((b) => [b.binding!, { store_id: b.store_id!, secret_name: b.secret_name! }])),
+        secretsStorePersist: join(this.dir, "secrets"),
         bindings: {
           ...VARS, ACCESS_ISSUER: "https://fake-team.cloudflareaccess.com", ACCESS_AUD: "fake-aud", OWNER_EMAIL: "owner@example.com", OWNER_TOKEN_HASH: sha256(OWNER_TOKEN),
         },
