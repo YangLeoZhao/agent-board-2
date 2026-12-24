@@ -7,5 +7,4 @@ Answer four questions. If you are not sure, answer false.
 - \`weakens_nothing\`: does it leave every test, limit, budget, CI check and review as strong as before?
 - \`small_enough\`: can one build finish it?
 
-Write \`../job/check.json\`: one JSON object, no code fence, with exactly those four keys, each true or false, and \`note\`, one or two sentences of at most 500 characters.
-`;
+Write \`../job/check.json\`: one JSON object, no code fence, with exactly those four keys, each true or false, and \`note\`, one or two sentences of at most 500 characters.`;
