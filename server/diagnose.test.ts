@@ -243,6 +243,17 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     expect(parseNote(markers, 2).reason).toBe(markers);
   });
 
+  test("parseNote keeps the runner's reasons for a machine that does not start, and nothing past a label", () => {
+    for (const line of [
+      "clone: limactl start failed (exit 1)",
+      "clone: the prepared Lima image is missing",
+      "clone: the sandbox's network fence is not up",
+    ]) {
+      expect(parseNote(line, null).reason).toBe(line);
+    }
+    expect(parseNote("clone: the prepared Lima image is missing: /some/path", null).reason).toBeNull();
+  });
+
   test("runner-side failure (clone, copyOut, push) prints the plain fix-outside line and no ticket body", async () => {
     const w = await freshWorld();
     await parkOnBudget(w, 1, [
