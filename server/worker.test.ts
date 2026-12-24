@@ -157,9 +157,10 @@ test("paired-rollout handoff rehearsal: halt, drain, verify Worker commit, refus
   expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result: okReport })).body)).toEqual({ accepted: true });
 });
 
-test("the owner's page at /board is public, and its policy names the hashes of the style and script it served", async () => {
-  const res = await mf.dispatchFetch("http://factory/board");
+test("the owner's page at / is public, and its policy names the hashes of the style and script it served", async () => {
+  const res = await mf.dispatchFetch("http://factory/");
   const html = await res.text();
+  expect(html).toContain('<main id="board">');
   expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-store"]);
   expect([res.headers.get("x-content-type-options"), res.headers.get("referrer-policy")]).toEqual(["nosniff", "no-referrer"]);
   const hash = (text: string) => createHash("sha256").update(text).digest("base64");
@@ -169,6 +170,16 @@ test("the owner's page at /board is public, and its policy names the hashes of t
     "default-src 'none'", `script-src 'sha256-${hash(script)}'`, "connect-src 'self'", "font-src 'self'", "img-src data:",
     `style-src 'sha256-${hash(style)}'`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "require-trusted-types-for 'script'",
   ].join("; "));
+});
+
+test("the old page is at /work, and /board is no page but the owner's door's (T174)", async () => {
+  const work = await mf.dispatchFetch("http://factory/work");
+  const html = await work.text();
+  expect([work.status, work.headers.get("content-type")]).toEqual([200, "text/html; charset=utf-8"]);
+  expect(html).toContain('<script src="/page.js" defer></script>');
+  expect(html).not.toContain('id="board"');
+  expect((await mf.dispatchFetch("http://factory/page.js")).status).toBe(200);
+  expect((await mf.dispatchFetch("http://factory/board")).status).toBe(401);
 });
 
 test("the doctor's and the checkers' keys reach their own door through the Worker, and no other (#406)", async () => {

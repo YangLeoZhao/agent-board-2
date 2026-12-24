@@ -50,7 +50,7 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
   for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
-  await page.goto(`${origin}/board`);
+  await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);

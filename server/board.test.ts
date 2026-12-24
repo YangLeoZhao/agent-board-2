@@ -100,6 +100,12 @@ test("a tap leaves no wash on the timeline, and the status dots stand before a p
   expect(BOARD_STYLE).not.toContain('::after { content: "·"');
 });
 
+// The link to the old page (server/page/index.html at /work): its text and where it goes.
+const more = (b: Board) => {
+  const a = b.board.querySelector("p.more > a")!;
+  return [a.textContent, a.getAttribute("href")];
+};
+
 test("the page reads its three parts, and reads them again on refresh", async () => {
   const b = openBoard(reads());
   await drawn(b);
@@ -109,9 +115,11 @@ test("the page reads its three parts, and reads them again on refresh", async ()
   expect(b.paths.slice(3)).toEqual(["/day", "/factory", "/faults?open=1"]);
 });
 
-test("a read refused for want of a sign-in says so", async () => {
+test("a read refused for want of a sign-in says so, with the way to the old page under it", async () => {
   const b = openBoard({});
-  await expect.poll(() => b.board.textContent).toBe("Could not read the factory: not signed in");
+  await expect.poll(() => b.board.firstElementChild?.textContent).toBe("Could not read the factory: not signed in");
+  expect([...b.board.children].map((e) => [e.tagName, e.className])).toEqual([["P", "bad"], ["P", "more"]]);
+  expect(more(b)).toEqual(["Tickets and commands", "/work"]);
 });
 
 // The runner cards, under the Needs-you slot.
@@ -478,7 +486,7 @@ test("a healthy factory: in sync, CI passing as recorded, no doctor yet, no alar
     ["Alarms", "None", []],
   ]);
   const panel = b.document.querySelector("section.health")!;
-  expect(b.board.lastElementChild).toBe(panel);
+  expect(panel.nextElementSibling).toBe(b.board.lastElementChild);
   expect(panel.previousElementSibling!.querySelector("h2")!.textContent).toBe("Health");
   expect([...panel.querySelectorAll(".row:first-child span.sha")].map((s) => s.textContent)).toEqual(["aaaaaaa", "aaaaaaa"]);
   expect([...panel.querySelectorAll(".ok")].map((e) => e.textContent)).toEqual(["In sync", "Passing", "None"]);
@@ -529,4 +537,15 @@ test("two open faults: the alarms in coral, a line each, as text", async () => {
   expect(healthRows(b)[3]).toEqual(["Alarms", "2 open", ["stuck T73", "config-mismatch <b>R1</b>"]]);
   expect([...b.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(["2 open"]);
   expect(b.document.querySelector("section.health b")).toBeNull();
+});
+
+test("after the health panel, last, one small link to the old page with the tickets and commands", async () => {
+  const b = openBoard(reads());
+  await healthDrawn(b);
+  const last = b.board.lastElementChild!;
+  expect([last.tagName, last.className, last.previousElementSibling]).toEqual(["P", "more", b.document.querySelector("section.health")]);
+  expect(more(b)).toEqual(["Tickets and commands", "/work"]);
+  expect(b.board.querySelectorAll("a").length).toBe(1);
+  expect(BOARD_STYLE).toContain(".more { margin-top: 18px; text-align: center; font-family: var(--mono); font-size: 11px; }");
+  expect(BOARD_STYLE).toContain(".more a { color: var(--muted); }");
 });

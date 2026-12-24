@@ -108,7 +108,7 @@ async function open(options: { signedIn?: boolean; width?: number } = {}): Promi
   });
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
-  await page.goto(origin);
+  await page.goto(`${origin}/work`);
   if (options.signedIn !== false) await page.locator("#tickets").waitFor({ state: "attached" });
   return { page, commands, errors };
 }
@@ -139,7 +139,7 @@ async function pressTwice(o: Opened, button: Locator, path: string, meanwhile: (
 }
 
 test("the page and its script are served with a strict policy, and hold no credential", async () => {
-  const html = await fetch(origin);
+  const html = await fetch(`${origin}/work`);
   expect(html.status).toBe(200);
   expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
   const style = /<style>([^<]*)<\/style>/.exec(readFileSync(join(ROOT, "server/page/index.html"), "utf8"))![1]!;
