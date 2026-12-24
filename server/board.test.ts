@@ -264,3 +264,106 @@ test("the axis: local whole hours divisible by four at their true places, none n
   ]);
   expect(c.querySelector(".timeline")!.previousElementSibling!.className).toBe("stats");
 });
+
+// Under the box, how many jobs began in each quarter hour; under the axis, the chosen job in words.
+const line = (c: Element) => c.querySelector(".timeline") as unknown as HTMLElement;
+const pressed = (m: HTMLElement) => m.getAttribute("aria-pressed") === "true";
+const read = (c: Element) => [c.querySelector("p.readout")!.className, c.querySelector("p.readout")!.textContent];
+// The card's ringed marks and its readout: the k-th job, said in full, coral if `bad`.
+const chosenIs = (c: Element, k: number, cls = "readout") => {
+  const label = marks(c)[k]!.getAttribute("aria-label");
+  expect([marks(c).filter(pressed).map((m) => m.getAttribute("aria-label")), read(c)]).toEqual([[label], [cls, label]]);
+};
+// A tap at a minute of the window, in the upper or the lower half of a box 1440 px wide and 40 high.
+function tap(b: Board, c: Element, minute: number, half: "upper" | "lower") {
+  const l = line(c);
+  Object.assign(l, { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1440, height: 40 }) });
+  l.dispatchEvent(new b.window.MouseEvent("click", { clientX: minute, clientY: half === "upper" ? 10 : 30, detail: 1 }));
+}
+
+test("a tap chooses the job nearest the finger in the half tapped, and says it", async () => {
+  const b = openBoard(day([{}], [job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN), job(1, "review", 151, FROM + 120 * MIN, FROM + 130 * MIN)]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  tap(b, c, 118, "upper");
+  chosenIs(c, 0);
+  expect(read(c)[1]).toBe("BUILD · T150 · 15:45–15:55 · 10m · done");
+  tap(b, c, 112, "lower");
+  chosenIs(c, 1);
+  expect(read(c)[1]).toBe("REVIEW · T151 · 16:05–16:15 · 10m · reviewed");
+});
+
+test("a failed review stands in both halves: a tap in the upper half chooses it, in coral", async () => {
+  const b = openBoard(day([{}], [job(1, "build", 152, FROM + 300 * MIN, FROM + 310 * MIN), job(1, "review", 153, FROM + 320 * MIN, FROM + 325 * MIN, "failed")]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  tap(b, c, 316, "upper");
+  chosenIs(c, 1, "readout bad");
+});
+
+test("before any tap a card shows its latest failed, timed-out or lost job; with none, a faint hint; Tab reaches one mark", async () => {
+  const b = openBoard(day([{}, {}], [
+    job(1, "build", 154, FROM + 100 * MIN, FROM + 110 * MIN, "timeout"), job(1, "review", 155, FROM + 200 * MIN, FROM + 210 * MIN, "lost"),
+    job(1, "build", 156, FROM + 300 * MIN, FROM + 310 * MIN), job(2, "build", 157, FROM + 100 * MIN, FROM + 110 * MIN),
+    job(2, "review", 158, FROM + 200 * MIN, FROM + 210 * MIN, "stopped"),
+  ]));
+  await cardsDrawn(b);
+  const [trouble, fine] = cards(b) as [Element, Element];
+  chosenIs(trouble, 1, "readout bad");
+  expect(marks(trouble).map((m) => m.tabIndex)).toEqual([-1, 0, -1]);
+  expect([marks(fine).filter(pressed), read(fine)]).toEqual([[], ["readout hint", "Tap the timeline to read a job."]]);
+  expect(marks(fine).map((m) => m.tabIndex)).toEqual([-1, 0]);
+});
+
+test("the chosen job stays chosen when the page draws itself anew", async () => {
+  const b = openBoard(day([{}], [job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN), job(1, "review", 151, FROM + 200 * MIN, FROM + 210 * MIN, "failed")]));
+  await cardsDrawn(b);
+  const old = cards(b)[0]!;
+  chosenIs(old, 1, "readout bad");
+  tap(b, old, 105, "upper");
+  chosenIs(old, 0);
+  b.refresh();
+  await expect.poll(() => cards(b)[0] !== old).toBe(true);
+  chosenIs(cards(b)[0]!, 0);
+});
+
+test("the arrow keys choose the previous and next job and move the focus with it", async () => {
+  const b = openBoard(day([{}], [
+    job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN), job(1, "review", 151, FROM + 200 * MIN, FROM + 210 * MIN),
+    job(1, "build", 152, FROM + 300 * MIN, FROM + 310 * MIN),
+  ]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  const key = (m: HTMLElement, k: string) => m.dispatchEvent(new b.window.KeyboardEvent("keydown", { key: k, bubbles: true }));
+  key(marks(c)[2]!, "ArrowLeft");
+  chosenIs(c, 1);
+  expect(b.document.activeElement).toBe(marks(c)[1]);
+  key(marks(c)[1]!, "ArrowLeft");
+  chosenIs(c, 0);
+  key(marks(c)[0]!, "ArrowRight");
+  chosenIs(c, 1);
+  expect(b.document.activeElement).toBe(marks(c)[1]);
+  expect(marks(c).map((m) => m.tabIndex)).toEqual([-1, 0, -1]);
+});
+
+test("Enter on a mark, a click with no place, chooses that mark itself", async () => {
+  const b = openBoard(day([{}], [job(1, "build", 150, FROM + 10 * MIN, FROM + 20 * MIN), job(1, "review", 151, FROM + 900 * MIN, FROM + 910 * MIN)]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  Object.assign(line(c), { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1440, height: 40 }) });
+  marks(c)[1]!.dispatchEvent(new b.window.MouseEvent("click", { bubbles: true, detail: 0 }));
+  chosenIs(c, 1);
+});
+
+test("the density strip: 96 bars under the box, each the share of the busiest quarter hour, at least 18 per cent, none for zero", async () => {
+  const quarter = (q: number, n: number) => Array.from({ length: n }, (_, i) => job(1, "build", 100 + q * 10 + i, FROM + (q * 15 + i) * MIN, FROM + (q * 15 + i) * MIN + 30000));
+  const b = openBoard(day([{}], [job(1, "build", 99, FROM - 5 * MIN, FROM + 2 * MIN), ...quarter(3, 6), ...quarter(5, 3), ...quarter(7, 1)]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  const strip = c.querySelector(".density")!;
+  expect([strip.previousElementSibling!.className, strip.nextElementSibling!.className]).toEqual(["timeline", "axis"]);
+  expect(c.lastElementChild!.className).toContain("readout");
+  const bars = [...strip.querySelectorAll("i")].map((e) => (e as unknown as HTMLElement).style.height);
+  expect(bars.length).toBe(96);
+  expect([bars[0], bars[3], bars[5], bars[7], bars[95]]).toEqual(["0.000%", "100.000%", "50.000%", "18.000%", "0.000%"]);
+});
