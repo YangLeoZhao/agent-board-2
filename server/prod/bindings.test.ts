@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { parseToml } from "../test/toml.ts";
-import { BindingError, bindings, readSecrets, type StoreSecret } from "./bindings.ts";
+import { BindingError, bindings, forget, readSecrets, type StoreSecret } from "./bindings.ts";
 
 const ROOT = new URL("../../", import.meta.url);
 const toml = parseToml(readFileSync(new URL("wrangler.toml", ROOT), "utf8"));
@@ -114,6 +114,18 @@ test("one env gets one Bindings, so each secret is read once; another env gets i
   await bindings(env).webhookSecret();
   expect(reads).toEqual({ BUILDER_APP_KEY: 1, REVIEWER_APP_KEY: 1, WEBHOOK_SECRET: 1 });
   expect(bindings(fresh())).not.toBe(b);
+});
+
+test("after forget, an env gets a new Bindings, which does not wait for a read the old one began", async () => {
+  let reads = 0;
+  const env = { ...declared(), WEBHOOK_SECRET: { get: () => (reads++ === 0 ? new Promise<string>(() => {}) : Promise.resolve("fake-webhook-secret")) } };
+  const old = bindings(env);
+  void readSecrets(old);
+  forget(env);
+  const b = bindings(env);
+  expect(b).not.toBe(old);
+  await expect(readSecrets(b)).resolves.toBeUndefined();
+  expect(reads).toBe(2);
 });
 
 test("a missing binding is refused on every call, not only the first", () => {
