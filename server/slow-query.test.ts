@@ -211,7 +211,7 @@ describe("review round 2 (#292)", () => {
     const { w, slow } = await world();
     const auth = await ownerAuth(async () => []);
     const send = (path: string, init: RequestInit = {}) =>
-      owner(w.factory, auth, new Request(`http://factory${path}`, { headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "q" }, ...init }));
+      owner(w.factory, auth, new Request(`http://factory${path}`, { headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "q", "content-type": "application/json" }, ...init }));
     const sql = "SELECT 'harmless-sentinel' AS s, id AS sentinel_column FROM factory -- sentinel comment";
     await w.alarm(); // a fresh window
     slow.on = sql;
