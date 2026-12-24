@@ -15,6 +15,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Clock } from "../../core/ports.ts";
 import type { TicketId, Ts } from "../../core/types.ts";
+import { json } from "../http.ts";
 import type { Sql } from "../sql.ts";
 
 export const MAX_WEBHOOK_BYTES = 25 * 1024 * 1024; // GitHub's 25 MB webhook payload cap
@@ -146,32 +147,32 @@ async function readBoundedBody(req: Request, maxBytes: number): Promise<Uint8Arr
 
 export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<Response> {
   if (req.method !== "POST") {
-    return Response.json({ error: "method not allowed" }, { status: 405 });
+    return json(405, { error: "method not allowed" });
   }
   const maxBytes = cfg.maxBodyBytes ?? MAX_WEBHOOK_BYTES;
   const rawBytes = await readBoundedBody(req, maxBytes);
   if (rawBytes === null) {
-    return Response.json({ error: "payload too large" }, { status: 413 });
+    return json(413, { error: "payload too large" });
   }
   const sig = req.headers.get("x-hub-signature-256");
   if (!verifyWebhookSignature(rawBytes, sig, cfg.secret)) {
-    return Response.json({ error: "invalid signature" }, { status: 401 });
+    return json(401, { error: "invalid signature" });
   }
 
   const event = req.headers.get("x-github-event");
   if (!event) {
-    return Response.json({ error: "missing X-GitHub-Event" }, { status: 400 });
+    return json(400, { error: "missing X-GitHub-Event" });
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(rawBytes));
   } catch {
-    return Response.json({ error: "invalid json" }, { status: 400 });
+    return json(400, { error: "invalid json" });
   }
   const payload = asObj(parsed);
   if (payload === null) {
-    return Response.json({ error: "expected json object" }, { status: 400 });
+    return json(400, { error: "expected json object" });
   }
 
   // Filter out deliveries missing `repository.full_name` or belonging to other repositories.
@@ -179,7 +180,7 @@ export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<R
   const repoObj = asObj(payload.repository);
   const fullName = typeof repoObj?.full_name === "string" ? repoObj.full_name : null;
   if (fullName === null) {
-    return Response.json({ ok: true, ignored: "repository" }, { status: 202 });
+    return json(202, { ok: true, ignored: "repository" });
   }
   const lower = fullName.toLowerCase();
   const isTargetRepo = lower === cfg.repoFullName.toLowerCase();
@@ -187,9 +188,9 @@ export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<R
   if (!isTargetRepo) {
     if (isAlertsRepo && event === "issues") {
       cfg.onIssues?.();
-      return Response.json({ ok: true, matched: 0 }, { status: 200 });
+      return json(200, { ok: true, matched: 0 });
     }
-    return Response.json({ ok: true, ignored: "repository" }, { status: 202 });
+    return json(202, { ok: true, ignored: "repository" });
   }
 
   const hint = extractHint(event, payload, cfg.defaultBranch ?? "main");
@@ -214,12 +215,12 @@ export async function handleWebhook(req: Request, cfg: WebhookConfig): Promise<R
       }
     }
   } catch {
-    return Response.json({ error: "internal error" }, { status: 500 });
+    return json(500, { error: "internal error" });
   }
 
   if (matched.size > 0) cfg.onTicketDue?.([...matched], now);
   if (hint.mainPush) cfg.onMainPush?.();
   if (hint.issues) cfg.onIssues?.();
 
-  return Response.json({ ok: true, matched: matched.size }, { status: 200 });
+  return json(200, { ok: true, matched: matched.size });
 }

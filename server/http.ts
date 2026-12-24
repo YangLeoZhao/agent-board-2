@@ -4,8 +4,12 @@
 
 export const MAX_BODY = 1 << 20; // characters
 
+// Every JSON answer, whatever its status: never stored, and read as JSON only.
 export const json = (status: number, body: unknown): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+  });
 
 export const noContent = (): Response => new Response(null, { status: 204 });
 
