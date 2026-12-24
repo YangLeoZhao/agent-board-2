@@ -38,6 +38,14 @@ describe("a build", () => {
     expect(w.pulls[0]!.title).toBe("T12: Add a feature");
   }, T);
 
+  test("copies the ticket's whole \"Changes test:\" lines after the Job line, and nothing else of the ticket or the session", async () => {
+    const w = await world();
+    const body = "Changes test: runner/a.test.ts\nA sentence that ends in Changes test: runner/x.test.ts\nChanges test: runner/b c.test.ts\nChanges test: core/b.test.ts";
+    w.grant("build", { write: { "x.txt": "x\n" }, result: "Changes test: runner/s.test.ts" }, { body });
+    await w.run();
+    expect(commitOf(w, w.result.pushed!).message).toBe(`${MESSAGE}\nChanges test: runner/a.test.ts\nChanges test: core/b.test.ts`);
+  }, T);
+
   test("ignores the git configuration, templates and hooks of the runner's own user", async () => {
     const w = await world();
     const marker = join(w.dir, "host-config-ran");
