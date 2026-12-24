@@ -27,6 +27,7 @@ function reads(factory: Partial<typeof factoryRow> | Record<string, unknown> = {
       jobs: [],
       runners: [runner(1, true, true), runner(2, true, true), runner(3, true, true), runner(4, true, false), runner(5, false, true)],
       merges_by_hour: Array<number>(24).fill(1),
+      tickets: [] as Record<string, unknown>[],
     },
     "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [], door: { open: true, why: null, proposals_left: 2 } },
     "/faults?open=1": { faults },
@@ -143,7 +144,145 @@ test("a read refused for want of a sign-in says so, with the way to the old page
   expect(more(b)).toEqual(["Tickets and commands", "/work"]);
 });
 
-// The runner cards, under the Needs-you slot.
+// The backlog, between the Needs-you slot and the runners: the open tickets of /day in their groups.
+const ticket = (id: number, phase: string, on = "nothing", detail: string | null = null, title = `ticket ${id}`) =>
+  ({ id, title, phase, waiting: { on, detail } });
+function backlog(tickets: Record<string, unknown>[], jobs: Record<string, unknown>[] = []) {
+  const r = reads();
+  return { ...r, "/day": { ...r["/day"], tickets, jobs } };
+}
+const work = (b: Board) => b.document.querySelector("section.work")!;
+const workDrawn = (b: Board) => expect.poll(() => b.document.querySelector("section.work") !== null).toBe(true);
+// Each group heading as [heading, note], each ticket as [number, title, its words' class, its dot, its words].
+const rows = (b: Board) => [...work(b).querySelectorAll(".group, .item")].map((e) => e.className === "group"
+  ? [e.querySelector("h3")!.textContent, e.querySelector("span")!.textContent]
+  : [...e.children].map((c) => c.tagName === "BUTTON" ? `button: ${c.textContent}` : c.className === "id" || c.className === "" ? c.textContent : [c.className, c.querySelector("i")!.className, c.textContent]));
+const counts = (b: Board) => [work(b).querySelector(".top .big")!.className, ...[...work(b).querySelectorAll(".top b")].map((x) => x.textContent),
+  ...[...work(b).querySelectorAll(".top span")].map((x) => x.textContent)];
+const sentence = (b: Board) => [...work(b).querySelectorAll("p.quiet")].map((p) => p.textContent);
+const readyIds = (b: Board) => {
+  const all = [...work(b).querySelectorAll(".group, .item")];
+  return all.slice(all.findIndex((e) => e.querySelector("h3")?.textContent === "Ready, not released") + 1)
+    .map((e) => e.querySelector(".id")?.textContent).filter((x) => x !== undefined);
+};
+const button = (b: Board) => work(b).querySelector("button.all") as HTMLElement | null;
+
+test("the backlog comes right after the Needs-you slot, under its heading and note", async () => {
+  const b = openBoard(reads());
+  await workDrawn(b);
+  const label = b.document.querySelector("section.needs + .label")!;
+  expect([label.querySelector("h2")!.textContent, label.querySelector("span")!.textContent]).toEqual(["Backlog", "low under 5 ready"]);
+  expect(label.nextElementSibling).toBe(work(b));
+  expect(work(b).className).toBe("panel work");
+  expect(BOARD_STYLE).toContain(".work .mini { margin: 0; padding: 0; border: 0; }\n.work .low { color: var(--coral); }");
+  expect(BOARD_STYLE.indexOf(".work .mini {")).toBeLessThan(BOARD_STYLE.indexOf("\n.mini {"));
+});
+
+test("every phase in its group, in the order of the groups and then of the ids, each with its words and dot", async () => {
+  const b = openBoard(backlog([
+    ticket(101, "idle", "owner:approve"),
+    ticket(102, "build", "job:running"),
+    ticket(103, "build", "runner:busy"),
+    ticket(104, "review", "job:running"),
+    ticket(105, "review", "runner:none-online"),
+    ticket(106, "hold", "owner:approve", "stopped"),
+    ticket(107, "hold", "owner:approve", "edited"),
+    ticket(108, "parked", "owner:approve", "budget-work"),
+    ticket(109, "owner", "owner:github-review", "changes requested"),
+    ticket(110, "ci", "owner:resume", "baseline"),
+    ticket(111, "queued", "merge-slot"),
+    ticket(112, "merge", "github:merge"),
+    ticket(113, "merging", "github:merge"),
+    ticket(114, "build", "runner:model-limit"),
+    ticket(115, "ci", "ci"),
+    ticket(116, "review", "runner:busy"),
+    ticket(117, "parked", "owner:approve", null),
+  ], [job(2, "build", 102, NOW - 6 * MIN, null, "running"), job(9, "review", 104, NOW - 3 * MIN, null, "running"),
+    job(1, "build", 115, NOW - 60 * MIN, NOW - 50 * MIN)]));
+  await workDrawn(b);
+  expect(counts(b)).toEqual(["big low", "1", "7", "4", "ready", "in progress", "waiting"]);
+  expect(sentence(b)).toEqual(["Running low: under 5 tickets. Time to write more."]);
+  const stopped = (id: number, words: string) => [`T${id}`, `ticket ${id}`, ["doing bad", "dot bad", words]];
+  const moving = (id: number, dot: string, words: string) => [`T${id}`, `ticket ${id}`, ["doing", dot, words]];
+  const waiting = (id: number, words: string) => [`T${id}`, `ticket ${id}`, ["doing", "dot dim", words]];
+  expect(rows(b)).toEqual([
+    ["Stopped, needs a person", ""],
+    stopped(106, "stopped"), stopped(107, "stopped · edited"), stopped(108, "parked · budget-work"),
+    stopped(109, "waits for your review on GitHub"), stopped(117, "parked"),
+    ["In progress", ""],
+    moving(102, "dot pulse", "building · mac-2 · 6m in"), moving(104, "dot blue pulse", "reviewing · R9 · 3m in"),
+    moving(110, "dot pulse", "in CI · factory halted"), moving(111, "dot pulse", "in line to merge"),
+    moving(112, "dot pulse", "merging"), moving(113, "dot pulse", "merging"), moving(115, "dot pulse", "in CI"),
+    ["Released, waiting for a runner", ""],
+    waiting(103, "to build"), waiting(105, "to review · no runner online"),
+    waiting(114, "to build · runners at their usage limit"), waiting(116, "to review"),
+    ["Ready, not released", "oldest first"],
+    ["T101", "ticket 101"],
+  ]);
+});
+
+test("five ready is not low; four is, in coral; none says the backlog is empty, after the work below or not", async () => {
+  const ready = (n: number) => Array.from({ length: n }, (_, i) => ticket(i + 1, "idle", "owner:approve"));
+  const five = openBoard(backlog(ready(5)));
+  await workDrawn(five);
+  expect([counts(five), sentence(five)]).toEqual([["big", "5", "0", "0", "ready", "in progress", "waiting"], []]);
+  expect(work(five).querySelectorAll(".low").length).toBe(0);
+  expect([...work(five).querySelectorAll(".group h3")].map((h) => h.textContent)).toEqual(["Ready, not released"]);
+  const four = openBoard(backlog(ready(4)));
+  await workDrawn(four);
+  expect([counts(four)[0], sentence(four)]).toEqual(["big low", ["Running low: under 5 tickets. Time to write more."]]);
+  const after = "The backlog is empty. After the work below, the factory has nothing to build.";
+  const moving = openBoard(backlog([ticket(1, "ci", "ci")]));
+  await workDrawn(moving);
+  expect([counts(moving), sentence(moving)]).toEqual([["big low", "0", "1", "0", "ready", "in progress", "waiting"], [after]]);
+  expect(rows(moving).map((r) => r[0])).toEqual(["In progress", "T1"]);
+  const waiting = openBoard(backlog([ticket(1, "build", "runner:busy")]));
+  await workDrawn(waiting);
+  expect(sentence(waiting)).toEqual([after]);
+  const empty = "The backlog is empty, and the factory has nothing to build.";
+  const stopped = openBoard(backlog([ticket(1, "hold", "owner:approve", "stopped")]));
+  await workDrawn(stopped);
+  expect([counts(stopped)[0], sentence(stopped), rows(stopped).map((r) => r[0])]).toEqual(["big low", [empty], ["Stopped, needs a person", "T1"]]);
+  const none = openBoard(backlog([]));
+  await workDrawn(none);
+  expect([counts(none)[0], sentence(none), rows(none)]).toEqual(["big low", [empty], []]);
+});
+
+test("of seven ready the five oldest are shown; the button shows all and back, keeps the focus, and holds over a refresh", async () => {
+  const b = openBoard(backlog(Array.from({ length: 7 }, (_, i) => ticket(i + 1, "idle", "owner:approve"))));
+  await workDrawn(b);
+  expect(readyIds(b)).toEqual(["T1", "T2", "T3", "T4", "T5"]);
+  expect(counts(b).slice(0, 2)).toEqual(["big", "7"]);
+  expect(button(b)!.textContent).toBe("2 more");
+  expect(button(b)!.getAttribute("type")).toBe("button");
+  const holder = button(b)!.parentElement!;
+  expect([holder.className, holder.children.length, holder.firstElementChild!.tagName, holder.firstElementChild!.textContent]).toEqual(["item", 2, "SPAN", ""]);
+  const old = work(b);
+  button(b)!.click();
+  expect(work(b)).not.toBe(old);
+  expect(readyIds(b)).toEqual(["T1", "T2", "T3", "T4", "T5", "T6", "T7"]);
+  expect(button(b)!.textContent).toBe("show fewer");
+  expect(b.document.activeElement).toBe(button(b));
+  const before = work(b);
+  b.refresh();
+  await expect.poll(() => work(b) !== before).toBe(true);
+  expect([readyIds(b).length, button(b)!.textContent]).toEqual([7, "show fewer"]);
+  button(b)!.click();
+  expect([readyIds(b).length, button(b)!.textContent]).toEqual([5, "2 more"]);
+  expect(b.document.activeElement).toBe(button(b));
+  const five = openBoard(backlog(Array.from({ length: 5 }, (_, i) => ticket(i + 1, "idle", "owner:approve"))));
+  await workDrawn(five);
+  expect([readyIds(five).length, button(five)]).toEqual([5, null]);
+});
+
+test("a ticket's title is text, never markup", async () => {
+  const b = openBoard(backlog([ticket(1, "idle", "owner:approve", null, "<b>x</b>"), ticket(2, "ci", "ci", null, "<b>y</b>")]));
+  await workDrawn(b);
+  expect([...work(b).querySelectorAll(".item > span:nth-child(2)")].map((s) => s.textContent)).toEqual(["<b>y</b>", "<b>x</b>"]);
+  expect(work(b).querySelector(".item b")).toBeNull();
+});
+
+// The runner cards, under the backlog.
 const cards = (b: Board) => [...b.document.querySelectorAll("article.card")];
 const cardsDrawn = (b: Board) => expect.poll(() => cards(b).length > 0).toBe(true);
 const head = (c: Element) => [c.querySelector(".head h3")!.firstChild!.textContent, c.querySelector(".head .can")?.textContent, c.querySelector(".now")!.textContent];
@@ -159,10 +298,10 @@ function day(runners: Record<string, unknown>[], jobs: Record<string, unknown>[]
 const job = (runner: number, kind: string, ticket: number, start: number, end: number | null, outcome = "ok") =>
   ({ job: ticket * 10, runner, kind, ticket, pr: null, start, end, outcome });
 
-test("the runner cards come under the Needs-you slot, one per runner in the order of /day", async () => {
+test("the runner cards come under the backlog, one per runner in the order of /day", async () => {
   const b = openBoard(reads());
   await cardsDrawn(b);
-  const label = b.document.querySelector("section.needs + .label")!;
+  const label = b.document.querySelector("section.work + .label")!;
   expect([label.querySelector("h2")!.textContent, label.querySelector("span")!.textContent]).toEqual(["Runners · 24 h", "builds above · reviews below"]);
   expect(cards(b).map((c) => c.querySelector("h3")!.firstChild!.textContent)).toEqual(["mac-1", "mac-2", "mac-3", "mac-4", "mac-5"]);
   expect(head(cards(b)[4]!)).toEqual(["mac-5", "BUILDS · REVIEWS", "disabled"]);

@@ -25,6 +25,8 @@ const runner = (id: number, since: number) => ({
   since, builds: 1, reviews: 1, failed: 1, build_ms: 45 * MIN, review_ms: 2 * MIN,
 });
 const job = (id: number, runner: number, kind: string, start: number, end: number | null, outcome: string) => ({ job: id, runner, kind, ticket: 100 + id, pr: 300 + id, start, end, outcome });
+const ticket = (id: number, phase: string, on: string, detail: string | null = null, title = `A ticket of the backlog, number ${id}`) =>
+  ({ id, title, phase, waiting: { on, detail } });
 const READS: Record<string, unknown> = {
   "/day": {
     window: { from: FROM, to: TO }, runners: [runner(1, FROM), runner(2, TO - 4 * HOUR)], merges_by_hour: [0, 0, ...Array(22).fill(2)],
@@ -32,6 +34,14 @@ const READS: Record<string, unknown> = {
       job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok"),
       // The second runner's readout says this one: a reason of about 80 characters, one long word among them.
       { ...job(6, 2, "build", TO - 3 * HOUR, TO - 3 * HOUR + 10 * MIN, "failed"), failed_step: "push", reason: "GitHub PUT /repos/an-owner/a-repository-with-a-long-name/pulls/306/merge: 405" }],
+    // One or more in every group, among them the build of job 4, a long title with a word of 60, and twelve ready.
+    tickets: [
+      ticket(90, "parked", "owner:approve", "workflow-change"), ticket(91, "hold", "owner:approve", "edited"), ticket(92, "owner", "owner:github-review"),
+      ticket(93, "review", "runner:model-limit"), ticket(94, "build", "runner:none-online"),
+      ticket(95, "ci", "owner:resume", "baseline", `Let ${"a".repeat(60)} hold a title of about one hundred and twenty characters`),
+      ticket(96, "queued", "merge-slot"), ticket(104, "build", "job:running"),
+      ...Array.from({ length: 12 }, (_, i) => ticket(110 + i, "idle", "owner:approve")),
+    ],
   },
   "/factory": {
     factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
@@ -57,6 +67,7 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
   expect(await page.evaluate(`document.fonts.ready.then((f) => [...f].map((x) => x.status))`)).toEqual(["loaded", "loaded", "loaded"]);
+  await page.locator(".timeline").first().scrollIntoViewIfNeeded();
   const box = (await page.locator(".timeline").first().boundingBox())!;
   expect(box.height).toBe(width >= 900 ? 50 : 42);
   for (const m of await page.locator(".timeline .mark").all()) expect((await m.boundingBox())!.width).toBeGreaterThanOrEqual(3);

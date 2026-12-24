@@ -258,6 +258,7 @@ export function leaseAbstract(
     k: {
       jobs: [j], runners: ids.map(runnerName), maxGen: job.max_gen, fenced: true,
       picky: [j], picker: ids.filter((r) => r !== runner || runnerCan).map(runnerName),
+      maxMain: 1, // what a job starts from is between its runner and GitHub
     },
     s: {
       st: { [j]: job.state },
@@ -270,6 +271,9 @@ export function leaseAbstract(
       paused: Object.fromEntries(ids.map((r) => [runnerName(r), r === runner && runnerPaused])),
       net: [],
       stale: false,
+      main: 1,
+      low: Object.fromEntries(ids.map((r) => [runnerName(r), 0])),
+      old: false,
     },
   };
 }
