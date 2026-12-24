@@ -392,6 +392,39 @@ test("the chosen job is drawn as unbreakable parts, each after the first beginni
   expect(BOARD_STYLE).toContain(".readout .sep { position: absolute; right: 100%; white-space: pre; }");
 });
 
+test("a failed job ends in why it failed, in its readout and its mark; a timed-out one still says TIMED OUT", async () => {
+  const failed = (runner: number, why: Record<string, unknown>, outcome = "failed") =>
+    ({ ...job(runner, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN, outcome), ...why });
+  const b = openBoard(day([{}, {}, {}, {}], [
+    failed(1, { failed_step: "clone", reason: "VM did not start" }),
+    failed(2, { failed_step: "push", reason: null }),
+    failed(3, { failed_step: null, reason: null }),
+    failed(4, { failed_step: "model", reason: "timed out after 3600 s" }, "timeout"),
+  ]));
+  await cardsDrawn(b);
+  const said = cards(b).map((c) => [read(c), marks(c)[0]!.getAttribute("aria-label")]);
+  const at = "BUILD · T150 · 15:45–15:55 · 10m · ";
+  expect(said).toEqual([
+    [["readout bad", `${at}failed: VM did not start`], `${at}failed: VM did not start`],
+    [["readout bad", `${at}failed in push`], `${at}failed in push`],
+    [["readout bad", `${at}FAILED`], `${at}FAILED`],
+    [["readout bad", `${at}TIMED OUT`], `${at}TIMED OUT`],
+  ]);
+  // Only a failed job's last part may wrap, so that a long reason does not overflow a phone.
+  expect(cards(b).map((c) => [...c.querySelectorAll(".readout > .part")].map((p) => p.className).at(-1))).toEqual(["part why", "part why", "part why", "part"]);
+  expect(BOARD_STYLE).toContain(".readout .part.why { white-space: normal; }");
+});
+
+test("a reason is text, never markup", async () => {
+  const b = openBoard(day([{}], [{ ...job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN, "failed"), failed_step: "model", reason: "<b>x</b>" }]));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  expect(read(c)[1]).toBe("BUILD · T150 · 15:45–15:55 · 10m · failed: <b>x</b>");
+  expect(marks(c)[0]!.getAttribute("aria-label")).toBe("BUILD · T150 · 15:45–15:55 · 10m · failed: <b>x</b>");
+  expect(c.querySelector(".readout b")).toBeNull();
+  expect(c.querySelector(".timeline b")).toBeNull();
+});
+
 test("a failed review stands in both halves: a tap in the upper half chooses it, in coral", async () => {
   const b = openBoard(day([{}], [job(1, "build", 152, FROM + 300 * MIN, FROM + 310 * MIN), job(1, "review", 153, FROM + 320 * MIN, FROM + 325 * MIN, "failed")]));
   await cardsDrawn(b);

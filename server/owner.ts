@@ -220,11 +220,16 @@ function dayNow(
     `SELECT seq, ts, kind, ticket_id, actions, ticket_after IS NOT NULL AS changed, json_extract(ticket_after, '$.pr_number') AS pr,
       CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.job') END AS job,
       CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.runner') END AS runner,
-      CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind
+      CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.failed_step') END AS failed_step,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.leak') END AS leak,
+      CASE kind WHEN 'JobReported' THEN substr(json_extract(payload, '$.result.note'), 1, 1000) END AS note
      FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) AND actions != '[]' ORDER BY ticket_id, seq`,
     [JSON.stringify([...ids])],
   );
-  const events = rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1 }) as unknown as DayEvent);
+  const events = rows.map((e) => ({
+    ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1, leak: e.leak === null ? null : e.leak === 1,
+  }) as unknown as DayEvent);
   const wall_ms = { build: limits.build.wall_s * 1000, review: limits.review.wall_s * 1000 };
   const jobs = dayJobs(events, from, wall_ms);
   const registered = new Map(first === null ? [] : db.exec(

@@ -2,7 +2,8 @@
 // outcome, for the owner's timeline per runner. Only the event log has them: a job that ends
 // loses its runner and lease time (core/step.ts). This is the pure part: the events of the
 // tickets with an event in the window in, one entry per lease out; then each runner's sums of them.
-import type { JobId, JobKind, RunnerId, RunnerRow, Seq, TicketId, Ts } from "../core/types.ts";
+import { LEAK_NOTE, type JobId, type JobKind, type RunnerId, type RunnerRow, type Seq, type TicketId, type Ts } from "../core/types.ts";
+import { normalizeReason, parseNote } from "./diagnose.ts";
 import { WINDOW_MS } from "./metrics.ts";
 
 // One event of a ticket's timeline, as the route reads it: an accepted one (its actions are not empty).
@@ -18,6 +19,10 @@ export interface DayEvent {
   readonly job_kind: JobKind | null;
   readonly changed: boolean; // `ticket_after` is set: the event changed the ticket
   readonly pr: number | null; // `ticket_after`'s pr_number, when changed
+  // A JobReported's `failed_step`, `leak` and the first 1,000 characters of its note; else null.
+  readonly failed_step: string | null;
+  readonly leak: boolean | null;
+  readonly note: string | null;
 }
 
 export type DayOutcome = "running" | "lost" | "stopped" | "failed" | "timeout" | "ok";
@@ -31,6 +36,10 @@ export interface DayJob {
   readonly start: Ts;
   readonly end: Ts | null; // null: it runs
   readonly outcome: DayOutcome;
+  // A failed or timed-out job's step, from its report, and its reason in plain words; else null. The
+  // reason is made only from a first line the runner writes (parseNote): never a model's words.
+  readonly failed_step: string | null;
+  readonly reason: string | null;
 }
 
 // The ticket actions of a report the job's work did not survive.
@@ -47,6 +56,21 @@ function outcome(actions: readonly string[], ms: number, wall_ms: number): DayOu
 
 const ENDS = ["Deliver", "Expire", "Cancel"];
 
+// A reason of parseNote, without its duration and turns (normalizeReason), in plain words: a sandbox that
+// could not be made or started is `VM did not start`; any other loses its leading `<step>: ` or
+// `session failed: ` (no other accepted reason begins with a lowercase word and a colon). Nothing else is reworded.
+export function plainReason(reason: string): string {
+  if (/^clone: limactl (?:create|start) failed \(exit -?\d+\)$/.test(reason)) return "VM did not start";
+  return reason.replace(/^(?:session failed|[a-z]+): /, "");
+}
+
+// Why a job ended by `e` failed, for a failed or timed-out one: its report's step and its reason.
+function why(e: DayEvent, ended: DayOutcome): Pick<DayJob, "failed_step" | "reason"> {
+  if (ended !== "failed" && ended !== "timeout") return { failed_step: null, reason: null };
+  const reason = normalizeReason(parseNote(e.leak === true ? LEAK_NOTE : e.note, null).reason);
+  return { failed_step: e.failed_step, reason: reason === "" ? null : plainReason(reason) };
+}
+
 // The leases that run, or ended at or after `from`, oldest start first. A ticket has at most one
 // job at a time, so the open lease is kept per ticket; `wall_ms` is each kind's wall limit.
 export function dayJobs(events: readonly DayEvent[], from: Ts, wall_ms: Readonly<Record<JobKind, number>>): DayJob[] {
@@ -61,7 +85,7 @@ export function dayJobs(events: readonly DayEvent[], from: Ts, wall_ms: Readonly
       if (e.ts >= from) {
         const { seq, job, runner, kind, start } = lease;
         const ended = outcome(e.actions, e.ts - start, wall_ms[kind]);
-        out.push({ seq, job, runner, kind, ticket: e.ticket_id, pr: pr.get(e.ticket_id) ?? null, start, end: e.ts, outcome: ended });
+        out.push({ seq, job, runner, kind, ticket: e.ticket_id, pr: pr.get(e.ticket_id) ?? null, start, end: e.ts, outcome: ended, ...why(e, ended) });
       }
     }
     if (e.kind === "LeaseGranted" && e.actions.includes("Lease") && e.job !== null && e.runner !== null && e.job_kind !== null) {
@@ -69,7 +93,7 @@ export function dayJobs(events: readonly DayEvent[], from: Ts, wall_ms: Readonly
     }
   }
   for (const [ticket, { seq, job, runner, kind, start }] of open) {
-    out.push({ seq, job, runner, kind, ticket, pr: pr.get(ticket) ?? null, start, end: null, outcome: "running" });
+    out.push({ seq, job, runner, kind, ticket, pr: pr.get(ticket) ?? null, start, end: null, outcome: "running", failed_step: null, reason: null });
   }
   return out.sort((a, b) => a.start - b.start || a.seq - b.seq).map(({ seq: _, ...j }) => j);
 }
