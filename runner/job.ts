@@ -220,7 +220,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   const kill = () => void sandbox?.destroy().catch(() => {});
   d.signal.addEventListener("abort", kill);
   const sandboxFor = async () => {
-    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create());
+    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create(d.signal));
     if (d.signal.aborted) kill();
     return sandbox;
   };

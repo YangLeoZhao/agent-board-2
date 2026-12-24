@@ -17,14 +17,19 @@
 // DROP before it hands the sandbox out, so a machine whose fence did not
 // come up is never used.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { closeSync, openSync } from "node:fs";
+import { lstat, mkdir, open, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import type { Readable, Writable } from "node:stream";
+import { scrubSecrets } from "./git.ts";
 import { isSafeRelPath, killGroup, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { listTree, MAX_DATA, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
+import { sleep } from "./timers.ts";
 
 export const AGENT = "agent";
 export const GUEST_WORK = "/home/agent/work";
@@ -48,6 +53,7 @@ export interface RunOpts {
   env?: NodeJS.ProcessEnv;
   maxStdout?: number; // the command is killed and rejected past this many bytes
   signal?: AbortSignal; // kills the command, as its timeout does
+  stderrFile?: string; // the command's stderr goes here (mode 0600); default ignored
 }
 export type RunCmd = (argv: readonly string[], opts?: RunOpts) => Promise<CmdResult>;
 
@@ -82,7 +88,17 @@ export interface LimaOptions {
   log?: (line: string) => void; // default stderr
   alive?: (pid: number) => boolean; // tests substitute a fake
   maxArchive?: number; // default MAX_ARCHIVE
+  startWaitMs?: number; // default START_WAIT_MS
 }
+
+// The longest a machine's start waits for its turn (startTurn), then goes
+// ahead without it, as every start did before the turn. The server ends a
+// lease 300 s past the job's wall time (HARD_LIMIT_GRACE_MS) and a session
+// gets its whole wall time whatever the start took, so a longer wait could
+// use up that margin; failing instead would surely cost an attempt. A check
+// (300 s in all) ends its wait by its signal.
+export const START_WAIT_MS = 120_000;
+const START_RETRY_MS = 500;
 
 // The account's home, from the passwd entry — never $HOME. os.homedir()
 // trusts the environment, and the runner's environment is not the
@@ -111,7 +127,15 @@ function childEnv(home: string): NodeJS.ProcessEnv {
 export function defaultRun(argv: readonly string[], opts: RunOpts = {}): Promise<CmdResult> {
   const [cmd, ...args] = argv;
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], env: opts.env });
+    // stderr to a file, not a pipe: the close below waits for every pipe,
+    // and a process limactl leaves running could hold one open.
+    const errFd = opts.stderrFile === undefined ? null : openSync(opts.stderrFile, "w", 0o600);
+    let child: ChildProcessByStdio<Writable, Readable, null>;
+    try {
+      child = spawn(cmd!, args, { stdio: ["pipe", "pipe", errFd ?? "ignore"], env: opts.env }) as ChildProcessByStdio<Writable, Readable, null>;
+    } finally {
+      if (errFd !== null) closeSync(errFd);
+    }
     const kill = () => void child.kill("SIGKILL");
     const timer = opts.timeoutMs === undefined ? null : setTimeout(kill, opts.timeoutMs);
     opts.signal?.addEventListener("abort", kill);
@@ -174,6 +198,36 @@ export function renderTemplate(template: string, imageUrl: string): string {
   return template.replaceAll("__IMAGE_URL__", imageUrl);
 }
 
+// The line of limactl's stderr worth logging when it fails: secrets and URLs
+// out, its last error (else its last line), no control characters, at most
+// 300 characters. limactl is given no credential; this keeps the log
+// harmless if that changes. Null when there is no line.
+export function limactlErrorLine(text: string): string | null {
+  const lines = scrubSecrets(text, []).split("\n");
+  const line = lines.findLast((l) => /level=(fatal|error)/.test(l)) ?? lines.findLast((l) => l.trim() !== "");
+  if (line === undefined) return null;
+  const clean = line.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']*/gi, "[url]").replace(/\p{Cc}/gu, "").trim();
+  return clean === "" ? null : Array.from(clean).slice(0, 300).join("");
+}
+
+// The last 8 KiB of a file as text; null when it cannot be read.
+async function readTail(file: string, max = 8192): Promise<string | null> {
+  try {
+    const fh = await open(file, "r");
+    try {
+      const { size } = await fh.stat();
+      const len = Math.min(size, max);
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, size - len);
+      return buf.toString("utf8");
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export class LimaSandboxes implements Sandboxes {
   private readonly image: string;
   private readonly limactl: string;
@@ -183,6 +237,7 @@ export class LimaSandboxes implements Sandboxes {
   private readonly log: (line: string) => void;
   private readonly alive: (pid: number) => boolean;
   private readonly maxArchive: number;
+  private readonly startWaitMs: number;
   private counter = 0;
 
   constructor(opts: LimaOptions = {}) {
@@ -198,6 +253,7 @@ export class LimaSandboxes implements Sandboxes {
     this.log = opts.log ?? ((l) => console.error(l));
     this.alive = opts.alive ?? pidAlive;
     this.maxArchive = opts.maxArchive ?? MAX_ARCHIVE;
+    this.startWaitMs = opts.startWaitMs ?? START_WAIT_MS;
   }
 
   // Deletes the machines a dead runner left behind. A job's machine is
@@ -237,17 +293,23 @@ export class LimaSandboxes implements Sandboxes {
     const yaml = renderTemplate(template, pathToFileURL(this.image).href);
     const dir = join(this.home, ".factory", "lima");
     await mkdir(dir, { recursive: true });
-    const file = join(dir, `instance-${name}.yaml`);
-    await writeFile(file, yaml);
-    const started = Date.now();
+    const started = Date.now(); // startupMs counts the wait for the turn
+    const endTurn = await this.startTurn(signal);
     try {
-      await this.must([this.limactl, "create", "--name", name, file], 600_000, "create", signal);
-      await this.must([this.limactl, "start", name], 900_000, "start", signal);
-    } catch (e) {
-      await this.delete(name);
-      throw e;
+      const file = join(dir, `instance-${name}.yaml`);
+      await writeFile(file, yaml);
+      try {
+        await this.must(name, [this.limactl, "create", "--name", name, file], 600_000, "create", signal);
+        await this.must(name, [this.limactl, "start", name], 900_000, "start", signal);
+      } catch (e) {
+        // Inside the turn: a machine being removed is not left running beside the next start.
+        await this.delete(name);
+        throw e;
+      } finally {
+        await rm(file, { force: true });
+      }
     } finally {
-      await rm(file, { force: true });
+      endTurn();
     }
     const sandbox = new LimaSandbox(name, {
       limactl: this.limactl,
@@ -275,6 +337,58 @@ export class LimaSandboxes implements Sandboxes {
       signal?.removeEventListener("abort", kill);
     }
     return sandbox;
+  }
+
+  // One machine created and started at a time per account home: two runners
+  // on one Mac that start at once have failed each other's start (T177). The
+  // turn is an SQLite write lock on a file, which the OS lets go when the
+  // process ends however it ends, so there is no stale lock to judge and no
+  // pid to trust; a runner killed mid-start frees its turn at once, and its
+  // machine is reclaim()'s. Runners of two macOS users do not wait for each
+  // other. No `timeout` on the database: a busy lock answers at once, as a
+  // wait inside SQLite would block the event loop and its heartbeats. The
+  // lock never stops a job: past START_WAIT_MS, or on any error but busy,
+  // the start goes ahead without a turn. Returns the turn's end.
+  private async startTurn(signal?: AbortSignal): Promise<() => void> {
+    const ended = () => new Error("the sandbox's start was ended");
+    if (signal?.aborted) throw ended();
+    const none = () => {};
+    let db: DatabaseSync | null = null;
+    let held = false;
+    const close = () => {
+      try {
+        db?.close();
+      } catch {
+        // already closed, or never opened: nothing to give up
+      }
+    };
+    try {
+      db = new DatabaseSync(join(this.home, ".factory", "lima", "start.lock"));
+      const deadline = Date.now() + this.startWaitMs;
+      const forever = new AbortController().signal;
+      for (;;) {
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          held = true;
+          return close;
+        } catch (e) {
+          if ((e as { errcode?: unknown }).errcode !== 5) throw e;
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          this.log(`lima: no turn to start a machine after ${this.startWaitMs} ms; starting without one`);
+          return none;
+        }
+        await sleep(Math.min(START_RETRY_MS, left), signal ?? forever);
+        if (signal?.aborted) throw ended();
+      }
+    } catch (e) {
+      if (signal?.aborted) throw ended();
+      this.log(`lima: the start lock failed (${(e as Error).message}); starting without a turn`);
+      return none;
+    } finally {
+      if (!held) close();
+    }
   }
 
   // True when the machine is gone. Lima tracks an instance by its
@@ -312,8 +426,21 @@ export class LimaSandboxes implements Sandboxes {
     return (await this.instances())?.includes(name) ?? true;
   }
 
-  private async must(argv: readonly string[], timeoutMs: number, what: string, signal?: AbortSignal): Promise<void> {
-    const r = await this.run(argv, { timeoutMs, ...(signal === undefined ? {} : { signal }) });
+  // limactl's own last error line goes to the log only: the thrown text is
+  // what the job's report and the server recognise.
+  private async must(name: string, argv: readonly string[], timeoutMs: number, what: string, signal?: AbortSignal): Promise<void> {
+    const stderrFile = join(this.home, ".factory", "lima", `limactl-${name}.err`);
+    let r: CmdResult;
+    try {
+      r = await this.run(argv, { timeoutMs, stderrFile, ...(signal === undefined ? {} : { signal }) });
+      if (r.code !== 0) {
+        const text = await readTail(stderrFile);
+        const line = text === null ? null : limactlErrorLine(text);
+        if (line !== null) this.log(`lima: limactl ${what}: ${line}`);
+      }
+    } finally {
+      await rm(stderrFile, { force: true }).catch(() => {});
+    }
     if (r.code !== 0) throw new Error(`limactl ${what} failed (exit ${r.code})`);
   }
 }
