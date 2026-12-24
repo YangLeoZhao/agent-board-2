@@ -31,6 +31,8 @@ export const GUEST_WORK = "/home/agent/work";
 export const GUEST_JOB = "/home/agent/job";
 export const GUEST_HOME = "/home/agent/home";
 export const GUEST_PATH = "/usr/local/bin:/usr/bin:/bin";
+// Where runner/lima/provision-image.sh installs the model checker.
+export const GUEST_TLA2TOOLS = "/opt/tla/tla2tools.jar";
 
 const LIMA_DIR = fileURLToPath(new URL("./lima/", import.meta.url));
 
@@ -318,6 +320,7 @@ export class LimaSandbox implements Sandbox {
   readonly job = GUEST_JOB;
   readonly home = GUEST_HOME;
   readonly path = GUEST_PATH;
+  readonly env = { TLA2TOOLS: GUEST_TLA2TOOLS };
   readonly startupMs: number; // create to ready: counts inside the job's limit
   private readonly name: string;
   private readonly deps: LimaDeps;

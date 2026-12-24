@@ -902,9 +902,11 @@ describe("what the agent sees", () => {
     const seen = listing(w);
     expect(seen.tree).toEqual([".claude/", ".claude/commands/", ".claude/commands/x.md", "CLAUDE.md", "README.md", "src/", "src/a.ts", "sub/", "sub/CLAUDE.md"]);
     expect(seen.job).toEqual(["context.json", "ticket.md"]);
+    // In the VM, also where its image keeps the model checker.
     expect(asPassed(seen.env)).toEqual([
       "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "LANG", "PATH", "TERM",
+      ...(LIMA ? ["TLA2TOOLS"] : []),
     ]);
   }, T);
 
