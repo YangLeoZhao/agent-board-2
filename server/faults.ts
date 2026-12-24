@@ -107,8 +107,15 @@ const doctorSaid = (t: TicketRow, v: Tables): string | null => {
   return why === "veto" ? "vetoed" : why === "timeout" ? "timed-out" : why === "door-closed" ? "door-shut" : null;
 };
 
-// What keeps the door from any step now (core/step.ts systemic), in the order the owner would look.
-const holding = (f: FactoryRow): string => (f.door !== "open" ? "door-shut" : f.halted ? "halted" : f.baseline === "red" ? "main-red" : "builds-failing");
+// What keeps the door from any step now (core/step.ts systemic), in the order the owner would look. Null when it is only
+// the owner's own halt: every deploy halts the factory, and he knows of it, as the `halted` alert has it.
+const holding = (v: Tables): string | null => {
+  const f = v.factory;
+  if (f.door !== "open") return "door-shut";
+  if (f.halted && f.halt_reason !== "owner") return "halted";
+  if (f.baseline === "red") return "main-red";
+  return v.faults.some((x) => x.class === "builds-failing" && x.resolved_seq === null) ? "builds-failing" : null;
+};
 
 export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   parked: {
@@ -282,14 +289,18 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   },
   // Raised by `step` with the event that caused it (#406): the breaker shut the doctor's door, which only the
   // owner opens again; or a merged fix closed a ticket in its owner's place, which he should know of.
-  // Raised by the sweep: a step that is due is held, once per hold. Its ticket's own alert may be long acknowledged.
+  // Raised by the sweep: a step that is due is held, once for each cause of the hold, so that what it tells the owner
+  // to do is never what he has done. Its ticket's own alert may be long acknowledged.
   doctor: {
-    raise: (v) => (v.held ?? []).map((x) => ({
-      subject: `P${x.id}`,
-      detail: { reason: "held", cause: holding(v.factory), proposal: x.id, ticket: x.parent, ...(x.ticket === null ? {} : { fix: x.ticket }) },
-    })),
+    raise: (v) => {
+      const cause = holding(v);
+      return cause === null ? [] : (v.held ?? []).map((x) => ({
+        subject: `P${x.id}`,
+        detail: { reason: "held", cause, proposal: x.id, ticket: x.parent, ...(x.ticket === null ? {} : { fix: x.ticket }) },
+      }));
+    },
     ended: (f, v) => {
-      if (f.detail.reason === "held") return !(v.held ?? []).some((x) => `P${x.id}` === f.subject);
+      if (f.detail.reason === "held") return f.detail.cause !== holding(v) || !(v.held ?? []).some((x) => `P${x.id}` === f.subject);
       return f.detail.reason === "breaker" ? v.factory.door !== "breaker" : f.acked_seq !== null;
     },
   },
@@ -321,7 +332,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
       "nothing more is tried for this park. Read it with `scripts/factory get proposals`.";
   }
   if (f.class === "parked" && f.detail.parent !== undefined) {
-    return `${t("ticket")} is the doctor's fix for ${t("parent")}, which stays parked: no other fix is tried for it until ${t("ticket")} merges or is archived.`;
+    return `${t("ticket")} is the doctor's fix for ${t("parent")}: no other fix is tried for ${t("parent")} until ${t("ticket")} merges or is archived.`;
   }
   if (f.class === "doctor" && f.detail.reason === "held") {
     const why = { "door-shut": "the doctor's door is shut (`scripts/factory door open`)", halted: "the factory is halted (`scripts/factory resume`)", "main-red": "main is red", "builds-failing": "a `builds-failing` alert is open" };
