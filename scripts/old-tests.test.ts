@@ -521,6 +521,36 @@ writeFileSync(new URL("../node_modules/${name}", import.meta.url), "x");
     }
   }, 60_000);
 
+  // .bin and each @scope are directories of the worktree's own, so neither a file added to them nor
+  // an npm install there reaches the checkout's; other dot entries are left out.
+  test("a test that adds to and removes from .bin, an @scope and a dot entry leaves the checkout's node_modules as it was", () => {
+    const changes = TEST_A(1, `import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+const modules = new URL("../node_modules/", import.meta.url);
+mkdirSync(new URL(".dot/", modules), { recursive: true });
+for (const d of [".dot", ".bin", "@own"]) writeFileSync(new URL(\`\${d}/added\`, modules), "x");
+rmSync(new URL("@own/pkg", modules), { recursive: true });
+`);
+    const repo = makeScratchRepo({ "src/a.test.ts": changes });
+    writeFileSync(join(repo, "src", "a.test.ts"), changes + "// changed\n");
+    commit(repo, "comment");
+    const modules = join(repo, "node_modules");
+    rmSync(modules);
+    mkdirSync(join(modules, ".bin"), { recursive: true });
+    mkdirSync(join(modules, ".dot"));
+    mkdirSync(join(modules, "@own", "pkg"), { recursive: true });
+    writeFileSync(join(modules, "@own", "pkg", "index.js"), "export {};\n");
+    symlinkSync(join(ROOT, "node_modules", ".bin", "vitest"), join(modules, ".bin", "vitest"));
+    symlinkSync(join(ROOT, "node_modules", "vitest"), join(modules, "vitest"));
+    const tmp = tempDir("old-tests-tmp-");
+    const r = spawnSync("node", ["scripts/old-tests.ts", "main"], { cwd: repo, encoding: "utf8", env: { ...GIT_ENV, TMPDIR: tmp } });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("1 old versions to run");
+    for (const d of ["", ".dot", ".bin", "@own"]) expect(existsSync(join(modules, d, "added"))).toBe(false);
+    expect(existsSync(join(modules, "@own", "pkg", "index.js"))).toBe(true);
+    expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(readdirSync(tmp)).toEqual([]);
+  }, 60_000);
+
   test("a worktree of a run still alive is left alone", () => {
     const repo = makeScratchRepo();
     const dir = join(realpathSync(tempDir("old-tests-tmp-")), `old-tests-${process.pid}-abcdef`, "old");
@@ -532,6 +562,110 @@ writeFileSync(new URL("../node_modules/${name}", import.meta.url), "x");
       expect(existsSync(join(dir, "src", "a.ts"))).toBe(true);
     } finally {
       git(repo, "worktree", "remove", "--force", "--force", dir);
+    }
+  }, 60_000);
+
+  test("a worktree of a dead run the next one runs inside is left alone", () => {
+    const repo = makeScratchRepo();
+    const dead = spawnSync("true").pid!;
+    const dir = join(realpathSync(tempDir("old-tests-tmp-")), `old-tests-${dead}-abcdef`, "old");
+    git(repo, "worktree", "add", "-q", "--detach", dir, "HEAD");
+    try {
+      const r = spawnSync("node", [join(repo, "scripts", "old-tests.ts"), "main"], { cwd: dir, encoding: "utf8", env: { ...GIT_ENV, TMPDIR: tempDir("old-tests-tmp-") } });
+      expect(r.status).toBe(0);
+      expect(git(repo, "worktree", "list", "--porcelain")).toContain(`worktree ${dir}\n`);
+      expect(existsSync(join(dir, "src", "a.ts"))).toBe(true);
+    } finally {
+      git(repo, "worktree", "remove", "--force", "--force", dir);
+    }
+  }, 60_000);
+
+  test("the directories of two dead runs are both removed by one run", () => {
+    const repo = makeScratchRepo();
+    const dead = spawnSync("true").pid!;
+    const base = realpathSync(tempDir("old-tests-tmp-"));
+    const dirs = ["aaaaaa", "bbbbbb"].map((s) => join(base, `old-tests-${dead}-${s}`, "old"));
+    for (const d of dirs) git(repo, "worktree", "add", "-q", "--detach", d, "HEAD");
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    for (const d of dirs) expect(existsSync(dirname(d))).toBe(false);
+  }, 60_000);
+
+  test("worktrees not named as a dead run's are left alone", () => {
+    const repo = makeScratchRepo();
+    const dead = spawnSync("true").pid!;
+    const base = realpathSync(tempDir("old-tests-tmp-"));
+    // Asking about the first id fails, but not with ESRCH.
+    const dirs = ["old-tests-99999999999-abcdef", `old-tests-${dead}-abcdef-mine`, `my-${dead}-abcdef`].map((n) => join(base, n, "old"));
+    for (const d of dirs) git(repo, "worktree", "add", "-q", "--detach", d, "HEAD");
+    try {
+      const r = spawnSync("node", ["scripts/old-tests.ts", "main"], { cwd: repo, encoding: "utf8", env: { ...GIT_ENV, TMPDIR: tempDir("old-tests-tmp-") } });
+      expect(r.status).toBe(0);
+      const list = git(repo, "worktree", "list", "--porcelain");
+      for (const d of dirs) {
+        expect(list).toContain(`worktree ${d}\n`);
+        expect(existsSync(join(d, "src", "a.ts"))).toBe(true);
+      }
+    } finally {
+      for (const d of dirs) git(repo, "worktree", "remove", "--force", "--force", d);
+    }
+  }, 60_000);
+
+  test("a vitest a dead run recorded is not ended when its start time differs", async () => {
+    const repo = makeScratchRepo();
+    const dead = spawnSync("true").pid!;
+    const dir = join(realpathSync(tempDir("old-tests-tmp-")), `old-tests-${dead}-abcdef`);
+    git(repo, "worktree", "add", "-q", "--detach", join(dir, "old"), "HEAD");
+    const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    let exited = false;
+    other.on("exit", () => { exited = true; });
+    try {
+      writeFileSync(join(dir, "vitest.json"), JSON.stringify({ pid: other.pid, start: "Mon Jan  1 00:00:00 2001" }));
+      const r = run(repo);
+      expect(r.status).toBe(0);
+      expect(existsSync(dir)).toBe(false);
+      await new Promise((done) => setTimeout(done, 200));
+      expect(exited).toBe(false);
+    } finally {
+      other.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  test("a run killed by SIGKILL: the next one ends the vitest it left", async () => {
+    const outside = tempDir("old-tests-mark-");
+    const pidFile = join(outside, "pid");
+    const mark = join(outside, "n");
+    const repo = makeScratchRepo({
+      "src/a.test.ts": `import { existsSync, writeFileSync } from "node:fs";
+import { test } from "vitest";
+test("writes", async () => {
+  if (existsSync(${JSON.stringify(pidFile)})) return;
+  writeFileSync(${JSON.stringify(pidFile)}, String(process.ppid));
+  let n = 0;
+  setInterval(() => writeFileSync(${JSON.stringify(mark)}, String(++n)), 50);
+  await new Promise((r) => setTimeout(r, 60_000));
+}, 120_000);
+`,
+    });
+    rmSync(join(repo, "src", "a.test.ts"));
+    commit(repo, "drop the test");
+    const tmp = tempDir("old-tests-tmp-");
+    const child = spawn("node", ["scripts/old-tests.ts", "main"], { cwd: repo, stdio: "ignore", env: { ...GIT_ENV, TMPDIR: tmp } });
+    const exited = new Promise<unknown>((done) => child.on("exit", done));
+    try {
+      for (let i = 0; i < 300 && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(existsSync(mark)).toBe(true);
+      child.kill("SIGKILL");
+      await exited;
+      const r = run(repo);
+      expect(r.status).toBe(0);
+      expect(readdirSync(tmp)).toEqual([]);
+      const n = readFileSync(mark, "utf8");
+      await new Promise((r) => setTimeout(r, 500));
+      expect(readFileSync(mark, "utf8")).toBe(n);
+    } finally {
+      child.kill("SIGKILL");
+      if (existsSync(pidFile)) try { process.kill(-Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
     }
   }, 60_000);
 
