@@ -5,8 +5,9 @@
 // The state is the spec's variables less the model-only ones: the counters
 // that bound TLC's search, and the ghost `breach`. `approvalNo` is `nApprove`,
 // unbounded here. `maxWork` and `maxEnv` are the spec's MaxWork and MaxEnv.
-// StrictBase, PinnedMerge and HaltGates are TRUE: the guards that read them
-// are written for that case.
+// StrictBase, PinnedMerge, HaltGates and RetryGuard are TRUE: the guards that
+// read them are written for that case. Init is the spec's idle initial state and
+// Born its other one, for a ticket created already approved.
 import type { CiState, JobKind, Phase, PrState } from "./types.ts";
 
 // `mrec` with `set` TRUE; NoRec is null.
@@ -72,6 +73,10 @@ export function Init(maxWork: number, maxEnv: number): TicketState {
   };
 }
 
+export function Born(maxWork: number, maxEnv: number): TicketState {
+  return { ...Init(maxWork, maxEnv), approved: true, specOk: true, ...StartJob("build") };
+}
+
 // ---------------------------------------------------------------- helpers
 
 function StartJob(k: JobKind): Upd {
@@ -106,6 +111,16 @@ function Hold(s: TicketState): Upd {
   return EndJob(s.phase === "idle" || s.phase === "parked" ? s.phase : "hold");
 }
 
+function Restart(s: TicketState): Upd {
+  return {
+    work: 0, envs: 0, revOk: false,
+    ...StartJob("build"),
+    ...(s.pr === "closed"
+      ? { pr: "none", ci: "none", ciRetried: false, upToDate: true, ownerLane: false, ownerOk: false, pinned: false }
+      : {}),
+  };
+}
+
 const Current = (s: TicketState): boolean => s.approved && s.specOk;
 const OwnerDone = (s: TicketState): boolean => !s.ownerLane || s.ownerOk;
 const MergeAllowed = (s: TicketState): boolean => s.pr === "open" && s.pinned && s.upToDate;
@@ -114,16 +129,7 @@ const MergeAllowed = (s: TicketState): boolean => s.pr === "open" && s.pinned &&
 
 export function Approve(s: TicketState): TicketState | null {
   if (!(s.phase === "idle" || s.phase === "hold" || s.phase === "parked")) return null;
-  return {
-    ...s,
-    approvalNo: s.approvalNo + 1,
-    approved: true, specOk: true,
-    work: 0, envs: 0, revOk: false,
-    ...StartJob("build"),
-    ...(s.pr === "closed"
-      ? { pr: "none", ci: "none", ciRetried: false, upToDate: true, ownerLane: false, ownerOk: false, pinned: false }
-      : {}),
-  };
+  return { ...s, approvalNo: s.approvalNo + 1, approved: true, specOk: true, ...Restart(s) };
 }
 
 export function Edit(s: TicketState): TicketState | null {
@@ -307,6 +313,11 @@ export function RequestMerge(s: TicketState): TicketState | null {
   if (!(s.phase === "merge" && s.pr === "open" && s.ci === "pass" && s.revOk && s.upToDate && OwnerDone(s) && !s.halted))
     return null;
   return { ...s, pinned: true, ...Go("merging", true) };
+}
+
+export function MachineRetry(s: TicketState): TicketState | null {
+  if (!(s.phase === "parked" && Current(s) && !s.halted)) return null;
+  return { ...s, ...Restart(s) };
 }
 
 export function PrClosed(s: TicketState): TicketState | null {
