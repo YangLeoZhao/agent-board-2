@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { WINDOW_MS } from "../../core/door.ts";
 import type { AlertPort, Clock } from "../../core/ports.ts";
 import { initial } from "../../core/test/fixture.ts";
 import type {
@@ -13,13 +14,15 @@ import { ALARM_MS, Factory } from "../do.ts";
 import { signWebhook } from "../github/webhook.ts";
 import { owner, type OwnerAuth } from "../owner.ts";
 import { webhook as deliver } from "../prod/webhook.ts";
+import { DoorApi } from "../door-api.ts";
 import { RunnerApi } from "../runner-api.ts";
 import { type Sql, type SqlRow, type SqlValue } from "../sql.ts";
-import { byId, factoryRow, type Env } from "../store.ts";
+import { LIVE_FIX, byId, factoryRow, type Env } from "../store.ts";
 import {
   cachedSql, checkEnd, checkStep, fail, countTicketActions, emptyActionCounts, InvariantTracker,
   missingTicketActions, RebuildChecker, REST_PHASES, SnapshotChecker, unalerted, type TicketAction,
 } from "./check.ts";
+import { SimDoor } from "./door.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
@@ -126,6 +129,10 @@ export interface SimOptions {
   // #303: every ticket's first PR opens conflicting with main, and gets no CI run. No chaos unless `steps` asks for
   // it: no ticket may end with that conflict unanswered (ConflictAnswered).
   conflictAtOpen?: boolean | undefined;
+  // #406: the doctor and the checkers act, and the door is open. By default in one seed of four of a plain run: the rest
+  // run as the factory ships, with no such key, and their random sequence is the one they had before the door, which
+  // some rare actions need (CiAgain fires in one seed of 1,000).
+  door?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
 }
 
@@ -222,6 +229,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   // A broken factory needs a longer chaos for tickets to run out of build attempts in a row and be polled for after.
   const brokenBuilds = opts.brokenBuilds ?? false;
   const conflictAtOpen = opts.conflictAtOpen ?? false;
+  const withDoor = opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2);
   const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
@@ -238,6 +246,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const asked = new Set<number>(); // PRs a webhook asked the factory to read, until it does
   let webhookReads = 0;
   let runnerApi!: RunnerApi;
+  let doorApi!: DoorApi;
 
   const isHalted = (): boolean => {
     try {
@@ -284,6 +293,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     );
     await factory.start();
     runnerApi = new RunnerApi(factory);
+    doorApi = new DoorApi(factory);
   };
 
   let restarts = 0;
@@ -361,6 +371,25 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   await registerRunner("r1");
   await registerRunner("r2");
   for (const r of runners) r.broken = brokenBuilds;
+
+  // The doctor, the outside checker, and the two runners as the required ones (door.ts).
+  let door: SimDoor | null = null;
+  const switchDoor = (open: boolean) => ownerCmd("POST", "/factory/door", { open });
+  if (withDoor) {
+    const key = async (name: string, can: string) => {
+      const credential = `cred-${seed}-${name}`;
+      const r = await ownerCmd("POST", "/runners", { name, token_hash: createHash("sha256").update(credential).digest("hex"), can: [can] });
+      return { id: r.data.runner as RunnerId, credential, required: false };
+    };
+    door = new SimDoor(seed, await key("doctor", "propose"), [...runners.map((r) => ({ id: r.id, credential: r.credential, required: true })), await key("outside", "check")], () => clock.now());
+    await switchDoor(true);
+    for (const r of runners) r.doomed = 1; // the first ticket: a real reason to call the doctor
+  }
+  const checkDoor = (step: number): void => {
+    if (door === null) return;
+    if (door.violations.length > 0) fail(seed, step, "DoorAnswer", door.violations[0]!);
+    if (rawDb.exec("SELECT 1 FROM proposals JOIN tickets ON tickets.id = proposals.ticket WHERE parent = 1 AND phase = 'merged'").length > 0) for (const r of runners) r.doomed = null;
+  };
 
   const observePr = github.observePr.bind(github);
   github.observePr = (n: number) => (asked.delete(n), observePr(n));
@@ -723,8 +752,14 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       }
     }
 
+    if (door !== null) {
+      const open = factoryRow(rawDb).door === "open";
+      if (await door.act(doorApi, open)) await switchDoor(!open);
+    }
+
     for (const r of runners) if (r.violations.length > 0) fail(seed, step, "NoStaleAccept", r.violations[0]!);
-    checkStep(seed, step, rawDb, github, tracker, alerts.sent);
+    checkDoor(step);
+    checkStep(seed, step, rawDb, github, tracker, alerts.sent, door);
     if (opts.onStep !== undefined) {
       await opts.onStep(step, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
     }
@@ -748,9 +783,12 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     return tickets.every((t) => REST_PHASES.has(t.phase)) && !pendingEffects;
   };
   // At rest also every failure has its fault and every open fault its alert (check.ts unalerted).
-  const allAtRest = (): boolean => settled() && unalerted(rawDb, alerts.sent) === null;
+  // With a doctor, its last look found nothing to propose, and the door owes no proposal a step.
+  let doctorDone = door === null;
+  const allAtRest = (): boolean => doctorDone && settled() && unalerted(rawDb, alerts.sent) === null;
 
   let drainEditInjected = false;
+  let drainParentInjected = false;
   for (let d = 1; d <= maxDrainSteps && !allAtRest(); d++) {
     at.step = chaosSteps + d;
     if (github.mainCi !== "pass") github.setMainCi("pass");
@@ -760,6 +798,23 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     for (const f of Object.values(byId<FaultRow>(rawDb, "faults", "class IN ('token-leak', 'builds-failing') AND acked_seq IS NULL"))) {
       const res = await ownerCmd("POST", `/faults/${f.id}/ack`, {});
       if (res.status === 200 && typeof f.detail.runner === "number") pendingPostAck.add(f.detail.runner);
+    }
+
+    let checking = false;
+    if (door !== null) {
+      if (factoryRow(rawDb).door !== "open") await switchDoor(true);
+      const asked = door.asked.size;
+      const free = await door.drain(doorApi);
+      checkDoor(at.step);
+      const live = rawDb.exec(`SELECT state FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`);
+      checking = live.some((x) => x.state === "open");
+      // Once at most: the owner approves the parent again while its fix is built, and it parks before the fix is done.
+      const building = rawDb.exec("SELECT p.spec_hash FROM proposals JOIN tickets f ON f.id = proposals.ticket JOIN tickets p ON p.id = parent WHERE parent = 1 AND f.phase = 'build' AND p.phase = 'parked' AND p.archived = 0")[0];
+      if (building !== undefined && !drainParentInjected && door.chance(0.4)) {
+        drainParentInjected = true;
+        await ownerCmd("POST", "/tickets/1/approve", { spec_hash: building.spec_hash });
+      }
+      doctorDone = free && door.asked.size === asked && live.length === 0;
     }
 
     // F4: once per seed, edit-and-re-approve a reviewed ticket with an open PR (design §6.7)
@@ -809,6 +864,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     const orphaned = leased.some((j) => !runners.some((r) => r.active?.job === j.id));
     if (orphaned) {
       clock.advance((env.config.timers.lease_ttl_s + 5) * 1000);
+    } else if (checking && settled()) {
+      clock.advance(WINDOW_MS); // nothing else to wait for
+      // Now and then halted as the window closes: the machine starts nothing until the resume, at the next step.
+      if (door!.chance(0.3)) await ownerCmd("POST", "/factory/halt", { note: "sim halt as a window closes" });
     } else if (nextAlarm !== null && nextAlarm > clock.now()) {
       clock.advance(nextAlarm - clock.now());
     } else {
@@ -816,7 +875,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     }
     await runAlarm();
     for (const r of runners) if (r.violations.length > 0) fail(seed, chaosSteps + d, "NoStaleAccept", r.violations[0]!);
-    checkStep(seed, chaosSteps + d, rawDb, github, tracker, alerts.sent);
+    checkStep(seed, chaosSteps + d, rawDb, github, tracker, alerts.sent, door);
   }
 
   // Reaching the drain's bound is not settling.

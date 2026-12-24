@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
@@ -98,7 +98,7 @@ describe("checkAggregate", () => {
   };
   const validChunk = () => {
     const actions: Record<string, number> = {};
-    for (const a of TICKET_ACTIONS) actions[a] = 1;
+    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS]) actions[a] = 1;
     return {
       seeds: 250,
       webhookReads: 1,

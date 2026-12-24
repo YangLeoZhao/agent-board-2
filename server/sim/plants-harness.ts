@@ -153,6 +153,19 @@ export const PLANTS: readonly Plant[] = [
     ["server/sim/world.ts", [["const conflictAtOpen = opts.conflictAtOpen ?? false;", "const conflictAtOpen = opts.conflictAtOpen ?? true;"]]]],
   ["an update after a CI error not charged when its diff changed", "core/step.ts",
     [['lagging || (may && e.payload.outcome === "updated" && t.ci === "error")', "lagging"]], /^ErrorCharged: .*OtherPush/, 175, 9],
+  // #406: the doctor's door, in the seeds with a doctor. Each also removes the store's own guard behind the rule.
+  ["a fix approved on an outside checker's pass", "core/door.ts",
+    [["return at(s.passes, c).filter((who) => k.req.includes(who) && !s.off.includes(who)).length >= k.passes;", "return at(s.passes, c).length >= k.passes;"]],
+    /^DoorPasses/, 120, 2,
+    ["server/store.ts", [[' && x.after.runners[r]?.enabled && x.after.runners[r].can.includes("review")', ""]]]],
+  ["a fix started while halted", "core/step.ts",
+    [["v.factory.halted || v.factory.main_red ||", "v.factory.main_red ||"], ["T.Born(max_work, max_env, c.factory.halted)", "T.Born(max_work, max_env, false)"]],
+    /^HaltGates: .* started work by the machine/, 200, 38,
+    ["server/store.ts", [[' || door !== "open" || halted;', ' || door !== "open";']]]],
+  ["a second fix while one is unfinished", "core/door.ts",
+    [["if (k.tickets.some((c) => at(s.parent, c) === p && UNFINISHED.has(at(s.phase, c)))) return \"unfinished-fix\";", "void UNFINISHED;"]],
+    /^OneLiveFix/, 110, 18,
+    ["server/schema.sql", [["CREATE UNIQUE INDEX live_fix", "CREATE INDEX live_fix"]]]],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());

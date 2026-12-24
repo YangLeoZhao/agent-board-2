@@ -36,7 +36,7 @@ export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "eff
 
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
-  factory: ["halted"],
+  factory: ["halted", "main_red"],
   tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned", "hard"],
   jobs: [],
   runners: ["enabled", "limited"],
@@ -277,14 +277,14 @@ export const INVARIANTS: readonly Invariant[] = [
   (j) => j.ticket_id)],
   ["MergedStays", (x) => find(x.tickets, (t) => x.before.tickets[t.id]?.phase === "merged" && t.phase !== "merged", (t) => t.id)],
   // The owner's rule for the door (#406), read from the rows alone: a ticket is born at work only from a proposal of
-  // the same words, for a ticket of the owner's, with two passes from different runners that may review, neither
+  // the same words, for a ticket of the owner's, with two passes from different runners enabled and able to review, neither
   // the proposer, no veto, and its window closed; the door open and the factory running.
   ["DoorApproval", (x) => find(x.tickets, (t) => {
     if (x.before.tickets[t.id] !== undefined || t.phase === "idle") return false;
     const ps = Object.values(x.after.proposals);
     const p = ps.find((q) => q.ticket === t.id);
     if (p === undefined || p.title !== t.title || p.body !== t.body || ps.some((q) => q.ticket === p.parent)) return true;
-    const passes = new Set(p.answers.map((a) => a.runner).filter((r) => r !== p.proposer && x.after.runners[r]?.can.includes("review")));
+    const passes = new Set(p.answers.map((a) => a.runner).filter((r) => r !== p.proposer && x.after.runners[r]?.enabled && x.after.runners[r].can.includes("review")));
     const { door, halted } = x.before.factory;
     return passes.size < PASSES || p.answers.some((a) => QUESTIONS.some((q) => a[q] !== true)) || x.ts - p.proposed_at < WINDOW_MS || door !== "open" || halted;
   }, (t) => t.id)],
@@ -570,7 +570,7 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
-      door: "owner", door_streak: 0, // shut until the owner opens it
+      door: "owner", door_streak: 0, main_red: false, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {

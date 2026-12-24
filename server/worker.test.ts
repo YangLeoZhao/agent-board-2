@@ -170,3 +170,23 @@ test("the owner's page at /board is public, and its policy names the hashes of t
     `style-src 'sha256-${hash(style)}'`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "require-trusted-types-for 'script'",
   ].join("; "));
 });
+
+test("the doctor's and the checkers' keys reach their own door through the Worker, and no other (#406)", async () => {
+  const key = { doctor: "doctor-test-credential", outside: "outside-test-credential" };
+  for (const [name, can] of [["doctor", "propose"], ["outside", "check"]] as const) {
+    const token_hash = createHash("sha256").update(key[name]).digest("hex");
+    expect((await owner("POST", "/runners", { name, token_hash, can: [can] }, `k-register-${name}`)).status).toBe(200);
+  }
+  const as = (token: string) => ({ authorization: `Bearer ${token}`, "idempotency-key": "k-door" });
+  const calls = [["GET", "/doctor/parked"], ["POST", "/doctor/proposals", { parent: 1, park: 1, title: "t", body: "b", then: "retry" }],
+    ["GET", "/checker/proposals"], ["POST", "/checker/proposals/1/answer", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" }]] as const;
+  const statuses = async (token: string) => Promise.all(calls.map(async ([method, path, body]) => (await send(method, path, as(token), body)).status));
+  expect(await statuses(key.doctor)).toEqual([200, 409, 403, 403]); // it ships shut
+  expect(await statuses(key.outside)).toEqual([403, 403, 200, 404]);
+  expect(await statuses(RUNNER_CREDENTIAL)).toEqual([403, 403, 200, 404]);
+  expect(await statuses(OWNER_TOKEN)).toEqual([401, 401, 401, 401]);
+  expect((await send("GET", "/doctor/parked", as(key.doctor))).body.door).toEqual({ open: false, why: "door-closed", proposals_left: 3 });
+  expect((await send("GET", "/proposals", as(key.doctor))).status).toBe(401);
+  expect((await send("POST", "/factory/door", as(key.doctor), { open: true })).status).toBe(401);
+  expect((await send("POST", "/runner/lease", as(key.outside), { limited: false })).status).toBe(403);
+});

@@ -114,7 +114,7 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-        door: "owner", door_streak: 0, // it ships shut
+        door: "owner", door_streak: 0, main_red: false, // the door ships shut
       }, this.migrations);
     } else {
       migrate(db, this.schema, this.now(), this.migrations);
@@ -194,14 +194,18 @@ export class Factory {
     }
   }
 
-  // One event from outside: an owner command, a runner's message, a webhook's reading.
-  async submit(e: Incoming): Promise<Answer> {
+  // One event from outside: an owner command, a runner's message, a webhook's reading. Given as a function, it is
+  // made from the state it is applied to, after what time has made due here, with nothing in between; null makes none.
+  async submit(e: Incoming): Promise<Answer>;
+  async submit(make: () => Incoming | null): Promise<Answer | null>;
+  async submit(given: Incoming | (() => Incoming | null)): Promise<Answer | null> {
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
-    const last = e.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
-    const answer = apply(this.x.db, this.x.env, e);
-    this.acked(e, answer, last);
+    const e = typeof given === "function" ? given() : given;
+    const last = e?.kind === "FaultAcked" ? this.lastSeq() : 0; // a replayed request answers with an older event
+    const answer = e === null ? null : apply(this.x.db, this.x.env, e);
+    if (e !== null && answer !== null) this.acked(e, answer, last);
     this.trip(); // and a report may have, before a woken poll leases
     this.guard(() => this.door()); // a failure here is the next alarm's to throw: the event was taken
     this.wake();

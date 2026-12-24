@@ -21,6 +21,7 @@ CONSTANTS
     KBreak,       \* parked fixes in a row that close the door
     Cap,          \* proposals per day
     Days,         \* the cap resets, and finished ticket ids are used again
+    Disables,     \* the owner may disable a checker's key
     None,
     \* The rest are safeguards; each negative control removes one.
     Need,         \* the passes the machine asks for: Passes
@@ -60,11 +61,12 @@ VARIABLES
     systemic, \* factory halted, main red, or builds failing everywhere
     door,     \* "open", "breaker" (closed by the breaker) or "killed" (by the owner)
     streak,   \* fixes parked in a row
+    off,      \* the checkers whose keys the owner has disabled
     stale,    \* ghost: a fix was approved for, or acted on, another park
     bad       \* ghost: what forbade a machine step that happened all the same
 tick == <<origin, parent, after>>
 check == <<proposer, passes, failed, ripe>>
-glob == <<systemic, door, streak>>
+glob == <<systemic, door, streak, off>>
 ghost == <<stale, bad>>
 vars == <<phase, tick, healable, fixes, check, retries, by, chain, used, builds,
           glob, ghost>>
@@ -94,7 +96,7 @@ TypeOK ==
     /\ by \in [Tickets -> {"none", "owner", "door", "retry"}]
     /\ used \in Nat /\ builds \in Nat /\ systemic \in BOOLEAN
     /\ door \in {"open", "breaker", "killed"} /\ streak \in 0..KBreak
-    /\ stale \in BOOLEAN
+    /\ stale \in BOOLEAN /\ off \subseteq Checkers
     /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe"}
 
 Init ==
@@ -102,7 +104,7 @@ Init ==
     /\ healable = F(FALSE) /\ fixes = F({}) /\ proposer = F(None) /\ passes = F({})
     /\ failed = F(FALSE) /\ ripe = F(FALSE) /\ retries = F(0) /\ by = F("none")
     /\ chain = F(0) /\ used = 0 /\ builds = 0 /\ systemic = FALSE /\ door = "open"
-    /\ streak = 0 /\ stale = FALSE /\ bad = {}
+    /\ streak = 0 /\ off = {} /\ stale = FALSE /\ bad = {}
 
 (* ------------------------------ the owner ------------------------------- *)
 
@@ -150,10 +152,18 @@ OwnerHold(t) ==
 
 Close  == /\ door # "killed" /\ door' = "killed"
           /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                         used, builds, systemic, streak, ghost>>
+                         used, builds, systemic, streak, off, ghost>>
 Reopen == /\ door # "open" /\ door' = "open" /\ streak' = 0
           /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                         used, builds, systemic, ghost>>
+                         used, builds, systemic, off, ghost>>
+
+\* The owner no longer trusts k: it answers and proposes no more, and a pass it has
+\* given counts no more. Its "no" stands. For good: a key is never enabled again. A
+\* new key is another checker, which has given no pass.
+Disable(k) ==
+    /\ Disables /\ k \notin off /\ off' = off \cup {k}
+    /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
+                   used, builds, systemic, door, streak, ghost>>
 
 (* --------------------------- the environment ---------------------------- *)
 
@@ -168,7 +178,7 @@ Park(t, h) ==
     /\ streak' = IF by[t] = "door" THEN Min(streak + 1, KBreak) ELSE streak
     /\ door' = IF streak' = KBreak /\ by[t] = "door" /\ door = "open"
                THEN "breaker" ELSE door
-    /\ UNCHANGED <<tick, fixes, check, retries, chain, used, builds, systemic, ghost>>
+    /\ UNCHANGED <<tick, fixes, check, retries, chain, used, builds, systemic, off, ghost>>
 
 \* A merged fix clears the count, but never opens a closed door.
 Merge(t) ==
@@ -177,11 +187,11 @@ Merge(t) ==
     /\ by' = [by EXCEPT ![t] = "none"]
     /\ streak' = IF origin[t] = "doctor" THEN 0 ELSE streak
     /\ UNCHANGED <<tick, healable, fixes, check, retries, chain, used, builds,
-                   systemic, door, ghost>>
+                   systemic, door, off, ghost>>
 
 Systemic == /\ systemic' = ~systemic
             /\ UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
-                           used, builds, door, streak, ghost>>
+                           used, builds, door, streak, off, ghost>>
 
 \* A new day may come at any moment, which allows every order of proposals the
 \* code's sliding 24 hours allows, and more. Ids that no rule reads any more are
@@ -204,7 +214,7 @@ NewDay ==
 \* k may still answer. An outside checker is not waited for: after the window
 \* its answer is refused.
 MayAnswer(c, k) ==
-    /\ phase[c] = "proposed" /\ ~failed[c] /\ k \notin passes[c]
+    /\ phase[c] = "proposed" /\ ~failed[c] /\ k \notin passes[c] /\ k \notin off
     /\ OthersCheck => k # proposer[c]
     /\ k \in Opt => ~ripe[c]
 
@@ -229,7 +239,9 @@ Ripen(c) ==
     /\ UNCHANGED <<phase, tick, healable, fixes, proposer, passes, failed, retries, by,
                    chain, used, builds, glob, ghost>>
 
-Counted(c) == IF ReqOnly THEN passes[c] \cap Req ELSE passes[c]
+Counted(c) == (IF ReqOnly THEN passes[c] \cap Req ELSE passes[c]) \ off
+\* Negative control, put in Counted's place by Door.disabledpass.cfg.
+CountedOff(c) == passes[c] \cap Req
 Enough(c) == Cardinality(Counted(c)) >= Need
 
 \* The required passes did not come within the limit, which is past the window.
@@ -260,7 +272,7 @@ MayFix(p) ==
 \* q proposes c. Nothing is built. A retry is refused once p has had its one, so
 \* a fix that merges always has something to do for the park it was made for.
 Propose(p, c, a, q) ==
-    /\ MayStart /\ MayFix(p) /\ phase[c] = "none"
+    /\ MayStart /\ MayFix(p) /\ phase[c] = "none" /\ q \notin off
     /\ (a = "retry" /\ RetryOnce) => retries[p] = 0
     /\ phase' = [phase EXCEPT ![c] = "proposed"]
     /\ origin' = [origin EXCEPT ![c] = "doctor"]
@@ -277,7 +289,7 @@ EndCheck(c) ==
 
 \* The owner's rule, stated apart from the guards that keep it.
 Unready(c) ==
-    (IF Cardinality((passes[c] \cap Req) \ {proposer[c]}) >= Passes THEN {} ELSE {"unchecked"})
+    (IF Cardinality((passes[c] \cap Req) \ ({proposer[c]} \cup off)) >= Passes THEN {} ELSE {"unchecked"})
     \cup (IF failed[c] THEN {"vetoed"} ELSE {}) \cup (IF ripe[c] THEN {} ELSE {"unripe"})
 
 ApproveFix(c) ==
@@ -328,7 +340,7 @@ AfterFix(c) ==
 
 Owner   == \/ \E t \in Tickets : OwnerCreate(t) \/ OwnerApprove(t) \/ OwnerArchive(t)
                                  \/ OwnerEdit(t) \/ OwnerHold(t)
-           \/ Close \/ Reopen
+           \/ Close \/ Reopen \/ \E k \in Checkers : Disable(k)
 Settle  == \E t \in Tickets : (\E h \in BOOLEAN : Park(t, h)) \/ Merge(t)
 Checks  == \E c \in Tickets, k \in Checkers : CheckPass(c, k) \/ CheckFail(c, k)
 Clock   == \E c \in Tickets : Ripen(c) \/ Expire(c)
@@ -347,12 +359,13 @@ SpecNoClock == SafeSpec /\ WF_vars(Settle) /\ SF_vars(Machine)
 
 (* ----------------------------- invariants ------------------------------- *)
 
-\* Two passes from the factory's own runners, neither the proposer's.
+\* Two passes from the factory's own runners, neither the proposer's nor one disabled since.
 NoApprovalWithoutChecks == "unchecked" \notin bad
 NoSelfCheck == \A c \in Tickets : proposer[c] \notin passes[c]
 VetoHolds == "vetoed" \notin bad
 WindowHolds == "unripe" \notin bad
 LateAnswerRefused == \A c \in Tickets, k \in Opt : ripe[c] => ~ENABLED (CheckPass(c, k) \/ CheckFail(c, k))
+DisabledRefused == \A c \in Tickets, k \in off : ~ENABLED (CheckPass(c, k) \/ CheckFail(c, k))
 \* No proposal, approval, retry or supersede against a closed door or a fault.
 BreakerHolds == "breaker" \notin bad
 ClosedMeansClosed == "killed" \notin bad

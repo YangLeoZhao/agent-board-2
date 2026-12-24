@@ -10,7 +10,7 @@ import { sweepSeconds, type StepResult } from "../core/step.ts";
 import type { FactoryRow, Seq, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
 import type { Sql } from "./sql.ts";
-import { UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
+import { LIVE_FIX, UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
 
 // Since when the ticket's logged readings from `since` on have had no fingerprint; null if the latest has one,
 // or there is none (faults.ts wait-owner, #201). Readings are PrObserved payloads and the observations of
@@ -87,10 +87,16 @@ export class Observer {
     return t.ci_seen !== null || this.started.get(t.id) === t.head_sha;
   }
 
-  // When main is next read on its own, if it is: while a ticket is busy.
+  // When main is next read on its own, if it is: while a ticket is busy; and while the doctor's door is open and only
+  // a red main may hold it (#406), or a main that turned green with every ticket at rest would hold it for ever.
   mainDueAt(): Ts | null {
-    const busy = this.x.db.exec(`SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase IN (${[...BUSY].map((p) => `'${p}'`).join(", ")}) LIMIT 1`);
-    return busy.length > 0 ? this.mainAt : null;
+    const held = () => this.x.db.exec(`SELECT 1 FROM factory WHERE door = 'open' AND main_red = 1
+      AND (EXISTS (SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase = 'parked') OR EXISTS (SELECT 1 FROM proposals WHERE ${LIVE_FIX}))`);
+    return this.busy() || held().length > 0 ? this.mainAt : null;
+  }
+
+  private busy(): boolean {
+    return this.x.db.exec(`SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase IN (${[...BUSY].map((p) => `'${p}'`).join(", ")}) LIMIT 1`).length > 0;
   }
 
   // Main moved: read it again now, unless a reading of it is out.
@@ -147,6 +153,9 @@ export class Observer {
     this.mainAt = this.x.clock.now() + this.x.env.config.timers.sweep_active_s * 1000;
     // Main read since this one began (by a PR's reading): this reading may be of an older main.
     if (payload === null || factoryRow(this.x.db).main_seen_at !== seen) return;
+    // At rest, a main known to be red stays so until it is green, and red again must not halt a factory its owner
+    // resumed. Any other reading counts, though its last busy ticket came to rest.
+    if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).main_red) return;
     this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: null, dedup: null, kind: "MainObserved", payload });
   }
 }

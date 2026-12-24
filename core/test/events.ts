@@ -47,7 +47,13 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
   const calm = new Set(live.flatMap((x) => (x.ticket === null ? [x.parent] : [x.parent, x.ticket])));
   const keys = (can: string) => Object.values(s.runners).filter((r) => r.can.includes(can)).map((r) => r.id);
   const doctor = keys("propose")[0];
+  const enabled = (can: string) => keys(can).filter((r) => s.runners[r]!.enabled);
   if (doctor !== undefined) {
+    // The owner disables checkers, now and then while they are being waited for. No event enables one again: a new key
+    // takes its place, as another runner.
+    out.push([live.some((x) => x.state === "open") ? 0.15 : 0.02, () => run.send("RunnerDisabled", { runner: g.pick([...keys("review"), ...keys("check")]) })]);
+    const short = enabled("review").length < 3 ? ["build:factory", "review"] : enabled("check").length < 1 ? ["check"] : null;
+    if (short !== null) out.push([0.5, () => { const id = fresh(); run.send("RunnerRegistered", { name: `n${id}`, token_hash: id.padStart(64, "0"), can: short }); }]);
     if (live.some((x) => x.state === "open") && g.chance(0.06)) run.ts += g.pick([WINDOW_MS, WINDOW_MS, WINDOW_MS, LIMIT_MS]);
     if (g.chance(0.02)) run.ts += DAY_MS / 2;
     out.push([s.factory.door !== "open" ? 3 : live.some((x) => x.state === "open") ? 0.3 : 0.03, () => run.send("DoorSet", { open: s.factory.door !== "open" || g.chance(0.2) })]);
@@ -71,6 +77,8 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     }
   }
 
+  // A disabled runner's work goes to another.
+  const lessee = (r: number) => (s.runners[r]?.enabled === false ? enabled("review")[0] ?? r : r);
   for (const t of tickets) {
     const job = t.job_id === null ? null : s.jobs[t.job_id]!;
     out.push([claimed.has(t.id) ? 0.03 : ["idle", "hold", "parked"].includes(t.phase) ? 3 : 0.1, () => run.approve(t.id)]);
@@ -81,7 +89,7 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
     out.push([calm.has(t.id) && t.phase === "merged" ? 0.5 : 0.03, () => run.send("TicketArchived", { ticket: t.id })]);
     if (job?.state === "queued") {
       out.push([4, () => run.send("LeaseGranted", {
-        job: job.id, runner: 1 + g.int(3), token: g.chance(0.95) ? s.factory.next_token : s.factory.next_token + 1,
+        job: job.id, runner: lessee(1 + g.int(3)), token: g.chance(0.95) ? s.factory.next_token : s.factory.next_token + 1,
         head_at_lease: t.head_sha, main_sha: g.chance(0.95) ? s.factory.main_sha : sha(fresh()),
       })]);
     }

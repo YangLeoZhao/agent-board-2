@@ -399,12 +399,56 @@ describe("the checkers", () => {
     expect(r.check(x, 3, { note: "x".repeat(NOTE_MAX) }).rejected).toBeNull();
   });
 
-  test("a runner disabled after its pass has still passed it", () => {
+  test("a pass of a runner disabled since counts no more, and another's takes its place", () => {
     const { r, x, at } = start();
     r.check(x, 1);
     r.check(x, 2);
     r.send("RunnerDisabled", { runner: 2 });
-    expect(r.sendAt(at + WINDOW_MS, "FixStep", { proposal: x }).actions).toEqual(["Door.ApproveFix"]);
+    expect(r.sendAt(at + WINDOW_MS, "FixStep", { proposal: x })).toMatchObject(refused);
+    r.check(x, 3);
+    expect(r.step1(x).actions).toEqual(["Door.ApproveFix"]);
+  });
+
+  test("disabling a checker is a step of the door's while a proposal is being checked, and only then", () => {
+    const { r, x } = start();
+    const off = (runner: number) => r.send("RunnerDisabled", { runner });
+    expect(off(OUTSIDE).actions).toEqual(["Door.Disable"]);
+    expect(off(OUTSIDE)).toMatchObject({ rejected: null, actions: [] }); // it was
+    expect(off(DOCTOR).actions).toEqual([]); // no checker
+    expect(off(1).actions).toEqual(["Door.Disable"]);
+    r.check(x, 2, { within_ask: false });
+    r.step1(x);
+    expect(off(2).actions).toEqual([]); // nothing is being checked
+  });
+
+  test("a pass void after the limit leaves the proposal expired: held by a halt till then, it is dropped at once", () => {
+    const { r, x, at } = start();
+    r.check(x, 1);
+    r.check(x, 2);
+    r.send("Halted", { reason: "owner", note: null });
+    expect(r.sendAt(at + LIMIT_MS, "FixStep", { proposal: x })).toMatchObject(refused);
+    r.send("RunnerDisabled", { runner: 2 });
+    expect(r.step1(x).actions).toEqual(["Door.Drop"]);
+    expect(r.proposal(x)).toMatchObject({ state: "dropped", reason: "timeout" });
+  });
+
+  test("a new key for a disabled runner is another runner: it has passed nothing", () => {
+    const { r, x, at } = start();
+    r.check(x, 1);
+    r.check(x, 2);
+    r.send("RunnerDisabled", { runner: 2 });
+    r.send("RunnerRegistered", { name: "r2-again", token_hash: "f".repeat(64) });
+    expect(r.sendAt(at + WINDOW_MS, "FixStep", { proposal: x })).toMatchObject(refused);
+    r.check(x, r.state.next.runner - 1);
+    expect(r.step1(x).actions).toEqual(["Door.ApproveFix"]);
+  });
+
+  test("a veto of a runner disabled since still stands", () => {
+    const { r, x } = start();
+    for (const runner of [1, 3]) r.check(x, runner);
+    r.check(x, 2, { within_ask: false });
+    r.send("RunnerDisabled", { runner: 2 });
+    expect(r.step1(x).actions).toEqual(["Door.Drop"]);
   });
 });
 
@@ -414,7 +458,7 @@ test("only the doctor's key proposes, and the text is bounded", () => {
   const park = r.ticket(parent).phase_seq;
   const send = (over: object) => r.send("FixProposed", { runner: DOCTOR, parent, park, ...fixOf(), ...over } as never);
   for (const runner of [1, OUTSIDE]) expect(send({ runner })).toMatchObject(refused);
-  for (const bad of [{ title: "" }, { title: "a\nb" }, { title: "x".repeat(TITLE_MAX + 1) }, { body: " " }, { body: "x".repeat(BODY_MAX + 1) }, { then: "redo" }, { parent: 99 }, { runner: 99 }]) {
+  for (const bad of [{ title: "" }, { title: "a\nb" }, { title: "a\x1bb" }, { body: "a\0b" }, { title: "x".repeat(TITLE_MAX + 1) }, { body: " " }, { body: "x".repeat(BODY_MAX + 1) }, { then: "redo" }, { parent: 99 }, { runner: 99 }]) {
     expect(send(bad).rejected, JSON.stringify(bad).slice(0, 40)).toBe("invalid");
   }
   expect(send({ title: "x".repeat(TITLE_MAX), body: "x".repeat(BODY_MAX) }).rejected).toBeNull();

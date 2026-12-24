@@ -150,7 +150,8 @@ function checkBudgetEnv(before: State, r: StepResult): void {
   if (!isDeepStrictEqual(jobsParked.sort(), byTicket.sort())) fail("a job and its ticket parked with budget-env at different events", { jobsParked, byTicket, actions: r.actions });
 }
 
-// The Door state, less what no rule reads: whether a ticket not parked may heal, and all but its end of a parent
+// The Door state, less what no rule reads: whether a ticket not parked may heal, who is disabled while no proposal is
+// being checked (it is read off the rows when one is), and all but its end of a parent
 // that was archived, which the door no longer watches (its server phase may move on, from `owner`).
 function doorProj(s: D.DoorState, st: State): unknown[] {
   return Object.keys(s.phase).sort().map((t): unknown[] => {
@@ -158,7 +159,7 @@ function doorProj(s: D.DoorState, st: State): unknown[] {
     return over ? [t, "over", s.phase[t] === "superseded", s.fixes[t]] : [
       t, s.phase[t], s.origin[t], s.parent[t], s.after[t], s.phase[t] === "parked" && s.healable[t], s.fixes[t], s.proposer[t], s.passes[t], s.failed[t], s.ripe[t], s.retries[t], s.by[t],
     ];
-  }).concat([[s.used, s.systemic, s.door, s.streak]]);
+  }).concat([[s.used, s.systemic, s.door, s.streak], Object.values(s.phase).includes("proposed") ? s.off : []]);
 }
 
 function checkDoor(before: State, r: StepResult, was: Ts, ts: Ts): void {
@@ -174,6 +175,8 @@ function checkDoor(before: State, r: StepResult, was: Ts, ts: Ts): void {
   let { k, s } = doorAbstract(before, ts, made === undefined ? {} : { parent: Number(made[0]!.slice(1)), proposal: Number(made[1]!.slice(1)) });
   for (const a of r.trace) if (a.spec === "Door") s = callDoor(a.action, k, s, a.args) ?? fail(`Door.${a.action}: not enabled on the state before`, { a, s });
   const end = doorAbstract(r.state, ts).s;
+  // A pass that is void past the limit leaves the proposal expired at once: Expire is the clock's, and never recorded.
+  if (r.actions.includes("Door.Disable")) for (const x of Object.keys(end.failed)) if (end.failed[x] && !s.failed[x]) s = D.Expire(k, s, x) ?? fail(`${x}: failed, and Expire is not enabled`, s);
   // `systemic` is the factory's and the faults': the environment's to change.
   const [want, got] = [doorProj({ ...s, systemic: end.systemic }, r.state), doorProj(end, r.state)];
   if (!isDeepStrictEqual(got, want)) {
@@ -195,6 +198,7 @@ function checkRows(r: StepResult): void {
   const s = r.state;
   const f = s.factory;
   if (f.halted !== (f.halt_reason !== null)) fail("factory: halted without a reason", f);
+  if ((f.baseline === "red" && !f.main_red) || (f.baseline === "green" && f.main_red)) fail("factory: main_red is not what main's last verdict was", f);
   const ts = Object.values(s.tickets);
   if (ts.filter((t) => t.slot).length > 1) fail("two tickets hold the slot", ts.filter((t) => t.slot).map((t) => t.id));
   const open = ts.filter((t) => t.pr === "open").map((t) => t.pr_number);
@@ -243,7 +247,7 @@ const TICKET_ACTIONS = [
 ];
 const LEASE_ACTIONS = ["Lease", "Expire", "Cancel", "Deliver"];
 const DOOR_ACTIONS = [
-  "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Close", "Reopen", "Park", "Merge", "CheckPass", "CheckFail",
+  "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Close", "Reopen", "Disable", "Park", "Merge", "CheckPass", "CheckFail",
   "Propose", "ApproveFix", "Drop", "AfterFix",
 ].map((a) => `Door.${a}`);
 

@@ -26,7 +26,7 @@ export function initial(runners = 2): State {
     factory: {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: sha("m0"), main_seen_at: 0,
       baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c".repeat(64), tick_at: 0,
-      door: "owner", door_streak: 0,
+      door: "owner", door_streak: 0, main_red: false,
     },
     tickets: {},
     jobs: {},

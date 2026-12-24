@@ -1,10 +1,11 @@
 // The Worker. It serves the status page (server/page.ts); every other request goes to
 // the factory's one Durable Object, which answers
-// the runner's calls (server/runner-api.ts), GitHub's webhook (server/github/webhook.ts)
+// the runner's calls (server/runner-api.ts), the doctor's and the checkers' (server/door-api.ts), GitHub's webhook (server/github/webhook.ts)
 // and the owner's (server/owner.ts). An
 // error thrown while answering is a 500: the runner asks again, and so may the owner,
 // with the same Idempotency-Key.
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
+import { DoorApi } from "./door-api.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
 import { BindingError, bindings, readSecrets } from "./prod/bindings.ts";
@@ -27,18 +28,21 @@ export function worker<E extends { FACTORY: Namespace }>(
   class FactoryObject extends factoryObject(wire) {
     private readonly owner: OwnerAuth;
     private readonly runners: RunnerApi;
+    private readonly door: DoorApi;
     private readonly secret: () => Promise<string>;
 
     constructor(ctx: DurableState, env: E) {
       super(ctx, env);
       this.owner = auth(env);
       this.runners = new RunnerApi(this.factory);
+      this.door = new DoorApi(this.factory);
       this.secret = secret(env);
     }
 
     fetch(req: Request): Promise<Response> {
       const path = new URL(req.url).pathname;
       if (path === "/github/webhook") return this.webhook(req);
+      if (path.startsWith("/doctor/") || path.startsWith("/checker/")) return this.door.handle(req);
       return path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, this.owner, req);
     }
 

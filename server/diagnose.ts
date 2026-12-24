@@ -259,6 +259,36 @@ export function parkedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
   return failedBuildAttempts(db, ticket);
 }
 
+// Why a ticket parked, for the doctor and the checkers (#406): its failed builds by their allowlisted reasons, and for
+// any other park one fixed line. Never a review's findings or a note: those are a model's words.
+export interface FailureLine {
+  readonly job: number | null; // null: no job failed
+  readonly step: string;
+  readonly reason: string;
+}
+const PARK_LINES: Readonly<Record<string, readonly [step: string, reason: string]>> = {
+  ReviewChanges: ["review", "a review asked for changes"],
+  ReviewEnvFail: ["review", "the review gave no verdict"],
+  CiBlame: ["ci", "CI failed on the change"],
+  CiEnv: ["ci", "CI ended without judging the change"],
+  UpdateBranch: ["update", "main could not be brought into the branch"],
+  UpdateError: ["update", "main could not be brought into the branch"],
+  MergeError: ["merge", "GitHub did not carry out the merge"],
+};
+
+export function failureLines(db: Sql, ticket: TicketId): FailureLine[] {
+  const t = row<TicketRow>(db, "tickets", ticket);
+  if (t === undefined || t.phase !== "parked") return [];
+  const builds = parkedBuildAttempts(db, ticket);
+  if (builds.length > 0) return builds.map((a) => ({ job: a.job, step: a.failed_step, reason: normalizeReason(a.reason) || NO_REASON }));
+  const e = db.exec("SELECT actions, json_extract(payload, '$.job') AS job FROM events WHERE seq = ?", [t.phase_seq])[0];
+  const line = (JSON.parse((e?.actions as string | undefined) ?? "[]") as string[]).map((a) => (Object.hasOwn(PARK_LINES, a) ? PARK_LINES[a] : undefined)).findLast((l) => l !== undefined);
+  const budget = t.park_reason === "budget-work" || t.park_reason === "budget-env";
+  return !budget || line === undefined
+    ? [{ job: null, step: "park", reason: t.park_reason ?? NO_REASON }]
+    : [{ job: typeof e?.job === "number" ? e.job : null, step: line[0], reason: line[1] }];
+}
+
 // Read all failed build attempts of a ticket since its approval, or the machine's retry of it (#406), from SQLite.
 export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
   const approved = db.exec(

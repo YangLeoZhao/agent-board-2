@@ -87,7 +87,7 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // Logged as `Door.<action>`: Door shares names with the other two. Ripen, Expire and Systemic are not
 // here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
 export type DoorAction =
-  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Park" | "Merge"
+  | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Disable" | "Park" | "Merge"
   | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix";
 export type DoorArg = string | boolean;
 
@@ -303,7 +303,7 @@ export const healable = (t: TicketRow): boolean =>
 
 // The spec's `systemic`: what is wrong is not one ticket. The machine then starts nothing.
 export const systemic = (v: Pick<State, "factory" | "faults">): boolean =>
-  v.factory.halted || v.factory.baseline === "red" ||
+  v.factory.halted || v.factory.main_red ||
   Object.values(v.faults).some((f) => f.class === "builds-failing" && f.resolved_seq === null);
 
 // The server's phases as the spec's. A held ticket is at rest until its owner acts, as a parked one is; one that
@@ -326,8 +326,9 @@ export function doorAbstract(
   const ps = Object.values(v.proposals);
   const parents = [...new Set([...ps.map((x) => x.parent), ...(extra.parent === undefined ? [] : [extra.parent])])].map((id) => v.tickets[id]!);
   const isFix = new Set(ps.map((x) => x.ticket));
-  const may = (can: Capability) => Object.values(v.runners).filter((r) => r.can.includes(can)).map((r) => runnerName(r.id));
+  const may = (can: Capability, off = false) => Object.values(v.runners).filter((r) => r.can.includes(can) && !(off && r.enabled)).map((r) => runnerName(r.id));
   const req = may("review");
+  const off = [...may("review", true), ...may("check", true)].sort();
   const fn = <V>(t: (t: TicketRow) => V, x: (x: ProposalRow, fix: TicketRow | null) => V, none: V): Record<D.Ticket, V> => Object.fromEntries([
     ...parents.map((p) => [ticketName(p.id), t(p)]),
     ...ps.map((p) => [proposalName(p.id), x(p, p.state === "approved" ? v.tickets[p.ticket!]! : null)]),
@@ -357,7 +358,7 @@ export function doorAbstract(
       proposer: fn((): D.Party | null => null, (x) => (x.state === "open" ? runnerName(x.proposer) : null), null),
       passes: fn(() => [], passes, []),
       failed: fn(() => false, (x) => x.state === "open" && (x.answers.some((a) => !passed(a)) ||
-        (ts >= x.proposed_at + D.LIMIT_MS && passes(x).filter((r) => req.includes(r)).length < D.PASSES)), false),
+        (ts >= x.proposed_at + D.LIMIT_MS && passes(x).filter((r) => req.includes(r) && !off.includes(r)).length < D.PASSES)), false),
       ripe: fn(() => false, (x) => x.state === "open" && ts >= x.proposed_at + D.WINDOW_MS, false),
       retries: fn(retries, () => 0, 0),
       by: fn<D.By>((t) => (!working(t) ? "none" : retries(t) > 0 ? "retry" : "owner"),
@@ -366,6 +367,7 @@ export function doorAbstract(
       systemic: systemic(v),
       door: DOOR[v.factory.door],
       streak: v.factory.door_streak,
+      off,
     },
   };
 }
@@ -1172,6 +1174,9 @@ function apply(c: Ctx): void {
     case "RunnerRecovered": {
       const r = c.runners[e.payload.runner];
       need(r !== undefined, "invalid");
+      // It is the door's to know only while a proposal is being checked: then a pass it gave is void.
+      if (e.kind === "RunnerDisabled" && r.enabled && (r.can.includes("review") || r.can.includes("check")) && Object.values(c.proposals).some((x) => x.state === "open"))
+        need(c.doorAction("Disable", null, [runnerName(r.id)]) !== null);
       // A runner asks for work every 25 seconds: only a change of its flag is an event.
       if (e.kind !== "RunnerDisabled") need(r.limited === (e.kind === "RunnerRecovered"));
       c.runners[r.id] =
@@ -1192,8 +1197,7 @@ function apply(c: Ctx): void {
     case "FixProposed": {
       const { runner, parent, park, title, body, then } = e.payload;
       need(e.actor === `runner:${runner}`, "invalid");
-      const line = (s: unknown, max: number) => typeof s === "string" && s.trim() !== "" && s.length <= max;
-      need(line(title, D.TITLE_MAX) && !/[\r\n]/.test(title) && line(body, D.BODY_MAX) && (then === "retry" || then === "supersede"), "invalid");
+      need(D.titleOk(title) && D.bodyOk(body) && (then === "retry" || then === "supersede"), "invalid");
       const t = c.ticket(parent);
       const r = c.runners[runner];
       need(r !== undefined, "invalid");
@@ -1212,7 +1216,7 @@ function apply(c: Ctx): void {
       const x = c.proposals[proposal];
       const r = c.runners[runner];
       need(x !== undefined && r !== undefined && QUESTIONS.every((q) => typeof given[q] === "boolean"), "invalid");
-      need(typeof given.note === "string" && given.note.length <= D.NOTE_MAX, "invalid");
+      need(D.noteOk(given.note), "invalid");
       need(r.enabled && c.doorAction(passed({ runner, ...given }) ? "CheckPass" : "CheckFail", x.parent, [proposalName(x.id), runnerName(runner)]) !== null);
       c.proposals[x.id] = { ...x, answers: [...x.answers, { runner, ...given }] };
       return;
@@ -1347,7 +1351,9 @@ function apply(c: Ctx): void {
       const { main_sha, ci } = e.payload;
       const baseline = ci === "pass" ? "green" : ci === "fail" ? "red" : "unknown";
       const moved = f.main_sha !== null && main_sha !== f.main_sha;
-      c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha };
+      // For the door, a main that failed is red until it passes: `baseline` judges a ticket's CI, and pending clears it.
+      const main_red = baseline === "red" || (f.main_red && baseline !== "green");
+      c.factory = { ...f, main_sha, main_seen_at: e.ts, baseline, baseline_sha: main_sha, main_red };
       if (moved) c.staleCiReadings();
       if (baseline === "red") {
         taintPendingCi(c);
