@@ -9,7 +9,7 @@ import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
-import { dayJobs, type DayEvent, type DayJob } from "./day.ts";
+import { dayJobs, mergesByHour, type DayEvent, type DayJob } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
@@ -190,7 +190,10 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // The jobs of the last 24 hours (server/day.ts): the tickets with an event in the window, as for the metrics;
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
-function dayNow(db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } }): { window: { from: Ts; to: Ts }; jobs: DayJob[] } {
+// The same events give the merges in each of the window's 24 hours.
+function dayNow(
+  db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
+): { window: { from: Ts; to: Ts }; jobs: DayJob[]; merges_by_hour: number[] } {
   const from = now - WINDOW_MS;
   const { ids } = inWindow(db, from);
   const rows = db.exec(
@@ -203,7 +206,7 @@ function dayNow(db: Sql, now: Ts, limits: { build: { wall_s: number }; review: {
   );
   const events = rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1 }) as unknown as DayEvent);
   const wall_ms = { build: limits.build.wall_s * 1000, review: limits.review.wall_s * 1000 };
-  return { window: { from, to: now }, jobs: dayJobs(events, from, wall_ms) };
+  return { window: { from, to: now }, jobs: dayJobs(events, from, wall_ms), merges_by_hour: mergesByHour(events, from) };
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.

@@ -2,7 +2,7 @@
 // runner, times and outcome. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, expect, test } from "vitest";
 import type { BuildFailedStep, TicketId } from "../core/types.ts";
-import type { DayJob } from "./day.ts";
+import { mergesByHour, type DayEvent, type DayJob } from "./day.ts";
 import { WINDOW_MS } from "./metrics.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -15,11 +15,12 @@ beforeAll(async () => {
   auth = await ownerAuth(async () => []);
 });
 
-async function day(w: World): Promise<{ window: { from: number; to: number }; jobs: DayJob[] }> {
-  const res = await owner(w.factory, auth, new Request("http://factory/day", { headers: { authorization: `Bearer ${OWNER_TOKEN}` } }));
+async function get(w: World, path: string): Promise<unknown> {
+  const res = await owner(w.factory, auth, new Request(`http://factory${path}`, { headers: { authorization: `Bearer ${OWNER_TOKEN}` } }));
   expect(res.status).toBe(200);
-  return res.json() as never;
+  return res.json();
 }
+const day = (w: World) => get(w, "/day") as Promise<{ window: { from: number; to: number }; jobs: DayJob[]; merges_by_hour: number[] }>;
 
 // A lease lasts as long as the test needs: no heartbeat is sent.
 const extend = (w: World) => w.db.exec("UPDATE jobs SET expires_at = expires_at + 7200000 WHERE state = 'leased'");
@@ -139,6 +140,35 @@ test("a job leased before the window that ends in it is given with its true star
   expect(r.jobs).toEqual([
     { job: expect.any(Number), runner: 1, kind: "build", ticket: across, pr: 50 + across, start, end: at(w, across, "JobReported"), outcome: "ok" },
   ]);
+});
+
+test("merges_by_hour counts the merges in each of the window's 24 hours, oldest first, as many as GET /metrics", async () => {
+  const w = await new World().start(1);
+  const [before, early, late] = [await w.create(), await w.create(), await w.create()];
+  const merge = async (t: TicketId) => {
+    await w.toMerging(t);
+    await w.alarm(); // the merge call
+    expect(w.ticket(t).phase).toBe("merged");
+    return w.events().filter((e) => e.ticket_id === t && e.actions.includes("MergeOk")).at(-1)!.ts;
+  };
+  const merged = [await merge(before)];
+  w.clock.advance(WINDOW_MS - 1_800_000); // `before` merged before the window...
+  await w.send("TicketArchived", { ticket: before }); // ...and has an event in it
+  merged.push(await merge(early));
+  w.clock.advance(5 * 3_600_000); // a merge takes half an hour of alarms: each lands mid-hour
+  merged.push(await merge(late));
+  w.clock.advance(2.5 * 3_600_000);
+  const r = await day(w);
+  const hour = (ts: number) => Math.floor((ts - r.window.from) / 3_600_000);
+  expect(hour(merged[0]!)).toBeLessThan(0);
+  expect(hour(w.events("TicketArchived").at(-1)!.ts)).toBeGreaterThanOrEqual(0); // so its MergeOk is read
+  expect(r.merges_by_hour).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]);
+  expect([hour(merged[1]!), hour(merged[2]!)]).toEqual([16, 21]);
+  // Over every event, before the window too, the pure part gives the same 24 hours and nothing beside them.
+  const all = w.events().map((e) => ({ ...e, job: null, runner: null, job_kind: null, changed: false, pr: null }) as DayEvent);
+  expect(mergesByHour(all, r.window.from)).toStrictEqual(r.merges_by_hour);
+  const m = (await get(w, "/metrics")) as { counts: { merged: number } };
+  expect(m.counts.merged).toBe(r.merges_by_hour.reduce((a, b) => a + b, 0));
 });
 
 // The same two reads by index as GET /metrics: the walk back by `seq` stops at the first event older than
