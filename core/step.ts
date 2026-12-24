@@ -234,13 +234,13 @@ export function isRunnerPaused(faults: Readonly<Record<FaultId, FaultRow>>, runn
   );
 }
 
-// A `leak: true` result must be sealed: model failure, null or fixed note, no push, no verdict/findings, and a 40-hex review SHA (§3.7).
+// A `leak: true` result must be sealed: model failure, null or fixed note, no push and no base, no verdict/findings, and a 40-hex review SHA (§3.7).
 // Build `pr_number` and review `sha` are further bound to `job.inputs.pr_number` and `job.head_at_lease` at report time.
 export function isSealedLeak(r: BuildResult | ReviewResult): boolean {
   if (!r.leak) return true;
   if (r.failed_step !== "model") return false;
   if (r.note !== null && r.note !== LEAK_NOTE) return false;
-  if ("pushed" in r) return r.pushed === null;
+  if ("pushed" in r) return r.pushed === null && (r.base ?? null) === null;
   return /^[0-9a-f]{40}$/.test(r.sha) && r.verdict === null && r.findings.length === 0;
 }
 

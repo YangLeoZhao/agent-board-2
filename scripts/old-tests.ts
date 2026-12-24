@@ -6,14 +6,17 @@
 // Run at the root of a clean checkout whose HEAD is the change. Every `.test.ts` file changed or
 // deleted since the merge base of <base> and HEAD runs in its merge-base version against HEAD's
 // code, unless a commit message since the merge base has the line `Changes test: <path>`. Each
-// undeclared changed file also runs in its new version, and is named if fewer of its tests ran
-// (passed or failed) than in its old version; each, new ones included, is named too if its text
-// turns more tests off than at the merge base. Exit 1 if anything is named, 2 if the run broke;
-// with --report, 0 whatever was named.
+// undeclared modified file also runs in its new version, and so does each file git sees as
+// renamed (neither path declared) against its old path's old version; it is named if a test that
+// ran (passed or failed) in its old version no longer runs, by full name and as often, so a
+// renamed test is named too. Each changed file, new ones included, is named too if its text turns
+// more tests off than at the merge base. Exit 1 if anything is named, 2 if the run broke; with
+// --report, 0 whatever was named. In GitHub Actions each finding is also an annotation, on its
+// file when it names one.
 //
 // The runs happen in temporary worktrees of HEAD, never in the checkout. What cannot be seen: a
 // test whose body the change wraps in `if (false)` or ends with an early `return` still runs and
-// passes, so neither the count of tests run nor the text search notices it.
+// passes, so neither the names of tests run nor the text search notices it.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +25,9 @@ import { pathToFileURL } from "node:url";
 import { parseAst } from "vitest/node";
 
 type Node = { type: string; [k: string]: unknown };
-type Finding = { file: string; text: string };
+// A finding about several files names them all, and carries none in its annotation.
+type Finding = { file: string | string[]; text: string };
+type Pair = { old: string; new: string };
 type Result = { name: string; status: string; message?: string; assertionResults?: { fullName?: string; title: string; status: string }[] };
 type Run = { how: string; status: number | null; results?: Map<string, Result> };
 
@@ -68,7 +73,8 @@ function turnedOffAt(rev: string, path: string): number {
   try {
     return turnedOff(show(rev, path).toString("utf8"));
   } catch (e) {
-    throw new Broken(`${path} at ${rev.slice(0, 12)} does not parse: ${String((e as Error).message).split("\n")[0]}`);
+    const why = String((e as Error).message).split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ");
+    throw new Broken(`${path} at ${rev.slice(0, 12)} does not parse: ${why}`);
   }
 }
 
@@ -162,8 +168,9 @@ const ran = (r: Result | undefined): Result["assertionResults"] & {} =>
   (r?.assertionResults ?? []).filter((t) => t.status === "passed" || t.status === "failed");
 const testName = (t: { fullName?: string; title: string }): string => t.fullName ?? t.title;
 
-// Runs the merge-base version of the old files and HEAD's version of the modified ones.
-async function runTests(mergeBase: string, old: string[], modified: string[]): Promise<Finding[]> {
+// Runs the merge-base version of the old files and HEAD's version of the modified and renamed
+// ones, each new path compared with its old path.
+async function runTests(mergeBase: string, old: string[], modified: Pair[]): Promise<Finding[]> {
   const found: Finding[] = [];
   live.tmp = realpathSync(mkdtempSync(join(tmpdir(), "old-tests-")));
   const oldTree = worktree("old");
@@ -177,7 +184,7 @@ async function runTests(mergeBase: string, old: string[], modified: string[]): P
   if (toRun.length > 0) {
     before = await vitest(oldTree, toRun, join(live.tmp, "old.json"));
     stopIfAsked();
-    if (before.results === undefined) found.push({ file: toRun.join(", "), text: `vitest ${before.how} and left no report of the old versions` });
+    if (before.results === undefined) found.push({ file: toRun, text: `vitest ${before.how} and left no report of the old versions` });
     else {
       const named = found.length;
       for (const f of toRun) {
@@ -190,22 +197,31 @@ async function runTests(mergeBase: string, old: string[], modified: string[]): P
           text: failed.length > 0 ? `its old version fails: ${failed.join("; ")}` : `its old version did not load: ${(r.message ?? "").split("\n")[0]}`,
         });
       }
-      if (before.status !== 0 && found.length === named) found.push({ file: toRun.join(", "), text: `vitest ${before.how} on the old versions and named no failed file` });
+      if (before.status !== 0 && found.length === named) found.push({ file: toRun, text: `vitest ${before.how} on the old versions and named no failed file` });
     }
   }
 
-  const compare = modified.filter((f) => before?.results?.has(f) === true);
+  const compare = modified.filter((p) => before?.results?.has(p.old) === true);
   if (compare.length > 0) {
-    const after = await vitest(worktree("new"), compare, join(live.tmp, "new.json"));
+    const after = await vitest(worktree("new"), compare.map((p) => p.new), join(live.tmp, "new.json"));
     stopIfAsked();
-    if (after.results === undefined) found.push({ file: compare.join(", "), text: `vitest ${after.how} and left no report of the new versions` });
-    else for (const f of compare) {
-      const was = ran(before!.results!.get(f));
-      const now = ran(after.results.get(f));
-      if (now.length >= was.length) continue;
-      const names = new Set(now.map(testName));
-      const gone = was.map(testName).filter((n) => !names.has(n));
-      found.push({ file: f, text: `fewer of its tests ran: ${was.length} in its old version, ${now.length} now${gone.length > 0 ? ` (no longer run: ${gone.join("; ")})` : ""}` });
+    if (after.results === undefined) found.push({ file: compare.map((p) => p.new), text: `vitest ${after.how} and left no report of the new versions` });
+    else for (const p of compare) {
+      const was = ran(before!.results!.get(p.old));
+      const now = ran(after.results.get(p.new));
+      // Each name that runs now takes away one run of it in the old version.
+      const gone = was.map(testName);
+      for (const n of now.map(testName)) {
+        const i = gone.indexOf(n);
+        if (i >= 0) gone.splice(i, 1);
+      }
+      if (gone.length === 0) continue;
+      found.push({
+        file: p.new,
+        text: now.length < was.length
+          ? `fewer of its tests ran: ${was.length} in its old version, ${now.length} now (no longer run: ${gone.join("; ")})`
+          : `tests of its old version no longer run: ${gone.join("; ")}`,
+      });
     }
   }
   return found;
@@ -234,14 +250,24 @@ async function check(report: boolean, base: string): Promise<number> {
   }
 
   const old = undeclared.filter((c) => c.status !== "A").map((c) => c.path);
-  const modified = undeclared.filter((c) => c.status === "M").map((c) => c.path);
+  const modified: Pair[] = undeclared.filter((c) => c.status === "M").map((c) => ({ old: c.path, new: c.path }));
+  const paths = new Set(undeclared.map((c) => c.path));
+  const renames = git("diff", "--name-status", "-M", "--diff-filter=R", "-z", mergeBase, "HEAD", "--").split("\0").filter(Boolean);
+  for (let i = 0; i + 2 < renames.length; i += 3) {
+    if (paths.has(renames[i + 1]!) && paths.has(renames[i + 2]!)) modified.push({ old: renames[i + 1]!, new: renames[i + 2]! });
+  }
   console.log(`old-tests: ${tests.length} test files changed since ${mergeBase.slice(0, 12)}, ${old.length} old versions to run`);
   if (old.length > 0) found.push(...await runTests(mergeBase, old, modified));
 
   const actions = process.env.GITHUB_ACTIONS === "true";
+  const data = (s: string) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  const property = (s: string) => data(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
   for (const f of found) {
-    console.log(`old-tests: ${f.file}: ${f.text}${report ? " (--report: not counted)" : ""}`);
-    if (actions) console.log(`::${report ? "warning" : "error"}::${f.file}: ${f.text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`);
+    const files = [f.file].flat();
+    const name = files.join(", ");
+    console.log(`old-tests: ${name}: ${f.text}${report ? " (--report: not counted)" : ""}`);
+    const on = files.length === 1 ? ` file=${property(files[0]!)}` : "";
+    if (actions) console.log(`::${report ? "warning" : "error"}${on}::${data(`${name}: ${f.text}`)}`);
   }
   if (found.length > 0) {
     console.log("old-tests: only the ticket's author can declare a change to what a test checks, with a line `Changes test: <path>` in a commit message.");
@@ -274,4 +300,4 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) process.exitCode = await main(process.argv.slice(2));
