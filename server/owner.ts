@@ -9,6 +9,7 @@ import { openLanes, ownerRefusal, waitingOn } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
+import { dayJobs, type DayEvent, type DayJob } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
@@ -145,13 +146,9 @@ function latestTicketEvents(db: Sql, id: number, page: number) {
   return { events: latest, has_older_events };
 }
 
-// The last 24 hours (server/metrics.ts), in reads by key or index: the tickets with an event in the window,
-// walking `events` back by its key a page at a time to the first older event; then their whole timelines
-// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind. Then the
-// faults raised in the window, walking `faults` back by its key (ids rise with `raised_seq`) to the first
-// raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
-function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
-  const from = now - WINDOW_MS;
+// The tickets with an event at or after `from`, and the first such event, walking `events` back by its key
+// a page at a time to the first older event.
+function inWindow(db: Sql, from: Ts): { ids: Set<number>; first: Seq | null } {
   const ids = new Set<number>();
   let first: Seq | null = null; // the window's first event
   for (let below = Number.MAX_SAFE_INTEGER; ; ) {
@@ -163,6 +160,16 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
     if (older >= 0 || page.length < EVENTS_PAGE) break;
     below = page.at(-1)!.seq as number;
   }
+  return { ids, first };
+}
+
+// The last 24 hours (server/metrics.ts), in reads by key or index: the tickets with an event in the window,
+// walking `events` back by its key a page at a time to the first older event; then their whole timelines
+// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind. Then the
+// faults raised in the window, walking `faults` back by its key (ids rise with `raised_seq`) to the first
+// raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
+function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
+  const { ids, first } = inWindow(db, now - WINDOW_MS);
   const rows = db.exec(
     `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
@@ -178,6 +185,25 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
     ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
   }) as unknown as MetricsEvent);
   return metrics(timeline, faultsSince(db, first), now, table);
+}
+
+// The jobs of the last 24 hours (server/day.ts): the tickets with an event in the window, as for the metrics;
+// then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
+// job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
+function dayNow(db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } }): { window: { from: Ts; to: Ts }; jobs: DayJob[] } {
+  const from = now - WINDOW_MS;
+  const { ids } = inWindow(db, from);
+  const rows = db.exec(
+    `SELECT seq, ts, kind, ticket_id, actions, ticket_after IS NOT NULL AS changed, json_extract(ticket_after, '$.pr_number') AS pr,
+      CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.job') END AS job,
+      CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.runner') END AS runner,
+      CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind
+     FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) AND actions != '[]' ORDER BY ticket_id, seq`,
+    [JSON.stringify([...ids])],
+  );
+  const events = rows.map((e) => ({ ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1 }) as unknown as DayEvent);
+  const wall_ms = { build: limits.build.wall_s * 1000, review: limits.review.wall_s * 1000 };
+  return { window: { from, to: now }, jobs: dayJobs(events, from, wall_ms) };
 }
 
 // The faults raised at or after `first` (null: no event in the window, so none), with their events' timestamps.
@@ -254,6 +280,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     return json(200, { faults: Object.values(byId<FaultRow>(db, "faults", open ? "resolved_seq IS NULL" : "")).map((f) => ({ ...f, action: faultAction(f) })) });
   }
   if (path === "/metrics") return json(200, metricsNow(db, now, { models: f.x.env.config.models, prices: f.x.env.config.prices }));
+  if (path === "/day") return json(200, dayNow(db, now, f.x.env.config.limits));
   if (path === "/events") {
     const after = query.get("after") ?? "0";
     if (!/^(0|[1-9][0-9]{0,14})$/.test(after)) return json(400, { error: "after: a seq" });
