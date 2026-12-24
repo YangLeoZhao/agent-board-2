@@ -1,0 +1,64 @@
+// The owner's page (server/page/board.html) in a real browser, served by the Worker under its real content
+// policy, with its three reads answered here: what happy-dom cannot check, layout and the policy.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, expect, onTestFinished, test as vitest, vi } from "vitest";
+import { ownerAuth } from "./test/access.ts";
+import { launchBrowser } from "./test/browser.ts";
+import { startWorker } from "./test/workerd.ts";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
+const tmp = mkdtempSync(join(tmpdir(), "board-test-"));
+const browser = await launchBrowser();
+const test = typeof browser === "string" ? vitest.skip : vitest;
+if (typeof browser === "string") rmSync(tmp, { recursive: true, force: true }); // every test skipped: afterAll never runs
+afterAll(async () => {
+  if (typeof browser !== "string") await browser.close();
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const MIN = 60_000, HOUR = 60 * MIN, TO = Date.UTC(2026, 11, 24, 2, 7), FROM = TO - 24 * HOUR;
+const runner = (id: number, since: number) => ({
+  id, name: `a-runner-with-a-long-name-${id}`, can: ["build:factory", "review"], enabled: true, limited: false, online: true, last_seen_at: TO,
+  since, builds: 1, reviews: 1, failed: 1, build_ms: 45 * MIN, review_ms: 2 * MIN,
+});
+const job = (id: number, runner: number, kind: string, start: number, end: number | null, outcome: string) => ({ job: id, runner, kind, ticket: 100 + id, pr: 300 + id, start, end, outcome });
+const READS: Record<string, unknown> = {
+  "/day": {
+    window: { from: FROM, to: TO }, runners: [runner(1, FROM), runner(2, TO - 4 * HOUR)], merges_by_hour: [0, 0, ...Array(22).fill(2)],
+    jobs: [job(1, 1, "build", FROM - MIN, FROM + MIN, "ok"), job(2, 1, "build", FROM + 5 * HOUR, FROM + 5 * HOUR + 45 * MIN, "timeout"),
+      job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok")],
+  },
+  "/factory": {
+    factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40) },
+    repo: "owner/name", commit: "b".repeat(40),
+  },
+  "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
+};
+
+test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as const)("at %i px, %s: nothing overflows, the policy refuses nothing, and a tap reads the nearest job", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/board`);
+  await page.locator(".health").waitFor();
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  expect(await page.evaluate(`document.fonts.ready.then((f) => [...f].map((x) => x.status))`)).toEqual(["loaded", "loaded", "loaded"]);
+  const box = (await page.locator(".timeline").first().boundingBox())!;
+  expect(box.height).toBe(width >= 900 ? 50 : 42);
+  for (const m of await page.locator(".timeline .mark").all()) expect((await m.boundingBox())!.width).toBeGreaterThanOrEqual(3);
+  await page.mouse.click(box.x + box.width * 0.53, box.y + box.height - 6); // the lower lane, 40 minutes from the review
+  expect(await page.locator(".readout").first().textContent()).toBe("REVIEW · T103 · PR #303 · 09:07–09:09 · 2m · reviewed");
+  expect(errors).toEqual([]);
+});
