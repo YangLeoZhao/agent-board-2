@@ -3,14 +3,14 @@
 // standing in for every command. What a real VM does with them is
 // scripts/lima-check, on the Mac.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { agentEnv } from "./agent.ts";
-import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, LimaSandbox, LimaSandboxes, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
@@ -570,6 +570,21 @@ describe("defaultRun", () => {
     expect(r.stdout.buffer.byteLength).toBe(MAX_ARCHIVE); // the peak is the bound, not twice it
     await expect(defaultRun(["head", "-c", String(MAX_ARCHIVE + 1), "/dev/zero"], { maxStdout: MAX_ARCHIVE })).rejects.toThrow(/exceeds 268435456 bytes/);
   }, 60_000);
+
+  test("with stderrFile, stderr lands in a 0600 file, and the call returns when its child ends though a grandchild still holds stderr", async () => {
+    const dir = tempDir("lima-err-");
+    const file = join(dir, "x.err");
+    const pidFile = join(dir, "grandchild.pid");
+    onTestFinished(() => {
+      try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* gone */ }
+    });
+    const t0 = Date.now();
+    const r = await defaultRun(["sh", "-c", `echo oops >&2; sleep 30 >/dev/null </dev/null & echo $! > ${quote(pidFile)}; exit 3`], { stderrFile: file });
+    expect(r.code).toBe(3);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(readFileSync(file, "utf8")).toBe("oops\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  }, 10_000);
 });
 
 describe("LimaSandboxes against a fake limactl", () => {
@@ -912,6 +927,163 @@ describe("LimaSandboxes against a fake limactl", () => {
     const { calls, sandboxes } = setup("-P OUTPUT ACCEPT");
     await expect(sandboxes.create()).rejects.toThrow(/network fence is not up/);
     expect(calls.map((c) => c.slice(0, 2))).toContainEqual(["limactl", "delete"]);
+  });
+
+  // --- one start at a time per account home (startTurn) ---
+
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const ok = (): CmdResult => ({ code: 0, stdout: Buffer.alloc(0) });
+
+  // A fake limactl that counts the starts under way, from create to the end
+  // of start, and records every command in `events` as "<instance> <sub>".
+  function counting(home: string, opts: { failStart?: string; stopMs?: number } = {}) {
+    const state = { active: 0, most: 0, events: [] as string[] };
+    const run: RunCmd = async (argv) => {
+      const [, sub] = argv as [string, string];
+      const name = argv[0] === "ssh" ? "ssh" : argv.find((a) => a.startsWith("factory-")) ?? "";
+      state.events.push(`${name} ${sub}`);
+      if (argv[0] === "ssh") return ok();
+      if (sub === "shell") return { code: 0, stdout: Buffer.from("-P OUTPUT DROP\n") };
+      if (sub === "create") {
+        state.active++;
+        state.most = Math.max(state.most, state.active);
+        await delay(100);
+        return ok();
+      }
+      if (sub === "start") {
+        await delay(100);
+        state.active--;
+        return name === opts.failStart ? { code: 1, stdout: Buffer.alloc(0) } : ok();
+      }
+      if (sub === "stop") await delay(opts.stopMs ?? 0);
+      return ok();
+    };
+    const lines: string[] = [];
+    const make = (prefix: string, more: { startWaitMs?: number } = {}) => {
+      let n = 0;
+      return new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => `factory-${prefix}-${++n}`, log: (l) => lines.push(l), ...more });
+    };
+    return { state, make, lines };
+  }
+
+  function limaHome(): string {
+    const home = tempDir("lima-home-");
+    writeFileSync(join(home, "image.qcow2"), "qcow2");
+    return home;
+  }
+
+  // Another process holding the turn: it runs BEGIN IMMEDIATE on the lock,
+  // prints a line, and stays until it is killed.
+  async function holdTurn(home: string) {
+    const dir = join(home, ".factory", "lima");
+    mkdirSync(dir, { recursive: true });
+    const script = `const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN IMMEDIATE"); console.log("held"); setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ["--no-warnings", "-e", script, join(dir, "start.lock")], { stdio: ["ignore", "pipe", "inherit"] });
+    onTestFinished(() => void child.kill("SIGKILL"));
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => resolve());
+      child.once("exit", (code) => reject(new Error(`the lock holder exited (${code})`)));
+    });
+    return child;
+  }
+
+  test("two LimaSandboxes on one home that create at once never have two starts under way, and both succeed", async () => {
+    const home = limaHome();
+    const { state, make } = counting(home);
+    const [a, b] = await Promise.all([make("a").create(), make("b").create()]);
+    expect(state.most).toBe(1);
+    expect(state.events.filter((e) => e.endsWith(" start"))).toHaveLength(2);
+    await Promise.all([a.destroy(), b.destroy()]);
+  }, 10_000);
+
+  test("while another process holds the turn a create waits; when that process is killed, it goes on", async () => {
+    const home = limaHome();
+    const holder = await holdTurn(home);
+    const { state, make } = counting(home);
+    let done = false;
+    const created = make("a").create().then((s) => { done = true; return s; });
+    await delay(1_200);
+    expect(done).toBe(false);
+    expect(state.events).toEqual([]);
+    holder.kill("SIGKILL");
+    const sandbox = await created;
+    expect(state.events.slice(0, 2)).toEqual(["factory-a-1 create", "factory-a-1 start"]);
+    await sandbox.destroy();
+  }, 10_000);
+
+  test("with the turn held past startWaitMs, the create goes ahead and says so once", async () => {
+    const home = limaHome();
+    await holdTurn(home);
+    const { state, make, lines } = counting(home);
+    const sandbox = await make("a", { startWaitMs: 100 }).create();
+    expect(state.events).toContain("factory-a-1 start");
+    expect(lines.filter((l) => /no turn to start a machine after 100 ms; starting without one/.test(l))).toHaveLength(1);
+    await sandbox.destroy();
+  }, 10_000);
+
+  test("with the turn held, an aborted signal ends the wait within a second, and limactl is never called", async () => {
+    const home = limaHome();
+    await holdTurn(home);
+    const { state, make } = counting(home);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const t0 = Date.now();
+    await expect(make("a").create(stop.signal)).rejects.toThrow("the sandbox's start was ended");
+    expect(Date.now() - t0).toBeLessThan(1_200);
+    await expect(make("b").create(stop.signal)).rejects.toThrow("the sandbox's start was ended"); // aborted before
+    expect(state.events).toEqual([]);
+  }, 10_000);
+
+  test("a start that fails gives its turn up only after its machine's delete, and the next create gets it", async () => {
+    const home = limaHome();
+    // The stop takes longer than two retries of the turn.
+    const { state, make } = counting(home, { failStart: "factory-a-1", stopMs: 1_200 });
+    const first = make("a").create();
+    while (!state.events.includes("factory-a-1 start")) await delay(10);
+    const second = make("b").create();
+    await expect(first).rejects.toThrow(/limactl start failed/);
+    const sandbox = await second;
+    // Every command before b's create is a's: its delete ran whole, to the list that proves it.
+    const before = state.events.slice(0, state.events.indexOf("factory-b-1 create"));
+    expect(before).toEqual(["factory-a-1 create", "factory-a-1 start", "factory-a-1 stop", "factory-a-1 delete", " list"]);
+    await sandbox.destroy();
+  }, 10_000);
+
+  test("a failed limactl start logs limactl's own last error, cleaned; the error keeps its text, and no .err file is left", async () => {
+    const home = limaHome();
+    const lines: string[] = [];
+    const files: string[] = [];
+    const run: RunCmd = (argv, opts) => {
+      const [, sub] = argv as [string, string];
+      if (sub === "start") {
+        files.push(opts!.stderrFile!);
+        writeFileSync(opts!.stderrFile!, [
+          'time="2026-12-01T10:00:00Z" level=info msg="Starting the instance"',
+          'time="2026-12-01T10:00:09Z" level=fatal msg="exiting, status={Running:false Degraded:false} (hint: see https://user:pw@example.com/x)"',
+          'time="2026-12-01T10:00:09Z" level=info msg="bye"',
+          "",
+        ].join("\n"));
+        return Promise.resolve({ code: 1, stdout: Buffer.alloc(0) });
+      }
+      return Promise.resolve(ok());
+    };
+    const sandboxes = new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => "factory-test-1", log: (l) => lines.push(l) });
+    const err = await sandboxes.create().then(() => null, (e: Error) => e);
+    expect(err?.message).toBe("limactl start failed (exit 1)");
+    expect(lines).toContain('lima: limactl start: time="2026-12-01T10:00:09Z" level=fatal msg="exiting, status={Running:false Degraded:false} (hint: see [url]"');
+    expect(files).toEqual([join(home, ".factory", "lima", "limactl-factory-test-1.err")]);
+    expect(readdirSync(join(home, ".factory", "lima")).filter((f) => f.endsWith(".err"))).toEqual([]);
+  });
+
+  test("limactlErrorLine scrubs tokens and URLs, drops control characters, and cuts a long line", () => {
+    const token = "ghp_" + "A1b2C3d4E5".repeat(4);
+    expect(limactlErrorLine(`level=info msg=a\nlevel=error msg="push ${token} to https://bot:s3cret@github.com/o/r.git" x\nlevel=info msg=b\n`))
+      .toBe('level=error msg="push [REDACTED] to [url]" x');
+    expect(limactlErrorLine("first\nlast one\u001b[31m red\u0007\n\n")).toBe("last one[31m red");
+    expect(limactlErrorLine("x".repeat(1000))).toBe("x".repeat(300));
+    expect(limactlErrorLine("")).toBeNull();
+    expect(limactlErrorLine("\n \n\u0001\n")).toBeNull();
+    expect(limactlErrorLine(`level=fatal ${token}`)).not.toContain(token);
   });
 
   test("a missing image is refused before limactl is called", async () => {

@@ -186,6 +186,24 @@ describe("the lease", () => {
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
+  // A job whose lease is lost neither waits for a turn to start its machine nor goes on starting it.
+  test("runJob gives create the job's own signal [local]", async () => {
+    const w = await world();
+    const grant = w.grant("build", {});
+    const { sandboxes: inner, config } = local(w);
+    const given: (AbortSignal | undefined)[] = [];
+    const sandboxes: Sandboxes = {
+      create(signal) {
+        given.push(signal);
+        return inner.create(signal);
+      },
+    };
+    const job = new AbortController();
+    expect(await runJob(jobDeps(w, grant, { sandboxes, config }, job.signal))).toMatchObject({ failed_step: null });
+    expect(given.length).toBeGreaterThan(0);
+    for (const s of given) expect(s).toBe(job.signal);
+  }, T);
+
   test("a sandbox made after the lease is lost runs nothing [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
