@@ -27,7 +27,7 @@ approve -> build -> ci -> review -> queued -> merge -> merged
 
 | Phase | Waiting for | Next |
 |---|---|---|
-| idle, hold, parked | a human | Approve starts a build (`Born` and `MachineRetry`: specified, not called yet) |
+| idle, hold, parked | a human | Approve starts a build |
 | build | the build job | push, or no change on an open PR: ci. Fail: rework |
 | ci | CI on the head | pass: review, or on towards the merge if reviewed |
 | review | the review job | approve: queued. changes: rework |
@@ -36,8 +36,8 @@ approve -> build -> ci -> review -> queued -> merge -> merged
 | merge | the factory | update the branch and test it, or call the merge |
 | merging | GitHub | merged, or refused: merge |
 
-- **Budgets.** Each approval allows `MaxWork` reworks and `MaxEnv` environment retries. When one
-  runs out the ticket parks. A new approval resets both, as does a machine retry of a parked ticket.
+- **Budgets.** Each approval allows `MaxWork` reworks and `MaxEnv` environment
+  retries. When one runs out the ticket parks. A new approval resets both.
 - **CI failures are classified by mechanism.** The first failure on a head is
   run again for free. A second failure is the change's fault only if main is
   green; if main is red the result is dropped and the factory halts. A run
@@ -49,7 +49,7 @@ approve -> build -> ci -> review -> queued -> merge -> merged
   factory. Edit and stop cancel the job in flight and hold the ticket. While
   a merge call is out they wait for its answer. A new approval needs a new review.
   Halted, work in flight may finish, but the factory starts no merge call,
-  branch update, CI rerun or machine retry.
+  branch update or CI rerun.
 - **Everyone else is adversarial.** Others push to the PR, advance main, or
   close the PR. CI is flaky and jobs fail. A job's verdict counts only for the
   head it started on (`jobFresh`). A closed PR parks the ticket.
@@ -60,8 +60,8 @@ approve -> build -> ci -> review -> queued -> merge -> merged
 
 ## What TLC proves
 
-The checks are exhaustive within small bounds. Ticket: 2 approvals (or 1, a birth and
-a machine retry), 2 reworks, 1 retry, and one each of every outside action. Lease: 2 jobs, 2 runners,
+The checks are exhaustive within small bounds. Ticket: 2 approvals, 2 reworks,
+1 retry, and one each of every outside action. Lease: 2 jobs, 2 runners,
 2 leases per job. Queue: 3 tickets, 1 rework each. CI prints the state counts.
 
 | Property | Meaning |
@@ -69,10 +69,10 @@ a machine retry), 2 reworks, 1 retry, and one each of every outside action. Leas
 | MainGreen (Ticket, Queue) | the merged tree passed CI on the main it met |
 | ReviewedMerge | our review approved this diff, under the current approval |
 | OwnerMerge | a diff on the owner's paths merged only with the owner's approval |
-| ApprovedMerge, WorkNeedsApproval | nothing runs or merges without a current approval: the owner's, or the one it was born with |
+| ApprovedMerge, WorkNeedsApproval | nothing runs or merges without a current approval |
 | OneJob, MergeRecorded | one job per ticket, matching its phase |
 | SlotShape (Ticket, Queue) | one ticket holds the slot, only while at the front |
-| NoHaltBreach | no merge call, branch update or machine retry starts while the factory is halted |
+| NoHaltBreach | no merge call or branch update starts while the factory is halted |
 | SlotFromGrant | only `SlotGrant` can give a ticket the merge slot |
 | Settles | every run ends at rest or halted: no livelock, no deadlock |
 | MergedStays | merged is final |
@@ -91,7 +91,6 @@ TLC to find the violation. If one stops failing, its safeguard has become vacuou
 | Ticket.nostrict, Queue.nostrict | GitHub requires PR branches to be up to date | MainGreen |
 | Ticket.nopin | the merge call names the head SHA | ReviewedMerge |
 | Ticket.nohalt | the halt guard on merge calls and branch updates | NoHaltBreach |
-| Ticket.unguarded | a machine retry needs a current approval | WorkNeedsApproval |
 | Ticket.reach | none: shows an owner-lane merge is reachable | NeverOwnerMerge |
 | Queue.noslot | the merge slot | CiLinear |
 | Lease.nofence | fencing tokens on job reports | NoStaleAccept |
