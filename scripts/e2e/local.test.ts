@@ -1,0 +1,35 @@
+// The local stack binds the port it names, with no moment for another process to take it (#378),
+// and a restart of the server keeps that address, which the runner's settings name.
+import { Server } from "node:net";
+import { expect, test, vi } from "vitest";
+import { LocalStack } from "./local.ts";
+
+test("another process that takes each port closed on 127.0.0.1 does not stop the stack, and a restart keeps its address", async () => {
+  const close = Server.prototype.close;
+  const taken: Server[] = [];
+  // The other process: as soon as a server on 127.0.0.1 lets its port go, it listens there itself.
+  const spy = vi.spyOn(Server.prototype, "close").mockImplementation(function (this: Server, cb?: (err?: Error) => void) {
+    const a = this.address();
+    if (a === null || typeof a === "string" || a.address !== "127.0.0.1") return close.call(this, cb);
+    return close.call(this, (err?: Error) => {
+      const s = new Server();
+      taken.push(s);
+      s.once("error", () => cb?.(err));
+      s.listen(a.port, "127.0.0.1", () => cb?.(err));
+    });
+  });
+  let stack: LocalStack | null = null;
+  try {
+    stack = await LocalStack.start();
+    spy.mockRestore();
+    expect((await fetch(`${stack.url}/healthz`)).status).toBe(200);
+    const url = stack.url;
+    await stack.restartServer();
+    expect(stack.url).toBe(url);
+    expect((await fetch(`${stack.url}/healthz`)).status).toBe(200);
+  } finally {
+    spy.mockRestore();
+    await stack?.close();
+    await Promise.all(taken.map((s) => new Promise<void>((r) => s.close(() => r()))));
+  }
+}, 60_000);
