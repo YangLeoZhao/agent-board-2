@@ -269,6 +269,20 @@ describe("the owner acts on the fix", () => {
     expect(r.state.factory.door_streak).toBe(0);
   });
 
+  test("the owner's stop or edit of running fixes, however many in a row, never moves the breaker", () => {
+    const r = new DoorRun();
+    failedFix(r); // one short of it
+    for (const act of [
+      (fix: TicketId) => r.send("Stopped", { ticket: fix }),
+      (fix: TicketId) => r.send("TicketEdited", { ticket: fix, version: 1, title: "Mine now", body: "words" }),
+    ]) {
+      const { fix } = r.approved(r.parked());
+      expect(act(fix).actions).toContain("Door.OwnerHold");
+      expect(r.state.factory).toMatchObject({ door: "open", door_streak: 1 });
+      expect(fault(r, "door")).toBeUndefined();
+    }
+  });
+
   test("archived, it is over: its approval is refused, and says why; another ticket's is not", () => {
     const r = new DoorRun();
     const p = r.parked();
