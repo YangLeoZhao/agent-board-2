@@ -87,6 +87,16 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .bars i.none { height: 3px; background: var(--coral); opacity: 0.75; }
 .quiet { display: flex; gap: 8px; align-items: baseline; margin-top: 12px; font-size: 12px; color: var(--coral); }
 .quiet::before { content: ""; width: 7px; height: 7px; background: var(--coral); border-radius: 2px; flex: none; }
+.work .mini { margin: 0; padding: 0; border: 0; }
+.work .low { color: var(--coral); }
+.group { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 13px 0 3px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.group h3 { letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.item { display: grid; grid-template-columns: 4.6ch minmax(0, 1fr); gap: 1px 10px; align-items: baseline; padding: 7px 0; }
+.item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.item .doing { grid-column: 2; display: flex; align-items: baseline; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.item .doing .dot { width: 7px; height: 7px; } .item .doing.bad { color: var(--coral); }
+.all { justify-self: start; min-height: 44px; margin: -12px 0; padding: 0 24px 0 0; border: 0; background: none; font-family: var(--mono); font-size: 11px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.all:focus-visible { outline: 2px solid var(--text); }
 .mini { display: flex; flex-wrap: wrap; gap: 6px 0; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
 .mini div { padding: 0 12px; border-left: 1px solid var(--line); } .mini div:first-child { padding-left: 0; border-left: 0; }
 .mini b { display: block; font-size: 16px; font-weight: 600; line-height: 1.25; }
@@ -104,6 +114,7 @@ h1, h2, h3, p { margin: 0; font: inherit; }
   body { padding: 24px 28px 26px; font-size: 14px; }
   .card { padding: 18px 20px 14px; } .head h3 { font-size: 17px; }
   .timeline { height: 50px; } .mark { height: 16px; }
+  .item { grid-template-columns: 5ch minmax(0, 1fr) auto; } .item .doing { grid-column: 3; }
   .panel { padding: 20px; } .mini div { padding: 0 18px; } .health { padding: 8px 20px; } .big b { font-size: 54px; }
 }
 </style>
@@ -113,7 +124,7 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <script>
 // The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
 // door (server/owner.ts) and draws them. It holds no credential, and no state but the job chosen on
-// each runner's timeline. Every text from
+// each runner's timeline and whether all the ready tickets are shown. Every text from
 // the server is put in the page as text, never as markup.
 "use strict";
 
@@ -176,6 +187,84 @@ function statusLine(day, factory, faults) {
 
 // The things that need the owner go here; this slot is reserved.
 const needsYou = () => el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "reserved — nothing here yet"));
+
+// The backlog runs low under LOW ready tickets: at about two merges an hour, five tickets are two to three
+// hours of work, enough time to write more. Of the ready tickets the SHOWN oldest are listed unless all are.
+const LOW = 5, SHOWN = 5;
+// Whether all the ready tickets are shown. It outlives a redraw.
+let allReady = false;
+
+// The phases in words, and the reasons a ticket in progress or released may give. Any other `waiting.on`
+// adds nothing: the server gives `runner:busy` also when no runner it sees can take this kind of job.
+const DOING = { build: "building", review: "reviewing", ci: "in CI", queued: "in line to merge", merge: "merging", merging: "merging" };
+const REASON = { "owner:resume": "factory halted", "runner:none-online": "no runner online", "runner:model-limit": "runners at their usage limit" };
+const STOPPED = ["owner", "hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
+
+// Which group a ticket is in: stopped, moving, waiting for a runner, or ready.
+function groupOf(t) {
+  if (STOPPED.includes(t.phase)) return "stopped";
+  if (MOVING.includes(t.phase)) return "moving";
+  if (t.phase === "build" || t.phase === "review") return t.waiting.on === "job:running" ? "moving" : "waiting";
+  return t.phase === "idle" ? "ready" : null;
+}
+
+// What a ticket not ready says after its title, and its dot.
+function doing(t, group, day) {
+  const why = (w) => (w.detail === null || w.detail === "stopped" ? "" : ` · ${w.detail}`);
+  if (group === "stopped") {
+    return ["dot bad", t.phase === "owner" ? "waits for your review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
+  }
+  const reason = Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
+  if (group === "waiting") return ["dot dim", [`to ${t.phase}`, reason].filter((x) => x !== null).join(" · ")];
+  const job = day.jobs.find((j) => j.ticket === t.id && j.end === null);
+  const r = job === undefined ? undefined : day.runners.find((x) => x.id === job.runner);
+  const by = job === undefined ? reason : `${r === undefined ? `R${job.runner}` : r.name} · ${span(day.window.to - job.start)} in`;
+  return [t.phase === "review" ? "dot blue pulse" : "dot pulse", [DOING[t.phase], by].filter((x) => x !== null).join(" · ")];
+}
+
+// The open tickets: how many are ready, moving and waiting for a runner, a coral sentence when few are ready,
+// and the tickets in their groups, each by id. A press on the button shows all the ready ones, or the oldest again.
+function backlog(day) {
+  const groups = { stopped: [], moving: [], waiting: [], ready: [] };
+  for (const t of day.tickets) groups[groupOf(t)]?.push(t);
+  const ready = groups.ready.length, low = ready < LOW;
+  const moving = groups.moving.length, waiting = groups.waiting.length;
+  const sentence = !low ? null
+    : ready > 0 ? `Running low: under ${LOW} tickets. Time to write more.`
+    : moving + waiting > 0 ? "The backlog is empty. After the work below, the factory has nothing to build."
+    : "The backlog is empty, and the factory has nothing to build.";
+  const mini = (n, word) => el("div", "", el("b", "", String(n)), el("span", "", word));
+  const item = (t, group) => {
+    if (group === "ready") return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title));
+    const [dot, words] = doing(t, group, day);
+    return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title),
+      el("span", group === "stopped" ? "doing bad" : "doing", el("i", dot), words));
+  };
+  const group = (key, heading, note, list) => list.length === 0 ? [] : [
+    el("div", "group", el("h3", "", heading), el("span", "", note)), ...list.map((t) => item(t, key))];
+  let all = null;
+  if (ready > SHOWN) {
+    all = el("button", "all", allReady ? "show fewer" : `${ready - SHOWN} more`);
+    all.type = "button";
+    all.addEventListener("click", () => {
+      allReady = !allReady;
+      const next = backlog(day);
+      panel.replaceWith(next);
+      next.querySelector("button.all").focus();
+    });
+  }
+  const panel = el("section", "panel work",
+    el("div", "top",
+      el("div", low ? "big low" : "big", el("b", "", String(ready)), el("span", "", "ready")),
+      el("div", "mini", mini(moving, "in progress"), mini(waiting, "waiting"))),
+    sentence === null ? null : el("p", "quiet", sentence),
+    ...group("stopped", "Stopped, needs a person", "", groups.stopped),
+    ...group("moving", "In progress", "", groups.moving),
+    ...group("waiting", "Released, waiting for a runner", "", groups.waiting),
+    ...group("ready", "Ready, not released", "oldest first", allReady ? groups.ready : groups.ready.slice(0, SHOWN)),
+    all === null ? null : el("div", "item", el("span", ""), all));
+  return panel;
+}
 
 // What a runner may lease, in words: `build:factory` is BUILDS FACTORY, `review` is REVIEWS.
 const VERBS = { build: "BUILDS", review: "REVIEWS" };
@@ -441,6 +530,7 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
+    label("Backlog", `low under ${LOW} ready`), backlog(day),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
     label("Health", ""), health(factory, faults), more());
