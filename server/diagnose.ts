@@ -105,6 +105,8 @@ const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
   /^ending the agent's session in the sandbox failed \(exit -?\d+\)$/,
   /^the agent's processes outlived its session in the sandbox \(\d+ kills\)$/,
   /^a root command in the sandbox failed \(exit -?\d+\)$/,
+  /^the prepared Lima image is missing$/,
+  /^the sandbox's network fence is not up$/,
   /^(?:sandbox destroyed|empty command|the sandbox's git init failed)$/,
   /^tar: (?:a header's (?:size|mode|checksum) field is not octal|a header's checksum does not match|an entry's data runs past the end of the archive|a long name or link is longer than PATH_MAX|pax headers are not supported|the archive unpacks to more than MAX_DATA bytes|the archive does not end in two zero blocks|hard link target not in archive|unsupported entry type|unsafe path|path passes through a non-directory|invalid archive)$/,
   /^(?:the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/,

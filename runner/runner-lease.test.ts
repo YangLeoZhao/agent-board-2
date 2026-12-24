@@ -17,7 +17,7 @@ import { fileArchiveBound, LimaSandbox, MAX_ARCHIVE, tarOut, type RunCmd } from 
 import { packTar, unpackTar, writeTree } from "./tar.ts";
 import { FAKE_AGENT, FakeOs, git, LIMA_FAKE_AGENT, REPO, world, world as makeWorld, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
-import { BRANCH, commitOf, dies, FACTORY, jobDeps, LIMA, local, LOCAL_MARK, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
+import { BRANCH, commitOf, dies, FACTORY, jobDeps, LIMA, local, LOCAL_MARK, MESSAGE, nothingLeft, type Local, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
 
 describe("the lease", () => {
   // The agent would sleep past the test's own timeout: only the lease's loss can end it.
@@ -186,6 +186,24 @@ describe("the lease", () => {
     expect(w.head(BRANCH)).toBeNull();
   }, T);
 
+  // A job whose lease is lost neither waits for a turn to start its machine nor goes on starting it.
+  test("runJob gives create the job's own signal [local]", async () => {
+    const w = await world();
+    const grant = w.grant("build", {});
+    const { sandboxes: inner, config } = local(w);
+    const given: (AbortSignal | undefined)[] = [];
+    const sandboxes: Sandboxes = {
+      create(signal) {
+        given.push(signal);
+        return inner.create(signal);
+      },
+    };
+    const job = new AbortController();
+    expect(await runJob(jobDeps(w, grant, { sandboxes, config }, job.signal))).toMatchObject({ failed_step: null });
+    expect(given.length).toBeGreaterThan(0);
+    for (const s of given) expect(s).toBe(job.signal);
+  }, T);
+
   test("a sandbox made after the lease is lost runs nothing [local]", async () => {
     const w = await world();
     const grant = w.grant("build", { write: { "x.txt": "x\n" } });
@@ -240,6 +258,36 @@ describe("failed_step, from the job alone", () => {
     const sandboxes = watched(local(w), { exec: (argv) => (argv[0] === "sh" ? { code: 1, timedOut: false, stdout: "" } : undefined) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal))).toMatchObject({ pushed: null, failed_step: "clone" });
   }, T);
+
+  // A machine that does not start: the report carries the runner's one-line reason, never the error's own text.
+  const url = "https://internal.example.com/owner/repo.git";
+  const token = `ghp_${"Zq7".repeat(12)}`;
+  const path = "/Users/someone/.lima/factory-image/disk.img";
+  const unstarted: [string, string][] = [
+    ["limactl start failed (exit 1)", "clone: limactl start failed (exit 1)"],
+    [`could not reach ${url} with ${token} for ${path}`, "clone: step error"],
+    [`the prepared Lima image is missing: ${path} (run runner/lima/build-image on the Mac)`, "clone: the prepared Lima image is missing"],
+    ["the sandbox's network fence is not up: OUTPUT policy is unknown", "clone: the sandbox's network fence is not up"],
+    [`a root command in the sandbox failed (exit 2): iptables -P OUTPUT DROP && cat ${path}`, "clone: a root command in the sandbox failed (exit 2)"],
+  ];
+  const noMachine = (w: World, message: string): Local => ({
+    config: local(w).config,
+    sandboxes: { create: () => Promise.reject(new Error(message)) },
+  });
+  for (const kind of ["build", "review"] as const) {
+    test.each(unstarted.map(([message, note]) => [note, message]))(`clone: a ${kind} whose machine does not start is reported as %s [local]`, async (note, message) => {
+      const w = await world();
+      const grant = kind === "build"
+        ? w.grant("build", { write: { "x.txt": "x\n" } })
+        : w.grant("review", { job: { "review.json": "{}" } }, { head_at_lease: w.commit(BRANCH, { "src/a.ts": "x\n" }), pr_number: 57 });
+      const result = await runJob(jobDeps(w, grant, noMachine(w, message), new AbortController().signal));
+      expect(result).toMatchObject({ failed_step: "clone", note, usage: null, leak: false });
+      const text = JSON.stringify(result);
+      for (const secret of [url, "internal.example.com", token, path, "disk.img", "iptables", "OUTPUT policy", "build-image"]) {
+        expect(text).not.toContain(secret);
+      }
+    }, T);
+  }
 });
 
 describe("host git, when a commit the lease names is on no branch any more", () => {

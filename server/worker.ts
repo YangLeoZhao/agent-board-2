@@ -8,7 +8,7 @@ import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
-import { BindingError, bindings, readSecrets } from "./prod/bindings.ts";
+import { BindingError, bindings, forget, readSecrets } from "./prod/bindings.ts";
 import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
 import { RunnerApi } from "./runner-api.ts";
@@ -88,6 +88,7 @@ export default {
 
 export const FactoryObject = class extends deployed.FactoryObject {
   constructor(ctx: DurableState, env: Deployed) {
+    forget(env); // before super, so the wiring, the owner, the webhook secret and readSecrets share one new Bindings
     super(ctx, env);
     void ctx.blockConcurrencyWhile(() => readSecrets(bindings(env)));
   }
