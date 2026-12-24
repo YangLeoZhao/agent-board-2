@@ -12,6 +12,7 @@ import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
   Actor, EffectRow, EventPayloads, FaultId, Seq, FaultRow, Hash, JobId, JobRow, ProposalReason, RunnerId, RunnerRow, TicketId, TicketRow, Ts,
 } from "../core/types.ts";
+import { stepHeld } from "../core/step.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
 import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
@@ -21,7 +22,7 @@ import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone,
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
-import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, row, type Answer, type Env, type Incoming } from "./store.ts";
+import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
 const IMPORTING = "an import is running: wait for it to end";
@@ -570,10 +571,13 @@ export class Factory {
   private door(): void {
     if (this.importing) return;
     const { db, env } = this.x;
-    for (const r of db.exec(`SELECT id FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`)) {
-      const e: Incoming = { ts: this.now(), actor: "timer", ticket_id: null, dedup: null, kind: "FixStep", payload: { proposal: r.id as number } };
-      this.guard(() => applyIf(db, env, e, (x) => x.rejected === null)); // one that fails keeps no other waiting
-    }
+    for (const e of this.steps()) this.guard(() => applyIf(db, env, e, (x) => x.rejected === null)); // one that fails keeps no other waiting
+  }
+
+  // A FixStep for each proposal being checked, and each merged fix whose step is not done.
+  private steps(): (Incoming & { readonly kind: "FixStep" })[] {
+    return this.x.db.exec(`SELECT id FROM proposals WHERE ${LIVE_FIX} AND (state = 'open' OR EXISTS (SELECT 1 FROM tickets WHERE tickets.id = proposals.ticket AND phase = 'merged'))`)
+      .map((r) => ({ ts: this.now(), actor: "timer", ticket_id: null, dedup: null, kind: "FixStep", payload: { proposal: r.id as number } }));
   }
 
   // What the fault conditions read: the rows that can raise or end a fault, not the history.
@@ -615,6 +619,12 @@ export class Factory {
         return JSON.parse(r.payload as string);
       },
       dropped: (ticket, park) => (db.exec("SELECT reason FROM proposals WHERE parent = ? AND park_seq = ? AND state = 'dropped'", [ticket, park])[0]?.reason ?? null) as ProposalReason | null,
+      parentOf: (ticket) => (db.exec("SELECT parent FROM proposals WHERE ticket = ?", [ticket])[0]?.parent ?? null) as TicketId | null,
+      held: this.steps().flatMap((e) => {
+        const id = e.payload.proposal;
+        const s = loadForEvent(db, this.x.env, e);
+        return stepHeld(s, id, e.ts) ? [s.proposals[id]!] : [];
+      }),
       unverifiedSince: (ticket, since) => unverifiedSince(db, ticket, since),
       failedAttempts: (ticket) => parkedBuildAttempts(db, ticket),
       failedParks: parks,

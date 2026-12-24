@@ -382,6 +382,15 @@ export function fixRefusal(v: DoorView, p: Pick<EventPayloads["FixProposed"], "p
   return !shut && v.tickets[p.parent]!.phase_seq !== p.park ? "not-parked" : why;
 }
 
+// Whether the one thing between a proposal and its next step is a systemic fault or a shut door: the step would
+// start work, or act on its parent, if the machine might start anything now. A person is told (#406).
+export function stepHeld(v: DoorView, proposal: ProposalId, ts: Ts): boolean {
+  const { k, s } = doorAbstract(v, ts);
+  const c = proposalName(proposal);
+  const due = (x: D.DoorState) => D.ApproveFix(k, x, c) !== null || (s.fixes[ticketName(v.proposals[proposal]!.parent)]!.includes(c) && D.AfterFix(k, x, c) !== null);
+  return D.Drop(k, s, c) === null && !due(s) && due({ ...s, door: "open", systemic: false });
+}
+
 // ---------------------------------------------------------------- the event
 
 class Rejected extends Error {
@@ -1174,12 +1183,15 @@ function apply(c: Ctx): void {
       return;
     }
     // ------------------------------------------------ the doctor's door (#406)
+    // Who sent each is `step`'s to check too, whatever route took it in: the actor is the one the server authenticated.
     case "DoorSet":
+      need(e.actor.startsWith("owner:"), "invalid");
       need(typeof e.payload.open === "boolean", "invalid");
       need(c.doorAction(e.payload.open ? "Reopen" : "Close", null, []) !== null);
       return;
     case "FixProposed": {
       const { runner, parent, park, title, body, then } = e.payload;
+      need(e.actor === `runner:${runner}`, "invalid");
       const line = (s: unknown, max: number) => typeof s === "string" && s.trim() !== "" && s.length <= max;
       need(line(title, D.TITLE_MAX) && !/[\r\n]/.test(title) && line(body, D.BODY_MAX) && (then === "retry" || then === "supersede"), "invalid");
       const t = c.ticket(parent);
@@ -1196,6 +1208,7 @@ function apply(c: Ctx): void {
     }
     case "FixChecked": {
       const { proposal, runner, ...given } = e.payload;
+      need(e.actor === `runner:${runner}`, "invalid");
       const x = c.proposals[proposal];
       const r = c.runners[runner];
       need(x !== undefined && r !== undefined && QUESTIONS.every((q) => typeof given[q] === "boolean"), "invalid");
@@ -1205,6 +1218,7 @@ function apply(c: Ctx): void {
       return;
     }
     case "FixStep": {
+      need(e.actor === "timer", "invalid");
       const x = c.proposals[e.payload.proposal];
       need(x !== undefined, "invalid");
       fixStep(c, x);

@@ -1,6 +1,6 @@
 // The doctor's door on the server's clock (#406): nothing here sends a FixStep. The sweep in server/do.ts must send
 // each when it is due, and only then; and what the owner is told, asks and switches.
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { LIMIT_MS, WINDOW_MS } from "../core/door.ts";
 import { sha } from "../core/test/fixture.ts";
 import type { FaultRow, TicketId } from "../core/types.ts";
@@ -327,4 +327,184 @@ describe("the owner's switch and reads", () => {
     await w.send("TicketArchived", { ticket: fix });
     expect(await w.http("POST", `/tickets/${fix}/approve`, { spec_hash: w.ticket(fix).spec_hash })).toMatchObject({ status: 409, body: { why: "archived" } });
   });
+});
+
+// The owner has read the ticket's `parked` alert: whatever becomes of it now must raise a fresh one.
+async function acked(w: DoorWorld, id: TicketId): Promise<FaultRow> {
+  await w.alarm();
+  const f = w.fault("parked", `T${id}`)!;
+  await w.send("FaultAcked", { fault: f.id });
+  return f;
+}
+const alarms = async (w: DoorWorld, n: number) => {
+  for (let i = 0; i < n; i++) (w.clock.advance(ALARM_MS), await w.alarm());
+};
+const titles = (w: DoorWorld, from: number) => w.alerts.sent.slice(from).filter((s) => s.fault.resolved_seq === null).map((s) => `${s.fault.class} ${s.fault.subject}`);
+
+describe("a proposal dropped because the door shut raises a fresh alert, though the parent's was acknowledged", () => {
+  const told = (w: DoorWorld, parent: TicketId, old: FaultRow) => {
+    const f = w.fault("parked", `T${parent}`)!;
+    expect(f.id).not.toBe(old.id);
+    expect(f).toMatchObject({ acked_seq: null, resolved_seq: null, detail: { doctor: "door-shut" } });
+    expect(w.alerts.sent.some((s) => s.fault.id === f.id)).toBe(true);
+    expect(faultAction(f)).toContain("was dropped because the doctor's door shut");
+  };
+
+  test("by the owner", async () => {
+    const w = await DoorWorld.open();
+    const parent = await w.parked();
+    const old = await acked(w, parent);
+    const p = await w.propose(parent);
+    await w.send("DoorSet", { open: false });
+    expect(w.proposal(p)).toMatchObject({ state: "dropped", reason: "door-closed" });
+    await alarms(w, 3);
+    told(w, parent, old);
+  });
+
+  test("by the breaker, on another ticket's fix", async () => {
+    const w = await DoorWorld.open();
+    const first = await w.approved(await w.parked()); // T1 on R1
+    await w.exhaust(first.fix, 3);
+    const second = await w.approved(await w.parked()); // on R2
+    const parent = await w.create();
+    await w.approve(parent);
+    await w.exhaust(parent, 1);
+    await w.alarm(); // R1 has parked two in a row: its owner looks at that first
+    await w.send("FaultAcked", { fault: w.fault("builds-failing", "R1")!.id });
+    const old = await acked(w, parent);
+    await w.alarm();
+    const p = await w.propose(parent);
+    await w.exhaust(second.fix, 2);
+    expect(w.state.factory.door).toBe("breaker");
+    expect(w.proposal(p)).toMatchObject({ state: "dropped", reason: "door-closed" });
+    await alarms(w, 3);
+    told(w, parent, old);
+  });
+});
+
+test("a fresh alert never adopts the issue an earlier one's resolution is still to close (server/effects.ts)", async () => {
+  const w = await DoorWorld.open();
+  const parent = await w.parked();
+  await w.alarm();
+  const old = w.fault("parked", `T${parent}`)!;
+  expect(old.issue_number).not.toBeNull();
+  await w.check(await w.propose(parent), 5, false);
+  w.alerts.failures = 2; // the resolution fails twice, and waits 15 s for its third attempt when the new alert is raised
+  await alarms(w, 1);
+  expect(w.state.faults[old.id]!.resolved_seq).not.toBeNull();
+  await w.until(w.clock.t + 10 * ALARM_MS);
+  const now = w.fault("parked", `T${parent}`)!;
+  expect(now).toMatchObject({ acked_seq: null, resolved_seq: null, detail: { doctor: "vetoed" } });
+  expect(now.issue_number).not.toBeNull();
+  expect(now.issue_number).not.toBe(old.issue_number);
+  expect(await w.alerts.isClosed(now.issue_number!)).toBe(false);
+});
+
+describe("a step that is due but held is told once for each hold, though the parent's alert was acknowledged", () => {
+  test("both passes in, on a main that stays red after a resume", async () => {
+    const w = await DoorWorld.open();
+    const parent = await w.parked();
+    await acked(w, parent);
+    const p = await w.propose(parent);
+    await w.check(p, 1);
+    w.github.main = { ...w.github.main, ci: "fail" };
+    await w.send("MainObserved", w.github.main, "github");
+    await w.send("Resumed", {});
+    const from = w.alerts.sent.length;
+    await w.until(w.proposal(p).proposed_at + WINDOW_MS + 2 * ALARM_MS);
+    expect(w.fault("doctor", `P${p}`)).toBeUndefined(); // it still lacks a pass: the fault is not what holds it
+    await w.check(p, 2);
+    await alarms(w, 4);
+    const f = w.fault("doctor", `P${p}`)!;
+    expect(f).toMatchObject({ resolved_seq: null, detail: { reason: "held", cause: "main-red", proposal: p, ticket: parent } });
+    expect(faultAction(f)).toMatch(new RegExp(`fix for T${parent} has its two passes.*main is red`));
+    expect(formatFaultBody(f, "leo")).toContain("- cause: `main-red`");
+    expect(titles(w, from)).toEqual([`doctor P${p}`]);
+    w.github.main = { ...w.github.main, ci: "pass" };
+    await w.send("MainObserved", w.github.main, "github");
+    expect(w.proposal(p).state).toBe("approved");
+    await alarms(w, 2);
+    expect(w.state.faults[f.id]!.resolved_seq).not.toBeNull();
+    expect(titles(w, from)).toEqual([`doctor P${p}`]); // and the parent's own alert is not raised again
+  });
+
+  test.each([
+    ["door-shut", "scripts/factory door open", { kind: "DoorSet", payload: { open: false } }, (w: DoorWorld) => w.send("DoorSet", { open: true })],
+    ["halted", "scripts/factory resume", { kind: "Halted", payload: { reason: "owner", note: null } }, (w: DoorWorld) => w.send("Resumed", {})],
+  ] as const)("a merged fix's retry, held: %s", async (cause, command, begin, end) => {
+    const w = await DoorWorld.open();
+    const { parent, proposal } = await w.due();
+    const fix = w.proposal(proposal).ticket!;
+    // In place of the sweep `due` left out: the hold begins before any.
+    expect(apply(w.db, ENV, { ts: w.clock.now(), actor: "owner:leo", ticket_id: null, dedup: null, ...begin } as never).rejected).toBeNull();
+    await acked(w, parent);
+    await alarms(w, 3);
+    const f = w.fault("doctor", `P${proposal}`)!;
+    expect(f).toMatchObject({ resolved_seq: null, detail: { reason: "held", cause, ticket: parent, fix } });
+    expect(faultAction(f)).toContain(`fix T${fix} for T${parent} has merged`);
+    expect(faultAction(f)).toContain(command);
+    await end(w);
+    expect(w.ticket(parent).phase).toBe("build");
+    await alarms(w, 1);
+    expect(Object.values(w.state.faults).filter((x) => x.subject === `P${proposal}`).map((x) => x.resolved_seq === null)).toEqual([false]); // one, ended
+  });
+
+  test("a merged fix whose parent its owner has taken back holds nothing worth telling", async () => {
+    const w = await DoorWorld.open();
+    const { parent, proposal } = await w.due();
+    apply(w.db, ENV, { ts: w.clock.now(), actor: "owner:leo", ticket_id: null, dedup: null, kind: "DoorSet", payload: { open: false } });
+    await w.send("TicketEdited", { ticket: parent, version: 1, title: "Mine", body: "now" });
+    await alarms(w, 3);
+    expect(w.proposal(proposal).state).toBe("approved");
+    expect(w.fault("doctor", `P${proposal}`)).toBeUndefined();
+  });
+});
+
+test("a parked fix's alert names the ticket it is for; the breaker's body does too", async () => {
+  const w = await DoorWorld.open();
+  const parent = await w.parked();
+  const { fix } = await w.approved(parent);
+  await w.exhaust(fix, 3);
+  await w.alarm();
+  const f = w.fault("parked", `T${fix}`)!;
+  expect(f.detail).toMatchObject({ ticket: fix, reason: "budget-work", parent });
+  expect(formatFaultBody(f, "leo")).toContain(`- parent: \`${parent}\``);
+  expect(faultAction(f)).toContain(`T${fix} is the doctor's fix for T${parent}`);
+  expect(w.fault("parked", `T${parent}`)!.detail.parent).toBeUndefined();
+  expect(formatFaultBody({ ...f, class: "doctor", subject: "door", detail: { reason: "breaker", ticket: fix, parent } }, "leo")).toContain(`- parent: \`${parent}\``);
+});
+
+test("one proposal whose step fails stops no other in the sweep, and the alarm reports it", async () => {
+  const w = await DoorWorld.open();
+  const ps: number[] = [];
+  for (let i = 0; i < 3; i++) ps.push(await w.propose(await w.parked()));
+  for (const p of ps) for (const r of [1, 2]) await w.check(p, r);
+  const { db } = w.factory.x;
+  const real = db.exec.bind(db);
+  const spy = vi.spyOn(db, "exec").mockImplementation((q, p = []) => {
+    if (/^INSERT INTO events/.test(q) && p.includes("FixStep") && p.includes(JSON.stringify({ proposal: ps[0] }))) throw new Error("this step fails");
+    return real(q, p);
+  });
+  w.clock.t = w.proposal(ps[2]!).proposed_at + WINDOW_MS;
+  await expect(w.alarm()).rejects.toThrow(AggregateError);
+  expect(ps.map((p) => w.proposal(p).state)).toEqual(["open", "approved", "approved"]);
+  spy.mockRestore();
+  await w.factory.settled().catch(() => undefined); // what the failing sweep left to report
+  await alarms(w, 1);
+  expect(w.proposal(ps[0]!).state).toBe("approved");
+});
+
+test("no step is taken while an import runs", async () => {
+  const w = await DoorWorld.open();
+  const { parent } = await w.due();
+  const f = w.factory as unknown as { importing: boolean; spawn(work: () => Promise<unknown>): void };
+  const events = w.events().length;
+  f.importing = true;
+  f.spawn(async () => undefined); // background work that ends meanwhile sweeps
+  await w.factory.settled();
+  expect(w.events()).toHaveLength(events);
+  f.importing = false;
+  f.spawn(async () => undefined);
+  await w.factory.settled();
+  expect(w.ticket(parent).phase).toBe("build");
 });

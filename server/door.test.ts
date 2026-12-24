@@ -418,8 +418,32 @@ test("only the doctor's key proposes, and the text is bounded", () => {
     expect(send(bad).rejected, JSON.stringify(bad).slice(0, 40)).toBe("invalid");
   }
   expect(send({ title: "x".repeat(TITLE_MAX), body: "x".repeat(BODY_MAX) }).rejected).toBeNull();
+  // Nothing else is wrong with this one: a second key like the doctor's may propose it, and the disabled key may not.
+  const next = r.parked();
+  const again = { parent: next, park: r.ticket(next).phase_seq };
   r.send("RunnerDisabled", { runner: DOCTOR });
-  expect(send({ parent: r.parked() })).toMatchObject(refused);
+  expect(r.refusal(next)).toBeNull();
+  expect(send(again)).toMatchObject(refused);
+  r.send("RunnerRegistered", { name: "doctor-2", token_hash: "e".repeat(64), can: ["propose"] });
+  expect(send({ ...again, runner: r.state.next.runner - 1 }).rejected).toBeNull();
+});
+
+test("each event is taken only from its own sender, whatever its payload says", () => {
+  const r = new DoorRun();
+  const parent = r.parked();
+  const invalid = { rejected: "invalid", actions: [] };
+  const proposal = { runner: DOCTOR, parent, park: r.ticket(parent).phase_seq, ...fixOf() };
+  for (const actor of ["owner:leo", "runner:1", "timer", "server"] as const) expect(r.send("FixProposed", proposal, null, actor), actor).toMatchObject(invalid);
+  expect(r.send("FixProposed", proposal, null, `runner:${DOCTOR}`).rejected).toBeNull();
+  const x = r.proposal().id;
+  for (const actor of ["owner:leo", "runner:2", "timer", "server"] as const) expect(r.send("FixChecked", { proposal: x, runner: 1, ...YES }, null, actor), actor).toMatchObject(invalid);
+  r.check(x, 1);
+  r.check(x, 2);
+  r.ts += WINDOW_MS;
+  for (const actor of ["owner:leo", "runner:1", "github", "server"] as const) expect(r.send("FixStep", { proposal: x }, null, actor), actor).toMatchObject(invalid);
+  expect(r.step1(x).actions).toEqual(["Door.ApproveFix"]);
+  for (const actor of [`runner:${DOCTOR}`, "timer", "github", "server"] as const) expect(r.send("DoorSet", { open: false }, null, actor), actor).toMatchObject(invalid);
+  expect(r.send("DoorSet", { open: false }).rejected).toBeNull();
 });
 
 test("three proposals in any 24 hours: the fourth waits for the first to be a day old, to the millisecond", () => {

@@ -33,6 +33,8 @@ const STRUCTURED_KEYS: readonly string[] = [
   "parent",
   "fix",
   "doctor",
+  "proposal",
+  "cause",
   "reason",
   "invariant",
   "event",
