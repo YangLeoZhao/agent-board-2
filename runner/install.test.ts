@@ -92,7 +92,7 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
     const after = files(world);
     expect(changed(before, after)).toEqual([
       ...[...tracked, ".commit"].map((f) => `home/${s.copy}/${f}`), `home/.factory/${s.settings}`,
-      `Library/Logs/${s.log}/runner.log`, plistOf(s.label), `loaded/${s.label}`,
+      `Library/Logs/${s.log}/runner.log`, `Library/Logs/${s.log}/runner.log.1`, plistOf(s.label), `loaded/${s.label}`,
     ].sort());
     expect(after.get(`home/${s.copy}/.commit`)).toBe(`${commit}\n`);
     expect(JSON.parse(after.get(`home/.factory/${s.settings}`)!)).toMatchObject({
@@ -111,6 +111,9 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
   git("commit", "-q", "-m", "second");
   commit = git("rev-parse", "HEAD");
   for (const s of SERVICES) {
+    // The runner's logs survive a reinstall as they are.
+    const logs = [`Library/Logs/${s.log}/runner.log`, `Library/Logs/${s.log}/runner.log.1`];
+    for (const l of logs) writeFileSync(join(world, l), `${l}: a line\n`);
     const before = files(world);
     const r = run("install.sh", s.args);
     expect([r.status, r.stderr]).toEqual([0, ""]);
@@ -118,6 +121,7 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
     const after = files(world);
     expect(changed(before, after)).toEqual([".commit", "new.txt", "old.txt"].map((f) => `home/${s.copy}/${f}`));
     expect(after.has(`home/${s.copy}/old.txt`)).toBe(false);
+    for (const l of logs) expect(after.get(l)).toBe(`${l}: a line\n`);
     expect(after.get(`home/${s.copy}/.commit`)).toBe(`${commit}\n`);
     expect(r.launchctl).toEqual([`bootout system/${s.label}`, `enable system/${s.label}`, `bootstrap system ${world}/${plistOf(s.label)}`]);
   }
