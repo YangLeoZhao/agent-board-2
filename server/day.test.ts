@@ -1,15 +1,19 @@
 // GET /day (server/day.ts): every lease of the last 24 hours, read from the event log, with its
 // runner, times and outcome. Requests go to `owner` on a factory with fake ports.
 import { beforeAll, expect, test } from "vitest";
+import { DAY_MS } from "../core/door.ts";
 import type { Waiting } from "../core/step.ts";
+import { fp, sha } from "../core/test/fixture.ts";
 import { LEAK_NOTE, type BuildFailedStep, type TicketId } from "../core/types.ts";
 import { mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
+import { DoorApi } from "./door-api.ts";
 import { WINDOW_MS } from "./metrics.ts";
+import type { DayReview } from "./outside.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { memory } from "./test/harness.ts";
-import { credentialHash, ENV, World } from "./test/world.ts";
+import { credential, credentialHash, ENV, World } from "./test/world.ts";
 
 let auth: OwnerAuth;
 beforeAll(async () => {
@@ -25,6 +29,7 @@ const day = (w: World) =>
   get(w, "/day") as Promise<{
     window: { from: number; to: number }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[];
     tickets: { id: TicketId; title: string; phase: string; waiting: Waiting }[];
+    reviewers: { id: number; name: string; enabled: boolean; asked_at: number | null }[]; reviews: DayReview[];
   }>;
 
 // A lease lasts as long as the test needs: no heartbeat is sent.
@@ -269,7 +274,7 @@ test("GET /day walks one page of events back to the window, with no SCAN of even
   const timelines = seen.filter(([q]) => /FROM events WHERE ticket_id IN/.test(q));
   const registered = seen.filter(([q]) => /FROM events WHERE seq >= \? AND kind = 'RunnerRegistered'/.test(q));
   const runners = seen.filter(([q]) => /FROM runners/.test(q));
-  expect([walks.length, timelines.length, registered.length, runners.length, seen.length]).toEqual([1, 1, 1, 2, 8]);
+  expect([walks.length, timelines.length, registered.length, runners.length, seen.length]).toEqual([1, 1, 1, 2, 9]);
   const plans = seen.flatMap(([q, p]) => w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
   // The open tickets walk the partial index `listed`: the live tickets only.
   expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d) && d !== "SCAN tickets USING INDEX listed")).toEqual([]);
@@ -312,4 +317,86 @@ test("a ticket's body is nowhere in GET /day", async () => {
 test("a factory with no ticket lists none", async () => {
   const w = await new World().start(1);
   expect((await day(w)).tickets).toEqual([]);
+});
+
+// ------------------------------------------------------------------ the outside reviewers' answers (T198)
+
+const CHECK = 2; // a key that holds `check` alone
+const SECRET = "zanzibarquokka"; // in every ticket's body, and nowhere else
+
+// A ticket built and through CI with its body: its review job is made, and nobody has leased it.
+async function reviewing(w: World): Promise<{ t: TicketId; job: number; head: string }> {
+  await w.send("TicketCreated", { title: `t${w.state.next.ticket}`, body: `the body: ${SECRET}` });
+  const t = w.state.next.ticket - 1;
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t, sha(`head-${t}`));
+  await w.ciPass(t);
+  const j = w.state.jobs[w.ticket(t).job_id!]!;
+  expect([j.kind, j.state]).toEqual(["review", "queued"]);
+  return { t, job: j.id, head: j.listed_head! };
+}
+
+// When the event at the job's `created_seq` came.
+const madeAt = (w: World, job: number) => w.events().find((e) => e.seq === w.state.jobs[job]!.created_seq)!.ts;
+
+async function checkWorld(): Promise<World> {
+  const w = await new World().start(1);
+  await w.send("RunnerRegistered", { name: "outside", token_hash: credentialHash(CHECK), can: ["check"] });
+  return w;
+}
+
+test("reviews: the review jobs of the last 24 hours, newest first, each with its answers and their times; reviewers: the check keys", async () => {
+  const w = await checkWorld();
+  const old = await reviewing(w);
+  w.clock.t = madeAt(w, old.job) + DAY_MS;
+  const a = await reviewing(w);
+  const b = await reviewing(w);
+  const finding = { path: "server/x.ts", line: 12, text: "a finding" };
+  await w.send("OutsideReviewed", { runner: CHECK, job: a.job, head: a.head, verdict: "changes", findings: [finding] }, `runner:${CHECK}`);
+  const answered = w.events("OutsideReviewed").at(-1)!.ts;
+  const asked = await new DoorApi(w.factory).handle(new Request("http://factory/checker/reviews", { headers: { authorization: `Bearer ${credential(CHECK)}` } }));
+  expect(asked.status).toBe(200);
+  const askedAt = w.clock.now();
+  const r = await day(w);
+  const review = (x: typeof a, answers: DayReview["answers"]) => ({
+    job: x.job, ticket: x.t, title: `t${x.t}`, pr: 50 + x.t, since: madeAt(w, x.job), gone: null, answers,
+  });
+  expect(r.reviews).toStrictEqual([
+    review(b, []),
+    review(a, [{ runner: CHECK, verdict: "changes", findings: [finding], at: answered, late: false, moved: false }]),
+  ]);
+  expect(r.reviewers).toStrictEqual([{ id: CHECK, name: "outside", enabled: true, asked_at: askedAt }]);
+  expect(JSON.stringify(r)).not.toContain(SECRET);
+});
+
+test("after a push during the review's lease, its review is gone as moved", async () => {
+  const w = await checkWorld();
+  const a = await reviewing(w);
+  await w.lease(a.t);
+  const head = sha("pushed");
+  await w.send("PrObserved", w.sync(a.t, { head_sha: head, diff_fp: fp(head), ci: { sha: head, state: "pending", runs: [] } }), "github");
+  expect(w.ticket(a.t).head_sha).toBe(head);
+  expect((await day(w)).reviews.map((x) => [x.job, x.gone])).toEqual([[a.job, "moved"]]);
+});
+
+test("a factory with no check key and no review gives no reviewer and no review", async () => {
+  const w = await new World().start(1);
+  const r = await day(w);
+  expect([r.reviewers, r.reviews]).toEqual([[], []]);
+});
+
+test("the review jobs are read through the index review_jobs, each job's event by key", async () => {
+  const inner = memory();
+  const seen: [string, readonly SqlValue[]][] = [];
+  const w = await new World({ ...inner, exec: (q, p = []) => (seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
+  await reviewing(w);
+  seen.length = 0;
+  expect((await day(w)).reviews).toHaveLength(1);
+  const recent = seen.filter(([q]) => /FROM jobs j JOIN events e ON e.seq = j.created_seq/.test(q));
+  expect(recent).toHaveLength(1);
+  const [[q, p]] = recent as [[string, readonly SqlValue[]]];
+  expect(w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string)).toEqual([
+    "SCAN j USING INDEX review_jobs", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
+  ]);
 });
