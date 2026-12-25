@@ -50,7 +50,7 @@ describe("an outside reviewer's answer", () => {
     answer(run, j, { verdict: "changes" });
     run.lease(t);
     expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
-    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true });
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["claude"] });
     expect(run.job(j).outside).toHaveLength(1);
   });
 

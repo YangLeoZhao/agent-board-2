@@ -31,7 +31,7 @@ function insert(db: Sql, table: string, row: Row): void {
 // Two runners, two idle tickets with a finished job each, an event, an effect and an open fault.
 function base(): Sql {
   const db = memory();
-  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0, main_red: false });
+  init(db, SCHEMA, { id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null, baseline: "unknown", next_token: 1, config_hash: "c", tick_at: 0, door: "owner", door_streak: 0, seats: ["claude"], main_red: false });
   for (const id of [1, 2]) insert(db, "runners", { ...NEW.runners, id, name: `r${id}` });
   for (const id of [1, 2]) insert(db, "tickets", { ...NEW.tickets, id });
   for (const id of [1, 2]) insert(db, "jobs", { ...NEW.jobs, id, ticket_id: id });
@@ -105,7 +105,8 @@ const CASES: readonly Case[] = [
   check("jobs", "(state = 'succeeded') = (outcome IS NOT NULL)", { state: "queued", ticket_id: 2 }, { state: "queued", ticket_id: 2, ...LIVE }),
   check("jobs", "(state = 'parked') = (park_reason IS NOT NULL)", { park_reason: "cancelled" }, { state: "parked", park_reason: "cancelled", ...LIVE }),
   check("jobs", "(state = 'parked') = (park_reason IS NOT NULL)", { state: "parked", ...LIVE }, { state: "parked", park_reason: "cancelled", ...LIVE }),
-  unique("jobs", "live_job", "jobs.ticket_id", "UPDATE jobs SET state = 'queued', outcome = NULL WHERE id = 1", { state: "queued", ...LIVE }, { state: "queued", ticket_id: 2, ...LIVE }),
+  unique("jobs", "live_job", "index 'live_job'", "UPDATE jobs SET kind = 'review', seat = 'claude', state = 'queued', outcome = NULL WHERE id = 1",
+    { kind: "review", seat: "claude", state: "queued", ...LIVE }, { kind: "review", seat: "instinct", state: "queued", ...LIVE }),
   unique("jobs", "runner_job", "jobs.runner_id", "UPDATE jobs SET state = 'leased', outcome = NULL, token = 1, runner_id = 1 WHERE id = 1",
     { state: "leased", ticket_id: 2, token: 2, runner_id: 1, ...LIVE }, { state: "leased", ticket_id: 2, token: 2, runner_id: 2, ...LIVE }),
   fk("jobs", "ticket_id", { ticket_id: 99 }, { ticket_id: 2 }),
@@ -147,6 +148,7 @@ const ENUM_CASES: readonly EnumCase[] = [
   { table: "tickets", column: "pr", bad: { pr: "gone", pr_number: 9 }, good: { pr: "closed", pr_number: 9 } },
   { table: "tickets", column: "ci", bad: { ci: "weird" }, good: { ci: "error" } },
   { table: "jobs", column: "kind", bad: { kind: "deploy" }, good: { kind: "review" } },
+  { table: "jobs", column: "seat", bad: { seat: "third" }, good: { seat: "claude" } },
   { table: "jobs", column: "cause", bad: { cause: "whim" }, good: { cause: "conflict" } },
   { table: "jobs", column: "state", bad: { state: "lost", ...LIVE }, good: { state: "queued", ticket_id: 2, ...LIVE } },
   { table: "jobs", column: "park_reason", bad: { state: "parked", park_reason: "bored", ...LIVE }, good: { state: "parked", park_reason: "budget-env", ...LIVE } },
@@ -213,6 +215,16 @@ describe("each enum trigger refuses a forbidden value on INSERT and UPDATE and a
   });
 });
 
+test("jobs_side_by_side: a live build and any other live job of its ticket are refused, whichever comes second", () => {
+  for (const [first, second] of [["build", "review"], ["review", "build"]] as const) {
+    const db = base();
+    const live = (kind: string) => ({ ...NEW.jobs, id: null, kind, seat: kind === "review" ? "instinct" : null, state: "queued", ...LIVE });
+    insert(db, "jobs", live(first));
+    expect(refused(() => insert(db, "jobs", live(second)))).toContain("two live jobs outside a review");
+    insert(db, "jobs", { ...live(second), ticket_id: 2 });
+  }
+});
+
 describe("the append-only triggers", () => {
   test.each(["events_no_update", "events_no_delete"])("%s refuses; a new event is accepted", (name) => {
     const db = base();
@@ -259,6 +271,7 @@ test("every constraint and trigger in the schema has a case", () => {
   const expectedTriggers = [
     "events_no_update",
     "events_no_delete",
+    "jobs_side_by_side",
     ...ENUM_CASES.flatMap((c) =>
       c.table === "events" ? [`${c.table}_${c.column}_insert`] : [`${c.table}_${c.column}_insert`, `${c.table}_${c.column}_update`],
     ),

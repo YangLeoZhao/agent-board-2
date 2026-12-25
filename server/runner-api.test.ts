@@ -637,7 +637,7 @@ describe("report", () => {
       const env = w.ticket(t).env_used;
       expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", [{ path: "src/a.ts", line: 3, text: "ok" }, finding]), 2)).toEqual({ accepted: true });
       expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewEnvFail"]);
-      expect(w.ticket(t)).toMatchObject({ phase: "review", env_used: env + 1, rev_ok: false });
+      expect(w.ticket(t)).toMatchObject({ phase: "review", env_used: env + 1, rev_yes: [] });
     });
 
     test("whose sha is empty, as the runner sends when the lease had no head, is a failed session", async () => {
@@ -686,7 +686,7 @@ describe("report", () => {
       expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "approve", []), 2)).toEqual({ accepted: true });
       expect(w.github.count("changedLines")).toBe(0);
       expect(w.events().at(-1)!.actions.slice(0, 2)).toEqual(["Deliver", "ReviewApprove"]);
-      expect(w.ticket(t).rev_ok).toBe(true);
+      expect(w.ticket(t).rev_yes).toEqual(["claude"]);
     });
 
     test("whose diff cannot be read is not recorded: the runner sends it again", async () => {

@@ -158,6 +158,27 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
     ],
   },
+  {
+    version: 13,
+    description: "a review job, its freshness and its approval are a seat's: jobs.seat, tickets.rev_open, rev_fresh and rev_yes for rev_ok, factory.seats",
+    statements: [
+      "ALTER TABLE jobs ADD COLUMN seat TEXT",
+      "UPDATE jobs SET seat = 'claude' WHERE kind = 'review'",
+      "ALTER TABLE tickets ADD COLUMN rev_open TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE tickets ADD COLUMN rev_fresh TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE tickets ADD COLUMN rev_yes TEXT NOT NULL DEFAULT '[]'",
+      "UPDATE tickets SET rev_yes = '[\"claude\"]' WHERE rev_ok = 1",
+      "UPDATE tickets SET rev_open = '[\"claude\"]' WHERE phase = 'review'",
+      "UPDATE tickets SET rev_fresh = '[\"claude\"]', job_fresh = 0 WHERE phase = 'review' AND job_fresh = 1",
+      "ALTER TABLE tickets DROP COLUMN rev_ok",
+      "ALTER TABLE factory ADD COLUMN seats TEXT NOT NULL DEFAULT '[\"claude\"]'",
+      "DROP INDEX live_job",
+      "CREATE UNIQUE INDEX live_job ON jobs (ticket_id, COALESCE(seat, 'build')) WHERE state IN ('queued', 'leased')",
+      "CREATE TRIGGER jobs_side_by_side BEFORE INSERT ON jobs WHEN NEW.state IN ('queued', 'leased') AND EXISTS (SELECT 1 FROM jobs WHERE ticket_id = NEW.ticket_id AND id != NEW.id AND state IN ('queued', 'leased') AND (kind != 'review' OR NEW.kind != 'review')) BEGIN SELECT RAISE(ABORT, 'two live jobs outside a review'); END",
+      "CREATE TRIGGER jobs_seat_insert BEFORE INSERT ON jobs WHEN NEW.seat IS NOT NULL AND NEW.seat NOT IN ('claude', 'instinct') BEGIN SELECT RAISE(ABORT, 'invalid jobs.seat'); END",
+      "CREATE TRIGGER jobs_seat_update BEFORE UPDATE OF seat ON jobs WHEN NEW.seat IS NOT NULL AND NEW.seat NOT IN ('claude', 'instinct') BEGIN SELECT RAISE(ABORT, 'invalid jobs.seat'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

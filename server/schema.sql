@@ -28,6 +28,7 @@ CREATE TABLE factory (
   door          TEXT NOT NULL DEFAULT 'owner',
   door_streak   INTEGER NOT NULL DEFAULT 0,
   main_red      INTEGER NOT NULL DEFAULT 0,
+  seats         TEXT NOT NULL DEFAULT '["claude"]',
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
 );
 CREATE TRIGGER factory_halt_reason_insert BEFORE INSERT ON factory
@@ -97,13 +98,15 @@ CREATE TABLE tickets (
   ci_red        INTEGER NOT NULL DEFAULT 0,
   ci_since      INTEGER,
   ci_seen       TEXT,
-  rev_ok        INTEGER NOT NULL DEFAULT 0,
   rev_at        INTEGER NOT NULL DEFAULT 0,
   pinned        INTEGER NOT NULL DEFAULT 0,
   merge_sha     TEXT,
   merge_rec     TEXT,
   lane          TEXT NOT NULL DEFAULT 'factory',
   hard          INTEGER NOT NULL DEFAULT 0,
+  rev_open      TEXT NOT NULL DEFAULT '[]',
+  rev_fresh     TEXT NOT NULL DEFAULT '[]',
+  rev_yes       TEXT NOT NULL DEFAULT '[]',
 
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),
@@ -187,6 +190,7 @@ CREATE TABLE jobs (
   settled_seq   INTEGER,
   listed_head   TEXT,
   outside       TEXT NOT NULL DEFAULT '[]',
+  seat          TEXT,
 
   -- LeaseShape: leased, a live token and a holder go together
   CHECK ((state = 'leased') = (token IS NOT NULL)),
@@ -195,8 +199,8 @@ CREATE TABLE jobs (
   CHECK ((state = 'succeeded') = (outcome IS NOT NULL)),
   CHECK ((state = 'parked') = (park_reason IS NOT NULL))
 );
--- one live job per ticket, and one job per runner
-CREATE UNIQUE INDEX live_job ON jobs (ticket_id) WHERE state IN ('queued', 'leased');
+-- one live job per ticket and review seat, and one job per runner
+CREATE UNIQUE INDEX live_job ON jobs (ticket_id, COALESCE(seat, 'build')) WHERE state IN ('queued', 'leased');
 CREATE UNIQUE INDEX runner_job ON jobs (runner_id) WHERE state = 'leased';
 -- reviews before builds, then oldest first ('review' sorts after 'build')
 CREATE INDEX waiting_jobs ON jobs (kind DESC, created_seq) WHERE state = 'queued';
@@ -205,6 +209,16 @@ CREATE INDEX expiring ON jobs (expires_at) WHERE state = 'leased';
 CREATE INDEX built ON jobs (settled_seq) WHERE kind = 'build' AND outcome IN ('pushed', 'no-change');
 -- the review jobs, newest first, for an outside reviewer's list (core/outside.ts)
 CREATE INDEX review_jobs ON jobs (created_seq) WHERE kind = 'review';
+-- two live jobs of a ticket are both reviews; it also fires when an upsert updates a row
+CREATE TRIGGER jobs_side_by_side BEFORE INSERT ON jobs
+  WHEN NEW.state IN ('queued', 'leased') AND EXISTS (SELECT 1 FROM jobs WHERE ticket_id = NEW.ticket_id AND id != NEW.id AND state IN ('queued', 'leased') AND (kind != 'review' OR NEW.kind != 'review'))
+  BEGIN SELECT RAISE(ABORT, 'two live jobs outside a review'); END;
+CREATE TRIGGER jobs_seat_insert BEFORE INSERT ON jobs
+  WHEN NEW.seat IS NOT NULL AND NEW.seat NOT IN ('claude', 'instinct')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.seat'); END;
+CREATE TRIGGER jobs_seat_update BEFORE UPDATE OF seat ON jobs
+  WHEN NEW.seat IS NOT NULL AND NEW.seat NOT IN ('claude', 'instinct')
+  BEGIN SELECT RAISE(ABORT, 'invalid jobs.seat'); END;
 CREATE TRIGGER jobs_kind_insert BEFORE INSERT ON jobs
   WHEN NEW.kind NOT IN ('build', 'review')
   BEGIN SELECT RAISE(ABORT, 'invalid jobs.kind'); END;

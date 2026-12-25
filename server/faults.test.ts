@@ -527,7 +527,7 @@ describe("faultEvents", () => {
     const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"], last_seen_at: now };
     const mac = { ...w.state.runners[1]!, last_seen_at: null };
     const build = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
-    const review = { ...(build as object), id: 2, kind: "review" } as never;
+    const review = { ...(build as object), id: 2, kind: "review", seat: "claude" } as never;
     const t = ticket(w, { lane: "devin" });
     const raised = (runners: RunnerRow[], tickets = [t]) => faultEvents(tables(w, { tickets, jobs: [build, review], runners }), now, timers)
       .map((e) => e.kind === "FaultRaised" && [e.payload.subject, e.payload.detail]);
@@ -586,7 +586,7 @@ describe("faultEvents", () => {
     const devin = { ...w.state.runners[1]!, id: 2, name: "devin", can: ["build:devin"], last_seen_at: null };
     const mac = { ...w.state.runners[1]!, last_seen_at: now };
     const build = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
-    const review = { id: 2, ticket_id: 2, kind: "review", state: "queued", created_seq: 1 } as never;
+    const review = { id: 2, ticket_id: 2, kind: "review", seat: "claude", state: "queued", created_seq: 1 } as never;
     const acked = fault({ class: "no-runner", subject: "build:devin", detail: { job: 1, needs: "build:devin" }, raised_seq: 50, acked_seq: 60 });
     const v = (macSeen: number | null) => tables(w, {
       tickets: [ticket(w, { lane: "devin" }), ticket(w, { id: 2 })], jobs: [build, review], runners: [{ ...mac, last_seen_at: macSeen }, devin], faults: [acked],
@@ -616,7 +616,7 @@ describe("faultEvents", () => {
     const w = await w0();
     const late = timers.stuck_s * 1000 + 2000;
     const busy = ticket(w, { phase: "build" });
-    const job = (state: string) => ({ ...w.state.jobs[1], id: 1, ticket_id: 1, state, created_seq: 1 }) as never;
+    const job = (state: string) => ({ ...w.state.jobs[1], id: 1, ticket_id: 1, kind: "build", state, created_seq: 1 }) as never;
     const raised = (over: Partial<Tables>) => faultEvents(tables(w, { tickets: [busy], ...over }), late, timers)
       .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
     expect(raised({ jobs: [job("queued")], holders: [1] })).toEqual([]);

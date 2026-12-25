@@ -102,8 +102,9 @@ export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE,
 }
 
 // A review needs `review`; a build needs `build:<the ticket's lane>` (#337).
-export const needs = (job: Pick<JobRow, "kind">, t: Pick<TicketRow, "lane">): Capability => (job.kind === "review" ? "review" : `build:${t.lane}`);
-export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind">, t: Pick<TicketRow, "lane">): boolean {
+export const needs = (job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane">): Capability =>
+  job.kind === "build" ? `build:${t.lane}` : job.seat === "claude" ? "review" : `review:${job.seat}`;
+export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane">): boolean {
   return r.can.includes(needs(job, t));
 }
 
@@ -155,10 +156,9 @@ export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.Tic
   return {
     phase: t.phase,
     job: kind,
-    jobFresh: kind === "build" && t.job_fresh,
-    // One seat for now: its job is the ticket's, and its approval is rev_ok.
-    open: kind === "review" ? ["claude"] : [],
-    fresh: kind === "review" && t.job_fresh ? ["claude"] : [],
+    jobFresh: t.job_fresh,
+    open: t.rev_open,
+    fresh: t.rev_fresh,
     approved: t.approved,
     specOk: t.approved_hash !== null && t.approved_hash === t.spec_hash,
     pr: t.pr,
@@ -167,8 +167,8 @@ export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.Tic
     upToDate: t.up_to_date,
     ownerLane: t.owner_lane,
     ownerOk: t.owner_ok,
-    yes: t.rev_ok ? ["claude"] : [],
-    need: ["claude"],
+    yes: t.rev_yes,
+    need: f.seats,
     revAt: t.rev_at,
     approvalNo: t.approval_no,
     pinned: t.pinned,
@@ -184,7 +184,7 @@ export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.Tic
 
 // Halt and Resume belong to the factory, not to a ticket: they act on a ticket that has none of its own state.
 export function factoryAbstract(f: FactoryRow): T.TicketState {
-  return { ...T.Init(0, 0), halted: f.halted };
+  return { ...T.Init(0, 0, f.seats), halted: f.halted };
 }
 
 function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
@@ -192,7 +192,9 @@ function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
     ...t,
     phase: s.phase,
     job_id: s.job === "none" ? null : t.job_id,
-    job_fresh: s.jobFresh || s.fresh.length > 0,
+    job_fresh: s.jobFresh,
+    rev_open: s.open,
+    rev_fresh: s.fresh,
     approved: s.approved,
     // specOk is approved_hash = spec_hash: it is made false by clearing the hash.
     approved_hash: s.specOk ? t.spec_hash : t.approved_hash === t.spec_hash ? null : t.approved_hash,
@@ -202,7 +204,7 @@ function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
     up_to_date: s.upToDate,
     owner_lane: s.ownerLane,
     owner_ok: s.ownerOk,
-    rev_ok: s.yes.length > 0,
+    rev_yes: s.yes,
     rev_at: s.revAt,
     approval_no: s.approvalNo,
     pinned: s.pinned,
@@ -553,10 +555,7 @@ class Ctx {
     if (action !== "MachineRetry") this.doorMove(t0, t); // the retry is part of the door's own AfterFix
     this.tickets[id] = t;
     // A job the ticket no longer has, and that is still live, is cancelled in the same event.
-    if (job0 !== null && t.job_id !== job0.id) {
-      const j = this.job(job0.id);
-      if (j.state === "queued" || j.state === "leased") this.leaseAction(j.id, "Cancel");
-    }
+    for (const j of this.liveJobs(id)) if (j.seat === null ? j.id !== t.job_id : !t.rev_open.includes(j.seat)) this.leaseAction(j.id, "Cancel");
     return true;
   }
 
@@ -727,12 +726,22 @@ class Ctx {
       default:
         break;
     }
+    if (s1.job === "review") {
+      // A job for each seat that had none; the ticket's own is the oldest of those in flight.
+      for (const seat of s1.open) if (!t0.rev_open.includes(seat)) this.newJob(t, "review", "ci-passed", x, seat);
+      return { ...t, job_id: this.liveJobs(t.id).find((j) => j.kind === "review" && s1.open.includes(j.seat!))!.id };
+    }
     const cause = JOB_CAUSE[action];
     if (s1.job !== "none" && cause !== undefined) t = this.newJob(t, s1.job, cause, x);
     return t;
   }
 
-  newJob(t: TicketRow, kind: JobKind, cause: JobCause, x: Extra): TicketRow {
+  // The ticket's jobs queued or leased, oldest first.
+  liveJobs(id: TicketId): JobRow[] {
+    return Object.values(this.jobs).filter((j) => j.ticket_id === id && (j.state === "queued" || j.state === "leased")).sort((a, b) => a.id - b.id);
+  }
+
+  newJob(t: TicketRow, kind: JobKind, cause: JobCause, x: Extra, seat: T.Seat | null = null): TicketRow {
     const id = this.next.job++;
     const c = this.cfg;
     const context: JobContext =
@@ -744,7 +753,7 @@ class Ctx {
             ? { cause, main_sha: x.main_sha! }
             : { cause };
     this.jobs[id] = {
-      id, ticket_id: t.id, kind, approval_no: t.approval_no, cause,
+      id, ticket_id: t.id, kind, seat, approval_no: t.approval_no, cause,
       inputs: {
         ticket: { id: t.id, title: t.title, body: t.body, spec_hash: t.spec_hash, hard: t.hard },
         repo: c.repo.name,
@@ -1048,7 +1057,7 @@ function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: 
     max_work: 0, max_env: 0, work_used: 0, env_used: 0,
     pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
     owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
-    ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_ok: false, rev_at: 0,
+    ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_open: [], rev_fresh: [], rev_yes: [], rev_at: 0,
     pinned: false, merge_sha: null, merge_rec: null,
   };
 }
@@ -1287,7 +1296,7 @@ function apply(c: Ctx): void {
       need(j.state === "leased" && j.token === e.payload.token && (e.kind === "LeaseExpired" || j.runner_id === e.payload.runner), "stale-token");
       if (e.kind === "LeaseExpired") {
         need(c.leaseAction(j.id, "Expire"));
-        need(j.kind === "build" ? c.ticketAction(t.id, "BuildEnvFail") : c.ticketAction(t.id, "ReviewEnvFail", ["claude"]));
+        need(j.kind === "build" ? c.ticketAction(t.id, "BuildEnvFail") : c.ticketAction(t.id, "ReviewEnvFail", [j.seat!]));
         settled.push(t.id);
         break;
       }
@@ -1337,7 +1346,7 @@ function apply(c: Ctx): void {
         m.action === "BuildPush"
           ? [matched ? { upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane } : { upToDate: true, ownerLane: t.owner_lane }]
           : [];
-      need(c.ticketAction(t.id, m.action, j.kind === "review" ? ["claude"] : head, x));
+      need(c.ticketAction(t.id, m.action, j.kind === "review" ? [j.seat!] : head, x));
       if (m.outcome === "approve" || m.outcome === "changes") {
         if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
       }
