@@ -178,3 +178,50 @@ test("cleaning takes time in proportion to the length", () => {
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
   }
 }, 60_000);
+
+test("the place loses its query, its fragment and a token, and is cut, in the entry and in the fixed line", () => {
+  const token = `ghp_${"t".repeat(40)}`;
+  const where = `GET /tickets/${token}?q=QUERYSECRET#FRAGMENTSECRET`;
+  logError(where, new Error("boom"));
+  logError(where, new Proxy({}, { getPrototypeOf: () => { throw new Error("trap"); } }));
+  const out = printed();
+  expect(out.map((e) => e.split("\n")[0])).toEqual(["GET /tickets/[redacted]: Error: boom", "GET /tickets/[redacted]: an error that could not be printed"]);
+  for (const part of ["QUERYSECRET", "FRAGMENTSECRET", token, "ghp_", "#"]) expect(out.join("\n")).not.toContain(part);
+  spy.mockClear();
+  logError(`GET /${"p".repeat(400)}`, new Error("boom"));
+  expect(printed()[0]!.split("\n")[0]).toBe(`GET /${"p".repeat(295)}: Error: boom`);
+});
+
+test("a line break in the name or a carriage return or line separator in the message gives one head line", () => {
+  const named = new Error("boom");
+  named.name = "Bad\nINJECTED: forged";
+  logError("here", named);
+  logError("here", new Error("one\rINJECTED: forged more"));
+  logError("here", new Error("two\u2028INJECTED: forged again"));
+  const heads = printed().map((e) => e.split("\n").filter((l) => !/^\s+at /.test(l)));
+  expect(heads).toEqual([["here: Bad INJECTED: forged: boom"], ["here: Error: one INJECTED: forged more"], ["here: Error: two INJECTED: forged again"]]);
+  for (const e of printed()) expect(e).not.toMatch(/[\r\u2028\u2029]/);
+});
+
+test.each([
+  ["basic validation failed", "basic validation failed"],
+  ["Basic validation failed", "Basic validation failed"],
+  ["clone git@github.com:o/r.git", "clone git@github.com:o/r.git"],
+  ["missing icon@2x.png", "missing icon@2x.png"],
+  ["missing icon@3x.webp", "missing icon@3x.webp"],
+  ["auth Basic dXNlcjpwYXNzd29yZA==", "auth Basic [redacted]"],
+  ["auth basic Credentials", "auth basic [redacted]"],
+  ["from owner@example.com", "from [redacted]"],
+  ["from git.bot@example.com", "from [redacted]"],
+  ["from owner@2x.example.com", "from [redacted]"],
+  ["pkg@1.2.3-beta.rc", "[redacted]"],
+])("%j is cleaned to %j", (line, cleaned) => {
+  expect(scrubText(line)).toBe(cleaned);
+});
+
+test("a frame naming a private method keeps its #", () => {
+  const err = new Error("boom");
+  err.stack = "Error: boom\n    at Foo.#bar (file:///w.js:1:2)";
+  logError("here", err);
+  expect(printed()[0]).toBe("here: Error: boom\n    at Foo.#bar (file:///w.js:1:2)");
+});
