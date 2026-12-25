@@ -410,6 +410,30 @@ describe("a key that takes no job (#406)", () => {
     expect(w.state.faults).toEqual({});
     expect(w.state.runners[2]).toMatchObject({ can: [can], last_seen_at: null, version: null, limited: false });
   });
+
+  test("a key holding review:instinct is given no lease, also with a review for its seat waiting (T204)", async () => {
+    const w = await world(1);
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(3), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    await w.ciPass(t);
+    const jobs = Object.values(w.state.jobs).filter((j) => j.ticket_id === t && j.kind === "review");
+    expect(jobs.map((j) => [j.seat, j.state])).toEqual([["claude", "queued"], ["instinct", "queued"]]);
+    const before = dump(w.db);
+    for (const [path, body] of [
+      ["/runner/lease", { limited: false, config_hash: serverHash, protocol: RUNNER_PROTOCOL, version: "x" }],
+      ["/runner/lease", { limited: true, config_hash: "0".repeat(64), protocol: RUNNER_PROTOCOL }],
+      ["/runner/heartbeat", { job: jobs[1]!.id, token: 1 }],
+      ["/runner/report", { job: jobs[1]!.id, token: 1, result: pushed(sha("x"), 1) }],
+    ] as const) {
+      expect(await post(path, body, as(3))).toEqual({ status: 403, body: { error: "this key may not review or build" } });
+    }
+    expect(dump(w.db)).toEqual(before);
+    expect(w.state.runners[2]).toMatchObject({ can: ["review:instinct"], last_seen_at: null, version: null });
+  });
 });
 
 describe("a limited runner", () => {

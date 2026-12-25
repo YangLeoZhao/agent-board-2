@@ -7,6 +7,7 @@ import { MANIFEST_KEY, dumpAll, exportSnapshot, historyBucket, restoreSnapshot, 
 import { freshStart, stamp } from "./fresh.ts";
 import { LATEST_MIGRATION, MIGRATIONS, verifySchema } from "./migrations.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
+import { init, rebuild } from "./store.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, credentialHash, gate } from "./test/world.ts";
@@ -224,6 +225,7 @@ describe("a fresh start", () => {
         archive: r.body.archive, export_prefix: r.body.export_prefix, previous: { last_seq: last, tickets: 2 },
         next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token, proposal: old.next.proposal },
         runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, can: ["build:factory", "review"] }],
+        seats: ["claude"],
       },
     })]);
     // Kept: the runner with its id, credential, last sighting and last ask; tick_at, config_hash and the token count.
@@ -288,6 +290,24 @@ describe("a fresh start", () => {
 
     // scripts/e2e/replay.ts on the new history: its events since the snapshot after the restart.
     expect(replays(ENV, start, await snapshotOf(o))).toEqual({ events: w.events().length - 1, tickets: 1 });
+  });
+
+  test("keeps the seats the owner required, and its log rebuilds them (T204)", async () => {
+    const [w] = await history();
+    expect(await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).toMatchObject({ rejected: null });
+    expect(await w.send("SeatsSet", { seats: ["claude", "instinct"] })).toMatchObject({ rejected: null });
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+    await fresh(w);
+    expect(w.events()[0]).toMatchObject({ kind: "HistoryStarted", rejected: null, payload: { seats: ["claude", "instinct"] } });
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+    expect(w.db.exec("SELECT seats FROM factory")).toEqual([{ seats: '["claude","instinct"]' }]);
+
+    // A replay of the new log, into a factory as a new one is made, gives the same rows.
+    const into = memory();
+    init(into, SCHEMA, { ...w.state.factory, halted: false, halt_reason: null, halt_seq: null, next_token: 1, seats: ["claude"] });
+    rebuild(w.db, into, ENV);
+    expect(into.exec("SELECT seats FROM factory")).toEqual([{ seats: '["claude","instinct"]' }]);
+    expect(dump(into)).toBe(dump(w.db));
   });
 
   test("a second fresh start archives the first one's history from its own place", async () => {

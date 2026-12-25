@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, test } from "vitest";
 import { BODY_MAX, CAP, DAY_MS, LIMIT_MS, NOTE_MAX, TITLE_MAX, WINDOW_MS, type Refusal } from "../core/door.ts";
 import { fp, sha } from "../core/test/fixture.ts";
-import type { EventPayloads, TicketId } from "../core/types.ts";
+import { RUNNER_PROTOCOL, type EventPayloads, type TicketId } from "../core/types.ts";
 import { ALARM_MS } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
 import { NO_REASON } from "./diagnose.ts";
@@ -186,6 +186,21 @@ describe("each key opens one door", () => {
     const id = await w.proposed();
     await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(13), can: ["build:devin"] });
     for (const [method, path, body] of Object.values(DOOR(id, 1, 1))) expect((await w.as(13, method, path, body)).status).toBe(403);
+  });
+
+  test("a key for the seat outside opens neither, and is given no lease; nothing is written (T204)", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    const parent = await w.parked();
+    const { job, head } = await w.reviewing();
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(13), can: ["review:instinct"] })).rejected).toBeNull();
+    const before = w.rows();
+    for (const [door, [method, path, body]] of Object.entries(DOOR(id, parent, w.ticket(parent).phase_seq, job, head))) {
+      expect([door, (await w.as(13, method, path, body)).status]).toEqual([door, 403]);
+    }
+    expect((await w.as(13, "POST", "/runner/lease", { limited: false, config_hash: "c".repeat(64), protocol: RUNNER_PROTOCOL })).status).toBe(403);
+    expect(w.rows()).toBe(before);
+    expect(w.proposal(id).answers).toEqual([]);
   });
 
   test("a stored hash is no key, and neither is an Access token or a key in the URL", async () => {

@@ -590,6 +590,7 @@ export function startAfresh(
         archive: e.archive, export_prefix: e.export_prefix, previous: { last_seq: was.last_seq, tickets: was.tickets },
         next: { ticket: next.ticket, job: next.job, effect: next.effect, fault: next.fault, token: old.next_token, proposal: next.proposal },
         runners: runners.map(({ id, name, token_hash, enabled, limited, limited_since, can }) => ({ id, name, token_hash, enabled, limited, limited_since, can })),
+        seats: [...old.seats], // a fresh start switches no required reviewer off (T204)
       },
     };
     const answer = commit(db, env, first, 1);
