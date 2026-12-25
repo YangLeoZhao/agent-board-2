@@ -484,7 +484,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   async function withRolloutFactory(
     init: Partial<FakeState>,
-    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[] }) => Promise<void>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[] }) => Promise<void>,
   ) {
     const { createServer } = await import("node:http");
     const now = Date.now();
@@ -510,7 +510,8 @@ describe("deploy.sh rollout (#339)", () => {
       seq = Math.max(seq, state.halt_seq);
     }
     const seenKeys = new Map<string, string>();
-    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[] };
+    // order: the halts and the fake sudo's calls, in the order they came; "ask sudo ..." when sudo asked for the password.
+    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[] };
     let leasedPolls = 0;
     let factoryPolls = 0;
 
@@ -565,6 +566,7 @@ describe("deploy.sh rollout (#339)", () => {
         const body = JSON.parse(await readBody(req) || "{}") as { note?: string | null };
         const note = body.note ?? null;
         log.halts.push(note ?? "");
+        log.order.push("halt");
         if (!state.halted) {
           seq++;
           state.halted = true;
@@ -688,6 +690,12 @@ describe("deploy.sh rollout (#339)", () => {
       }
       if (req.method === "POST" && u.pathname === "/_test/sudo") {
         const args = await readBody(req);
+        log.order.push(`${req.headers["x-asked"] === "1" ? "ask " : ""}sudo ${args}`);
+        if (args === "-v" || args === "-n -v") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end("{}");
+          return;
+        }
         log.sudo.push(args);
         state.onSudo?.(args, state);
         res.writeHead(200, { "content-type": "application/json" });
@@ -727,6 +735,8 @@ describe("deploy.sh rollout (#339)", () => {
       devinPlist?: boolean; // the Devin adapter's LaunchDaemons plist exists
       sudoFails?: string; // the fake sudo fails when its arguments are exactly this
       launchd?: string[]; // files in the LaunchDaemons directory step 7 reads named runners from
+      sudoKeeps?: boolean; // false: the fake sudo keeps no password (timestamp_timeout=0), so it asks every time
+      interrupt?: Promise<void>; // stdin is a pipe, and Ctrl-C is typed into it when this resolves
     } = {},
   ) {
     const { spawn } = await import("node:child_process");
@@ -756,9 +766,21 @@ echo "Deployed agent-board-2"
 echo "  ${url}"
 exit "\${WRANGLER_EXIT:-0}"
 `, { mode: 0o755 });
+      // The fake sudo keeps its password in the file stamp: without it a plain call asks (and makes it), and -n fails.
+      const stamp = join(dir, "stamp");
       writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
-curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+asked=0
+if [[ $1 != -n && ! -e "${stamp}" ]]; then asked=1; ${opts.sudoKeeps === false ? ":" : `touch "${stamp}"`}; fi
+curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+[[ $1 != -n || -e "${stamp}" ]] || exit 1
 [[ "$*" != "${opts.sudoFails ?? ""}" ]]
+`, { mode: 0o755 });
+      // The sleep of the loop that keeps sudo's password fresh (30 s by default) writes down the loop and itself.
+      const loopFile = join(dir, "loop");
+      const leftFile = join(dir, "left");
+      writeFileSync(join(dir, "sleep"), `#!/usr/bin/env bash
+[[ $1 != 30 ]] || echo "$PPID $$" >>"${loopFile}"
+exec /bin/sleep "$@"
 `, { mode: 0o755 });
       const devinPlist = join(dir, "com.agentboard2.devin.plist");
       if (opts.devinPlist) writeFileSync(devinPlist, "");
@@ -766,12 +788,15 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
       mkdirSync(launchdDir);
       for (const f of opts.launchd ?? []) writeFileSync(join(launchdDir, f), "");
       const argv = [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])];
+      // Inside the terminal, after deploy.sh: which of the loop's processes still run (not zombies), looked
+      // at up to ten times 0.1 s apart. Outside it would be too late: the terminal's close ends the loop.
+      const look = `if [ -f '${loopFile}' ]; then i=0; while :; do left=""; for p in $(cat '${loopFile}'); do st=$(ps -o stat= -p "$p" | tr -d ' '); case "$st" in ""|Z*) ;; *) left="$left $p" ;; esac; done; i=$((i + 1)); if [ -z "$left" ] || [ $i -ge 10 ]; then break; fi; /bin/sleep 0.1; done; printf %s "\${left# }" >'${leftFile}'; fi`;
       const [cmd, cmdArgs] = opts.tty
-        ? ["script", ["-qefc", ["bash", ...argv].map((a) => `'${a}'`).join(" "), "/dev/null"]]
+        ? ["script", ["-qefc", `trap : INT; ${["bash", ...argv].map((a) => `'${a}'`).join(" ")}; s=$?; ${look}; exit $s`, "/dev/null"]]
         : ["bash", argv];
-      return await new Promise<{ status: number | null; stdout: string; stderr: string; devinPlist: string }>((resolve, reject) => {
+      return await new Promise<{ status: number | null; stdout: string; stderr: string; devinPlist: string; loop: string | null }>((resolve, reject) => {
         const child = spawn(cmd, cmdArgs, {
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [opts.interrupt ? "pipe" : "ignore", "pipe", "pipe"],
           env: {
             PATH: `${dir}:${process.env.PATH}`,
             HOME: dir,
@@ -789,10 +814,14 @@ curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" --data-raw "$*" "${
         });
         let stdout = "";
         let stderr = "";
-        child.stdout.on("data", (d) => { stdout += String(d); });
-        child.stderr.on("data", (d) => { stderr += String(d); });
+        child.stdout!.on("data", (d) => { stdout += String(d); });
+        child.stderr!.on("data", (d) => { stderr += String(d); });
         child.on("error", reject);
-        child.on("close", (status) => resolve({ status, stdout, stderr, devinPlist }));
+        void opts.interrupt?.then(() => { child.stdin?.write("\x03"); });
+        child.on("close", (status) => {
+          child.stdin?.destroy();
+          resolve({ status, stdout, stderr, devinPlist, loop: existsSync(leftFile) ? readFileSync(leftFile, "utf8") : null });
+        });
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1175,12 +1204,118 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       const r = await runRollout(url, { tty: true, devinPlist: true, args: ["--install-by-hand"] });
       expect(r.status).toBe(0);
       expect(log.sudo).toEqual([]);
+      expect(log.order).toEqual(["halt"]);
       expect(r.stdout).toContain(`run this command on each runner host:\r\n  sudo ${MAIN}\r\n`);
       expect(r.stdout).toContain("only on a host where the Devin adapter is installed");
       expect(r.stdout).toContain(`  sudo ${DEVIN}\r\n`);
       expect(state.halted).toBe(false);
     });
   });
+
+  // T221: step 7's sudo password is asked before the halt, and kept fresh until step 7 is done.
+  const SUDO_ASK = ["ask sudo -v", "sudo -n -v"];
+  const NO_KEEP = "sudo keeps no password on this machine";
+  const oneService = (): Partial<FakeState> => ({ ...twoServices(), runners: twoServices().runners!.slice(0, 1) });
+
+  ttyTest("password: asked before the halt, and kept fresh so that step 7 asks nothing", async () => {
+    let order: string[] = [];
+    await withRolloutFactory({
+      ...twoServices(),
+      jobs: [{ id: 70, ticket_id: 130, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (_poll, s) => { if (order.filter((o) => o === "sudo -n -v").length >= 4) s.jobs = []; },
+    }, async (url, state, log) => {
+      order = log.order;
+      const r = await runRollout(url, { tty: true, devinPlist: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "0.05", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      expect(r.status).toBe(0);
+      expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
+      expect(log.order.indexOf("halt")).toBeGreaterThan(1);
+      expect(log.order.slice(1).filter((o) => o.startsWith("ask "))).toEqual([]);
+      expect(log.sudo).toEqual([MAIN, DEVIN]);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  ttyTest("password: a sudo that keeps none says so once, keeps nothing fresh, and step 7 asks as before", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, sudoKeeps: false });
+      expect(r.status).toBe(0);
+      expect(r.stdout.split(NO_KEEP).length - 1).toBe(1);
+      expect(r.loop).toBeNull();
+      expect(log.order).toEqual([...SUDO_ASK, "halt", `ask sudo ${MAIN}`, `ask sudo ${DEVIN}`]);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  ttyTest("password: refused, the rollout ends before the halt and changes nothing", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, devinPlist: true, sudoFails: "-v" });
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain("this run changed nothing");
+      expect(log.halts).toEqual([]);
+      expect(log.order).toEqual(["ask sudo -v"]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  ttyTest("password: a run after a failed install asks at its start, though halted already; one with nothing behind asks nothing", async () => {
+    await withRolloutFactory(twoServices(), async (url, state, log) => {
+      const first = await runRollout(url, { tty: true, devinPlist: true, sudoFails: MAIN });
+      expect(first.status).toBe(1);
+      expect(state.halted).toBe(true);
+      log.order.length = 0;
+      const second = await runRollout(url, { tty: true, devinPlist: true });
+      expect(second.status).toBe(0);
+      expect(log.order).toEqual([...SUDO_ASK, `sudo ${MAIN}`, `sudo ${DEVIN}`]);
+      expect(state.halted).toBe(false);
+      log.order.length = 0;
+      const third = await runRollout(url, { tty: true, devinPlist: true });
+      expect(third.status).toBe(0);
+      expect(log.order).toEqual([]);
+    });
+  }, 20_000);
+
+  ttyTest("password: a Worker that reports no commit is still halted before its deploy", async () => {
+    await withRolloutFactory({ ...oneService(), commit: "" }, async (url, _state, log) => {
+      await runRollout(url, { tty: true });
+      expect(log.order.slice(0, 3)).toEqual([...SUDO_ASK, "halt"]);
+      expect(log.deploys).toBe(1);
+    });
+  }, 20_000);
+
+  ttyTest.each<[string, Partial<FakeState>, Parameters<typeof runRollout>[1], number]>([
+    ["success", {}, {}, 0],
+    ["a halt that is not answered", { hang: "halt" }, { extraEnv: { ROLLOUT_CALL_TIMEOUT_S: "0.5" } }, 1],
+    ["a job that does not drain", { jobs: [{ id: 71, ticket_id: 131, kind: "build", state: "leased" }] }, {}, 1],
+    ["a failed deploy", {}, { extraEnv: { WRANGLER_EXIT: "1" } }, 1],
+    ["a failed install", {}, { sudoFails: MAIN }, 1],
+    ["a runner that stays behind", { onSudo: () => {} }, {}, 1],
+    ["a failed verification", { faults: [{ id: 8, class: "config-mismatch", subject: "R1", resolved_seq: null }] }, {}, 1],
+  ])("password: the loop that keeps it fresh is gone after %s", async (_name, init, opts, status) => {
+    await withRolloutFactory({ ...oneService(), ...init }, async (url, _state, log) => {
+      const r = await runRollout(url, { tty: true, ...opts });
+      expect(r.status).toBe(status);
+      expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
+      expect(r.loop).toBe("");
+    });
+  }, 20_000);
+
+  ttyTest("password: Ctrl-C while waiting for leased jobs ends the loop that keeps it fresh", async () => {
+    let typed!: () => void;
+    const interrupt = new Promise<void>((resolve) => { typed = resolve; });
+    await withRolloutFactory({
+      ...oneService(),
+      jobs: [{ id: 72, ticket_id: 132, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (poll) => { if (poll === 3) typed(); },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, interrupt, extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      expect(r.status).not.toBe(0);
+      expect(r.stdout + r.stderr).not.toContain("timed out waiting for leased");
+      expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
+      expect(r.loop).toBe("");
+      expect(state.halted).toBe(true);
+    });
+  }, 20_000);
 
   test("stops and leaves the factory halted when a config-mismatch fault is open", async () => {
     await withRolloutFactory({
