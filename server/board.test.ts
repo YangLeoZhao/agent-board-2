@@ -29,7 +29,7 @@ function reads(factory: Partial<typeof factoryRow> | Record<string, unknown> = {
       merges_by_hour: Array<number>(24).fill(1),
       tickets: [] as Record<string, unknown>[],
     },
-    "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [], door: { open: true, why: null, proposals_left: 2 } },
+    "/factory": { factory: { ...factoryRow, ...factory }, repo: "o/r", commit, runners: [], db: [], door: { open: true, why: null, proposals_left: 2, checking: 0, building: 0 } },
     "/faults?open=1": { faults },
   };
 }
@@ -721,7 +721,7 @@ test("a healthy factory: in sync, CI passing as recorded, the doctor's door open
   expect(healthRows(b)).toEqual([
     ["Deployed", "aaaaaaa = main aaaaaaa", ["In sync"]],
     ["Main CI", "Passing", ["as recorded 14:04"]],
-    ["Doctor", "Open", ["2 proposals left today"]],
+    ["Doctor", "Open", ["nothing in hand", "may propose 2 more in 24 hours"]],
     ["Alarms", "None", []],
   ]);
   const panel = b.document.querySelector("section.health")!;
@@ -779,19 +779,31 @@ test.each([
   ["breaker", "fixes in a row failed: only the owner can open it again", ["Shut: breaker"]],
   ["systemic", "held while the factory is halted, main is red or builds keep failing", []],
 ])("a door shut by %s says so, and why in plain words; only the breaker is coral", async (why, words, coral) => {
-  const b = openBoard(withDoor({ open: false, why, proposals_left: 1 }));
+  const b = openBoard(withDoor({ open: false, why, proposals_left: 1, checking: 0, building: 0 }));
   await healthDrawn(b);
-  expect(healthRows(b)[2]).toEqual(["Doctor", `Shut: ${why}`, [words, "1 proposal left today"]]);
+  expect(healthRows(b)[2]).toEqual(["Doctor", `Shut: ${why}`, [words, "nothing in hand", "may propose 1 more in 24 hours"]]);
   expect([...b.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(coral);
   expect(b.document.querySelectorAll("section.health .ok").length).toBe(3);
 });
 
 test("a reason the page does not know is shown as text, with no line of words and not in coral", async () => {
-  const b = openBoard(withDoor({ open: false, why: "<b>x</b>", proposals_left: 0 }));
+  const b = openBoard(withDoor({ open: false, why: "<b>x</b>", proposals_left: 0, checking: 0, building: 0 }));
   await healthDrawn(b);
-  expect(healthRows(b)[2]).toEqual(["Doctor", "Shut: <b>x</b>", ["0 proposals left today"]]);
+  expect(healthRows(b)[2]).toEqual(["Doctor", "Shut: <b>x</b>", ["nothing in hand", "limit of proposals reached for now"]]);
   expect(b.document.querySelector("section.health b")).toBeNull();
   expect(b.document.querySelectorAll("section.health .bad").length).toBe(0);
+});
+
+test.each([
+  ["one being checked", { proposals_left: 2, checking: 1, building: 0 }, ["1 fix being checked", "may propose 2 more in 24 hours"]],
+  ["one being built", { proposals_left: 1, checking: 0, building: 1 }, ["1 fix being built", "may propose 1 more in 24 hours"]],
+  ["two being checked and one being built", { proposals_left: 1, checking: 2, building: 1 }, ["2 fixes being checked · 1 fix being built", "may propose 1 more in 24 hours"]],
+  ["the limit reached", { proposals_left: 0, checking: 0, building: 0 }, ["nothing in hand", "limit of proposals reached for now"]],
+  ["an older server, with neither number", { proposals_left: 3 }, ["may propose 3 more in 24 hours"]],
+])("the doctor's door with %s: what it has in hand, then its limit", async (_, door, lines) => {
+  const b = openBoard(withDoor({ open: true, why: null, ...door }));
+  await healthDrawn(b);
+  expect(healthRows(b)[2]).toEqual(["Doctor", "Open", lines]);
 });
 
 test("no door in the read: the doctor is unknown", async () => {

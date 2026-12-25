@@ -15,11 +15,14 @@
 // file when it names one.
 //
 // The runs happen in temporary worktrees of HEAD, never in the checkout; a run removes what a dead
-// earlier run left. What cannot be seen: a test whose body the change wraps in `if (false)` or
-// ends with an early `return` still runs and passes, so neither the names of tests run nor the
-// text search notices it. A worktree's node_modules holds a link to each of the checkout's
-// packages: a file a test writes directly in node_modules stays in the worktree, but a write
-// inside an installed package reaches the checkout's (a copy of node_modules per run costs too much).
+// earlier run left, unless it runs inside it, and first ends that run's vitest if it is certainly
+// still the same process. A directory it cannot remove in 30 seconds is named and kept for the
+// next run. What cannot be seen: a test whose body the change wraps in `if (false)` or ends with
+// an early `return` still runs and passes, so neither the names of tests run nor the text search
+// notices it. A worktree's node_modules holds a link to each of the checkout's packages, in real
+// directories for .bin and each @scope: a file a test writes directly in them, or an npm install,
+// stays in the worktree, but a write inside an installed package reaches the checkout's (a copy of
+// node_modules per run costs too much).
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,8 +106,30 @@ function cleanup(): void {
   live.tmp = undefined;
 }
 
+// The start time of a process, the same for as long as it runs; empty if there is none.
+function started(pid: number): string {
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] });
+  return ps.status === 0 ? ps.stdout.trim() : "";
+}
+
+// Ends the process group of the vitest a dead run recorded in dir, only if the process with that
+// id is still the one it started: an id can since have been given to another program.
+function killLeft(dir: string): void {
+  let left: { pid?: unknown; start?: unknown };
+  try {
+    left = JSON.parse(readFileSync(join(dir, "vitest.json"), "utf8")) as typeof left;
+  } catch {
+    return;
+  }
+  const { pid, start } = left ?? {};
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || typeof start !== "string" || start === "") return;
+  if (started(pid) !== start) return;
+  try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+}
+
 // The worktrees and temporary directory of each dead earlier run, named by its process id; a run
-// still alive, or a worktree the script did not make, is left alone.
+// still alive, a worktree the script did not make, or one the current directory is in, is left
+// alone. A worktree entry is dropped only once its directory is gone, so a later run tries again.
 function prune(): void {
   for (const line of git("worktree", "list", "--porcelain").split("\n")) {
     if (!line.startsWith("worktree ")) continue;
@@ -117,13 +142,22 @@ function prune(): void {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue;
     }
+    const dir = dirname(path);
+    if ((process.cwd() + sep).startsWith(dir + sep)) continue;
+    killLeft(dir);
+    // rm, unlike rmSync, can be stopped.
+    const rm = spawnSync("rm", ["-rf", "--", dir], { stdio: "ignore", timeout: 30_000 });
+    if (rm.status !== 0) {
+      console.error(`old-tests: could not remove ${dir}, left by an earlier run`);
+      continue;
+    }
     spawnSync("git", ["worktree", "remove", "--force", "--force", path], { env: GIT_ENV, stdio: "ignore" });
-    rmSync(dirname(path), { recursive: true, force: true });
   }
 }
 
-// A temporary worktree of HEAD whose node_modules links to each of the checkout's packages and to
-// its .bin; its real path.
+// A temporary worktree of HEAD whose node_modules links to each of the checkout's packages, and to
+// each entry of its .bin and @scope directories, so that an npm install in the worktree cannot
+// change the checkout's; its real path.
 function worktree(name: string): string {
   const dir = join(live.tmp!, name);
   git("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", dir, "HEAD");
@@ -131,7 +165,11 @@ function worktree(name: string): string {
   const modules = resolve("node_modules");
   mkdirSync(join(dir, "node_modules"));
   for (const entry of readdirSync(modules)) {
-    if (!entry.startsWith(".") || entry === ".bin") symlinkSync(join(modules, entry), join(dir, "node_modules", entry));
+    const to = join(dir, "node_modules", entry);
+    if (entry === ".bin" || entry.startsWith("@")) {
+      mkdirSync(to);
+      for (const e of readdirSync(join(modules, entry))) symlinkSync(join(modules, entry, e), join(to, e));
+    } else if (!entry.startsWith(".")) symlinkSync(join(modules, entry), to);
   }
   return realpathSync(dir);
 }
@@ -166,6 +204,8 @@ function vitest(root: string, files: string[], out: string): Promise<Run> {
     const env = { ...process.env, TMPDIR: tmp };
     const child = spawn(join(root, "node_modules", ".bin", "vitest"), args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"], detached: true });
     live.child = child;
+    // What a later run needs to end this vitest if the script is killed, and only this one.
+    if (child.pid !== undefined) writeFileSync(join(live.tmp!, "vitest.json"), JSON.stringify({ pid: child.pid, start: started(child.pid) }));
     let timedOut = false;
     let settled = false;
     const timer = setTimeout(() => { timedOut = true; killChild(); }, TIMEOUT_MS);

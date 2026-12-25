@@ -46,7 +46,7 @@ const READS: Record<string, unknown> = {
   },
   "/factory": {
     factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
-    repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 3 },
+    repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 0, checking: 2, building: 1 },
   },
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };
