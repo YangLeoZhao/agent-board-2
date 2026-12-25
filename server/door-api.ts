@@ -16,10 +16,10 @@ import {
 } from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
-import { flag, idOf, idempotencyKey, json, jsonType, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
+import { flag, idOf, idempotencyKey, json, jsonType, keyUsed, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
 import { iso, recentReviews, reviewsFor } from "./outside.ts";
 import { keyRunner } from "./runner-api.ts";
-import { LIVE_FIX, UNSETTLED, byId, factoryRow, loadForEvent, row, type Incoming } from "./store.ts";
+import { LIVE_FIX, UNSETTLED, byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 
 export const LATEST_PROPOSALS = 20;
 
@@ -134,15 +134,16 @@ export class DoorApi {
     };
   }
 
-  // A proposal taken is an event, and a repeat of its request gets its answer. One refused is none: neither the cap nor
-  // a shut door bounds how often a doctor asks, and the log keeps all it is given. A repeat of it is decided afresh.
+  // A proposal taken is an event, and a repeat of its request gets its answer; its key with another body, a 409 that
+  // does nothing. One refused is none: neither the cap nor a shut door bounds how often a doctor asks, and the log keeps
+  // all it is given. A repeat of it is decided afresh.
   // The reason is read off the very state `step` would refuse it on (Factory.submit), by `step`'s own function.
   private async propose(r: RunnerRow, key: string, b: Proposed): Promise<Response> {
     const { db, env } = this.f.x;
     const dedup = `propose:${r.id}:${key}`;
     let why: Refusal | null = null;
+    const payload: EventPayloads["FixProposed"] = { runner: r.id, parent: b.parent, park: b.park, title: b.title, body: b.body, then: b.then };
     const taken = await this.f.submit((): Incoming | null => {
-      const payload: EventPayloads["FixProposed"] = { runner: r.id, parent: b.parent, park: b.park, title: b.title, body: b.body, then: b.then };
       const e: Incoming = { ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "FixProposed", payload };
       if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
       const v = loadForEvent(db, env, e);
@@ -150,6 +151,7 @@ export class DoorApi {
       return why === null ? e : null;
     });
     if (taken === null) return json(409, { why });
+    if (!madeFrom(db, taken.seq, { kind: "FixProposed", payload })) return keyUsed();
     if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
     const p = JSON.parse(db.exec("SELECT payload FROM events WHERE seq = ?", [taken.seq])[0]!.payload as string) as EventPayloads["FixProposed"];
     const x = db.exec("SELECT id, proposed_at FROM proposals WHERE parent = ? AND park_seq = ?", [p.parent, p.park])[0]!;
@@ -191,6 +193,7 @@ export class DoorApi {
     const { addresses_failure, within_ask, weakens_nothing, small_enough, note } = b;
     const payload = { proposal: id, runner: r.id, addresses_failure, within_ask, weakens_nothing, small_enough, note };
     const { seq } = await this.f.submit({ ts, actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "FixChecked", payload });
+    if (!madeFrom(db, seq, { kind: "FixChecked", payload })) return keyUsed();
     const e = db.exec("SELECT payload, rejected FROM events WHERE seq = ?", [seq])[0]!;
     if (e.rejected !== null) return json(410, { error: "this proposal is closed" });
     return json(200, { recorded: true, verdict: verdict(JSON.parse(e.payload as string) as Answers) });
@@ -198,23 +201,25 @@ export class DoorApi {
 
   // ------------------------------------------------------------ an outside reviewer
 
-  // An answer to a review taken is an event, and a repeat of its request gets its answer, whatever its body. One
-  // refused is none, and is refused here on the state `step` would see, so that the log never holds an answer `step`
-  // refuses. An answer to the listed head is taken whatever came after it: a push, an expired lease, a stop or a merge.
+  // An answer to a review taken is an event, and a repeat of its request gets its answer; its key with another body, a
+  // 409 that does nothing. One refused is none, and is refused here on the state `step` would see, so that the log
+  // never holds an answer `step` refuses. An answer to the listed head is taken whatever came after it: a push, an
+  // expired lease, a stop or a merge.
   private async reviewed(r: RunnerRow, id: JobId, key: string, b: Reviewed): Promise<Response> {
     const { db } = this.f.x;
     const dedup = `outside:${r.id}:${id}:${key}`;
     let no: readonly [status: number, error: string] | null = null;
     // Filed under no ticket: the alarm for a stuck ticket reads the ticket's latest event, and an answer filed under
     // it would look like progress. The job is in the payload.
+    const payload: EventPayloads["OutsideReviewed"] = { runner: r.id, job: id, head: b.head, verdict: b.verdict, findings: b.findings };
     const taken = await this.f.submit((): Incoming | null => {
-      const payload: EventPayloads["OutsideReviewed"] = { runner: r.id, job: id, head: b.head, verdict: b.verdict, findings: b.findings };
       const e: Incoming = { ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "OutsideReviewed", payload };
       if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
       no = refusedReview(r, row<JobRow>(db, "jobs", id), b);
       return no === null ? e : null;
     });
     if (taken === null) return json(no![0], { error: no![1] });
+    if (!madeFrom(db, taken.seq, { kind: "OutsideReviewed", payload })) return keyUsed();
     if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
     const a = row<JobRow>(db, "jobs", id)!.outside.find((x) => x.runner === r.id)!;
     return json(200, { recorded: true, late: a.late, moved: a.moved });

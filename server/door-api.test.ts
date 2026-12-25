@@ -143,6 +143,7 @@ class ApiWorld extends World {
   }
 }
 const PASS = { status: 200, body: { recorded: true, verdict: "pass" } };
+const KEY_USED = { status: 409, body: { error: "this Idempotency-Key was used for another request: nothing was done; send this one with a new key" } };
 const VETO = { status: 200, body: { recorded: true, verdict: "veto" } };
 
 describe("each key opens one door", () => {
@@ -487,13 +488,20 @@ describe("POST /doctor/proposals", () => {
     expect(w.events("FixProposed")).toEqual([]);
   });
 
-  test("a repeated request gets the first answer, whatever its body; another runner's same key is another request", async () => {
+  test("a repeated request gets the first answer, also after the proposal closed; with another body, a 409; another runner's same key is another request", async () => {
     const w = await ApiWorld.open();
     const [a, b] = [await w.parked(), await w.parked()];
-    const first = await w.ask(a, {}, "same");
+    const park = w.ticket(a).phase_seq;
+    const first = await w.ask(a, { park }, "same");
+    expect(first.status).toBe(200);
     w.clock.advance(60_000);
-    expect(await w.ask(a, {}, "same")).toEqual(first);
-    expect(await w.ask(b, { title: "Another" }, "same")).toEqual(first);
+    expect(await w.ask(a, { park }, "same")).toEqual(first);
+    expect(await w.ask(a, { park, title: "Another" }, "same")).toEqual(KEY_USED);
+    expect(await w.ask(b, {}, "same")).toEqual(KEY_USED);
+    expect(w.events("FixProposed")).toHaveLength(1);
+    expect(await w.answer(OUTSIDE, first.body.proposal, { within_ask: false })).toEqual(VETO);
+    expect(w.proposal(first.body.proposal)).toMatchObject({ state: "dropped", reason: "veto" });
+    expect(await w.ask(a, { park }, "same")).toEqual(first);
     expect(w.events("FixProposed")).toHaveLength(1);
     const other = await w.ask(b, {}, "same", DOCTOR2);
     expect(other).toMatchObject({ status: 200, body: { proposal: 2 } });
@@ -654,14 +662,16 @@ describe("POST /checker/proposals/<id>/answer", () => {
     expect(w.rows()).toBe(before);
   });
 
-  test("a repeated answer gets the first, after the proposal closed too; another checker's same key is its own", async () => {
+  test("a repeated answer gets the first, after the proposal closed too, and another body a 409; another checker's same key is its own", async () => {
     const w = await ApiWorld.open();
     const id = await w.proposed();
     expect(await w.answer(1, id, {}, "same")).toEqual(PASS);
     expect(await w.answer(OUTSIDE, id, { within_ask: false }, "same")).toEqual(VETO);
+    expect(await w.answer(1, id, { within_ask: false }, "same")).toEqual(KEY_USED);
     w.clock.advance(LIMIT_MS);
-    expect(await w.answer(1, id, { within_ask: false }, "same")).toEqual(PASS);
-    expect(await w.answer(OUTSIDE, id, {}, "same")).toEqual(VETO);
+    expect(await w.answer(1, id, {}, "same")).toEqual(PASS);
+    expect(await w.answer(OUTSIDE, id, { within_ask: false }, "same")).toEqual(VETO);
+    expect(await w.answer(OUTSIDE, id, {}, "same")).toEqual(KEY_USED);
     expect(w.events("FixChecked")).toHaveLength(2);
     // The same key at another proposal is another answer.
     const next = await w.proposed();
@@ -828,12 +838,14 @@ describe("an outside reviewer's reviews", () => {
     expect(w.events("OutsideReviewed")).toEqual([]);
   });
 
-  test("a repeat with the same key gets the first answer, whatever its body, and makes one event; another key's same key is its own", async () => {
+  test("a repeat with the same key and body gets the first answer, another body a 409, and makes one event; another key's same key is its own", async () => {
     const w = await ApiWorld.open();
     const a = await w.reviewing();
     expect(await w.outside(OUTSIDE, a.job, a.head, {}, "same")).toEqual(TAKEN);
+    expect(await w.outside(OUTSIDE, a.job, a.head, { verdict: "approve", findings: [] }, "same")).toEqual(KEY_USED);
     await w.pushed(a.t, sha("pushed"));
-    expect(await w.outside(OUTSIDE, a.job, sha("pushed"), { verdict: "approve", findings: [] }, "same")).toEqual(TAKEN);
+    expect(await w.outside(OUTSIDE, a.job, a.head, {}, "same")).toEqual(TAKEN);
+    expect(await w.outside(OUTSIDE, a.job, sha("pushed"), { verdict: "approve", findings: [] }, "same")).toEqual(KEY_USED);
     expect(w.events("OutsideReviewed")).toHaveLength(1);
     expect(await w.outside(OUTSIDE2, a.job, a.head, {}, "same")).toEqual({ status: 200, body: { recorded: true, late: false, moved: true } });
     expect(w.events("OutsideReviewed")).toHaveLength(2);

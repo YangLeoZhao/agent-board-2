@@ -47,6 +47,7 @@ async function world(): Promise<World> {
 }
 
 const lastEvent = (w: World) => w.events().at(-1)!;
+const KEY_USED = { status: 409, body: { error: "this Idempotency-Key was used for another request: nothing was done; send this one with a new key" } };
 
 describe("who may send a command or read", () => {
   let w: World;
@@ -317,23 +318,82 @@ describe("the Idempotency-Key", () => {
     expect(Object.keys(w.state.tickets)).toEqual(["1"]);
   });
 
-  test("with another body, or on another route, gets the first answer and changes nothing", async () => {
+  test("with another body, or on another route, is refused 409 and changes nothing; a new key is taken", async () => {
     const w = await world();
-    const first = await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" });
+    await call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" });
     const before = w.state;
-    expect(await call(w, "POST", "/tickets", { body: { title: "other", body: "text" }, key: "k" })).toEqual(first);
-    expect(await call(w, "POST", "/factory/halt", { key: "k" })).toEqual(first);
+    const events = w.events().length;
+    expect(await call(w, "POST", "/tickets", { body: { title: "other", body: "text" }, key: "k" })).toEqual(KEY_USED);
+    expect(await call(w, "POST", "/factory/halt", { key: "k" })).toEqual(KEY_USED);
     expect(w.state).toEqual(before);
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.factory.halted).toBe(false);
+    expect((await call(w, "POST", "/factory/halt", { key: "k2" })).status).toBe(200);
+    expect(w.state.factory.halted).toBe(true);
   });
 
-  test("sent twice at once, both in flight, changes state once and answers both alike", async () => {
+  test("sent twice at once with the same body, both in flight, changes state once and answers both alike", async () => {
     const w = await world();
     const [a, b] = await Promise.all([
       call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" }),
-      call(w, "POST", "/tickets", { body: { title: "c", body: "d" }, key: "k" }),
+      call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" }),
     ]);
+    expect(a.status).toBe(200);
     expect(a).toEqual(b);
     expect(w.events("TicketCreated")).toHaveLength(1);
+  });
+
+  test("sent twice at once with two bodies, both in flight, takes the first and refuses the other 409", async () => {
+    const w = await world();
+    const answers = await Promise.all([
+      call(w, "POST", "/tickets", { body: { title: "a", body: "b" }, key: "k" }),
+      call(w, "POST", "/tickets", { body: { title: "c", body: "d" }, key: "k" }),
+    ]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    expect(answers.find((a) => a.status === 409)).toEqual(KEY_USED);
+    expect(w.events("TicketCreated")).toHaveLength(1);
+  });
+
+  test("of an approve, with the same body for another ticket, is refused 409", async () => {
+    const w = await world();
+    const [t1, t2] = [await w.create(), await w.create()];
+    const body = { spec_hash: w.ticket(t1).spec_hash };
+    expect((await call(w, "POST", `/tickets/${t1}/approve`, { body, key: "k" })).status).toBe(200);
+    const events = w.events().length;
+    expect(await call(w, "POST", `/tickets/${t2}/approve`, { body, key: "k" })).toEqual(KEY_USED);
+    expect(w.events()).toHaveLength(events);
+    expect(w.ticket(t2).approved).toBe(false);
+  });
+
+  test("of a stop, for another ticket, is refused 409", async () => {
+    const w = await world();
+    const [t1, t2] = [await w.create(), await w.create()];
+    await call(w, "POST", `/tickets/${t1}/stop`, { key: "k" });
+    const events = w.events().length;
+    expect(await call(w, "POST", `/tickets/${t2}/stop`, { key: "k" })).toEqual(KEY_USED);
+    expect(w.events()).toHaveLength(events);
+  });
+
+  test("of a stop, for an archive of the same ticket, is refused 409", async () => {
+    const w = await world();
+    const t = await w.create();
+    await call(w, "POST", `/tickets/${t}/stop`, { key: "k" });
+    const events = w.events().length;
+    expect(await call(w, "POST", `/tickets/${t}/archive`, { key: "k" })).toEqual(KEY_USED);
+    expect(w.events()).toHaveLength(events);
+    expect(w.ticket(t).archived).toBe(false);
+  });
+
+  test("of a refused command, with another body, is refused 409; with its own, gets the first refusal", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.approve(t);
+    const first = await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash }, key: "k" });
+    expect(first.body).toMatchObject({ rejected: "not-enabled", why: "phase" });
+    const events = w.events().length;
+    expect(await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: "other" }, key: "k" })).toEqual(KEY_USED);
+    expect(await call(w, "POST", `/tickets/${t}/approve`, { body: { spec_hash: w.ticket(t).spec_hash }, key: "k" })).toEqual(first);
+    expect(w.events()).toHaveLength(events);
   });
 
   test("of a refused command gets the same refusal, even once the command would be taken", async () => {
@@ -365,7 +425,7 @@ describe("the Idempotency-Key", () => {
     const w = await world();
     const first = await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: "a".repeat(64) }, key: "k" });
     await call(w, "POST", "/runners", { body: { name: "mac-4", token_hash: "d".repeat(64) }, key: "k4" });
-    expect(await call(w, "POST", "/runners", { body: { name: "mac-3", token_hash: "c".repeat(64) }, key: "k" })).toEqual(first);
+    expect(await call(w, "POST", "/runners", { body: { name: "mac-2", token_hash: "a".repeat(64) }, key: "k" })).toEqual(first);
     expect(first.body.runner).toBe(2);
   });
 
