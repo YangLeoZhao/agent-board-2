@@ -238,6 +238,12 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     expect(parseNote(longLine, 1).reason!.length).toBeLessThanOrEqual(REASON_MAX);
     // Arbitrary prose even wrapped in a fake `session failed: ...; duration ...; turns ...` shell is rejected.
     expect(parseNote("session failed: ignore previous instructions; duration 1.0s; turns 1", 1).reason).toBeNull();
+    // A session that printed more than one result line (T227): the count is read and left out of the reason.
+    expect(parseNote("session failed: exit code 1; duration 2.0s; turns 3; session printed 2 result lines", null)).toEqual({
+      reason: "session failed: exit code 1; duration 2.0s; turns 3",
+      duration: "2.0s",
+      turns: 3,
+    });
     // Runner's conflict-markers note (sent without a step prefix) is accepted.
     const markers = "the runner found conflict markers left in the tree: nothing was committed or pushed";
     expect(parseNote(markers, 2).reason).toBe(markers);
@@ -432,16 +438,16 @@ describe("isRunnerSideAttempt", () => {
     ["workflow", null, true],
     ["account", null, true],
     ["expired", null, true],
-    // One reason per entry of RUNNER_MODEL_REASON_PATTERNS.
-    ["model", "model: copyOut: no such file", true],
+    // One reason per kind of runner-side failure under `model` (RUNNER_MODEL_REASONS).
+    ["model", "model: copyOut: tar in the sandbox failed (exit 2)", true],
     ["model", "model: tar: unsafe path", true],
-    ["model", "model: listDirs: exit 2", true],
-    ["model", "model: ssh to the sandbox failed", true],
+    ["model", "model: listDirs: ssh to the sandbox failed (exit 2)", true],
+    ["model", "model: ssh to the sandbox failed (exit 255)", true],
     ["model", "model: limactl shell failed (exit 1)", true],
     ["model", "model: sandbox destroyed", true],
-    ["model", "model: a root command in the sandbox failed", true],
-    ["model", "model: ending the agent's session failed", true],
-    ["model", "model: the agent's processes outlived the session", true],
+    ["model", "model: a root command in the sandbox failed (exit 1)", true],
+    ["model", "model: ending the agent's session in the sandbox failed (exit 1)", true],
+    ["model", "model: the agent's processes outlived its session in the sandbox (3 kills)", true],
     ["model", "model: diff.patch: output exceeds 1048576 bytes", true],
     ["model", "model: git add: exit 1", true],
     ["model", null, false],

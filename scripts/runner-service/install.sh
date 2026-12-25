@@ -132,16 +132,18 @@ plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
 rm -f "$tmp"
 # launchd opens the log as root. It lives in a directory only root can change, so the runner's
-# user can write the file but cannot put a symlink in its place. Rotation is a follow-up: launchd
-# keeps the file open, so renaming it would not bound it.
+# user can write the file but cannot put a symlink in its place. The runner bounds it itself
+# (runner/log-file.ts) by copying it to runner.log.1, made here since that user cannot make a file.
 [[ ! -L $LOG_DIR ]] || die "$LOG_DIR is a symlink"
 mkdir -p "$LOG_DIR"
 chown root:wheel "$LOG_DIR"
 chmod 755 "$LOG_DIR"
-[[ ! -L $LOG_DIR/runner.log ]] || die "$LOG_DIR/runner.log is a symlink"
-touch "$LOG_DIR/runner.log"
-chown "$RUNNER_USER" "$LOG_DIR/runner.log"
-chmod 600 "$LOG_DIR/runner.log"
+for f in "$LOG_DIR/runner.log" "$LOG_DIR/runner.log.1"; do
+  [[ ! -L $f ]] || die "$f is a symlink"
+  touch "$f"
+  chown "$RUNNER_USER" "$f"
+  chmod 600 "$f"
+done
 launchctl enable "system/$LABEL"
 launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
 sleep 5

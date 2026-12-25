@@ -7,6 +7,7 @@
 // The final message is recorded and decides nothing. Token counts and turns
 // are summed over every `result` line: a session can print more than one.
 
+import { sessionLine, type SessionFailure } from "../core/reasons.ts";
 import type { Usage } from "../core/types.ts";
 import { holdsToken } from "./account.ts";
 import { scrubSecrets } from "./git.ts";
@@ -241,33 +242,29 @@ function formatFailure(
 ): { readonly summary: string; readonly tailBlock: string } {
   const resultOk = result !== null && result["subtype"] === "success" && result["is_error"] !== true;
   const earlierOk = resultOk ? null : lastSuccessfulResult(run.stdout);
-  const reasons: string[] = [];
-  if (run.timedOut) {
-    const wallS = wallMs % 1000 === 0 ? String(wallMs / 1000) : (wallMs / 1000).toFixed(1);
-    reasons.push(`timed out after ${wallS} s`);
-  }
+  let timedOutS: string | null = null;
+  if (run.timedOut) timedOutS = wallMs % 1000 === 0 ? String(wallMs / 1000) : (wallMs / 1000).toFixed(1);
+  let exit: SessionFailure["exit"] = null;
   if (run.code !== 0) {
-    if (run.code !== null) reasons.push(`exit code ${run.code}`);
-    else if (!run.timedOut) reasons.push("exit code null (killed by signal)");
+    if (run.code !== null) exit = run.code;
+    else if (!run.timedOut) exit = "signal";
   }
-  if (result === null) {
-    reasons.push("no result line");
-  } else {
+  let res: SessionFailure["result"] = "none";
+  if (result !== null) {
+    let subtype: string | null = null;
     if (result["subtype"] !== "success") {
       const raw = typeof result["subtype"] === "string" ? result["subtype"] : String(result["subtype"]);
-      const sub = holdsToken(raw, token) ? "[redacted]" : scrubSecrets(raw, [token]).slice(0, 80);
-      reasons.push(`result subtype ${sub}`);
+      subtype = holdsToken(raw, token) ? "[redacted]" : scrubSecrets(raw, [token]).slice(0, 80);
     }
-    if (result["is_error"] === true) reasons.push("is_error");
+    res = { subtype, isError: result["is_error"] === true };
   }
-  const suffix = resultOk
-    ? (run.timedOut ? " (process outlived successful result)" : " (after successful result)")
-    : (earlierOk !== null ? " (earlier successful result before trailing output)" : "");
+  const suffix: SessionFailure["suffix"] = resultOk
+    ? (run.timedOut ? "process outlived successful result" : "after successful result")
+    : (earlierOk !== null ? "earlier successful result before trailing output" : null);
   const turns = readTurns(result ?? earlierOk);
   const durationS = (durationMs / 1000).toFixed(1);
   const tail = scrubbedTail(run.stdout, token);
-  const many = resultCount > 1 ? `; session printed ${resultCount} result lines` : "";
-  const summary = `session failed: ${reasons.join(", ")}${suffix}; duration ${durationS}s; turns ${turns === null ? "unknown" : turns}${many}`;
+  const summary = sessionLine({ timedOutS, exit, result: res, suffix, durationS, turns, results: resultCount > 1 ? resultCount : null });
   const tailBlock = tail === null ? "last stdout: (empty)" : `last stdout:\n${tail}`;
   return {
     summary,

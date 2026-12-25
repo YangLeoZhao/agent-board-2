@@ -7,10 +7,11 @@
 // turns, and the runner's own first-line reason are kept; anything after the
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
+import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
-export const REASON_MAX = 240;
+export { REASON_MAX };
 export const MAX_ATTEMPTS = 10;
 export const ALERT_ATTEMPTS_MAX = 2500;
 export const REPEAT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -76,112 +77,19 @@ function cleanOneLine(s: string, max: number): string {
 
 // Known first-line shapes written by the runner itself (`runner/agent.ts` and `runner/job.ts`).
 // Any other first line (e.g. model-written text) is rejected and rendered as `no reason recorded`.
-const KNOWN_SUBTYPES = new Set([
-  "error_max_turns",
-  "error_during_execution",
-  "error_max_budget_usd",
-  "error_max_structured_output_retries",
-]);
-const SESSION_CLAUSE =
-  "(?:timed out after \\d+(?:\\.\\d+)? s|exit code -?\\d+|exit code null \\(killed by signal\\)|no result line|result subtype (?:error_max_turns|error_during_execution|error_max_budget_usd|error_max_structured_output_retries|unknown)|is_error)";
-const SESSION_SUFFIX =
-  "(?: \\((?:process outlived successful result|after successful result|earlier successful result before trailing output)\\))?";
-const SESSION_LINE_RE = new RegExp(
-  `^session failed: ${SESSION_CLAUSE}(?:, ${SESSION_CLAUSE})*${SESSION_SUFFIX}; duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
-);
-const SESSION_ENVELOPE_RE = new RegExp(
-  `^session failed: (.+?)(${SESSION_SUFFIX}); duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
-);
-const STEP_PREFIX_RE = /^(clone|model|push|workflow|account|review|report): (.+)$/;
-const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
-  /^git [a-z-]+: (?:aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/,
-  /^git [a-z-]+ failed$/,
-  /^[A-Za-z0-9._-]+: output exceeds \d+ bytes$/,
-  /^copyOut: (?:tar in the sandbox failed \(exit -?\d+\)|archive exceeded \d+ bytes(?: \(\d+\))?|invalid prune path)$/,
-  /^copyIn: tar in the sandbox failed \(exit -?\d+\)$/,
-  /^listDirs: (?:ssh to the sandbox failed \(exit -?\d+\)|unsafe path)$/,
-  /^ssh to the sandbox failed \(exit -?\d+\)$/,
-  /^limactl [a-z-]+ failed \(exit -?\d+\)$/,
-  /^ending the agent's session in the sandbox failed \(exit -?\d+\)$/,
-  /^the agent's processes outlived its session in the sandbox \(\d+ kills\)$/,
-  /^a root command in the sandbox failed \(exit -?\d+\)$/,
-  /^the prepared Lima image is missing$/,
-  /^the sandbox's network fence is not up$/,
-  /^(?:sandbox destroyed|empty command|the sandbox's git init failed)$/,
-  /^tar: (?:a header's (?:size|mode|checksum) field is not octal|a header's checksum does not match|an entry's data runs past the end of the archive|a long name or link is longer than PATH_MAX|pax headers are not supported|the archive unpacks to more than MAX_DATA bytes|the archive does not end in two zero blocks|hard link target not in archive|unsupported entry type|unsafe path|path passes through a non-directory|invalid archive)$/,
-  /^(?:the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/,
-  /^the change is \d+ files and \d+ bytes$/,
-  /^the lease has no [a-z_]+$/,
-  /^prompt (?:is outside the factory|does not match its hash)$/,
-  /^GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3}$/,
-  /^GitHub: a pull request without a number$/,
-  /^step error(?: \([A-Za-z0-9_-]{1,32}\))?$/,
-  /^\[redacted\]$/,
-];
-const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
-const EXACT_RUNNER_NOTES = new Set([LEAK_NOTE, MARKERS_NOTE]);
-const SYNTHETIC_REASONS = new Set([LEAK_NOTE, MARKERS_NOTE, "lease expired", "build made no changes"]);
+// Step lines and whole-line notes are the runner's own when core/reasons.ts can make them.
+const EXACT_RUNNER_NOTES: ReadonlySet<string> = new Set(Object.values(SENTENCES));
+const SYNTHETIC_REASONS: ReadonlySet<string> = new Set([...EXACT_RUNNER_NOTES, "lease expired", "build made no changes"]);
 
 function isStepReason(line: string): boolean {
-  const m = STEP_PREFIX_RE.exec(line);
-  if (m === null) return false;
-  return STEP_CAUSE_PATTERNS.some((p) => p.test(m[2]!));
+  return readStepLine(line) !== null;
 }
 
+// A session line is accepted as written only when its subtype, if any, is a known one or `unknown`:
+// reading and writing it again gives the same text.
 function isAcceptedReason(line: string): boolean {
-  return SESSION_LINE_RE.test(line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
-}
-
-function parseSessionLine(
-  line: string,
-  usageTurns: number | null,
-): { readonly reason: string; readonly duration: string; readonly turns: number | null } | null {
-  const m = SESSION_ENVELOPE_RE.exec(line);
-  if (m === null) return null;
-  let rest = m[1]!;
-  const suffix = m[2]!;
-  const duration = m[3]!;
-  const rawTurns = m[4]!;
-  const clauses: string[] = [];
-
-  const timeout = /^timed out after \d+(?:\.\d+)? s(?=, |$)/.exec(rest);
-  if (timeout !== null) {
-    clauses.push(timeout[0]);
-    rest = rest.slice(timeout[0].length);
-    if (rest.startsWith(", ")) {
-      rest = rest.slice(2);
-      if (rest === "") return null;
-    }
-  }
-  const exit = /^(?:exit code -?\d+|exit code null \(killed by signal\))(?=, |$)/.exec(rest);
-  if (exit !== null) {
-    clauses.push(exit[0]);
-    rest = rest.slice(exit[0].length);
-    if (rest.startsWith(", ")) {
-      rest = rest.slice(2);
-      if (rest === "") return null;
-    }
-  }
-  if (rest === "no result line" || rest === "is_error") {
-    clauses.push(rest);
-    rest = "";
-  } else if (rest.startsWith("result subtype ")) {
-    const hasIsError = rest.endsWith(", is_error");
-    const sub = hasIsError ? rest.slice("result subtype ".length, -", is_error".length) : rest.slice("result subtype ".length);
-    if (sub.length > REASON_MAX) return null;
-    clauses.push(KNOWN_SUBTYPES.has(sub) ? `result subtype ${sub}` : "result subtype unknown");
-    if (hasIsError) clauses.push("is_error");
-    rest = "";
-  }
-  if (rest !== "" || clauses.length === 0) return null;
-
-  let turns: number | null = usageTurns;
-  if (rawTurns !== "unknown") {
-    const n = Number(rawTurns);
-    if (Number.isSafeInteger(n) && n >= 0) turns = n;
-  }
-  const reason = `session failed: ${clauses.join(", ")}${suffix}; duration ${duration}; turns ${rawTurns}`;
-  return { reason: cleanOneLine(reason, REASON_MAX), duration, turns };
+  const f = readSessionLine(line);
+  return (f !== null && sessionLine(f) === line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
 }
 
 // Parse only the first line of `result.note`; nothing after the first newline is read.
@@ -198,8 +106,14 @@ export function parseNote(
     return { reason: null, duration: null, turns: usageTurns };
   }
 
-  const session = parseSessionLine(firstLine, usageTurns);
-  if (session !== null) return session;
+  const f = readSessionLine(firstLine);
+  if (f !== null) {
+    return {
+      reason: cleanOneLine(sessionLine({ ...f, results: null }), REASON_MAX),
+      duration: `${f.durationS}${DURATION_UNIT}`,
+      turns: f.turns ?? usageTurns,
+    };
+  }
 
   if (isStepReason(firstLine) || EXACT_RUNNER_NOTES.has(firstLine)) {
     return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
@@ -220,26 +134,22 @@ export function normalizeReason(reason: string | null): string {
 // Runner-side steps outside the model's session: preparing the sandbox (`clone`),
 // pushing (`push`, `workflow`), model account errors (`account`), lease expiry (`expired`),
 // or host/sandbox copy-out/tar/ssh failures reported under `failed_step: "model"`.
-const RUNNER_MODEL_REASON_PATTERNS: readonly RegExp[] = [
-  /^model:\s*copyOut:/,
-  /^model:\s*tar:/,
-  /^model:\s*listDirs:/,
-  /^model:\s*ssh to the sandbox/,
-  /^model:\s*limactl /,
-  /^model:\s*sandbox destroyed$/,
-  /^model:\s*a root command in the sandbox/,
-  /^model:\s*ending the agent's session/,
-  /^model:\s*the agent's processes outlived/,
-  /^model:\s*[A-Za-z0-9._-]+: output exceeds \d+ bytes$/,
-  /^model:\s*git /,
-];
+const RUNNER_MODEL_REASONS: ReadonlySet<StepReasonId> = new Set<StepReasonId>([
+  "git-aborted", "git-no-answer", "git-output", "git-exit", "git-failed",
+  "copyout-tar", "copyout-size", "copyout-size-of", "copyout-prune",
+  "tar-size-octal", "tar-mode-octal", "tar-checksum-octal", "tar-checksum", "tar-past-end", "tar-long-name", "tar-pax",
+  "tar-max-data", "tar-no-end", "tar-hard-link", "tar-entry-type", "tar-unsafe", "tar-non-dir", "tar-invalid",
+  "listdirs-ssh", "listdirs-unsafe", "ssh", "limactl", "sandbox-destroyed", "root-command", "end-session", "outlived",
+  "output-exceeds",
+]);
 
 export function isRunnerSideAttempt(a: Pick<FailedAttempt, "failed_step" | "reason">): boolean {
   if (a.failed_step === "clone" || a.failed_step === "push" || a.failed_step === "workflow" || a.failed_step === "account" || a.failed_step === "expired") {
     return true;
   }
   if (a.failed_step === "model" && a.reason !== null) {
-    return RUNNER_MODEL_REASON_PATTERNS.some((p) => p.test(a.reason!));
+    const r = readStepLine(a.reason);
+    return r !== null && r.step === "model" && RUNNER_MODEL_REASONS.has(r.id);
   }
   return false;
 }

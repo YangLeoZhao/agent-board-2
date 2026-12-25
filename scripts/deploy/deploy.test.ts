@@ -473,6 +473,7 @@ describe("deploy.sh rollout (#339)", () => {
     onDeploy?: (state: FakeState) => void;
     onHalt?: (state: FakeState) => void;
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
+    failLeased?: (poll: number) => boolean; // true: that query for leased jobs is answered HTTP 503
     onFactoryPoll?: (poll: number, state: FakeState) => void;
     onSudo?: (args: string, state: FakeState) => void; // the fake sudo ran with these arguments
   }
@@ -484,7 +485,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   async function withRolloutFactory(
     init: Partial<FakeState>,
-    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[] }) => Promise<void>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[]; pid: number }) => Promise<void>,
   ) {
     const { createServer } = await import("node:http");
     const now = Date.now();
@@ -511,7 +512,8 @@ describe("deploy.sh rollout (#339)", () => {
     }
     const seenKeys = new Map<string, string>();
     // order: the halts and the fake sudo's calls, in the order they came; "ask sudo ..." when sudo asked for the password.
-    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[] };
+    // pid: the process that ran sudo -v (deploy.sh).
+    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[], pid: 0 };
     let leasedPolls = 0;
     let factoryPolls = 0;
 
@@ -610,6 +612,11 @@ describe("deploy.sh rollout (#339)", () => {
         if (body.sql.includes("state = 'leased'")) {
           leasedPolls++;
           state.onSqlLeasedPoll?.(leasedPolls, state);
+          if (state.failLeased?.(leasedPolls)) {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "unavailable" }));
+            return;
+          }
         }
         const { DatabaseSync } = await import("node:sqlite");
         const db = new DatabaseSync(":memory:");
@@ -691,6 +698,7 @@ describe("deploy.sh rollout (#339)", () => {
       if (req.method === "POST" && u.pathname === "/_test/sudo") {
         const args = await readBody(req);
         log.order.push(`${req.headers["x-asked"] === "1" ? "ask " : ""}sudo ${args}`);
+        if (args === "-v") log.pid = Number(req.headers["x-ppid"]);
         if (args === "-v" || args === "-n -v") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end("{}");
@@ -736,6 +744,7 @@ describe("deploy.sh rollout (#339)", () => {
       sudoFails?: string; // the fake sudo fails when its arguments are exactly this
       launchd?: string[]; // files in the LaunchDaemons directory step 7 reads named runners from
       sudoKeeps?: boolean; // false: the fake sudo keeps no password (timestamp_timeout=0), so it asks every time
+      sudoLoses?: boolean; // the fake sudo loses its password after each successful -n -v
       interrupt?: Promise<void>; // stdin is a pipe, and Ctrl-C is typed into it when this resolves
     } = {},
   ) {
@@ -771,15 +780,16 @@ exit "\${WRANGLER_EXIT:-0}"
       writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
 asked=0
 if [[ $1 != -n && ! -e "${stamp}" ]]; then asked=1; ${opts.sudoKeeps === false ? ":" : `touch "${stamp}"`}; fi
-curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" -H "x-ppid: $PPID" --data-raw "$*" "${url}/_test/sudo" >/dev/null
 [[ $1 != -n || -e "${stamp}" ]] || exit 1
+${opts.sudoLoses ? `[[ "$*" != "-n -v" ]] || rm -f "${stamp}"` : ""}
 [[ "$*" != "${opts.sudoFails ?? ""}" ]]
 `, { mode: 0o755 });
-      // The sleep of the loop that keeps sudo's password fresh (30 s by default) writes down the loop and itself.
+      // Each sleep writes down its caller and itself: among them, the loop that keeps sudo's password fresh.
       const loopFile = join(dir, "loop");
       const leftFile = join(dir, "left");
       writeFileSync(join(dir, "sleep"), `#!/usr/bin/env bash
-[[ $1 != 30 ]] || echo "$PPID $$" >>"${loopFile}"
+echo "$PPID $$" >>"${loopFile}"
 exec /bin/sleep "$@"
 `, { mode: 0o755 });
       const devinPlist = join(dir, "com.agentboard2.devin.plist");
@@ -789,8 +799,8 @@ exec /bin/sleep "$@"
       for (const f of opts.launchd ?? []) writeFileSync(join(launchdDir, f), "");
       const argv = [new URL("deploy.sh", import.meta.url).pathname, "rollout", "--by", "tester", ...(opts.args ?? [])];
       // Inside the terminal, after deploy.sh: which of the loop's processes still run (not zombies), looked
-      // at up to ten times 0.1 s apart. Outside it would be too late: the terminal's close ends the loop.
-      const look = `if [ -f '${loopFile}' ]; then i=0; while :; do left=""; for p in $(cat '${loopFile}'); do st=$(ps -o stat= -p "$p" | tr -d ' '); case "$st" in ""|Z*) ;; *) left="$left $p" ;; esac; done; i=$((i + 1)); if [ -z "$left" ] || [ $i -ge 10 ]; then break; fi; /bin/sleep 0.1; done; printf %s "\${left# }" >'${leftFile}'; fi`;
+      // at up to 30 times 0.1 s apart. Outside it would be too late: the terminal's close ends the loop.
+      const look = `if [ -f '${loopFile}' ]; then i=0; while :; do left=""; for p in $(cat '${loopFile}'); do st=$(ps -o stat= -p "$p" | tr -d ' '); case "$st" in ""|Z*) ;; *) left="$left $p" ;; esac; done; i=$((i + 1)); if [ -z "$left" ] || [ $i -ge 30 ]; then break; fi; /bin/sleep 0.1; done; printf %s "\${left# }" >'${leftFile}'; fi`;
       const [cmd, cmdArgs] = opts.tty
         ? ["script", ["-qefc", `trap : INT; ${["bash", ...argv].map((a) => `'${a}'`).join(" ")}; s=$?; ${look}; exit $s`, "/dev/null"]]
         : ["bash", argv];
@@ -1225,7 +1235,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       onSqlLeasedPoll: (_poll, s) => { if (order.filter((o) => o === "sudo -n -v").length >= 4) s.jobs = []; },
     }, async (url, state, log) => {
       order = log.order;
-      const r = await runRollout(url, { tty: true, devinPlist: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "0.05", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      const r = await runRollout(url, { tty: true, devinPlist: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
       expect(r.status).toBe(0);
       expect(log.order.slice(0, 2)).toEqual(SUDO_ASK);
       expect(log.order.indexOf("halt")).toBeGreaterThan(1);
@@ -1316,6 +1326,87 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(state.halted).toBe(true);
     });
   }, 20_000);
+
+  // T231: a lost password is said once, the loop survives no SIGKILL, and step 5 survives a failed query.
+  const LOST = "deploy.sh: rollout: sudo no longer keeps the password: step 7 will ask";
+
+  test.each([["0"], ["0.5"], ["x"]])("password: ROLLOUT_SUDO_EVERY_S=%s is refused before anything", async (every) => {
+    await withRolloutFactory(oneService(), async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_SUDO_EVERY_S: every } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, at least 1 (got '${every}')`);
+      expect(log.order).toEqual([]);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  ttyTest("password: lost while jobs drain, it is said once before step 6, and step 7 asks", async () => {
+    await withRolloutFactory({
+      ...oneService(),
+      jobs: [{ id: 73, ticket_id: 133, kind: "build", state: "leased" }],
+      onHalt: (s) => { setTimeout(() => { s.jobs = []; }, 3500); },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, sudoLoses: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      expect(r.status).toBe(0);
+      expect(r.stdout.split(LOST).length - 1).toBe(1);
+      expect(r.stdout.indexOf(LOST)).toBeLessThan(r.stdout.indexOf("rollout step 6/9"));
+      expect(log.order).toEqual([...SUDO_ASK, "halt", "sudo -n -v", `ask sudo ${MAIN}`]);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
+
+  ttyTest("password: a SIGKILL to the rollout while jobs drain ends the loop that keeps it fresh", async () => {
+    let killRollout = () => {};
+    await withRolloutFactory({
+      ...oneService(),
+      jobs: [{ id: 74, ticket_id: 134, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (poll) => { if (poll === 3) killRollout(); },
+    }, async (url, state, log) => {
+      killRollout = () => { process.kill(log.pid, "SIGKILL"); };
+      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "10" } });
+      expect(log.pid).toBeGreaterThan(0);
+      expect(r.status).toBe(137);
+      expect(r.loop).toBe("");
+      expect(state.halted).toBe(true);
+    });
+  }, 20_000);
+
+  ttyTest("password: the loop that keeps it fresh stops after step 7's install, saying nothing", async () => {
+    await withRolloutFactory({ ...oneService(), onSudo: () => {} }, async (url, state, log) => {
+      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_RUNNER_WAIT_S: "2.5" } });
+      expect(r.status).toBe(1);
+      expect(log.order.slice(-1)).toEqual([`sudo ${MAIN}`]);
+      expect(r.stdout).not.toContain("no longer keeps");
+      expect(state.halted).toBe(true);
+    });
+  }, 20_000);
+
+  test.each<[number, boolean]>([[1, true], [4, true], [5, false]])("password: step 5 after %i failed queries for leased jobs in a row deploys: %s", async (failures, deploys) => {
+    await withRolloutFactory({
+      failLeased: (poll) => poll <= failures,
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      const retries = r.stderr.split("failed to query leased jobs (HTTP 503)").length - 1;
+      expect(log.halts).toHaveLength(1);
+      if (deploys) {
+        expect(r.status).toBe(0);
+        expect(retries).toBe(failures);
+        expect(log.deploys).toBe(1);
+        expect(state.halted).toBe(false);
+      } else {
+        expect(r.status).toBe(1);
+        expect(retries).toBe(failures);
+        expect(r.stderr).toContain("rollout stopped at step 5/9: failed to query leased jobs (HTTP 503); the factory remains halted");
+        expect(log.deploys).toBe(0);
+        expect(state.halted).toBe(true);
+      }
+    });
+  });
 
   test("stops and leaves the factory halted when a config-mismatch fault is open", async () => {
     await withRolloutFactory({
