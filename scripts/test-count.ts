@@ -3,8 +3,9 @@
 // server/sim/check-aggregate.ts and fails if a shard's report is missing or fewer tests passed
 // than the floor. The number is a floor, not an exact count like scripts/mutants.count: nearly
 // every ticket adds a test. A change that removes tests on purpose lowers it, on an owner path; it
-// never rises by itself. Only `passed` counts, not skipped or todo. CI only: a developer's machine
-// skips some tests. No npm import: the `test` job does not run `npm ci`.
+// never rises by itself. Only `passed` counts, not skipped or todo, and each shard once, under its
+// exact name. CI only: a developer's machine skips some tests. No npm import: the `test` job does
+// not run `npm ci`.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,10 +26,21 @@ export function readFloor(): number {
 
 export function countProblems(reports: readonly Report[], floor: number): { ran: number; problems: string[] } {
   const problems: string[] = [];
-  const ran = reports.reduce((sum, r) => sum + r.statuses.filter((s) => s === "passed").length, 0);
-  const shards = reports.map((r) => r.name.match(REPORT)!).map((m) => ({ i: Number(m[1]), n: Number(m[2]) }));
+  const shards: { i: number; n: number }[] = [];
+  let ran = 0;
+  for (const r of reports) {
+    const m = r.name.match(REPORT);
+    const i = Number(m?.[1]);
+    const n = Number(m?.[2]);
+    if (!m || i < 1 || i > n || r.name !== `tests-${i}-of-${n}.json`) problems.push(`${r.name} is not the report of a shard`);
+    else if (shards.some((s) => s.i === i && s.n === n)) problems.push(`two reports of shard ${i} of ${n}`);
+    else {
+      shards.push({ i, n });
+      ran += r.statuses.filter((s) => s === "passed").length;
+    }
+  }
   const ns = [...new Set(shards.map((s) => s.n))].sort((a, b) => a - b);
-  if (reports.length === 0) problems.push("no report at all");
+  if (shards.length === 0) problems.push("no report at all");
   else if (ns.length > 1) problems.push(`the reports disagree on the number of shards: ${ns.join(", ")}`);
   else {
     const n = ns[0]!;

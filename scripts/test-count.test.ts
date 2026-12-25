@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } fro
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
-import { countProblems, readReports } from "./test-count.ts";
+import { countProblems, readFloor, readReports } from "./test-count.ts";
 
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const FLOOR = "scripts/tests.floor";
@@ -17,7 +17,7 @@ function writeReport(dir: string, name: string, statuses: string[]): void {
 }
 
 describe("scripts/test-count.ts", () => {
-  test("countProblems: nothing at or above the floor; below it, a missing shard, two shard counts, no report or a bad floor each say so", () => {
+  test("countProblems: nothing at or above the floor; below it, a missing shard, two shard counts, no report, a bad floor, a stray or a second report of a shard each say so", () => {
     const two = [report("tests-1-of-2.json", ...passed(2), "skipped"), report("tests-2-of-2.json", ...passed(3), "todo")];
     expect(countProblems(two, 5)).toEqual({ ran: 5, problems: [] });
     expect(countProblems(two, 4)).toEqual({ ran: 5, problems: [] });
@@ -28,6 +28,15 @@ describe("scripts/test-count.ts", () => {
     expect(countProblems([], 1)).toEqual({ ran: 0, problems: ["no report at all", `0 tests ran, ${FLOOR} says at least 1`] });
     expect(countProblems(two, NaN).problems).toEqual([`${FLOOR} holds NaN, not a whole number above 0`]);
     expect(countProblems(two, 0).problems).toEqual([`${FLOOR} holds 0, not a whole number above 0`]);
+    const stray = [report("tests-01-of-2.json", ...passed(4)), report("tests-3-of-2.json", ...passed(4))];
+    expect(countProblems([...two, ...stray], 1)).toEqual({
+      ran: 5,
+      problems: ["tests-01-of-2.json is not the report of a shard", "tests-3-of-2.json is not the report of a shard"],
+    });
+    expect(countProblems([...two, report("tests-0-of-2.json", "passed"), report("tests-1-of-02.json", "passed")], 1).problems)
+      .toEqual(["tests-0-of-2.json is not the report of a shard", "tests-1-of-02.json is not the report of a shard"]);
+    expect(countProblems([...two, report("tests-2-of-2.json", ...passed(4))], 1))
+      .toEqual({ ran: 5, problems: ["two reports of shard 2 of 2"] });
   });
 
   test("a shard's run writes a report, and a skipped or todo test in it did not run", () => {
@@ -58,8 +67,12 @@ describe("scripts/test-count.ts", () => {
       spawnSync("node", ["server/sim/check-aggregate.ts", dir], { cwd: ROOT, encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: ci } });
     const ci = run("true");
     expect(ci.status).toBe(1);
-    expect(ci.stderr).toContain(`tests: 1 tests ran, ${FLOOR} says at least`);
+    expect(ci.stderr).toContain(`tests: 1 tests ran, ${FLOOR} says at least ${readFloor()}\n`);
     expect(ci.stderr + ci.stdout).not.toContain("sim aggregate");
+    writeReport(dir, "tests-1-of-1.json", passed(readFloor()));
+    const enough = run("true");
+    expect(enough.stdout).toContain(`tests: ${readFloor()} ran (floor: ${readFloor()})\n`);
+    expect(enough.status, "the simulation's summaries are missing").toBe(1);
     const local = run("false");
     expect(local.stderr + local.stdout).not.toMatch(/floor/);
   }, 30_000);
