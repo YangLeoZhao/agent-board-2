@@ -271,7 +271,10 @@ export interface Finding {
 }
 
 // An outside reviewer's finding (core/outside.ts): a null path is about the whole change. Untrusted text for the
-// owner to read, never for a prompt.
+// owner to read, never for a prompt: so it stays in a `check` key's answer. A seat's (SeatReported) is a Finding, and
+// when its `changes` starts a rework the build reads it, as it reads Claude's: the first text from outside the
+// factory's own agents to reach a build. Its guard is the bounds: lines of this diff, at most FINDINGS_MAX of at most
+// FINDING_MAX characters, no control characters. The build runs in its sandbox, and passes CI and both reviews again.
 export interface OutsideFinding {
   path: string | null;
   line: number | null;
@@ -460,6 +463,10 @@ export interface EventPayloads {
   FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
   // from an outside reviewer, with a `check` key: its answer to a review job, about the head `head`
   OutsideReviewed: { runner: RunnerId; job: JobId; head: Sha; verdict: Verdict; findings: OutsideFinding[] };
+  // from the key of a seat outside (`review:<seat>`): its verdict on its seat's review job, about the head `head`. It
+  // counts as a lease and a report do. `diff` is the server's reading of the lines the head changes, as in
+  // JobReported; null when there are no findings.
+  SeatReported: { runner: RunnerId; job: JobId; head: Sha; verdict: Verdict; findings: Finding[]; diff: ChangedFile[] | null };
   // from runners (server/runner-api.ts)
   // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
   LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null; main_sha: Sha | null };
@@ -505,7 +512,7 @@ export const EVENT_KINDS = [
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
   "InvariantViolated", "HistoryStarted",
-  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed", "SeatsSet",
+  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed", "SeatsSet", "SeatReported",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 

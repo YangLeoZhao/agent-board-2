@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { abstract, mixedCan, needs, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha } from "./test/fixture.ts";
-import type { Actor, Observation, TicketId } from "./types.ts";
+import type { Actor, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
 
 const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
 
@@ -1949,5 +1949,164 @@ describe("the owner sets the seats required (T204)", () => {
       payload: { archive: "a", export_prefix: "p", previous: { last_seq: 9, tickets: 0 }, next: { ticket: 1, job: 1, effect: 1, fault: 1, token: 1 }, runners: [] },
     }).state.factory.seats).toEqual(["claude"]);
     for (const seats of [[], ["instinct", "claude"], "claude"]) expect(start(seats).rejected).toBe("invalid");
+  });
+});
+
+describe("a seat outside reports its verdict (SeatReported)", () => {
+  const both = ["claude", "instinct"] as const;
+  const FINDING: Finding = { path: "src/a.ts", line: 3, text: "a finding" };
+  const DIFF = [{ path: "src/a.ts", lines: [3, 4] }];
+  const key = (run: Run, can: string[], n: number) => {
+    expect(run.send("RunnerRegistered", { name: `k${n}`, token_hash: String(n).repeat(64), can }).rejected).toBeNull();
+    return run.state.next.runner - 1;
+  };
+  // A ticket whose two reviews are queued, and the key of the seat outside.
+  function atReview() {
+    const s = initial();
+    const run = new Run({ ...s, factory: { ...s.factory, seats: both } });
+    const instinct = key(run, ["review:instinct"], 7);
+    const t = run.create();
+    run.toReview(t);
+    const of = (seat: string) => Object.values(run.state.jobs).findLast((j) => j.ticket_id === t && j.seat === seat)!;
+    return { run, t, instinct, of };
+  }
+  function report(run: Run, runner: number, job: number, over: Partial<EventPayloads["SeatReported"]> = {}, actor?: Actor) {
+    const p: EventPayloads["SeatReported"] = {
+      runner, job, head: run.ticket(run.job(job).ticket_id).head_sha!, verdict: "approve", findings: [], diff: null, ...over,
+    };
+    return run.send("SeatReported", p, null, actor ?? `runner:${p.runner}`);
+  }
+  // A refusal that changes nothing.
+  function refused(...args: Parameters<typeof report>) {
+    const was = args[0].state;
+    const res = report(...args);
+    const run = args[0];
+    expect(run.state).toBe(was);
+    return res.rejected;
+  }
+
+  test("instinct approves first, as a lease and a report: then Claude's approval sends the ticket on", () => {
+    const { run, t, instinct, of } = atReview();
+    const job = of("instinct");
+    const token = run.state.factory.next_token;
+    const res = report(run, instinct, job.id, { findings: [FINDING], diff: DIFF });
+    expect(res.rejected).toBeNull();
+    expect(res.actions).toEqual(["Lease", "Deliver", "ReviewApprove"]);
+    expect(run.state.factory.next_token).toBe(token + 1);
+    const head = run.ticket(t).head_sha;
+    expect(run.job(job.id)).toMatchObject({
+      state: "succeeded", outcome: "approve", gen: 1, token: null, runner_id: null, head_at_lease: head, settled_seq: run.seq, usage: null,
+      result: { sha: head, verdict: "approve", findings: [FINDING], failed_step: null, note: null, usage: null, leak: false },
+    });
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_yes: ["instinct"], rev_open: ["claude"], rev_fresh: ["claude"], job_id: of("claude").id });
+    // A second answer is refused: the job is no longer queued.
+    expect(refused(run, instinct, job.id)).toBe("not-enabled");
+
+    run.lease(t);
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: both });
+  });
+
+  test("Claude approves first: instinct's approval sends the ticket on, and its findings are posted with the status", () => {
+    const { run, t, instinct, of } = atReview();
+    run.lease(t);
+    run.review(t, "approve");
+    const res = report(run, instinct, of("instinct").id, { findings: [FINDING, { ...FINDING, line: null }], diff: DIFF });
+    expect(res.actions).toEqual(["Lease", "Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: both, rev_open: [], job_id: null });
+    expect(res.effects).toContainEqual(expect.objectContaining({ kind: "PostStatus", payload: expect.objectContaining({ phase: "merge", review_job: of("instinct").id }) }));
+  });
+
+  test("instinct's changes while Claude's review is leased: that lease is cancelled, one rework spent, and the build reads the findings", () => {
+    const { run, t, instinct, of } = atReview();
+    const token = run.lease(t);
+    const [claude, job] = [of("claude"), of("instinct")];
+    const res = report(run, instinct, job.id, { verdict: "changes", findings: [FINDING], diff: DIFF });
+    expect(res.actions).toEqual(["Lease", "Deliver", "ReviewChanges", "Cancel"]);
+    expect(run.job(job.id)).toMatchObject({ state: "succeeded", outcome: "changes", result: { verdict: "changes", findings: [FINDING] } });
+    expect(run.job(claude.id)).toMatchObject({ state: "parked", park_reason: "cancelled", token: null });
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 1, rev_open: [], rev_fresh: [] });
+    expect(run.jobOf(t)).toMatchObject({ kind: "build", cause: "review-changes", inputs: { context: { cause: "review-changes", review_job: job.id, findings: [FINDING] } } });
+    expect(res.effects).toContainEqual(expect.objectContaining({ kind: "PostStatus", payload: expect.objectContaining({ phase: "build", review_job: job.id }) }));
+    // Claude's report on the cancelled lease is too late.
+    const late = run.send("JobReported", {
+      job: claude.id, token, runner: 1, observation: null, diff: DIFF,
+      result: { sha: run.ticket(t).head_sha!, verdict: "approve", findings: [], failed_step: null, note: null, usage: null, leak: false },
+    });
+    expect(late.rejected).toBe("stale-token");
+  });
+
+  test("Claude's changes ends the outside job, and an answer to it is then refused", () => {
+    const { run, t, instinct, of } = atReview();
+    run.lease(t);
+    expect(run.review(t, "changes").actions).toEqual(["Deliver", "ReviewChanges", "Cancel"]);
+    expect(of("instinct")).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    expect(refused(run, instinct, of("instinct").id, { head: of("instinct").listed_head! })).toBe("not-enabled");
+    expect(refused(run, instinct, of("instinct").id, { verdict: "changes", findings: [FINDING], diff: DIFF, head: of("instinct").listed_head! })).toBe("not-enabled");
+  });
+
+  test("after a push, an answer for the old head, or for the new one, is refused; the job stays queued", () => {
+    const { run, t, instinct, of } = atReview();
+    run.lease(t); // Claude's review is out: the push leaves both seats open, and neither fresh
+    const old = run.ticket(t).head_sha!;
+    const other = sha("other");
+    expect(run.send("PrObserved", run.read(t, { head_sha: other, ci: { sha: other, state: "pending", runs: [] } })).actions).toEqual(["OtherPush"]);
+    const job = of("instinct");
+    expect(job).toMatchObject({ state: "queued", listed_head: old });
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_open: both, rev_fresh: [] });
+    for (const verdict of ["approve", "changes"] as const) {
+      const findings = verdict === "changes" ? [FINDING] : [];
+      expect(refused(run, instinct, job.id, { head: old, verdict, findings, diff: DIFF })).toBe("not-enabled");
+      expect(refused(run, instinct, job.id, { head: other, verdict, findings, diff: DIFF })).toBe("not-enabled");
+    }
+  });
+
+  test("a finding outside the diff, one with no path, changes with none, and answers out of bounds are invalid", () => {
+    const { run, instinct, of } = atReview();
+    const job = of("instinct").id;
+    const changes = (findings: unknown, diff: EventPayloads["SeatReported"]["diff"] = DIFF) =>
+      refused(run, instinct, job, { verdict: "changes", findings: findings as Finding[], diff });
+    expect(changes([{ ...FINDING, line: 9 }])).toBe("invalid");
+    expect(changes([{ ...FINDING, path: "src/b.ts", line: null }])).toBe("invalid");
+    expect(changes([{ ...FINDING, path: null, line: null }])).toBe("invalid");
+    expect(changes([FINDING], null)).toBe("invalid");
+    expect(changes([])).toBe("invalid");
+    expect(changes(Array.from({ length: 21 }, () => FINDING))).toBe("invalid");
+    expect(changes([{ ...FINDING, text: "x".repeat(1_001) }])).toBe("invalid");
+    expect(changes([{ ...FINDING, text: "a\u0007b" }])).toBe("invalid");
+    expect(changes([{ ...FINDING, extra: 1 }])).toBe("invalid");
+    expect(refused(run, instinct, job, { verdict: "maybe" as never })).toBe("invalid");
+    expect(refused(run, instinct, job, { findings: [{ ...FINDING, line: 9 }], diff: DIFF })).toBe("invalid");
+    // The same answer within bounds is taken.
+    expect(report(run, instinct, job, { verdict: "changes", findings: [FINDING, { ...FINDING, line: null }], diff: DIFF }).rejected).toBeNull();
+  });
+
+  test("the wrong actor, an unknown runner or job, and a key of another capability are refused", () => {
+    const { run, t, instinct, of } = atReview();
+    const job = of("instinct").id;
+    expect(refused(run, instinct, job, {}, "runner:1")).toBe("invalid");
+    expect(refused(run, instinct, job, {}, "owner:leo")).toBe("invalid");
+    expect(refused(run, String(instinct) as never, job, {}, `runner:${instinct}`)).toBe("invalid");
+    expect(refused(run, 99, job)).toBe("invalid");
+    expect(run.send("SeatReported", { runner: instinct, job: 999, head: run.ticket(t).head_sha!, verdict: "approve", findings: [], diff: null }).rejected).toBe("invalid");
+    // `check`, `propose`, a factory runner: none answers for the seat. Nor does the seat's key for Claude's job.
+    for (const k of [key(run, ["check"], 3), key(run, ["propose"], 4), 1]) expect(refused(run, k, job)).toBe("not-enabled");
+    expect(refused(run, instinct, of("claude").id)).toBe("not-enabled");
+    // A disabled key answers for nothing.
+    const other = key(run, ["review:instinct"], 5);
+    run.send("RunnerDisabled", { runner: other });
+    expect(refused(run, other, job)).toBe("not-enabled");
+    expect(report(run, instinct, job).rejected).toBeNull();
+  });
+
+  test("a halted factory takes it, as it takes a report: the ticket waits in line", () => {
+    const { run, t, instinct, of } = atReview();
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("Halted", { reason: "owner", note: null });
+    const res = report(run, instinct, of("instinct").id);
+    expect(res.actions).toEqual(["Lease", "Deliver", "ReviewApprove"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "queued", slot: false, rev_yes: both });
+    expect(run.state.factory.halted).toBe(true);
   });
 });

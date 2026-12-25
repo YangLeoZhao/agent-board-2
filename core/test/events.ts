@@ -1,7 +1,7 @@
 // Seeded random events for step, cut from core/step.random.test.ts so that the
 // store's random test (server/random.test.ts) drives the same sequences.
 import { DAY_MS, LIMIT_MS, WINDOW_MS } from "../door.ts";
-import type { EffectKind, JobRow, Observation, TicketRow } from "../types.ts";
+import type { EffectKind, Finding, JobRow, Observation, TicketRow } from "../types.ts";
 import { healable } from "../step.ts";
 import { NEEDS } from "../ticket.ts";
 import { type Run, fp, reading, sha } from "./fixture.ts";
@@ -118,7 +118,27 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
   out.push([0.05, () => run.send("FaultResolved", { fault: 1 + g.int(3) })]);
   out.push([0.05, () => run.send("FaultAcked", { fault: 1 + g.int(3) })]);
   if (seats) out.push([0.4, () => run.send("SeatsSet", { seats: [...g.pick(NEEDS)] })]);
+  // The seat outside answers its queued jobs, now and then wrongly; and a job of another seat or state, rarely.
+  const seat = keys("review:instinct")[0];
+  if (seats && seat !== undefined) {
+    for (const j of Object.values(s.jobs)) {
+      const t = s.tickets[j.ticket_id]!;
+      const due = j.seat === "instinct" && j.state === "queued";
+      if (due || j.id === s.next.job - 1) out.push([due ? 3 : 0.1, () => seatReport(run, g, t, j, seat, fresh)]);
+    }
+  }
   return [g.weighted(out)];
+}
+
+function seatReport(run: Run, g: Rng, t: TicketRow, job: JobRow, seat: number, fresh: () => string): void {
+  const kind = g.weighted([[5, "approve"], [3, "changes"], [0.3, "old-head"], [0.3, "outside"], [0.3, "no-path"], [0.3, "empty"], [0.3, "other-key"]] as const);
+  const runner = kind === "other-key" ? 1 : seat;
+  const verdict = kind === "approve" || kind === "old-head" || kind === "other-key" ? "approve" : "changes";
+  const findings = kind === "empty" ? [] : verdict === "approve" && g.chance(0.5) ? [] : [{ path: kind === "no-path" ? null : "a.ts", line: kind === "outside" ? 2 : 1, text: "x" }];
+  run.send("SeatReported", {
+    runner, job: job.id, head: kind === "old-head" ? (job.listed_head ?? sha(fresh())) : (t.head_sha ?? sha(fresh())),
+    verdict, findings: findings as Finding[], diff: findings.length === 0 ? null : [{ path: "a.ts", lines: [1] }],
+  }, null, `runner:${runner}`);
 }
 
 function report(run: Run, g: Rng, t: TicketRow, job: JobRow, fresh: () => string): void {

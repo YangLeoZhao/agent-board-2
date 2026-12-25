@@ -63,6 +63,38 @@ test("a runner's asked_at is written outside the log, and the log still rebuilds
   run.rebuilt();
 });
 
+test("the log of tickets reviewed by both seats, the one outside by SeatReported, rebuilds the same tables", () => {
+  const s = initial();
+  const run = new StoreRun({ ...s, factory: { ...s.factory, seats: ["claude", "instinct"] } });
+  run.send("RunnerRegistered", { name: "instinct", token_hash: "7".repeat(64), can: ["review:instinct"] });
+  const key = run.state.next.runner - 1;
+  const finding = { path: "src/a.ts", line: 1, text: "a finding" };
+  const seat = (t: TicketId, verdict: "approve" | "changes") => {
+    const j = Object.values(run.state.jobs).findLast((x) => x.ticket_id === t && x.seat === "instinct")!;
+    return run.send("SeatReported", { runner: key, job: j.id, head: run.ticket(t).head_sha!, verdict, findings: [finding], diff: [{ path: "src/a.ts", lines: [1] }] });
+  };
+  const [first, second] = [run.create("A"), run.create("B")];
+  // A: the seat outside asks for changes first, then both approve the rework, the seat outside first.
+  run.toReview(first);
+  expect(seat(first, "changes").actions).toEqual(["Lease", "Deliver", "ReviewChanges", "Cancel"]);
+  run.lease(first);
+  run.push(first, sha("a2"));
+  run.ci(first, "pass", [2]);
+  expect(seat(first, "approve").actions).toEqual(["Lease", "Deliver", "ReviewApprove"]);
+  expect(seat(first, "approve").rejected).toBe("not-enabled");
+  run.lease(first);
+  run.review(first, "approve");
+  // B: Claude first.
+  run.toReview(second);
+  run.lease(second);
+  run.review(second, "approve");
+  expect(seat(second, "approve").actions).toEqual(["Lease", "Deliver", "ReviewApprove"]);
+  expect([first, second].map((t) => run.ticket(t).rev_yes)).toEqual([["claude", "instinct"], ["claude", "instinct"]]);
+  expect(run.db.exec("SELECT kind, job_id, actions FROM events WHERE kind = 'SeatReported' AND rejected IS NULL").map((e) => e.actions))
+    .toEqual(['["Lease","Deliver","ReviewChanges","Cancel"]', '["Lease","Deliver","ReviewApprove"]', '["Lease","Deliver","ReviewApprove"]']);
+  run.rebuilt();
+});
+
 describe("a repeated dedup key", () => {
   const halted = (dedup: string, reason: "owner" | "baseline"): Incoming =>
     ({ ts: 5, actor: "owner:leo", ticket_id: null, dedup, kind: "Halted", payload: { reason, note: null } });

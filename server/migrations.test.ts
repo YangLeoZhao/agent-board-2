@@ -21,10 +21,11 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V13_SCHEMA = SCHEMA.replace(", 'OutsideReviewed', 'SeatsSet')", ", 'OutsideReviewed')");
+const V14_SCHEMA = SCHEMA.replace(", 'SeatsSet', 'SeatReported')", ", 'SeatsSet')");
+const V13_SCHEMA = V14_SCHEMA.replace(", 'OutsideReviewed', 'SeatsSet')", ", 'OutsideReviewed')");
 const V12_SCHEMA = V13_SCHEMA
   .replace("  seats         TEXT NOT NULL DEFAULT '[\"claude\"]',\n", "")
   .replace(/ {2}rev_(open|fresh|yes) +TEXT NOT NULL DEFAULT '\[\]',\n/g, "")
@@ -147,7 +148,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
     const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
-      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet')";
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet', 'SeatReported')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
     const nextSchema = SCHEMA
@@ -785,12 +786,31 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => db.exec(set, ["a".repeat(64)])).toThrow(ConstraintError);
     const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
 
-    await makeFactory(db).start();
+    await makeFactory(db, V14_SCHEMA, MIGRATIONS.filter((m) => m.version <= 14)).start();
     expect(currentVersion(db)).toBe(14);
-    expect(LATEST_MIGRATION).toBe(14);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V14_SCHEMA);
     for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
     expect(() => db.exec(set, ["a".repeat(64)])).not.toThrow();
     expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'owner:leo', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
+  });
+
+  test("migration 15 upgrades a v14 database: its rows stay as they are, and SeatReported is taken", async () => {
+    expect(V14_SCHEMA).not.toMatch(/SeatReported/);
+    expect(V14_SCHEMA).toMatch(/'SeatsSet'\)/);
+    const db = memory();
+    await makeFactory(db, V14_SCHEMA, MIGRATIONS.filter((m) => m.version <= 14)).start();
+    expect(currentVersion(db)).toBe(14);
+    verifySchema(db, V14_SCHEMA);
+    const answer = "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'SeatReported', 'runner:1', '{}', ?)";
+    expect(() => db.exec(answer, ["a".repeat(64)])).toThrow(ConstraintError);
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(15);
+    expect(LATEST_MIGRATION).toBe(15);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
+    expect(() => db.exec(answer, ["a".repeat(64)])).not.toThrow();
+    expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'runner:1', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
   });
 });

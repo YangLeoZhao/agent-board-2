@@ -187,6 +187,14 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
     ],
   },
+  {
+    version: 15,
+    description: "the SeatReported event kind: a verdict from an outside reviewer's seat counts, as a review the factory ran does",
+    statements: [
+      "DROP TRIGGER events_kind_insert",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet', 'SeatReported') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

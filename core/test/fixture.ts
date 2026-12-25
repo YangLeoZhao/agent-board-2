@@ -71,7 +71,7 @@ export function reading(s: State, t: TicketRow, over: Partial<Observation> = {})
 }
 
 const actorOf = (kind: EventKind, payload: object): Actor =>
-  kind === "FixProposed" || kind === "FixChecked" || kind === "OutsideReviewed" ? `runner:${(payload as { runner: number }).runner}` :
+  kind === "FixProposed" || kind === "FixChecked" || kind === "OutsideReviewed" || kind === "SeatReported" ? `runner:${(payload as { runner: number }).runner}` :
   ["LeaseGranted", "JobReported", "RunnerLimited", "RunnerRecovered"].includes(kind)
     ? "runner:1"
     : ["PrObserved", "MainObserved", "BranchAnswered", "MergeAnswered"].includes(kind)
