@@ -7,6 +7,7 @@
 // close until the factory is seen healthy again, and closes it on recovery.
 import { isOwnIssue, nextRepeatAt, normalizeMention, splitRepo, type GitHubIssue } from "./github/alert-helpers.ts";
 import { AppAuth } from "./github/auth.ts";
+import { logged } from "./log.ts";
 
 export type FetchFn = typeof fetch;
 
@@ -245,28 +246,30 @@ function checked(env: Readonly<Record<string, unknown>>): HealthWorkerEnv {
 
 export default {
   async scheduled(event: ScheduledEvent, raw: HealthWorkerEnv): Promise<void> {
-    const env = checked(raw as unknown as Readonly<Record<string, unknown>>);
-    const now = () => event.scheduledTime;
-    const auth = new AppAuth(
-      {
-        appId: env.REVIEWER_APP_ID,
-        installationId: env.REVIEWER_INSTALLATION_ID,
-        privateKeyPem: async () => {
-          const pem = await env.REVIEWER_APP_KEY.get().catch(() => null);
-          if (typeof pem !== "string" || pem.trim() === "") throw new Error("binding REVIEWER_APP_KEY: the Secrets Store gave no key");
-          return pem;
+    await logged("health", async () => {
+      const env = checked(raw as unknown as Readonly<Record<string, unknown>>);
+      const now = () => event.scheduledTime;
+      const auth = new AppAuth(
+        {
+          appId: env.REVIEWER_APP_ID,
+          installationId: env.REVIEWER_INSTALLATION_ID,
+          privateKeyPem: async () => {
+            const pem = await env.REVIEWER_APP_KEY.get().catch(() => null);
+            if (typeof pem !== "string" || pem.trim() === "") throw new Error("binding REVIEWER_APP_KEY: the Secrets Store gave no key");
+            return pem;
+          },
         },
-      },
-      { clock: { now } },
-    );
-    await checkHealth({
-      factoryUrl: "https://factory",
-      alertsRepo: env.ALERTS_REPO,
-      mention: env.ALERTS_MENTION,
-      botLogin: env.REVIEWER_BOT_LOGIN,
-      auth,
-      now,
-      fetchFn: ((input: string, init?: RequestInit) => env.FACTORY.fetch(input, init)) as FetchFn,
+        { clock: { now } },
+      );
+      await checkHealth({
+        factoryUrl: "https://factory",
+        alertsRepo: env.ALERTS_REPO,
+        mention: env.ALERTS_MENTION,
+        botLogin: env.REVIEWER_BOT_LOGIN,
+        auth,
+        now,
+        fetchFn: ((input: string, init?: RequestInit) => env.FACTORY.fetch(input, init)) as FetchFn,
+      });
     });
   },
 };

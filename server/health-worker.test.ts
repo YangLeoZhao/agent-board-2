@@ -161,13 +161,14 @@ async function setup() {
 }
 
 describe("health-worker (issue #24, #145)", () => {
-  test("shares ONLY server/github/auth.ts and server/github/alert-helpers.ts with the server", () => {
+  test("shares ONLY server/github/auth.ts, server/github/alert-helpers.ts and server/log.ts with the server", () => {
     const src = readFileSync(new URL("./health-worker.ts", import.meta.url), "utf8");
     const imports = [...src.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort();
-    expect(imports).toEqual(["./github/alert-helpers.ts", "./github/auth.ts"]);
-    const helperSrc = readFileSync(new URL("./github/alert-helpers.ts", import.meta.url), "utf8");
-    const helperImports = [...helperSrc.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
-    expect(helperImports).toEqual([]);
+    expect(imports).toEqual(["./github/alert-helpers.ts", "./github/auth.ts", "./log.ts"]);
+    for (const leaf of ["./github/alert-helpers.ts", "./log.ts"]) {
+      const leafSrc = readFileSync(new URL(leaf, import.meta.url), "utf8");
+      expect([...leafSrc.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1])).toEqual([]);
+    }
     expect(typeof healthWorker.scheduled).toBe("function");
   });
 
