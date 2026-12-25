@@ -12,7 +12,7 @@ import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
-import { bashName, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
+import { bashName, COMMAND_WORDS_MAX, commandWords, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
 import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
 import { loadedFromExit } from "./mac.ts";
@@ -301,6 +301,24 @@ describe("runAgent", () => {
     expect(out.ok).toBe(true);
     expect(out.note).toBe("r");
     expect(seen.map(([name]) => name)).toEqual(["npm-test", "tsc"]);
+  });
+
+  test("commandWords gives a command's first words on one line, scrubbed before the cut", () => {
+    const token = "sk-ant-oat01-unit-test-model-token-0123456789";
+    const words = (command: string) => commandWords(command, ["host-secret", token], token);
+    expect(words("cd /w &&\n\tnpm\t\ttest  \r\n")).toBe("cd /w && npm test");
+    expect(words("\x1b[31mnpm\x1b[0m ci\u200b\x00x")).toBe("npm ci x");
+    expect(words("echo host-secret")).toBe("echo [REDACTED]");
+    const gh = "ghp_" + "Ab9".repeat(12);
+    const atCut = `${"x".repeat(COMMAND_WORDS_MAX - 6)} ${gh}`;
+    expect(words(atCut)).toBe(`${"x".repeat(COMMAND_WORDS_MAX - 6)} [REDA`);
+    expect(words(atCut)).not.toContain("ghp_");
+    expect(words(`curl -H "Authorization: Bearer ${token}"`)).toBe("[redacted]");
+    expect(words(`echo ${token.slice(0, 30)}`)).toBe("[redacted]");
+    const wide = "\u{1F600}".repeat(300);
+    expect(words(wide)).toBe("\u{1F600}".repeat(COMMAND_WORDS_MAX));
+    expect(Array.from(words(wide))).toHaveLength(120);
+    expect(words("é".repeat(300))).toBe("é".repeat(120));
   });
 
   test("a session the wall clock ended failed, whatever it printed and its exit code", async () => {
