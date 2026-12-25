@@ -258,7 +258,7 @@ EOF
     # JavaScript, for the node steps below: an answer without its lists is a failed read, not "none".
     answers='
   const listOf = (a, k) => { if (!Array.isArray(a?.[k])) throw new Error(`the answer has no list of ${k}`); return a[k]; };
-  const factoryOf = (a) => { if (typeof a?.factory?.halted !== "boolean") throw new Error("the answer does not say whether the factory is halted"); listOf(a, "runners"); return a; };'
+  const factoryOf = (a) => { if (typeof a?.factory?.halted !== "boolean") throw new Error("the answer does not say whether the factory is halted"); if (listOf(a, "runners").some((r) => typeof r?.enabled !== "boolean")) throw new Error("the answer does not say whether each runner is enabled"); return a; };'
     # JavaScript, for the node steps below: a read that fails is tried again, up to 5 in a row, pausing pollMs
     # but never past the deadline. Only reads go through it, never a verdict on what they read.
     retry='
@@ -521,16 +521,22 @@ EOF
         if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
         return listOf(await res.json(), "rows");
       }, pollMs);
-      (async () => {
-        const body = await retrying(5, "read GET /factory", async () => {
-          const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
-          if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-          return factoryOf(await res.json());
-        }, pollMs);
-        const f = body.factory;
+      let halted = true;
+      const readFactory = () => retrying(5, "read GET /factory", async () => {
+        const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
+        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+        return factoryOf(await res.json());
+      }, pollMs);
+      const checkHalt = (f) => {
+        halted = f.halted;
         if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
           throw new Error(`factory is not halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
         }
+      };
+      (async () => {
+        const body = await readFactory();
+        const f = body.factory;
+        checkHalt(f);
         const ev = await sql("SELECT payload FROM events WHERE seq = ?", [f.halt_seq]);
         let haltNote = null;
         try { haltNote = ev[0] ? JSON.parse(ev[0].payload).note ?? null : null; } catch {}
@@ -547,9 +553,12 @@ EOF
             throw new Error(`config_hash changed and work appeared after preflight (${parts.join(", ")})`);
           }
         }
+        const last = (await readFactory()).factory;
+        checkHalt(last);
+        if (last.halt_seq !== f.halt_seq) throw new Error("the halt was replaced by another");
         process.stdout.write(typeof body.commit === "string" ? body.commit : "");
       })().catch((e) => {
-        console.error(`deploy.sh: rollout stopped at step 5/9: ${e.message}; the factory remains halted`);
+        console.error(`deploy.sh: rollout stopped at step 5/9: ${e.message}; the factory ${halted ? "remains" : "is not"} halted`);
         process.exit(1);
       });
     ') || exit 1
@@ -672,6 +681,8 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
       const { readFileSync } = require("node:fs");
       '"$answers"'
       const resumed = process.env.RESUMED === "1";
+      let halted = !resumed;
+      const state = () => halted ? "the factory remains halted" : `the factory is not halted${resumed ? " (an earlier run resumed it)" : ""}`;
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const want = process.env.WANT_COMMIT;
@@ -694,6 +705,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         const problems = [];
         const fac = factoryOf(await getJson("/factory"));
         const f = fac.factory;
+        halted = f.halted;
         if (fac.commit !== want) problems.push(`server commit is ${fac.commit ?? "unknown"}, expected ${want}`);
         const now = Date.now();
         const enabled = fac.runners.filter('"$takes_jobs"');
@@ -731,7 +743,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
           if (haltNote !== note) problems.push(`halt note changed to ${JSON.stringify(haltNote)}, expected ${JSON.stringify(note)}`);
         }
         if (problems.length > 0) {
-          const out = [`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\n${resumed ? "the factory is not halted (an earlier run resumed it)" : "the factory remains halted"}, on commit ${fac.commit ?? "unknown"}`];
+          const out = [`deploy.sh: rollout stopped at step 8/9: verification failed:\n  - ${problems.join("\n  - ")}\n${state()}, on commit ${fac.commit ?? "unknown"}`];
           if (stranded.length > 0) {
             out.push("The way out, for each ticket of those jobs: stop it, approve it again (its job is then queued under the new config), then run rollout again:");
             for (const id of [...new Set(stranded.map((j) => j.ticket_id))]) {
@@ -746,7 +758,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
         const runnerSummary = enabled.length === 0 ? "none" : enabled.map((r) => `${r.name}@${String(r.version).slice(0, 7)}`).join(", ");
         process.stdout.write(`${dbMig}\t${runnerSummary}`);
       })().catch((e) => {
-        console.error(`deploy.sh: rollout stopped at step 8/9: ${e.message}; the factory remains halted`);
+        console.error(`deploy.sh: rollout stopped at step 8/9: ${e.message}; ${state()}`);
         process.exit(1);
       });
     ') || exit 1

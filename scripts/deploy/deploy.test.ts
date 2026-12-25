@@ -939,7 +939,7 @@ s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
       onSqlLeasedPoll: (poll, s) => { if (poll >= 3) s.jobs = []; },
       onDeploy: (s) => { s.commit = NEW_COMMIT; },
       onFactoryPoll: (poll, s) => {
-        if (s.commit === NEW_COMMIT && poll >= 5) {
+        if (s.commit === NEW_COMMIT && poll >= 6) {
           s.runners[0]!.version = NEW_COMMIT;
           s.runners[0]!.last_seen_at = Date.now();
         }
@@ -1352,12 +1352,29 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   const LOST = "deploy.sh: rollout: sudo no longer keeps the password: step 7 will ask";
 
   // T242: sudo forgets after 5 minutes by default, so a refresh comes at least every 240 s.
-  test.each([["0"], ["0.5"], ["x"], ["241"], ["1".repeat(23)]])("password: ROLLOUT_SUDO_EVERY_S=%s is refused before anything", async (every) => {
+  // 18446744073709551617 is 2^64 + 1: a test of bash arithmetic alone would read it as 1.
+  test.each([["0"], ["0.5"], ["x"], ["241"], ["1".repeat(23)], ["18446744073709551617"]])("password: ROLLOUT_SUDO_EVERY_S=%s is refused before anything", async (every) => {
     await withRolloutFactory(oneService(), async (url, state, log) => {
       const r = await runRollout(url, { extraEnv: { ROLLOUT_SUDO_EVERY_S: every } });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain(`rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, 1 to 240 (got '${every}')`);
       expect(log.order).toEqual([]);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("password: ROLLOUT_SUDO_EVERY_S=240 is allowed: the rollout completes", async () => {
+    await withRolloutFactory({
+      onDeploy: (s) => {
+        s.commit = NEW_COMMIT;
+        s.runners[0]!.version = NEW_COMMIT;
+        s.runners[0]!.last_seen_at = Date.now();
+      },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_SUDO_EVERY_S: "240" } });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("rollout complete");
+      expect(log.resumes).toBe(1);
       expect(state.halted).toBe(false);
     });
   });
@@ -1447,6 +1464,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
       expect(r.status).toBe(0);
       expect(r.stderr.split("failed to query leased jobs (HTTP 503)").length - 1).toBe(8);
+      expect(r.stderr.split("rollout step 5/9: failed to query leased jobs (HTTP 503)").length - 1).toBe(8);
       expect(r.stdout).toContain("waiting for leased job(s): J75 (T135, build)");
       expect(r.stdout).toContain("rollout step 5/9: no leased jobs");
       expect(log.deploys).toBe(1);
@@ -1472,8 +1490,9 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
     });
   }, 20_000);
 
-  // Reads of GET /factory: 1 preflight, 2 the check after step 5, 3 the deploy's wait, 4 step 7's runner versions.
-  test.each<[number, number, boolean]>([[2, 4, true], [2, 5, false], [4, 4, true], [4, 5, false]])(
+  // Reads of GET /factory: 1 preflight, 2 the check after step 5, 3 its read again before the deploy, 4 the deploy's wait,
+  // 5 step 7's runner versions.
+  test.each<[number, number, boolean]>([[2, 4, true], [2, 5, false], [5, 4, true], [5, 5, false]])(
     "GET /factory answering 503 from its read %i on, %i times in a row: deploys: %s",
     async (from, failures, completes) => {
       await withRolloutFactory({
@@ -1523,6 +1542,50 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       }
     });
   });
+
+  // T249: while the check after step 5 retries its query, the halt changes: it reads the halt again before the deploy.
+  test.each<[string, (s: FakeState) => void, string]>([
+    ["resumed by hand", (s) => { s.halted = false; },
+      "rollout stopped at step 5/9: factory is not halted by this rollout (halted=false, reason=owner); the factory is not halted"],
+    ["replaced by another halt", (s) => { s.halt_seq = (s.halt_seq ?? 0) + 1; },
+      "rollout stopped at step 5/9: the halt was replaced by another; the factory remains halted"],
+  ])("the check after step 5: the halt %s while its query is retried: stops, nothing deployed", async (_name, change, says) => {
+    let changed = false;
+    await withRolloutFactory({
+      answer: (what, body, s) => {
+        if (changed || !what.includes("FROM events WHERE seq")) return body;
+        changed = true;
+        change(s);
+        return {};
+      },
+      onDeploy: deployed,
+    }, async (url, _state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr.split("; retrying").length - 1).toBe(1);
+      expect(r.stderr).toContain(says);
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(0);
+      expect(log.resumes).toBe(0);
+    });
+  });
+
+  // A failed read of GET /factory waits ROLLOUT_POLL_S before the next: read 2 is the check after step 5, read 5 step 7's first look.
+  test.each([[2], [5]])("GET /factory read %i failing once: the next read comes a poll later", async (failing) => {
+    const times: number[] = [];
+    await withRolloutFactory({
+      onFactoryPoll: () => { times.push(Date.now()); },
+      failFactory: (poll) => poll === failing,
+      onDeploy: deployed,
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_POLL_S: "0.3" } });
+      expect(r.status).toBe(0);
+      expect(r.stderr.split("; retrying").length - 1).toBe(1);
+      expect(times[failing]! - times[failing - 1]!).toBeGreaterThanOrEqual(250);
+      expect(log.deploys).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  }, 20_000);
 
   ttyTest("password: a refresh that hangs when step 7 is done is stopped before it can fail, saying nothing", async () => {
     let order: string[] = [];
@@ -1857,6 +1920,10 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   };
   const factoryWithout = (change: (body: unknown) => unknown, when: (s: FakeState) => boolean = () => true) =>
     (what: string, body: unknown, s: FakeState) => what === "GET /factory" && when(s) ? change(body) : body;
+  const unenabled = (body: unknown) => {
+    const b = body as { runners: unknown[] };
+    return { ...b, runners: b.runners.map((r) => without(r, "enabled")) };
+  };
 
   test.each<[string, unknown]>([["{}", {}], ["[]", []], ['{"rows":null}', { rows: null }], ['{"rows":{}}', { rows: {} }]])(
     "step 5: a query for leased jobs answered %s is a failed query: after 5 the factory stays halted, nothing deployed", async (_name, reply) => {
@@ -1895,6 +1962,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       answer: (what, body) => what.includes("FROM tickets WHERE archived = 0") ? {} : body,
     }, "the answer has no list of rows"],
     ["no runners", { answer: factoryWithout((b) => without(b, "runners")) }, "the answer has no list of runners"],
+    ["a runner without enabled", { answer: factoryWithout(unenabled) }, "the answer does not say whether each runner is enabled"],
     ["no halted", { answer: factoryWithout(unhalted) }, "the answer does not say whether the factory is halted"],
     ["halted: 0", {
       answer: factoryWithout((b) => {
@@ -1951,6 +2019,54 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(log.deploys).toBe(1);
       expect(log.resumes).toBe(0);
       expect(state.halted).toBe(true);
+    });
+  });
+
+  // T249: a runner without enabled is a failed read, not a disabled runner left behind; counted as the table above.
+  test.each<[string, number, (s: FakeState) => void, string]>([
+    ["step 7's first look", 2, (s) => { s.commit = NEW_COMMIT; }, "rollout stopped at step 7/9: failed to read runner versions from GET /factory"],
+    ["step 7's wait", 3, (s) => { s.commit = NEW_COMMIT; }, "rollout stopped at step 7/9: timed out waiting for runners (the answer does not say whether each runner is enabled)"],
+    ["step 8", 3, fullDeploy, "rollout stopped at step 8/9: the answer does not say whether each runner is enabled; the factory remains halted"],
+  ])("runners without enabled on the new commit, from %s on: stops there, halted, no resume", async (_name, from, onDeploy, says) => {
+    let answers = 0;
+    await withRolloutFactory({
+      onDeploy,
+      answer: factoryWithout(unenabled, (s) => s.commit === NEW_COMMIT && ++answers >= from),
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(says);
+      expect(r.stdout).not.toContain("rollout complete");
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  // T249: step 8 says whether the factory is halted as it last read it.
+  test("step 8: not halted, on the commit already, its read failing: says an earlier run resumed it", async () => {
+    await withRolloutFactory({
+      commit: NEW_COMMIT,
+      runners: [{ id: 1, name: "leo-mac", enabled: true, limited: false, last_seen_at: Date.now(), version: NEW_COMMIT }],
+      failFactory: (poll) => poll === 3,
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout stopped at step 8/9: GET /factory answered HTTP 503; the factory is not halted (an earlier run resumed it)");
+      expect(log).toMatchObject({ halts: [], deploys: 0, resumes: 0 });
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("step 8: resumed by someone else during the deploy: says the factory is not halted", async () => {
+    await withRolloutFactory({ onDeploy: (s) => { fullDeploy(s); s.halted = false; } }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("factory is no longer halted by this rollout");
+      expect(r.stderr).toContain(`the factory is not halted, on commit ${NEW_COMMIT}`);
+      expect(r.stderr).not.toContain("remains halted");
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(false);
     });
   });
 
