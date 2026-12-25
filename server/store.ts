@@ -48,7 +48,7 @@ const BOOL: Record<Table, readonly string[]> = {
 const JSON_COLS: Record<Table, readonly string[]> = {
   factory: [],
   tickets: ["ci_seen", "merge_rec", "owner_reviews"],
-  jobs: ["inputs", "result", "usage"],
+  jobs: ["inputs", "result", "usage", "outside"],
   runners: ["can"],
   events: ["payload", "actions", "ticket_after"],
   effects: ["payload"],
@@ -443,7 +443,7 @@ function refuse(db: Sql, e: Incoming, seq: Seq): void {
 export const UNLOGGED: Readonly<Partial<Record<Table, readonly string[]>>> = {
   factory: ["tick_at", "config_hash"],
   jobs: ["expires_at"],
-  runners: ["last_seen_at", "version"],
+  runners: ["last_seen_at", "version", "asked_at"],
   effects: ["state", "attempts", "due", "error", "result_seq", "started_at", "fault_id"],
   faults: ["notified_at", "notify_count", "issue_number"],
 };
@@ -548,7 +548,7 @@ export type FreshPoint = "dropped" | "created" | "event" | "unlogged";
 // One transaction: every table is dropped and made again from schema.sql, stamped at the
 // latest migration, and the new log's first event is HistoryStarted, answered by `step`. The
 // runners and the unlogged columns that outlive a history (tick_at, config_hash, runners'
-// last_seen_at and version) are carried over. Any failure leaves the old history as it was.
+// last_seen_at, version and asked_at) are carried over. Any failure leaves the old history as it was.
 export function startAfresh(
   db: Sql,
   env: Env,
@@ -584,7 +584,7 @@ export function startAfresh(
     const answer = commit(db, env, first, 1);
     if (answer.rejected !== null) throw new Error(`fresh start: HistoryStarted was refused (${answer.rejected})`);
     fail("event");
-    for (const r of runners) db.exec("UPDATE runners SET last_seen_at = ?, version = ? WHERE id = ?", [r.last_seen_at, r.version, r.id]);
+    for (const r of runners) db.exec("UPDATE runners SET last_seen_at = ?, version = ?, asked_at = ? WHERE id = ?", [r.last_seen_at, r.version, r.asked_at, r.id]);
     fail("unlogged");
     return answer;
   });

@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import * as D from "./door.ts";
 import * as L from "./lease.ts";
+import { gone, reviewOk } from "./outside.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
@@ -747,6 +748,7 @@ class Ctx {
       max_gen: 1 + t.max_env - t.env_used, // the retries the ticket can still afford, plus the first run
       token: null, runner_id: null, leased_at: null, expires_at: null, head_at_lease: null,
       result: null, outcome: null, usage: null, created_seq: this.e.seq, settled_seq: null,
+      listed_head: kind === "review" ? t.head_sha : null, outside: [],
     };
     return { ...t, job_id: id };
   }
@@ -1156,7 +1158,7 @@ function apply(c: Ctx): void {
       need(HASH.test(token_hash) && !Object.values(c.runners).some((r) => r.name === name || r.token_hash === token_hash), "invalid");
       need(validCan(can), "invalid");
       const id = c.next.runner++;
-      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null, can };
+      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null, can, asked_at: null };
       return;
     }
     case "HistoryStarted": {
@@ -1167,7 +1169,7 @@ function apply(c: Ctx): void {
       need(e.seq === 1 && Object.values(next).every(pos), "invalid");
       need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) && (r.can === undefined || validCan(r.can)) &&
         runners.findIndex((q) => q.id === r.id || q.name === r.name || q.token_hash === r.token_hash) === i), "invalid");
-      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN] };
+      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN], asked_at: null };
       c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token) };
       // It starts halted: the owner resumes it once the new code is deployed.
       if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));
@@ -1230,6 +1232,28 @@ function apply(c: Ctx): void {
       const x = c.proposals[e.payload.proposal];
       need(x !== undefined, "invalid");
       fixStep(c, x);
+      return;
+    }
+    // An outside reviewer's answer to a review (T196): recorded on the job, and nothing more. No action, no effect.
+    case "OutsideReviewed": {
+      const { runner, job: jid, head, verdict, findings } = e.payload;
+      need(e.actor === `runner:${runner}` && typeof runner === "number", "invalid");
+      need(typeof head === "string" && SHA.test(head), "invalid");
+      const r = c.runners[runner];
+      need(r !== undefined, "invalid");
+      const j = c.job(jid);
+      need(reviewOk(verdict, findings), "invalid");
+      const t = c.ticket(j.ticket_id);
+      // A review job is listed with one head, for good: an answer names it, once for each runner.
+      need(r.enabled && r.can.includes("check") && j.kind === "review" && head === j.listed_head);
+      need(!j.outside.some((a) => a.runner === runner));
+      c.jobs[j.id] = {
+        ...j,
+        outside: [...j.outside, {
+          runner, head, verdict, findings: findings.map(({ path, line, text }) => ({ path, line, text })),
+          at: e.ts, late: t.merge_sha !== null, moved: gone(j, t) === "moved",
+        }],
+      };
       return;
     }
     // ------------------------------------------------ runners and timers
