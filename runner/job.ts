@@ -24,6 +24,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
+import { reason, SENTENCES, stepLine, type Reason, type ReasonLine } from "../core/reasons.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
 import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
@@ -81,7 +82,7 @@ interface At {
 
 export class LeaseLost extends Error {}
 
-// The cause of a step ended by the job's limit: classifyStepCause gives `<step>: step error (JOB_TIME_OVER)`.
+// The cause of a step ended by the job's limit: stepReason gives `<step>: step error (JOB_TIME_OVER)`.
 function timeOver(): Error {
   return Object.assign(new Error("the job's time is over"), { code: "JOB_TIME_OVER" });
 }
@@ -91,8 +92,7 @@ function timeOver(): Error {
 const WORKFLOW_PUSH_REFUSAL =
   /refusing to allow a GitHub App to create or update workflow\b[\s\S]*without `workflows` permission/i;
 
-export const WORKFLOW_NOTE =
-  "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner.";
+export const WORKFLOW_NOTE = SENTENCES.workflow;
 
 export function isWorkflowPushRefusal(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -103,7 +103,7 @@ class StepFailed extends Error {
   readonly step: BuildFailedStep;
   readonly outcome: Outcome | null;
   readonly leak: boolean;
-  readonly keepNote: boolean;
+  readonly sentence: ReasonLine | null; // the note, in place of the session's
   readonly rawCause: unknown;
 
   constructor(
@@ -111,99 +111,125 @@ class StepFailed extends Error {
     cause: unknown,
     outcome: Outcome | null = null,
     leak = false,
-    keepNote = false,
+    sentence: ReasonLine | null = null,
   ) {
     super(`${step}: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.step = step;
     this.outcome = outcome;
     this.leak = leak;
-    this.keepNote = keepNote;
+    this.sentence = sentence;
     this.rawCause = cause;
   }
 }
 
-// Strict allowlist of runner-owned error shapes: every match emits only fixed
-// runner-owned labels and strictly validated numeric/typed facts, never
-// archive-provided paths, link targets, or free-form subprocess stderr.
-const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => string][] = [
+// Strict allowlist of runner-owned error shapes: every match gives a reason of
+// core/reasons.ts with strictly validated facts, never archive-provided paths,
+// link targets, or free-form subprocess stderr.
+const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => Reason][] = [
   // git (runner/git.ts)
-  [/^git ([a-z-]+): (aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/, (sub, detail) => `git ${sub}: ${detail}`],
-  [/^git ([a-z-]+):/, (sub) => `git ${sub} failed`],
+  [/^git ([a-z-]+): aborted$/, (sub) => reason("git-aborted", sub)],
+  [/^git ([a-z-]+): no answer in (\d+) ms$/, (sub, ms) => reason("git-no-answer", sub, ms)],
+  [/^git ([a-z-]+): more than (\d+) bytes of output$/, (sub, n) => reason("git-output", sub, n)],
+  [/^git ([a-z-]+): exit (-?\d+)$/, (sub, code) => reason("git-exit", sub, code)],
+  [/^git ([a-z-]+):/, (sub) => reason("git-failed", sub)],
   // Lima / defaultRun / sandbox (runner/sandbox-lima.ts, runner/sandbox.ts)
-  [/^(?:.*\/)?([A-Za-z0-9._-]+): (output exceeds \d+ bytes)$/, (cmd, detail) => `${cmd}: ${detail}`],
-  [/^(copyOut: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
-  [/^(copyOut: archive exceeded \d+ bytes(?: \(\d+\))?)$/, (m) => m],
-  [/^copyOut: cannot prune/, () => "copyOut: invalid prune path"],
-  [/^(copyIn: tar in the sandbox failed \(exit -?\d+\))$/, (m) => m],
-  [/^(listDirs: ssh to the sandbox failed \(exit -?\d+\))$/, (m) => m],
-  [/^listDirs: unsafe path/, () => "listDirs: unsafe path"],
-  [/^(ssh to the sandbox failed \(exit -?\d+\))/, (m) => m],
-  [/^(limactl [a-z-]+ failed \(exit -?\d+\))$/, (m) => m],
-  [/^(ending the agent's session in the sandbox failed \(exit -?\d+\))$/, (m) => m],
-  [/^(the agent's processes outlived its session in the sandbox \(\d+ kills\))$/, (m) => m],
-  [/^(a root command in the sandbox failed \(exit -?\d+\))(?:: |$)/, (m) => m],
-  [/^the prepared Lima image is missing(?:: |$)/, () => "the prepared Lima image is missing"],
-  [/^the sandbox's network fence is not up(?:: |$)/, () => "the sandbox's network fence is not up"],
-  [/^(sandbox destroyed|empty command|the sandbox's git init failed)$/, (m) => m],
+  [/^(?:.*\/)?([A-Za-z0-9._-]+): output exceeds (\d+) bytes$/, (cmd, n) => reason("output-exceeds", cmd, n)],
+  [/^copyOut: tar in the sandbox failed \(exit (-?\d+)\)$/, (code) => reason("copyout-tar", code)],
+  [/^copyOut: archive exceeded (\d+) bytes$/, (n) => reason("copyout-size", n)],
+  [/^copyOut: archive exceeded (\d+) bytes \((\d+)\)$/, (n, of) => reason("copyout-size-of", n, of)],
+  [/^copyOut: cannot prune/, () => reason("copyout-prune")],
+  [/^copyIn: tar in the sandbox failed \(exit (-?\d+)\)$/, (code) => reason("copyin-tar", code)],
+  [/^listDirs: ssh to the sandbox failed \(exit (-?\d+)\)$/, (code) => reason("listdirs-ssh", code)],
+  [/^listDirs: unsafe path/, () => reason("listdirs-unsafe")],
+  [/^ssh to the sandbox failed \(exit (-?\d+)\)/, (code) => reason("ssh", code)],
+  [/^limactl ([a-z-]+) failed \(exit (-?\d+)\)$/, (sub, code) => reason("limactl", sub, code)],
+  [/^ending the agent's session in the sandbox failed \(exit (-?\d+)\)$/, (code) => reason("end-session", code)],
+  [/^the agent's processes outlived its session in the sandbox \((\d+) kills\)$/, (n) => reason("outlived", n)],
+  [/^a root command in the sandbox failed \(exit (-?\d+)\)(?:: |$)/, (code) => reason("root-command", code)],
+  [/^the prepared Lima image is missing(?:: |$)/, () => reason("lima-image")],
+  [/^the sandbox's network fence is not up(?:: |$)/, () => reason("fence")],
+  [/^sandbox destroyed$/, () => reason("sandbox-destroyed")],
+  [/^empty command$/, () => reason("empty-command")],
+  [/^the sandbox's git init failed$/, () => reason("git-init")],
   // tar (runner/tar.ts) — fixed labels only, never archive-provided paths/links/types
-  [/^(tar: a header's (?:size|mode|checksum) field is not octal)$/, (m) => m],
-  [/^(tar: a header's checksum does not match|tar: an entry's data runs past the end of the archive|tar: a long name or link is longer than PATH_MAX|tar: pax headers are not supported|tar: the archive unpacks to more than MAX_DATA bytes|tar: the archive does not end in two zero blocks)$/, (m) => m],
-  [/^tar: hard link /, () => "tar: hard link target not in archive"],
-  [/^tar: unsupported entry type /, () => "tar: unsupported entry type"],
-  [/^tar: unsafe path /, () => "tar: unsafe path"],
-  [/^tar: .* passes through a non-directory$/, () => "tar: path passes through a non-directory"],
-  [/^tar:/, () => "tar: invalid archive"],
+  [/^tar: a header's size field is not octal$/, () => reason("tar-size-octal")],
+  [/^tar: a header's mode field is not octal$/, () => reason("tar-mode-octal")],
+  [/^tar: a header's checksum field is not octal$/, () => reason("tar-checksum-octal")],
+  [/^tar: a header's checksum does not match$/, () => reason("tar-checksum")],
+  [/^tar: an entry's data runs past the end of the archive$/, () => reason("tar-past-end")],
+  [/^tar: a long name or link is longer than PATH_MAX$/, () => reason("tar-long-name")],
+  [/^tar: pax headers are not supported$/, () => reason("tar-pax")],
+  [/^tar: the archive unpacks to more than MAX_DATA bytes$/, () => reason("tar-max-data")],
+  [/^tar: the archive does not end in two zero blocks$/, () => reason("tar-no-end")],
+  [/^tar: hard link /, () => reason("tar-hard-link")],
+  [/^tar: unsupported entry type /, () => reason("tar-entry-type")],
+  [/^tar: unsafe path /, () => reason("tar-unsafe")],
+  [/^tar: .* passes through a non-directory$/, () => reason("tar-non-dir")],
+  [/^tar:/, () => reason("tar-invalid")],
   // job (runner/job.ts)
-  [/^(the session failed|the token is in the session's output|the session left conflict markers|the session left the merge unresolved|review\.json is invalid)$/, (m) => m],
-  [/^(the change is \d+ files and \d+ bytes)$/, (m) => m],
-  [/^(the lease has no [a-z_]+)$/, (m) => m],
-  [/^prompt .* is outside the factory$/, () => "prompt is outside the factory"],
-  [/^prompt .* does not match its hash$/, () => "prompt does not match its hash"],
+  [/^the session failed$/, () => reason("session-failed")],
+  [/^the token is in the session's output$/, () => reason("token")],
+  [/^the session left conflict markers$/, () => reason("markers")],
+  [/^the session left the merge unresolved$/, () => reason("unresolved")],
+  [/^review\.json is invalid$/, () => reason("review-invalid")],
+  [/^the change is (\d+) files and (\d+) bytes$/, (files, bytes) => reason("too-big", files, bytes)],
+  [/^the lease has no ([a-z_]+)$/, (field) => reason("lease-field", field)],
+  [/^prompt .* is outside the factory$/, () => reason("prompt-outside")],
+  [/^prompt .* does not match its hash$/, () => reason("prompt-hash")],
   // the Devin adapter (runner/devin.ts)
-  [/^(timed out|the state of the job's Devin session is unknown|the Devin session ended in error|the Devin session is gone|Devin suspended the session: [a-z_]+)$/, (m) => m],
-  [/^(the branch's history was rewritten|main is not merged into the branch|the change touches (?:\.github\/workflows\/|a submodule|a file the factory withholds))$/, (m) => m],
-  [/^(Devin (?:GET|POST|DELETE) [a-z/{}]+: (?:\d{3}|bad JSON))$/, (m) => m],
+  [/^timed out$/, () => reason("timed-out")],
+  [/^the state of the job's Devin session is unknown$/, () => reason("devin-unknown")],
+  [/^the Devin session ended in error$/, () => reason("devin-error")],
+  [/^the Devin session is gone$/, () => reason("devin-gone")],
+  [/^Devin suspended the session: ([a-z_]+)$/, (word) => reason("devin-suspended", word)],
+  [/^the branch's history was rewritten$/, () => reason("history-rewritten")],
+  [/^main is not merged into the branch$/, () => reason("main-not-merged")],
+  [/^the change touches \.github\/workflows\/$/, () => reason("touches-workflows")],
+  [/^the change touches a submodule$/, () => reason("touches-submodule")],
+  [/^the change touches a file the factory withholds$/, () => reason("touches-withheld")],
+  [/^Devin (GET|POST|DELETE) ([a-z/{}]+): (\d{3})$/, (method, call, status) => reason("devin-status", method, call, status)],
+  [/^Devin (GET|POST|DELETE) ([a-z/{}]+): bad JSON$/, (method, call) => reason("devin-bad-json", method, call)],
   // GitHub API (runner/git.ts)
-  [/^(GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3})$/, (m) => m],
-  [/^(GitHub: a pull request without a number)$/, (m) => m],
+  [/^GitHub (GET|POST|PUT|PATCH|DELETE) ([^ ]+): (\d{3})$/, (method, path, status) => reason("github-status", method, path, status)],
+  [/^GitHub: a pull request without a number$/, () => reason("github-no-number")],
 ];
 
 function jobSecrets(d: JobDeps): string[] {
   return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
 }
 
-function classifyStepCause(step: BuildFailedStep, rawCause: unknown): string {
+function classifyStepCause(rawCause: unknown): Reason {
   const raw = rawCause instanceof Error ? rawCause.message : String(rawCause);
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
   for (const [pattern, format] of FIXED_STEP_PATTERNS) {
     const match = pattern.exec(oneLine);
-    if (match !== null) {
-      return `${step}: ${format(...match.slice(1))}`;
-    }
+    if (match !== null) return format(...match.slice(1));
   }
 
   const code = rawCause instanceof Error && "code" in rawCause && typeof rawCause.code === "string"
     ? rawCause.code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)
     : "";
-  return code !== "" ? `${step}: step error (${code})` : `${step}: step error`;
+  return code !== "" ? reason("step-error-code", code) : reason("step-error");
 }
 
-// The one-line reason of a failed step: a fixed shape, never free text, with
-// every secret scrubbed; `token` is the one that must not appear at all.
-export function stepReason(step: BuildFailedStep, cause: unknown, secrets: readonly string[], token: string): string {
-  const cleaned = scrubSecrets(classifyStepCause(step, cause), secrets);
-  return holdsToken(cleaned, token) ? `${step}: [redacted]` : cleaned;
+// The one-line reason of a failed step: a line of core/reasons.ts, never free
+// text, with every secret scrubbed; `token` is the one that must not appear at all.
+export function stepReason(step: BuildFailedStep, cause: unknown, secrets: readonly string[], token: string): ReasonLine {
+  const r = classifyStepCause(cause);
+  const line = stepLine(step, { id: r.id, args: r.args.map((a) => (typeof a === "string" ? scrubSecrets(a, secrets) : a)) });
+  return holdsToken(line, token) ? stepLine(step, reason("redacted")) : line;
 }
 
-function formatStepReason(d: JobDeps, e: StepFailed): string {
+function formatStepReason(d: JobDeps, e: StepFailed): ReasonLine {
   return stepReason(e.step, e.rawCause, jobSecrets(d), d.modelToken);
 }
 
 function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome {
   // No session to report: the runner's own reason is the note.
   if (e.outcome === null) return { ok: false, note: reason, usage: null, result: null, failure: null };
-  if (!e.outcome.ok || e.keepNote) return e.outcome;
+  if (e.sentence !== null) return { ...e.outcome, note: e.sentence };
+  if (!e.outcome.ok) return e.outcome;
   // Never slice a note that already holds the model token: truncating could
   // break an encoded token before sealed() inspects it.
   if (e.outcome.note !== null && holdsToken(e.outcome.note, d.modelToken)) return e.outcome;
@@ -373,7 +399,7 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       }
       // After the size check, so every file read here is one the bounds allow or one git merged.
       if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
-        throw new StepFailed("model", "the session left conflict markers", { ...outcome, note: MARKERS_NOTE }, false, true);
+        throw new StepFailed("model", "the session left conflict markers", outcome, false, SENTENCES.markers);
       }
       return { outcome, changed };
     });
@@ -385,12 +411,12 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
         await git.run(["add", "-A"]);
       } catch (e) {
         if (hasMerge && (await hasUnmerged(git))) {
-          throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, { ...outcome, note: UNRESOLVED_MERGE_NOTE }, false, true);
+          throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, outcome, false, SENTENCES.unresolved);
         }
         throw e;
       }
       if (hasMerge && (await hasUnmerged(git))) {
-        throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, { ...outcome, note: UNRESOLVED_MERGE_NOTE }, false, true);
+        throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, outcome, false, SENTENCES.unresolved);
       }
       const t = inputs.ticket;
       await git.run(["commit", "-q", "-F", "-"], commitMessage(t, d.grant.job));
@@ -400,7 +426,7 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       try {
         await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
       } catch (e) {
-        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, { ...outcome, note: WORKFLOW_NOTE }, false, true);
+        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, outcome, false, SENTENCES.workflow);
         throw e;
       }
       const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
@@ -894,8 +920,8 @@ export async function buildCopyOutKeep(git: Git, sandbox: Sandbox): Promise<Keep
 // resolution that drops main's side holds no marker: that is the review's.
 // The note of a build refused for its markers, in place of the session's own,
 // which may claim the conflict was resolved.
-export const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
-export const UNRESOLVED_MERGE_NOTE = "the session left the merge unresolved";
+export const MARKERS_NOTE = SENTENCES.markers;
+export const UNRESOLVED_MERGE_NOTE = SENTENCES.unresolved;
 
 interface ConflictEntry {
   path: string;
