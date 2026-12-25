@@ -93,6 +93,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .group h3 { letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .item { display: grid; grid-template-columns: 4.6ch minmax(0, 1fr); gap: 1px 10px; align-items: baseline; padding: 7px 0; }
 .item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.item a.id { text-decoration: none; } .item a.id:hover, .item a.id:focus-visible { text-decoration: underline; }
+.item a.id:focus-visible { outline: 2px solid var(--text); }
 .item .doing { grid-column: 2; display: flex; align-items: baseline; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .item .doing .dot { width: 7px; height: 7px; } .item .doing.bad { color: var(--coral); }
 .reviews .sum { font-size: 12px; color: var(--muted); } .reviews .sum + .item { margin-top: 6px; }
@@ -229,10 +231,22 @@ function doing(t, group, day) {
   return [t.phase === "review" ? "dot blue pulse" : "dot pulse", [DOING[t.phase], by].filter((x) => x !== null).join(" · ")];
 }
 
+// A ticket's number: a link to its pull request on GitHub, in a new tab, when `repo` is a plain owner/name and `pr` a
+// whole number above zero; else the number as text. The address is set as a property, never through markup.
+function ticketId(repo, id, pr) {
+  if (typeof repo !== "string" || !REPO.test(repo) || !Number.isSafeInteger(pr) || pr <= 0) return el("span", "id", `T${id}`);
+  const a = el("a", "id", `T${id}`);
+  a.href = `https://github.com/${repo}/pull/${pr}`;
+  a.target = "_blank";
+  a.rel = "noreferrer noopener";
+  return a;
+}
+
 // The open tickets: how many are ready, moving and waiting for a runner, a coral sentence when few are ready,
 // and the tickets in their groups, each by id. The open `wait-owner` alarms of `faults` tell which tickets in the
-// owner's review are stopped. A press on the button shows all the ready ones, or the oldest again.
-function backlog(day, faults) {
+// owner's review are stopped. Each number links to its pull request in `repo` (ticketId). A press on the button shows
+// all the ready ones, or the oldest again.
+function backlog(day, faults, repo) {
   const late = new Set(faults.faults.filter((f) => f.class === "wait-owner").map((f) => f.subject));
   const groups = { stopped: [], moving: [], owner: [], waiting: [], ready: [] };
   for (const t of day.tickets) groups[groupOf(t, late)]?.push(t);
@@ -244,9 +258,9 @@ function backlog(day, faults) {
     : "The backlog is empty, and the factory has nothing to build.";
   const mini = (n, word) => el("div", "", el("b", "", String(n)), el("span", "", word));
   const item = (t, group) => {
-    if (group === "ready") return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title));
+    if (group === "ready") return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title));
     const [dot, words] = doing(t, group, day);
-    return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title),
+    return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title),
       el("span", group === "stopped" ? "doing bad" : "doing", el("i", dot), words));
   };
   const group = (key, heading, note, list) => list.length === 0 ? [] : [
@@ -261,7 +275,7 @@ function backlog(day, faults) {
     ...group("owner", "In the owner's review", "", groups.owner),
     ...group("waiting", "Released, waiting for a runner", "", groups.waiting),
     ...group("ready", "Ready, not released", "oldest first", allReady ? groups.ready : groups.ready.slice(0, SHOWN)),
-    ready > SHOWN ? showAll(allReady, ready - SHOWN, () => (allReady = !allReady, backlog(day, faults))) : null);
+    ready > SHOWN ? showAll(allReady, ready - SHOWN, () => (allReady = !allReady, backlog(day, faults, repo))) : null);
 }
 
 // The row under a list with its button: `N more`, or `show fewer` when all are shown. A press calls `turn`, which
@@ -287,8 +301,9 @@ const GONE = { moved: "no answer: the head moved", stopped: "no answer: the work
 
 // The outside reviewers' answers to the reviews of the last 24 hours, newest first: how many were answered, the median
 // time to an answer and how many came in time, then a row per review with each reviewer's answer or why there is none,
-// and its findings closed under it. Nothing when no reviewer is enabled and no disabled one has answered.
-function outside(day) {
+// and its findings closed under it, each number linked to its pull request in `repo` (ticketId). Nothing when no
+// reviewer is enabled and no disabled one has answered.
+function outside(day, repo) {
   const { reviewers, reviews } = day;
   const answerOf = (v, r) => v.answers.find((a) => a.runner === r.id);
   if (!reviewers.some((r) => r.enabled || reviews.some((v) => answerOf(v, r) !== undefined))) return [];
@@ -316,11 +331,11 @@ function outside(day) {
     return [el("span", "doing", el("i", a.verdict === "changes" ? "dot bad" : "dot"), `${r.name}: ${words.filter((w) => w !== null).join(" · ")}`),
       a.findings.length === 0 ? null : said(v, r, a)];
   };
-  const row = (v) => el("div", "item", el("span", "id", `T${v.ticket}`), el("span", "", v.pr === null ? v.title : `${v.title} · PR #${v.pr}`),
+  const row = (v) => el("div", "item", ticketId(repo, v.ticket, v.pr), el("span", "", v.pr === null ? v.title : `${v.title} · PR #${v.pr}`),
     ...reviewers.flatMap((r) => answer(v, r)));
   const panel = el("section", "panel work reviews", el("p", "sum", sum),
     ...(allReviews ? reviews : reviews.slice(0, SHOWN)).map(row),
-    reviews.length > SHOWN ? showAll(allReviews, reviews.length - SHOWN, () => (allReviews = !allReviews, outside(day)[1])) : null);
+    reviews.length > SHOWN ? showAll(allReviews, reviews.length - SHOWN, () => (allReviews = !allReviews, outside(day, repo)[1])) : null);
   const asked = reviewers.filter((r) => r.enabled).map((r) => `${r.name} ${r.asked_at === null ? "never asked" : `asked ${clock(r.asked_at)}`}`);
   return [label("Outside review · 24 h", asked.join(" · ")), panel];
 }
@@ -594,7 +609,7 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Backlog", `low under ${LOW} ready`), backlog(day, faults), ...outside(day),
+    label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo), ...outside(day, factory.repo),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
     label("Health", ""), health(factory, faults), more());
