@@ -93,10 +93,11 @@ export interface LimaOptions {
 
 // The longest a machine's start waits for its turn (startTurn), then goes
 // ahead without it, as every start did before the turn. The server ends a
-// lease 300 s past the job's wall time (HARD_LIMIT_GRACE_MS) and a session
-// gets its whole wall time whatever the start took, so a longer wait could
-// use up that margin; failing instead would surely cost an attempt. A check
-// (300 s in all) ends its wait by its signal.
+// lease 300 s past the job's wall time (HARD_LIMIT_GRACE_MS); what clone and
+// start take beyond START_MS (job.ts) comes off the session, and with less than
+// half the wall time left the job fails in `clone`, so a longer wait could cost
+// an attempt. A job (by its own limit) and a check (300 s in all) end their
+// wait by their signal.
 export const START_WAIT_MS = 120_000;
 const START_RETRY_MS = 500;
 

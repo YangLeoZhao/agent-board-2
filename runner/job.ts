@@ -28,6 +28,21 @@ import { holdsToken, LEAKED, probe } from "./account.ts";
 import { NOTE_MAX, runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { within } from "./timers.ts";
+
+// The server takes a lease back at `leased_at + wall_s + 300 s` (HARD_LIMIT_GRACE_MS), whatever the heartbeats say,
+// and a job that is taken back reports nothing. So the whole job has one limit, which covers every step, a slow
+// start, a hanging copy or removal of a machine and the probe alike: END_MS after `wall_s` everything still running
+// is ended, and JOB_TEARDOWN_MS later nothing is waited for. The runner's clock starts when the lease's answer
+// arrives, so the rest must hold the lease request's own timeout, 40 s, and two sendings of the report, 30 s each,
+// with 1 s between them: 150 + 30 + 40 + 60 + 1 = 281 s, under 300 s (job-time.test.ts pins the sum). A probe is
+// not started with less than PROBE_MIN_MS left: reporting first and probing after would need the server to accept
+// a correction from `model` to `account`. What this costs: a session that ran to its limit on an account that is
+// also at its limit can be reported once as a plain timeout; the next job's probe finds the account.
+export const START_MS = 60_000; // clone and start of the machine that cost the session nothing
+export const END_MS = 150_000; // this long after `wall_s`, everything still running is ended
+export const JOB_TEARDOWN_MS = 30_000; // this long after that, nothing is waited for
+export const PROBE_MIN_MS = 60_000; // the least time left of the job for which a probe is started
 
 export interface JobDeps {
   grant: LeaseGrant;
@@ -43,9 +58,32 @@ export interface JobDeps {
   pulls: PullRequests;
   signal: AbortSignal; // aborted when the lease is lost
   log?: (line: string) => void;
+  // For tests, in place of the constants above.
+  startMs?: number;
+  endMs?: number;
+  teardownMs?: number;
+  probeMinMs?: number;
+}
+
+// A job under way: `ending` is aborted by the lost lease and by the job's own limit, `d.signal` by the first alone.
+interface Run extends JobDeps {
+  ending: AbortSignal;
+  startedAt: number;
+  at: At;
+}
+
+// The step under way, and the session's outcome once there is one: what a job ended by its time reports.
+interface At {
+  step: BuildFailedStep;
+  outcome: Outcome | null;
 }
 
 export class LeaseLost extends Error {}
+
+// The cause of a step ended by the job's limit: classifyStepCause gives `<step>: step error (JOB_TIME_OVER)`.
+function timeOver(): Error {
+  return Object.assign(new Error("the job's time is over"), { code: "JOB_TIME_OVER" });
+}
 
 // Probe 17 (scripts/github-probes/probes/17-git-push-workflow.ts) records GitHub's
 // real refusal when the builder App pushes a change under .github/workflows/.
@@ -216,16 +254,28 @@ const all: Keep = () => true;
 
 // ---------------------------------------------------------------- the job
 
+// A result, or LeaseLost, at most `wall_s` + END_MS + JOB_TEARDOWN_MS after it began, whatever hangs.
 export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
+  const startedAt = performance.now();
+  const at: At = { step: "clone", outcome: null };
+  const say = (l: string) => d.log?.(`runner: J${d.grant.job}: ${l}`);
+  const limit = d.grant.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
+  const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (ending) => steps({ ...d, ending, startedAt, at }));
+  if (r !== null) return r;
+  if (d.signal.aborted) throw new LeaseLost();
+  return sealed(d, failedResult(d, new StepFailed(at.step, timeOver(), at.outcome)));
+}
+
+async function steps(d: Run): Promise<BuildResult | ReviewResult> {
   let sandbox: Sandbox | null = null;
   // A copy may still be writing into the sandbox: the destroy in `finally`,
   // after it, is the one that must succeed. Unhandled, a failure here would
   // end the runner.
   const kill = () => void sandbox?.destroy().catch(() => {});
-  d.signal.addEventListener("abort", kill);
+  d.ending.addEventListener("abort", kill);
   const sandboxFor = async () => {
-    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create(d.signal));
-    if (d.signal.aborted) kill();
+    sandbox = await timed(d, "sandbox-start", () => d.sandboxes.create(d.ending));
+    if (d.ending.aborted) kill();
     return sandbox;
   };
   try {
@@ -233,7 +283,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
     return sealed(d, d.grant.kind === "build" ? await build(d, sandboxFor) : await review(d, sandboxFor));
   } finally {
     // The signal outlives the job: it joins the runner's stop.
-    d.signal.removeEventListener("abort", kill);
+    d.ending.removeEventListener("abort", kill);
     if (sandbox !== null) await timed(d, "sandbox-destroy", () => sandbox!.destroy());
     await rm(d.workDir, { recursive: true, force: true });
   }
@@ -242,21 +292,24 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
 // A step that ends after the lease is lost gives no result, however it ended.
 // It starts no work after the loss either: the step before it ended in
 // LeaseLost, and the first one begins with a git call, which refuses.
-async function step<T>(d: JobDeps, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
+// One that the job's limit broke fails as that step, with the session's outcome if there is one.
+async function step<T>(d: Run, name: BuildFailedStep, fn: () => Promise<T>): Promise<T> {
   const startedAt = performance.now();
+  d.at.step = name;
   try {
     const v = await fn();
     if (d.signal.aborted) throw new LeaseLost();
     return v;
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
-    throw e instanceof StepFailed ? e : new StepFailed(name, e);
+    if (e instanceof StepFailed) throw e;
+    throw d.ending.aborted ? new StepFailed(name, timeOver(), d.at.outcome) : new StepFailed(name, e);
   } finally {
     timing(d, `step-${name}`, performance.now() - startedAt);
   }
 }
 
-async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<BuildResult> {
+async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildResult> {
   const { inputs, head_at_lease, main_sha } = d.grant;
   const git = hostGit(d);
   try {
@@ -354,17 +407,11 @@ async function build(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<Bu
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    const reason = formatStepReason(d, e);
-    d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
-    return {
-      ...buildResult(inputs, null, null, outcomeWithStepReason(d, e, reason)),
-      failed_step: e.step,
-      ...(e.leak ? LEAKED : {}),
-    };
+    return failedResult(d, e) as BuildResult;
   }
 }
 
-async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<ReviewResult> {
+async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<ReviewResult> {
   const { inputs, main_sha } = d.grant;
   const sha = d.grant.head_at_lease ?? "";
   const git = hostGit(d);
@@ -397,18 +444,28 @@ async function review(d: JobDeps, sandboxFor: () => Promise<Sandbox>): Promise<R
     });
   } catch (e) {
     if (!(e instanceof StepFailed)) throw e;
-    if (e.step === "push" || e.step === "workflow") throw e; // a review pushes nothing
-    const reason = formatStepReason(d, e);
-    d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
-    const outcome = outcomeWithStepReason(d, e, reason);
-    return { sha, verdict: null, findings: [], failed_step: e.step, note: outcome.note, usage: outcome.usage, leak: false };
+    return failedResult(d, e) as ReviewResult;
   }
+}
+
+// The result of a job whose step `e` failed.
+function failedResult(d: JobDeps, e: StepFailed): BuildResult | ReviewResult {
+  const { step } = e;
+  if (d.grant.kind === "review" && (step === "push" || step === "workflow")) throw e; // a review pushes nothing
+  const reason = formatStepReason(d, e);
+  d.log?.(`runner: J${d.grant.job}: step failed: ${reason}`);
+  const outcome = outcomeWithStepReason(d, e, reason);
+  if (d.grant.kind === "build" || step === "push" || step === "workflow") {
+    return { ...buildResult(d.grant.inputs, null, null, outcome), failed_step: step, ...(e.leak ? LEAKED : {}) };
+  }
+  const sha = d.grant.head_at_lease ?? "";
+  return { sha, verdict: null, findings: [], failed_step: step, note: outcome.note, usage: outcome.usage, leak: false };
 }
 
 // ---------------------------------------------------------------- steps
 
-function hostGit(d: JobDeps): Git {
-  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
+function hostGit(d: Run): Git {
+  return new Git(join(d.workDir, "clone"), { url: d.gitUrl, token: d.githubToken, signal: d.ending, timeoutMs: GIT_TIMEOUT_MS });
 }
 
 // The main this clone fetched, or `known` (from the lease) when git's main is
@@ -497,23 +554,37 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
   if (r.code !== 0) throw new Error("the sandbox's git init failed");
 }
 
+// The session keeps its whole `wall_s` if what came before took up to START_MS;
+// the rest comes off it. With less than half of `wall_s` left there is none, and
+// the job fails in `clone`: a slow machine is not the ticket's fault.
 // A failed session is followed by the probe, in a fresh sandbox (account.ts).
 // The session's own is destroyed first: nothing more runs there, and one
-// machine at a time. A probe that could not run says nothing: `model`.
-async function session(d: JobDeps, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
+// machine at a time. The probe gets what is left of the job's time, and is not
+// started with less than PROBE_MIN_MS. A probe that could not run, or was not
+// started, says nothing: `model`.
+async function session(d: Run, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
+  const wallMs = d.grant.inputs.limits.wall_s * 1000;
+  const limitMs = Math.floor(Math.min(wallMs, wallMs + (d.startMs ?? START_MS) - (performance.now() - d.startedAt)));
+  if (limitMs < wallMs / 2) throw new StepFailed("clone", timeOver());
   const outcome = await runAgent(
     sandbox,
     template,
     fill,
     d.modelToken,
-    d.grant.inputs.limits.wall_s * 1000,
+    limitMs,
     (name, ms) => timing(d, `command-est-${name}`, ms),
   );
+  d.at.outcome = outcome;
   if (outcome.ok) return outcome;
   if (outcome.failure !== null) d.log?.(`runner: J${d.grant.job}: ${outcome.failure}`);
   // After a lost lease the probe makes nothing, and step() gives no result.
   await sandbox.destroy().catch(() => {});
-  const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.signal);
+  const leftMs = wallMs + (d.endMs ?? END_MS) - (performance.now() - d.startedAt);
+  if (leftMs < (d.probeMinMs ?? PROBE_MIN_MS)) {
+    d.log?.(`runner: J${d.grant.job}: no probe: ${Math.max(0, Math.floor(leftMs / 1000))} s are left of the job's time`);
+    throw new StepFailed("model", "the session failed", outcome);
+  }
+  const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.ending);
   throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
 }
 
