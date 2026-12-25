@@ -105,19 +105,20 @@ test("a number's link stands where a plain number would: the same left edge, bas
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
   await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
   const day = READS["/day"] as { tickets: { id: number }[] };
-  // In progress: 95 with a pull request, then 96 without, each a ticket in CI or in line with a short title.
+  // In progress: 95 with a pull request, then 96 without, each a ticket in CI or in line with a short title. Looked for
+  // in the backlog's panel only: the outside reviews' is `.work` too, and its rows link as well.
   const tickets = day.tickets.map((t) => t.id === 95 ? { ...t, title: "Linked", pr: 489 } : t.id === 96 ? { ...t, title: "Plain", pr: null } : { ...t, pr: null });
   const reads = { ...READS, "/day": { ...day, tickets } };
   for (const [path, body] of Object.entries(reads)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
   await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
   await page.evaluate(`document.fonts.ready`);
-  const link = page.locator("section.work a.id");
+  const link = page.locator("section.work:not(.reviews) a.id");
   expect(await link.count()).toBe(1);
   expect(await link.evaluate((a: any) => [a.textContent, a.href, a.target, a.rel])).toEqual(["T95", "https://github.com/owner/name/pull/489", "_blank", "noreferrer noopener"]);
   // Each row's number: its left edge, its top and bottom against its title's (whose first line it shares a baseline
   // with), and its font, colour and decoration.
-  const measure = `(id) => { const n = [...document.querySelectorAll("section.work .item")].find((e) => e.firstElementChild.textContent === id);
+  const measure = `(id) => { const n = [...document.querySelectorAll("section.work:not(.reviews) .item")].find((e) => e.firstElementChild.textContent === id);
     const a = n.firstElementChild.getBoundingClientRect(), t = n.children[1].getBoundingClientRect(), s = getComputedStyle(n.firstElementChild);
     return [n.firstElementChild.tagName, a.left, a.top - t.top, a.height, s.fontFamily, s.fontSize, s.color, s.textDecorationLine]; }`;
   const [linked, plain] = [await page.evaluate(`(${measure})("T95")`), await page.evaluate(`(${measure})("T96")`)] as unknown[][];
@@ -126,7 +127,7 @@ test("a number's link stands where a plain number would: the same left edge, bas
   expect(linked!.slice(1)).toEqual(plain!.slice(1));
   expect(plain![7]).toBe("none");
   await link.hover();
-  expect(await page.evaluate(`getComputedStyle(document.querySelector("section.work a.id")).textDecorationLine`)).toBe("underline");
+  expect(await page.evaluate(`getComputedStyle(document.querySelector("section.work:not(.reviews) a.id")).textDecorationLine`)).toBe("underline");
   expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
 });
