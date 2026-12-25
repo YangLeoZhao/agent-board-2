@@ -29,7 +29,12 @@ const ticket = (id: number, phase: string, on: string, detail: string | null = n
   ({ id, title, phase, waiting: { on, detail } });
 const READS: Record<string, unknown> = {
   "/day": {
-    window: { from: FROM, to: TO }, runners: [runner(1, FROM), runner(2, TO - 4 * HOUR)], merges_by_hour: [0, 0, ...Array(22).fill(2)],
+    window: { from: FROM, to: TO }, merges_by_hour: [0, 0, ...Array(22).fill(2)],
+    // The third, the outside reviewer of `reviewers`: it never heartbeats and has no job.
+    runners: [runner(1, FROM), runner(2, TO - 4 * HOUR), {
+      id: 3, name: "an-outside-reviewer-with-a-long-name", can: ["check"], enabled: true, limited: false, online: false, last_seen_at: null,
+      since: FROM, builds: 0, reviews: 0, failed: 0, build_ms: 0, review_ms: 0,
+    }],
     jobs: [job(1, 1, "build", FROM - MIN, FROM + MIN, "ok"), job(2, 1, "build", FROM + 5 * HOUR, FROM + 5 * HOUR + 45 * MIN, "timeout"),
       job(3, 1, "review", FROM + 12 * HOUR, FROM + 12 * HOUR + 2 * MIN, "ok"), job(4, 1, "build", TO - 6 * MIN, null, "running"), job(5, 2, "review", TO - 2 * MIN, TO - MIN, "ok"),
       // The second runner's readout says this one: a reason of about 80 characters, one long word among them.
@@ -78,7 +83,6 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
   await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
-  for (const summary of await page.locator("details.said > summary").all()) await summary.click();
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
   expect(await page.evaluate(`document.fonts.ready.then((f) => [...f].map((x) => x.status))`)).toEqual(["loaded", "loaded", "loaded"]);
@@ -88,5 +92,54 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   for (const m of await page.locator(".timeline .mark").all()) expect((await m.boundingBox())!.width).toBeGreaterThanOrEqual(3);
   await page.mouse.click(box.x + box.width * 0.53, box.y + box.height - 6); // the lower lane, 40 minutes from the review
   expect(await page.locator(".readout").first().textContent()).toBe("REVIEW · T103 · PR #303 · 09:07–09:09 · 2m · reviewed");
+  // The outside reviewer's card: a changes mark is as tall as a failed job's, an approve one as a review's.
+  const third = page.locator("article.card").nth(2);
+  const heights = async (cls: string) => Promise.all((await third.locator(`.timeline .mark.${cls}`).all()).map(async (m) => (await m.boundingBox())!.height));
+  expect(await heights("changes")).toEqual(width >= 900 ? [42, 42] : [34, 34]);
+  expect(await heights("approve")).toEqual(width >= 900 ? [16] : [13]);
+  await third.locator(".timeline").scrollIntoViewIfNeeded();
+  const own = (await third.locator(".timeline").boundingBox())!;
+  await page.mouse.click(own.x + own.width * (1326 / 1440), own.y + own.height / 4);
+  expect(await third.locator(".readout").textContent()).toBe("REVIEW · T131 · 19:07–19:19 · 12m · approve");
+  expect(errors).toEqual([]);
+});
+
+// T219: a ticket's number with a pull request is a link where the plain number was, and the policy lets it be.
+test("a number's link stands where a plain number would: the same left edge, baseline, size and colour; the policy refuses nothing", async () => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: "dark", timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
+  const day = READS["/day"] as { tickets: { id: number }[] };
+  // In progress: 95 with a pull request, then 96 without, each a ticket in CI or in line with a short title.
+  const tickets = day.tickets.map((t) => t.id === 95 ? { ...t, title: "Linked", pr: 489 } : t.id === 96 ? { ...t, title: "Plain", pr: null } : { ...t, pr: null });
+  const reads = { ...READS, "/day": { ...day, tickets } };
+  for (const [path, body] of Object.entries(reads)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/`);
+  await page.locator(".health").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  const link = page.locator("section.work a.id");
+  expect(await link.count()).toBe(1);
+  expect(await link.evaluate((a: any) => [a.textContent, a.href, a.target, a.rel])).toEqual(["T95", "https://github.com/owner/name/pull/489", "_blank", "noreferrer noopener"]);
+  // Each row's number: its left edge, its top and bottom against its title's (whose first line it shares a baseline
+  // with), and its font, colour and decoration.
+  const measure = `(id) => { const n = [...document.querySelectorAll("section.work .item")].find((e) => e.firstElementChild.textContent === id);
+    const a = n.firstElementChild.getBoundingClientRect(), t = n.children[1].getBoundingClientRect(), s = getComputedStyle(n.firstElementChild);
+    return [n.firstElementChild.tagName, a.left, a.top - t.top, a.height, s.fontFamily, s.fontSize, s.color, s.textDecorationLine]; }`;
+  const [linked, plain] = [await page.evaluate(`(${measure})("T95")`), await page.evaluate(`(${measure})("T96")`)] as unknown[][];
+  expect(linked![0]).toBe("A");
+  expect(plain![0]).toBe("SPAN");
+  expect(linked!.slice(1)).toEqual(plain!.slice(1));
+  expect(plain![7]).toBe("none");
+  await link.hover();
+  expect(await page.evaluate(`getComputedStyle(document.querySelector("section.work a.id")).textDecorationLine`)).toBe("underline");
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
 });

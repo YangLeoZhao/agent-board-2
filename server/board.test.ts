@@ -330,155 +330,68 @@ test("a ticket's title is text, never markup", async () => {
   expect(work(b).querySelector(".item b")).toBeNull();
 });
 
-// The outside reviews, between the backlog and the runners: the review jobs of /day, newest first, with each outside
-// reviewer's answer to them.
+// The outside reviewers and the reviews of /day, which an outside reviewer's card draws (T220).
 const SINCE = NOW - 3600000; // an hour before the read
 const reviewer = (id: number, name: string, enabled = true, asked_at: number | null = NOW - 180000) => ({ id, name, enabled, asked_at });
 const review = (job: number, answers: Record<string, unknown>[] = [], over: Record<string, unknown> = {}) =>
   ({ job, ticket: 100 + job, title: `review ${job}`, pr: 50 + job, since: SINCE, gone: null, answers, ...over });
 const answer = (runner: number, verdict: string, minutes: number, over: Record<string, unknown> = {}) =>
   ({ runner, verdict, findings: [], at: SINCE + minutes * 60000, late: false, moved: false, ...over });
-const finding = (path: string | null, line: number | null, text: string) => ({ path, line, text });
-function outsideReads(reviewers: Record<string, unknown>[], reviews: Record<string, unknown>[]) {
-  const r = reads();
-  return { ...r, "/day": { ...r["/day"], reviewers, reviews } };
-}
-const reviewsPanel = (b: Board) => b.document.querySelector("section.reviews");
 const pageDrawn = (b: Board) => expect.poll(() => b.board.querySelector("section.health") !== null).toBe(true);
 const headings = (b: Board) => [...b.document.querySelectorAll(".label")].map((l) => [l.querySelector("h2")!.textContent, l.querySelector("span")!.textContent]);
-// Each review as [number, title, then each reviewer as [its dot, its words], its findings as [details, summary]].
-const reviewRows = (b: Board) => [...reviewsPanel(b)!.querySelectorAll(".item")].map((e) => [...e.children].map((c) =>
-  c.tagName === "BUTTON" ? `button: ${c.textContent}`
-  : c.tagName === "DETAILS" ? [c.className, c.querySelector("summary")!.textContent]
-  : c.className === "doing" ? [c.querySelector("i")!.className, c.textContent] : c.textContent));
-const reviewsButton = (b: Board) => reviewsPanel(b)!.querySelector("button.all") as HTMLElement | null;
 
-test("the outside reviews come after the backlog: each answer and each reason for none in words, with its dot, and the sums", async () => {
-  const b = openBoard(outsideReads([reviewer(1, "instinct"), reviewer(2, "second", true, null)], [
-    review(1, [answer(1, "approve", 8), answer(2, "changes", 20)]),
-    review(2, [answer(1, "approve", 30, { late: true, moved: true }), answer(2, "changes", 5, { moved: true })]),
-    review(3),
-    review(4, [], { gone: "moved" }),
-    review(5, [], { gone: "stopped", pr: null }),
-  ]));
+// T219: a ticket's number links to its pull request on GitHub, only for a plain owner/name and a whole number above zero.
+const links = (b: Board) => [...b.board.querySelectorAll("a.id")].map((a) =>
+  [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]);
+const pull = (pr: number) => `https://github.com/o/r/pull/${pr}`;
+function linked(tickets: Record<string, unknown>[], repo?: unknown) {
+  const r = reads();
+  const factory: Record<string, unknown> = { ...r["/factory"], repo };
+  if (repo === undefined) delete factory.repo;
+  return { ...r, "/day": { ...r["/day"], tickets }, "/factory": factory };
+}
+
+test("a ticket's number with a pull request links to it in a new tab; one without stays text", async () => {
+  const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr: 489 }, { ...ticket(8, "idle", "owner:approve"), pr: null }], "o/r"));
   await pageDrawn(b);
-  const label = b.document.querySelector("section.work + .label")!;
-  expect([label.querySelector("h2")!.textContent, label.querySelector("span")!.textContent])
-    .toEqual(["Outside review · 24 h", "instinct asked 14:02 · second never asked"]);
-  expect(label.previousElementSibling).toBe(work(b));
-  expect(label.nextElementSibling).toBe(reviewsPanel(b));
-  expect(reviewsPanel(b)!.className).toBe("panel work reviews");
-  expect(reviewsPanel(b)!.nextElementSibling!.querySelector("h2")!.textContent).toBe("Runners · 24 h");
-  const sum = reviewsPanel(b)!.firstElementChild!;
-  expect([sum.tagName, sum.className, sum.textContent]).toEqual(["P", "sum", "2 of 5 answered · half within 8m · 2 in time"]);
-  expect(reviewRows(b)).toEqual([
-    ["T101", "review 1 · PR #51", ["dot", "instinct: approve · after 8m"], ["dot bad", "second: changes · after 20m"]],
-    ["T102", "review 2 · PR #52", ["dot", "instinct: approve · after 30m · late: already merged"], ["dot bad", "second: changes · after 5m · the head had moved"]],
-    ["T103", "review 3 · PR #53", ["dot dim", "instinct: waiting · 1h 0m so far"], ["dot dim", "second: waiting · 1h 0m so far"]],
-    ["T104", "review 4 · PR #54", ["dot dim", "instinct: no answer: the head moved"], ["dot dim", "second: no answer: the head moved"]],
-    ["T105", "review 5", ["dot dim", "instinct: no answer: the work was stopped"], ["dot dim", "second: no answer: the work was stopped"]],
-  ]);
-  expect(reviewsButton(b)).toBeNull();
-  expect(reviewsPanel(b)!.querySelector("details")).toBeNull();
-  expect(BOARD_STYLE).toContain(".item .doing.bad { color: var(--coral); }\n.reviews .sum {");
+  expect(links(b)).toEqual([["T7", pull(489), "_blank", "noreferrer noopener"]]);
+  expect(work(b).querySelector(".item a.id")!.parentElement!.firstElementChild!.tagName).toBe("A");
+  const ready = [...work(b).querySelectorAll(".item")].find((e) => e.textContent!.startsWith("T8"))!;
+  expect([ready.firstElementChild!.tagName, ready.firstElementChild!.className, ready.querySelector("a")]).toEqual(["SPAN", "id", null]);
+  expect(rows(b).filter((r) => r[0] === "T7" || r[0] === "T8").map((r) => r.slice(0, 2))).toEqual([["T7", "ticket 7"], ["T8", "ticket 8"]]);
 });
 
-test("with no answer the sum says only how many were answered; of an odd number of answers half is the middle one", async () => {
-  const none = openBoard(outsideReads([reviewer(1, "instinct")], [review(1), review(2)]));
-  await pageDrawn(none);
-  expect(reviewsPanel(none)!.querySelector("p.sum")!.textContent).toBe("0 of 2 answered");
-  const odd = openBoard(outsideReads([reviewer(1, "instinct")], [
-    review(1, [answer(1, "approve", 40)]), review(2, [answer(1, "approve", 3, { late: true })]), review(3, [answer(1, "changes", 12)]), review(4),
-  ]));
-  await pageDrawn(odd);
-  expect(reviewsPanel(odd)!.querySelector("p.sum")!.textContent).toBe("3 of 4 answered · half within 12m · 2 in time");
-});
-
-test("an answer's findings are closed until pressed, stay open over a refresh, and are text, never markup", async () => {
-  const b = openBoard(outsideReads([reviewer(1, "instinct"), reviewer(2, "second")], [
-    review(1, [
-      answer(1, "changes", 8, { findings: [finding("src/a.ts", 3, "this breaks the parser"), finding("src/b.ts", null, "a name"), finding(null, null, "<b>x</b>")] }),
-      answer(2, "approve", 9, { findings: [finding(null, null, "fine")] }),
-    ]),
-  ]));
-  await pageDrawn(b);
-  expect(reviewRows(b)).toEqual([["T101", "review 1 · PR #51",
-    ["dot bad", "instinct: changes · after 8m"], ["said", "3 findings"], ["dot", "second: approve · after 9m"], ["said", "1 finding"]]]);
-  const details = () => [...reviewsPanel(b)!.querySelectorAll("details.said")] as unknown as (HTMLElement & { open: boolean })[];
-  expect(details().map((d) => d.open)).toEqual([false, false]);
-  expect([...details()[0]!.querySelectorAll("p")].map((p) => [p.querySelector("b")?.textContent ?? null, p.textContent])).toEqual([
-    ["src/a.ts:3", "src/a.ts:3this breaks the parser"], ["src/b.ts", "src/b.tsa name"], [null, "<b>x</b>"],
-  ]);
-  expect(details()[0]!.querySelectorAll("b").length).toBe(2);
-  expect(reviewsPanel(b)!.querySelector("a")).toBeNull();
-  const press = (d: HTMLElement & { open: boolean }) => {
-    d.open = !d.open;
-    d.dispatchEvent(new b.window.Event("toggle"));
-  };
-  press(details()[0]!);
-  const before = reviewsPanel(b);
-  b.refresh();
-  await expect.poll(() => reviewsPanel(b) !== before).toBe(true);
-  expect(details().map((d) => d.open)).toEqual([true, false]);
-  press(details()[0]!);
-  press(details()[1]!);
-  const again = reviewsPanel(b);
-  b.refresh();
-  await expect.poll(() => reviewsPanel(b) !== again).toBe(true);
-  expect(details().map((d) => d.open)).toEqual([false, true]);
-  expect(reviewsPanel(b)!.querySelector("[style]")).toBeNull();
-});
-
-test("no section, not even its heading, with no reviewer, or only a disabled one that has not answered", async () => {
-  for (const reviewers of [[], [reviewer(1, "instinct", false)]]) {
-    const b = openBoard(outsideReads(reviewers, [review(1), review(2, [answer(9, "approve", 3)])]));
+test("no number links with a repo that is not owner/name, or a pull request that is not a whole number above zero", async () => {
+  for (const repo of ["o/r/x", "javascript:alert(1)", undefined, null, 7]) {
+    const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr: 489 }], repo));
     await pageDrawn(b);
-    expect(reviewsPanel(b)).toBeNull();
-    expect(headings(b).map((h) => h[0])).toEqual(["Backlog", "Runners · 24 h", "Throughput", "Health"]);
+    expect([repo, links(b)]).toEqual([repo, []]);
+  }
+  for (const pr of [0, -1, 1.5, "12", "12/../../x", 2 ** 53]) {
+    const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr }], "o/r"));
+    await pageDrawn(b);
+    expect([pr, links(b)]).toEqual([pr, []]);
+    expect([...b.board.querySelectorAll(".item .id")].map((e) => [e.tagName, e.textContent])).toEqual([["SPAN", "T7"]]);
   }
 });
 
-test("a disabled reviewer is shown only where it answered, and not in the heading", async () => {
-  const b = openBoard(outsideReads([reviewer(1, "instinct"), reviewer(2, "old", false)], [
-    review(1, [answer(2, "changes", 4), answer(1, "approve", 6)]), review(2, [answer(1, "approve", 7)]), review(3),
-  ]));
+test("the show-all button's redraws keep the links", async () => {
+  const ready = Array.from({ length: 7 }, (_, i) => ({ ...ticket(i + 1, "idle", "owner:approve"), pr: i === 6 ? 70 : null }));
+  const b = openBoard(linked([{ ...ticket(9, "ci", "ci"), pr: 489 }, ...ready], "o/r"));
   await pageDrawn(b);
-  expect(headings(b)[1]).toEqual(["Outside review · 24 h", "instinct asked 14:02"]);
-  expect(reviewRows(b)).toEqual([
-    ["T101", "review 1 · PR #51", ["dot", "instinct: approve · after 6m"], ["dot bad", "old: changes · after 4m"]],
-    ["T102", "review 2 · PR #52", ["dot", "instinct: approve · after 7m"]],
-    ["T103", "review 3 · PR #53", ["dot dim", "instinct: waiting · 1h 0m so far"]],
-  ]);
-  const alone = openBoard(outsideReads([reviewer(2, "old", false)], [review(1, [answer(2, "approve", 4)]), review(2)]));
-  await pageDrawn(alone);
-  expect(headings(alone)[1]).toEqual(["Outside review · 24 h", ""]);
-  expect(reviewRows(alone)).toEqual([["T101", "review 1 · PR #51", ["dot", "old: approve · after 4m"]], ["T102", "review 2 · PR #52"]]);
+  const hrefs = () => links(b).map((l) => l[1]);
+  expect(hrefs()).toEqual([pull(489)]);
+  button(b)!.click();
+  expect(hrefs()).toEqual([pull(489), pull(70)]);
+  button(b)!.click();
+  expect(hrefs()).toEqual([pull(489)]);
+  expect(links(b).every((l) => l[2] === "_blank" && l[3] === "noreferrer noopener")).toBe(true);
 });
 
-test("of seven reviews the five newest are shown; the button shows all and back, keeps the focus, and holds over a refresh", async () => {
-  const b = openBoard(outsideReads([reviewer(1, "instinct")], Array.from({ length: 7 }, (_, i) => review(i + 1))));
-  await pageDrawn(b);
-  const ids = () => [...reviewsPanel(b)!.querySelectorAll(".item .id")].map((e) => e.textContent);
-  expect(ids()).toEqual(["T101", "T102", "T103", "T104", "T105"]);
-  expect(reviewsPanel(b)!.querySelector("p.sum")!.textContent).toBe("0 of 7 answered");
-  expect([reviewsButton(b)!.textContent, reviewsButton(b)!.getAttribute("type")]).toEqual(["2 more", "button"]);
-  const holder = reviewsButton(b)!.parentElement!;
-  expect([holder.className, holder.children.length, holder.firstElementChild!.tagName, holder.firstElementChild!.textContent]).toEqual(["item", 2, "SPAN", ""]);
-  const old = reviewsPanel(b);
-  reviewsButton(b)!.click();
-  expect(reviewsPanel(b)).not.toBe(old);
-  expect(ids()).toEqual(["T101", "T102", "T103", "T104", "T105", "T106", "T107"]);
-  expect(reviewsButton(b)!.textContent).toBe("show fewer");
-  expect(b.document.activeElement).toBe(reviewsButton(b));
-  expect(button(b)).toBeNull();
-  const before = reviewsPanel(b);
-  b.refresh();
-  await expect.poll(() => reviewsPanel(b) !== before).toBe(true);
-  expect([ids().length, reviewsButton(b)!.textContent]).toEqual([7, "show fewer"]);
-  reviewsButton(b)!.click();
-  expect([ids().length, reviewsButton(b)!.textContent]).toEqual([5, "2 more"]);
-  expect(b.document.activeElement).toBe(reviewsButton(b));
-  expect(headings(b).map((h) => h[0])).toEqual(["Backlog", "Outside review · 24 h", "Runners · 24 h", "Throughput", "Health"]);
+test("a number's link looks like the number: its place, size and colour, underlined only under the pointer or with the focus ring", () => {
+  expect(BOARD_STYLE).toContain(".item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }\n" +
+    ".item a.id { text-decoration: none; } .item a.id:hover, .item a.id:focus-visible { text-decoration: underline; }\n" +
+    ".item a.id:focus-visible { outline: 2px solid var(--text); }\n");
 });
 
 // The runner cards, under the backlog.
@@ -857,6 +770,127 @@ test("the density strip: 96 bars under the box, each the share of the busiest qu
   const bars = [...strip.querySelectorAll("i")].map((e) => (e as unknown as HTMLElement).style.height);
   expect(bars.length).toBe(96);
   expect([bars[0], bars[3], bars[5], bars[7], bars[95]]).toEqual(["0.000%", "100.000%", "50.000%", "18.000%", "0.000%"]);
+});
+
+// T220: an outside reviewer's card. Its marks are its answers, blue, a tall one for changes; its numbers are of /day's reviews.
+const outsideDay = (runners: Record<string, unknown>[], reviewers: Record<string, unknown>[], reviews: Record<string, unknown>[], jobs: Record<string, unknown>[] = []) => {
+  const r = day(runners, jobs);
+  return { ...r, "/day": { ...r["/day"], reviewers, reviews } };
+};
+const OWN = { name: "instinct-own", can: ["check"], online: false, last_seen_at: null };
+const FOUND = "this breaks the parser";
+// Runner 2 answered three reviews of five, one of them twice over with runner 9; review 4 is gone, review 5 waits.
+const ownReads = () => outsideDay([{}, OWN], [reviewer(2, "instinct-own")], [
+  review(5),
+  review(4, [], { gone: "moved", since: SINCE - MIN }),
+  review(3, [answer(2, "approve", 30, { late: true, moved: true })], { pr: null, since: SINCE - 60 * MIN }),
+  review(2, [answer(9, "approve", 1), answer(2, "changes", 5, { moved: true, findings: [{ path: "src/a.ts", line: 3, text: FOUND }] })], { since: SINCE - 120 * MIN }),
+  review(1, [answer(2, "approve", -172)], { since: SINCE - 180 * MIN }),
+]);
+const own = async (reads: ReturnType<typeof outsideDay>) => {
+  const b = openBoard(reads);
+  await pageDrawn(b);
+  return { b, c: cards(b).find((c) => c.querySelector("h3")!.firstChild!.textContent === reads["/day"].runners[1]!.name)! };
+};
+
+test("no outside review section: its heading, panel and findings are gone from the page", async () => {
+  const { b } = await own(ownReads());
+  expect(headings(b).map((h) => h[0])).toEqual(["Backlog", "Runners · 24 h", "Throughput", "Health"]);
+  expect([b.document.querySelector("section.reviews"), b.document.querySelector("details")]).toEqual([null, null]);
+  expect(b.board.textContent).not.toContain(FOUND);
+});
+
+test("an outside reviewer's answers are blue marks, oldest review first, from the review's start to the answer; a tall one asks for changes", async () => {
+  const { c } = await own(ownReads());
+  const at = (p: string) => `calc(min(${p}, 100% - 4px))`;
+  expect(marks(c).map(box)).toEqual([
+    ["mark review approve", at("83.333%"), "0.556%", ""],
+    ["mark review changes", at("87.500%"), "8.681%", ""],
+    ["mark review approve", at("91.667%"), "6.250%", ""],
+  ]);
+  expect(marks(c).map((m) => m.getAttribute("aria-label"))).toEqual([
+    "REVIEW · T101 · PR #51 · 10:05–10:13 · 8m · approve",
+    "REVIEW · T102 · PR #52 · 11:05–13:10 · 2h 5m · changes · the head had moved",
+    "REVIEW · T103 · 12:05–13:35 · 1h 30m · approve · late: already merged",
+  ]);
+  expect(marks(c).some((m) => m.hasAttribute("title"))).toBe(false);
+  expect([read(c), marks(c).filter(pressed).length]).toEqual([["readout hint", "Tap the timeline to read an answer. A tall mark asks for changes."], 0]);
+});
+
+test("a changes mark is the full height of a failed one, blue, with a hairline parting it from a mark it overlaps; the ring still wins", () => {
+  const changes = ".mark.changes { top: 3px; bottom: 3px; height: auto; min-width: 4px; }";
+  const hairline = ".mark.approve, .mark.changes { box-shadow: -1px 0 0 var(--timeline); }";
+  expect(BOARD_STYLE).toContain(changes);
+  expect(BOARD_STYLE).toContain(hairline);
+  expect(BOARD_STYLE.indexOf(changes)).toBeLessThan(BOARD_STYLE.indexOf('.mark[aria-pressed="true"]'));
+  expect(BOARD_STYLE.indexOf(hairline)).toBeLessThan(BOARD_STYLE.indexOf('.mark[aria-pressed="true"]'));
+  expect(BOARD_STYLE).not.toContain(".said");
+  expect(BOARD_STYLE).not.toContain(".reviews");
+});
+
+test("an outside reviewer's head says when it last asked and what waits; its numbers replace the busy bar", async () => {
+  const { c } = await own(ownReads());
+  expect(head(c)).toEqual(["instinct-own", "OUTSIDE REVIEWS", "last asked 3m ago · 1 waiting"]);
+  expect(dot(c)).toBe("dot dim");
+  expect(stats(c)).toEqual([
+    ["3", "3of 5 reviews answered", ""], ["1", "1asked for changes", ""], ["1", "1gone unanswered", ""], ["1h 30m", "1h 30mmiddle wait", ""],
+  ]);
+  expect(c.querySelectorAll(".stats").length).toBe(1);
+  expect([c.querySelector(".busy"), c.querySelector(".bad"), c.querySelector(".of")]).toEqual([null, null, null]);
+});
+
+test("an outside reviewer with nothing yet: never asked, none waiting, zeros, no middle wait and no mark", async () => {
+  const { c } = await own(outsideDay([{}, OWN], [reviewer(2, "instinct-own", true, null)], []));
+  expect(head(c)[2]).toBe("never asked · none waiting");
+  expect(stats(c)).toEqual([["0", "0of 0 reviews answered", ""], ["0", "0asked for changes", ""], ["0", "0gone unanswered", ""]]);
+  expect(marks(c)).toEqual([]);
+  expect(read(c)).toEqual(["readout hint", "No review answered in 24 h."]);
+  const gone = await own(outsideDay([{}, OWN], [reviewer(2, "instinct-own")], [review(2), review(1, [], { gone: "stopped" })]));
+  expect(head(gone.c)[2]).toBe("last asked 3m ago · 1 waiting");
+  expect(stats(gone.c)).toEqual([["0", "0of 2 reviews answered", ""], ["0", "0asked for changes", ""], ["1", "1gone unanswered", ""]]);
+  expect(read(gone.c)).toEqual(["readout hint", "No review answered in 24 h."]);
+});
+
+test("a tap on an outside reviewer's timeline chooses the nearest answer in either half, the later of equally near, and it holds over a refresh", async () => {
+  const { b, c } = await own(ownReads());
+  tap(b, c, 1262, "upper");
+  chosenIs(c, 1);
+  expect(read(c)[1]).toBe("REVIEW · T102 · PR #52 · 11:05–13:10 · 2h 5m · changes · the head had moved");
+  tap(b, c, 1340, "lower");
+  chosenIs(c, 2);
+  tap(b, c, 1340, "upper");
+  chosenIs(c, 2);
+  b.refresh();
+  await expect.poll(() => cards(b)[1] !== c).toBe(true);
+  chosenIs(cards(b)[1]!, 2);
+});
+
+test("with fifty reviews or more the card says they are the newest fifty, and since when; with 49 it does not", async () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => review(i + 1, [], { since: NOW - (i + 1) * 10 * MIN }));
+  const fifty = await own(outsideDay([{}, OWN], [reviewer(2, "instinct-own")], many(50)));
+  expect(fifty.c.querySelector(".stats .of")!.textContent).toBe("newest 50, since 05:45");
+  expect(stats(fifty.c)[0]).toEqual(["0", "0of 50 reviews answered", ""]);
+  const fortyNine = await own(outsideDay([{}, OWN], [reviewer(2, "instinct-own")], many(49)));
+  expect(fortyNine.c.querySelector(".of")).toBeNull();
+});
+
+test("a key with check and another capability has the ordinary card and none of its answers; a disabled outside reviewer says disabled", async () => {
+  const { c } = await own(outsideDay([{}, { name: "mixed", can: ["check", "review"] }], [reviewer(2, "mixed")],
+    [review(1, [answer(2, "changes", 5)])], [job(2, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN)]));
+  expect(c.querySelector(".busy")).not.toBeNull();
+  expect(head(c)).toEqual(["mixed", "OUTSIDE REVIEWS · REVIEWS", "idle · last job 22h 10m ago"]);
+  expect(marks(c).map((m) => m.className)).toEqual(["mark build ok"]);
+  const off = await own(outsideDay([{}, { ...OWN, enabled: false }], [reviewer(2, "instinct-own", false)], [review(1, [answer(2, "approve", 5)])]));
+  expect([head(off.c)[2], dot(off.c)]).toEqual(["disabled", "dot dim"]);
+});
+
+test("an outside reviewer's name and verdict are text, never markup", async () => {
+  const { b, c } = await own(outsideDay([{}, { ...OWN, name: "<b>x</b>" }], [reviewer(2, "<b>x</b>")], [review(1, [answer(2, "<b>x</b>", 5)])]));
+  tap(b, c, 1385, "upper");
+  expect(c.querySelector("h3")!.firstChild!.textContent).toBe("<b>x</b>");
+  expect(read(c)[1]).toBe("REVIEW · T101 · PR #51 · 13:05–13:10 · 5m · <b>x</b>");
+  expect(marks(c)[0]!.getAttribute("aria-label")).toBe("REVIEW · T101 · PR #51 · 13:05–13:10 · 5m · <b>x</b>");
+  expect([c.querySelector("h3 b"), c.querySelector(".timeline b"), c.querySelector(".readout b")]).toEqual([null, null, null]);
 });
 
 // The health panel, last: the deployed commit against main, CI on main, the doctor, and the alarms.

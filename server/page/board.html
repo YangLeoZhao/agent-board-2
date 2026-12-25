@@ -65,6 +65,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .mark.stopped { background: var(--faint); }
 .mark.failed, .mark.timeout, .mark.lost { top: 3px; bottom: 3px; height: auto; min-width: 4px; z-index: 3; background: var(--coral); }
 .mark.timeout, .mark.lost { border: 1px solid var(--coral); background: repeating-linear-gradient(45deg, var(--coral) 0 3px, transparent 3px 6px); }
+.mark.approve, .mark.changes { box-shadow: -1px 0 0 var(--timeline); }
+.mark.changes { top: 3px; bottom: 3px; height: auto; min-width: 4px; }
 .mark[aria-pressed="true"] { z-index: 4; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text); }
 .mark:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 .density { display: flex; align-items: flex-end; gap: 1px; height: 15px; margin-top: 6px; }
@@ -93,11 +95,10 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .group h3 { letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .item { display: grid; grid-template-columns: 4.6ch minmax(0, 1fr); gap: 1px 10px; align-items: baseline; padding: 7px 0; }
 .item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.item a.id { text-decoration: none; } .item a.id:hover, .item a.id:focus-visible { text-decoration: underline; }
+.item a.id:focus-visible { outline: 2px solid var(--text); }
 .item .doing { grid-column: 2; display: flex; align-items: baseline; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .item .doing .dot { width: 7px; height: 7px; } .item .doing.bad { color: var(--coral); }
-.reviews .sum { font-size: 12px; color: var(--muted); } .reviews .sum + .item { margin-top: 6px; }
-.said { grid-column: 2 / -1; font-size: 12px; color: var(--muted); } .said summary { cursor: pointer; font-family: var(--mono); font-size: 11px; }
-.said p { margin-top: 6px; white-space: pre-wrap; } .said b { display: block; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--faint); }
 .all { justify-self: start; min-height: 44px; margin: -12px 0; padding: 0 24px 0 0; border: 0; background: none; font-family: var(--mono); font-size: 11px; color: var(--muted); text-decoration: underline; cursor: pointer; }
 .all:focus-visible { outline: 2px solid var(--text); }
 .mini { display: flex; flex-wrap: wrap; gap: 6px 0; margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
@@ -127,9 +128,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <script>
 // The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
 // door (server/owner.ts) and draws them. It holds no credential, and no state but the job chosen on
-// each runner's timeline, whether all the ready tickets are shown, whether all the outside reviews are shown, and
-// which answers' findings are open. Every text from
-// the server is put in the page as text, never as markup.
+// each runner's timeline and whether all the ready tickets are shown. Every text from the server is put in the
+// page as text, never as markup.
 "use strict";
 
 const HOUR = 3600000, DAY = 24 * HOUR, TROUBLE = ["failed", "timeout", "lost"];
@@ -229,10 +229,22 @@ function doing(t, group, day) {
   return [t.phase === "review" ? "dot blue pulse" : "dot pulse", [DOING[t.phase], by].filter((x) => x !== null).join(" · ")];
 }
 
+// A ticket's number: a link to its pull request on GitHub, in a new tab, when `repo` is a plain owner/name and `pr` a
+// whole number above zero; else the number as text. The address is set as a property, never through markup.
+function ticketId(repo, id, pr) {
+  if (typeof repo !== "string" || !REPO.test(repo) || !Number.isSafeInteger(pr) || pr <= 0) return el("span", "id", `T${id}`);
+  const a = el("a", "id", `T${id}`);
+  a.href = `https://github.com/${repo}/pull/${pr}`;
+  a.target = "_blank";
+  a.rel = "noreferrer noopener";
+  return a;
+}
+
 // The open tickets: how many are ready, moving and waiting for a runner, a coral sentence when few are ready,
 // and the tickets in their groups, each by id. The open `wait-owner` alarms of `faults` tell which tickets in the
-// owner's review are stopped. A press on the button shows all the ready ones, or the oldest again.
-function backlog(day, faults) {
+// owner's review are stopped. Each number links to its pull request in `repo` (ticketId). A press on the button shows
+// all the ready ones, or the oldest again.
+function backlog(day, faults, repo) {
   const late = new Set(faults.faults.filter((f) => f.class === "wait-owner").map((f) => f.subject));
   const groups = { stopped: [], moving: [], owner: [], waiting: [], ready: [] };
   for (const t of day.tickets) groups[groupOf(t, late)]?.push(t);
@@ -244,9 +256,9 @@ function backlog(day, faults) {
     : "The backlog is empty, and the factory has nothing to build.";
   const mini = (n, word) => el("div", "", el("b", "", String(n)), el("span", "", word));
   const item = (t, group) => {
-    if (group === "ready") return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title));
+    if (group === "ready") return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title));
     const [dot, words] = doing(t, group, day);
-    return el("div", "item", el("span", "id", `T${t.id}`), el("span", "", t.title),
+    return el("div", "item", ticketId(repo, t.id, t.pr), el("span", "", t.title),
       el("span", group === "stopped" ? "doing bad" : "doing", el("i", dot), words));
   };
   const group = (key, heading, note, list) => list.length === 0 ? [] : [
@@ -261,7 +273,7 @@ function backlog(day, faults) {
     ...group("owner", "In the owner's review", "", groups.owner),
     ...group("waiting", "Released, waiting for a runner", "", groups.waiting),
     ...group("ready", "Ready, not released", "oldest first", allReady ? groups.ready : groups.ready.slice(0, SHOWN)),
-    ready > SHOWN ? showAll(allReady, ready - SHOWN, () => (allReady = !allReady, backlog(day, faults))) : null);
+    ready > SHOWN ? showAll(allReady, ready - SHOWN, () => (allReady = !allReady, backlog(day, faults, repo))) : null);
 }
 
 // The row under a list with its button: `N more`, or `show fewer` when all are shown. A press calls `turn`, which
@@ -278,61 +290,27 @@ function showAll(all, hidden, turn) {
   return el("div", "item", el("span", ""), button);
 }
 
-// Whether all the outside reviews are shown, and which answers' findings are open, by `job:runner`. They outlive a redraw.
-let allReviews = false;
-const openFindings = new Set();
-
-// Why nobody need answer a review any more (core/outside.ts Gone).
-const GONE = { moved: "no answer: the head moved", stopped: "no answer: the work was stopped" };
-
-// The outside reviewers' answers to the reviews of the last 24 hours, newest first: how many were answered, the median
-// time to an answer and how many came in time, then a row per review with each reviewer's answer or why there is none,
-// and its findings closed under it. Nothing when no reviewer is enabled and no disabled one has answered.
-function outside(day) {
-  const { reviewers, reviews } = day;
-  const answerOf = (v, r) => v.answers.find((a) => a.runner === r.id);
-  if (!reviewers.some((r) => r.enabled || reviews.some((v) => answerOf(v, r) !== undefined))) return [];
-  const answers = reviews.flatMap((v) => v.answers);
-  const waits = reviews.flatMap((v) => v.answers.map((a) => a.at - v.since)).sort((x, y) => x - y);
-  const sum = [`${reviews.filter((v) => v.answers.length > 0).length} of ${reviews.length} answered`,
-    ...(waits.length === 0 ? [] : [`half within ${span(waits[Math.floor((waits.length - 1) / 2)])}`,
-      `${answers.filter((a) => !a.late && !a.moved).length} in time`])].join(" · ");
-  const said = (v, r, a) => {
-    const key = `${v.job}:${r.id}`;
-    const d = el("details", "said", el("summary", "", plural(a.findings.length, "finding")),
-      ...a.findings.map((f) => el("p", "", f.path === null ? null : el("b", "", f.line === null ? f.path : `${f.path}:${f.line}`), f.text)));
-    d.open = openFindings.has(key);
-    d.addEventListener("toggle", () => void (d.open ? openFindings.add(key) : openFindings.delete(key)));
-    return d;
-  };
-  const answer = (v, r) => {
-    const a = answerOf(v, r);
-    if (a === undefined) {
-      if (!r.enabled) return [];
-      const words = v.gone === null ? `waiting · ${span(day.window.to - v.since)} so far` : GONE[v.gone] ?? `no answer: ${v.gone}`;
-      return [el("span", "doing", el("i", "dot dim"), `${r.name}: ${words}`)];
-    }
-    const words = [a.verdict, `after ${span(a.at - v.since)}`, a.late ? "late: already merged" : a.moved ? "the head had moved" : null];
-    return [el("span", "doing", el("i", a.verdict === "changes" ? "dot bad" : "dot"), `${r.name}: ${words.filter((w) => w !== null).join(" · ")}`),
-      a.findings.length === 0 ? null : said(v, r, a)];
-  };
-  const row = (v) => el("div", "item", el("span", "id", `T${v.ticket}`), el("span", "", v.pr === null ? v.title : `${v.title} · PR #${v.pr}`),
-    ...reviewers.flatMap((r) => answer(v, r)));
-  const panel = el("section", "panel work reviews", el("p", "sum", sum),
-    ...(allReviews ? reviews : reviews.slice(0, SHOWN)).map(row),
-    reviews.length > SHOWN ? showAll(allReviews, reviews.length - SHOWN, () => (allReviews = !allReviews, outside(day)[1])) : null);
-  const asked = reviewers.filter((r) => r.enabled).map((r) => `${r.name} ${r.asked_at === null ? "never asked" : `asked ${clock(r.asked_at)}`}`);
-  return [label("Outside review · 24 h", asked.join(" · ")), panel];
-}
-
-// What a runner may lease, in words: `build:factory` is BUILDS FACTORY, `review` is REVIEWS.
-const VERBS = { build: "BUILDS", review: "REVIEWS" };
+// What a runner may lease, in words: `build:factory` is BUILDS FACTORY, `review` is REVIEWS, `check` is OUTSIDE REVIEWS.
+const VERBS = { build: "BUILDS", review: "REVIEWS", check: "OUTSIDE REVIEWS" };
 const canText = (can) => can.map((c) => {
   const [verb, ...rest] = c.split(":");
   return [VERBS[verb] ?? verb.toUpperCase(), ...rest.map((x) => x.toUpperCase())].join(" ");
 }).join(" · ");
 
-// What a runner does now: its running job, else why it cannot work, else how long it has been idle.
+// An outside reviewer's entry of `day.reviewers`, for a runner whose `can` is exactly `check`; else null. A key
+// with `check` has no other capability (core/step.ts validCan): one that had would be drawn as any runner.
+const outsider = (r, day) => r.can.length === 1 && r.can[0] === "check" ? day.reviewers.find((x) => x.id === r.id) ?? null : null;
+
+// An outside reviewer's answers as jobs, for mark and jobParts: each from its review's `since` to the answer, its
+// verdict as the outcome, oldest review first. /day gives the reviews newest first.
+const answered = (r, day) => [...day.reviews].reverse().flatMap((v) => v.answers.filter((a) => a.runner === r.id).map((a) => ({
+  runner: r.id, kind: "review", ticket: v.ticket, pr: v.pr, start: v.since, end: a.at, outcome: a.verdict,
+  note: a.late ? "late: already merged" : a.moved ? "the head had moved" : null,
+})));
+const answeredBy = (v, r) => v.answers.some((a) => a.runner === r.id);
+
+// What a runner does now: its running job, else why it cannot work, else how long it has been idle. An outside
+// reviewer, which never heartbeats, says when it last asked for reviews and how many still wait for its answer.
 function now(r, day) {
   const to = day.window.to;
   const own = day.jobs.filter((j) => j.runner === r.id);
@@ -342,6 +320,11 @@ function now(r, day) {
     return [build ? "dot pulse" : "dot blue pulse", `${build ? "building" : "reviewing"} T${job.ticket} · ${span(to - job.start)} in`];
   }
   if (!r.enabled) return ["dot dim", "disabled"];
+  const o = outsider(r, day);
+  if (o !== null) {
+    const waiting = day.reviews.filter((v) => v.gone === null && !answeredBy(v, r)).length;
+    return ["dot dim", `${o.asked_at === null ? "never asked" : `last asked ${span(to - o.asked_at)} ago`} · ${waiting === 0 ? "none" : waiting} waiting`];
+  }
   if (!r.online) return ["dot dim", r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`];
   const ends = own.map((j) => j.end).filter((e) => e !== null);
   const last = ends.length === 0 ? "no job in 24 h" : `last job ${span(to - Math.max(...ends))} ago`;
@@ -363,7 +346,8 @@ function ticks({ from, to }) {
 }
 
 // A job's last word, and the whole job in words for its mark: `BUILD · T113 · PR #327 · 08:51–08:54 · 3m · done`.
-// A failed job says why: `failed: <reason>`, else `failed in <step>`, else `FAILED`.
+// A failed job says why: `failed: <reason>`, else `failed in <step>`, else `FAILED`. An outside reviewer's answer
+// ends in its verdict, then its note if any: `... · changes · the head had moved`.
 const ENDED = { failed: "FAILED", timeout: "TIMED OUT", lost: "RUNNER LOST", stopped: "stopped", running: "RUNNING" };
 function lastWord(j) {
   if (j.outcome === "ok") return j.kind === "build" ? "done" : "reviewed";
@@ -374,7 +358,7 @@ function lastWord(j) {
 function jobParts(j, to) {
   const word = lastWord(j);
   return [j.kind.toUpperCase(), `T${j.ticket}`, j.pr === null ? null : `PR #${j.pr}`,
-    `${clock(j.start)}–${j.end === null ? "now" : clock(j.end)}`, span((j.end ?? to) - j.start), word]
+    `${clock(j.start)}–${j.end === null ? "now" : clock(j.end)}`, span((j.end ?? to) - j.start), word, j.note ?? null]
     .filter((x) => x !== null);
 }
 const jobText = (j, to) => jobParts(j, to).join(" · ");
@@ -412,13 +396,16 @@ const chosen = new Map();
 
 // A runner's 24 hours: the "added" note when it came in the window, the box with its hour lines, the
 // time before it came hatched, its jobs; under it how many jobs began in each quarter hour, the axis of
-// local hours, and the chosen job in words. A tap chooses the job nearest the finger in the half tapped.
+// local hours, and the chosen job in words. A tap chooses the job nearest the finger in the half tapped. An outside
+// reviewer's marks are its answers: they may overlap, the later drawn on top, so a tap in either half chooses the
+// nearest of them all, and of the equally near the later.
 function timeline(r, day) {
   const { from, to } = day.window;
   const at = (ts) => (ts - from) / (to - from);
   const hours = ticks(day.window);
   const added = r.since > from;
-  const jobs = day.jobs.filter((j) => j.runner === r.id);
+  const outside = outsider(r, day) !== null;
+  const jobs = outside ? answered(r, day) : day.jobs.filter((j) => j.runner === r.id);
   const marks = jobs.map((j) => mark(j, day.window));
   const line = el("div", "timeline",
     ...hours.map((h) => place(el("i", "grid"), { left: pct(h.at) })),
@@ -435,7 +422,8 @@ function timeline(r, day) {
     });
     if (i < 0) {
       readout.className = "readout hint";
-      readout.replaceChildren("Tap the timeline to read a job.");
+      readout.replaceChildren(!outside ? "Tap the timeline to read a job."
+        : jobs.length === 0 ? "No review answered in 24 h." : "Tap the timeline to read an answer. A tall mark asks for changes.");
     } else {
       readout.className = TROUBLE.includes(jobs[i].outcome) ? "readout bad" : "readout";
       readout.replaceChildren(...jobSpans(jobs[i], to));
@@ -449,9 +437,9 @@ function timeline(r, day) {
     const box = line.getBoundingClientRect(), x = (e.clientX - box.left) / box.width, top = e.clientY - box.top < box.height / 2;
     let best = -1, far = Infinity;
     jobs.forEach((j, i) => {
-      if (!TROUBLE.includes(j.outcome) && (j.kind === "build") !== top) return;
+      if (!outside && !TROUBLE.includes(j.outcome) && (j.kind === "build") !== top) return;
       const d = Math.max(at(j.start) - x, x - at(j.end ?? to), 0);
-      if (d < far) [best, far] = [i, d];
+      if (d < far || (outside && d === far)) [best, far] = [i, d];
     });
     if (best >= 0) pick(best);
   });
@@ -478,16 +466,33 @@ function timeline(r, day) {
   ];
 }
 
+// An outside reviewer's numbers: its answers of all the reviews /day gives, those asking for changes, the reviews
+// gone without its answer, and the median wait for its answer, the lower middle one of an even number. /day gives at
+// most DAY_REVIEWS (server/outside.ts): at that many, a stretch before the oldest is not known to be empty.
+const DAY_REVIEWS = 50;
+function reviewStats(r, day) {
+  const { reviews } = day;
+  const own = answered(r, day);
+  const waits = own.map((j) => j.end - j.start).sort((x, y) => x - y);
+  return el("div", "stats",
+    stat("", own.length, `of ${plural(reviews.length, "review")} answered`),
+    stat("", own.filter((j) => j.outcome === "changes").length, "asked for changes"),
+    stat("", reviews.filter((v) => v.gone !== null && !answeredBy(v, r)).length, "gone unanswered"),
+    waits.length === 0 ? null : stat("", span(waits[Math.floor((waits.length - 1) / 2)]), "middle wait"),
+    reviews.length >= DAY_REVIEWS ? el("span", "of", `newest ${reviews.length}, since ${clock(Math.min(...reviews.map((v) => v.since)))}`) : null);
+}
+
 // One runner's card: its name, what it can do and does now; its busy bar; its numbers; its timeline. The shares
-// are of the time it could work in the window, from `since`, not of 24 hours.
+// are of the time it could work in the window, from `since`, not of 24 hours. An outside reviewer has its own numbers.
 function runnerCard(r, day) {
   const avail = day.window.to - r.since;
   const of = (ms) => (avail > 0 ? ms / avail : 0);
   const [dot, doing] = now(r, day);
-  return el("article", "card",
-    el("div", "head",
-      el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
-      el("span", "now", el("i", dot), doing)),
+  const head = el("div", "head",
+    el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
+    el("span", "now", el("i", dot), doing));
+  if (outsider(r, day) !== null) return el("article", "card", head, reviewStats(r, day), ...timeline(r, day));
+  return el("article", "card", head,
     el("div", "busy",
       place(el("i", r.review_ms > 0 ? "build" : "build tail"), { width: pct(of(r.build_ms)) }),
       place(el("i", r.review_ms > 0 ? "review tail" : "review"), { width: pct(of(r.review_ms)) })),
@@ -594,7 +599,7 @@ async function load() {
   if (n !== latest) return;
   const [day, factory, faults] = parts;
   board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Backlog", `low under ${LOW} ready`), backlog(day, faults), ...outside(day),
+    label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
     label("Health", ""), health(factory, faults), more());
