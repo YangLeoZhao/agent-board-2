@@ -361,6 +361,47 @@ describe("a build", () => {
   }, T);
 });
 
+describe("the bytes a build's change counts", () => {
+  const THOUSAND = Array.from({ length: 1000 }, (_, i) => `line ${i}\n`).join("");
+
+  for (const [max_bytes, pushed] of [[11, true], [10, false]] as const) {
+    test(`a line appended to a file of 1,000 counts 11 bytes: ${pushed ? "pushed" : "refused"} with max_bytes ${max_bytes}`, async () => {
+      const w = await world();
+      w.main_sha = w.commit("main", { "big.txt": THOUSAND });
+      w.grant("build", { write: { "big.txt": `${THOUSAND}0123456789\n` }, result: "appended" }, { max_bytes });
+      await w.run();
+      if (pushed) {
+        expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
+      } else {
+        expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 1 files and 11 bytes\n\nappended" });
+      }
+    }, T);
+  }
+
+  test("a session that rewrites every line of a file counts its whole size", async () => {
+    const w = await world();
+    w.main_sha = w.commit("main", { "big.txt": THOUSAND });
+    const rewritten = THOUSAND.replaceAll("line", "LINE");
+    w.grant("build", { write: { "big.txt": rewritten }, result: "rewrote" }, { max_bytes: 11 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${rewritten.length} bytes\n\nrewrote` });
+  }, T);
+
+  test("a conflict build that keeps both sides counts nothing of the lines main brought", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "ours\n" });
+    git(w.seed, "checkout", "-q", "-B", "main", w.main_sha);
+    const main = w.commit("main", { "src/a.ts": THOUSAND });
+    w.main_sha = main;
+    w.grant("build", { write: { "src/a.ts": `ours\n${THOUSAND}` } },
+      { pr_number: 57, head_at_lease: head, context: { cause: "conflict", main_sha: main }, max_bytes: 1 });
+    await w.run();
+    expect(w.result.failed_step).toBeNull();
+    expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
+    expect(show(w, w.result.pushed!, "src/a.ts")).toBe(`ours\n${THOUSAND}`.trimEnd());
+  }, T);
+});
+
 describe("the base a build reports", () => {
   test("a first build whose main moved after the lease reports the main it started from", async () => {
     const w = await world();
