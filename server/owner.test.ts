@@ -589,6 +589,17 @@ describe("reads", () => {
     for (const after of ["-1", "x", "1.5", "01"]) expect((await call(w, "GET", `/events?after=${after}`)).status).toBe(400);
   });
 
+  test("GET /day gives each open ticket its pull request's number, or null before it has one (T219)", async () => {
+    const w = await world();
+    const [built, plain] = [await w.create(), await w.create()];
+    await w.approve(built);
+    await w.lease(built);
+    await w.push(built);
+    expect(w.ticket(built).pr_number).toBe(50 + built);
+    const tickets = (await call(w, "GET", "/day")).body.tickets.map((t: any) => [t.id, t.pr]);
+    expect(tickets).toEqual([[built, 50 + built], [plain, null]]);
+  });
+
   test("the factory's read names the repository, for the status page's links to pull requests", async () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.repo).toBe(ENV.config.repo.name);

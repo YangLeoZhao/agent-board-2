@@ -90,3 +90,43 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   expect(await page.locator(".readout").first().textContent()).toBe("REVIEW · T103 · PR #303 · 09:07–09:09 · 2m · reviewed");
   expect(errors).toEqual([]);
 });
+
+// T219: a ticket's number with a pull request is a link where the plain number was, and the policy lets it be.
+test("a number's link stands where a plain number would: the same left edge, baseline, size and colour; the policy refuses nothing", async () => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: "dark", timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
+  const day = READS["/day"] as { tickets: { id: number }[] };
+  // In progress: 95 with a pull request, then 96 without, each a ticket in CI or in line with a short title.
+  const tickets = day.tickets.map((t) => t.id === 95 ? { ...t, title: "Linked", pr: 489 } : t.id === 96 ? { ...t, title: "Plain", pr: null } : { ...t, pr: null });
+  const reads = { ...READS, "/day": { ...day, tickets } };
+  for (const [path, body] of Object.entries(reads)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/`);
+  await page.locator(".health").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  const link = page.locator("section.work a.id");
+  expect(await link.count()).toBe(1);
+  expect(await link.evaluate((a: any) => [a.textContent, a.href, a.target, a.rel])).toEqual(["T95", "https://github.com/owner/name/pull/489", "_blank", "noreferrer noopener"]);
+  // Each row's number: its left edge, its top and bottom against its title's (whose first line it shares a baseline
+  // with), and its font, colour and decoration.
+  const measure = `(id) => { const n = [...document.querySelectorAll("section.work .item")].find((e) => e.firstElementChild.textContent === id);
+    const a = n.firstElementChild.getBoundingClientRect(), t = n.children[1].getBoundingClientRect(), s = getComputedStyle(n.firstElementChild);
+    return [n.firstElementChild.tagName, a.left, a.top - t.top, a.height, s.fontFamily, s.fontSize, s.color, s.textDecorationLine]; }`;
+  const [linked, plain] = [await page.evaluate(`(${measure})("T95")`), await page.evaluate(`(${measure})("T96")`)] as unknown[][];
+  expect(linked![0]).toBe("A");
+  expect(plain![0]).toBe("SPAN");
+  expect(linked!.slice(1)).toEqual(plain!.slice(1));
+  expect(plain![7]).toBe("none");
+  await link.hover();
+  expect(await page.evaluate(`getComputedStyle(document.querySelector("section.work a.id")).textDecorationLine`)).toBe("underline");
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  expect(errors).toEqual([]);
+});
