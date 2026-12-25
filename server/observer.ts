@@ -55,6 +55,7 @@ export class Observer {
   private readonly asked = new Map<TicketId, Ts>(); // PRs a webhook asked to read, and since when
   private readonly started = new Map<TicketId, Sha>(); // the ticket's head on which a reading last showed a CI run
   private mainAt: Ts = -Infinity; // main is read again at this time, or never while its reading is out
+  private pushed: Ts | null = null; // when main was last pushed to, until a reading shows its CI at an end
   private readonly x: Ctx;
 
   constructor(x: Ctx) {
@@ -87,12 +88,14 @@ export class Observer {
     return t.ci_seen !== null || this.started.get(t.id) === t.head_sha;
   }
 
-  // When main is next read on its own, if it is: while a ticket is busy; and while the doctor's door is open and only
-  // a red main may hold it (#406), or a main that turned green with every ticket at rest would hold it for ever.
+  // When main is next read on its own, if it is: while a ticket is busy; while the doctor's door is open and only
+  // a red main may hold it (#406), or a main that turned green with every ticket at rest would hold it for ever;
+  // and after a push to main, until a reading shows its CI at an end or ci_timeout_s has passed (it may have no CI).
   mainDueAt(): Ts | null {
     const held = () => this.x.db.exec(`SELECT 1 FROM factory WHERE door = 'open' AND main_red = 1
       AND (EXISTS (SELECT 1 FROM tickets WHERE ${UNSETTLED} AND phase = 'parked') OR EXISTS (SELECT 1 FROM proposals WHERE ${LIVE_FIX}))`);
-    return this.busy() || held().length > 0 ? this.mainAt : null;
+    const pushed = this.pushed !== null && this.x.clock.now() < this.pushed + this.x.env.config.timers.ci_timeout_s * 1000;
+    return pushed || this.busy() || held().length > 0 ? this.mainAt : null;
   }
 
   private busy(): boolean {
@@ -101,6 +104,7 @@ export class Observer {
 
   // Main moved: read it again now, unless a reading of it is out.
   mainMoved(): void {
+    this.pushed = this.x.clock.now();
     if (this.mainAt !== Infinity) this.mainAt = -Infinity;
   }
 
@@ -149,10 +153,15 @@ export class Observer {
   private async readMain(): Promise<void> {
     this.mainAt = Infinity;
     const seen = factoryRow(this.x.db).main_seen_at;
+    const pushed = this.pushed;
+    const began = this.x.clock.now();
+    const sweep = this.x.env.config.timers.sweep_active_s * 1000;
     const payload = await this.x.github.observeMain().catch(() => null);
-    this.mainAt = this.x.clock.now() + this.x.env.config.timers.sweep_active_s * 1000;
+    this.mainAt = this.x.clock.now() + sweep;
     // Main read since this one began (by a PR's reading): this reading may be of an older main.
     if (payload === null || factoryRow(this.x.db).main_seen_at !== seen) return;
+    // Soon after a push, GitHub's API may still show the main before it: only a later reading ends the push's.
+    if (pushed !== null && this.pushed === pushed && payload.ci !== "pending" && began >= pushed + sweep) this.pushed = null;
     // At rest, a main known to be red stays so until it is green, and red again must not halt a factory its owner
     // resumed. Any other reading counts, though its last busy ticket came to rest.
     if (payload.ci !== "pass" && !this.busy() && factoryRow(this.x.db).main_red) return;

@@ -249,12 +249,13 @@ EOF
     runner_fresh_ms=${ROLLOUT_RUNNER_FRESH_MS:-120000}
     tick_fresh_ms=${ROLLOUT_TICK_FRESH_MS:-120000}
     call_timeout_s=${ROLLOUT_CALL_TIMEOUT_S:-30}
+    sudo_every_s=${ROLLOUT_SUDO_EVERY_S:-30}
     devin_plist=${ROLLOUT_DEVIN_PLIST:-/Library/LaunchDaemons/com.agentboard2.devin.plist}
     launchd_dir=${ROLLOUT_LAUNCHD_DIR:-/Library/LaunchDaemons}
     # JavaScript, for the node steps below: an enabled runner that takes jobs (takesJobs in core/step.ts).
     # A server from before capabilities names none: each of its runners takes jobs.
     takes_jobs='(r) => Boolean(r.enabled) && (r.can ?? ["review"]).some((c) => c === "review" || c.startsWith("build:"))'
-    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
+    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms" "ROLLOUT_SUDO_EVERY_S:$sudo_every_s"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
     done
@@ -374,10 +375,10 @@ EOF
         // far as its resume (perhaps one that timed out). Verify only: no halt, no resume.
         const enabled = (body.runners ?? []).filter('"$takes_jobs"');
         const resumed = !f.halted && commit === want && enabled.every((r) => r.version === want && typeof r.last_seen_at === "number" && Date.now() - r.last_seen_at <= freshMs);
-        process.stdout.write(`${haltedByUs}\t${commit}\t${resumed ? 1 : 0}`);
+        process.stdout.write(`${haltedByUs}\t${resumed ? 1 : 0}\t${enabled.some((r) => r.version !== want) ? 1 : 0}\t${commit}`);
       })();
     ') || exit 1
-    IFS=$'\t' read -r halted_by_us server_commit resumed <<<"$preflight"
+    IFS=$'\t' read -r halted_by_us resumed behind server_commit <<<"$preflight"
 
     # halt and resume, bounded: a request that hangs stops the rollout instead of hanging it.
     factory_call() {
@@ -392,6 +393,33 @@ EOF
       echo "deploy.sh: rollout stopped at step ${step}/9: $*; the factory remains halted" >&2
       exit 1
     }
+
+    # Step 7 needs sudo at a terminal: the password is asked here, before the halt, and kept fresh until step 7 is done.
+    # Every way out stops the loop: the EXIT trap, to which the signals lead.
+    self_install=0
+    [[ $install_by_hand -eq 1 || ! -t 0 || ! -t 1 ]] || self_install=1
+    sudo_pid=""
+    stop_sudo() {
+      [[ -n $sudo_pid ]] || return 0
+      pkill -P "$sudo_pid" 2>/dev/null || true
+      kill "$sudo_pid" 2>/dev/null || true
+      wait "$sudo_pid" 2>/dev/null || true
+      sudo_pid=""
+    }
+    if [[ $self_install -eq 1 && $behind -eq 1 ]]; then
+      echo "deploy.sh: rollout: step 7 restarts the runners with sudo; the password is asked now, before the factory is halted"
+      sudo -v || die "rollout refused: sudo was not granted; this run changed nothing"
+      if sudo -n -v 2>/dev/null; then
+        trap stop_sudo EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        while sleep "$sudo_every_s" && kill -0 "$$" 2>/dev/null; do sudo -n -v || break; done </dev/null >/dev/null 2>&1 &
+        sudo_pid=$!
+      else
+        echo "deploy.sh: rollout: sudo keeps no password on this machine: it is asked again at step 7, with the factory halted, so stay until then"
+      fi
+    fi
 
     # Step 4: Halt with this rollout's note (skip if continuing our own halt).
     if [[ $resumed -eq 1 ]]; then
@@ -531,7 +559,7 @@ EOF
     if [[ $runner_state == ok ]]; then
       echo "deploy.sh: rollout step 7/9: all enabled runners already report ${head}, skipping install"
     else
-      if [[ $install_by_hand -eq 0 && -t 0 && -t 1 ]]; then
+      if [[ $self_install -eq 1 ]]; then
         echo "deploy.sh: rollout step 7/9: running sudo scripts/runner-service/install.sh (behind: ${runner_state})"
         sudo scripts/runner-service/install.sh || stop_halted 7 "sudo scripts/runner-service/install.sh failed"
         # Another service on this Mac, reinstalled because its plist exists: <plist> <what> <it> <install.sh's arguments>.
@@ -548,6 +576,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
           name=${plist#"$launchd_dir"/com.agentboard2.runner-}; name=${name%.plist}
           if [[ -f $plist && $name =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then reinstall "$plist" "the runner $name" "the runner $name" --name "$name"; fi
         done
+        stop_sudo
       else
         echo "deploy.sh: rollout step 7/9: runners behind (${runner_state}); run this command on each runner host:"
         echo "  sudo scripts/runner-service/install.sh"
