@@ -43,6 +43,19 @@ const READS: Record<string, unknown> = {
       ticket(104, "build", "job:running"),
       ...Array.from({ length: 12 }, (_, i) => ticket(110 + i, "idle", "owner:approve")),
     ],
+    // A reviewer with a long name, and seven reviews: a title with a word of 60, findings with a path of 80 and a word of 90.
+    reviewers: [{ id: 3, name: "an-outside-reviewer-with-a-long-name", enabled: true, asked_at: TO - 5 * MIN }],
+    reviews: Array.from({ length: 7 }, (_, i) => ({
+      job: 40 + i, ticket: 130 + i, title: i === 0 ? `Let ${"c".repeat(60)} hold a reviewed title of about one hundred characters` : `A reviewed ticket, number ${130 + i}`,
+      pr: i === 1 ? null : 400 + i, since: TO - (i + 1) * HOUR, gone: i === 3 ? "moved" : null,
+      answers: i > 2 ? [] : [{
+        runner: 3, verdict: i === 1 ? "approve" : "changes", at: TO - (i + 1) * HOUR + 12 * MIN, late: i === 2, moved: false,
+        findings: i === 1 ? [] : [
+          { path: `src/${"d".repeat(76)}`, line: 1234, text: `This ${"e".repeat(90)} breaks the parser when the input is long.` },
+          { path: null, line: null, text: "A finding with no path." },
+        ],
+      }],
+    })),
   },
   "/factory": {
     factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
@@ -65,6 +78,7 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
   await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
+  for (const summary of await page.locator("details.said > summary").all()) await summary.click();
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
   expect(await page.evaluate(`document.fonts.ready.then((f) => [...f].map((x) => x.status))`)).toEqual(["loaded", "loaded", "loaded"]);
