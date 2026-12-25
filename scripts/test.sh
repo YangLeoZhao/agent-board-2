@@ -35,10 +35,13 @@ run_full() {
   run_lima_guard
 }
 
-# Whether a change to this path can change what every test does.
-affects_every_test() {
+# Whether a change to this path always falls back: it can change what every test does, or it is a spec,
+# a model-check config or a pin, whose tests list a directory and so need not name the file.
+always_falls_back() {
   case $1 in
     scripts/test.sh|scripts/vitest-tmp.sh) return 0 ;;
+    spec/*|core/test/*.cfg) return 0 ;;
+    scripts/configs.pin|scripts/properties.pin|scripts/mutants.count|scripts/tests.floor) return 0 ;;
     */*) return 1 ;;
     package.json|package-lock.json|tsconfig.json|vitest*.config.*|vite.config.*) return 0 ;;
   esac
@@ -132,7 +135,7 @@ run_changed() {
   : >"$list_dir/chosen"
   local f base_name grep_status found naming
   for p in "${changed[@]}"; do
-    if affects_every_test "$p"; then
+    if always_falls_back "$p"; then
       need_full=1
       echo "test.sh: $p: can change every test, falling back" >>"$list_dir/chosen"
       continue

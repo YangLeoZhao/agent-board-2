@@ -530,6 +530,23 @@ exec "${realGit}" "$@"
     }
   }, 30_000);
 
+  test("a spec, a model-check config and a pin fall back, though a test names each", () => {
+    const files = ["spec/Queue.cfg", "core/test/Queue.conf.cfg", "scripts/configs.pin", "scripts/properties.pin", "scripts/mutants.count", "scripts/tests.floor"];
+    const repo = makeScratchRepo();
+    addTest(repo, "src/named.test.ts", "test:named", files.map((f) => `// ${f}`).join("\n"));
+    commitAll(repo, ...files);
+    // A type error stops the fallback before its tests: the lines printed are what is checked here.
+    writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
+    git(repo, "commit", "-q", "-am", "type error");
+    for (const file of files) {
+      writeFileSync(join(repo, file), "two\n");
+      const r = runChanged(repo);
+      expect(r.stdout, file).toContain(`test.sh: reduced (1 files)\ntest.sh: ${file}: can change every test, falling back\n`);
+      expect(r.markers, file).toEqual(["full:text-budget"]);
+      git(repo, "checkout", "-q", "--", file);
+    }
+  }, 30_000);
+
   test("a path with a leading '-', a space or a quote is searched for as text", () => {
     const repo = makeScratchRepo();
     const odd = `ops/it's a "tool".sh`;
