@@ -189,8 +189,19 @@ describe("health-worker (issue #24, #145)", () => {
     expect(r1).toEqual({ status: "up", action: "ok", issue_number: null });
     expect(gh.issues).toHaveLength(0);
 
-    // Alarm stops; 5m 1s later -> opens ALERT: factory down once.
-    advance(DEFAULT_STALE_MS + 1_000);
+    // Alarm stops; at exactly 5m still up; 1s later -> opens ALERT: factory down once.
+    advance(5 * 60_000);
+    const rEdge = await checkHealth({
+      factoryUrl: "https://factory.test",
+      alertsRepo: "owner/alerts",
+      mention: "YangLeoZhao",
+      botLogin: "agent-board-reviewer[bot]",
+      auth,
+      now: getNow,
+      fetchFn: fakeFetch,
+    });
+    expect(rEdge).toEqual({ status: "up", action: "ok", issue_number: null });
+    advance(1_000);
     const r2 = await checkHealth({
       factoryUrl: "https://factory.test",
       alertsRepo: "owner/alerts",
