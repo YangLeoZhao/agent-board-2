@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { agentEnv } from "./agent.ts";
-import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
@@ -1043,9 +1043,9 @@ describe("LimaSandboxes against a fake limactl", () => {
     const second = make("b").create();
     await expect(first).rejects.toThrow(/limactl start failed/);
     const sandbox = await second;
-    // Every command before b's create is a's: its delete ran whole, to the list that proves it.
+    // Every command before b's create is a's: the reads of its failed line, then its delete, run whole, to the list that proves it.
     const before = state.events.slice(0, state.events.indexOf("factory-b-1 create"));
-    expect(before).toEqual(["factory-a-1 create", "factory-a-1 start", "factory-a-1 stop", "factory-a-1 delete", " list"]);
+    expect(before).toEqual(["factory-a-1 create", "factory-a-1 start", " list", " -Axo", " -n", "factory-a-1 stop", "factory-a-1 delete", " list"]);
     await sandbox.destroy();
   }, 10_000);
 
@@ -1084,6 +1084,134 @@ describe("LimaSandboxes against a fake limactl", () => {
     expect(limactlErrorLine("")).toBeNull();
     expect(limactlErrorLine("\n \n\u0001\n")).toBeNull();
     expect(limactlErrorLine(`level=fatal ${token}`)).not.toContain(token);
+  });
+
+  // --- one line about the host when a start is slow or fails ---
+
+  const never = () => new Promise<CmdResult>(() => {});
+  const out = (text: string): CmdResult => ({ code: 0, stdout: Buffer.from(text) });
+  const isHostLine = (l: string) => l.startsWith("lima: limactl start of ");
+
+  // A fake limactl whose start takes `startMs` and exits `startCode` (or, with
+  // `bySignal`, runs until the signal kills it), and which answers the three
+  // reads of the host line, or with `silent` never does. The list that proves
+  // a delete ({{.Name}} alone) always answers, with no instance left.
+  function hostSetup(opts: { startMs?: number; startCode?: number; bySignal?: boolean; silent?: boolean; slowStartMs?: number; readMs?: number } = {}) {
+    const home = limaHome();
+    mkdirSync(join(home, ".lima", "factory-test-1"), { recursive: true });
+    writeFileSync(join(home, ".lima", "factory-test-1", "serial.log"), "booting\r\n[  OK  ] Reached target Network\r\n\r\n");
+    const calls: string[][] = [];
+    const lines: string[] = [];
+    const run: RunCmd = async (argv, runOpts) => {
+      calls.push([...argv]);
+      const [cmd, sub, , format] = argv as [string, string, string, string];
+      if (cmd === "ssh") return ok();
+      if (sub === "shell") return out("-P OUTPUT DROP\n");
+      if (sub === "start") {
+        if (opts.bySignal) return defaultRun(["sleep", "60"], runOpts);
+        await delay(opts.startMs ?? 0);
+        return { code: opts.startCode ?? 0, stdout: Buffer.alloc(0) };
+      }
+      if (sub === "list") {
+        if (format === "{{.Name}}") return ok();
+        return opts.silent ? never() : out("factory-test-1 Running ssh:0\nfactory-12-2-01ab23 Running ssh:60022\n");
+      }
+      if (cmd === "/bin/ps") return opts.silent ? never() : out("/sbin/launchd\n/opt/homebrew/bin/qemu-system-aarch64\nqemu-img\n/usr/local/bin/qemu-system-x86_64\n");
+      if (cmd === "/usr/sbin/sysctl") return opts.silent ? never() : out("41\n");
+      return ok();
+    };
+    const sandboxes = new LimaSandboxes({
+      home, image: join(home, "image.qcow2"), run, name: () => "factory-test-1", log: (l) => lines.push(l),
+      ...(opts.slowStartMs === undefined ? {} : { slowStartMs: opts.slowStartMs }),
+      ...(opts.readMs === undefined ? {} : { readMs: opts.readMs }),
+    });
+    const index = (pred: (c: string[]) => boolean) => calls.findIndex(pred);
+    return { sandboxes, calls, lines, index };
+  }
+
+  test("a start still running after slowStartMs logs one line about the host", async () => {
+    const { sandboxes, lines } = hostSetup({ startMs: 300, slowStartMs: 50 });
+    const sandbox = await sandboxes.create();
+    const host = lines.filter(isHostLine);
+    expect(host).toHaveLength(1);
+    expect(host[0]).toMatch(new RegExp("^lima: limactl start of factory-test-1 still running after 0 s: "
+      + "instances factory-test-1 Running ssh:0, factory-12-2-01ab23 Running ssh:60022; qemu processes 2; memory level 41%; "
+      + "free pages \\d+ of \\d+ MiB; load \\d+\\.\\d \\d+\\.\\d \\d+\\.\\d on \\d+ CPUs; serial: \\[ OK \\] Reached target Network$"));
+    await sandbox.destroy();
+  }, 10_000);
+
+  test("the slow line is made beside the start: reads that never answer do not hold create, and are left out", async () => {
+    const { sandboxes, lines } = hostSetup({ startMs: 300, slowStartMs: 50, silent: true, readMs: 1_000 });
+    const t0 = Date.now();
+    const sandbox = await sandboxes.create();
+    expect(Date.now() - t0).toBeLessThan(800);
+    expect(lines.filter(isHostLine)).toEqual([]);
+    while (!lines.some(isHostLine) && Date.now() - t0 < 3_000) await delay(20);
+    const host = lines.filter(isHostLine);
+    expect(host).toHaveLength(1);
+    expect(host[0]).toMatch(/still running after 0 s: free pages \d+ of \d+ MiB; load .* on \d+ CPUs; serial: \[ OK \] Reached target Network$/);
+    expect(host[0]).not.toMatch(/instances|qemu|memory level/);
+    await sandbox.destroy();
+  }, 10_000);
+
+  test("a start that fails logs one failed line, read before the machine's delete, and throws the same error", async () => {
+    const { sandboxes, lines, index } = hostSetup({ startCode: 1 });
+    await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
+    const host = lines.filter(isHostLine);
+    expect(host).toHaveLength(1);
+    expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 0 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
+    const stop = index((c) => c[1] === "stop");
+    expect(stop).toBeGreaterThan(0);
+    for (const read of [index((c) => c[0] === "/bin/ps"), index((c) => c[0] === "/usr/sbin/sysctl"), index((c) => c[1] === "list" && c[3] !== "{{.Name}}")]) {
+      expect(read).toBeGreaterThan(0);
+      expect(read).toBeLessThan(stop);
+    }
+  });
+
+  test("a start that fails while the reads never answer still throws its error, and the machine is deleted", async () => {
+    const { sandboxes, lines, calls } = hostSetup({ startCode: 1, silent: true, readMs: 200 });
+    await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
+    expect(calls.map((c) => c[1]).slice(-3)).toEqual(["stop", "delete", "list"]);
+    expect(lines.filter(isHostLine)).toHaveLength(1);
+  }, 5_000);
+
+  test("a quick start that succeeds logs no host line and reads nothing", async () => {
+    const { sandboxes, lines, calls } = hostSetup({ slowStartMs: 50 });
+    const sandbox = await sandboxes.create();
+    await delay(200);
+    expect(lines.filter(isHostLine)).toEqual([]);
+    expect(calls.filter((c) => c[0] === "/bin/ps" || c[0] === "/usr/sbin/sysctl")).toEqual([]);
+    await sandbox.destroy();
+  });
+
+  test("a start ended by its signal logs no failed line; its slow line is there if it ran that long", async () => {
+    const { sandboxes, lines, calls } = hostSetup({ bySignal: true, slowStartMs: 50 });
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 300);
+    await expect(sandboxes.create(stop.signal)).rejects.toThrow(/limactl start failed/);
+    const host = lines.filter(isHostLine);
+    expect(host).toHaveLength(1);
+    expect(host[0]).toMatch(/still running after/);
+    const subs = calls.map((c) => c[1]);
+    expect(subs.slice(subs.indexOf("start") + 1).filter((s) => s === "stop" || s === "delete")).toEqual(["stop", "delete"]);
+    expect(calls.slice(calls.findIndex((c) => c[1] === "stop")).filter((c) => c[0] === "/bin/ps")).toEqual([]);
+  }, 10_000);
+
+  test("hostLine cleans every text, leaves out what is missing or no number, and always gives free pages and load", () => {
+    const token = "ghp_" + "A1b2C3d4E5".repeat(4);
+    const facts = { freeMem: 812 * 1024 * 1024, totalMem: 32768 * 1024 * 1024, load: [9.08, 7, 5.2], cpus: 8 };
+    const serial = `first\r\n\u001b[0;32m  OK  \u001b[0m] push ${token} to https://bot:s3cret@github.com/o/r.git\tdone\u0007\r\n\r\n`;
+    const line = hostLine("factory-12-3-ab12cd", "failed after 600 s", { ...facts, instances: null, ps: null, memoryLevel: "high", serial });
+    expect(line).toBe("lima: limactl start of factory-12-3-ab12cd failed after 600 s: free pages 812 of 32768 MiB; load 9.1 7.0 5.2 on 8 CPUs; "
+      + "serial: OK ] push [REDACTED] to [url] done");
+    expect(line).not.toContain(token);
+    const long = hostLine("m", "x", { ...facts, instances: `${"i".repeat(300)} Running\n${"j".repeat(300)} Stopped\n`, ps: "", memoryLevel: "1234", serial: "y".repeat(500) });
+    expect(long).toContain(`instances ${"i".repeat(300)} Running, ${"j".repeat(400 - 310)}; qemu processes 0;`);
+    expect(long).toContain(`serial: ${"y".repeat(200)}`);
+    expect(long).not.toContain("y".repeat(201));
+    expect(long).not.toContain("memory level");
+    expect(hostLine("m", "x", { ...facts, instances: null, ps: null, memoryLevel: null, serial: null }))
+      .toBe("lima: limactl start of m x: free pages 812 of 32768 MiB; load 9.1 7.0 5.2 on 8 CPUs");
   });
 
   test("a missing image is refused before limactl is called", async () => {

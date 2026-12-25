@@ -21,7 +21,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { lstat, mkdir, open, readFile, readlink, rm, writeFile } from "node:fs/promises";
-import { homedir, userInfo } from "node:os";
+import { cpus, freemem, homedir, loadavg, totalmem, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -89,6 +89,8 @@ export interface LimaOptions {
   alive?: (pid: number) => boolean; // tests substitute a fake
   maxArchive?: number; // default MAX_ARCHIVE
   startWaitMs?: number; // default START_WAIT_MS
+  slowStartMs?: number; // default SLOW_START_MS
+  readMs?: number; // default HOST_READ_MS
 }
 
 // The longest a machine's start waits for its turn (startTurn), then goes
@@ -211,6 +213,67 @@ export function limactlErrorLine(text: string): string | null {
   return clean === "" ? null : Array.from(clean).slice(0, 300).join("");
 }
 
+// What the host looked like when a machine's start was slow or failed: one
+// log line, so a stalled start (T218) has more than a guess behind it. Each
+// read has HOST_READ_MS, and one that fails or is late is left out.
+export const SLOW_START_MS = 60_000;
+export const HOST_READ_MS = 2_000;
+
+export interface HostFacts {
+  instances: string | null; // limactl list: "<name> <status> ssh:<port>" per line
+  ps: string | null; // ps -Axo comm=: every process's command, every account's
+  memoryLevel: string | null; // sysctl -n kern.memorystatus_level
+  serial: string | null; // the tail of the guest's serial.log
+  freeMem: number;
+  totalMem: number;
+  load: readonly number[];
+  cpus: number;
+}
+
+const MIB = 1 << 20;
+// ANSI escapes: CSI (colour, cursor), OSC (to BEL or ST), and the two-byte rest.
+const ANSI = /\u001b(?:\[[0-?]*[ -\/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-_])/g;
+
+// A text's lines, each made harmless for the log: secrets, ANSI sequences
+// and URLs out, white space and control characters one space. No empty line.
+function cleanLines(text: string): string[] {
+  const clean = scrubSecrets(text, []).replace(ANSI, "").replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']*/gi, "[url]");
+  return clean.split(/\r\n|\r|\n/).map((l) => l.replace(/[\s\p{Cc}]+/gu, " ").trim()).filter((l) => l !== "");
+}
+
+const cut = (s: string, max: number): string => Array.from(s).slice(0, max).join("");
+
+export function hostLine(name: string, what: string, facts: HostFacts): string {
+  const parts: string[] = [];
+  const instances = facts.instances === null ? [] : cleanLines(facts.instances);
+  if (instances.length > 0) parts.push(`instances ${cut(instances.join(", "), 400)}`);
+  if (facts.ps !== null) {
+    const qemu = facts.ps.split("\n").filter((l) => (l.trim().split("/").at(-1) ?? "").startsWith("qemu-system")).length;
+    parts.push(`qemu processes ${qemu}`);
+  }
+  const level = facts.memoryLevel?.trim() ?? "";
+  if (/^\d{1,3}$/.test(level)) parts.push(`memory level ${level}%`);
+  // On macOS freemem() counts only free pages, not the inactive and purgeable
+  // memory the system takes back at once, so it is low on a healthy Mac: the
+  // memory level above is the measure, and this is named for what it is.
+  parts.push(`free pages ${Math.round(facts.freeMem / MIB)} of ${Math.round(facts.totalMem / MIB)} MiB`);
+  parts.push(`load ${facts.load.map((l) => l.toFixed(1)).join(" ")} on ${facts.cpus} CPUs`);
+  const serial = facts.serial === null ? undefined : cleanLines(facts.serial).at(-1);
+  if (serial !== undefined) parts.push(`serial: ${cut(serial, 200)}`);
+  return `lima: limactl start of ${name} ${what}: ${parts.join("; ")}`;
+}
+
+// The promise's value, or null when it rejects or takes longer than `ms`.
+async function bounded<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)));
+  try {
+    return await Promise.race([p.catch(() => null), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // The last 8 KiB of a file as text; null when it cannot be read.
 async function readTail(file: string, max = 8192): Promise<string | null> {
   try {
@@ -239,6 +302,8 @@ export class LimaSandboxes implements Sandboxes {
   private readonly alive: (pid: number) => boolean;
   private readonly maxArchive: number;
   private readonly startWaitMs: number;
+  private readonly slowStartMs: number;
+  private readonly readMs: number;
   private counter = 0;
 
   constructor(opts: LimaOptions = {}) {
@@ -255,6 +320,8 @@ export class LimaSandboxes implements Sandboxes {
     this.alive = opts.alive ?? pidAlive;
     this.maxArchive = opts.maxArchive ?? MAX_ARCHIVE;
     this.startWaitMs = opts.startWaitMs ?? START_WAIT_MS;
+    this.slowStartMs = opts.slowStartMs ?? SLOW_START_MS;
+    this.readMs = opts.readMs ?? HOST_READ_MS;
   }
 
   // Deletes the machines a dead runner left behind. A job's machine is
@@ -301,7 +368,7 @@ export class LimaSandboxes implements Sandboxes {
       await writeFile(file, yaml);
       try {
         await this.must(name, [this.limactl, "create", "--name", name, file], 600_000, "create", signal);
-        await this.must(name, [this.limactl, "start", name], 900_000, "start", signal);
+        await this.start(name, signal);
       } catch (e) {
         // Inside the turn: a machine being removed is not left running beside the next start.
         await this.delete(name);
@@ -425,6 +492,46 @@ export class LimaSandboxes implements Sandboxes {
     // An unreadable list proves nothing: treat the instance as still
     // there, so the caller keeps trying rather than declaring success.
     return (await this.instances())?.includes(name) ?? true;
+  }
+
+  // limactl start, unchanged, with one line about the host when it has run
+  // SLOW_START_MS (beside it, not awaited) and one when it fails. The failed
+  // line is awaited, as the delete that comes next removes what it reads,
+  // but not after the caller's signal: that removal must not wait.
+  private async start(name: string, signal?: AbortSignal): Promise<void> {
+    const started = Date.now();
+    const timer = setTimeout(() => void this.logHost(name, `still running after ${Math.round(this.slowStartMs / 1000)} s`), this.slowStartMs);
+    try {
+      await this.must(name, [this.limactl, "start", name], 900_000, "start", signal);
+    } catch (e) {
+      clearTimeout(timer); // no slow line while the failed one is read
+      if (!signal?.aborted) await this.logHost(name, `failed after ${Math.round((Date.now() - started) / 1000)} s`);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // The reads, all at once, each bounded by its own timer as well as by
+  // timeoutMs (a killed command can leave a pipe open; a file read has no
+  // timeout), then the line. Never rejects.
+  private async logHost(name: string, what: string): Promise<void> {
+    try {
+      const ms = this.readMs;
+      const cmd = async (argv: readonly string[]) => {
+        const r = await this.run(argv, { timeoutMs: ms, maxStdout: 1 << 20 });
+        return r.code === 0 ? r.stdout.toString("utf8") : null;
+      };
+      const [instances, ps, memoryLevel, serial] = await Promise.all([
+        bounded(cmd([this.limactl, "list", "--format", "{{.Name}} {{.Status}} ssh:{{.SSHLocalPort}}"]), ms),
+        bounded(cmd(["/bin/ps", "-Axo", "comm="]), ms),
+        bounded(cmd(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"]), ms),
+        bounded(readTail(join(this.home, ".lima", name, "serial.log")), ms),
+      ]);
+      this.log(hostLine(name, what, { instances, ps, memoryLevel, serial, freeMem: freemem(), totalMem: totalmem(), load: loadavg(), cpus: cpus().length }));
+    } catch {
+      // the line is a help, never an error
+    }
   }
 
   // limactl's own last error line goes to the log only: the thrown text is
