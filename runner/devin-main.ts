@@ -19,6 +19,7 @@ import { parseConfig } from "../core/config.ts";
 import { holdsToken, readToken } from "./account.ts";
 import { ADAPTER_NAME, adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
+import { boundedLog } from "./log-file.ts";
 import { leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
 import { HttpServer } from "./server.ts";
 
@@ -137,5 +138,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { mac } = await import("./mac.ts");
   const stop = new AbortController();
   for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => stop.abort());
-  process.exitCode = await main(process.argv.slice(2), mac, stop.signal);
+  process.exitCode = await main(process.argv.slice(2), mac, stop.signal, boundedLog(process.env["RUNNER_LOG"]));
 }

@@ -39,8 +39,8 @@ test("the job: the runner as its user, at boot, started again whenever it exits,
   expect(job.get("KeepAlive")).toBe("<true/>");
   expect(job.get("ThrottleInterval")).toBe("<integer>30</integer>");
   expect([job.get("StandardOutPath"), job.get("StandardErrorPath")]).toEqual([`<string>${P.log}</string>`, `<string>${P.log}</string>`]);
-  expect(strings(job.get("EnvironmentVariables")!)).toEqual([P.home, PATH, "lima"]);
-  expect(job.get("EnvironmentVariables")).toMatch(/<key>HOME<\/key>[\s\S]*<key>PATH<\/key>[\s\S]*<key>RUNNER_SANDBOX<\/key>/);
+  expect(strings(job.get("EnvironmentVariables")!)).toEqual([P.home, PATH, "lima", P.log]);
+  expect(job.get("EnvironmentVariables")).toMatch(/<key>HOME<\/key>[\s\S]*<key>PATH<\/key>[\s\S]*<key>RUNNER_SANDBOX<\/key>[\s\S]*<key>RUNNER_LOG<\/key>/);
 });
 
 test("no secret: the template and the job hold paths and names only", () => {
