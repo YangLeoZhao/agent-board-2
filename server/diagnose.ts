@@ -7,6 +7,7 @@
 // turns, and the runner's own first-line reason are kept; anything after the
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
+import { readStepLine, SENTENCES, type StepReasonId } from "../core/reasons.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
@@ -92,40 +93,12 @@ const SESSION_LINE_RE = new RegExp(
 const SESSION_ENVELOPE_RE = new RegExp(
   `^session failed: (.+?)(${SESSION_SUFFIX}); duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
 );
-const STEP_PREFIX_RE = /^(clone|model|push|workflow|account|review|report): (.+)$/;
-const STEP_CAUSE_PATTERNS: readonly RegExp[] = [
-  /^git [a-z-]+: (?:aborted|no answer in \d+ ms|more than \d+ bytes of output|exit -?\d+)$/,
-  /^git [a-z-]+ failed$/,
-  /^[A-Za-z0-9._-]+: output exceeds \d+ bytes$/,
-  /^copyOut: (?:tar in the sandbox failed \(exit -?\d+\)|archive exceeded \d+ bytes(?: \(\d+\))?|invalid prune path)$/,
-  /^copyIn: tar in the sandbox failed \(exit -?\d+\)$/,
-  /^listDirs: (?:ssh to the sandbox failed \(exit -?\d+\)|unsafe path)$/,
-  /^ssh to the sandbox failed \(exit -?\d+\)$/,
-  /^limactl [a-z-]+ failed \(exit -?\d+\)$/,
-  /^ending the agent's session in the sandbox failed \(exit -?\d+\)$/,
-  /^the agent's processes outlived its session in the sandbox \(\d+ kills\)$/,
-  /^a root command in the sandbox failed \(exit -?\d+\)$/,
-  /^the prepared Lima image is missing$/,
-  /^the sandbox's network fence is not up$/,
-  /^(?:sandbox destroyed|empty command|the sandbox's git init failed)$/,
-  /^tar: (?:a header's (?:size|mode|checksum) field is not octal|a header's checksum does not match|an entry's data runs past the end of the archive|a long name or link is longer than PATH_MAX|pax headers are not supported|the archive unpacks to more than MAX_DATA bytes|the archive does not end in two zero blocks|hard link target not in archive|unsupported entry type|unsafe path|path passes through a non-directory|invalid archive)$/,
-  /^(?:the session failed|the token is in the session's output|the session left conflict markers|review\.json is invalid)$/,
-  /^the change is \d+ files and \d+ bytes$/,
-  /^the lease has no [a-z_]+$/,
-  /^prompt (?:is outside the factory|does not match its hash)$/,
-  /^GitHub (?:GET|POST|PUT|PATCH|DELETE) [^ ]+: \d{3}$/,
-  /^GitHub: a pull request without a number$/,
-  /^step error(?: \([A-Za-z0-9_-]{1,32}\))?$/,
-  /^\[redacted\]$/,
-];
-const MARKERS_NOTE = "the runner found conflict markers left in the tree: nothing was committed or pushed";
-const EXACT_RUNNER_NOTES = new Set([LEAK_NOTE, MARKERS_NOTE]);
-const SYNTHETIC_REASONS = new Set([LEAK_NOTE, MARKERS_NOTE, "lease expired", "build made no changes"]);
+// Step lines and whole-line notes are the runner's own when core/reasons.ts can make them.
+const EXACT_RUNNER_NOTES: ReadonlySet<string> = new Set(Object.values(SENTENCES));
+const SYNTHETIC_REASONS: ReadonlySet<string> = new Set([...EXACT_RUNNER_NOTES, "lease expired", "build made no changes"]);
 
 function isStepReason(line: string): boolean {
-  const m = STEP_PREFIX_RE.exec(line);
-  if (m === null) return false;
-  return STEP_CAUSE_PATTERNS.some((p) => p.test(m[2]!));
+  return readStepLine(line) !== null;
 }
 
 function isAcceptedReason(line: string): boolean {
@@ -220,26 +193,22 @@ export function normalizeReason(reason: string | null): string {
 // Runner-side steps outside the model's session: preparing the sandbox (`clone`),
 // pushing (`push`, `workflow`), model account errors (`account`), lease expiry (`expired`),
 // or host/sandbox copy-out/tar/ssh failures reported under `failed_step: "model"`.
-const RUNNER_MODEL_REASON_PATTERNS: readonly RegExp[] = [
-  /^model:\s*copyOut:/,
-  /^model:\s*tar:/,
-  /^model:\s*listDirs:/,
-  /^model:\s*ssh to the sandbox/,
-  /^model:\s*limactl /,
-  /^model:\s*sandbox destroyed$/,
-  /^model:\s*a root command in the sandbox/,
-  /^model:\s*ending the agent's session/,
-  /^model:\s*the agent's processes outlived/,
-  /^model:\s*[A-Za-z0-9._-]+: output exceeds \d+ bytes$/,
-  /^model:\s*git /,
-];
+const RUNNER_MODEL_REASONS: ReadonlySet<StepReasonId> = new Set<StepReasonId>([
+  "git-aborted", "git-no-answer", "git-output", "git-exit", "git-failed",
+  "copyout-tar", "copyout-size", "copyout-size-of", "copyout-prune",
+  "tar-size-octal", "tar-mode-octal", "tar-checksum-octal", "tar-checksum", "tar-past-end", "tar-long-name", "tar-pax",
+  "tar-max-data", "tar-no-end", "tar-hard-link", "tar-entry-type", "tar-unsafe", "tar-non-dir", "tar-invalid",
+  "listdirs-ssh", "listdirs-unsafe", "ssh", "limactl", "sandbox-destroyed", "root-command", "end-session", "outlived",
+  "output-exceeds",
+]);
 
 export function isRunnerSideAttempt(a: Pick<FailedAttempt, "failed_step" | "reason">): boolean {
   if (a.failed_step === "clone" || a.failed_step === "push" || a.failed_step === "workflow" || a.failed_step === "account" || a.failed_step === "expired") {
     return true;
   }
   if (a.failed_step === "model" && a.reason !== null) {
-    return RUNNER_MODEL_REASON_PATTERNS.some((p) => p.test(a.reason!));
+    const r = readStepLine(a.reason);
+    return r !== null && r.step === "model" && RUNNER_MODEL_REASONS.has(r.id);
   }
   return false;
 }
