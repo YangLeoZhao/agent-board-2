@@ -25,7 +25,7 @@ import type {
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
-import { NOTE_MAX, runAgent, type Fill, type Outcome } from "./agent.ts";
+import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { within } from "./timers.ts";
@@ -63,6 +63,7 @@ export interface JobDeps {
   endMs?: number;
   teardownMs?: number;
   probeMinMs?: number;
+  longCommandMs?: number; // in place of LONG_COMMAND_MS
 }
 
 // A job under way: `ending` is aborted by the lost lease and by the job's own limit, `d.signal` by the first alone.
@@ -573,6 +574,8 @@ async function session(d: Run, sandbox: Sandbox, template: readonly string[], fi
     d.modelToken,
     limitMs,
     (name, ms) => timing(d, `command-est-${name}`, ms),
+    (command, ms, ended) => longCommand(d, command, ms, ended),
+    d.grant.kind === "review" ? REVIEW_BASH : BUILD_BASH,
   );
   d.at.outcome = outcome;
   if (outcome.ok) return outcome;
@@ -602,6 +605,17 @@ function timing(d: JobDeps, name: string, ms: number): void {
     d.log?.(`runner: J${d.grant.job}: timing ${name} ${Math.round(Math.max(0, ms))} ms`);
   } catch {
     // Timing must not change a job's result.
+  }
+}
+
+// A command that ran long is named in the runner's log only, never in a result.
+function longCommand(d: JobDeps, command: string, ms: number, ended: boolean): void {
+  try {
+    if (ms < (d.longCommandMs ?? LONG_COMMAND_MS)) return;
+    const words = commandWords(command, jobSecrets(d), d.modelToken);
+    d.log?.(`runner: J${d.grant.job}: long command, ${Math.round(ms / 1000)} s${ended ? "" : ", unfinished"}: ${words}`);
+  } catch {
+    // The log must not change a job's result.
   }
 }
 

@@ -8,12 +8,12 @@ import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Config } from "../core/types.ts";
 import { LEAK_NOTE, readToken } from "./account.ts";
-import { runAgent } from "./agent.ts";
+import { REVIEW_BASH, runAgent } from "./agent.ts";
 import { MARKERS_NOTE, REVIEW_MAX, runJob, UNRESOLVED_MERGE_NOTE } from "./job.ts";
-import { STDOUT_KEEP, type ExecResult, type Keep, type Sandbox } from "./sandbox.ts";
+import { STDOUT_KEEP, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
-import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched } from "./test/helpers.ts";
+import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched, type Local } from "./test/helpers.ts";
 
 describe("a build", () => {
   test("that changes files pushes one commit and reports its SHA and the PR", async () => {
@@ -1122,4 +1122,95 @@ describe("a failed session's stdout tail", () => {
     const leaked = await ranWith({ code: 1, timedOut: false, stdout: `before\n${split}\nafter\n` });
     expect(leaked.failure).toMatch(/\nlast stdout:\n\[redacted\]$/);
   });
+});
+
+// The sandboxes of `l`, keeping the environment of every command the agent's session ran.
+function keepsAgentEnv(l: Local, envs: Record<string, string>[]): Local {
+  const sandboxes: Sandboxes = {
+    async create(signal) {
+      const s = await l.sandboxes.create(signal);
+      return {
+        work: s.work, job: s.job, path: s.path, home: s.home, ...(s.env === undefined ? {} : { env: s.env }),
+        ...(s.listDirs === undefined ? {} : { listDirs: (root: string, dirs: readonly string[]) => s.listDirs!(root, dirs) }),
+        copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+        copyOut: (from, to, keep, max) => s.copyOut(from, to, keep, max),
+        exec: (argv, opts) => {
+          if (opts.env?.["CLAUDE_CODE_OAUTH_TOKEN"] !== undefined) envs.push({ ...opts.env });
+          return s.exec(argv, opts);
+        },
+        destroy: () => s.destroy(),
+      };
+    },
+  };
+  return { sandboxes, config: l.config };
+}
+
+describe("a session's shell commands", () => {
+  const limits = (envs: Record<string, string>[]) => envs.map((e) => [e["BASH_DEFAULT_TIMEOUT_MS"], e["BASH_MAX_TIMEOUT_MS"]]);
+  const APPROVE = { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" };
+
+  test("one command of a review takes at most a quarter of its wall limit", () => {
+    for (const f of ["factory.config.json", "factory.deploy.json"]) {
+      const { limits: l } = JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url), "utf8")) as { limits: { review: { wall_s: number } } };
+      expect(REVIEW_BASH.maxMs, f).toBeLessThanOrEqual(l.review.wall_s * 1000 / 4);
+    }
+  });
+
+  test("in a review end within 300 s, whatever the model asks for [local]", async () => {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    const grant = w.grant("review", { job: APPROVE }, { head_at_lease: head, pr_number: 57 });
+    const envs: Record<string, string>[] = [];
+    const r = await runJob(jobDeps(w, grant, keepsAgentEnv(local(w), envs), new AbortController().signal));
+    expect(r).toMatchObject({ verdict: "approve", failed_step: null });
+    expect(limits(envs)).toEqual([["300000", "300000"]]);
+  }, T);
+
+  test("in a build keep 900 s by default and up to 1500 s [local]", async () => {
+    const w = await world();
+    const grant = w.grant("build", { write: { "x.txt": "x\n" } });
+    const envs: Record<string, string>[] = [];
+    const pulls = { findOrOpen: () => Promise.resolve(57) };
+    const r = await runJob({ ...jobDeps(w, grant, keepsAgentEnv(local(w), envs), new AbortController().signal), pulls });
+    expect(r).toMatchObject({ failed_step: null });
+    expect(limits(envs)).toEqual([["900000", "1500000"]]);
+  }, T);
+
+  const GH = "ghp_" + "Zq7".repeat(12);
+  const FIRST = `echo first\ncurl -H "Authorization: token ${GH}" https://example.invalid`;
+  const SECOND = "sleep 999 # never answered";
+  const LINES = [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: FIRST } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "c1", content: "ok" }] } },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "c2", name: "Bash", input: { command: SECOND } }] } },
+  ].map((e) => JSON.stringify(e));
+
+  async function longRun(longCommandMs?: number) {
+    const w = await world();
+    const head = w.commit(BRANCH, { "src/a.ts": "x\n" });
+    const grant = w.grant("review", { job: APPROVE, lines: LINES, result: "my note" }, { head_at_lease: head, pr_number: 57 });
+    const log: string[] = [];
+    const r = await runJob({
+      ...jobDeps(w, grant, local(w), new AbortController().signal), log: (l) => log.push(l),
+      ...(longCommandMs === undefined ? {} : { longCommandMs }),
+    });
+    return { r, log, long: log.filter((l) => l.includes("long command")) };
+  }
+
+  test("that ran long are named in the runner's log, scrubbed, and nowhere in the result [local]", async () => {
+    const { r, log, long } = await longRun(0);
+    expect(r).toMatchObject({ verdict: "approve", failed_step: null, note: "my note" });
+    expect(long).toHaveLength(2);
+    expect(long[0]).toMatch(/^runner: J40: long command, \d+ s: echo first curl -H "Authorization: token \[REDACTED\]" https:\/\/example\.invalid$/);
+    expect(long[1]).toMatch(/^runner: J40: long command, \d+ s, unfinished: sleep 999 # never answered$/);
+    expect(log.join("\n")).not.toContain(GH);
+    const sent = JSON.stringify(r);
+    for (const part of ["echo first", "example.invalid", GH, "sleep 999", "never answered"]) expect(sent).not.toContain(part);
+  }, T);
+
+  test("that ran less than two minutes are not named [local]", async () => {
+    const { r, long } = await longRun();
+    expect(r).toMatchObject({ verdict: "approve", failed_step: null });
+    expect(long).toEqual([]);
+  }, T);
 });

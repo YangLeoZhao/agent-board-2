@@ -28,20 +28,23 @@ export function fillTemplate(template: readonly string[], fill: Fill): string[] 
   });
 }
 
-// The Bash tool's default command limit; below the build wall limit (limits.build.wall_s, 2700 s).
-const BASH_DEFAULT_TIMEOUT_MS = 900_000;
-// The Bash tool's maximum command limit; below the build wall limit (limits.build.wall_s, 2700 s).
-const BASH_MAX_TIMEOUT_MS = 1_500_000;
+// The Bash tool's limit of one command: `defaultMs` when the model names none, `maxMs` the most it may ask for.
+export interface BashLimits { defaultMs: number; maxMs: number }
+// A build: both below its wall limit (limits.build.wall_s, 2700 s).
+export const BUILD_BASH: BashLimits = { defaultMs: 900_000, maxMs: 1_500_000 };
+// A review: a full local test run fits, and one runaway command leaves most of
+// its wall limit (limits.review.wall_s, 1200 s). CI runs conformance and the model check.
+export const REVIEW_BASH: BashLimits = { defaultMs: 300_000, maxMs: 300_000 };
 
 // The agent's whole environment. Nothing is inherited from the host.
 // The sandbox's own variables come first, so none can replace the runner's.
-export function agentEnv(token: string, sandbox: Sandbox): Record<string, string> {
+export function agentEnv(token: string, sandbox: Sandbox, bash: BashLimits = BUILD_BASH): Record<string, string> {
   return {
     ...sandbox.env,
     CLAUDE_CODE_OAUTH_TOKEN: token,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    BASH_DEFAULT_TIMEOUT_MS: String(BASH_DEFAULT_TIMEOUT_MS),
-    BASH_MAX_TIMEOUT_MS: String(BASH_MAX_TIMEOUT_MS),
+    BASH_DEFAULT_TIMEOUT_MS: String(bash.defaultMs),
+    BASH_MAX_TIMEOUT_MS: String(bash.maxMs),
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     PATH: sandbox.path,
     HOME: sandbox.home,
@@ -65,12 +68,14 @@ export async function runAgent(
   token: string,
   wallMs: number,
   timing?: (name: string, ms: number) => void,
+  long?: (command: string, ms: number, ended: boolean) => void,
+  bash: BashLimits = BUILD_BASH,
 ): Promise<Outcome> {
   const startedAt = Date.now();
-  const commands = timing === undefined ? null : new CommandTimings(timing);
+  const commands = timing === undefined && long === undefined ? null : new CommandTimings(timing ?? (() => {}), long ?? (() => {}));
   const run = await sandbox.exec(fillTemplate(template, fill), {
     cwd: sandbox.work,
-    env: agentEnv(token, sandbox),
+    env: agentEnv(token, sandbox, bash),
     timeoutMs: wallMs,
     ...(commands === null ? {} : { onStdout: (chunk: Buffer) => { try { commands.push(chunk); } catch {} } }),
   });
@@ -100,11 +105,13 @@ export const TIMING_PENDING_MAX = 128;
 class CommandTimings {
   private text = "";
   private dropping = false;
-  private readonly started = new Map<string, { at: number; name: string }>();
+  private readonly started = new Map<string, { at: number; name: string; command: string }>();
   private readonly emit: (name: string, ms: number) => void;
+  private readonly long: (command: string, ms: number, ended: boolean) => void;
 
-  constructor(emit: (name: string, ms: number) => void) {
+  constructor(emit: (name: string, ms: number) => void, long: (command: string, ms: number, ended: boolean) => void) {
     this.emit = emit;
+    this.long = long;
   }
 
   push(chunk: Buffer): void {
@@ -140,6 +147,9 @@ class CommandTimings {
     if (!this.dropping && this.text !== "") this.line(this.text);
     this.text = "";
     this.dropping = false;
+    const now = performance.now();
+    for (const start of this.started.values()) this.long(start.command, Math.round(Math.max(0, now - start.at)), false);
+    this.started.clear();
   }
 
   private line(line: string): void {
@@ -163,17 +173,32 @@ class CommandTimings {
             const oldest = this.started.keys().next().value;
             if (oldest !== undefined) this.started.delete(oldest);
           }
-          this.started.set(id, { at: performance.now(), name: bashName(input["command"]) });
+          this.started.set(id, { at: performance.now(), name: bashName(input["command"]), command: input["command"] });
         }
       }
       if (event["type"] === "user" && item["type"] === "tool_result" && typeof item["tool_use_id"] === "string") {
         const start = this.started.get(item["tool_use_id"]);
         if (start === undefined) continue;
         this.started.delete(item["tool_use_id"]);
-        this.emit(start.name, Math.round(Math.max(0, performance.now() - start.at)));
+        const ms = Math.round(Math.max(0, performance.now() - start.at));
+        this.emit(start.name, ms);
+        this.long(start.command, ms, true);
       }
     }
   }
+}
+
+// A command that ran this long is named in the runner's log, by its first COMMAND_WORDS_MAX characters.
+export const LONG_COMMAND_MS = 120_000;
+export const COMMAND_WORDS_MAX = 120;
+
+// A command's first words, for the runner's log: scrubbed before the cut, since
+// a secret cut in half is no longer recognised.
+export function commandWords(command: string, secrets: readonly string[], token: string): string {
+  if (holdsToken(command, token)) return "[redacted]";
+  const plain = scrubSecrets(command.replace(TERMINAL_JUNK, ""), secrets);
+  const words = Array.from(plain.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()).slice(0, COMMAND_WORDS_MAX).join("");
+  return holdsToken(words, token) ? "[redacted]" : words;
 }
 
 export function bashName(command: string): string {
