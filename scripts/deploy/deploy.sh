@@ -255,6 +255,10 @@ EOF
     # JavaScript, for the node steps below: an enabled runner that takes jobs (takesJobs in core/step.ts).
     # A server from before capabilities names none: each of its runners takes jobs.
     takes_jobs='(r) => Boolean(r.enabled) && (r.can ?? ["review"]).some((c) => c === "review" || c.startsWith("build:"))'
+    # JavaScript, for the node steps below: an answer without its lists is a failed read, not "none".
+    answers='
+  const listOf = (a, k) => { if (!Array.isArray(a?.[k])) throw new Error(`the answer has no list of ${k}`); return a[k]; };
+  const factoryOf = (a) => { if (typeof a?.factory?.halted !== "boolean") throw new Error("the answer does not say whether the factory is halted"); listOf(a, "runners"); return a; };'
     for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
@@ -301,6 +305,7 @@ EOF
       LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
       WANT_COMMIT=$head RUNNER_FRESH_MS=$runner_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const localHash = process.env.LOCAL_CONFIG_HASH;
@@ -315,14 +320,14 @@ EOF
         try { res = await fetch(`${url}${path}`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) }); }
         catch { fail(`factory at ${url} did not answer ${path}`); }
         if (res.status !== 200) fail(`GET ${path} answered HTTP ${res.status}`);
-        try { return await res.json(); } catch { fail(`GET ${path} returned non-JSON`); }
+        try { return factoryOf(await res.json()); } catch (e) { fail(`GET ${path}: ${e.message}`); }
       }
       async function sql(query, params = []) {
         let res;
         try { res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) }); }
         catch { fail(`factory at ${url} did not answer POST /factory/sql`); }
         if (res.status !== 200) fail(`POST /factory/sql answered HTTP ${res.status}`);
-        try { return (await res.json()).rows ?? []; } catch { fail(`POST /factory/sql returned non-JSON`); }
+        try { return listOf(await res.json(), "rows"); } catch (e) { fail(`POST /factory/sql: ${e.message}`); }
       }
       (async () => {
         const body = await getJson("/factory");
@@ -345,7 +350,8 @@ EOF
           haltedByUs = 1;
         }
         const mrows = await sql("SELECT MAX(version) AS v FROM schema_migrations");
-        const dbMig = Number(mrows[0]?.v ?? 0);
+        const dbMig = mrows[0]?.v;
+        if (typeof dbMig !== "number") fail(`database schema version is ${JSON.stringify(dbMig)}, not a number`);
         if (dbMig > wantMig) {
           fail(`database schema version is ${dbMig}, newer than this checkout\x27s LATEST_MIGRATION (${wantMig}); deploying an older Worker would fail on startup`);
         }
@@ -374,7 +380,7 @@ EOF
         const commit = typeof body.commit === "string" ? body.commit : "";
         // Not halted, Worker and every enabled runner already on this commit: an earlier run got as
         // far as its resume (perhaps one that timed out). Verify only: no halt, no resume.
-        const enabled = (body.runners ?? []).filter('"$takes_jobs"');
+        const enabled = body.runners.filter('"$takes_jobs"');
         const resumed = !f.halted && commit === want && enabled.every((r) => r.version === want && typeof r.last_seen_at === "number" && Date.now() - r.last_seen_at <= freshMs);
         process.stdout.write(`${haltedByUs}\t${resumed ? 1 : 0}\t${enabled.some((r) => r.version !== want) ? 1 : 0}\t${commit}`);
       })();
@@ -440,6 +446,7 @@ EOF
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
       DRAIN_WAIT_S=$drain_wait_s POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const waitMs = Math.max(0, Number(process.env.DRAIN_WAIT_S) * 1000);
@@ -460,7 +467,7 @@ EOF
               signal: AbortSignal.timeout(Math.max(1000, Math.min(15_000, left > 0 ? left : 1000))),
             });
             if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-            rows = (await res.json()).rows ?? [];
+            rows = listOf(await res.json(), "rows");
           } catch (e) {
             failed++;
             if (failed < 5 && Date.now() < deadline) {
@@ -496,6 +503,7 @@ EOF
     server_commit=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
       LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const localHash = process.env.LOCAL_CONFIG_HASH;
@@ -504,12 +512,12 @@ EOF
       async function sql(query, params = []) {
         const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
-        return (await res.json()).rows ?? [];
+        return listOf(await res.json(), "rows");
       }
       (async () => {
         const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
-        const body = await res.json();
+        const body = factoryOf(await res.json());
         const f = body.factory;
         if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
           throw new Error(`factory is not halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
@@ -555,14 +563,15 @@ EOF
     # Step 7: Runners. Install if interactive and not --install-by-hand, else print command and wait.
     runner_state=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE WANT_COMMIT=$head node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const want = process.env.WANT_COMMIT;
       (async () => {
         const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) process.exit(2);
-        const body = await res.json();
-        const enabled = (body.runners ?? []).filter('"$takes_jobs"');
+        const body = factoryOf(await res.json());
+        const enabled = body.runners.filter('"$takes_jobs"');
         const behind = enabled.filter((r) => r.version !== want);
         process.stdout.write(behind.length === 0 ? "ok" : behind.map((r) => `${r.name}(${r.version ?? "none"})`).join(", "));
       })().catch(() => process.exit(2));
@@ -601,6 +610,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
       FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
         WANT_COMMIT=$head RUNNER_WAIT_S=$runner_wait_s POLL_S=$poll_s node -e '
         const { readFileSync } = require("node:fs");
+        '"$answers"'
         const url = process.env.FACTORY_URL.replace(/\/$/, "");
         const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
         const want = process.env.WANT_COMMIT;
@@ -617,8 +627,8 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
                 signal: AbortSignal.timeout(Math.max(1000, Math.min(15_000, left > 0 ? left : 1000))),
               });
               if (res.status === 200) {
-                const body = await res.json();
-                const enabled = (body.runners ?? []).filter('"$takes_jobs"');
+                const body = factoryOf(await res.json());
+                const enabled = body.runners.filter('"$takes_jobs"');
                 const behind = enabled.filter((r) => r.version !== want);
                 if (behind.length === 0) {
                   console.log(`deploy.sh: rollout step 7/9: all enabled runners report ${want}`);
@@ -647,6 +657,7 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
       WANT_COMMIT=$head LOCAL_CONFIG_HASH=$local_config_hash LATEST_MIGRATION=$latest_migration ROLLOUT_NOTE=$rollout_note \
       RUNNER_FRESH_MS=$runner_fresh_ms RERUN=$rerun RESUMED=$resumed node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const resumed = process.env.RESUMED === "1";
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
@@ -664,22 +675,22 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
       async function sql(query, params = []) {
         const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
-        return (await res.json()).rows ?? [];
+        return listOf(await res.json(), "rows");
       }
       (async () => {
         const problems = [];
-        const fac = await getJson("/factory");
+        const fac = factoryOf(await getJson("/factory"));
         const f = fac.factory;
         if (fac.commit !== want) problems.push(`server commit is ${fac.commit ?? "unknown"}, expected ${want}`);
         const now = Date.now();
-        const enabled = (fac.runners ?? []).filter('"$takes_jobs"');
+        const enabled = fac.runners.filter('"$takes_jobs"');
         for (const r of enabled) {
           if (r.version !== want) problems.push(`runner ${r.name} reports version ${r.version ?? "none"}, expected ${want}`);
           if (typeof r.last_seen_at !== "number" || now - r.last_seen_at > freshMs) {
             problems.push(`runner ${r.name} last_seen_at is stale (${r.last_seen_at ?? "never"})`);
           }
         }
-        const faults = (await getJson("/faults?open=1")).faults ?? [];
+        const faults = listOf(await getJson("/faults?open=1"), "faults");
         const mismatches = faults.filter((x) => x.class === "config-mismatch" && x.resolved_seq == null);
         if (mismatches.length > 0) {
           problems.push(`open config-mismatch fault(s): ${mismatches.map((x) => `#${x.id}(${x.subject})`).join(", ")}`);
@@ -737,13 +748,14 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
     fi
     FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE TICK_FRESH_MS=$tick_fresh_ms node -e '
       const { readFileSync } = require("node:fs");
+      '"$answers"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const freshMs = Number(process.env.TICK_FRESH_MS);
       (async () => {
         const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
         if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
-        const f = (await res.json()).factory;
+        const f = factoryOf(await res.json()).factory;
         if (f?.halted) throw new Error("factory is still halted after resume");
         if (typeof f?.tick_at !== "number" || Date.now() - f.tick_at > freshMs) {
           throw new Error(`factory tick_at is stale (${f?.tick_at ?? "none"})`);
