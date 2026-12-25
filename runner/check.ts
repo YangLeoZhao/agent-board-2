@@ -17,7 +17,7 @@ import { exactKeys, readRegular } from "./job.ts";
 import type { OpenProposal } from "./replies.ts";
 import type { Sandbox, Sandboxes } from "./sandbox.ts";
 import { isFinal, SERVER_TIMEOUTS_MS, ServerHttpError, type Checker } from "./server.ts";
-import { every, sleep } from "./timers.ts";
+import { every, sleep, within } from "./timers.ts";
 
 // A checking runner asks for no work, so the server does not see it, and after `no_runner_s` (600 s) unseen a waiting job
 // raises an alert. So everything between two lease requests has a limit (check.test.ts pins the sum):
@@ -97,10 +97,12 @@ export async function checkOnce(d: CheckDeps, stop: AbortSignal): Promise<"accou
     const n = (tries.get(x.id) ?? 0) + 1;
     tries.set(x.id, n);
     d.log(`runner: P${x.id}: checking the fix proposed for T${x.parent.id}, try ${n}`);
-    const got = await within(d.wallMs ?? CHECK_WALL_MS, d, stop, (signal) => judge(d, x, n, token, signal));
+    const say = (l: string) => d.log(`runner: check: ${l}`);
+    const teardownMs = d.teardownMs ?? TEARDOWN_MS;
+    const got = await within(d.wallMs ?? CHECK_WALL_MS, teardownMs, stop, say, (signal) => judge(d, x, n, token, signal));
     if (stop.aborted) return null;
     if (got === "failed") {
-      const ok = await within(d.probeMs ?? PROBE_LIMIT_MS, d, stop, (signal) => probe(d.sandboxes, d.config, d.config.models.review, token, d.log, signal));
+      const ok = await within(d.probeMs ?? PROBE_LIMIT_MS, teardownMs, stop, say, (signal) => probe(d.sandboxes, d.config, d.config.models.review, token, d.log, signal));
       return ok === false ? "account" : null;
     }
     if (got === null) return null;
@@ -125,28 +127,6 @@ async function openProposals(d: CheckDeps): Promise<OpenProposal[]> {
       d.log("runner: check: the server refuses this runner's key (403): it is registered without `review`, so it checks no proposal");
     }
     return [];
-  }
-}
-
-// `work` under a limit. At `ms` its signal ends whatever runs, a machine that is still starting included; TEARDOWN_MS
-// later it is waited for no more, and gives nothing.
-async function within<T>(ms: number, d: CheckDeps, stop: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
-  const late = new AbortController();
-  const over = new AbortController();
-  const limit = setTimeout(() => {
-    d.log(`runner: check: its limit of ${ms / 1000} s has passed: it is ended`);
-    late.abort();
-  }, ms);
-  const leave = setTimeout(() => over.abort(), ms + (d.teardownMs ?? TEARDOWN_MS));
-  const left = new Promise<null>((r) => over.signal.addEventListener("abort", () => {
-    d.log("runner: check: its machine is not gone yet: the runner goes on without waiting for it");
-    r(null);
-  }));
-  try {
-    return await Promise.race([work(AbortSignal.any([late.signal, stop])), left]);
-  } finally {
-    clearTimeout(limit);
-    clearTimeout(leave);
   }
 }
 
