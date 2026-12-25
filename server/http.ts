@@ -19,6 +19,10 @@ export function idempotencyKey(req: Request): string | Response {
   return key === null || !/^[\x21-\x7e]{1,200}$/.test(key) ? json(400, { error: "Idempotency-Key: 1 to 200 printable characters" }) : key;
 }
 
+// The 409 for a key whose first request was another: another kind of event, another target or another body.
+export const keyUsed = (): Response =>
+  json(409, { error: "this Idempotency-Key was used for another request: nothing was done; send this one with a new key" });
+
 // The 400 that refuses a content type other than JSON, or null.
 export const jsonType = (req: Request): Response | null =>
   /^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "") ? null : json(400, { error: "content-type: application/json" });
