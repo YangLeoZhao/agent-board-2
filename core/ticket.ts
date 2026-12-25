@@ -10,6 +10,16 @@
 // Born its other one, for a ticket created already approved.
 import type { CiState, JobKind, Phase, PrState } from "./types.ts";
 
+// The reviewers' seats (spec Seats), and those of reviewers the factory does not run (spec Outside).
+export const SEATS = ["claude", "instinct"] as const;
+export type Seat = (typeof SEATS)[number];
+export const OUTSIDE: readonly Seat[] = ["instinct"];
+// Every nonempty set of seats: what the owner may require. A set of seats is kept in the order of SEATS.
+export const NEEDS: readonly (readonly Seat[])[] = [["claude"], ["instinct"], ["claude", "instinct"]];
+const set = (f: (r: Seat) => boolean): readonly Seat[] => SEATS.filter(f);
+const without = (a: readonly Seat[], b: readonly Seat[]) => set((r) => a.includes(r) && !b.includes(r));
+const union = (a: readonly Seat[], b: readonly Seat[]) => set((r) => a.includes(r) || b.includes(r));
+
 // `mrec` with `set` TRUE; NoRec is null.
 export interface MergeRec {
   readonly tested: boolean;
@@ -22,6 +32,8 @@ export interface TicketState {
   readonly phase: Phase;
   readonly job: JobKind | "none";
   readonly jobFresh: boolean;
+  readonly open: readonly Seat[];
+  readonly fresh: readonly Seat[];
   readonly approved: boolean;
   readonly specOk: boolean;
   readonly pr: PrState;
@@ -30,7 +42,8 @@ export interface TicketState {
   readonly upToDate: boolean;
   readonly ownerLane: boolean;
   readonly ownerOk: boolean;
-  readonly revOk: boolean;
+  readonly yes: readonly Seat[];
+  readonly need: readonly Seat[];
   readonly revAt: number;
   readonly approvalNo: number;
   readonly pinned: boolean;
@@ -59,13 +72,13 @@ export const UPDATE_OUTCOMES: readonly UpdateOutcome[] = ["clean-kept", "clean-d
 
 type Upd = Partial<TicketState>;
 
-export function Init(maxWork: number, maxEnv: number): TicketState {
+export function Init(maxWork: number, maxEnv: number, need: readonly Seat[] = ["claude"]): TicketState {
   return {
-    phase: "idle", job: "none", jobFresh: false,
+    phase: "idle", job: "none", jobFresh: false, open: [], fresh: [],
     approved: false, specOk: false,
     pr: "none", ci: "none", ciRetried: false, upToDate: true,
     ownerLane: false, ownerOk: false,
-    revOk: false, revAt: 0, approvalNo: 0, pinned: false,
+    yes: [], revAt: 0, need, approvalNo: 0, pinned: false,
     slot: false, halted: false,
     work: 0, envs: 0,
     mergeRec: null,
@@ -74,18 +87,29 @@ export function Init(maxWork: number, maxEnv: number): TicketState {
 }
 
 // Null while the factory is halted: a birth starts work.
-export function Born(maxWork: number, maxEnv: number, halted: boolean): TicketState | null {
-  return halted ? null : { ...Init(maxWork, maxEnv), approved: true, specOk: true, ...StartJob("build") };
+export function Born(maxWork: number, maxEnv: number, halted: boolean, need?: readonly Seat[]): TicketState | null {
+  return halted ? null : { ...Init(maxWork, maxEnv, need), approved: true, specOk: true, ...StartBuild() };
 }
 
 // ---------------------------------------------------------------- helpers
 
-function StartJob(k: JobKind): Upd {
-  return { phase: k, job: k, jobFresh: true, slot: false };
+const revOk = (s: TicketState): boolean => without(s.need, s.yes).length === 0;
+
+function StartBuild(): Upd {
+  return { phase: "build", job: "build", jobFresh: true, slot: false, open: [], fresh: [] };
+}
+
+function Reviews(open: readonly Seat[], fresh: readonly Seat[]): Upd {
+  return { phase: "review", job: "review", jobFresh: false, slot: false, open, fresh };
+}
+
+function StartReview(s: TicketState): Upd {
+  const missing = without(s.need, s.yes);
+  return Reviews(missing, missing);
 }
 
 function EndJob(p: Phase): Upd {
-  return { phase: p, job: "none", jobFresh: false, slot: false };
+  return { phase: p, job: "none", jobFresh: false, slot: false, open: [], fresh: [] };
 }
 
 function Go(p: Phase, slot: boolean): Upd {
@@ -93,11 +117,11 @@ function Go(p: Phase, slot: boolean): Upd {
 }
 
 function Rework(s: TicketState): Upd {
-  return s.work < s.maxWork ? { work: s.work + 1, ...StartJob("build") } : EndJob("parked");
+  return s.work < s.maxWork ? { work: s.work + 1, ...StartBuild() } : EndJob("parked");
 }
 
-function EnvRetry(s: TicketState, k: JobKind): Upd {
-  return s.envs < s.maxEnv ? { envs: s.envs + 1, ...StartJob(k) } : EndJob("parked");
+function EnvRetry(s: TicketState, again: Upd): Upd {
+  return s.envs < s.maxEnv ? { envs: s.envs + 1, ...again } : EndJob("parked");
 }
 
 function NewHead(): Upd {
@@ -114,8 +138,8 @@ function Hold(s: TicketState): Upd {
 
 function Restart(s: TicketState): Upd {
   return {
-    work: 0, envs: 0, revOk: false,
-    ...StartJob("build"),
+    work: 0, envs: 0, yes: [],
+    ...StartBuild(),
     ...(s.pr === "closed"
       ? { pr: "none", ci: "none", ciRetried: false, upToDate: true, ownerLane: false, ownerOk: false, pinned: false }
       : {}),
@@ -153,6 +177,15 @@ export function Resume(s: TicketState): TicketState | null {
   return { ...s, halted: false };
 }
 
+// `need` is the factory's one setting: null when it is that already, or while a merge call is out.
+export function SetSeats(s: TicketState, need: readonly Seat[]): TicketState | null {
+  if (!(HumanTurn(s) && need.length > 0 && need.join() !== s.need.join())) return null;
+  if (s.phase !== "review") return { ...s, need };
+  const missing = without(need, s.yes);
+  if (missing.length === 0) return { ...s, need, ...EndJob("queued") };
+  return { ...s, need, ...Reviews(missing, set((r) => missing.includes(r) && (s.fresh.includes(r) || !s.open.includes(r)))) };
+}
+
 export function OwnerApprove(s: TicketState): TicketState | null {
   if (!(s.ownerLane && s.pr === "open" && !s.ownerOk && s.phase !== "merged")) return null;
   return { ...s, ownerOk: true };
@@ -171,7 +204,7 @@ export function BuildPush(s: TicketState, h: Head): TicketState | null {
     ...s,
     pr: "open", ...NewHead(),
     upToDate: h.upToDate, ownerLane: h.ownerLane,
-    ownerOk: false, revOk: false, pinned: false,
+    ownerOk: false, yes: [], pinned: false,
     ...EndJob("ci"),
   };
 }
@@ -188,7 +221,7 @@ export function BuildFail(s: TicketState): TicketState | null {
 
 export function BuildEnvFail(s: TicketState): TicketState | null {
   if (!(s.job === "build" && s.pr !== "closed")) return null;
-  return { ...s, ...EnvRetry(s, "build") };
+  return { ...s, ...EnvRetry(s, StartBuild()) };
 }
 
 export function BuildWorkflow(s: TicketState): TicketState | null {
@@ -201,23 +234,29 @@ export function BuildLeak(s: TicketState): TicketState | null {
   return { ...s, ...EndJob("parked") };
 }
 
-export function ReviewApprove(s: TicketState): TicketState | null {
-  if (!(s.job === "review" && s.pr === "open")) return null;
-  return { ...s, ...(s.jobFresh ? { ...EndJob("queued"), revOk: true, revAt: s.approvalNo } : EndJob("ci")) };
+export function ReviewApprove(s: TicketState, r: Seat): TicketState | null {
+  if (!(s.open.includes(r) && s.pr === "open")) return null;
+  if (!s.fresh.includes(r)) return { ...s, ...EndJob("ci") };
+  const yes = union(s.yes, [r]);
+  return {
+    ...s, yes, revAt: s.yes.length === 0 ? s.approvalNo : Math.min(s.revAt, s.approvalNo),
+    ...(without(s.need, yes).length === 0 ? EndJob("queued") : Reviews(without(s.open, [r]), without(s.fresh, [r]))),
+  };
 }
 
-export function ReviewChanges(s: TicketState): TicketState | null {
-  if (!(s.job === "review" && s.pr === "open")) return null;
-  return { ...s, ...(s.jobFresh ? Rework(s) : EndJob("ci")) };
+export function ReviewChanges(s: TicketState, r: Seat): TicketState | null {
+  if (!(s.open.includes(r) && s.pr === "open")) return null;
+  return { ...s, ...(s.fresh.includes(r) ? Rework(s) : EndJob("ci")) };
 }
 
-export function ReviewEnvFail(s: TicketState): TicketState | null {
-  if (!(s.job === "review" && s.pr === "open")) return null;
-  return { ...s, ...EnvRetry(s, "review") };
+export function ReviewEnvFail(s: TicketState, r: Seat): TicketState | null {
+  if (!(s.open.includes(r) && s.pr === "open")) return null;
+  const missing = without(s.need, s.yes);
+  return { ...s, ...EnvRetry(s, Reviews(missing, union(union(s.fresh, [r]), without(missing, s.open)))) };
 }
 
-export function ReviewLeak(s: TicketState): TicketState | null {
-  if (!(s.job === "review" && s.pr === "open")) return null;
+export function ReviewLeak(s: TicketState, r: Seat): TicketState | null {
+  if (!(s.open.includes(r) && s.pr === "open")) return null;
   return { ...s, ...EndJob("parked") };
 }
 
@@ -230,7 +269,7 @@ export function CIDone(s: TicketState, result: CiResult): TicketState | null {
 
 export function CiPass(s: TicketState): TicketState | null {
   if (!(s.phase === "ci" && s.pr === "open" && s.ci === "pass")) return null;
-  if (!s.revOk) return { ...s, ...StartJob("review") };
+  if (!revOk(s)) return { ...s, ...StartReview(s) };
   return { ...s, ...(s.slot ? Go("merge", true) : Go("queued", false)) };
 }
 
@@ -267,12 +306,17 @@ export function Unqueue(s: TicketState): TicketState | null {
 }
 
 export function NeedReview(s: TicketState): TicketState | null {
-  if (!((s.phase === "queued" || s.phase === "merge") && s.pr === "open" && s.ci === "pass" && !s.revOk)) return null;
-  return { ...s, ...StartJob("review") };
+  if (!((s.phase === "queued" || s.phase === "merge") && s.pr === "open" && s.ci === "pass" && !revOk(s))) return null;
+  return { ...s, ...StartReview(s) };
+}
+
+export function ReviewMoved(s: TicketState): TicketState | null {
+  if (!(s.phase === "review" && s.pr === "open" && s.fresh.length === 0 && s.open.every((r) => OUTSIDE.includes(r)))) return null;
+  return { ...s, ...EndJob("ci") };
 }
 
 export function ToOwner(s: TicketState): TicketState | null {
-  if (!((s.phase === "queued" || s.phase === "merge") && s.pr === "open" && s.ci === "pass" && s.revOk && !OwnerDone(s)))
+  if (!((s.phase === "queued" || s.phase === "merge") && s.pr === "open" && s.ci === "pass" && revOk(s) && !OwnerDone(s)))
     return null;
   return { ...s, ...Go("owner", false) };
 }
@@ -283,13 +327,13 @@ export function FromOwner(s: TicketState): TicketState | null {
 }
 
 export function SlotGrant(s: TicketState): TicketState | null {
-  if (!(s.phase === "queued" && s.pr === "open" && s.ci === "pass" && s.revOk && OwnerDone(s) && !s.halted)) return null;
+  if (!(s.phase === "queued" && s.pr === "open" && s.ci === "pass" && revOk(s) && OwnerDone(s) && !s.halted)) return null;
   return { ...s, ...Go("merge", true) };
 }
 
 // The guard UpdateBranch and UpdateError share.
 const MayUpdate = (s: TicketState): boolean =>
-  ((s.phase === "merge" && s.ci === "pass" && s.revOk && OwnerDone(s)) ||
+  ((s.phase === "merge" && s.ci === "pass" && revOk(s) && OwnerDone(s)) ||
     (s.phase === "ci" && (s.ci === "none" || (s.ci === "fail" && !s.ciRetried) || (s.ci === "error" && s.envs < s.maxEnv)))) &&
   s.pr === "open" && !s.upToDate && !s.halted;
 
@@ -311,7 +355,7 @@ export function UpdateError(s: TicketState): TicketState | null {
 }
 
 export function RequestMerge(s: TicketState): TicketState | null {
-  if (!(s.phase === "merge" && s.pr === "open" && s.ci === "pass" && s.revOk && s.upToDate && OwnerDone(s) && !s.halted))
+  if (!(s.phase === "merge" && s.pr === "open" && s.ci === "pass" && revOk(s) && s.upToDate && OwnerDone(s) && !s.halted))
     return null;
   return { ...s, pinned: true, ...Go("merging", true) };
 }
@@ -337,7 +381,7 @@ export function MergeOk(s: TicketState): TicketState | null {
     ...Go("merged", false),
     mergeRec: {
       tested: s.ci === "pass" && s.upToDate,
-      reviewed: s.revOk && s.revAt === s.approvalNo,
+      reviewed: revOk(s) && s.revAt === s.approvalNo,
       owner: OwnerDone(s),
       approved: Current(s),
     },
@@ -365,7 +409,7 @@ export function OtherPush(s: TicketState, h: Head): TicketState | null {
   return {
     ...s,
     ...NewHead(), upToDate: h.upToDate, ownerLane: h.ownerLane,
-    ownerOk: false, revOk: false, pinned: false, jobFresh: false,
+    ownerOk: false, yes: [], pinned: false, jobFresh: false, fresh: [],
   };
 }
 
