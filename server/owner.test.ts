@@ -639,7 +639,12 @@ describe("reads", () => {
     await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
     expect((await call(w, "GET", "/factory")).body.factory).toMatchObject({ id: 1, halted: false });
     expect((await call(w, "GET", "/faults")).body.faults).toMatchObject([{ id: 1, class: "stuck" }]);
-    for (let i = 0; i < 600; i++) await call(w, "POST", "/factory/resume");
+    // One command, then 599 copies of its event straight into the log: this is a test of the read, and 600 commands
+    // could take longer than the test's 5 s on a busy machine.
+    await call(w, "POST", "/factory/resume");
+    w.db.exec(`INSERT INTO events (ts, kind, actor, payload, actions, config_hash)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 599)
+      SELECT ts, kind, actor, payload, actions, config_hash FROM n, (SELECT * FROM events ORDER BY seq DESC LIMIT 1)`);
     const page = (await call(w, "GET", "/events?after=1")).body.events;
     expect(page).toHaveLength(500);
     expect(page[0].seq).toBe(2);
