@@ -32,12 +32,14 @@ const closes = (r: RunnerRow, x: ProposalRow): Ts => x.proposed_at + (passes(r) 
 const view = (f: Factory, parent: number | null, now: Ts) =>
   loadForEvent(f.x.db, f.x.env, { ts: now, actor: "server", ticket_id: parent, dedup: null, kind: "FixStep", payload: { proposal: 0 } });
 
-// The doctor's door as it stands: open, else why not (`shut`), and how many proposals may still be made today.
+// The doctor's door as it stands: open, else why not (`shut`), how many proposals may still be made in the limit's
+// 24 hours, and what the doctor has in hand: proposals being checked (`open`) and fixes being built (`approved`).
 // The doctor reads it at /doctor/parked, the owner at /factory.
-export function doorNow(f: Factory, now: Ts): { open: boolean; why: ReturnType<typeof shut>; proposals_left: number } {
+export function doorNow(f: Factory, now: Ts): { open: boolean; why: ReturnType<typeof shut>; proposals_left: number; checking: number; building: number } {
   const { s } = doorAbstract(view(f, null, now), now);
   const why = shut(s);
-  return { open: why === null, why, proposals_left: Math.max(0, CAP - s.used) };
+  const n = Object.fromEntries(f.x.db.exec(`SELECT state, count(*) AS n FROM proposals WHERE ${LIVE_FIX} GROUP BY state`).map((r) => [r.state, r.n as number]));
+  return { open: why === null, why, proposals_left: Math.max(0, CAP - s.used), checking: n.open ?? 0, building: n.approved ?? 0 };
 }
 
 type Call = "parked" | "propose" | "waiting" | "answer";

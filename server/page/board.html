@@ -487,10 +487,15 @@ const SHUT = {
 };
 function doctor(door) {
   if (door === undefined || door === null) return row("Doctor", el("span", "", "Unknown"));
-  const left = el("p", "", `${plural(door.proposals_left, "proposal")} left today`);
-  if (door.open) return row("Doctor", el("span", "ok", "Open"), left);
+  // What the doctor has in hand, unless an older server does not say; then its limit, over any 24 hours.
+  const fixes = (n, doing) => `${n} ${n === 1 ? "fix" : "fixes"} being ${doing}`;
+  const known = typeof door.checking === "number" && typeof door.building === "number";
+  const parts = known ? [door.checking > 0 ? fixes(door.checking, "checked") : null, door.building > 0 ? fixes(door.building, "built") : null].filter((x) => x !== null) : [];
+  const hand = known ? el("p", "", parts.length === 0 ? "nothing in hand" : parts.join(" · ")) : null;
+  const left = el("p", "", door.proposals_left > 0 ? `may propose ${door.proposals_left} more in 24 hours` : "limit of proposals reached for now");
+  if (door.open) return row("Doctor", el("span", "ok", "Open"), hand, left);
   const words = Object.hasOwn(SHUT, door.why) ? el("p", "", SHUT[door.why]) : null;
-  return row("Doctor", el("span", door.why === "breaker" ? "bad" : "", `Shut: ${door.why}`), words, left);
+  return row("Doctor", el("span", door.why === "breaker" ? "bad" : "", `Shut: ${door.why}`), words, hand, left);
 }
 function health(factory, faults) {
   const f = factory.factory, commit = factory.commit, main = f.main_sha;

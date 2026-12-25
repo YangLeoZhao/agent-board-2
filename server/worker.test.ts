@@ -212,7 +212,7 @@ test("the doctor's and the checkers' keys reach their own door through the Worke
   expect(await statuses(key.outside)).toEqual([403, 403, 200, 404]);
   expect(await statuses(RUNNER_CREDENTIAL)).toEqual([403, 403, 200, 404]);
   expect(await statuses(OWNER_TOKEN)).toEqual([401, 401, 401, 401]);
-  expect((await send("GET", "/doctor/parked", as(key.doctor))).body.door).toEqual({ open: false, why: "door-closed", proposals_left: 3 });
+  expect((await send("GET", "/doctor/parked", as(key.doctor))).body.door).toEqual({ open: false, why: "door-closed", proposals_left: 3, checking: 0, building: 0 });
   expect((await send("GET", "/proposals", as(key.doctor))).status).toBe(401);
   expect((await send("POST", "/factory/door", as(key.doctor), { open: true })).status).toBe(401);
   expect((await send("POST", "/runner/lease", as(key.outside), { limited: false })).status).toBe(403);
