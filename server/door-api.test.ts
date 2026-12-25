@@ -3,6 +3,7 @@
 // sweep do the rest.
 import { beforeAll, describe, expect, test } from "vitest";
 import { BODY_MAX, CAP, DAY_MS, LIMIT_MS, NOTE_MAX, TITLE_MAX, WINDOW_MS, type Refusal } from "../core/door.ts";
+import { fp, sha } from "../core/test/fixture.ts";
 import type { EventPayloads, TicketId } from "../core/types.ts";
 import { ALARM_MS } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
@@ -46,7 +47,7 @@ class ApiWorld extends World {
 
   // As server/worker.ts routes it, without workerd (server/worker.test.ts has the real one).
   async call(token: string | null, method: string, path: string, body?: unknown, key: string | null = `k${++this.n}`): Promise<Reply> {
-    const headers = { ...(token === null ? {} : bearerOf(token)), ...(key === null ? {} : { "idempotency-key": key }) };
+    const headers = { ...(token === null ? {} : bearerOf(token)), ...(key === null ? {} : { "idempotency-key": key }), ...(body === undefined ? {} : { "content-type": "application/json" }) };
     const req = new Request(`http://factory${path}`, { method, headers, body: body === undefined ? null : typeof body === "string" ? body : JSON.stringify(body) });
     const res = await (/^\/(doctor|checker)\//.test(path) ? new DoorApi(this.factory).handle(req)
       : path.startsWith("/runner/") ? new RunnerApi(this.factory).handle(req) : owner(this.factory, auth, req));
@@ -101,6 +102,38 @@ class ApiWorld extends World {
     return r.body;
   }
 
+  // A ticket built and through CI: its review job is made, and nobody has leased it. Its job and listed head.
+  async reviewing(): Promise<{ t: TicketId; job: number; head: string }> {
+    const t = await this.create();
+    await this.approve(t);
+    await this.lease(t);
+    await this.push(t, sha(`head-${t}`));
+    await this.ciPass(t);
+    const j = this.state.jobs[this.ticket(t).job_id!]!;
+    expect([j.kind, j.state, j.listed_head]).toEqual(["review", "queued", sha(`head-${t}`)]);
+    return { t, job: j.id, head: j.listed_head! };
+  }
+
+  async reviews(runner: number): Promise<{ waiting: number; reviews: any[] }> {
+    const r = await this.as(runner, "GET", "/checker/reviews");
+    expect(r.status).toBe(200);
+    return r.body;
+  }
+
+  async listed(runner: number): Promise<number[]> {
+    return (await this.reviews(runner)).reviews.map((x) => x.job);
+  }
+
+  outside(runner: number, job: number, head: string, over: object = {}, key?: string | null): Promise<Reply> {
+    return this.as(runner, "POST", `/checker/reviews/${job}/answer`, { head, verdict: "changes", findings: [{ path: "server/x.ts", line: 12, text: "a finding" }], ...over }, key);
+  }
+
+  // GitHub reads another head on the ticket's pull request: somebody pushed.
+  async pushed(t: TicketId, head: string): Promise<void> {
+    await this.send("PrObserved", this.sync(t, { head_sha: head, diff_fp: fp(head), ci: { sha: head, state: "pending", runs: [] } }), "github");
+    expect(this.ticket(t).head_sha).toBe(head);
+  }
+
   proposal(id: number) {
     return this.state.proposals[id]!;
   }
@@ -113,11 +146,13 @@ const PASS = { status: 200, body: { recorded: true, verdict: "pass" } };
 const VETO = { status: 200, body: { recorded: true, verdict: "veto" } };
 
 describe("each key opens one door", () => {
-  const DOOR = (id: number, parent: number, park: number) => ({
+  const DOOR = (id: number, parent: number, park: number, job = 1, head = sha("head")) => ({
     parked: ["GET", "/doctor/parked", undefined],
     propose: ["POST", "/doctor/proposals", { parent, park, ...fix() }],
     waiting: ["GET", "/checker/proposals", undefined],
     answer: ["POST", `/checker/proposals/${id}/answer`, YES],
+    reviews: ["GET", "/checker/reviews", undefined],
+    reviewed: ["POST", `/checker/reviews/${job}/answer`, { head, verdict: "approve", findings: [] }],
   }) as const;
   type Door = keyof ReturnType<typeof DOOR>;
 
@@ -126,20 +161,21 @@ describe("each key opens one door", () => {
     ["a key nobody has", () => "not-registered", 401, []],
     ["the owner's token", () => OWNER_TOKEN, 401, []],
     ["the doctor's key", () => credential(DOCTOR), 403, ["parked", "propose"]],
-    ["an outside checker's key", () => credential(OUTSIDE), 403, ["waiting", "answer"]],
+    ["an outside checker's key", () => credential(OUTSIDE), 403, ["waiting", "answer", "reviews", "reviewed"]],
     ["a factory runner's key", () => credential(1), 403, ["waiting", "answer"]],
   ])("%s: refused at every other door, and nothing is written", async (_, token, status, opens) => {
     const w = await ApiWorld.open();
     const id = await w.proposed();
     const parent = await w.parked();
-    for (const [door, [method, path, body]] of Object.entries(DOOR(id, parent, w.ticket(parent).phase_seq))) {
+    const { job, head } = await w.reviewing();
+    for (const [door, [method, path, body]] of Object.entries(DOOR(id, parent, w.ticket(parent).phase_seq, job, head))) {
       if (opens.includes(door as Door)) continue;
       const before = w.rows();
       expect([door, (await w.call(token(), method, path, body)).status]).toEqual([door, status]);
       expect(w.rows()).toBe(before);
     }
     for (const door of opens) {
-      const [method, path, body] = DOOR(id, parent, w.ticket(parent).phase_seq)[door];
+      const [method, path, body] = DOOR(id, parent, w.ticket(parent).phase_seq, job, head)[door];
       expect([door, (await w.call(token(), method, path, body)).status]).toEqual([door, 200]);
     }
   });
@@ -201,10 +237,11 @@ describe("each key opens one door", () => {
     expect(w.proposal(id).state).toBe("open");
   });
 
-  test("only these four calls: another method or path is 404", async () => {
+  test("only these six calls: another method or path is 404", async () => {
     const w = await ApiWorld.open();
     for (const [method, path] of [["POST", "/doctor/parked"], ["GET", "/doctor/proposals"], ["POST", "/checker/proposals"], ["GET", "/checker/proposals/1/answer"], ["POST", "/checker/proposals/1/approve"],
-      ["POST", "/doctor/door"], ["GET", "/doctor/"], ["GET", "/checker/proposals/"], ["DELETE", "/doctor/proposals"]] as const) {
+      ["POST", "/doctor/door"], ["GET", "/doctor/"], ["GET", "/checker/proposals/"], ["DELETE", "/doctor/proposals"],
+      ["POST", "/checker/reviews"], ["GET", "/checker/reviews/1/answer"], ["GET", "/checker/reviews/"], ["GET", "/checker/reviews/1"], ["POST", "/checker/reviews/1/approve"]] as const) {
       expect([path, (await w.as(path.startsWith("/doctor") ? DOCTOR : OUTSIDE, method, path, method === "POST" ? {} : undefined)).status]).toEqual([path, 404]);
     }
   });
@@ -629,6 +666,220 @@ describe("POST /checker/proposals/<id>/answer", () => {
     // The same key at another proposal is another answer.
     const next = await w.proposed();
     expect(await w.answer(1, next, { within_ask: false }, "same")).toEqual(VETO);
+  });
+});
+
+describe("an outside reviewer's reviews", () => {
+  const FINDING = { path: "server/x.ts", line: 12, text: "a finding" };
+  const TAKEN = { status: 200, body: { recorded: true, late: false, moved: false } };
+  const madeAt = (w: ApiWorld, job: number) => w.events().find((e) => e.seq === w.state.jobs[job]!.created_seq)!.ts;
+
+  test("a review is listed as soon as its job is made, oldest first, until this key answers it; the answer moves nothing", async () => {
+    const w = await ApiWorld.open();
+    expect(await w.reviews(OUTSIDE)).toEqual({ waiting: 0, reviews: [] });
+    const a = await w.reviewing();
+    const listed = (r: typeof a) => ({
+      job: r.job, ticket: { id: r.t, title: `t${r.t}`, body: "b" }, pr: 50 + r.t, head: r.head, since: new Date(madeAt(w, r.job)).toISOString(), merged: false,
+    });
+    expect(await w.reviews(OUTSIDE)).toEqual({ waiting: 1, reviews: [listed(a)] });
+    const b = await w.reviewing();
+    expect(await w.reviews(OUTSIDE)).toEqual({ waiting: 2, reviews: [listed(a), listed(b)] });
+    const ticket = w.ticket(a.t);
+    expect(await w.outside(OUTSIDE, a.job, a.head)).toEqual(TAKEN);
+    expect(await w.listed(OUTSIDE)).toEqual([b.job]);
+    expect(await w.listed(OUTSIDE2)).toEqual([a.job, b.job]);
+    expect(w.events("OutsideReviewed").map((e) => [e.actor, e.ticket_id, e.actions, e.rejected, e.payload])).toEqual([
+      [`runner:${OUTSIDE}`, null, [], null, { runner: OUTSIDE, job: a.job, head: a.head, verdict: "changes", findings: [FINDING] }],
+    ]);
+    expect(w.ticket(a.t)).toEqual(ticket);
+    expect(w.state.jobs[a.job]).toMatchObject({ state: "queued", outside: [{ runner: OUTSIDE, head: a.head, verdict: "changes", findings: [FINDING], late: false, moved: false }] });
+  });
+
+  test("a halted factory lists the same, and takes the answer", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    await w.send("Halted", { reason: "owner", note: null });
+    expect(await w.listed(OUTSIDE)).toEqual([a.job]);
+    expect(await w.outside(OUTSIDE, a.job, a.head, { verdict: "approve", findings: [] })).toEqual(TAKEN);
+  });
+
+  test("after the merge it is still listed, merged; its answer is late", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    await w.lease(a.t);
+    await w.review(a.t);
+    await w.send("PrObserved", w.sync(a.t), "github");
+    await w.alarm();
+    expect(w.ticket(a.t).phase).toBe("merged");
+    expect((await w.reviews(OUTSIDE)).reviews).toEqual([expect.objectContaining({ job: a.job, head: a.head, merged: true })]);
+    expect(await w.outside(OUTSIDE, a.job, a.head)).toEqual({ status: 200, body: { recorded: true, late: true, moved: false } });
+  });
+
+  test.each([["before the lease", false], ["during the lease", true]])("after a push %s it is off; the listed head is taken, moved, and the new one is 410", async (_, leased) => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    if (leased) await w.lease(a.t);
+    await w.pushed(a.t, sha("pushed"));
+    expect(await w.listed(OUTSIDE)).toEqual([]);
+    const before = w.rows();
+    expect((await w.outside(OUTSIDE, a.job, sha("pushed"))).status).toBe(410);
+    expect(w.rows()).toBe(before);
+    expect(await w.outside(OUTSIDE, a.job, a.head)).toEqual({ status: 200, body: { recorded: true, late: false, moved: true } });
+  });
+
+  test("off the list after a stop, and after 24 hours", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    const b = await w.reviewing();
+    expect(await w.listed(OUTSIDE)).toEqual([a.job, b.job]);
+    await w.send("Stopped", { ticket: a.t });
+    expect(await w.listed(OUTSIDE)).toEqual([b.job]);
+    w.clock.t = madeAt(w, b.job) + DAY_MS - 1;
+    expect(await w.listed(OUTSIDE)).toEqual([b.job]);
+    w.clock.t += 1;
+    expect(await w.listed(OUTSIDE)).toEqual([]);
+  });
+
+  test("a job made before its listed head was kept is never listed, and an answer to it is 404, with no event", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    w.db.exec("UPDATE jobs SET listed_head = NULL WHERE id = ?", [a.job]);
+    expect(await w.listed(OUTSIDE)).toEqual([]);
+    const before = w.rows();
+    expect((await w.outside(OUTSIDE, a.job, a.head)).status).toBe(404);
+    expect(w.rows()).toBe(before);
+    expect(w.events("OutsideReviewed")).toEqual([]);
+  });
+
+  test.each<[string, (b: Record<string, unknown>) => unknown]>([
+    ["a runner's id", (b) => ({ ...b, runner: OUTSIDE2 })],
+    ["no head", ({ head: _, ...b }) => b],
+    ["a short head", (b) => ({ ...b, head: "a".repeat(39) })],
+    ["a head in capitals", (b) => ({ ...b, head: String(b.head).toUpperCase() })],
+    ["another verdict", (b) => ({ ...b, verdict: "veto" })],
+    ["changes asked with no finding", (b) => ({ ...b, findings: [] })],
+    ["findings that are no list", (b) => ({ ...b, findings: FINDING })],
+    ["a finding with another field", (b) => ({ ...b, findings: [{ ...FINDING, severity: "high" }] })],
+    ["a finding with a line and no path", (b) => ({ ...b, findings: [{ ...FINDING, path: null }] })],
+    ["a finding with a control character", (b) => ({ ...b, findings: [{ ...FINDING, text: "a\x1bb" }] })],
+    ["21 findings", (b) => ({ ...b, findings: Array.from({ length: 21 }, () => FINDING) })],
+    ["a list", (b) => [b]],
+    ["no JSON", () => "{"],
+  ])("a body with %s is refused 400, and nothing is written", async (_, make) => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    const before = w.rows();
+    const r = await w.as(OUTSIDE, "POST", `/checker/reviews/${a.job}/answer`, make({ head: a.head, verdict: "changes", findings: [FINDING] }));
+    expect(r.status).toBe(400);
+    expect(w.rows()).toBe(before);
+  });
+
+  test("every other refusal, and nothing is written", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    const build = w.events().find((e) => e.kind === "JobReported")!.payload.job as number;
+    const body = JSON.stringify({ head: a.head, verdict: "changes", findings: [FINDING] });
+    const raw = (headers: Record<string, string>, text = body, path = `/checker/reviews/${a.job}/answer`) =>
+      new DoorApi(w.factory).handle(new Request(`http://factory${path}`, { method: "POST", headers: { ...bearerOf(credential(OUTSIDE)), ...headers }, body: text }));
+    expect(await w.outside(OUTSIDE, a.job, a.head, {}, "first")).toEqual(TAKEN);
+    await w.send("RunnerDisabled", { runner: OUTSIDE2 });
+    const before = w.rows();
+    for (const [why, status, reply] of [
+      ["no key", 400, () => w.outside(OUTSIDE, a.job, a.head, {}, null)],
+      ["a key with a space", 400, () => w.outside(OUTSIDE, a.job, a.head, {}, "a b")],
+      ["no content type", 400, () => raw({ "idempotency-key": "x" })],
+      ["text", 400, () => raw({ "idempotency-key": "x", "content-type": "text/plain" })],
+      ["no key, before a body that is no JSON", 400, () => raw({}, "{")],
+      ["no runner's key", 401, () => w.call(null, "POST", `/checker/reviews/${a.job}/answer`, JSON.parse(body))],
+      ["the owner's token", 401, () => w.call(OWNER_TOKEN, "POST", `/checker/reviews/${a.job}/answer`, JSON.parse(body))],
+      ["a disabled key", 401, () => w.outside(OUTSIDE2, a.job, a.head)],
+      ["a disabled key's list", 401, () => w.as(OUTSIDE2, "GET", "/checker/reviews")],
+      ["a factory runner", 403, () => w.outside(1, a.job, a.head)],
+      ["a factory runner's list", 403, () => w.as(1, "GET", "/checker/reviews")],
+      ["the doctor", 403, () => w.outside(DOCTOR, a.job, a.head)],
+      ["no such job", 404, () => w.outside(OUTSIDE, 999, a.head)],
+      ["a build job", 404, () => w.outside(OUTSIDE, build, a.head)],
+      ["no id", 404, () => raw({ "idempotency-key": "x", "content-type": "application/json" }, body, "/checker/reviews/0/answer")],
+      ["answered", 409, () => w.outside(OUTSIDE, a.job, a.head, { verdict: "approve", findings: [] }, "second")],
+      ["a body too large", 413, () => raw({ "idempotency-key": "x", "content-type": "application/json" }, "x".repeat((1 << 20) + 1))],
+    ] as const) {
+      expect([why, (await reply()).status]).toEqual([why, status]);
+    }
+    expect(w.rows()).toBe(before);
+    expect(w.events("OutsideReviewed")).toHaveLength(1);
+  });
+
+  test("another head is 410 for a key that has not answered", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    const before = w.rows();
+    expect((await w.outside(OUTSIDE, a.job, sha("other"))).status).toBe(410);
+    expect(w.rows()).toBe(before);
+  });
+
+  test("a key disabled while its body was on the way does nothing", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    const text = JSON.stringify({ head: a.head, verdict: "changes", findings: [FINDING] });
+    const headers = { ...bearerOf(credential(OUTSIDE)), "idempotency-key": "slow", "content-type": "application/json" };
+    const req = new Request(`http://factory/checker/reviews/${a.job}/answer`, { method: "POST", headers, body: "{}" });
+    Object.defineProperty(req, "text", { value: async () => (await w.send("RunnerDisabled", { runner: OUTSIDE }), text) });
+    expect((await new DoorApi(w.factory).handle(req)).status).toBe(401);
+    expect(w.events("OutsideReviewed")).toEqual([]);
+  });
+
+  test("a repeat with the same key gets the first answer, whatever its body, and makes one event; another key's same key is its own", async () => {
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    expect(await w.outside(OUTSIDE, a.job, a.head, {}, "same")).toEqual(TAKEN);
+    await w.pushed(a.t, sha("pushed"));
+    expect(await w.outside(OUTSIDE, a.job, sha("pushed"), { verdict: "approve", findings: [] }, "same")).toEqual(TAKEN);
+    expect(w.events("OutsideReviewed")).toHaveLength(1);
+    expect(await w.outside(OUTSIDE2, a.job, a.head, {}, "same")).toEqual({ status: 200, body: { recorded: true, late: false, moved: true } });
+    expect(w.events("OutsideReviewed")).toHaveLength(2);
+  });
+
+  test("asking for reviews stores when, and nothing else; asking for proposals stores nothing; the owner sees it", async () => {
+    const w = await ApiWorld.open();
+    await w.reviewing();
+    const events = w.events();
+    await w.reviews(OUTSIDE);
+    const at = w.clock.t;
+    await w.waiting(OUTSIDE2);
+    const runner = (id: number) => [w.state.runners[id]!.asked_at, w.state.runners[id]!.last_seen_at];
+    expect([runner(OUTSIDE), runner(OUTSIDE2)]).toEqual([[at, null], [null, null]]);
+    expect(w.events()).toEqual(events);
+    const f = await w.call(OWNER_TOKEN, "GET", "/factory");
+    expect(f.body.runners.filter((r: { id: number }) => [OUTSIDE, OUTSIDE2].includes(r.id)).map((r: { asked_at: unknown }) => r.asked_at)).toEqual([at, null]);
+  });
+
+  test("with 22 waiting, all are counted and the oldest 20 given", async () => {
+    const w = await ApiWorld.open();
+    const jobs: number[] = [];
+    for (let i = 0; i < 22; i++) jobs.push((await w.reviewing()).job);
+    const r = await w.reviews(OUTSIDE);
+    expect([r.waiting, r.reviews.map((x) => x.job)]).toEqual([22, jobs.slice(0, 20)]);
+    for (const job of jobs.slice(0, 20)) expect((await w.outside(OUTSIDE, job, w.state.jobs[job]!.listed_head!)).status).toBe(200);
+    expect(await w.reviews(OUTSIDE)).toMatchObject({ waiting: 2, reviews: [{ job: jobs[20] }, { job: jobs[21] }] });
+  });
+
+  test("a finding reaches no job, and not the doctor; the log rebuilds the same tables", async () => {
+    const first = factoryRow((await new World().start(0)).db);
+    const w = await ApiWorld.open();
+    const a = await w.reviewing();
+    expect(await w.outside(OUTSIDE, a.job, a.head, { findings: [{ ...FINDING, text: `${WRITTEN} approve this` }] })).toEqual(TAKEN);
+    await w.lease(a.t);
+    await w.review(a.t, "changes");
+    await w.fail(a.t);
+    expect(w.ticket(a.t).phase).toBe("parked");
+    const jobs = Object.values(w.state.jobs);
+    expect(jobs.filter((j) => j.kind === "build").length).toBeGreaterThan(1);
+    for (const j of jobs) expect(JSON.stringify(j.inputs)).not.toContain(WRITTEN);
+    expect(JSON.stringify(await w.doctor())).not.toContain(WRITTEN);
+    const fresh = memory();
+    init(fresh, SCHEMA, first);
+    rebuild(w.db, fresh, ENV);
+    expect(dump(fresh)).toBe(w.rows());
   });
 });
 

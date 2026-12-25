@@ -13,6 +13,16 @@ export const json = (status: number, body: unknown): Response =>
 
 export const noContent = (): Response => new Response(null, { status: 204 });
 
+// The request's Idempotency-Key, or the 400 that refuses it.
+export function idempotencyKey(req: Request): string | Response {
+  const key = req.headers.get("idempotency-key");
+  return key === null || !/^[\x21-\x7e]{1,200}$/.test(key) ? json(400, { error: "Idempotency-Key: 1 to 200 printable characters" }) : key;
+}
+
+// The 400 that refuses a content type other than JSON, or null.
+export const jsonType = (req: Request): Response | null =>
+  /^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "") ? null : json(400, { error: "content-type: application/json" });
+
 // The body as a JSON object, or the answer that refuses it.
 export async function objectBody(req: Request): Promise<Record<string, unknown> | Response> {
   const raw = await req.text();
