@@ -77,6 +77,13 @@ describe("server/github/codeowners", () => {
       "factory.deploy.json",
       "wrangler.toml",
       "wrangler.health.toml",
+      "server/schema.sql",
+      "package.json",
+      "package-lock.json",
+      "tsconfig.json",
+      "vitest.conformance.config.ts",
+      "vitest.config.ts",
+      "vite.config.ts",
       "CLAUDE.md",
       "server/CLAUDE.md",
       "DESIGN.md",
@@ -84,6 +91,16 @@ describe("server/github/codeowners", () => {
       "runner/check-prompt.ts",
     ];
     for (const path of owned) expect(ownersForFile(rules, path), path).toEqual(["@YangLeoZhao"]);
-    for (const path of ["README.md", "server/do.ts", "runner/job.ts", "runner/check.ts"]) expect(ownersForFile(rules, path), path).toEqual([]);
+    const unowned = [
+      "README.md",
+      "server/do.ts",
+      "server/migrations.ts",
+      "server/package.json",
+      "server/vitest.config.ts",
+      "runner/job.ts",
+      "runner/check.ts",
+    ];
+    for (const path of unowned) expect(ownersForFile(rules, path), path).toEqual([]);
+    for (const rule of rules) expect(owned.some((path) => rule.match(path)), rule.pattern).toBe(true);
   });
 });
