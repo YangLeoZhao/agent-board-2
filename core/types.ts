@@ -349,11 +349,12 @@ export interface RunnerRow {
 }
 
 // A ticket's lane names who builds it; a runner's capabilities are `review` and `build:<lane>` (#337).
-// A key may instead hold `propose` or `check` alone (#406): it takes no job (`mixedCan`, `takesJobs` in step.ts).
+// A key may instead hold `propose` or `check` alone (#406), or `review:instinct`, the seat outside (T204):
+// it takes no job (`mixedCan`, `takesJobs` in step.ts). `review` is the seat `claude`.
 export type Lane = string;
 export type Capability = string;
 export const LANE = /^[a-z][a-z0-9-]{0,31}$/;
-export const CAPABILITY = /^(review|propose|check|build:[a-z][a-z0-9-]{0,31})$/;
+export const CAPABILITY = /^(review|review:instinct|propose|check|build:[a-z][a-z0-9-]{0,31})$/;
 export const DEFAULT_LANE: Lane = "factory";
 export const DEFAULT_CAN: readonly Capability[] = ["build:factory", "review"];
 
@@ -453,6 +454,7 @@ export interface EventPayloads {
   RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
   DoorSet: { open: boolean };
+  SeatsSet: { seats: Seat[] }; // one of NEEDS (core/ticket.ts), in its order
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
   FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then };
   FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
@@ -491,6 +493,7 @@ export interface EventPayloads {
     previous: { last_seq: Seq; tickets: number };
     next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number; proposal?: ProposalId }; // absent: 1 (before #406)
     runners: (Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since"> & { can?: Capability[] })[];
+    seats?: Seat[]; // the old history's required seats; absent: ["claude"] (before T204)
   };
 }
 
@@ -502,7 +505,7 @@ export const EVENT_KINDS = [
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
   "InvariantViolated", "HistoryStarted",
-  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed",
+  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed", "SeatsSet",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 

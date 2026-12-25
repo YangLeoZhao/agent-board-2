@@ -1,4 +1,5 @@
-// step on seeded random sequences of events, 100,000 in all. For every action
+// step on seeded random sequences of events, 100,000 in all with the seat claude alone, and 20,000 more that start
+// with both seats required and also send SeatsSet (T204). For every action
 // step applies:
 // - commuting: the reducer is enabled on the abstract state before, and the
 //   abstract state after is the reducer's result. No abstract field changes
@@ -23,12 +24,14 @@ import type { EffectKind, JobRow, TicketId, TicketRow, Ts } from "./types.ts";
 
 const SEEDS = 100;
 const EVENTS = 1000;
+const SEEDS_2 = 20; // the second, shorter run, with two seats
 
 // ---------------------------------------------------------------- the checks
 
-type Abs = Omit<T.TicketState, "halted">;
+// `halted` and `need` are the factory's, not the ticket's: each changes for every ticket in one action on one of them.
+type Abs = Omit<T.TicketState, "halted" | "need">;
 const strip = (s: T.TicketState): Abs => {
-  const { halted: _, ...rest } = s;
+  const { halted: _, need: __, ...rest } = s;
   return rest;
 };
 const absOf = (st: State, t: TicketRow): Abs => strip(abstract(t, st.factory, t.job_id === null ? null : st.jobs[t.job_id]!));
@@ -46,6 +49,9 @@ function checkCommuting(before: State, r: StepResult): void {
   const jobs = new Map(Object.values(before.jobs).map((j) => [j.id, leaseOf(j)]));
   let halted = before.factory.halted;
   let next = before.factory.next_token;
+  // Every job made in the event starts as Lease's Init: a review asks each seat at once, and the trace has only the ticket's own.
+  const INIT = { st: "queued", gen: 0, tok: 0, holder: null } as const;
+  for (const j of Object.values(r.state.jobs)) if (before.jobs[j.id] === undefined) jobs.set(j.id, INIT);
   for (const a of r.trace) {
     if (a.spec === "Ticket") {
       const s0 = a.ticket === null ? factoryAbstract(a.before.factory) : abstract(a.before.ticket!, a.before.factory, a.before.job);
@@ -63,9 +69,8 @@ function checkCommuting(before: State, r: StepResult): void {
       if (!isDeepStrictEqual(got, s1)) fail(`${a.action}: the state after is not the reducer's`, { want: s1, got });
       halted = got.halted;
       if (a.ticket !== null) known.set(a.ticket, strip(got));
-      if (a.after.job !== null && !jobs.has(a.after.job.id)) {
-        if (!isDeepStrictEqual(leaseOf(a.after.job), { st: "queued", gen: 0, tok: 0, holder: null })) fail("a new job is not Lease's Init", a.after.job);
-        jobs.set(a.after.job.id, leaseOf(a.after.job));
+      if (a.after.job !== null && before.jobs[a.after.job.id] === undefined && !isDeepStrictEqual(leaseOf(a.after.job), jobs.get(a.after.job.id))) {
+        fail("a new job is not Lease's Init", a.after.job);
       }
     } else if (a.spec === "Lease") {
       const j0 = a.before.job!;
@@ -88,8 +93,7 @@ function checkCommuting(before: State, r: StepResult): void {
     if (k === undefined && born.includes(t.id)) {
       const { max_work, max_env } = end.config.budgets;
       if (!isDeepStrictEqual(absOf(end, t), strip(T.Born(max_work, max_env, before.factory.halted)!))) fail(`T${t.id} was born in a state other than Born`, t);
-      if (!isDeepStrictEqual(leaseOf(end.jobs[t.job_id!]!), { st: "queued", gen: 0, tok: 0, holder: null })) fail("a new job is not Lease's Init", t);
-      jobs.set(t.job_id!, leaseOf(end.jobs[t.job_id!]!));
+      if (!isDeepStrictEqual(leaseOf(end.jobs[t.job_id!]!), INIT)) fail("a new job is not Lease's Init", t);
     } else if (k === undefined) {
       if (!isDeepStrictEqual(absOf(end, t), strip(T.Init(0, 0)))) fail(`T${t.id} was created in a state other than Init`, t);
     } else if (!isDeepStrictEqual(absOf(end, t), k)) fail(`T${t.id}: the end state is not the actions' composition`, { k, end: absOf(end, t), actions: r.actions });
@@ -235,7 +239,9 @@ function checkRows(r: StepResult): void {
     if (j.state === "queued" || j.state === "leased") live.set(j.ticket_id, (live.get(j.ticket_id) ?? 0) + 1);
     if (j.state === "leased") held.set(j.runner_id!, (held.get(j.runner_id!) ?? 0) + 1);
   }
-  if ([...live.values(), ...held.values()].some((n) => n > 1)) fail("two live jobs for a ticket, or two leases for a runner", { live: [...live], held: [...held] });
+  // A ticket in review has a live job for each seat it asked; any other, one at most.
+  const most = (t: TicketId) => Math.max(1, s.tickets[t]!.rev_open.length);
+  if ([...live].some(([t, n]) => n > most(t)) || [...held.values()].some((n) => n > 1)) fail("more live jobs for a ticket than its seats, or two leases for a runner", { live: [...live], held: [...held] });
   if (f.halted && r.effects.some((e) => ["MergePr", "UpdateBranch", "RerunCi"].includes(e.kind))) fail("NoHaltBreach", r.effects);
 }
 
@@ -273,47 +279,67 @@ const DOOR_ACTIONS = [
   "Propose", "ApproveFix", "Drop", "AfterFix",
 ].map((a) => `Door.${a}`);
 
+interface Tally {
+  readonly seen: Map<string, number>;
+  readonly ends: Set<string>; // how proposals ended
+  rejected: number;
+  merged: number;
+  outside: number;
+}
+
+// `seeds` runs of `count` events each from `start`, every check on every event.
+function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0 };
+  const { seen, ends } = tally;
+  for (let seed = 1; seed <= seeds; seed++) {
+    const g = prng(seed);
+    const run = new Run(start());
+    const effectKinds = new Map<number, EffectKind>();
+    let n = 0;
+    const fresh = () => String(seed * 1_000_000 + ++n);
+    for (let i = 0; i < count; i++) {
+      const before = run.state;
+      const was = run.ts;
+      try {
+        for (const send of events(run, g, effectKinds, fresh, seats)) send();
+        if (i % 10 === 9 && checkOutside(run)) tally.outside++;
+        const r = run.last!;
+        if (r.rejected !== null) {
+          tally.rejected++;
+          if (run.state !== before) fail("a rejected event changed the state", r.rejected);
+          checkOwed(before, run);
+          continue;
+        }
+        for (const e of r.effects) effectKinds.set(e.id, e.kind);
+        for (const a of r.actions) seen.set(a, (seen.get(a) ?? 0) + 1);
+        checkCommuting(before, r);
+        checkQueue(before, r);
+        checkBudgetEnv(before, r);
+        checkDoor(before, r, was, run.ts);
+        for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
+        checkRows(r);
+      } catch (err) {
+        throw new Error(`seed ${seed}, event ${i}: ${(err as Error).message}`);
+      }
+    }
+    tally.merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
+  }
+  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}`);
+  return tally;
+}
+
+// Both seats required, and a key for the seat outside, so that SeatsSet may turn it on again. That key is never
+// leased a job, and no outside answer exists yet: only the setting lets a ticket that waits for it go on.
+function withBothSeats(): State {
+  const s = withDoctor(initial(3));
+  const id = s.next.runner;
+  const key = { ...s.runners[1]!, id, name: `r${id}`, token_hash: "i".repeat(64), can: ["review:instinct"] };
+  return { ...s, factory: { ...s.factory, seats: ["claude", "instinct"] }, runners: { ...s.runners, [id]: key }, next: { ...s.next, runner: id + 1 } };
+}
+
 describe("step on random events", () => {
   test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env, the door`, () => {
-    const seen = new Map<string, number>();
-    const ends = new Set<string>(); // how proposals ended
-    let rejected = 0;
-    let merged = 0;
-    let outside = 0;
-    for (let seed = 1; seed <= SEEDS; seed++) {
-      const g = prng(seed);
-      const run = new Run(withDoctor(initial(3)));
-      const effectKinds = new Map<number, EffectKind>();
-      let n = 0;
-      const fresh = () => String(seed * 1_000_000 + ++n);
-      for (let i = 0; i < EVENTS; i++) {
-        const before = run.state;
-        const was = run.ts;
-        try {
-          for (const send of events(run, g, effectKinds, fresh)) send();
-          if (i % 10 === 9 && checkOutside(run)) outside++;
-          const r = run.last!;
-          if (r.rejected !== null) {
-            rejected++;
-            if (run.state !== before) fail("a rejected event changed the state", r.rejected);
-            checkOwed(before, run);
-            continue;
-          }
-          for (const e of r.effects) effectKinds.set(e.id, e.kind);
-          for (const a of r.actions) seen.set(a, (seen.get(a) ?? 0) + 1);
-          checkCommuting(before, r);
-          checkQueue(before, r);
-          checkBudgetEnv(before, r);
-          checkDoor(before, r, was, run.ts);
-          for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
-          checkRows(r);
-        } catch (err) {
-          throw new Error(`seed ${seed}, event ${i}: ${(err as Error).message}`);
-        }
-      }
-      merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
-    }
-    console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${rejected}, tickets merged: ${merged}, outside answers: ${outside}`);
+    const { seen, ends, outside } = runs(SEEDS, EVENTS, () => withDoctor(initial(3)), false);
     const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS, ...DOOR_ACTIONS].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
     expect(outside).toBeGreaterThan(1_000);
@@ -322,4 +348,12 @@ describe("step on random events", () => {
       expect(over.filter((x) => !ends.has(`${then} ${x}`))).toEqual([]);
     }
   }, 120_000);
+
+  test(`${SEEDS_2 * EVENTS} events with both seats and SeatsSet (T204): the same checks`, () => {
+    const { seen, merged } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+    // What the seats move: a setting, a review alone or beside another, its job cancelled, and merges past it.
+    const missing = ["SetSeats", "ReviewMoved", "NeedReview", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "Cancel", "SlotGrant", "MergeOk"].filter((a) => !seen.has(a));
+    expect(missing).toEqual([]);
+    expect(merged).toBeGreaterThan(0);
+  }, 60_000);
 });

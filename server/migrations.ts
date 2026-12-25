@@ -179,6 +179,14 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER jobs_seat_update BEFORE UPDATE OF seat ON jobs WHEN NEW.seat IS NOT NULL AND NEW.seat NOT IN ('claude', 'instinct') BEGIN SELECT RAISE(ABORT, 'invalid jobs.seat'); END",
     ],
   },
+  {
+    version: 14,
+    description: "the SeatsSet event kind: the owner says which review seats are required (T204)",
+    statements: [
+      "DROP TRIGGER events_kind_insert",
+      "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

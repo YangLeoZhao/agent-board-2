@@ -108,8 +108,10 @@ export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind" | "s
   return r.can.includes(needs(job, t));
 }
 
-// `propose` and `check` each stand alone in a key (#406): a key that opens a door can do nothing else.
-export const mixedCan = (can: readonly Capability[]): boolean => can.length > 1 && can.some((c) => c === "propose" || c === "check");
+// `propose` and `check` each stand alone in a key (#406): a key that opens a door can do nothing else. So does
+// `review:instinct`, the key that answers for the seat outside (T204).
+const ALONE: ReadonlySet<Capability> = new Set(["propose", "check", "review:instinct"]);
+export const mixedCan = (can: readonly Capability[]): boolean => can.length > 1 && can.some((c) => ALONE.has(c));
 // Whether a key may lease any job at all. scripts/deploy/deploy.sh waits only for these (`takes_jobs`).
 export const takesJobs = (r: Pick<RunnerRow, "can">): boolean => r.can.some((c) => c === "review" || c.startsWith("build:"));
 
@@ -403,6 +405,18 @@ export function fixRefusal(v: DoorView, p: Pick<EventPayloads["FixProposed"], "p
   return !shut && v.tickets[p.parent]!.phase_seq !== p.park ? "not-parked" : why;
 }
 
+// Why the owner's setting of the required seats is refused, or null: `step`'s own guard, and the reason to give the owner.
+// `already`: that is the setting now. `merging`: a merge call is out, and the setting waits for its answer, as an edit
+// and a stop do. `no-key`: a seat outside would become required, and no enabled key may answer for it.
+export type SeatsRefusal = "already" | "merging" | "no-key";
+export function seatsRefusal(v: Pick<State, "factory" | "tickets" | "runners">, seats: readonly T.Seat[]): SeatsRefusal | null {
+  if (seats.join() === v.factory.seats.join()) return "already";
+  if (Object.values(v.tickets).some((t) => t.phase === "merging")) return "merging";
+  const keyed = (r: T.Seat) => Object.values(v.runners).some((k) => k.enabled && k.can.includes(`review:${r}`));
+  if (seats.some((r) => T.OUTSIDE.includes(r) && !v.factory.seats.includes(r) && !keyed(r))) return "no-key";
+  return null;
+}
+
 // Whether the one thing between a proposal and its next step is a systemic fault or a shut door: the step would
 // start work, or act on its parent, if the machine might start anything now. A person is told (#406).
 export function stepHeld(v: DoorView, proposal: ProposalId, ts: Ts): boolean {
@@ -423,6 +437,7 @@ class Rejected extends Error {
 }
 
 const REST_PHASES = new Set(["idle", "hold", "parked", "owner", "merged"]);
+const WORKING = new Set(["build", "ci", "review", "owner", "queued", "merge"]); // the phases SeatsSet acts on
 const UNOBSERVED = new Set(["idle", "hold", "parked", "merged"]);
 const SWEEP_ACTIVE = new Set(["ci", "queued", "merge", "merging", "owner"]);
 
@@ -547,6 +562,7 @@ class Ctx {
     const s1 = callTicket(action, abstract(t0, this.factory, job0), args);
     if (s1 === null) return false;
     this.halt(s1.halted, "baseline");
+    if (s1.need.join() !== this.factory.seats.join()) this.factory = { ...this.factory, seats: s1.need }; // SetSeats: the factory's one setting
     let t = writeBack(t0, s1);
     t = this.concrete(action, t0, t, s1, args, x);
     t = this.normalize(action, t0, t);
@@ -1019,6 +1035,9 @@ const HASH = /^[0-9a-f]{64}$/;
 const validCan = (can: unknown): can is string[] =>
   Array.isArray(can) && can.length > 0 && can.every((x) => typeof x === "string" && CAPABILITY.test(x)) && new Set(can).size === can.length && !mixedCan(can);
 
+// A set of seats as an event names it: one of NEEDS, in its order, or undefined.
+const seatSet = (v: unknown): readonly T.Seat[] | undefined => T.NEEDS.find((n) => JSON.stringify(n) === JSON.stringify(v));
+
 // A finding names a file the diff touches, and a line it adds unless it is about the whole file.
 const inDiff = (diff: readonly ChangedFile[] | null) => (f: Finding): boolean =>
   diff !== null && diff.some((d) => d.path === f.path && (f.line === null || d.lines.includes(f.line)));
@@ -1190,8 +1209,11 @@ function apply(c: Ctx): void {
       need(e.seq === 1 && Object.values(next).every(pos), "invalid");
       need(runners.every((r, i) => pos(r.id) && HASH.test(r.token_hash) && (r.can === undefined || validCan(r.can)) &&
         runners.findIndex((q) => q.id === r.id || q.name === r.name || q.token_hash === r.token_hash) === i), "invalid");
+      // The seats the old history required: a fresh start switches no required reviewer off.
+      const seats = e.payload.seats === undefined ? T.NEEDS[0]! : seatSet(e.payload.seats);
+      need(seats !== undefined, "invalid");
       for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN], asked_at: null };
-      c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token) };
+      c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token), seats };
       // It starts halted: the owner resumes it once the new code is deployed.
       if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));
       return;
@@ -1221,6 +1243,23 @@ function apply(c: Ctx): void {
       need(typeof e.payload.open === "boolean", "invalid");
       need(c.doorAction(e.payload.open ? "Reopen" : "Close", null, []) !== null);
       return;
+    // The owner's setting of the seats required (T204): each working ticket takes it, in the order of ids. Its guard
+    // compares with the one shared setting, so each sees the factory as it was; then the factory takes it once more,
+    // for a factory with no such ticket.
+    case "SeatsSet": {
+      need(e.actor.startsWith("owner:"), "invalid");
+      const seats = seatSet(e.payload.seats);
+      need(seats !== undefined, "invalid");
+      need(seatsRefusal(c, seats) === null);
+      const was = c.factory.seats;
+      for (const t of Object.values(c.tickets).filter((x) => WORKING.has(x.phase)).sort((a, b) => a.id - b.id)) {
+        c.factory = { ...c.factory, seats: was };
+        if (!c.ticketAction(t.id, "SetSeats", [seats])) throw new Error(`SeatsSet: SetSeats is not enabled on T${t.id}`);
+      }
+      c.factory = { ...c.factory, seats };
+      settleAll(c);
+      break;
+    }
     case "FixProposed": {
       const { runner, parent, park, title, body, then } = e.payload;
       need(e.actor === `runner:${runner}`, "invalid");

@@ -3,6 +3,7 @@
 import { DAY_MS, LIMIT_MS, WINDOW_MS } from "../door.ts";
 import type { EffectKind, JobRow, Observation, TicketRow } from "../types.ts";
 import { healable } from "../step.ts";
+import { NEEDS } from "../ticket.ts";
 import { type Run, fp, reading, sha } from "./fixture.ts";
 
 // mulberry32
@@ -31,7 +32,8 @@ export type Rng = ReturnType<typeof prng>;
 
 // ---------------------------------------------------------------- the event generator
 
-export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, fresh: () => string): (() => void)[] {
+// `seats`: the owner also sets the seats required (T204). A run without it draws what it drew before.
+export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, fresh: () => string, seats = false): (() => void)[] {
   const s = run.state;
   const out: [number, () => void][] = [];
   const tickets = Object.values(s.tickets);
@@ -115,6 +117,7 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
   out.push([0.05, () => run.send("FaultRaised", { class: "stuck", subject: `T${1 + g.int(3)}`, detail: {} })]);
   out.push([0.05, () => run.send("FaultResolved", { fault: 1 + g.int(3) })]);
   out.push([0.05, () => run.send("FaultAcked", { fault: 1 + g.int(3) })]);
+  if (seats) out.push([0.4, () => run.send("SeatsSet", { seats: [...g.pick(NEEDS)] })]);
   return [g.weighted(out)];
 }
 

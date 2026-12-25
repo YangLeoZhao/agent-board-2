@@ -2,10 +2,10 @@
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { abstract, needs, ownerRefusal, openLanes, specHash, step, waitingOn, type State } from "./step.ts";
+import { abstract, mixedCan, needs, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha } from "./test/fixture.ts";
-import type { Observation, TicketId } from "./types.ts";
+import type { Actor, Observation, TicketId } from "./types.ts";
 
 const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
 
@@ -1746,5 +1746,208 @@ describe("two seats", () => {
     expect([needs(of("claude"), run.ticket(t)), needs(of("instinct"), run.ticket(t))]).toEqual(["review", "review:instinct"]);
     expect(run.send("Stopped", { ticket: t }).actions).toEqual(["Stop", "Cancel", "Cancel"]);
     expect(run.ticket(t)).toMatchObject({ phase: "hold", job_id: null, rev_open: [] });
+  });
+});
+
+describe("the owner sets the seats required (T204)", () => {
+  const both = ["claude", "instinct"] as const;
+  const hash = (n: number) => String(n).repeat(64);
+  // The key that answers for the seat outside.
+  function keyed(run: Run): number {
+    expect(run.send("RunnerRegistered", { name: "instinct", token_hash: hash(7), can: ["review:instinct"] }).rejected).toBeNull();
+    return run.state.next.runner - 1;
+  }
+  const set = (run: Run, seats: readonly string[]) => run.send("SeatsSet", { seats: seats as T.Seat[] });
+  const jobsOf = (run: Run, t: TicketId, seat: string) => Object.values(run.state.jobs).filter((j) => j.ticket_id === t && j.seat === seat);
+  const live = (run: Run, t: TicketId) => Object.values(run.state.jobs).filter((j) => j.ticket_id === t && (j.state === "queued" || j.state === "leased"));
+  function withBoth() {
+    const s = initial();
+    return new Run({ ...s, factory: { ...s.factory, seats: both } });
+  }
+
+  test("instinct turned on: a ticket in each of build, ci, review, owner, queued and merge waits for its approval", () => {
+    const run = new Run();
+    const key = keyed(run);
+    const [b, c, r, o, q, m] = [1, 2, 3, 4, 5, 6].map((i) => run.create(`T${i}`)) as [TicketId, TicketId, TicketId, TicketId, TicketId, TicketId];
+    for (const t of [m, q]) {
+      run.toReview(t);
+      run.lease(t);
+      run.review(t, "approve");
+    }
+    run.approve(o);
+    run.lease(o);
+    run.push(o, sha("o"), { owner_lane: true });
+    run.ci(o, "pass", [4]);
+    run.lease(o);
+    run.review(o, "approve");
+    run.toReview(r);
+    run.approve(c);
+    run.lease(c);
+    run.push(c, sha("c"));
+    run.approve(b);
+    expect([b, c, r, o, q, m].map((t) => run.ticket(t!).phase)).toEqual(["build", "ci", "review", "owner", "queued", "merge"]);
+    const claude = run.jobOf(r);
+
+    const res = set(run, both);
+    expect(res.rejected).toBeNull();
+    expect(res.actions).toEqual(["SetSeats", "SetSeats", "SetSeats", "SetSeats", "SetSeats", "SetSeats", "NeedReview", "NeedReview"]);
+    expect(run.state.factory.seats).toEqual(both);
+    expect(kinds(res)).not.toContain("MergePr");
+    // The one in review is asked again at once, for the new seat; its own job goes on.
+    expect(run.ticket(r)).toMatchObject({ phase: "review", rev_open: both, rev_fresh: both, job_id: claude.id });
+    expect(jobsOf(run, r, "instinct")).toMatchObject([{ state: "queued", created_seq: run.seq }]);
+    expect(run.job(claude.id)).toEqual(claude);
+    // The first in line goes back for that review alone, and gives up the slot; so does the one behind it.
+    for (const t of [m, q]) {
+      expect(run.ticket(t!)).toMatchObject({ phase: "review", slot: false, rev_yes: ["claude"], rev_open: ["instinct"] });
+      expect(live(run, t!).map((j) => j.seat)).toEqual(["instinct"]);
+    }
+    expect([b, c, o].map((t) => run.ticket(t!).phase)).toEqual(["build", "ci", "owner"]);
+
+    // The others meet the new seat when they come to a review.
+    const approval = { state: "approved" as const, id: "1", present: "1", on_head: true };
+    expect(run.send("PrObserved", run.read(o, { owner_review: approval })).actions).toEqual(["OwnerApprove", "FromOwner", "NeedReview"]);
+    expect(run.ticket(o)).toMatchObject({ phase: "review", rev_open: ["instinct"] });
+    expect(run.ci(c, "pass", [2]).actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(c)).toMatchObject({ phase: "review", rev_open: both });
+    run.lease(b);
+    run.push(b, sha("b"));
+    run.ci(b, "pass", [1]);
+    expect(run.ticket(b)).toMatchObject({ phase: "review", rev_open: both });
+    expect(Object.values(run.state.tickets).filter((t) => t.phase === "merging" || t.phase === "merged")).toEqual([]);
+
+    // The seat's approval is what lets one go on.
+    run.lease(m, key);
+    expect(run.review(m, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(m)).toMatchObject({ phase: "merge", rev_yes: both });
+    expect(run.send("PrObserved", run.read(m)).actions).toEqual(["RequestMerge"]);
+  });
+
+  test("turned off while a ticket waits only for it: the ticket is in line in the same event, and the job is cancelled", () => {
+    const run = withBoth();
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    const [job] = jobsOf(run, t, "instinct");
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_open: ["instinct"], job_id: job!.id });
+    const res = set(run, ["claude"]);
+    expect(res.actions).toEqual(["SetSeats", "Cancel", "SlotGrant"]);
+    expect(run.state.factory.seats).toEqual(["claude"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", slot: true, rev_open: [], rev_yes: ["claude"], job_id: null });
+    expect(run.job(job!.id)).toMatchObject({ state: "parked", park_reason: "cancelled", settled_seq: run.seq });
+  });
+
+  test("turned off while Claude's review also runs: that one goes on", () => {
+    const run = withBoth();
+    const t = run.create();
+    run.toReview(t);
+    const token = run.lease(t);
+    const claude = run.jobOf(t);
+    const [instinct] = jobsOf(run, t, "instinct");
+    expect(set(run, ["claude"]).actions).toEqual(["SetSeats", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_open: ["claude"], rev_fresh: ["claude"], job_id: claude.id });
+    expect(run.job(claude.id)).toMatchObject({ state: "leased", token });
+    expect(run.job(instinct!.id)).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+  });
+
+  test("instinct alone: Claude's job is cancelled, the seat outside is asked, and its approval is enough", () => {
+    const run = new Run();
+    const key = keyed(run);
+    const t = run.create();
+    run.toReview(t);
+    const claude = run.jobOf(t);
+    expect(set(run, ["instinct"]).actions).toEqual(["SetSeats", "Cancel"]);
+    expect(run.state.factory.seats).toEqual(["instinct"]);
+    expect(run.job(claude.id)).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_open: ["instinct"], rev_fresh: ["instinct"] });
+    expect(run.jobOf(t)).toMatchObject({ seat: "instinct", state: "queued" });
+    run.lease(t, key);
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["instinct"] });
+  });
+
+  test("each refusal, with its reason", () => {
+    const run = new Run();
+    const refused = (seats: unknown, actor: Actor = "owner:leo") => run.send("SeatsSet", { seats: seats as T.Seat[] }, null, actor).rejected;
+    expect(refused(both, "runner:1")).toBe("invalid");
+    expect(refused(both, "server")).toBe("invalid");
+    for (const seats of [["instinct", "claude"], [], ["claude", "claude"], ["bogus"], "claude", null, undefined]) expect(refused(seats)).toBe("invalid");
+
+    expect(refused(["claude"])).toBe("not-enabled");
+    expect(seatsRefusal(run.state, ["claude"])).toBe("already");
+    for (const seats of [both, ["instinct"] as const]) {
+      expect(refused(seats)).toBe("not-enabled");
+      expect(seatsRefusal(run.state, seats)).toBe("no-key");
+    }
+    // A disabled key answers for nothing.
+    const key = keyed(run);
+    expect(run.send("RunnerDisabled", { runner: key }).rejected).toBeNull();
+    expect(seatsRefusal(run.state, both)).toBe("no-key");
+    keyed2(run);
+    expect(seatsRefusal(run.state, both)).toBeNull();
+
+    // A merge call is out: the setting waits for its answer.
+    const t = run.create();
+    run.toReview(t);
+    run.lease(t);
+    run.review(t, "approve");
+    run.send("PrObserved", run.read(t));
+    expect(run.ticket(t).phase).toBe("merging");
+    expect(refused(both)).toBe("not-enabled");
+    expect(seatsRefusal(run.state, both)).toBe("merging");
+    expect(run.send("MergeAnswered", { ticket: t, outcome: "merged", merge_sha: sha("merged"), observation: null }).rejected).toBeNull();
+    expect(refused(both)).toBeNull();
+    expect(run.state.factory.seats).toEqual(both);
+  });
+  function keyed2(run: Run): void {
+    expect(run.send("RunnerRegistered", { name: "instinct-2", token_hash: hash(8), can: ["review:instinct"] }).rejected).toBeNull();
+  }
+
+  test("a halted factory takes the setting, and so does one with no ticket at work", () => {
+    const idle = new Run();
+    keyed(idle);
+    const res = set(idle, both);
+    expect(res).toMatchObject({ rejected: null, actions: [] });
+    expect(idle.state.factory.seats).toEqual(both);
+
+    const run = new Run();
+    keyed(run);
+    const t = run.create();
+    run.toReview(t);
+    run.send("Halted", { reason: "owner", note: null });
+    expect(set(run, both).actions).toEqual(["SetSeats"]);
+    expect(run.state.factory).toMatchObject({ seats: both, halted: true, halt_reason: "owner" });
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_open: both });
+  });
+
+  test("review:instinct stands alone in a key and takes no job; review is still the seat claude", () => {
+    const run = new Run();
+    for (const can of [["review:instinct", "review"], ["review:instinct", "build:factory"], ["review:instinct", "check"], ["review:claude"], ["review:other"]])
+      expect(run.send("RunnerRegistered", { name: "x", token_hash: hash(3), can }).rejected).toBe("invalid");
+    expect(mixedCan(["review:instinct"])).toBe(false);
+    expect(takesJobs({ can: ["review:instinct"] })).toBe(false);
+    expect(takesJobs({ can: ["review"] })).toBe(true);
+    keyed(run);
+    expect(needs({ kind: "review", seat: "claude" }, { lane: "factory" })).toBe("review");
+  });
+
+  test("a fresh start's seats: as its event names them, absent meaning claude alone", () => {
+    const start = (seats?: unknown) => step(initial(0), {
+      seq: 1, ts: 1, actor: "owner:leo", ticket_id: null, kind: "HistoryStarted",
+      payload: {
+        archive: "a", export_prefix: "p", previous: { last_seq: 9, tickets: 0 }, next: { ticket: 1, job: 1, effect: 1, fault: 1, token: 1 }, runners: [],
+        ...(seats === undefined ? {} : { seats: seats as T.Seat[] }),
+      },
+    });
+    expect(start(both).state.factory).toMatchObject({ seats: both, halted: true });
+    expect(start(["instinct"]).state.factory.seats).toEqual(["instinct"]);
+    expect(start().state.factory.seats).toEqual(["claude"]);
+    expect(step({ ...initial(0), factory: { ...initial(0).factory, seats: both } }, {
+      seq: 1, ts: 1, actor: "owner:leo", ticket_id: null, kind: "HistoryStarted",
+      payload: { archive: "a", export_prefix: "p", previous: { last_seq: 9, tickets: 0 }, next: { ticket: 1, job: 1, effect: 1, fault: 1, token: 1 }, runners: [] },
+    }).state.factory.seats).toEqual(["claude"]);
+    for (const seats of [[], ["instinct", "claude"], "claude"]) expect(start(seats).rejected).toBe("invalid");
   });
 });
