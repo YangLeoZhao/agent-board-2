@@ -386,8 +386,14 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       }).catch((e: unknown) => {
         throw new StepFailed("model", e, outcome);
       });
+      // The session may have replaced its work directory by a link, which copyOut
+      // made here: nothing reads `out` before this, and nothing through a link.
+      if ((await lstat(out).catch(() => null))?.isDirectory() !== true) {
+        throw new StepFailed("model", Object.assign(new Error("the work directory came back as no directory"), { code: "ENOTDIR" }), outcome);
+      }
+      const { max_files, max_bytes } = inputs.limits;
       // `git.dir` still holds the tree before the session: what each changed file adds.
-      const added = await addedSizes(git.dir, before, out, await manifest(out, keepBuild));
+      const added = await addedSizes(git.dir, before, out, await manifest(out, keepBuild), max_bytes);
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
@@ -396,7 +402,6 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
         throw new StepFailed("model", "the token is in the session's output", outcome, true);
       }
       const changed = changes(before, after, added);
-      const { max_files, max_bytes } = inputs.limits;
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
       }
@@ -789,12 +794,14 @@ export function changes(before: Map<string, Entry>, after: Map<string, Entry>, a
 
 // For each path a regular file both before (in `root`) and after (in `out`),
 // the bytes its change adds: nothing if its contents are the same (its mode
-// alone changed), `addedBytes` if not.
-async function addedSizes(root: string, before: Map<string, Entry>, out: string, now: Map<string, Entry>): Promise<Map<string, number>> {
+// alone changed), `addedBytes` if not. A file that grew by more than
+// `max_bytes` is not read: it counts whole, which is over the limit anyway.
+export async function addedSizes(root: string, before: Map<string, Entry>, out: string, now: Map<string, Entry>, max_bytes: number): Promise<Map<string, number>> {
   const sizes = new Map<string, number>();
   for (const [r, e] of now) {
     const was = before.get(r);
     if (was === undefined || was.id === e.id || !regular(was) || !regular(e)) continue;
+    if (e.size - was.size > max_bytes) continue;
     sizes.set(r, hashOf(was) === hashOf(e) ? 0 : addedBytes(await readFile(join(root, r)), await readFile(join(out, r))));
   }
   return sizes;

@@ -3,7 +3,7 @@
 // runner-account.test.ts, and runner-lease.test.ts so CI shards run them side by side (#248).
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Config } from "../core/types.ts";
@@ -373,7 +373,8 @@ describe("the bytes a build's change counts", () => {
       if (pushed) {
         expect(w.result).toMatchObject({ pushed: w.head(BRANCH), failed_step: null });
       } else {
-        expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 1 files and 11 bytes\n\nappended" });
+        // Grown by more than max_bytes, the file is not read: it counts whole.
+        expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${THOUSAND.length + 11} bytes\n\nappended` });
       }
     }, T);
   }
@@ -399,6 +400,85 @@ describe("the bytes a build's change counts", () => {
     expect(w.result.failed_step).toBeNull();
     expect(commitOf(w, w.result.pushed!).parents).toEqual([head, main]);
     expect(show(w, w.result.pushed!, "src/a.ts")).toBe(`ours\n${THOUSAND}`.trimEnd());
+  }, T);
+
+  test("a file of main that comes back as a dangling link counts the link's target, never what it names", async () => {
+    const w = await world();
+    w.grant("build", { remove: ["src/a.ts"], links: { "src/a.ts": "x".repeat(20) }, result: "linked" }, { max_bytes: 10 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 1 files and 20 bytes\n\nlinked" });
+  }, T);
+
+  test("a directory of main that comes back as a link out of the tree counts as a link, its file as removed, and nothing outside is read", async () => {
+    const w = await world();
+    w.main_sha = w.commit("main", { "dir/c.txt": "main's\n" });
+    const outside = tempDir("runner-outside-");
+    const old = outsideFile(outside, "c.txt");
+    w.grant("build", { remove: ["dir"], links: { dir: outside }, result: "linked" }, { max_files: 1 });
+    await w.run();
+    expect(w.result).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 2 files and ${Buffer.byteLength(outside)} bytes\n\nlinked` });
+    expect(statSync(join(outside, "c.txt")).atimeMs).toBe(old);
+  }, T);
+});
+
+// A file outside the job, last read long ago: its access time shows whether the runner read it.
+function outsideFile(dir: string, name: string): number {
+  const file = join(dir, name);
+  writeFileSync(file, "outside the job, never read\n");
+  const old = new Date("2001-01-01T00:00:00Z");
+  utimesSync(file, old, statSync(file).mtime);
+  return old.getTime();
+}
+
+describe("a work directory that comes back as no directory", () => {
+  // The session replaces its work directory, and copyOut makes on the host what it left.
+  function replacingWork({ sandboxes: inner, config }: Local, replace: (work: string) => void): Local {
+    const sandboxes: Sandboxes = {
+      async create(): Promise<Sandbox> {
+        const s = await inner.create();
+        return {
+          work: s.work, job: s.job, path: s.path, home: s.home,
+          copyIn: (from, to, keep) => s.copyIn(from, to, keep),
+          exec: (argv, opts) => s.exec(argv, opts),
+          copyOut: (from, to, keep, max) => {
+            if (from === s.work) {
+              rmSync(from, { recursive: true });
+              replace(from);
+            }
+            return s.copyOut(from, to, keep, max);
+          },
+          destroy: () => s.destroy(),
+        };
+      },
+    };
+    return { sandboxes, config };
+  }
+
+  async function refused(w: World, replace: (work: string) => void) {
+    const grant = w.grant("build", { write: { "x.txt": "x\n" }, result: "replaced" });
+    const pulls = { findOrOpen: () => Promise.resolve(57) };
+    const r = await runJob({ ...jobDeps(w, grant, replacingWork(local(w), replace), new AbortController().signal), pulls });
+    expect(r).toMatchObject({ pushed: null, failed_step: "model", note: "model: step error (ENOTDIR)\n\nreplaced" });
+    expect(w.head(BRANCH)).toBeNull();
+    expect(w.pulls).toEqual([]);
+  }
+
+  test("a link to a directory outside the job is refused before anything reads through it [local]", async () => {
+    const w = await world();
+    const outside = tempDir("runner-outside-");
+    const old = outsideFile(outside, "secret.txt");
+    await refused(w, (work) => symlinkSync(outside, work));
+    expect(statSync(join(outside, "secret.txt")).atimeMs).toBe(old);
+  }, T);
+
+  test("a dangling link is refused [local]", async () => {
+    const w = await world();
+    await refused(w, (work) => symlinkSync(join(w.dir, "nothing-here"), work));
+  }, T);
+
+  test("a regular file is refused [local]", async () => {
+    const w = await world();
+    await refused(w, (work) => writeFileSync(work, "x\n"));
   }, T);
 });
 
