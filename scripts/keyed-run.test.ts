@@ -100,7 +100,10 @@ beforeAll(() => {
   writeFileSync(join(repo, "spec/zz-subst.tla"), "$Format:%H$\n");
   writeFileSync(join(repo, ".gitattributes"), "spec/Lease.cfg export-ignore\nspec/zz-subst.tla export-subst ident\ncore/test/zz-0.conformance.ts export-ignore\n* eol=crlf\n");
   writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
-  cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true });
+  // The running vitest writes its caches here (temp file, then rename) while we copy, and cpSync
+  // fails on a listed file that is gone (T233); the scratch repository's vitest makes its own.
+  const caches = [join(ROOT, "node_modules/.vitest-cache"), join(ROOT, "node_modules/.vite")];
+  cpSync(join(ROOT, "node_modules"), join(repo, "node_modules"), { recursive: true, verbatimSymlinks: true, filter: (src) => !caches.includes(src) });
   for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "plants"]]) execFileSync("git", args, { cwd: repo, env: ENV });
 }, 120_000);
 
