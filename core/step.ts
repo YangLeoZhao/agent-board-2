@@ -81,9 +81,9 @@ export type TicketAction =
   | "BuildPush" | "BuildNoChange" | "BuildFail" | "BuildEnvFail" | "BuildWorkflow" | "BuildLeak"
   | "ReviewApprove" | "ReviewChanges" | "ReviewEnvFail" | "ReviewLeak" | "CIDone"
   | "CiPass" | "CiRetry" | "CiBlame" | "Baseline" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview"
-  | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "MachineRetry" | "PrClosed"
+  | "ReviewMoved" | "SetSeats" | "ToOwner" | "FromOwner" | "SlotGrant" | "UpdateBranch" | "UpdateError" | "RequestMerge" | "MachineRetry" | "PrClosed"
   | "MergeOk" | "MergeRefused" | "MergeError" | "OtherPush" | "MainAdvances" | "OtherClose" | "OwnerLaneChange";
-export type TicketArg = T.Head | T.CiResult | T.UpdateOutcome;
+export type TicketArg = T.Head | T.CiResult | T.UpdateOutcome | T.Seat | readonly T.Seat[];
 export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // Logged as `Door.<action>`: Door shares names with the other two. Ripen, Expire and Systemic are not
 // here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
@@ -151,10 +151,14 @@ export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<L
 // The TicketState a row stands for. `job` is the ticket's job, if it has one.
 export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.TicketState {
   if (t.job_id !== null && job?.id !== t.job_id) throw new Error(`abstract: T${t.id} needs its job J${t.job_id}`);
+  const kind = t.job_id === null || job === null ? "none" : job.kind;
   return {
     phase: t.phase,
-    job: t.job_id === null || job === null ? "none" : job.kind,
-    jobFresh: t.job_fresh,
+    job: kind,
+    jobFresh: kind === "build" && t.job_fresh,
+    // One seat for now: its job is the ticket's, and its approval is rev_ok.
+    open: kind === "review" ? ["claude"] : [],
+    fresh: kind === "review" && t.job_fresh ? ["claude"] : [],
     approved: t.approved,
     specOk: t.approved_hash !== null && t.approved_hash === t.spec_hash,
     pr: t.pr,
@@ -163,7 +167,8 @@ export function abstract(t: TicketRow, f: FactoryRow, job: JobRow | null): T.Tic
     upToDate: t.up_to_date,
     ownerLane: t.owner_lane,
     ownerOk: t.owner_ok,
-    revOk: t.rev_ok,
+    yes: t.rev_ok ? ["claude"] : [],
+    need: ["claude"],
     revAt: t.rev_at,
     approvalNo: t.approval_no,
     pinned: t.pinned,
@@ -187,7 +192,7 @@ function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
     ...t,
     phase: s.phase,
     job_id: s.job === "none" ? null : t.job_id,
-    job_fresh: s.jobFresh,
+    job_fresh: s.jobFresh || s.fresh.length > 0,
     approved: s.approved,
     // specOk is approved_hash = spec_hash: it is made false by clearing the hash.
     approved_hash: s.specOk ? t.spec_hash : t.approved_hash === t.spec_hash ? null : t.approved_hash,
@@ -197,7 +202,7 @@ function writeBack(t: TicketRow, s: T.TicketState): TicketRow {
     up_to_date: s.upToDate,
     owner_lane: s.ownerLane,
     owner_ok: s.ownerOk,
-    rev_ok: s.revOk,
+    rev_ok: s.yes.length > 0,
     rev_at: s.revAt,
     approval_no: s.approvalNo,
     pinned: s.pinned,
@@ -215,6 +220,13 @@ export function callTicket(action: TicketAction, s: T.TicketState, args: readonl
       return T[action](s, args[0] as T.Head);
     case "CIDone":
       return T.CIDone(s, args[0] as T.CiResult);
+    case "ReviewApprove":
+    case "ReviewChanges":
+    case "ReviewEnvFail":
+    case "ReviewLeak":
+      return T[action](s, args[0] as T.Seat);
+    case "SetSeats":
+      return T.SetSeats(s, args[0] as readonly T.Seat[]);
     case "UpdateBranch":
       return T.UpdateBranch(s, args[0] as T.UpdateOutcome);
     default:
@@ -834,7 +846,7 @@ export function sweepSeconds(config: Config, t: TicketRow): number {
 // ---------------------------------------------------------------- settle and grant
 
 type Choice =
-  | "CiPass" | "CiRetry" | "CiFailTwice" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview" | "ToOwner" | "FromOwner"
+  | "CiPass" | "CiRetry" | "CiFailTwice" | "CiEnv" | "CiAgain" | "Unqueue" | "NeedReview" | "ReviewMoved" | "ToOwner" | "FromOwner"
   | "RequestMerge" | "PrClosed" | "Update";
 
 // The factory actions settle takes. CiBlame and Baseline share a guard and are
@@ -842,7 +854,7 @@ type Choice =
 // settled by GitHub's answer. SlotGrant is grant's.
 const CHOICES: readonly [Choice, (s: T.TicketState) => T.TicketState | null][] = [
   ["CiPass", T.CiPass], ["CiRetry", T.CiRetry], ["CiFailTwice", T.CiBlame], ["CiEnv", T.CiEnv],
-  ["CiAgain", T.CiAgain], ["Unqueue", T.Unqueue], ["NeedReview", T.NeedReview], ["ToOwner", T.ToOwner],
+  ["CiAgain", T.CiAgain], ["Unqueue", T.Unqueue], ["NeedReview", T.NeedReview], ["ReviewMoved", T.ReviewMoved], ["ToOwner", T.ToOwner],
   ["FromOwner", T.FromOwner], ["RequestMerge", T.RequestMerge], ["PrClosed", T.PrClosed],
   ["Update", (s) => T.UpdateBranch(s, "clean-kept")],
 ];
@@ -1275,7 +1287,7 @@ function apply(c: Ctx): void {
       need(j.state === "leased" && j.token === e.payload.token && (e.kind === "LeaseExpired" || j.runner_id === e.payload.runner), "stale-token");
       if (e.kind === "LeaseExpired") {
         need(c.leaseAction(j.id, "Expire"));
-        need(c.ticketAction(t.id, j.kind === "build" ? "BuildEnvFail" : "ReviewEnvFail"));
+        need(j.kind === "build" ? c.ticketAction(t.id, "BuildEnvFail") : c.ticketAction(t.id, "ReviewEnvFail", ["claude"]));
         settled.push(t.id);
         break;
       }
@@ -1325,7 +1337,7 @@ function apply(c: Ctx): void {
         m.action === "BuildPush"
           ? [matched ? { upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane } : { upToDate: true, ownerLane: t.owner_lane }]
           : [];
-      need(c.ticketAction(t.id, m.action, head, x));
+      need(c.ticketAction(t.id, m.action, j.kind === "review" ? ["claude"] : head, x));
       if (m.outcome === "approve" || m.outcome === "changes") {
         if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
       }

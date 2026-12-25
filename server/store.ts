@@ -423,6 +423,13 @@ export function apply(db: Sql, env: Env, e: Incoming, keep?: Keep): Answer {
   }
 }
 
+// Whether the event at `seq` is this command: its kind, and its payload as stored (by JSON.stringify, each caller's
+// keys in a fixed order). Not its actor or time: the same command from the browser and the command line is one.
+export function madeFrom(db: Sql, seq: Seq, e: Pick<Incoming, "kind" | "payload">): boolean {
+  const first = db.exec("SELECT kind, payload FROM events WHERE seq = ?", [seq])[0];
+  return first !== undefined && first.kind === e.kind && first.payload === JSON.stringify(e.payload);
+}
+
 // One event inside the caller's transaction (the import's last, server/import.ts): `step`, the
 // invariants and the write, or a throw that rolls the whole transaction back.
 export const applyInside = (db: Sql, env: Env, e: Incoming): Answer => commit(db, env, e, nextSeq(db));

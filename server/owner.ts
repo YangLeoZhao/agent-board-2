@@ -4,8 +4,9 @@
 // the event's `dedup`. Whether it is taken is `step`'s to say: a refusal is a rejected
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
-// its event, so a repeated key gets the first answer, whatever its body. The SQL, fresh-start
-// and import POSTs take a key and a JSON body too, but are not logged under the key.
+// its event, so a repeated key gets the first answer if its command is the same, and a 409
+// that does nothing if not: another kind, target or body. The SQL, fresh-start and import
+// POSTs take a key and a JSON body too, but are not logged under the key.
 import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
@@ -17,10 +18,10 @@ import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
-import { idOf, idempotencyKey, json, jsonType, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { dayReviews, type DayReview } from "./outside.ts";
-import { byId, factoryRow, row, type Incoming } from "./store.ts";
+import { byId, factoryRow, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
@@ -123,6 +124,8 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   if (refused !== null) return json(400, { error: refused });
   const e = c.build(id, body);
   const a = await f.submit({ ts: f.x.clock.now(), actor, ticket_id: c.ticket ? id : null, dedup: `owner:${key}`, ...e } as Incoming);
+  // A used key writes nothing and gives the first event's seq: no lock is needed to see whose it was.
+  if (!madeFrom(f.x.db, a.seq, e)) return keyUsed();
   return answer(f.x.db, a.seq);
 }
 
