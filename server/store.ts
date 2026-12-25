@@ -37,7 +37,7 @@ export type Table = "factory" | "tickets" | "jobs" | "runners" | "events" | "eff
 // The columns stored as 0/1 and as JSON text. The rest are stored as they are.
 const BOOL: Record<Table, readonly string[]> = {
   factory: ["halted", "main_red"],
-  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "rev_ok", "pinned", "hard"],
+  tickets: ["archived", "job_fresh", "slot", "approved", "up_to_date", "owner_lane", "owner_ok", "ci_retried", "ci_red", "pinned", "hard"],
   jobs: [],
   runners: ["enabled", "limited"],
   events: [],
@@ -46,8 +46,8 @@ const BOOL: Record<Table, readonly string[]> = {
   proposals: [],
 };
 const JSON_COLS: Record<Table, readonly string[]> = {
-  factory: [],
-  tickets: ["ci_seen", "merge_rec", "owner_reviews"],
+  factory: ["seats"],
+  tickets: ["ci_seen", "merge_rec", "owner_reviews", "rev_open", "rev_fresh", "rev_yes"],
   jobs: ["inputs", "result", "usage", "outside"],
   runners: ["can"],
   events: ["payload", "actions", "ticket_after"],
@@ -243,15 +243,19 @@ const merged = (field: "tested" | "reviewed" | "owner" | "approved") => (x: Tran
   find(x.tickets, (t) => t.merge_rec !== null && !t.merge_rec[field], (t) => t.id);
 
 export const INVARIANTS: readonly Invariant[] = [
-  // A ticket's live jobs are exactly its job_id, of its phase's kind, in build and review, and none otherwise.
+  // In build a ticket's one live job is its job_id, a build. In review it has one for each seat of `rev_open`, some and
+  // only seats required, and job_id is the oldest. In any other phase it has none.
   ["OneJob", (x) => {
     const liveOf = new Map<TicketId, JobRow[]>();
     for (const j of Object.values(x.after.jobs)) if (live(j)) liveOf.set(j.ticket_id, [...(liveOf.get(j.ticket_id) ?? []), j]);
     return find(touched(x), (t) => {
-      const js = liveOf.get(t.id) ?? [];
-      return t.phase === "build" || t.phase === "review"
-        ? js.length !== 1 || js[0]!.id !== t.job_id || js[0]!.kind !== t.phase
-        : js.length !== 0 || t.job_id !== null;
+      const js = (liveOf.get(t.id) ?? []).sort((a, b) => a.id - b.id);
+      const seats = js.map((j) => j.seat);
+      if (t.phase !== "review" && t.rev_open.length > 0) return true;
+      if (t.phase === "build") return js.length !== 1 || js[0]!.id !== t.job_id || js[0]!.kind !== "build";
+      if (t.phase !== "review") return js.length !== 0 || t.job_id !== null;
+      return js.length === 0 || js[0]!.id !== t.job_id || js.some((j) => j.kind !== "review") ||
+        seats.length !== t.rev_open.length || t.rev_open.some((r) => !seats.includes(r) || !x.after.factory.seats.includes(r));
     }, (t) => t.id);
   }],
   ["WorkNeedsApproval", (x) => find(x.tickets, (t) => BUSY.has(t.phase) && !(t.approved && t.approved_hash === t.spec_hash), (t) => t.id)],
@@ -577,7 +581,7 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
-      door: "owner", door_streak: 0, main_red: false, // shut until the owner opens it
+      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {
