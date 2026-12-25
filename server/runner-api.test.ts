@@ -5,10 +5,11 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { fp, sha } from "../core/test/fixture.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type ReviewResult, type TicketId } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
+import { NOTE_MAX } from "../runner/agent.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
-import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
+import { LEASE_WAIT_MS, NOTE_LIMIT, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
 import { Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
@@ -137,10 +138,20 @@ describe("who may call", () => {
     ["a finding with line 0", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 0, text: "t" }]) }],
     ["a finding with an extra field", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 1, text: "t", severity: 1 } as never]) }],
     ["usage with a negative count", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), usage: { input: -1, output: 0, cache_read: 0, cache_write: 0, turns: 0 } } }],
+    ["a build result whose note is over NOTE_LIMIT", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), note: "n".repeat(NOTE_LIMIT + 1) } }],
+    ["a review result whose note is over NOTE_LIMIT", "/runner/report", { job: 1, token: 1, result: { ...reviewed(sha("x"), "approve", []), note: "n".repeat(NOTE_LIMIT + 1) } }],
   ])("a body with %s is refused before any event", async (_, path, body) => {
     const events = w.events().length;
     expect((await post(path, body)).status).toBe(400);
     expect(w.events()).toHaveLength(events);
+  });
+
+  test("a note of exactly NOTE_LIMIT is accepted, and NOTE_LIMIT is above the runner's own NOTE_MAX", async () => {
+    expect(NOTE_LIMIT).toBeGreaterThan(NOTE_MAX);
+    const g = await lease();
+    const note = "n".repeat(NOTE_LIMIT);
+    expect(await report(g.job, g.token, { pushed: null, pr_number: null, failed_step: "clone", note, usage: null, leak: false })).toEqual({ accepted: true });
+    expect(w.events().at(-1)).toMatchObject({ kind: "JobReported", rejected: null, payload: { result: { note } } });
   });
 });
 

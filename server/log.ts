@@ -8,7 +8,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
   /\b(Basic\s+)[A-Za-z0-9+/=]{8,}/gi,
-  /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, // a JWT standing alone
+  // A JWT standing alone or after a hyphen or underscore: tried once per run of characters, so linear.
+  /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
   /(x-access-token:)[^\s@]+/gi,
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, // an email address (the lookbehind keeps it linear)
 ];

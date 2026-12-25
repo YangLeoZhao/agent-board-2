@@ -41,17 +41,20 @@ const REFUSAL: Record<EventRejection, ReportRefusal> = {
 const reply = (rejected: EventRejection | null): ReportReply =>
   rejected === null ? { accepted: true } : { accepted: false, reason: REFUSAL[rejected] };
 
+// The longest note a report may carry: a little above the runner's own NOTE_MAX (runner/agent.ts).
+export const NOTE_LIMIT = 2_500;
+const note = maybe((v) => typeof v === "string" && v.length <= NOTE_LIMIT);
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 // `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner.
 const result = (v: unknown) =>
   (shaped(
-    { pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note: maybe(text), usage, leak: flag, base: maybe(sha40) },
+    { pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag, base: maybe(sha40) },
     ["base"],
   )(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: text, line: maybe(positive), text })),
-      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note: maybe(text), usage, leak: flag,
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag,
     })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
