@@ -193,7 +193,7 @@ jobs:
         run: node server/sim/check-aggregate.ts /tmp/sim-summaries
   conformance:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # runs without caches took 14.6 and 14.7 minutes, and one was cut off at 15, on 2026-12-25
     steps:
       - uses: actions/checkout@v5
         with:
