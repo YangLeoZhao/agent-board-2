@@ -259,11 +259,24 @@ EOF
     answers='
   const listOf = (a, k) => { if (!Array.isArray(a?.[k])) throw new Error(`the answer has no list of ${k}`); return a[k]; };
   const factoryOf = (a) => { if (typeof a?.factory?.halted !== "boolean") throw new Error("the answer does not say whether the factory is halted"); listOf(a, "runners"); return a; };'
+    # JavaScript, for the node steps below: a read that fails is tried again, up to 5 in a row, pausing pollMs
+    # but never past the deadline. Only reads go through it, never a verdict on what they read.
+    retry='
+  const retrying = async (step, what, read, pollMs, deadline = Infinity) => {
+    for (let failed = 1; ; failed++) {
+      try { return await read(); } catch (e) {
+        if (failed >= 5 || Date.now() >= deadline) throw new Error(`failed to ${what} (${e.message})`);
+        console.error(`deploy.sh: rollout step ${step}/9: failed to ${what} (${e.message}), ${failed} in a row; retrying`);
+        await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
+      }
+    }
+  };'
     for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
     done
-    [[ $sudo_every_s =~ ^[1-9][0-9]*$ ]] || die "rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, at least 1 (got '$sudo_every_s')"
+    # sudo forgets the password after 5 minutes by default: a refresh must come well before.
+    [[ $sudo_every_s =~ ^[1-9][0-9]{0,2}$ && $sudo_every_s -le 240 ]] || die "rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, 1 to 240 (got '$sudo_every_s')"
     if [[ -n ${ROLLOUT_DRAIN_WAIT_S:-} ]]; then
       [[ $ROLLOUT_DRAIN_WAIT_S =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: ROLLOUT_DRAIN_WAIT_S must be a non-negative number (got '$ROLLOUT_DRAIN_WAIT_S')"
     fi
@@ -447,19 +460,18 @@ EOF
       DRAIN_WAIT_S=$drain_wait_s POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       '"$answers"'
+      '"$retry"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const waitMs = Math.max(0, Number(process.env.DRAIN_WAIT_S) * 1000);
       const pollMs = Math.max(10, Number(process.env.POLL_S) * 1000);
       const deadline = Date.now() + waitMs;
       let lastDesc = "unknown";
-      // One failed query is retried, up to 5 in a row: at most 95 s (5 queries of 15 s, 4 pauses of 5 s).
-      let failed = 0;
+      // A failed query is retried, up to 5 in a row, within the deadline: a query takes at most 1 s past it.
       (async () => {
         for (;;) {
-          const left = deadline - Date.now();
-          let rows;
-          try {
+          const rows = await retrying(5, "query leased jobs", async () => {
+            const left = deadline - Date.now();
             const res = await fetch(`${url}/factory/sql`, {
               method: "POST",
               headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
@@ -467,18 +479,8 @@ EOF
               signal: AbortSignal.timeout(Math.max(1000, Math.min(15_000, left > 0 ? left : 1000))),
             });
             if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-            rows = listOf(await res.json(), "rows");
-          } catch (e) {
-            failed++;
-            if (failed < 5 && Date.now() < deadline) {
-              console.error(`deploy.sh: rollout step 5/9: failed to query leased jobs (${e.message}), ${failed} in a row; retrying`);
-              await new Promise((r) => setTimeout(r, pollMs));
-              continue;
-            }
-            console.error(`deploy.sh: rollout stopped at step 5/9: failed to query leased jobs (${e.message}); the factory remains halted`);
-            process.exit(1);
-          }
-          failed = 0;
+            return listOf(await res.json(), "rows");
+          }, pollMs, deadline);
           if (rows.length === 0) {
             console.log("deploy.sh: rollout step 5/9: no leased jobs");
             process.exit(0);
@@ -494,30 +496,37 @@ EOF
           }
           await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(10, deadline - Date.now()))));
         }
-      })();
+      })().catch((e) => {
+        console.error(`deploy.sh: rollout stopped at step 5/9: ${e.message}; the factory remains halted`);
+        process.exit(1);
+      });
     ' || exit 1
 
     # Post-halt check before deploying: confirm this rollout owns the halt, re-read the live
     # server commit, and on a config change repeat the drain rule so work that arrived between
     # preflight and halt is never stranded.
     server_commit=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE \
-      LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note node -e '
+      LOCAL_CONFIG_HASH=$local_config_hash ROLLOUT_NOTE=$rollout_note POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       '"$answers"'
+      '"$retry"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const localHash = process.env.LOCAL_CONFIG_HASH;
       const note = process.env.ROLLOUT_NOTE;
+      const pollMs = Math.max(10, Number(process.env.POLL_S) * 1000);
       const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-      async function sql(query, params = []) {
+      const sql = (query, params = []) => retrying(5, "query POST /factory/sql", async () => {
         const res = await fetch(`${url}/factory/sql`, { method: "POST", headers: { ...headers, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ sql: query, params }), signal: AbortSignal.timeout(15_000) });
-        if (res.status !== 200) throw new Error(`POST /factory/sql answered HTTP ${res.status}`);
+        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
         return listOf(await res.json(), "rows");
-      }
+      }, pollMs);
       (async () => {
-        const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
-        if (res.status !== 200) throw new Error(`GET /factory answered HTTP ${res.status}`);
-        const body = factoryOf(await res.json());
+        const body = await retrying(5, "read GET /factory", async () => {
+          const res = await fetch(`${url}/factory`, { headers: { authorization: headers.authorization }, signal: AbortSignal.timeout(15_000) });
+          if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+          return factoryOf(await res.json());
+        }, pollMs);
         const f = body.factory;
         if (!f?.halted || f.halt_reason !== "owner" || f.halt_seq == null) {
           throw new Error(`factory is not halted by this rollout (halted=${f?.halted}, reason=${f?.halt_reason ?? "none"})`);
@@ -561,16 +570,20 @@ EOF
     fi
 
     # Step 7: Runners. Install if interactive and not --install-by-hand, else print command and wait.
-    runner_state=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE WANT_COMMIT=$head node -e '
+    runner_state=$(FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE WANT_COMMIT=$head POLL_S=$poll_s node -e '
       const { readFileSync } = require("node:fs");
       '"$answers"'
+      '"$retry"'
       const url = process.env.FACTORY_URL.replace(/\/$/, "");
       const token = readFileSync(process.env.FACTORY_TOKEN_FILE, "utf8").trim();
       const want = process.env.WANT_COMMIT;
+      const pollMs = Math.max(10, Number(process.env.POLL_S) * 1000);
       (async () => {
-        const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
-        if (res.status !== 200) process.exit(2);
-        const body = factoryOf(await res.json());
+        const body = await retrying(7, "read runner versions from GET /factory", async () => {
+          const res = await fetch(`${url}/factory`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
+          if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+          return factoryOf(await res.json());
+        }, pollMs);
         const enabled = body.runners.filter('"$takes_jobs"');
         const behind = enabled.filter((r) => r.version !== want);
         process.stdout.write(behind.length === 0 ? "ok" : behind.map((r) => `${r.name}(${r.version ?? "none"})`).join(", "));
