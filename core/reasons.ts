@@ -152,3 +152,178 @@ export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "wor
   workflow:
     "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner." as ReasonLine,
 };
+
+// The line of a failed model session (T227): `session failed: <clauses><suffix>; duration <n>s; turns <n>`,
+// then `; session printed <n> result lines` when the session printed more than one. The runner writes it with
+// sessionLine, the server reads it with readSessionLine; both use the texts below and no others.
+export const REASON_MAX = 240;
+export const KNOWN_SUBTYPES = [
+  "error_max_turns",
+  "error_during_execution",
+  "error_max_budget_usd",
+  "error_max_structured_output_retries",
+] as const;
+export const UNKNOWN_SUBTYPE = "unknown";
+export const SESSION_SUFFIXES = [
+  "process outlived successful result",
+  "after successful result",
+  "earlier successful result before trailing output",
+] as const;
+export type SessionSuffix = (typeof SESSION_SUFFIXES)[number];
+
+const SESSION_FAILED = "session failed: ";
+const CLAUSE_SEP = ", ";
+const TIMED_OUT = "timed out after ";
+const TIMED_OUT_UNIT = " s";
+const EXIT_CODE = "exit code ";
+const KILLED = "exit code null (killed by signal)";
+const NO_RESULT = "no result line";
+const SUBTYPE = "result subtype ";
+const IS_ERROR = "is_error";
+const SUFFIX_OPEN = " (";
+const SUFFIX_CLOSE = ")";
+const DURATION = "; duration ";
+export const DURATION_UNIT = "s";
+const TURNS = "; turns ";
+const TURNS_UNKNOWN = "unknown";
+const PRINTED = "; session printed ";
+const RESULT_LINES = " result lines";
+
+export interface SessionFailure {
+  readonly timedOutS: string | null;
+  readonly exit: number | "signal" | null;
+  // `subtype` null is `success`.
+  readonly result: "none" | { readonly subtype: string | null; readonly isError: boolean };
+  readonly suffix: SessionSuffix | null;
+  readonly durationS: string;
+  readonly turns: number | null;
+  // Null unless the session printed more than one result line.
+  readonly results: number | null;
+}
+
+export function sessionLine(f: SessionFailure): string {
+  const clauses: string[] = [];
+  if (f.timedOutS !== null) clauses.push(`${TIMED_OUT}${f.timedOutS}${TIMED_OUT_UNIT}`);
+  if (f.exit === "signal") clauses.push(KILLED);
+  else if (f.exit !== null) clauses.push(`${EXIT_CODE}${f.exit}`);
+  if (f.result === "none") clauses.push(NO_RESULT);
+  else {
+    if (f.result.subtype !== null) clauses.push(`${SUBTYPE}${f.result.subtype}`);
+    if (f.result.isError) clauses.push(IS_ERROR);
+  }
+  const suffix = f.suffix === null ? "" : `${SUFFIX_OPEN}${f.suffix}${SUFFIX_CLOSE}`;
+  const turns = f.turns === null ? TURNS_UNKNOWN : String(f.turns);
+  const results = f.results === null ? "" : `${PRINTED}${f.results}${RESULT_LINES}`;
+  return `${SESSION_FAILED}${clauses.join(CLAUSE_SEP)}${suffix}${DURATION}${f.durationS}${DURATION_UNIT}${TURNS}${turns}${results}`;
+}
+
+const DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+// A whole number as the runner writes it: no sign, no leading zero, safe.
+function count(s: string): number | null {
+  if (!/^(?:0|[1-9]\d*)$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+// Cuts `<head><value><unit>` off the end of `line` (the last `head`), or null.
+function cutTail(line: string, head: string, unit: string): { readonly rest: string; readonly value: string } | null {
+  if (!line.endsWith(unit)) return null;
+  const at = line.lastIndexOf(head, line.length - unit.length);
+  if (at === -1) return null;
+  return { rest: line.slice(0, at), value: line.slice(at + head.length, line.length - unit.length) };
+}
+
+// Cuts the clause `first` off the front of `rest` when it is followed by another clause or the end, or null.
+function cutClause(rest: string, first: string): string | null {
+  if (!rest.startsWith(first)) return null;
+  const after = rest.slice(first.length);
+  if (after === "") return after;
+  if (!after.startsWith(CLAUSE_SEP) || after.length === CLAUSE_SEP.length) return null;
+  return after.slice(CLAUSE_SEP.length);
+}
+
+const isKnownSubtype = (s: string) => (KNOWN_SUBTYPES as readonly string[]).includes(s);
+
+// The fields of a line sessionLine can make, or null. The tail is read from the end, so a subtype holding
+// a comma or a semicolon cannot move it; a subtype that is not one of KNOWN_SUBTYPES reads as `unknown`.
+export function readSessionLine(line: string): SessionFailure | null {
+  if (!line.startsWith(SESSION_FAILED)) return null;
+  let rest = line.slice(SESSION_FAILED.length);
+
+  let results: number | null = null;
+  if (rest.endsWith(RESULT_LINES)) {
+    const t = cutTail(rest, PRINTED, RESULT_LINES);
+    const n = t === null ? null : count(t.value);
+    if (t === null || n === null || n < 2) return null;
+    results = n;
+    rest = t.rest;
+  }
+  const turnsTail = cutTail(rest, TURNS, "");
+  if (turnsTail === null) return null;
+  const turns = turnsTail.value === TURNS_UNKNOWN ? null : count(turnsTail.value);
+  if (turns === null && turnsTail.value !== TURNS_UNKNOWN) return null;
+  const durationTail = cutTail(turnsTail.rest, DURATION, DURATION_UNIT);
+  if (durationTail === null || !DECIMAL_RE.test(durationTail.value)) return null;
+  rest = durationTail.rest;
+  let suffix: SessionSuffix | null = null;
+  for (const s of SESSION_SUFFIXES) {
+    const text = `${SUFFIX_OPEN}${s}${SUFFIX_CLOSE}`;
+    if (rest.endsWith(text)) {
+      suffix = s;
+      rest = rest.slice(0, -text.length);
+      break;
+    }
+  }
+
+  // The clauses, in their order: a timeout, an exit, then what the result line said.
+  let clauses = 0;
+  let timedOutS: string | null = null;
+  if (rest.startsWith(TIMED_OUT)) {
+    const end = rest.indexOf(CLAUSE_SEP);
+    const clause = end === -1 ? rest : rest.slice(0, end);
+    if (!clause.endsWith(TIMED_OUT_UNIT)) return null;
+    const value = clause.slice(TIMED_OUT.length, -TIMED_OUT_UNIT.length);
+    const after = DECIMAL_RE.test(value) ? cutClause(rest, clause) : null;
+    if (after === null) return null;
+    timedOutS = value;
+    rest = after;
+    clauses++;
+  }
+  let exit: number | "signal" | null = null;
+  const killed = cutClause(rest, KILLED);
+  if (killed !== null) {
+    exit = "signal";
+    rest = killed;
+    clauses++;
+  } else if (rest.startsWith(EXIT_CODE)) {
+    const end = rest.indexOf(CLAUSE_SEP);
+    const clause = end === -1 ? rest : rest.slice(0, end);
+    const value = clause.slice(EXIT_CODE.length);
+    const n = value.startsWith("-") ? count(value.slice(1)) : count(value);
+    const after = n === null || value === "-0" ? null : cutClause(rest, clause);
+    if (after === null) return null;
+    exit = value.startsWith("-") ? -n! : n!;
+    rest = after;
+    clauses++;
+  }
+  let result: SessionFailure["result"] = { subtype: null, isError: false };
+  if (rest === NO_RESULT) {
+    result = "none";
+    rest = "";
+    clauses++;
+  } else if (rest === IS_ERROR) {
+    result = { subtype: null, isError: true };
+    rest = "";
+    clauses++;
+  } else if (rest.startsWith(SUBTYPE)) {
+    const tail = `${CLAUSE_SEP}${IS_ERROR}`;
+    const isError = rest.endsWith(tail);
+    const sub = rest.slice(SUBTYPE.length, isError ? -tail.length : undefined);
+    if (sub.length > REASON_MAX) return null;
+    result = { subtype: isKnownSubtype(sub) ? sub : UNKNOWN_SUBTYPE, isError };
+    rest = "";
+    clauses++;
+  }
+  if (rest !== "" || clauses === 0) return null;
+  return { timedOutS, exit, result, suffix, durationS: durationTail.value, turns, results };
+}
