@@ -19,6 +19,7 @@ import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
+import { dayReviews, type DayReview } from "./outside.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -204,10 +205,15 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
 // job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
-// The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets).
+// The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
+// runners give the outside reviewers, every key with `check` by id; and the review jobs of the last 24 hours with
+// their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
-): { window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[] } {
+): {
+  window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[];
+  reviewers: Reviewer[]; reviews: DayReview[];
+} {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
@@ -235,8 +241,12 @@ function dayNow(
   return {
     window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
     tickets: openTickets(db, now),
+    reviewers: runners.filter((r) => r.can.includes("check")).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
+    reviews: dayReviews(db, now),
   };
 }
+
+type Reviewer = Pick<RunnerRow, "id" | "name" | "enabled" | "asked_at">;
 
 type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting };
 

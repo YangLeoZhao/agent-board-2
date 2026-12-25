@@ -3,13 +3,14 @@
 // not answered, oldest first, each with the head it was listed with and never another. A halted factory lists the same.
 import { DAY_MS } from "../core/door.ts";
 import { gone, type Gone } from "../core/outside.ts";
-import type { JobRow, RunnerId, Sha, TicketRow, Ts } from "../core/types.ts";
+import type { JobId, JobRow, OutsideFinding, OutsideReview, RunnerId, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import { stamp } from "./fresh.ts";
 import type { Sql } from "./sql.ts";
 import { byId } from "./store.ts";
 
 export const RECENT_REVIEWS = 200; // the newest review jobs read: far more than a day makes
 export const LISTED_MAX = 20; // reviews in one answer, the oldest
+export const DAY_REVIEWS = 50; // reviews in GET /day, the newest
 
 // ISO 8601 in UTC, to the millisecond.
 export const iso = (ts: Ts): string => stamp(ts).replace(/-(\d\d)-(\d\d)Z$/, `:$1:$2.${String(ts % 1000).padStart(3, "0")}Z`);
@@ -52,4 +53,32 @@ export function reviewsFor(recent: readonly Recent[], runner: RunnerId) {
       merged: ticket.merge_sha !== null, // an answer now is late
     })),
   };
+}
+
+export type DayAnswer = Pick<OutsideReview, "runner" | "verdict" | "findings" | "at" | "late" | "moved">;
+export interface DayReview {
+  job: JobId;
+  ticket: TicketId;
+  title: string; // the job's own
+  pr: number | null;
+  since: Ts; // when the job was made, and listed
+  gone: Gone | null;
+  answers: DayAnswer[]; // about the head the review is of
+}
+
+// For the owner's page (GET /day): the newest DAY_REVIEWS review jobs of the last 24 hours, newest first, each with
+// the outside reviewers' answers to it and their times. No ticket body is in it.
+export function dayReviews(db: Sql, now: Ts): DayReview[] {
+  const finding = ({ path, line, text }: OutsideFinding): OutsideFinding => ({ path, line, text });
+  return recentReviews(db, now).reverse().slice(0, DAY_REVIEWS).map(({ job, head, since, gone }) => ({
+    job: job.id,
+    ticket: job.ticket_id,
+    title: job.inputs.ticket.title,
+    pr: job.inputs.pr_number,
+    since,
+    gone,
+    answers: job.outside.filter((a) => a.head === head).map(({ runner, verdict, findings, at, late, moved }) => (
+      { runner, verdict, findings: findings.map(finding), at, late, moved }
+    )),
+  }));
 }
