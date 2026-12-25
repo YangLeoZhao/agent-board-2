@@ -160,13 +160,14 @@ export interface FactoryRow {
   tick_at: Ts;
   door: DoorSwitch;
   door_streak: number; // the doctor's fixes that parked in a row
+  seats: readonly Seat[]; // the review seats the owner requires, never none (spec `need`)
   main_red: boolean; // main failed CI, and has not passed since: it holds the door (#406)
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
 import type { Then } from "./door.ts";
-import type { MergeRec } from "./ticket.ts";
-export type { MergeRec };
+import type { MergeRec, Seat } from "./ticket.ts";
+export type { MergeRec, Seat };
 
 export interface TicketRow {
   id: TicketId;
@@ -182,8 +183,8 @@ export interface TicketRow {
   phase: Phase;
   phase_seq: Seq;
   park_reason: TicketParkReason | null;
-  job_id: JobId | null;
-  job_fresh: boolean;
+  job_id: JobId | null; // its oldest live job
+  job_fresh: boolean; // a build's
   slot: boolean;
   slot_seq: Seq | null;
   queued_seq: Seq | null;
@@ -218,7 +219,9 @@ export interface TicketRow {
   ci_red: boolean;
   ci_since: Ts | null;
   ci_seen: number[] | null; // check-run ids
-  rev_ok: boolean;
+  rev_open: readonly Seat[]; // the seats with a review job in flight (spec `open`)
+  rev_fresh: readonly Seat[]; // those whose job is of the current diff (spec `fresh`)
+  rev_yes: readonly Seat[]; // the seats that approved the current diff (spec `yes`)
   rev_at: number;
   pinned: boolean;
   merge_sha: Sha | null;
@@ -310,6 +313,7 @@ export interface JobRow {
   id: JobId;
   ticket_id: TicketId;
   kind: JobKind;
+  seat: Seat | null; // a review's; null: a build
   approval_no: number;
   cause: JobCause;
   inputs: JobInputs;
