@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { countProblems, readFloor, readReports } from "../../scripts/test-count.ts";
 import { DOOR_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
@@ -144,6 +145,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!dir) {
     console.error("usage: node server/sim/check-aggregate.ts <summary-dir>");
     process.exit(1);
+  }
+  if (process.env["GITHUB_ACTIONS"] === "true") {
+    const floor = readFloor();
+    const { ran, problems } = countProblems(readReports(dir), floor);
+    for (const p of problems) console.error(`tests: ${p}`);
+    if (problems.length > 0) process.exit(1);
+    console.log(`tests: ${ran} ran (floor: ${floor})`);
   }
   const result = checkAggregate(dir);
   if (!result.ok) {
