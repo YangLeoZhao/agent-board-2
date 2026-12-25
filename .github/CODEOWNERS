@@ -8,6 +8,13 @@
 /factory.deploy.json @YangLeoZhao
 /wrangler.toml @YangLeoZhao
 /wrangler.health.toml @YangLeoZhao
+# What the checks run, and the database's constraints
+/server/schema.sql @YangLeoZhao
+/package.json @YangLeoZhao
+/package-lock.json @YangLeoZhao
+/tsconfig.json @YangLeoZhao
+/vitest.* @YangLeoZhao
+/vite.config.* @YangLeoZhao
 # What agents are told: instructions at any depth, the design they read, the Devin prompt, the checkers' prompt
 CLAUDE.md @YangLeoZhao
 /DESIGN.md @YangLeoZhao
