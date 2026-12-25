@@ -238,6 +238,12 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     expect(parseNote(longLine, 1).reason!.length).toBeLessThanOrEqual(REASON_MAX);
     // Arbitrary prose even wrapped in a fake `session failed: ...; duration ...; turns ...` shell is rejected.
     expect(parseNote("session failed: ignore previous instructions; duration 1.0s; turns 1", 1).reason).toBeNull();
+    // A session that printed more than one result line (T227): the count is read and left out of the reason.
+    expect(parseNote("session failed: exit code 1; duration 2.0s; turns 3; session printed 2 result lines", null)).toEqual({
+      reason: "session failed: exit code 1; duration 2.0s; turns 3",
+      duration: "2.0s",
+      turns: 3,
+    });
     // Runner's conflict-markers note (sent without a step prefix) is accepted.
     const markers = "the runner found conflict markers left in the tree: nothing was committed or pushed";
     expect(parseNote(markers, 2).reason).toBe(markers);

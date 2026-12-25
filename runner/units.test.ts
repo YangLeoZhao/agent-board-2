@@ -19,6 +19,7 @@ import { loadedFromExit } from "./mac.ts";
 import { main, readCommit, sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
 import { HttpServer } from "./server.ts";
+import { parseNote } from "../server/diagnose.ts";
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts
 index 1..2 100644
@@ -345,6 +346,10 @@ describe("runAgent", () => {
     expect(failed.usage).toEqual({ input: 2, output: 4, cache_read: 6, cache_write: 8, turns: 51 });
     expect(failed.failure).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 1; session printed 2 result lines\nlast stdout:/);
     expect(failed.failure!.match(/session printed/g)).toHaveLength(1);
+    const read = parseNote(failed.failure!, null);
+    expect(read.reason).toMatch(/^session failed: exit code 1 \(after successful result\); duration \d+\.\ds; turns 1$/);
+    expect(read.duration).toMatch(/^\d+\.\ds$/);
+    expect(read.turns).toBe(1);
 
     const one = await ran({ code: 3, timedOut: false, stdout: `{"type":"system","subtype":"init"}\n${line()}\n` });
     expect(one.usage).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4, turns: 5 });

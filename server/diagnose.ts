@@ -7,11 +7,11 @@
 // turns, and the runner's own first-line reason are kept; anything after the
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
-import { readStepLine, SENTENCES, type StepReasonId } from "../core/reasons.ts";
+import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
-export const REASON_MAX = 240;
+export { REASON_MAX };
 export const MAX_ATTEMPTS = 10;
 export const ALERT_ATTEMPTS_MAX = 2500;
 export const REPEAT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -77,22 +77,6 @@ function cleanOneLine(s: string, max: number): string {
 
 // Known first-line shapes written by the runner itself (`runner/agent.ts` and `runner/job.ts`).
 // Any other first line (e.g. model-written text) is rejected and rendered as `no reason recorded`.
-const KNOWN_SUBTYPES = new Set([
-  "error_max_turns",
-  "error_during_execution",
-  "error_max_budget_usd",
-  "error_max_structured_output_retries",
-]);
-const SESSION_CLAUSE =
-  "(?:timed out after \\d+(?:\\.\\d+)? s|exit code -?\\d+|exit code null \\(killed by signal\\)|no result line|result subtype (?:error_max_turns|error_during_execution|error_max_budget_usd|error_max_structured_output_retries|unknown)|is_error)";
-const SESSION_SUFFIX =
-  "(?: \\((?:process outlived successful result|after successful result|earlier successful result before trailing output)\\))?";
-const SESSION_LINE_RE = new RegExp(
-  `^session failed: ${SESSION_CLAUSE}(?:, ${SESSION_CLAUSE})*${SESSION_SUFFIX}; duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
-);
-const SESSION_ENVELOPE_RE = new RegExp(
-  `^session failed: (.+?)(${SESSION_SUFFIX}); duration (\\d+(?:\\.\\d+)?s); turns (\\d+|unknown)$`,
-);
 // Step lines and whole-line notes are the runner's own when core/reasons.ts can make them.
 const EXACT_RUNNER_NOTES: ReadonlySet<string> = new Set(Object.values(SENTENCES));
 const SYNTHETIC_REASONS: ReadonlySet<string> = new Set([...EXACT_RUNNER_NOTES, "lease expired", "build made no changes"]);
@@ -101,60 +85,11 @@ function isStepReason(line: string): boolean {
   return readStepLine(line) !== null;
 }
 
+// A session line is accepted as written only when its subtype, if any, is a known one or `unknown`:
+// reading and writing it again gives the same text.
 function isAcceptedReason(line: string): boolean {
-  return SESSION_LINE_RE.test(line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
-}
-
-function parseSessionLine(
-  line: string,
-  usageTurns: number | null,
-): { readonly reason: string; readonly duration: string; readonly turns: number | null } | null {
-  const m = SESSION_ENVELOPE_RE.exec(line);
-  if (m === null) return null;
-  let rest = m[1]!;
-  const suffix = m[2]!;
-  const duration = m[3]!;
-  const rawTurns = m[4]!;
-  const clauses: string[] = [];
-
-  const timeout = /^timed out after \d+(?:\.\d+)? s(?=, |$)/.exec(rest);
-  if (timeout !== null) {
-    clauses.push(timeout[0]);
-    rest = rest.slice(timeout[0].length);
-    if (rest.startsWith(", ")) {
-      rest = rest.slice(2);
-      if (rest === "") return null;
-    }
-  }
-  const exit = /^(?:exit code -?\d+|exit code null \(killed by signal\))(?=, |$)/.exec(rest);
-  if (exit !== null) {
-    clauses.push(exit[0]);
-    rest = rest.slice(exit[0].length);
-    if (rest.startsWith(", ")) {
-      rest = rest.slice(2);
-      if (rest === "") return null;
-    }
-  }
-  if (rest === "no result line" || rest === "is_error") {
-    clauses.push(rest);
-    rest = "";
-  } else if (rest.startsWith("result subtype ")) {
-    const hasIsError = rest.endsWith(", is_error");
-    const sub = hasIsError ? rest.slice("result subtype ".length, -", is_error".length) : rest.slice("result subtype ".length);
-    if (sub.length > REASON_MAX) return null;
-    clauses.push(KNOWN_SUBTYPES.has(sub) ? `result subtype ${sub}` : "result subtype unknown");
-    if (hasIsError) clauses.push("is_error");
-    rest = "";
-  }
-  if (rest !== "" || clauses.length === 0) return null;
-
-  let turns: number | null = usageTurns;
-  if (rawTurns !== "unknown") {
-    const n = Number(rawTurns);
-    if (Number.isSafeInteger(n) && n >= 0) turns = n;
-  }
-  const reason = `session failed: ${clauses.join(", ")}${suffix}; duration ${duration}; turns ${rawTurns}`;
-  return { reason: cleanOneLine(reason, REASON_MAX), duration, turns };
+  const f = readSessionLine(line);
+  return (f !== null && sessionLine(f) === line) || isStepReason(line) || SYNTHETIC_REASONS.has(line);
 }
 
 // Parse only the first line of `result.note`; nothing after the first newline is read.
@@ -171,8 +106,14 @@ export function parseNote(
     return { reason: null, duration: null, turns: usageTurns };
   }
 
-  const session = parseSessionLine(firstLine, usageTurns);
-  if (session !== null) return session;
+  const f = readSessionLine(firstLine);
+  if (f !== null) {
+    return {
+      reason: cleanOneLine(sessionLine({ ...f, results: null }), REASON_MAX),
+      duration: `${f.durationS}${DURATION_UNIT}`,
+      turns: f.turns ?? usageTurns,
+    };
+  }
 
   if (isStepReason(firstLine) || EXACT_RUNNER_NOTES.has(firstLine)) {
     return { reason: cleanOneLine(firstLine, REASON_MAX), duration: null, turns: usageTurns };
