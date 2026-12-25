@@ -135,23 +135,6 @@ describe("deployed as wrangler.toml binds it", () => {
     expect([res.status, await res.json()]).toEqual([200, { live: false }]);
   });
 
-  test("the webhook: a signed delivery for the repository is taken, any other is not", async () => {
-    const repository = { full_name: CONFIG.repo.name };
-    const ok = await hook("push", { ref: "refs/heads/main", repository });
-    expect([ok.status, await ok.json()]).toEqual([200, { ok: true, matched: 0 }]);
-    const issues = await hook("issues", { action: "closed", repository: { full_name: CONFIG.alerts.repo } });
-    expect(issues.status).toBe(200);
-    await issues.text();
-    for (const signature of [undefined, "", signWebhook("{}", WEBHOOK_SECRET), signWebhook(JSON.stringify({ repository }), "fake-other-secret")]) {
-      const text = JSON.stringify({ repository });
-      const res = await send("/github/webhook", { method: "POST", body: text, headers: { "x-github-event": "push", ...(signature === undefined ? {} : { "x-hub-signature-256": signature }) } });
-      expect([res.status, await res.json()]).toEqual([401, { error: "invalid signature" }]);
-    }
-    const other = await hook("push", { ref: "refs/heads/main", repository: { full_name: "someone/else" } });
-    expect(other.status).toBe(202);
-    await other.text();
-  });
-
   test("an approval makes the alarm read main from GitHub, as the reviewer App signed with the stored key", async () => {
     const owner = async (method: string, path: string, body?: object) => {
       const res = await send(path, { method, headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": `${method}-${path}` }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -179,6 +162,23 @@ describe("deployed as wrangler.toml binds it", () => {
     const [h, p, s] = mint.jwt!.split(".");
     expect(createVerify("sha256").update(`${h}.${p}`).verify(createPublicKey(REVIEWER.publicKey), Buffer.from(s!, "base64url"))).toBe(true);
     expect(calls.map((c) => c.method + " " + c.path.split("?")[0])).toContain(`GET /repos/${CONFIG.alerts.repo}/issues`);
+  });
+
+  test("the webhook: a signed delivery for the repository is taken, any other is not", async () => {
+    const repository = { full_name: CONFIG.repo.name };
+    const ok = await hook("push", { ref: "refs/heads/main", repository });
+    expect([ok.status, await ok.json()]).toEqual([200, { ok: true, matched: 0 }]);
+    const issues = await hook("issues", { action: "closed", repository: { full_name: CONFIG.alerts.repo } });
+    expect(issues.status).toBe(200);
+    await issues.text();
+    for (const signature of [undefined, "", signWebhook("{}", WEBHOOK_SECRET), signWebhook(JSON.stringify({ repository }), "fake-other-secret")]) {
+      const text = JSON.stringify({ repository });
+      const res = await send("/github/webhook", { method: "POST", body: text, headers: { "x-github-event": "push", ...(signature === undefined ? {} : { "x-hub-signature-256": signature }) } });
+      expect([res.status, await res.json()]).toEqual([401, { error: "invalid signature" }]);
+    }
+    const other = await hook("push", { ref: "refs/heads/main", repository: { full_name: "someone/else" } });
+    expect(other.status).toBe(202);
+    await other.text();
   });
 });
 

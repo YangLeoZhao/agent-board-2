@@ -3,10 +3,11 @@
 // them at once, not at the next sweep. It writes no row: `observe_due` is `step`'s (#209).
 // An unsigned one changes nothing, the alarm included.
 import { expect, test } from "vitest";
+import { sha } from "../core/test/fixture.ts";
 import { ALARM_MS } from "./do.ts";
 import { signWebhook } from "./github/webhook.ts";
 import { webhook } from "./prod/webhook.ts";
-import { ENV, World } from "./test/world.ts";
+import { ENV, World, gate } from "./test/world.ts";
 
 const SECRET = "fake-webhook-secret";
 const S = 1000;
@@ -72,4 +73,68 @@ test("an issues delivery from the alerts repo checks the alert issues at once, n
   expect(await deliver(w, "issues", { action: "closed", issue: { number: f.issue_number }, repository: { full_name: ENV.config.alerts.repo } })).toBe(200);
   await w.alarm();
   expect(w.state.faults[f.id]!.acked_seq).not.toBeNull();
+});
+
+// After a push to main with every ticket at rest: main is read every sweep until a reading shows its CI at an end.
+const mainPush = (w: World) => deliver(w, "push", { ref: `refs/heads/${ENV.config.repo.main}`, repository: { full_name: ENV.config.repo.name } });
+const SWEEP = ENV.config.timers.sweep_active_s * S;
+
+async function sweeps(w: World, n: number): Promise<number> {
+  const before = w.github.count("observeMain");
+  for (let i = 0; i < n; i++) {
+    w.clock.advance(SWEEP);
+    await w.alarm();
+  }
+  return w.github.count("observeMain") - before;
+}
+
+test("a push to main at rest: main is read each sweep until its CI passes", async () => {
+  const w = await new World().start();
+  w.github.main = { main_sha: sha("m1"), ci: "pending" };
+  expect(await mainPush(w)).toBe(200);
+  await w.alarm();
+  expect(w.state.factory).toMatchObject({ main_sha: sha("m1"), baseline: "unknown" });
+  expect(await sweeps(w, 3)).toBe(3);
+  w.github.main = { main_sha: sha("m1"), ci: "pass" };
+  expect(await sweeps(w, 5)).toBe(1);
+  expect(w.state.factory).toMatchObject({ main_sha: sha("m1"), baseline: "green", baseline_sha: sha("m1") });
+});
+
+test("a push to main at rest: a reading within a sweep of the push, of the main before it, does not end the readings", async () => {
+  const w = await new World().start();
+  expect(await mainPush(w)).toBe(200);
+  await w.alarm(); // GitHub still answers m0, CI passed
+  w.github.main = { main_sha: sha("m1"), ci: "pass" };
+  expect(await sweeps(w, 5)).toBe(1);
+  expect(w.state.factory.main_sha).toBe(sha("m1"));
+});
+
+test("a push to main at rest whose CI never ends: main is read until ci_timeout_s after the push", async () => {
+  const w = await new World().start();
+  w.github.main = { main_sha: sha("m1"), ci: "pending" };
+  expect(await mainPush(w)).toBe(200);
+  await w.alarm();
+  const { ci_timeout_s, sweep_active_s } = ENV.config.timers;
+  expect(await sweeps(w, ci_timeout_s / sweep_active_s + 10)).toBe(ci_timeout_s / sweep_active_s - 1);
+});
+
+test("a push to main at rest while main's reading is out is followed by readings of its own", async () => {
+  const w = await new World().start();
+  expect(await mainPush(w)).toBe(200);
+  await w.alarm();
+  const g = gate();
+  w.github.gates.observeMain = g.promise;
+  w.github.main = { main_sha: sha("m1"), ci: "pass" };
+  w.clock.advance(SWEEP);
+  const reads = w.github.count("observeMain");
+  await w.factory.alarm();
+  expect(w.github.count("observeMain")).toBe(reads + 1); // held open
+  w.clock.advance(1);
+  expect(await mainPush(w)).toBe(200);
+  g.open();
+  await w.factory.settled();
+  delete w.github.gates.observeMain;
+  w.github.main = { main_sha: sha("m2"), ci: "pass" };
+  expect(await sweeps(w, 5)).toBe(1);
+  expect(w.state.factory.main_sha).toBe(sha("m2"));
 });
