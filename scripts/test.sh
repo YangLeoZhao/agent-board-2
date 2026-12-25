@@ -158,7 +158,7 @@ run_changed() {
       names+=(-e "$base_name")
     fi
     grep_status=0
-    git grep --untracked -l -z -F "${names[@]}" -- '*.ts' >"$list_dir/names" || grep_status=$?
+    git grep --no-color --untracked -l -z -F "${names[@]}" -- '*.ts' >"$list_dir/names" || grep_status=$?
     if [[ $grep_status -gt 1 ]]; then
       return "$grep_status" # 1 is only "no match"
     fi
