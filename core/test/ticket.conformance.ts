@@ -1,10 +1,11 @@
-// core/ticket.ts against TLC's state graphs of four configurations:
+// core/ticket.ts against TLC's state graphs of five configurations:
 //   Ticket.conf      one approval, one rework, every other bound at 1
 //   Ticket.reapprove two approvals: Approve again from hold and parked, after
 //                    a review, with budgets spent and a closed PR. One approval
 //                    never reaches those, so a wrong Approve would pass.
 //   Ticket.budgets   MaxWork 2, MaxEnv 3: a count told from a constant, one budget from the other.
 //   Ticket.machine.conf  a ticket born approved, and one machine retry.
+//   Ticket.seats.conf    two seats, one of them outside the factory, and one change of the seats required.
 // Needs the graphs: scripts/tlc-graph.sh Ticket core/test/<name>.cfg
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -12,16 +13,22 @@ import * as T from "../ticket.ts";
 import type { CiResult, Head, MergeRec, TicketState, UpdateOutcome } from "../ticket.ts";
 import { conform, explain, type Action, type Report } from "./conform.ts";
 import { graphExists } from "./graph.ts";
-import { bool, num, parseValue, recField, str, type TlaState, type TlaValue } from "./tla.ts";
+import { bool, mvName, num, parseValue, recField, setItems, str, type TlaState, type TlaValue } from "./tla.ts";
 
 const root = new URL("../../", import.meta.url);
 
 // Model-only: they bound TLC's search and the code has none of them.
-const COUNTERS = ["nRetry", "nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke"];
+const COUNTERS = ["nRetry", "nEdit", "nStop", "nHalt", "nPush", "nAdvance", "nClose", "nRed", "nRevoke", "nSeat"];
 const KEPT = [
-  "approved", "breach", "ci", "ciRetried", "envs", "halted", "job", "jobFresh", "mrec", "nApprove", "ownerLane",
-  "ownerOk", "phase", "pinned", "pr", "revAt", "revOk", "slot", "specOk", "upToDate", "work",
+  "approved", "breach", "ci", "ciRetried", "envs", "fresh", "halted", "job", "jobFresh", "mrec", "nApprove", "need", "open", "ownerLane",
+  "ownerOk", "phase", "pinned", "pr", "revAt", "slot", "specOk", "upToDate", "work", "yes",
 ];
+
+// A set of seats, in the order of core/ticket.ts SEATS.
+const seats = (v: TlaValue | undefined): readonly T.Seat[] => {
+  const xs = setItems(v).map(mvName);
+  return T.SEATS.filter((r) => xs.includes(r));
+};
 
 class Config {
   readonly graph: string;
@@ -32,7 +39,7 @@ class Config {
     this.graph = new URL(`.tlc/graph/${name}.dot`, root).pathname;
     for (const m of readFileSync(new URL(`core/test/${name}.cfg`, root), "utf8").matchAll(/^ +(\w+) = (.+)$/gm))
       this.cfg.set(m[1]!, parseValue(m[2]!));
-    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates", "RetryGuard"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
+    for (const flag of ["StrictBase", "PinnedMerge", "HaltGates", "RetryGuard", "AllSeats"]) expect(bool(this.cfg.get(flag)), flag).toBe(true);
   }
   K(name: string): number {
     return num(this.cfg.get(name));
@@ -69,7 +76,7 @@ class Config {
       upToDate: bool(v.get("upToDate")),
       ownerLane: bool(v.get("ownerLane")),
       ownerOk: bool(v.get("ownerOk")),
-      revOk: bool(v.get("revOk")),
+      open: seats(v.get("open")), fresh: seats(v.get("fresh")), yes: seats(v.get("yes")), need: seats(v.get("need")),
       revAt: num(v.get("revAt")),
       approvalNo: num(v.get("nApprove")),
       pinned: bool(v.get("pinned")),
@@ -97,6 +104,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
     plain("Stop", impl.Stop, under("nStop", "MaxStop")),
     plain("Halt", impl.Halt, under("nHalt", "MaxHalt")),
     plain("Resume", impl.Resume),
+    { name: "SetSeats", params: [T.NEEDS], fn: (s: S, n: readonly T.Seat[]) => impl.SetSeats(s, n), bound: under("nSeat", "MaxSeat") },
     plain("OwnerApprove", impl.OwnerApprove),
     plain("OwnerRevoke", impl.OwnerRevoke, under("nRevoke", "MaxRevoke")),
     { name: "BuildPush", params: [T.HEADS], fn: (s: S, h: Head) => impl.BuildPush(s, h) },
@@ -105,10 +113,10 @@ function table(c: Config, impl: Impl): Action<S>[] {
     plain("BuildEnvFail", impl.BuildEnvFail),
     plain("BuildWorkflow", impl.BuildWorkflow),
     plain("BuildLeak", impl.BuildLeak),
-    plain("ReviewApprove", impl.ReviewApprove),
-    plain("ReviewChanges", impl.ReviewChanges),
-    plain("ReviewEnvFail", impl.ReviewEnvFail),
-    plain("ReviewLeak", impl.ReviewLeak),
+    { name: "ReviewApprove", params: [T.SEATS], fn: (s: S, r: T.Seat) => impl.ReviewApprove(s, r) },
+    { name: "ReviewChanges", params: [T.SEATS], fn: (s: S, r: T.Seat) => impl.ReviewChanges(s, r) },
+    { name: "ReviewEnvFail", params: [T.SEATS], fn: (s: S, r: T.Seat) => impl.ReviewEnvFail(s, r) },
+    { name: "ReviewLeak", params: [T.SEATS], fn: (s: S, r: T.Seat) => impl.ReviewLeak(s, r) },
     { name: "CIDone", params: [T.CI_RESULTS], fn: (s: S, r: CiResult) => impl.CIDone(s, r) },
     plain("CiPass", impl.CiPass),
     plain("CiRetry", impl.CiRetry),
@@ -118,6 +126,7 @@ function table(c: Config, impl: Impl): Action<S>[] {
     plain("CiAgain", impl.CiAgain),
     plain("Unqueue", impl.Unqueue),
     plain("NeedReview", impl.NeedReview),
+    plain("ReviewMoved", impl.ReviewMoved),
     plain("ToOwner", impl.ToOwner),
     plain("FromOwner", impl.FromOwner),
     plain("SlotGrant", impl.SlotGrant),
@@ -140,6 +149,7 @@ const conf = new Config("Ticket.conf");
 const reapprove = new Config("Ticket.reapprove");
 const budgets = new Config("Ticket.budgets");
 const machine = new Config("Ticket.machine.conf");
+const paired = new Config("Ticket.seats.conf");
 const ACTIONS = table(conf, T).map((a) => a.name);
 
 // Run each config's graph once, checking both T and all mutants targeting that config in one pass.
@@ -157,7 +167,7 @@ const runConfig = (c: Config): Promise<Report> => {
       graph: c.graph,
       decode: c.decode,
       actions: table(c, T),
-      init: [T.Init(maxWork, maxEnv), ...(bool(c.cfg.get("Born")) ? [T.Born(maxWork, maxEnv, false)!] : [])],
+      init: [T.Init(maxWork, maxEnv, seats(c.cfg.get("Asked"))), ...(bool(c.cfg.get("Born")) ? [T.Born(maxWork, maxEnv, false)!] : [])],
       ignore: COUNTERS,
       // Wait is UNCHANGED vars, where the ticket is at rest or halted.
       stutter: ["Wait"],
@@ -180,7 +190,7 @@ const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = 
     name: "OtherPush that keeps revOk",
     action: "OtherPush",
     config: conf,
-    impl: { ...T, OtherPush: (s, h) => { const n = T.OtherPush(s, h); return n && { ...n, revOk: s.revOk }; } },
+    impl: { ...T, OtherPush: (s, h) => { const n = T.OtherPush(s, h); return n && { ...n, yes: s.yes }; } },
   },
   {
     name: "CiBlame that does not charge work",
@@ -234,13 +244,37 @@ const MUTANTS: { name: string; action: string; config: Config; impl: Impl }[] = 
     name: "MachineRetry that keeps revOk",
     action: "MachineRetry",
     config: machine,
-    impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry(s); return n && { ...n, revOk: s.revOk }; } },
+    impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry(s); return n && { ...n, yes: s.yes }; } },
   },
   {
     name: "MachineRetry without the halt guard",
     action: "MachineRetry",
     config: machine,
     impl: { ...T, MachineRetry: (s) => { const n = T.MachineRetry({ ...s, halted: false }); return n && { ...n, halted: s.halted }; } },
+  },
+  {
+    name: "ReviewApprove that goes on after one of two seats",
+    action: "ReviewApprove",
+    config: paired,
+    impl: { ...T, ReviewApprove: (s, r) => { const n = T.ReviewApprove({ ...s, need: [r] }, r); return n && { ...n, need: s.need }; } },
+  },
+  {
+    name: "ReviewChanges that leaves the other seat's job",
+    action: "ReviewChanges",
+    config: paired,
+    impl: { ...T, ReviewChanges: (s, r) => { const n = T.ReviewChanges(s, r); return n && { ...n, open: s.open.filter((x) => x !== r) }; } },
+  },
+  {
+    name: "ReviewEnvFail that restarts the other seat's job",
+    action: "ReviewEnvFail",
+    config: paired,
+    impl: { ...T, ReviewEnvFail: (s, r) => { const n = T.ReviewEnvFail(s, r); return n && { ...n, fresh: n.open }; } },
+  },
+  {
+    name: "SetSeats that waits for a seat turned off",
+    action: "SetSeats",
+    config: paired,
+    impl: { ...T, SetSeats: (s, need) => { const n = T.SetSeats(s, need); return n && s.phase === "review" ? { ...n, phase: s.phase, job: s.job, open: s.open, fresh: s.fresh } : n; } },
   },
 ];
 
@@ -252,7 +286,7 @@ const report = (c: Config, r: Report): void => {
 
 describe("Ticket conformance", () => {
   test("the graphs exist", () => {
-    for (const c of [conf, reapprove, budgets, machine])
+    for (const c of [conf, reapprove, budgets, machine, paired])
       expect(graphExists(c.graph), `missing ${c.graph}: run scripts/tlc-graph.sh Ticket core/test/${c.name}.cfg`).toBe(true);
   });
 
@@ -260,10 +294,10 @@ describe("Ticket conformance", () => {
     const r = await runConfig(conf);
     report(conf, r);
     expect(r.failures.map(explain)).toEqual([]);
-    expect(ACTIONS).toHaveLength(41);
+    expect(ACTIONS).toHaveLength(43);
     // All but MachineRetry fire, and no Next: MaxRetry is 0 here, and Ticket.machine.conf fires it.
     expect(conf.K("MaxRetry")).toBe(0);
-    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS.filter((a) => a !== "MachineRetry"), "Wait"].sort());
+    expect(Object.keys(r.labels).sort()).toEqual([...ACTIONS.filter((a) => !["MachineRetry", "SetSeats", "ReviewMoved"].includes(a)), "Wait"].sort());
     expect(r.labels).not.toHaveProperty("Next");
   });
 
@@ -294,6 +328,14 @@ describe("Ticket conformance", () => {
     expect(r.failures.map(explain)).toEqual([]);
     expect(r.labels).not.toHaveProperty("Next");
     expect(r.labels["MachineRetry"] ?? 0).toBeGreaterThan(0);
+  });
+
+  test("core/ticket.ts makes exactly the transitions of Ticket.seats.conf", async () => {
+    const r = await runConfig(paired);
+    report(paired, r);
+    expect(r.failures.map(explain)).toEqual([]);
+    expect(r.labels).not.toHaveProperty("Next");
+    for (const a of ["SetSeats", "ReviewMoved", "ReviewApprove", "ReviewChanges", "ReviewEnvFail"]) expect(r.labels[a] ?? 0, a).toBeGreaterThan(0);
   });
 
   for (const m of MUTANTS)
