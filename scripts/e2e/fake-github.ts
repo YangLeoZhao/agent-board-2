@@ -176,6 +176,30 @@ export class FakeGitHub {
     return sha;
   }
 
+  // `commit`, made only when no reading of pull request `pr` is under way: one has asked for the pull request
+  // and not yet for its reviews. That is enough because the factory has one reading of a pull request out at a
+  // time (`out` in server/observer.ts), and a reading of a pull request on the owner's paths always ends with
+  // its reviews. Another pull request's reading may never ask for reviews: wait only for one the owner approved.
+  async commitBetweenReadings(pr: number, branch: string, files: Readonly<Record<string, string | null>>, login: string, message: string, ms: number): Promise<string> {
+    const pull = `/repos/${this.opts.repo}/pulls/${pr}`;
+    const underWay = () => {
+      for (let i = this.requests.length - 1; i >= 0; i--) {
+        const r = this.requests[i]!;
+        if (r.method !== "GET") continue;
+        if (r.path === pull) return true;
+        if (r.path.startsWith(`${pull}/reviews`)) return false;
+      }
+      return false;
+    };
+    const until = Date.now() + ms;
+    while (underWay()) {
+      if (Date.now() >= until) throw new Error(`#${pr}: a reading still under way after ${ms} ms; no commit made`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // No await from the last look to here: `commit` runs to its end without serving a request.
+    return this.commit(branch, files, login, message);
+  }
+
   branchSha(branch: string): string | null {
     const r = this.tryGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
     return r.ok ? r.out : null;
@@ -331,6 +355,11 @@ export class FakeGitHub {
 
   openPulls(): Pull[] {
     return [...this.pulls.values()].filter((p) => p.state === "open");
+  }
+
+  approvedByOwner(pr: number): boolean {
+    const p = this.pulls.get(pr);
+    return p !== undefined && this.approvedBy(p).has(normalizeOwner(this.opts.owner));
   }
 
   // ------------------------------------------------------------------ rules
