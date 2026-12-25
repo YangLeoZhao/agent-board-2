@@ -17,7 +17,7 @@ import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
-import { idOf, json, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { idOf, idempotencyKey, json, jsonType, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { byId, factoryRow, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -106,17 +106,10 @@ function answer(db: Sql, seq: Seq): Response {
   return json(200, { seq });
 }
 
-// The request's Idempotency-Key, or the 400 that refuses it.
-function idempotencyKey(req: Request): string | Response {
-  const key = req.headers.get("idempotency-key");
-  return key === null || !/^[\x21-\x7e]{1,200}$/.test(key) ? json(400, { error: "Idempotency-Key: 1 to 200 printable characters" }) : key;
-}
-
 // A key, then a JSON content type: the 400 that refuses either, or null.
 function keyAndJson(req: Request): Response | null {
   const key = idempotencyKey(req);
-  if (key instanceof Response) return key;
-  return /^application\/json\s*(;|$)/i.test(req.headers.get("content-type") ?? "") ? null : json(400, { error: "content-type: application/json" });
+  return key instanceof Response ? key : jsonType(req);
 }
 
 async function command(f: Factory, actor: Actor, c: Command, id: number, req: Request): Promise<Response> {
@@ -316,6 +309,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       enabled: r.enabled,
       limited: r.limited,
       last_seen_at: r.last_seen_at,
+      asked_at: r.asked_at,
       version: r.version,
       can: r.can,
     }));

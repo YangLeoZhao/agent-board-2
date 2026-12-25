@@ -1,17 +1,23 @@
 // The doctor's door over HTTP (#406): the doctor proposes a fix for a parked ticket, and checkers answer whether it
-// may go ahead. Each key opens one door: `propose` this file's /doctor/ calls, `review` or `check` its /checker/ ones.
+// may go ahead. An outside reviewer lists the reviews that wait for its answer, and answers them (T197): recorded and
+// timed, they hold up nothing. Each key opens one door: `propose` this file's /doctor/ calls, `review` or `check` its
+// /checker/proposals ones, and `check` alone its /checker/reviews ones.
 // No call here approves anything, opens the door or acts on a ticket: the machine does (core/step.ts), on its clock.
 //
 // Who proposes and who answers is the key's own runner, never anything the request says. A body has exactly its
 // call's fields: another is refused. What a ticket or a proposal says is material to judge, passed on as it is; no
-// review's finding, checker's note or runner's free text is passed on at all (diagnose.ts `failureLines`).
+// review's finding, outside reviewer's finding, checker's note or runner's free text is passed on at all
+// (diagnose.ts `failureLines`).
 import { CAP, LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
+import { reviewOk } from "../core/outside.ts";
 import { doorAbstract, fixRefusal } from "../core/step.ts";
-import { QUESTIONS, type Answers, type EventPayloads, type ProposalId, type ProposalRow, type RunnerRow, type TicketRow, type Ts } from "../core/types.ts";
+import {
+  QUESTIONS, type Answers, type EventPayloads, type JobId, type JobRow, type ProposalId, type ProposalRow, type RunnerRow, type TicketRow, type Ts,
+} from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
-import { stamp } from "./fresh.ts";
-import { flag, idOf, json, objectBody, oneOf, positive, shaped } from "./http.ts";
+import { flag, idOf, idempotencyKey, json, jsonType, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
+import { iso, recentReviews, reviewsFor } from "./outside.ts";
 import { keyRunner } from "./runner-api.ts";
 import { LIVE_FIX, UNSETTLED, byId, factoryRow, loadForEvent, row, type Incoming } from "./store.ts";
 
@@ -20,9 +26,9 @@ export const LATEST_PROPOSALS = 20;
 // `step`'s own limits, so that a body it would call invalid never becomes an event.
 const PROPOSAL = shaped({ parent: positive, park: positive, title: titleOk, body: bodyOk, then: oneOf(["retry", "supersede"]) });
 const ANSWER = shaped({ ...Object.fromEntries(QUESTIONS.map((q) => [q, flag])), note: noteOk });
-
-// ISO 8601 in UTC, to the millisecond.
-const iso = (ts: Ts): string => stamp(ts).replace(/-(\d\d)-(\d\d)Z$/, `:$1:$2.${String(ts % 1000).padStart(3, "0")}Z`);
+const any: Check = () => true;
+const REVIEWED: Check = (v) => shaped({ head: (h) => typeof h === "string" && /^[0-9a-f]{40}$/.test(h), verdict: any, findings: any })(v) &&
+  reviewOk((v as Reviewed).verdict, (v as Reviewed).findings);
 const verdict = (a: Answers): "pass" | "veto" => (QUESTIONS.every((q) => a[q]) ? "pass" : "veto");
 const passes = (r: RunnerRow): boolean => r.can.includes("review");
 // When this checker's answer is too late: an outside one's with the window, a factory runner's with the limit.
@@ -42,15 +48,20 @@ export function doorNow(f: Factory, now: Ts): { open: boolean; why: ReturnType<t
   return { open: why === null, why, proposals_left: Math.max(0, CAP - s.used), checking: n.open ?? 0, building: n.approved ?? 0 };
 }
 
-type Call = "parked" | "propose" | "waiting" | "answer";
+type Call = "parked" | "propose" | "waiting" | "answer" | "reviews" | "reviewed";
 const CALLS: readonly (readonly [method: string, path: RegExp, call: Call])[] = [
   ["GET", /^\/doctor\/parked$/, "parked"],
   ["POST", /^\/doctor\/proposals$/, "propose"],
   ["GET", /^\/checker\/proposals$/, "waiting"],
   ["POST", /^\/checker\/proposals\/([^/]+)\/answer$/, "answer"],
+  ["GET", /^\/checker\/reviews$/, "reviews"],
+  ["POST", /^\/checker\/reviews\/([^/]+)\/answer$/, "reviewed"],
 ];
+// The factory's own runners, which hold `review`, keep to the proposals: an outside review is an outside reviewer's.
 const may = (r: RunnerRow, call: Call): boolean =>
-  call === "parked" || call === "propose" ? r.can.includes("propose") : passes(r) || r.can.includes("check");
+  call === "parked" || call === "propose" ? r.can.includes("propose")
+  : call === "reviews" || call === "reviewed" ? r.can.includes("check")
+  : passes(r) || r.can.includes("check");
 
 export class DoorApi {
   private readonly f: Factory;
@@ -68,20 +79,29 @@ export class DoorApi {
     if (key === null || !key.enabled) return json(401, { error: "not a key of this factory" });
     if (!may(key, call)) return json(403, { error: "this key does not open this door" });
     // No key is seen (`last_seen_at`) by asking here, a factory runner's neither: only a runner that asks for work, or
-    // works, is there to take it (`no-runner`, `waitingOn`).
+    // works, is there to take it (`no-runner`, `waitingOn`). An outside reviewer's asking for reviews is kept apart.
     if (call === "parked") return json(200, this.parked());
     if (call === "waiting") return json(200, { proposals: this.waiting(key) });
+    if (call === "reviews") {
+      this.f.asked(key.id);
+      return json(200, reviewsFor(recentReviews(this.f.x.db, this.now()), key.id));
+    }
 
-    const idempotency = req.headers.get("idempotency-key");
-    if (idempotency === null || !/^[\x21-\x7e]{1,200}$/.test(idempotency)) return json(400, { error: "Idempotency-Key: 1 to 200 printable characters" });
+    const idempotency = idempotencyKey(req);
+    if (idempotency instanceof Response) return idempotency;
+    const type = call === "reviewed" ? jsonType(req) : null; // the runner calls the others, with no content type
+    if (type !== null) return type;
     const body = await objectBody(req);
     if (body instanceof Response) return body;
-    if (!(call === "propose" ? PROPOSAL : ANSWER)(body)) return json(400, { error: "body does not have this call's fields, or one is too long or holds a control character" });
+    if (!(call === "propose" ? PROPOSAL : call === "reviewed" ? REVIEWED : ANSWER)(body)) {
+      return json(400, { error: "body does not have this call's fields, or one is too long or holds a control character" });
+    }
     // The body may have been slow to come: the key as it is now. Nothing else happens from here to the event.
     const r = row<RunnerRow>(this.f.x.db, "runners", key.id);
     if (r === undefined || !r.enabled) return json(401, { error: "not a key of this factory" });
     if (call === "propose") return this.propose(r, idempotency, body as unknown as Proposed);
     const id = idOf(at.exec(path)![1]);
+    if (call === "reviewed") return id === null ? json(404, { error: "no such review" }) : this.reviewed(r, id, idempotency, body as unknown as Reviewed);
     return id === null ? json(404, { error: "no such proposal" }) : this.answer(r, id, idempotency, body as unknown as Answers);
   }
 
@@ -175,9 +195,42 @@ export class DoorApi {
     if (e.rejected !== null) return json(410, { error: "this proposal is closed" });
     return json(200, { recorded: true, verdict: verdict(JSON.parse(e.payload as string) as Answers) });
   }
+
+  // ------------------------------------------------------------ an outside reviewer
+
+  // An answer to a review taken is an event, and a repeat of its request gets its answer, whatever its body. One
+  // refused is none, and is refused here on the state `step` would see, so that the log never holds an answer `step`
+  // refuses. An answer to the listed head is taken whatever came after it: a push, an expired lease, a stop or a merge.
+  private async reviewed(r: RunnerRow, id: JobId, key: string, b: Reviewed): Promise<Response> {
+    const { db } = this.f.x;
+    const dedup = `outside:${r.id}:${id}:${key}`;
+    let no: readonly [status: number, error: string] | null = null;
+    // Filed under no ticket: the alarm for a stuck ticket reads the ticket's latest event, and an answer filed under
+    // it would look like progress. The job is in the payload.
+    const taken = await this.f.submit((): Incoming | null => {
+      const payload: EventPayloads["OutsideReviewed"] = { runner: r.id, job: id, head: b.head, verdict: b.verdict, findings: b.findings };
+      const e: Incoming = { ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "OutsideReviewed", payload };
+      if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
+      no = refusedReview(r, row<JobRow>(db, "jobs", id), b);
+      return no === null ? e : null;
+    });
+    if (taken === null) return json(no![0], { error: no![1] });
+    if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
+    const a = row<JobRow>(db, "jobs", id)!.outside.find((x) => x.runner === r.id)!;
+    return json(200, { recorded: true, late: a.late, moved: a.moved });
+  }
 }
 
 type Proposed = Pick<EventPayloads["FixProposed"], "parent" | "park" | "title" | "body" | "then">;
+type Reviewed = Pick<EventPayloads["OutsideReviewed"], "head" | "verdict" | "findings">;
+
+// Why this outside reviewer may not answer this job with this head, or null. A job made before `listed_head` was there
+// has none, and is no review an outside reviewer was ever given.
+function refusedReview(r: RunnerRow, j: JobRow | undefined, b: Reviewed): readonly [status: number, error: string] | null {
+  if (j === undefined || j.kind !== "review" || j.listed_head === null) return [404, "no such review"];
+  if (j.outside.some((a) => a.runner === r.id)) return [409, "this key has answered this review"];
+  return b.head === j.listed_head ? null : [410, "this is not the head the review was listed with"];
+}
 
 // Why this checker may not answer this proposal, or null.
 function refusedAnswer(r: RunnerRow, x: ProposalRow, now: Ts): readonly [status: number, error: string] | null {

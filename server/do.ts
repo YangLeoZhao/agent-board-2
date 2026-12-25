@@ -6,7 +6,7 @@
 //
 // All time comes from the Clock. The columns written here outside `step` are
 // store.ts's UNLOGGED: `factory.tick_at`, the heartbeat's `jobs.expires_at`,
-// `runners.last_seen_at`, and the fault read's `effects.fault_id`.
+// `runners.last_seen_at`, an outside reviewer's `runners.asked_at`, and the fault read's `effects.fault_id`.
 import { LIMIT_MS, WINDOW_MS } from "../core/door.ts";
 import type { AlertPort, Clock, GitHubPort } from "../core/ports.ts";
 import type {
@@ -251,6 +251,11 @@ export class Factory {
     } else {
       this.x.db.exec("UPDATE runners SET last_seen_at = ? WHERE id = ?", [this.now(), runner]);
     }
+  }
+
+  // An outside reviewer asked for its list (server/outside.ts). Not `last_seen_at`: it takes no jobs.
+  asked(runner: RunnerId): void {
+    this.x.db.exec("UPDATE runners SET asked_at = ? WHERE id = ?", [this.now(), runner]);
   }
 
   // An acknowledged slow-query fault starts a new window of database calls (#292): a call before it is the
