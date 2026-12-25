@@ -267,6 +267,26 @@ export interface Finding {
   text: string;
 }
 
+// An outside reviewer's finding (core/outside.ts): a null path is about the whole change. Untrusted text for the
+// owner to read, never for a prompt.
+export interface OutsideFinding {
+  path: string | null;
+  line: number | null;
+  text: string;
+}
+
+// An outside reviewer's answer, as a review job keeps it. `late`: the pull request had merged by `at`;
+// `moved`: the review was gone as "moved" by then. Both are kept.
+export interface OutsideReview {
+  runner: RunnerId;
+  head: Sha;
+  verdict: Verdict;
+  findings: OutsideFinding[];
+  at: Ts;
+  late: boolean;
+  moved: boolean;
+}
+
 // §3.4. Data for the model; it never decides anything.
 export type JobContext =
   | { cause: "approve" | "build-failed" | "no-change" | "ci-passed" }
@@ -307,6 +327,8 @@ export interface JobRow {
   usage: Usage | null;
   created_seq: Seq;
   settled_seq: Seq | null;
+  listed_head: Sha | null; // a review's: the pull request's head when the job was made, and for good; null for a build
+  outside: OutsideReview[]; // outside reviewers' answers to a review job (core/outside.ts)
 }
 
 export interface RunnerRow {
@@ -319,6 +341,7 @@ export interface RunnerRow {
   limited_since: Ts | null;
   version: string | null;
   can: Capability[]; // what it may lease (#337)
+  asked_at: Ts | null; // when an outside reviewer last asked for its list; not last_seen_at, which is there to take jobs
 }
 
 // A ticket's lane names who builds it; a runner's capabilities are `review` and `build:<lane>` (#337).
@@ -429,6 +452,8 @@ export interface EventPayloads {
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
   FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then };
   FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
+  // from an outside reviewer, with a `check` key: its answer to a review job, about the head `head`
+  OutsideReviewed: { runner: RunnerId; job: JobId; head: Sha; verdict: Verdict; findings: OutsideFinding[] };
   // from runners (server/runner-api.ts)
   // `main_sha` is main's head as the grant names it to the runner: a review's diff is read against it.
   LeaseGranted: { job: JobId; runner: RunnerId; token: number; head_at_lease: Sha | null; main_sha: Sha | null };
@@ -473,7 +498,7 @@ export const EVENT_KINDS = [
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
   "InvariantViolated", "HistoryStarted",
-  "FixProposed", "FixChecked", "FixStep", "DoorSet",
+  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 

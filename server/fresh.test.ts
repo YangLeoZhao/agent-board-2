@@ -195,7 +195,9 @@ describe("a fresh start", () => {
   test("archives the old export, keeps what outlives a history, and starts the log with HistoryStarted", async () => {
     const [w, b] = await history();
     const old = w.state;
+    w.db.exec("UPDATE runners SET asked_at = ? WHERE id = 1", [w.clock.now() - 5_000]); // as an outside reviewer's ask would (T196)
     const runner = w.db.exec("SELECT * FROM runners")[0]!;
+    expect(runner.asked_at).toBe(w.clock.now() - 5_000);
     const factory = w.db.exec("SELECT tick_at, config_hash, next_token FROM factory")[0]!;
     const last = w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n as number;
     const whole = dumpAll(w.db);
@@ -224,7 +226,7 @@ describe("a fresh start", () => {
         runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, can: ["build:factory", "review"] }],
       },
     })]);
-    // Kept: the runner with its id, credential and last sighting; tick_at, config_hash and the token count.
+    // Kept: the runner with its id, credential, last sighting and last ask; tick_at, config_hash and the token count.
     expect(w.db.exec("SELECT * FROM runners")).toEqual([runner]);
     expect(w.db.exec("SELECT halted, halt_reason, halt_seq, tick_at, config_hash, next_token, main_sha, baseline FROM factory")).toEqual([
       { halted: 1, halt_reason: "owner", halt_seq: 1, ...factory, main_sha: null, baseline: "unknown" },

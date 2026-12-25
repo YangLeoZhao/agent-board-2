@@ -126,13 +126,13 @@ const rowTypes = {
   jobs: columns<T.JobRow>()(
     ["id", "ticket_id", "kind", "approval_no", "cause", "inputs", "state", "park_reason", "gen", "max_gen",
       "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome", "usage",
-      "created_seq", "settled_seq"],
+      "created_seq", "settled_seq", "listed_head", "outside"],
     ["park_reason", "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome",
-      "usage", "settled_seq"],
+      "usage", "settled_seq", "listed_head"],
   ),
   runners: columns<T.RunnerRow>()(
-    ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can"],
-    ["last_seen_at", "limited_since", "version"],
+    ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can", "asked_at"],
+    ["last_seen_at", "limited_since", "version", "asked_at"],
   ),
   events: columns<OneOf<T.EventRow>>()(
     ["seq", "ts", "kind", "actor", "ticket_id", "job_id", "dedup", "payload", "actions", "rejected",
