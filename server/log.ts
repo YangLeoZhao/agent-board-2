@@ -7,11 +7,13 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
-  /\b(Basic\s+)[A-Za-z0-9+/=]{8,}/gi,
+  // A value all in small letters after "Basic" is a word ("basic validation"); an encoded credential almost never is.
+  /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[a-z]*[A-Z0-9+=])[A-Za-z0-9+/=]{8,}/g,
   // A JWT standing alone or after a hyphen or underscore: tried once per run of characters, so linear.
   /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
   /(x-access-token:)[^\s@]+/gi,
-  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, // an email address (the lookbehind keeps it linear)
+  // An email address (the lookbehind keeps it linear), not `git@host` nor an image's `@2x.png`.
+  /(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@(?!\d+x\.(?:png|jpe?g|gif|webp|svg)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
 ];
 
 export function scrubText(s: string): string {
@@ -28,8 +30,11 @@ export function scrubText(s: string): string {
 const LINE_MAX = 300;
 const FRAMES_MAX = 20;
 
-// A line as it may be printed: no address's query, no token, at most LINE_MAX characters.
-const clean = (line: string): string => scrubText(line.replace(/\?\S*/g, "")).slice(0, LINE_MAX);
+// A line as it may be printed: no address's query, no token, no control character or line
+// separator (each a space, so nothing looks like another line), at most LINE_MAX characters.
+// A `#` stays: a frame can name a private method (`Foo.#bar`).
+const clean = (line: string): string =>
+  scrubText(line.replace(/\?\S*/g, "")).replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").slice(0, LINE_MAX);
 
 // A property that is a string, else empty: one that is not, or whose getter throws, counts as empty.
 function text(err: Error, key: "name" | "message" | "stack"): string {
@@ -55,12 +60,14 @@ function entry(where: string, err: unknown): string {
   return [head, ...frames].join("\n");
 }
 
+// `where` holds the request's path, which the caller chose: it loses a fragment and is cleaned too.
 function print(where: string, err: unknown): void {
+  const at = clean(where.replace(/#\S*/g, ""));
   try {
-    console.error(entry(where, err));
+    console.error(entry(at, err));
   } catch {
     try {
-      console.error(`${where}: an error that could not be printed`);
+      console.error(`${at}: an error that could not be printed`);
     } catch {
       // the error channel itself failed: nothing more can be done here
     }

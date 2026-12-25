@@ -106,8 +106,9 @@ const VARS = parseToml(readFileSync(join(ROOT, "wrangler.toml"), "utf8")).vars a
 const PEM = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
 const STORE_MARK = "Store-failure-text";
 const BACKGROUND_MARK = "Background-work-failure";
+const THROWN_MARK = "Object-fetch-failure";
 const DEPLOYED_ENTRY = `
-import { FactoryObject as Deployed, worker } from "./${MAIN}";
+import deployedWorker, { FactoryObject as Deployed, worker } from "./${MAIN}";
 const secret = (v) => ({ get: async () => v });
 const bucket = { get: async () => null, put: async () => ({}), list: async () => ({ objects: [], truncated: false }), delete: async () => {} };
 const bound = (env) => ({
@@ -119,6 +120,14 @@ export class SecretsObject extends Deployed {
 }
 export class BrokenObject extends Deployed {
   constructor(ctx, env) { const b = bound(env); delete b.EXPORTS; super(ctx, b); }
+}
+// A table named factory and nothing else: the start migrates a database without the schema, and throws.
+export class StartObject extends Deployed {
+  constructor(ctx, env) { ctx.storage.sql.exec("CREATE TABLE factory (id INTEGER)"); super(ctx, bound(env)); }
+}
+export class ThrowingObject extends Deployed {
+  constructor(ctx, env) { super(ctx, bound(env)); }
+  async fetch() { throw new Error(${JSON.stringify(THROWN_MARK)}); }
 }
 const unused = () => Promise.reject(new Error("not called here"));
 const fake = worker(
@@ -138,7 +147,16 @@ export class BackgroundObject extends fake.FactoryObject {
   }
 }
 export default {
-  fetch(req, env) {
+  async fetch(req, env) {
+    // The deployed Worker, routing to ThrowingObject: whether its fetch threw, not what miniflare made of it.
+    if (new URL(req.url).pathname === "/DeployedWorker") {
+      try {
+        const res = await deployedWorker.fetch(req, { ...bound(env), FACTORY: env.ThrowingObject });
+        return new Response("answered " + res.status);
+      } catch (err) {
+        return new Response("threw: " + (err instanceof Error ? err.message : typeof err));
+      }
+    }
     const ns = env[new URL(req.url).pathname.slice(1)];
     return ns.get(ns.idFromName("factory")).fetch(req);
   },
@@ -160,7 +178,7 @@ describe("the deployed object's own entries", () => {
         modulesRoot: ROOT,
         compatibilityDate: toml("compatibility_date") as string,
         compatibilityFlags: toml("compatibility_flags") as string[],
-        durableObjects: Object.fromEntries(["SecretsObject", "BrokenObject", "BackgroundObject"].map((c) => [c, { className: c, useSQLite: true }])),
+        durableObjects: Object.fromEntries(["SecretsObject", "BrokenObject", "BackgroundObject", "StartObject", "ThrowingObject"].map((c) => [c, { className: c, useSQLite: true }])),
         bindings: { VARS, PEM, CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA },
         outboundService: () => new Response("no network here", { status: 599 }),
       });
@@ -193,5 +211,15 @@ describe("the deployed object's own entries", () => {
     await expect.poll(() => entriesOf("background").length, { timeout: 10_000 }).toBeGreaterThan(0);
     expect(entriesOf("background")).toEqual([`background: Error: ${BACKGROUND_MARK}`]);
     expect(count(printed, BACKGROUND_MARK)).toBe(1);
+  });
+
+  test("a start that fails is printed once", { timeout: 30_000 }, async () => {
+    expect((await deployed.dispatchFetch("http://factory/StartObject")).status).toBe(500);
+    await expect.poll(() => entriesOf("start").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(entriesOf("start")).toHaveLength(1);
+  });
+
+  test("the deployed Worker throws again an error from the object it does not know", { timeout: 30_000 }, async () => {
+    expect(await (await deployed.dispatchFetch("http://factory/DeployedWorker")).text()).toBe(`threw: ${THROWN_MARK}`);
   });
 });
