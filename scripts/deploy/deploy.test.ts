@@ -476,6 +476,8 @@ describe("deploy.sh rollout (#339)", () => {
     failLeased?: (poll: number) => boolean; // true: that query for leased jobs is answered HTTP 503
     onFactoryPoll?: (poll: number, state: FakeState) => void;
     onSudo?: (args: string, state: FakeState) => void; // the fake sudo ran with these arguments
+    // The JSON of a 200 from GET /factory, GET /faults or a query (what: "GET /factory", "GET /faults" or its SQL), replaced.
+    answer?: (what: string, body: unknown, state: FakeState) => unknown;
   }
 
   async function latestMigration(): Promise<number> {
@@ -535,8 +537,7 @@ describe("deploy.sh rollout (#339)", () => {
       if (req.method === "GET" && u.pathname === "/factory") {
         factoryPolls++;
         state.onFactoryPoll?.(factoryPolls, state);
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({
+        const body = {
           factory: {
             id: 1,
             halted: state.halted,
@@ -548,14 +549,16 @@ describe("deploy.sh rollout (#339)", () => {
           repo: "YangLeoZhao/agent-board-2",
           commit: state.commit,
           runners: state.runners,
-        }));
+        };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(state.answer ? state.answer("GET /factory", body, state) : body));
         return;
       }
       if (req.method === "GET" && u.pathname === "/faults") {
         const openOnly = u.searchParams.get("open") === "1";
         const faults = openOnly ? state.faults.filter((f) => f.resolved_seq === null) : state.faults;
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ faults }));
+        res.end(JSON.stringify(state.answer ? state.answer("GET /faults", { faults }, state) : { faults }));
         return;
       }
       if (req.method === "POST" && u.pathname === "/factory/halt") {
@@ -685,8 +688,9 @@ describe("deploy.sh rollout (#339)", () => {
           }
           db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(state.migration, Date.now());
           const rows = db.prepare(body.sql).all(...(body.params ?? []));
+          const answer = { rows, truncated: false };
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ rows, truncated: false }));
+          res.end(JSON.stringify(state.answer ? state.answer(body.sql, answer, state) : answer));
         } catch (err) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: String(err) }));
@@ -1712,4 +1716,134 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       expect(state.halted).toBe(false);
     });
   }, 20_000);
+
+  // An answer without its lists is a failed read, not "none": anything but the server may answer.
+  const without = (body: unknown, key: string) => {
+    const b = { ...(body as Record<string, unknown>) };
+    delete b[key];
+    return b;
+  };
+  const unhalted = (body: unknown) => {
+    const b = body as { factory: Record<string, unknown> };
+    return { ...b, factory: without(b.factory, "halted") };
+  };
+  const factoryWithout = (change: (body: unknown) => unknown, when: (s: FakeState) => boolean = () => true) =>
+    (what: string, body: unknown, s: FakeState) => what === "GET /factory" && when(s) ? change(body) : body;
+
+  test.each<[string, unknown]>([["{}", {}], ["[]", []], ['{"rows":null}', { rows: null }], ['{"rows":{}}', { rows: {} }]])(
+    "step 5: a query for leased jobs answered %s is a failed query: after 5 the factory stays halted, nothing deployed", async (_name, reply) => {
+      await withRolloutFactory({
+        jobs: [{ id: 75, ticket_id: 135, kind: "build", state: "leased" }],
+        answer: (what, body) => what.includes("state = 'leased'") ? reply : body,
+        onDeploy: fullDeploy,
+      }, async (url, state, log) => {
+        const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+        expect(r.status).toBe(1);
+        expect(r.stderr.split("failed to query leased jobs (the answer has no list of rows)").length - 1).toBe(5);
+        expect(r.stderr).toContain("rollout stopped at step 5/9: failed to query leased jobs (the answer has no list of rows); the factory remains halted");
+        expect(log.halts).toHaveLength(1);
+        expect(log.deploys).toBe(0);
+        expect(state.halted).toBe(true);
+      });
+    });
+
+  test.each<[string, Partial<FakeState>, string]>([
+    ["no rows for the schema version (the database is newer)",
+      { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? {} : body }, "the answer has no list of rows"],
+    ["a schema version that is no number",
+      { answer: (what, body) => what.includes("schema_migrations") ? { rows: [{ v: "x" }] } : body }, "database schema version is \"x\", not a number"],
+    ["no schema version row (the database is newer)",
+      { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? { rows: [] } : body }, "not a number"],
+    ["a null schema version (the database is newer)",
+      { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? { rows: [{ v: null }] } : body }, "not a number"],
+    ["no rows for the config change's jobs (a job queued)", {
+      config_hash: DIFFERENT_CONFIG_HASH,
+      jobs: [{ id: 76, ticket_id: 136, kind: "build", state: "queued" }],
+      answer: (what, body) => what.includes("FROM jobs WHERE state IN") ? {} : body,
+    }, "the answer has no list of rows"],
+    ["no rows for the config change's tickets (a ticket in ci)", {
+      config_hash: DIFFERENT_CONFIG_HASH,
+      tickets: [{ id: 137, phase: "ci", title: "wait for checks" }],
+      answer: (what, body) => what.includes("FROM tickets WHERE archived = 0") ? {} : body,
+    }, "the answer has no list of rows"],
+    ["no runners", { answer: factoryWithout((b) => without(b, "runners")) }, "the answer has no list of runners"],
+    ["no halted", { answer: factoryWithout(unhalted) }, "the answer does not say whether the factory is halted"],
+    ["halted: 0", {
+      answer: factoryWithout((b) => {
+        const body = b as { factory: Record<string, unknown> };
+        return { ...body, factory: { ...body.factory, halted: 0 } };
+      }),
+    }, "the answer does not say whether the factory is halted"],
+  ])("preflight: %s: refused, no halt", async (_name, init, says) => {
+    await withRolloutFactory({ ...init, onDeploy: fullDeploy }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout refused (nothing changed)");
+      expect(r.stderr).toContain(says);
+      expect(log.halts).toEqual([]);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test.each<[string, Partial<FakeState>, string]>([
+    ["no rows for the config change's jobs (a job queued meanwhile)", {
+      config_hash: DIFFERENT_CONFIG_HASH,
+      onHalt: (s) => { s.jobs.push({ id: 78, ticket_id: 138, kind: "build", state: "queued", config_hash: DIFFERENT_CONFIG_HASH }); },
+      answer: (what, body, s) => s.halted && what.includes("FROM jobs WHERE state IN") ? {} : body,
+    }, "the answer has no list of rows"],
+    ["no runners", { answer: factoryWithout((b) => without(b, "runners"), (s) => s.halted) }, "the answer has no list of runners"],
+  ])("after the halt: %s: stops at step 5, halted, nothing deployed", async (_name, init, says) => {
+    await withRolloutFactory({ ...init, onDeploy: fullDeploy }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`rollout stopped at step 5/9: ${says}; the factory remains halted`);
+      expect(log.halts).toHaveLength(1);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  // Once the Worker runs the new commit, GET /factory answers without runners from its nth answer on:
+  // the 1st is deploy's own wait for the commit, the 2nd step 7's first look.
+  test.each<[string, number, (s: FakeState) => void, string]>([
+    ["step 7's first look", 2, (s) => { s.commit = NEW_COMMIT; }, "rollout stopped at step 7/9: failed to read runner versions from GET /factory"],
+    ["step 7's wait", 3, (s) => { s.commit = NEW_COMMIT; }, "rollout stopped at step 7/9: timed out waiting for runners (the answer has no list of runners)"],
+    ["step 8", 3, fullDeploy, "rollout stopped at step 8/9: the answer has no list of runners; the factory remains halted"],
+  ])("no runners on the new commit, from %s on: stops there, halted, no resume", async (_name, from, onDeploy, says) => {
+    let answers = 0;
+    await withRolloutFactory({
+      onDeploy,
+      answer: factoryWithout((b) => without(b, "runners"), (s) => s.commit === NEW_COMMIT && ++answers >= from),
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(says);
+      expect(log.deploys).toBe(1);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test.each<[string, NonNullable<FakeState["answer"]>, string]>([
+    ["faults", (what, body) => what === "GET /faults" ? {} : body, "faults"],
+    ["rows for the stranded jobs", (what, body) => what.includes("json_extract") ? {} : body, "rows"],
+  ])("step 8: no %s: stops at step 8, no resume", async (_name, answer, list) => {
+    await withRolloutFactory({ onDeploy: fullDeploy, answer }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`rollout stopped at step 8/9: the answer has no list of ${list}; the factory remains halted`);
+      expect(log.resumes).toBe(0);
+      expect(state.halted).toBe(true);
+    });
+  });
+
+  test("step 9: no halted after the resume: fails", async () => {
+    await withRolloutFactory({ onDeploy: fullDeploy, answer: factoryWithout(unhalted, (s) => s.commit === NEW_COMMIT && !s.halted) }, async (url, _state, log) => {
+      const r = await runRollout(url);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("rollout step 9/9 post-resume check failed: the answer does not say whether the factory is halted");
+      expect(log.resumes).toBe(1);
+    });
+  });
 });
