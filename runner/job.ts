@@ -26,6 +26,7 @@ import type {
 import { VERDICTS } from "../core/types.ts";
 import { reason, SENTENCES, stepLine, type Reason, type ReasonLine } from "../core/reasons.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
+import { addedBytes } from "./added.ts";
 import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAgent, type Fill, type Outcome } from "./agent.ts";
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
@@ -385,6 +386,14 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       }).catch((e: unknown) => {
         throw new StepFailed("model", e, outcome);
       });
+      // The session may have replaced its work directory by a link, which copyOut
+      // made here: nothing reads `out` before this, and nothing through a link.
+      if ((await lstat(out).catch(() => null))?.isDirectory() !== true) {
+        throw new StepFailed("model", Object.assign(new Error("the work directory came back as no directory"), { code: "ENOTDIR" }), outcome);
+      }
+      const { max_files, max_bytes } = inputs.limits;
+      // `git.dir` still holds the tree before the session: what each changed file adds.
+      const added = await addedSizes(git.dir, before, out, await manifest(out, keepBuild), max_bytes);
       await clearKept(git.dir, keepBuild);
       await copyTree(out, git.dir, keepBuild);
       const ignored = await ignoredPaths(git);
@@ -392,12 +401,13 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       if (await treeHoldsToken(git.dir, before, after, d.modelToken) || holdsToken(outcome.note ?? "", d.modelToken)) {
         throw new StepFailed("model", "the token is in the session's output", outcome, true);
       }
-      const changed = changes(before, after);
-      const { max_files, max_bytes } = inputs.limits;
+      const changed = changes(before, after, added);
       if (changed.files > max_files || changed.bytes > max_bytes) {
         throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
       }
-      // After the size check, so every file read here is one the bounds allow or one git merged.
+      // After the size check. It counts what the change adds, so a changed file read
+      // here may be larger than the limit, as it was before the session; what came
+      // back from the VM is bounded by copyOut's archive bound, as before.
       if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
         throw new StepFailed("model", "the session left conflict markers", outcome, false, SENTENCES.markers);
       }
@@ -767,19 +777,38 @@ export async function manifest(root: string, keep: Keep, rel = "", out = new Map
   return out;
 }
 
-// Files added, changed or removed, and the bytes of what was added or changed.
-export function changes(before: Map<string, Entry>, after: Map<string, Entry>): { files: number; bytes: number } {
+// Files added, changed or removed, and the bytes of what was added or changed:
+// `added`'s count for a path it holds, the whole size for any other.
+export function changes(before: Map<string, Entry>, after: Map<string, Entry>, added: Map<string, number>): { files: number; bytes: number } {
   let files = 0;
   let bytes = 0;
   for (const [r, e] of after) {
     if (before.get(r)?.id !== e.id) {
       files++;
-      bytes += e.size;
+      bytes += added.get(r) ?? e.size;
     }
   }
   for (const r of before.keys()) if (!after.has(r)) files++;
   return { files, bytes };
 }
+
+// For each path a regular file both before (in `root`) and after (in `out`),
+// the bytes its change adds: nothing if its contents are the same (its mode
+// alone changed), `addedBytes` if not. A file that grew by more than
+// `max_bytes` is not read: it counts whole, which is over the limit anyway.
+export async function addedSizes(root: string, before: Map<string, Entry>, out: string, now: Map<string, Entry>, max_bytes: number): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>();
+  for (const [r, e] of now) {
+    const was = before.get(r);
+    if (was === undefined || was.id === e.id || !regular(was) || !regular(e)) continue;
+    if (e.size - was.size > max_bytes) continue;
+    sizes.set(r, hashOf(was) === hashOf(e) ? 0 : addedBytes(await readFile(join(root, r)), await readFile(join(out, r))));
+  }
+  return sizes;
+}
+
+const regular = (e: Entry) => e.id.startsWith("file:") || e.id.startsWith("exec:");
+const hashOf = (e: Entry) => e.id.slice(e.id.indexOf(":") + 1);
 
 // Removes every kept entry of the host's tree, leaving `.git` and the
 // withheld files, so the copy that comes back replaces it exactly.
