@@ -255,10 +255,11 @@ EOF
     # JavaScript, for the node steps below: an enabled runner that takes jobs (takesJobs in core/step.ts).
     # A server from before capabilities names none: each of its runners takes jobs.
     takes_jobs='(r) => Boolean(r.enabled) && (r.can ?? ["review"]).some((c) => c === "review" || c.startsWith("build:"))'
-    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms" "ROLLOUT_SUDO_EVERY_S:$sudo_every_s"; do
+    for pair in "ROLLOUT_CALL_TIMEOUT_S:$call_timeout_s" "ROLLOUT_POLL_S:$poll_s" "ROLLOUT_RUNNER_WAIT_S:$runner_wait_s" "ROLLOUT_RUNNER_FRESH_MS:$runner_fresh_ms" "ROLLOUT_TICK_FRESH_MS:$tick_fresh_ms"; do
       k=${pair%%:*}; v=${pair#*:}
       [[ $v =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: $k must be a non-negative number (got '$v')"
     done
+    [[ $sudo_every_s =~ ^[1-9][0-9]*$ ]] || die "rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, at least 1 (got '$sudo_every_s')"
     if [[ -n ${ROLLOUT_DRAIN_WAIT_S:-} ]]; then
       [[ $ROLLOUT_DRAIN_WAIT_S =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]] || die "rollout: ROLLOUT_DRAIN_WAIT_S must be a non-negative number (got '$ROLLOUT_DRAIN_WAIT_S')"
     fi
@@ -395,14 +396,14 @@ EOF
     }
 
     # Step 7 needs sudo at a terminal: the password is asked here, before the halt, and kept fresh until step 7 is done.
-    # Every way out stops the loop: the EXIT trap, to which the signals lead.
+    # Every way out stops the loop: the EXIT trap, to which the signals lead; a SIGKILL, its kill -0.
+    # stop_sudo kills the loop before its children, so a stop never reads as a lost password.
     self_install=0
     [[ $install_by_hand -eq 1 || ! -t 0 || ! -t 1 ]] || self_install=1
     sudo_pid=""
     stop_sudo() {
       [[ -n $sudo_pid ]] || return 0
-      pkill -P "$sudo_pid" 2>/dev/null || true
-      kill "$sudo_pid" 2>/dev/null || true
+      kill "$sudo_pid" $(pgrep -P "$sudo_pid" || true) 2>/dev/null || true
       wait "$sudo_pid" 2>/dev/null || true
       sudo_pid=""
     }
@@ -414,7 +415,9 @@ EOF
         trap 'exit 129' HUP
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        while sleep "$sudo_every_s" && kill -0 "$$" 2>/dev/null; do sudo -n -v || break; done </dev/null >/dev/null 2>&1 &
+        while sleep "$sudo_every_s" && kill -0 "$$" 2>/dev/null; do
+          sudo -n -v </dev/null >/dev/null 2>&1 || { echo "deploy.sh: rollout: sudo no longer keeps the password: step 7 will ask"; break; }
+        done &
         sudo_pid=$!
       else
         echo "deploy.sh: rollout: sudo keeps no password on this machine: it is asked again at step 7, with the factory halted, so stay until then"
@@ -443,6 +446,8 @@ EOF
       const pollMs = Math.max(10, Number(process.env.POLL_S) * 1000);
       const deadline = Date.now() + waitMs;
       let lastDesc = "unknown";
+      // One failed query is retried, up to 5 in a row: at most 95 s (5 queries of 15 s, 4 pauses of 5 s).
+      let failed = 0;
       (async () => {
         for (;;) {
           const left = deadline - Date.now();
@@ -457,9 +462,16 @@ EOF
             if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
             rows = (await res.json()).rows ?? [];
           } catch (e) {
+            failed++;
+            if (failed < 5 && Date.now() < deadline) {
+              console.error(`deploy.sh: rollout step 5/9: failed to query leased jobs (${e.message}), ${failed} in a row; retrying`);
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
             console.error(`deploy.sh: rollout stopped at step 5/9: failed to query leased jobs (${e.message}); the factory remains halted`);
             process.exit(1);
           }
+          failed = 0;
           if (rows.length === 0) {
             console.log("deploy.sh: rollout step 5/9: no leased jobs");
             process.exit(0);
