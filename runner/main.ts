@@ -25,6 +25,7 @@ import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { CheckMemory, checkOnce } from "./check.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
+import { boundedLog } from "./log-file.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { LimaSandboxes } from "./sandbox-lima.ts";
 import { HttpServer, isFinal, type Checker, type Server } from "./server.ts";
@@ -303,5 +304,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { mac } = await import("./mac.ts");
   const stop = new AbortController();
   for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => stop.abort());
-  process.exitCode = await main(process.argv.slice(2), process.env, mac, stop.signal);
+  process.exitCode = await main(process.argv.slice(2), process.env, mac, stop.signal, boundedLog(process.env["RUNNER_LOG"]));
 }
