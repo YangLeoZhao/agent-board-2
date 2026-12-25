@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { signWebhook } from "./github/webhook.ts";
 import healthWorker from "./health-worker.ts";
 import { parseToml, type Toml } from "./test/toml.ts";
-import { ROOT, modules } from "./test/workerd.ts";
+import { ROOT, modules, stdio } from "./test/workerd.ts";
 
 const FACTORY = parseToml(readFileSync(join(ROOT, "wrangler.toml"), "utf8"));
 const HEALTH = parseToml(readFileSync(join(ROOT, "wrangler.health.toml"), "utf8"));
@@ -52,14 +52,15 @@ const common = (t: Toml) => ({
   outboundService: github,
 });
 
-// Both Workers as wrangler would deploy them, less any binding named in `drop`.
-function start(tmp: string, drop: readonly string[] = []): Miniflare {
+// Both Workers as wrangler would deploy them, less any binding named in `drop`. `stderr` gets what workerd prints there.
+function start(tmp: string, drop: readonly string[] = [], stderr?: (text: string) => void): Miniflare {
   const keep = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([k]) => !drop.includes(k)));
   const outer = process.env.TMPDIR;
   process.env.TMPDIR = tmp;
   try {
     const durable = list(FACTORY, "durable_objects.bindings") as unknown as { name: string; class_name: string }[];
     return new Miniflare({
+      ...(stderr !== undefined ? stdio(stderr) : {}),
       workers: [
         {
           name: FACTORY.name as string,
@@ -221,28 +222,39 @@ describe("with no Access application yet (walkthrough 3.5 not done)", () => {
   });
 });
 
+// The first line of each entry server/log.ts printed, among workerd's own lines.
+const entries = (text: string) => text.match(/^(?:[A-Z]+ \/\S*|worker|object|secrets|start|alarm|background|export): .*/gm) ?? [];
+
 describe("refused at start, by name", () => {
-  test("a binding wrangler.toml leaves out: every request is a 500 that names it", async () => {
-    const mf = start(tmp, ["EXPORTS"]);
+  test("a binding wrangler.toml leaves out: every request is a 500 that names it, printed once", { timeout: 30_000 }, async () => {
+    let stderr = "";
+    const mf = start(tmp, ["EXPORTS"], (t) => void (stderr += t));
     try {
-      for (const path of ["/", "/factory", "/github/webhook"]) {
+      const paths = ["/", "/factory", "/github/webhook"];
+      for (const path of paths) {
         const res = await mf.dispatchFetch(`http://factory${path}`);
         expect([res.status, await res.json()]).toEqual([500, { error: "binding EXPORTS: missing" }]);
         expect([res.headers.get("cache-control"), res.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
       }
+      await expect.poll(() => entries(stderr).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(paths.length);
+      expect(entries(stderr)).toEqual(paths.map(() => "worker: BindingError: binding EXPORTS: missing"));
     } finally {
       await mf.dispose();
     }
   });
 
-  test("a stored App key that is not a key stops the object, naming the binding and not the value", async () => {
-    const mf = start(tmp);
+  test("a stored App key that is not a key stops the object, naming the binding and not the value", { timeout: 30_000 }, async () => {
+    let stderr = "";
+    const mf = start(tmp, [], (t) => void (stderr += t));
     try {
       await store(mf, { BUILDER_APP_KEY: "fake-not-a-key", REVIEWER_APP_KEY: REVIEWER.privateKey, WEBHOOK_SECRET });
       const res = await mf.dispatchFetch("http://factory/factory", { headers: { authorization: `Bearer ${OWNER_TOKEN}` } });
       const body = await res.text();
       expect([res.status, JSON.parse(body)]).toEqual([500, { error: "binding BUILDER_APP_KEY: the stored secret is not a PEM private key" }]);
       expect(body).not.toContain("fake-not-a-key");
+      await expect.poll(() => entries(stderr).length, { timeout: 10_000 }).toBeGreaterThan(0);
+      expect(entries(stderr).filter((e) => e.includes("binding BUILDER_APP_KEY"))).toHaveLength(1);
+      expect(stderr).not.toContain("fake-not-a-key");
     } finally {
       await mf.dispose();
     }
@@ -368,6 +380,13 @@ test("scripts/deploy/key-check.ts in workerd verifies PKCS#1/CRLF keys and rejec
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("both Workers store only what they print, and neither declares a route or a workers.dev address", () => {
+  for (const t of [FACTORY, HEALTH]) {
+    expect(t["observability.logs"]).toEqual({ enabled: true, head_sampling_rate: 1, invocation_logs: false });
+    for (const key of ["routes", "route", "workers_dev"]) expect(t).not.toHaveProperty(key);
   }
 });
 

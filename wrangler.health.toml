@@ -27,3 +27,9 @@ REVIEWER_BOT_LOGIN = "factory-reviewer-lyz[bot]"
 binding = "REVIEWER_APP_KEY"
 store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "reviewer-app-key"
+
+# The platform keeps what the Worker prints. Its own line per request is off: it holds the request's headers.
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = false

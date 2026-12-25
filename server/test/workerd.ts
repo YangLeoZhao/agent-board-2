@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative } from "node:path";
+import type { Readable } from "node:stream";
 import { Miniflare } from "miniflare";
 import type { Config } from "../../core/types.ts";
 import type { JsonWebKey } from "../auth.ts";
@@ -86,7 +87,16 @@ export interface WorkerOptions {
   readonly listen?: boolean; // on 127.0.0.1, at a free port, for a browser
   readonly config?: Config;
   readonly commit?: string | null;
+  readonly stderr?: (text: string) => void; // what workerd prints there, in pieces as they arrive
 }
+
+// Both streams are read, or workerd may stall on a full pipe.
+export const stdio = (stderr: (text: string) => void) => ({
+  handleRuntimeStdio: (out: Readable, err: Readable) => {
+    out.resume();
+    err.setEncoding("utf8").on("data", stderr);
+  },
+});
 
 export function startWorker(o: WorkerOptions): Miniflare {
   const outer = process.env.TMPDIR;
@@ -104,6 +114,7 @@ export function startWorker(o: WorkerOptions): Miniflare {
         ...(o.commit !== undefined ? { COMMIT: o.commit } : {}),
       },
       ...(o.listen === true ? { host: "127.0.0.1", port: 0 } : {}),
+      ...(o.stderr !== undefined ? stdio(o.stderr) : {}),
     });
   } finally {
     if (outer === undefined) delete process.env.TMPDIR;

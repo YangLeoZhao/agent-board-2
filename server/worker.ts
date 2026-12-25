@@ -7,6 +7,7 @@
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
 import { json } from "./http.ts";
+import { logError, logged } from "./log.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
 import { BindingError, bindings, forget, readSecrets } from "./prod/bindings.ts";
@@ -40,8 +41,13 @@ export function worker<E extends { FACTORY: Namespace }>(
       this.secret = secret(env);
     }
 
+    // An exception is printed with the method and the path, never the query, a header or the body.
     fetch(req: Request): Promise<Response> {
       const path = new URL(req.url).pathname;
+      return logged(`${req.method} ${path}`, () => this.route(req, path));
+    }
+
+    private route(req: Request, path: string): Promise<Response> {
       if (path === "/github/webhook") return this.webhook(req);
       if (path.startsWith("/doctor/") || path.startsWith("/checker/")) return this.door.handle(req);
       return path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, this.owner, req);
@@ -80,6 +86,8 @@ export default {
       bundled();
       return await deployed.fetch(req, env);
     } catch (err) {
+      // An error from the object (`remote`) was printed there, with the stack that matters.
+      if ((err as { remote?: unknown } | null)?.remote !== true) logError("worker", err);
       const r = refused(err);
       if (r === null) throw err;
       return r;
@@ -90,7 +98,12 @@ export default {
 export const FactoryObject = class extends deployed.FactoryObject {
   constructor(ctx: DurableState, env: Deployed) {
     forget(env); // before super, so the wiring, the owner, the webhook secret and readSecrets share one new Bindings
-    super(ctx, env);
-    void ctx.blockConcurrencyWhile(() => readSecrets(bindings(env)));
+    try {
+      super(ctx, env);
+    } catch (err) {
+      logError("object", err);
+      throw err;
+    }
+    void ctx.blockConcurrencyWhile(() => logged("secrets", () => readSecrets(bindings(env))));
   }
 };
