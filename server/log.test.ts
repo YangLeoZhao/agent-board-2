@@ -82,3 +82,70 @@ test("logged rejects with the very same error, printed once, and prints nothing 
   expect(caught).toBe(err);
   expect(printed().map((e) => e.split("\n")[0])).toEqual(["bad: Error: boom"]);
 });
+
+test("a later line of the message that looks like a frame is not printed: frames come from after the message", () => {
+  const token = `ghp_${"a".repeat(40)}`;
+  logError("here", new Error(`x\n    at https://h/p?sig=SECRETSECRET ${token}`));
+  const entry = printed()[0]!;
+  expect(entry.split("\n")[0]).toBe("here: Error: x");
+  for (const part of ["SECRETSECRET", token, "ghp_", "https://h/p"]) expect(entry).not.toContain(part);
+});
+
+test("a real frame whose file address carries a query is printed without it", () => {
+  const thrower = new Function("throw new Error('boom');\n//# sourceURL=https://h.example/w.js?v=QUERYSECRET") as () => never;
+  let err: unknown;
+  try {
+    thrower();
+  } catch (e) {
+    err = e;
+  }
+  expect((err as Error).stack).toContain("https://h.example/w.js?v=QUERYSECRET");
+  logError("here", err);
+  const entry = printed()[0]!;
+  expect(entry).toMatch(/^\s+at .*https:\/\/h\.example\/w\.js/m);
+  expect(entry).not.toContain("QUERYSECRET");
+});
+
+test("a message or stack that is not a string, or whose getter throws, counts as empty: no throw, one entry, the same rejection", async () => {
+  const numbered = new Error("");
+  (numbered as unknown as { message: unknown }).message = 42;
+  const stacked = new Error("stacked");
+  (stacked as unknown as { stack: unknown }).stack = { lines: ["    at secret-frame"] };
+  const getter = new Error("getter");
+  Object.defineProperty(getter, "stack", { get: () => { throw new Error("stack getter"); } });
+  const heads = ["here: Error", "here: Error: stacked", "here: Error: getter"];
+  for (const [i, err] of [numbered, stacked, getter].entries()) {
+    spy.mockClear();
+    expect(() => logError("here", err)).not.toThrow();
+    const out = printed();
+    expect(out).toHaveLength(1);
+    expect(out[0]!.split("\n")[0]).toBe(heads[i]);
+    expect(out[0]).not.toContain("secret-frame");
+    spy.mockClear();
+    expect(await logged("here", () => Promise.reject(err)).catch((e: unknown) => e)).toBe(err);
+    expect(printed()).toHaveLength(1);
+  }
+});
+
+test("what cannot be made into an entry or printed gives the fixed line, and logged still rejects with the same object", async () => {
+  const proxy = new Proxy({}, { getPrototypeOf: () => { throw new Error("trap"); } });
+  logError("here", proxy);
+  expect(printed()).toEqual(["here: an error that could not be printed"]);
+
+  spy.mockClear();
+  spy.mockImplementationOnce(() => { throw new Error("channel"); });
+  const err = new Error("boom");
+  expect(await logged("there", () => Promise.reject(err)).catch((e: unknown) => e)).toBe(err);
+  expect(spy.mock.calls.at(-1)).toEqual(["there: an error that could not be printed"]);
+
+  spy.mockClear();
+  spy.mockImplementation(() => { throw new Error("channel"); });
+  expect(await logged("there", () => Promise.reject(proxy)).catch((e: unknown) => e)).toBe(proxy);
+});
+
+test("a lone JWT, a Basic value and an email address are redacted", () => {
+  const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.c2lnbmF0dXJlLXBhcnQ";
+  logError("here", new Error(`token ${jwt} auth Basic dXNlcjpwYXNzd29yZA== from owner@example.com`));
+  const head = printed()[0]!.split("\n")[0];
+  expect(head).toBe("here: Error: token [redacted] auth Basic [redacted] from [redacted]");
+});
