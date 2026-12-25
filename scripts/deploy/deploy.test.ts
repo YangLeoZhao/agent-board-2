@@ -475,6 +475,7 @@ describe("deploy.sh rollout (#339)", () => {
     onSqlLeasedPoll?: (poll: number, state: FakeState) => void;
     failLeased?: (poll: number) => boolean; // true: that query for leased jobs is answered HTTP 503
     onFactoryPoll?: (poll: number, state: FakeState) => void;
+    failFactory?: (poll: number) => boolean; // true: that GET /factory is answered HTTP 503
     onSudo?: (args: string, state: FakeState) => void; // the fake sudo ran with these arguments
     // The JSON of a 200 from GET /factory, GET /faults or a query (what: "GET /factory", "GET /faults" or its SQL), replaced.
     answer?: (what: string, body: unknown, state: FakeState) => unknown;
@@ -537,6 +538,11 @@ describe("deploy.sh rollout (#339)", () => {
       if (req.method === "GET" && u.pathname === "/factory") {
         factoryPolls++;
         state.onFactoryPoll?.(factoryPolls, state);
+        if (state.failFactory?.(factoryPolls)) {
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unavailable" }));
+          return;
+        }
         const body = {
           factory: {
             id: 1,
@@ -749,6 +755,8 @@ describe("deploy.sh rollout (#339)", () => {
       launchd?: string[]; // files in the LaunchDaemons directory step 7 reads named runners from
       sudoKeeps?: boolean; // false: the fake sudo keeps no password (timestamp_timeout=0), so it asks every time
       sudoLoses?: boolean; // the fake sudo loses its password after each successful -n -v
+      sudoHangs?: number; // the fake sudo's n-th -n -v hangs: it becomes a 20 s sleep
+      slowPs?: boolean; // pgrep and pkill wait 0.5 s after their work: a stop in two steps leaves time between them
       interrupt?: Promise<void>; // stdin is a pipe, and Ctrl-C is typed into it when this resolves
     } = {},
   ) {
@@ -781,10 +789,12 @@ exit "\${WRANGLER_EXIT:-0}"
 `, { mode: 0o755 });
       // The fake sudo keeps its password in the file stamp: without it a plain call asks (and makes it), and -n fails.
       const stamp = join(dir, "stamp");
+      const checks = join(dir, "checks");
       writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
 asked=0
 if [[ $1 != -n && ! -e "${stamp}" ]]; then asked=1; ${opts.sudoKeeps === false ? ":" : `touch "${stamp}"`}; fi
 curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" -H "x-ppid: $PPID" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+${opts.sudoHangs ? `if [[ "$*" == "-n -v" ]]; then echo >>"${checks}"; [[ $(wc -l <"${checks}") -ne ${opts.sudoHangs} ]] || exec /bin/sleep 20; fi` : ""}
 [[ $1 != -n || -e "${stamp}" ]] || exit 1
 ${opts.sudoLoses ? `[[ "$*" != "-n -v" ]] || rm -f "${stamp}"` : ""}
 [[ "$*" != "${opts.sudoFails ?? ""}" ]]
@@ -796,6 +806,13 @@ ${opts.sudoLoses ? `[[ "$*" != "-n -v" ]] || rm -f "${stamp}"` : ""}
 echo "$PPID $$" >>"${loopFile}"
 exec /bin/sleep "$@"
 `, { mode: 0o755 });
+      if (opts.slowPs) {
+        for (const ps of ["pgrep", "pkill"]) {
+          writeFileSync(join(dir, ps), `#!/usr/bin/env bash
+s=0; PATH='${process.env.PATH}' ${ps} "$@" || s=$?; /bin/sleep 0.5; exit $s
+`, { mode: 0o755 });
+        }
+      }
       const devinPlist = join(dir, "com.agentboard2.devin.plist");
       if (opts.devinPlist) writeFileSync(devinPlist, "");
       const launchdDir = join(dir, "LaunchDaemons");
@@ -1334,11 +1351,12 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   // T231: a lost password is said once, the loop survives no SIGKILL, and step 5 survives a failed query.
   const LOST = "deploy.sh: rollout: sudo no longer keeps the password: step 7 will ask";
 
-  test.each([["0"], ["0.5"], ["x"]])("password: ROLLOUT_SUDO_EVERY_S=%s is refused before anything", async (every) => {
+  // T242: sudo forgets after 5 minutes by default, so a refresh comes at least every 240 s.
+  test.each([["0"], ["0.5"], ["x"], ["241"], ["1".repeat(23)]])("password: ROLLOUT_SUDO_EVERY_S=%s is refused before anything", async (every) => {
     await withRolloutFactory(oneService(), async (url, state, log) => {
       const r = await runRollout(url, { extraEnv: { ROLLOUT_SUDO_EVERY_S: every } });
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, at least 1 (got '${every}')`);
+      expect(r.stderr).toContain(`rollout: ROLLOUT_SUDO_EVERY_S must be whole seconds, 1 to 240 (got '${every}')`);
       expect(log.order).toEqual([]);
       expect(state.halted).toBe(false);
     });
@@ -1411,6 +1429,116 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       }
     });
   });
+
+  // T242: each failure run is counted on its own; the drain wait keeps its deadline; the two single reads are retried.
+  const deployed = (s: FakeState) => {
+    s.commit = NEW_COMMIT;
+    s.runners[0]!.version = NEW_COMMIT;
+    s.runners[0]!.last_seen_at = Date.now();
+  };
+
+  test("step 5: two runs of 4 failed queries, split by one that answers, still deploy", async () => {
+    await withRolloutFactory({
+      jobs: [{ id: 75, ticket_id: 135, kind: "build", state: "leased" }],
+      failLeased: (poll) => poll < 10 && poll !== 5,
+      onSqlLeasedPoll: (poll, s) => { if (poll >= 10) s.jobs = []; },
+      onDeploy: deployed,
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "10" } });
+      expect(r.status).toBe(0);
+      expect(r.stderr.split("failed to query leased jobs (HTTP 503)").length - 1).toBe(8);
+      expect(r.stdout).toContain("waiting for leased job(s): J75 (T135, build)");
+      expect(r.stdout).toContain("rollout step 5/9: no leased jobs");
+      expect(log.deploys).toBe(1);
+      expect(state.halted).toBe(false);
+    });
+  });
+
+  test("step 5: queries that all fail stop at the drain wait's deadline, not 5 polls later", async () => {
+    const times: number[] = [];
+    await withRolloutFactory({
+      failLeased: () => { times.push(Date.now()); return true; },
+    }, async (url, state, log) => {
+      const r = await runRollout(url, { extraEnv: { ROLLOUT_DRAIN_WAIT_S: "1", ROLLOUT_POLL_S: "5" } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/rollout stopped at step 5\/9: failed to query leased jobs \(HTTP 503\); the factory remains halted/);
+      expect(log.deploys).toBe(0);
+      expect(state.halted).toBe(true);
+      expect(times.length).toBeGreaterThanOrEqual(2);
+      expect(times.length).toBeLessThanOrEqual(3);
+      const span = times[times.length - 1]! - times[0]!;
+      expect(span).toBeGreaterThanOrEqual(700);
+      expect(span).toBeLessThanOrEqual(2500);
+    });
+  }, 20_000);
+
+  // Reads of GET /factory: 1 preflight, 2 the check after step 5, 3 the deploy's wait, 4 step 7's runner versions.
+  test.each<[number, number, boolean]>([[2, 4, true], [2, 5, false], [4, 4, true], [4, 5, false]])(
+    "GET /factory answering 503 from its read %i on, %i times in a row: deploys: %s",
+    async (from, failures, completes) => {
+      await withRolloutFactory({
+        failFactory: (poll) => poll >= from && poll < from + failures,
+        onDeploy: deployed,
+      }, async (url, state, log) => {
+        const r = await runRollout(url);
+        const step = from === 2 ? 5 : 7;
+        const what = from === 2 ? "read GET /factory" : "read runner versions from GET /factory";
+        expect(r.stderr.split(`rollout step ${step}/9: failed to ${what} (HTTP 503), `).length - 1).toBe(Math.min(failures, 4));
+        expect(log.halts).toHaveLength(1);
+        if (completes) {
+          expect(r.status).toBe(0);
+          expect(r.stdout).toContain("rollout complete");
+          expect(log.deploys).toBe(1);
+          expect(state.halted).toBe(false);
+        } else {
+          expect(r.status).toBe(1);
+          expect(r.stderr).toContain(step === 5
+            ? "rollout stopped at step 5/9: failed to read GET /factory (HTTP 503); the factory remains halted"
+            : "rollout stopped at step 7/9: failed to read runner versions from GET /factory; the factory remains halted");
+          expect(log.deploys).toBe(step === 5 ? 0 : 1);
+          expect(state.halted).toBe(true);
+        }
+      });
+    },
+  );
+
+  test.each<[number, boolean]>([[4, true], [5, false]])("the check after step 5: its query failing %i times in a row deploys: %s", async (failures, completes) => {
+    let failed = 0;
+    await withRolloutFactory({
+      // An answer without its rows is a failed read.
+      answer: (what, body) => (what.includes("FROM events WHERE seq") && failed++ < failures ? {} : body),
+      onDeploy: deployed,
+    }, async (url, state, log) => {
+      const r = await runRollout(url);
+      expect(r.stderr.split("rollout step 5/9: failed to query POST /factory/sql (the answer has no list of rows), ").length - 1).toBe(Math.min(failures, 4));
+      if (completes) {
+        expect(r.status).toBe(0);
+        expect(log.deploys).toBe(1);
+        expect(state.halted).toBe(false);
+      } else {
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain("rollout stopped at step 5/9: failed to query POST /factory/sql (the answer has no list of rows); the factory remains halted");
+        expect(log.deploys).toBe(0);
+        expect(state.halted).toBe(true);
+      }
+    });
+  });
+
+  ttyTest("password: a refresh that hangs when step 7 is done is stopped before it can fail, saying nothing", async () => {
+    let order: string[] = [];
+    await withRolloutFactory({
+      ...oneService(),
+      jobs: [{ id: 76, ticket_id: 136, kind: "build", state: "leased" }],
+      onSqlLeasedPoll: (_poll, s) => { if (order.filter((o) => o === "sudo -n -v").length >= 2) s.jobs = []; },
+    }, async (url, state, log) => {
+      order = log.order;
+      const r = await runRollout(url, { tty: true, sudoHangs: 2, slowPs: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_DRAIN_WAIT_S: "15" } });
+      expect(r.status).toBe(0);
+      expect(log.order).toEqual([...SUDO_ASK, "halt", "sudo -n -v", `sudo ${MAIN}`]);
+      expect(r.stdout).not.toContain("no longer keeps");
+      expect(state.halted).toBe(false);
+    });
+  }, 30_000);
 
   test("stops and leaves the factory halted when a config-mismatch fault is open", async () => {
     await withRolloutFactory({
@@ -1786,18 +1914,19 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
     });
   });
 
-  test.each<[string, Partial<FakeState>, string]>([
+  // An answer without its list is a failed read: retried, and named with the read once it has failed 5 times.
+  test.each<[string, Partial<FakeState>, string, string]>([
     ["no rows for the config change's jobs (a job queued meanwhile)", {
       config_hash: DIFFERENT_CONFIG_HASH,
       onHalt: (s) => { s.jobs.push({ id: 78, ticket_id: 138, kind: "build", state: "queued", config_hash: DIFFERENT_CONFIG_HASH }); },
       answer: (what, body, s) => s.halted && what.includes("FROM jobs WHERE state IN") ? {} : body,
-    }, "the answer has no list of rows"],
-    ["no runners", { answer: factoryWithout((b) => without(b, "runners"), (s) => s.halted) }, "the answer has no list of runners"],
-  ])("after the halt: %s: stops at step 5, halted, nothing deployed", async (_name, init, says) => {
+    }, "query POST /factory/sql", "the answer has no list of rows"],
+    ["no runners", { answer: factoryWithout((b) => without(b, "runners"), (s) => s.halted) }, "read GET /factory", "the answer has no list of runners"],
+  ])("after the halt: %s: stops at step 5, halted, nothing deployed", async (_name, init, read, says) => {
     await withRolloutFactory({ ...init, onDeploy: fullDeploy }, async (url, state, log) => {
       const r = await runRollout(url);
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`rollout stopped at step 5/9: ${says}; the factory remains halted`);
+      expect(r.stderr).toContain(`rollout stopped at step 5/9: failed to ${read} (${says}); the factory remains halted`);
       expect(log.halts).toHaveLength(1);
       expect(log.deploys).toBe(0);
       expect(state.halted).toBe(true);
