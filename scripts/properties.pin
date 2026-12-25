@@ -172,11 +172,11 @@ NoStarve == \A t \in Tickets: (st[t] = "queued") ~> (st[t] # "queued")
 AllSettle == \A t \in Tickets: <>Settled(t)
 SettledStays == [][\A t \in Tickets: Settled(t) => st'[t] = st[t]]_vars
 spec/Ticket.tla
-EXTENDS Naturals
-vars == <<phase, job, jobFresh, approved, specOk, pr, ci, ciRetried, upToDate,
-          ownerLane, ownerOk, revOk, revAt, pinned, slot, halted, work, envs,
+EXTENDS Naturals, FiniteSets
+vars == <<phase, job, jobFresh, open, fresh, approved, specOk, pr, ci, ciRetried, upToDate,
+          ownerLane, ownerOk, yes, revAt, need, pinned, slot, halted, work, envs,
           nApprove, nRetry, nEdit, nStop, nHalt, nPush, nAdvance, nClose, nRed,
-          nRevoke, mrec, breach>>
+          nRevoke, nSeat, mrec, breach>>
 Phases == {"idle", "build", "ci", "review", "owner", "queued", "merge",
            "merging", "merged", "hold", "parked"}
 Busy == {"build", "ci", "review", "queued", "merge", "merging"}
@@ -190,7 +190,9 @@ TypeOK ==
     /\ ci \in {"none", "pending", "pass", "fail", "error"}
     /\ ciRetried \in BOOLEAN
     /\ upToDate \in BOOLEAN /\ ownerLane \in BOOLEAN /\ ownerOk \in BOOLEAN
-    /\ revOk \in BOOLEAN /\ revAt \in 0..MaxApprove /\ pinned \in BOOLEAN
+    /\ open \subseteq Seats /\ fresh \subseteq open /\ yes \subseteq Seats
+    /\ need \subseteq Seats /\ need # {} /\ nSeat \in 0..MaxSeat
+    /\ revAt \in 0..MaxApprove /\ pinned \in BOOLEAN
     /\ slot \in BOOLEAN /\ halted \in BOOLEAN /\ breach \in BOOLEAN
     /\ work \in 0..MaxWork /\ envs \in 0..MaxEnv
     /\ nApprove \in 0..MaxApprove /\ nRetry \in 0..MaxRetry /\ nEdit \in 0..MaxEdit
@@ -199,11 +201,14 @@ TypeOK ==
     /\ nRed \in 0..MaxRed /\ nRevoke \in 0..MaxRevoke
     /\ mrec \in [set: BOOLEAN, tested: BOOLEAN, reviewed: BOOLEAN,
                  owner: BOOLEAN, approved: BOOLEAN]
+Silent == phase = "review" /\ open \subseteq Outside /\ fresh # {}
 Spec == /\ Init /\ [][Next]_vars
-        /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+        /\ WF_vars(BuildEnds) /\ (\A r \in Seats \ Outside: WF_vars(ReviewEnd(r)))
+        /\ WF_vars(CIDone)
         /\ WF_vars(Factory) /\ WF_vars(Answer)
 SpecNoFactory == /\ Init /\ [][Next]_vars
-                 /\ WF_vars(BuildEnds) /\ WF_vars(ReviewEnds) /\ WF_vars(CIDone)
+                 /\ WF_vars(BuildEnds) /\ (\A r \in Seats \ Outside: WF_vars(ReviewEnd(r)))
+                 /\ WF_vars(CIDone)
                  /\ WF_vars(Answer)
 MainGreen     == mrec.set => mrec.tested
 ReviewedMerge == mrec.set => mrec.reviewed
@@ -212,11 +217,16 @@ ApprovedMerge == mrec.set => mrec.approved
 WorkNeedsApproval == phase \in Busy \cup {"owner"} => Current
 OneJob == /\ (job = "build") <=> (phase = "build")
           /\ (job = "review") <=> (phase = "review")
+OneJobElsewhere == phase # "review" => open = {}
+SeatJobs == phase = "review" =>
+    /\ open # {} /\ open \subseteq need \ yes
+    /\ fresh # {} => open = need \ yes
 MergeRecorded == (phase = "merged") <=> mrec.set
 SlotShape == /\ phase \in {"merge", "merging"} => slot
              /\ slot => phase \in {"merge", "ci", "merging"}
 NoHaltBreach == ~breach
 Settles == <>[](phase \in Rest \/ halted)
+SettlesOrAsks == <>[](phase \in Rest \/ halted \/ Silent)
 MergedStays == [][phase = "merged" => phase' = "merged"]_vars
 SlotFromGrant == [][(~slot /\ slot') => (phase = "queued" /\ phase' = "merge")]_vars
 OnlyOwnerRenews == [][(~Current /\ Current') => nApprove' = nApprove + 1]_vars
