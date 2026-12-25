@@ -821,7 +821,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     // and let its rebuild return BuildNoChange so a stale review approval cannot slip through to merge.
     if (!drainEditInjected) {
       const tickets = Object.values(byId<TicketRow>(rawDb, "tickets"));
-      const reviewed = tickets.find((t) => t.pr === "open" && t.rev_ok && (t.phase === "queued" || t.phase === "owner"));
+      const reviewed = tickets.find((t) => t.pr === "open" && t.rev_yes.length > 0 && (t.phase === "queued" || t.phase === "owner"));
       if (reviewed !== undefined) {
         drainEditInjected = true;
         const n = ++ticketTitleSeq;

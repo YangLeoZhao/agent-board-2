@@ -4,7 +4,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { PASSES, WINDOW_MS } from "../../core/door.ts";
 import type { Applied } from "../../core/step.ts";
 import type {
-  FactoryRow, FaultRow, Phase, Sha, TicketId, TicketRow,
+  FactoryRow, FaultRow, Phase, Seat, Sha, TicketId, TicketRow,
 } from "../../core/types.ts";
 import { ANSWER_BACKOFF_S, BACKOFF_S } from "../effects.ts";
 import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, type Manifest } from "../export.ts";
@@ -112,12 +112,12 @@ export function checkStep(
 ): void {
   const f = db.exec("SELECT halted, halt_reason, halt_seq FROM factory WHERE id = 1")[0]!;
   const tickets = db.exec(
-    `SELECT id, phase, slot, slot_seq, queued_seq, job_id, approved, approved_hash,
+    `SELECT id, phase, slot, slot_seq, queued_seq, job_id, rev_open, approved, approved_hash,
             ci, up_to_date, head_sha, owner_lane, owner_ok, merge_sha, pr_number,
             merge_rec, work_used, max_work, env_used, max_env
        FROM tickets`,
   );
-  const jobs = db.exec("SELECT id, ticket_id, kind, state, runner_id, token, leased_at, expires_at FROM jobs");
+  const jobs = db.exec("SELECT id, ticket_id, kind, seat, state, runner_id, token, leased_at, expires_at FROM jobs");
   const effects = db.exec("SELECT id, kind, attempts, state, error, payload, ticket_id FROM effects");
 
   if (github.unexpected.length > 0) fail(seed, step, "UnexpectedCall", github.unexpected[0]!);
@@ -286,19 +286,20 @@ export function checkStep(
       leasedByRunner.set(rid, rArr);
     }
   }
-  for (const [tid, list] of liveByTicket) {
-    if (list.length > 1) fail(seed, step, "OneJob", `ticket ${tid} has ${list.length} live jobs`);
-  }
   for (const t of tickets) {
     const id = t.id as TicketId;
     const phase = t.phase as Phase;
     const live = liveByTicket.get(id) ?? [];
     if (phase === "build" || phase === "review") {
-      if (t.job_id !== null && !live.includes(t.job_id as number)) {
-        fail(seed, step, "OneJob", `ticket ${id} job_id=${t.job_id} is not live`);
-      }
+      const seats = live.map((j) => jobs.find((x) => x.id === j)!).map((j) => (j.kind === "review" ? j.seat : j.kind)).sort();
+      const want = phase === "build" ? ["build"] : (JSON.parse(t.rev_open as string) as string[]).sort();
+      if (want.length === 0 || JSON.stringify(seats) !== JSON.stringify(want)) fail(seed, step, "OneJob", `ticket ${id} phase=${phase} has live jobs of ${seats}, not of ${want}`);
+      if (t.job_id !== Math.min(...live)) fail(seed, step, "OneJob", `ticket ${id} job_id=${t.job_id} is not its oldest live job`);
     } else if (live.length > 0 || t.job_id !== null) {
       fail(seed, step, "OneJob", `ticket ${id} phase=${phase} has live jobs=${live.length} job_id=${t.job_id}`);
+    }
+    if (phase !== "review" && t.rev_open !== "[]") {
+      fail(seed, step, "OneJob", `ticket ${id} phase=${phase} has rev_open=${t.rev_open}`);
     }
   }
   for (const [rid, list] of leasedByRunner) {
@@ -426,12 +427,12 @@ export function checkStep(
         );
       }
       const after = ev.ticket_after === null ? null : (JSON.parse(ev.ticket_after as string) as TicketRow);
-      if (after !== null && after.rev_ok && after.head_sha !== null && payload.result.sha !== after.head_sha) {
+      if (after !== null && after.rev_yes.length > 0 && after.head_sha !== null && payload.result.sha !== after.head_sha) {
         fail(
           seed,
           step,
           "ReviewMatchesHead",
-          `event ${seq} kept rev_ok=true for sha=${payload.result.sha} while head_sha=${after.head_sha}`,
+          `event ${seq} kept rev_yes for sha=${payload.result.sha} while head_sha=${after.head_sha}`,
         );
       }
     }
@@ -577,7 +578,7 @@ export class RebuildChecker {
                   q.queued_seq < grantedSeq &&
                   q.pr === "open" &&
                   q.ci === "pass" &&
-                  q.rev_ok &&
+                  a.before.factory.seats.every((r) => q.rev_yes.includes(r)) &&
                   (!q.owner_lane || q.owner_ok),
               );
               if (earlier !== undefined) {
@@ -716,7 +717,7 @@ function checkBudget(seed: number, seq: number, a: Applied): void {
     return;
   }
   const work = WORK.has(a.action) || (a.action === "BuildNoChange" && b.pr !== "open") ||
-    (a.action === "ReviewChanges" && b.job_fresh) || (a.action === "UpdateBranch" && a.args[0] === "conflict");
+    (a.action === "ReviewChanges" && b.rev_fresh.includes(a.args[0] as Seat)) || (a.action === "UpdateBranch" && a.args[0] === "conflict");
   const env = ENV.has(a.action) || (a.action === "UpdateBranch" && a.args[0] !== "conflict" && b.ci === "error");
   const charged = (used: "work_used" | "env_used", max: "max_work" | "max_env", on: boolean): boolean =>
     !on ? t[used] === b[used] : b[used] < b[max] ? t[used] === b[used] + 1 && t.phase !== "parked" : t[used] === b[used] && t.phase === "parked";

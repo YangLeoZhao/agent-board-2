@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { SEATS } from "./ticket.ts";
 import * as T from "./types.ts";
 
 const schemaSql = (): string => readFileSync(new URL("../server/schema.sql", import.meta.url), "utf8");
@@ -76,6 +77,7 @@ const enums: Record<string, readonly (string | number)[]> = {
   "tickets.pr": T.PR_STATES,
   "tickets.ci": T.CI_STATES,
   "jobs.kind": T.JOB_KINDS,
+  "jobs.seat": SEATS,
   "jobs.cause": T.JOB_CAUSES,
   "jobs.state": T.JOB_STATES,
   "jobs.park_reason": T.JOB_PARK_REASONS,
@@ -107,7 +109,7 @@ type OneOf<R> = Pick<Distribute<R>, keyof Distribute<R>>;
 const rowTypes = {
   factory: columns<T.FactoryRow>()(
     ["id", "halted", "halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha", "baseline",
-      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red"],
+      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red", "seats"],
     ["halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha"],
   ),
   tickets: columns<T.TicketRow>()(
@@ -117,8 +119,8 @@ const rowTypes = {
       "max_work", "max_env", "work_used", "env_used",
       "pr", "pr_number", "pr_gen", "branch", "head_sha", "up_to_date", "diff_fp", "owner_lane", "owner_ok",
       "owner_reviews", "observed_at", "observed_seq", "observe_due",
-      "ci", "ci_retried", "ci_red", "ci_since", "ci_seen", "rev_ok", "rev_at",
-      "pinned", "merge_sha", "merge_rec", "lane", "hard"],
+      "ci", "ci_retried", "ci_red", "ci_since", "ci_seen", "rev_at",
+      "pinned", "merge_sha", "merge_rec", "lane", "hard", "rev_open", "rev_fresh", "rev_yes"],
     ["park_reason", "job_id", "slot_seq", "queued_seq", "effect_id", "approved_hash", "approved_by", "approved_seq",
       "pr_number", "branch", "head_sha", "diff_fp", "owner_reviews", "observed_at", "observed_seq", "observe_due",
       "ci_since", "ci_seen", "merge_sha", "merge_rec"],
@@ -126,9 +128,9 @@ const rowTypes = {
   jobs: columns<T.JobRow>()(
     ["id", "ticket_id", "kind", "approval_no", "cause", "inputs", "state", "park_reason", "gen", "max_gen",
       "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome", "usage",
-      "created_seq", "settled_seq", "listed_head", "outside"],
+      "created_seq", "settled_seq", "listed_head", "outside", "seat"],
     ["park_reason", "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome",
-      "usage", "settled_seq", "listed_head"],
+      "usage", "settled_seq", "listed_head", "seat"],
   ),
   runners: columns<T.RunnerRow>()(
     ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can", "asked_at"],

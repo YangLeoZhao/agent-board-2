@@ -2,10 +2,10 @@
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { abstract, ownerRefusal, openLanes, specHash, waitingOn } from "./step.ts";
+import { abstract, needs, ownerRefusal, openLanes, specHash, step, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
-import { Run, fp, sha } from "./test/fixture.ts";
-import type { Observation } from "./types.ts";
+import { Run, fp, initial, sha } from "./test/fixture.ts";
+import type { Observation, TicketId } from "./types.ts";
 
 const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
 
@@ -39,7 +39,7 @@ describe("6.1 the straight path", () => {
 
     const r7 = run.review(t, "approve");
     expect(r7.actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
-    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, slot: true });
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["claude"], slot: true });
     expect(r7.effects).toContainEqual(expect.objectContaining({ kind: "PostStatus", payload: expect.objectContaining({ phase: "merge", review_job: j2.id }) }));
 
     const r8 = run.send("PrObserved", run.read(t));
@@ -72,7 +72,7 @@ describe("6.2 the review asks for changes", () => {
 
     run.lease(t);
     expect(run.push(t, sha("abd")).actions).toEqual(["Deliver", "BuildPush"]);
-    expect(run.ticket(t)).toMatchObject({ phase: "ci", rev_ok: false, ci: "pending", head_sha: sha("abd") });
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", rev_yes: [], ci: "pending", head_sha: sha("abd") });
     expect(run.ci(t, "pass", [2]).actions).toEqual(["CIDone", "CiPass"]);
     run.lease(t);
     expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
@@ -171,7 +171,7 @@ describe("6.4 two tickets and a moving main", () => {
       observation: run.read(b, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), ci: { sha: h2, state: "pending", runs: [] } }),
     });
     expect(r6.actions).toEqual(["UpdateBranch"]);
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", slot: true, ci: "pending", rev_ok: true, head_sha: h2, effect_id: null });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", slot: true, ci: "pending", rev_yes: ["claude"], head_sha: h2, effect_id: null });
 
     expect(run.ci(b, "pass", [77]).actions).toEqual(["CIDone", "CiPass", "RequestMerge"]);
     expect(run.send("MergeAnswered", { ticket: b, outcome: "merged", merge_sha: sha("m2"), observation: null }).actions).toEqual(["MergeOk"]);
@@ -771,7 +771,7 @@ describe("6.7 the owner intervenes", () => {
     expect(waitingOn(run.ticket(b), run.state.factory, null, []).detail).toBe("edited");
     expect(run.send("Approved", { ticket: b, spec_hash: specHash("B", "Make it so.") }).rejected).toBe("not-enabled");
     expect(run.approve(b).actions).toEqual(["Approve"]);
-    expect(run.ticket(b)).toMatchObject({ phase: "build", rev_ok: false, pr: "open", approval_no: 2, branch: `factory/T${b}-1` });
+    expect(run.ticket(b)).toMatchObject({ phase: "build", rev_yes: [], pr: "open", approval_no: 2, branch: `factory/T${b}-1` });
   });
 
   test("stop while a merge call is out is refused", () => {
@@ -921,7 +921,7 @@ describe("6.9 someone else touches the PR", () => {
     }
     const r = run.send("PrObserved", run.read(b, { head_sha: sha("theirs"), diff_fp: fp("theirs"), ci: { sha: sha("theirs"), state: "pending", runs: [] } }));
     expect(r.actions).toEqual(["OtherPush", "Unqueue"]);
-    expect(run.ticket(b)).toMatchObject({ phase: "ci", rev_ok: false, queued_seq: null });
+    expect(run.ticket(b)).toMatchObject({ phase: "ci", rev_yes: [], queued_seq: null });
     expect(run.ci(b, "pass", [9]).actions).toEqual(["CIDone", "CiPass"]);
     expect(run.ticket(b).phase).toBe("review");
   });
@@ -1334,7 +1334,7 @@ describe("an empty compare reported as a diff (#195)", () => {
       run.ci(t, "pass", [1]);
       run.lease(t);
       run.review(t, "approve");
-      expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, diff_fp: EMPTY });
+      expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["claude"], diff_fp: EMPTY });
       run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1") }));
       // Main's edit near the change moves the diff (probe 10's near edit): h2's own diff is not h1's.
       const h2 = sha("h2");
@@ -1345,9 +1345,9 @@ describe("an empty compare reported as a diff (#195)", () => {
       return { actions: run.last!.actions, ticket: run.ticket(t) };
     };
     // Read when caught up, the update's new diff sends the ticket back to review.
-    expect(answer(fp("h2"))).toMatchObject({ actions: ["OtherPush", "Unqueue"], ticket: { rev_ok: false, head_sha: sha("h2") } });
+    expect(answer(fp("h2"))).toMatchObject({ actions: ["OtherPush", "Unqueue"], ticket: { rev_yes: [], head_sha: sha("h2") } });
     // Read lagging, the empty fingerprint matches the one the push was read with: the review stands.
-    expect(answer(EMPTY)).toMatchObject({ actions: ["UpdateBranch"], ticket: { rev_ok: true, head_sha: sha("h2") } });
+    expect(answer(EMPTY)).toMatchObject({ actions: ["UpdateBranch"], ticket: { rev_yes: ["claude"], head_sha: sha("h2") } });
   });
 
   // A real empty diff (vouched for by its tree) behind main is updated like any other: it does not wait on the owner.
@@ -1375,7 +1375,7 @@ describe("an empty compare reported as a diff (#195)", () => {
     run.ci(t, "pass", [1], { diff_fp: null, owner_lane: true });
     run.lease(t);
     run.review(t, "approve");
-    expect(run.ticket(t)).toMatchObject({ phase: "owner", rev_ok: true, diff_fp: null, owner_lane: true, owner_ok: false });
+    expect(run.ticket(t)).toMatchObject({ phase: "owner", rev_yes: ["claude"], diff_fp: null, owner_lane: true, owner_ok: false });
   });
 
   // Two readings with no fingerprint (a truncated compare, or an unverified one) are not the same diff.
@@ -1388,7 +1388,7 @@ describe("an empty compare reported as a diff (#195)", () => {
     run.ci(t, "pass", [1], { diff_fp: null });
     run.lease(t);
     run.review(t, "approve");
-    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_ok: true, diff_fp: null });
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["claude"], diff_fp: null });
     run.send("PrObserved", run.read(t, { behind_by: 1, main_sha: sha("m1"), diff_fp: null }));
     const h2 = sha("h2");
     run.send("BranchAnswered", {
@@ -1396,7 +1396,7 @@ describe("an empty compare reported as a diff (#195)", () => {
       observation: run.read(t, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), diff_fp: null, ci: { sha: h2, state: "pending", runs: [] } }),
     });
     expect(run.last!.actions).not.toContain("UpdateBranch");
-    expect(run.ticket(t)).toMatchObject({ rev_ok: false, head_sha: h2 });
+    expect(run.ticket(t)).toMatchObject({ rev_yes: [], head_sha: h2 });
   });
 
   test("a lagging reading has no files, so an owner-lane PR leaves the owner lane", () => {
@@ -1677,5 +1677,74 @@ describe("a hard ticket (#368)", () => {
       run.ci(t, "pass", [t]);
       expect(run.jobOf(t)).toMatchObject({ kind: "review", inputs: { ticket: { id: t, hard: want } } });
     }
+  });
+});
+
+describe("two seats", () => {
+  const both = ["claude", "instinct"] as const;
+  // A ticket whose two reviews are queued.
+  function atReview() {
+    const s = initial();
+    const run = new Run({ ...s, factory: { ...s.factory, seats: both } });
+    const t = run.create();
+    run.toReview(t);
+    const of = (seat: string) => Object.values(run.state.jobs).findLast((j) => j.ticket_id === t && j.seat === seat)!;
+    return { run, t, of };
+  }
+  const OTHER = sha("other");
+  const push = (run: Run, t: TicketId) => run.send("PrObserved", run.read(t, { head_sha: OTHER, ci: { sha: OTHER, state: "pending", runs: [] } }));
+
+  test("CI passing asks both in one event; one approval leaves the ticket in review, for the other", () => {
+    const { run, t, of } = atReview();
+    expect(of("claude").created_seq).toBe(of("instinct").created_seq);
+    expect(run.ticket(t)).toMatchObject({ rev_open: both, rev_fresh: both, job_id: of("claude").id });
+    run.lease(t);
+    expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_yes: ["claude"], rev_open: ["instinct"], job_id: of("instinct").id });
+  });
+  test("changes ends the other job and starts one build", () => {
+    const { run, t, of } = atReview();
+    run.lease(t);
+    expect(run.review(t, "changes").actions).toEqual(["Deliver", "ReviewChanges", "Cancel"]);
+    expect(of("instinct")).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    expect(run.ticket(t)).toMatchObject({ phase: "build", work_used: 1, rev_open: [], rev_fresh: [] });
+    expect(run.jobOf(t)).toMatchObject({ kind: "build", seat: null });
+  });
+  test("a failed run asks its own seat again, in its place, and leaves the other's job", () => {
+    const { run, t, of } = atReview();
+    const [claude, instinct] = [of("claude"), of("instinct")];
+    const token = run.lease(t);
+    run.send("LeaseExpired", { job: claude.id, token });
+    expect(of("claude")).toMatchObject({ id: claude.id, state: "queued", created_seq: claude.created_seq });
+    expect(of("instinct")).toEqual(instinct);
+    expect(run.ticket(t)).toMatchObject({ env_used: 1, rev_open: both });
+  });
+  test("a push voids an approval; the seat outside, alone and stale, is called off and CI asked", () => {
+    const { run, t, of } = atReview();
+    run.lease(t);
+    run.review(t, "approve");
+    expect(push(run, t).actions).toEqual(["OtherPush", "ReviewMoved", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", rev_yes: [], rev_open: [], job_id: null });
+    expect(of("instinct").state).toBe("parked");
+  });
+  test("a failed run on a moved head asks a seat whose approval the push voided", () => {
+    const s = initial();
+    const run = new Run({ ...s, factory: { ...s.factory, seats: both } });
+    const t = run.create();
+    run.toReview(t);
+    const token = run.lease(t);
+    // As if the other seat had approved and a push had then voided it, while this run was out: no event says so yet.
+    const j = Object.values(run.state.jobs).find((x) => x.seat === "instinct")!;
+    const state = { ...run.state, tickets: { ...run.state.tickets, [t]: { ...run.ticket(t), rev_open: ["claude"], rev_fresh: [], rev_yes: [] } as const },
+      jobs: { ...run.state.jobs, [j.id]: { ...j, state: "succeeded", outcome: "approve", settled_seq: run.seq } } } as State;
+    const r = step(state, { seq: run.seq + 1, ts: run.ts, actor: "timer", ticket_id: null, kind: "LeaseExpired", payload: { job: run.ticket(t).job_id!, token } });
+    expect(r.state.tickets[t]).toMatchObject({ phase: "review", rev_open: both, rev_fresh: both });
+    expect(Object.values(r.state.jobs).filter((x) => x.seat === "instinct").map((x) => x.state)).toEqual(["succeeded", "queued"]);
+  });
+  test("a stop cancels both; no factory runner may take the other seat's job", () => {
+    const { run, t, of } = atReview();
+    expect([needs(of("claude"), run.ticket(t)), needs(of("instinct"), run.ticket(t))]).toEqual(["review", "review:instinct"]);
+    expect(run.send("Stopped", { ticket: t }).actions).toEqual(["Stop", "Cancel", "Cancel"]);
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", job_id: null, rev_open: [] });
   });
 });
