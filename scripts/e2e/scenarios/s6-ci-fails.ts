@@ -16,8 +16,10 @@ export const ciFails: Scenario = {
     // Its first build writes the rule `fail`, the build after CI's blame writes `pass`: the final diff is what the ticket asks.
     const wrong = await approved(w, "6.6", `${fx.words} Add the CI rule below as well.`,
       { build: [{ write: { [fx.path]: fx.text }, ci: "fail" }, { ci: "pass" }] });
+    const [f, x] = [await w.owner.phase(flaky, "merged", w.patienceMs), await w.owner.phase(wrong, "merged", w.patienceMs)];
+    // Approved only once main stops moving: every new head times out once, so an update from main would spend a second retry.
     const broke = await approved(w, "6.6", `${fb.words} Add the CI rule below as well.`, { build: [{ write: { [fb.path]: fb.text }, ci: "error" }] });
-    const [f, x, b] = [await w.owner.phase(flaky, "merged", w.patienceMs), await w.owner.phase(wrong, "merged", w.patienceMs), await w.owner.phase(broke, "merged", w.patienceMs)];
+    const b = await w.owner.phase(broke, "merged", w.patienceMs);
     const [af, ax, ab] = [await actions(w.owner, flaky), await actions(w.owner, wrong), await actions(w.owner, broke)];
     assert(af.includes("CiRetry") && f.work_used === 0 && f.env_used === 0, `flaky: run again, no cost: ${af.join(" ")}`);
     assert(ax.includes("CiRetry") && ax.includes("CiBlame") && x.work_used === 1, `wrong: blamed, one rework: ${ax.join(" ")}`);
