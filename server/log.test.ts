@@ -1,7 +1,7 @@
 // What server/log.ts prints for an exception: one entry per error, its first line and its frames,
 // never a query, a credential or the text a parser quoted.
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
-import { logError, logged } from "./log.ts";
+import { logError, logged, scrubText } from "./log.ts";
 
 let spy: MockInstance<typeof console.error>;
 beforeEach(() => {
@@ -149,3 +149,32 @@ test("a lone JWT, a Basic value and an email address are redacted", () => {
   const head = printed()[0]!.split("\n")[0];
   expect(head).toBe("here: Error: token [redacted] auth Basic [redacted] from [redacted]");
 });
+
+const JWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.c2lnbmF0dXJlLXBhcnQ";
+test.each([
+  ["after token=", `token=${JWT}`, "token=[redacted]"],
+  ["after x_", `x_${JWT}`, "[redacted]"],
+  ["after a-", `a-${JWT}`, "[redacted]"],
+  ["inside a path", `GET /api/${JWT}/me`, "GET /api/[redacted]/me"],
+])("a JWT %s is redacted", (_, line, cleaned) => {
+  expect(scrubText(line)).toBe(cleaned);
+});
+
+// Both sides run on the same machine at the same moment, so the ratio holds however fast it is.
+test("cleaning takes time in proportion to the length", () => {
+  const filled = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const best = (s: string) => {
+    let min = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      scrubText(s);
+      min = Math.min(min, performance.now() - start);
+    }
+    return min;
+  };
+  const units = ["ghp_", "github_pat_", "sk-ant-", "Bearer ", "Basic ", "eyJ-", "eyJ.", "x-access-token:", "a@", "x@a.", "a"];
+  for (const n of [128_000, 1_000_000]) {
+    const words = best(filled("word ", n));
+    for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
+  }
+}, 60_000);
