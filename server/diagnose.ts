@@ -8,6 +8,7 @@
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
+import { scrubText } from "./log.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
 
@@ -44,25 +45,6 @@ export type Diagnosis =
       readonly outside_reason: string | null;
       readonly text: string;
     };
-
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
-  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
-  /(x-access-token:)[^\s@]+/gi,
-];
-
-function scrubText(s: string): string {
-  let out = s;
-  for (const pat of SECRET_PATTERNS) {
-    out = out.replace(pat, (...args) => {
-      const prefix = typeof args[1] === "string" ? args[1] : "";
-      return `${prefix}[redacted]`;
-    });
-  }
-  return out;
-}
 
 function safeSlice(s: string, max: number): string {
   if (s.length <= max) return s;

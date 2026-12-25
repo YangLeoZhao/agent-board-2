@@ -733,8 +733,12 @@ describe("POST /factory/sql read-only SQL endpoint (issue #24)", () => {
       await f.alarm();
       await f.settled();
 
-      // Worker log receives the full error; fault, event, alert body, and subsequent export hold only the code.
+      // The Worker's log gets one short entry without either secret (server/log.ts); fault, event, alert body, and subsequent export hold only the code.
       expect(errLog).toHaveBeenCalledTimes(1);
+      const logged = errLog.mock.calls[0]!.map(String).join(" ");
+      expect(logged).not.toContain(signedUrlSecret);
+      expect(logged).not.toContain(bearerSecret);
+      expect(logged.length).toBeLessThan(10_000);
       const fault = Object.values(w.state.faults).find((x) => x.class === "export-failed")!;
       expect(fault).toBeDefined();
       expect(fault.detail).toEqual({ error: "R2Error: 403" });

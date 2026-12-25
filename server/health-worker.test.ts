@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { AppAuth } from "./github/auth.ts";
 import healthWorker, {
   checkHealth,
@@ -161,13 +161,14 @@ async function setup() {
 }
 
 describe("health-worker (issue #24, #145)", () => {
-  test("shares ONLY server/github/auth.ts and server/github/alert-helpers.ts with the server", () => {
+  test("shares ONLY server/github/auth.ts, server/github/alert-helpers.ts and server/log.ts with the server", () => {
     const src = readFileSync(new URL("./health-worker.ts", import.meta.url), "utf8");
     const imports = [...src.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort();
-    expect(imports).toEqual(["./github/alert-helpers.ts", "./github/auth.ts"]);
-    const helperSrc = readFileSync(new URL("./github/alert-helpers.ts", import.meta.url), "utf8");
-    const helperImports = [...helperSrc.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
-    expect(helperImports).toEqual([]);
+    expect(imports).toEqual(["./github/alert-helpers.ts", "./github/auth.ts", "./log.ts"]);
+    for (const leaf of ["./github/alert-helpers.ts", "./log.ts"]) {
+      const leafSrc = readFileSync(new URL(leaf, import.meta.url), "utf8");
+      expect([...leafSrc.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1])).toEqual([]);
+    }
     expect(typeof healthWorker.scheduled).toBe("function");
   });
 
@@ -587,4 +588,52 @@ describe("health-worker (issue #24, #145)", () => {
     expect(gh.issues[0]!.comments).toHaveLength(2);
     expect(gh.issues[0]!.comments.at(-1)!.user.login).toBe("agent-board-reviewer[bot]");
   });
+});
+
+test("an exception in the scheduled handler is printed once and still thrown, and the next run still raises the alert", async () => {
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const origFetch = globalThis.fetch;
+  let listing = 500;
+  const opened: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (u.includes("/access_tokens")) return Response.json({ token: "ghs_tok", expires_at: new Date(Date.now() + 3600_000).toISOString() }, { status: 201 });
+    if (method === "GET" && u.includes("/issues?")) return listing === 200 ? Response.json([]) : Response.json({ message: "Server Error" }, { status: listing });
+    if (method === "POST" && u.endsWith("/repos/owner/alerts/issues")) {
+      opened.push((JSON.parse(String(init!.body)) as { title: string }).title);
+      return Response.json({ number: 1, title: HEALTH_ALERT_TITLE }, { status: 201 });
+    }
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  }) as typeof fetch;
+  const run = () => healthWorker.scheduled(
+    { scheduledTime: 1_700_000_000_000 },
+    {
+      FACTORY: { fetch: () => Promise.reject(new TypeError("factory unreachable")) },
+      ALERTS_REPO: "owner/alerts",
+      ALERTS_MENTION: "@YangLeoZhao",
+      REVIEWER_APP_ID: "2",
+      REVIEWER_INSTALLATION_ID: "20",
+      REVIEWER_APP_KEY: { get: async () => PEM },
+      REVIEWER_BOT_LOGIN: "agent-board-reviewer[bot]",
+    },
+  );
+  try {
+    const thrown = await run().catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toMatch(/^GitHub GET \/repos\/owner\/alerts\/issues\?.*: 500$/);
+    expect(spy.mock.calls).toHaveLength(1);
+    const entry = spy.mock.calls[0]![0] as string;
+    expect(entry.split("\n")[0]).toBe("health: GitHubApiError: GitHub GET /repos/owner/alerts/issues 500");
+    expect(entry).not.toContain(PEM.split("\n")[1]);
+    expect(opened).toEqual([]);
+
+    listing = 200;
+    await run();
+    expect(opened).toEqual([HEALTH_ALERT_TITLE]);
+    expect(spy.mock.calls).toHaveLength(1);
+  } finally {
+    globalThis.fetch = origFetch;
+    spy.mockRestore();
+  }
 });

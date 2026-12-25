@@ -56,3 +56,9 @@ secret_name = "reviewer-app-key"
 binding = "WEBHOOK_SECRET"
 store_id = "48b25ee5db2542d68880929100d0aba7"
 secret_name = "factory-webhook-secret"
+
+# The platform keeps what the Worker prints. Its own line per request is off: it holds the request's headers.
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = false
