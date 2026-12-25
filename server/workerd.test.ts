@@ -16,7 +16,7 @@ import { runSeed } from "./sim/world.ts";
 import { apply } from "./store.ts";
 import { MemoryBucket } from "./test/bucket.ts";
 import { SCHEMA, memory } from "./test/harness.ts";
-import { toml } from "./test/workerd.ts";
+import { stdio, toml } from "./test/workerd.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 
 const OLD_TICKET_PARK = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
@@ -275,6 +275,7 @@ export default {
 `;
 
 let mf: Miniflare;
+let stderr = ""; // what workerd printed there (server/log.ts)
 const call = async (q: object) => { const t = await (await mf.dispatchFetch("http://factory/", { method: "POST", body: JSON.stringify(q) })).text(); try { return JSON.parse(t); } catch { throw new Error(t); } };
 const exec = (query: string, params: unknown[] = []) => call({ op: "exec", query, params });
 
@@ -287,6 +288,7 @@ beforeAll(async () => {
   process.env.TMPDIR = tmp;
   try {
     mf = new Miniflare({
+      ...stdio((t) => void (stderr += t)),
       modules: [
         { type: "ESModule", path: join(ROOT, "entry.js"), contents: ENTRY },
         ...[...modules("server/do.ts")].map(([path, contents]) => ({ type: "ESModule" as const, path: join(ROOT, path), contents })),
@@ -390,12 +392,16 @@ describe("the object in workerd", () => {
     expect(r.alarm).toBe(r.now + 15_000);
   });
 
-  test("an alarm whose work throws rejects, after setting its next alarm", async () => {
+  test("an alarm whose work throws rejects, after setting its next alarm, and prints what it threw once", { timeout: 30_000 }, async () => {
+    const before = stderr.length;
     await exec("ALTER TABLE runners RENAME TO runners_gone"); // the fault conditions read runners: that step throws
     const now = await call({ op: "tick", ms: 1000 });
     const r = await call({ op: "alarm" });
     await exec("ALTER TABLE runners_gone RENAME TO runners");
     expect(r).toEqual({ error: "factory: work failed", alarm: now + 15_000 });
+    const printed = () => stderr.slice(before).split("no such table").length - 1;
+    await expect.poll(printed, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(printed()).toBe(1);
   });
 
   test("an alarm whose alert call never settles returns, with the next alarm set and tick_at written", async () => {

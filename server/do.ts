@@ -19,6 +19,7 @@ import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
+import { logError, logged } from "./log.ts";
 import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
@@ -485,7 +486,7 @@ export class Factory {
           });
         }
       } catch (err) {
-        console.error("export failed:", err);
+        logError("export", err);
         const code = exportErrorCode(err);
         this.lastExportError = code;
         this.exportAt = this.now() + ALERT_RETRY_MS;
@@ -703,15 +704,16 @@ export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
         transaction: (fn) => this.factory.x.db.transaction(fn),
       };
       this.factory = new Factory(db, wire(env, timed), (at) => ctx.storage.setAlarm(at));
-      void ctx.blockConcurrencyWhile(() => this.factory.start());
+      void ctx.blockConcurrencyWhile(() => logged("start", () => this.factory.start()));
     }
 
     readonly ctx: DurableState;
 
     async alarm(): Promise<void> {
       // The work the alarm started runs on after it: the object stays up for it.
-      this.ctx.waitUntil(this.factory.settled());
-      await this.factory.alarm();
+      // `raise` empties the failures as it throws: each is printed by one of these two.
+      this.ctx.waitUntil(logged("background", () => this.factory.settled()));
+      await logged("alarm", () => this.factory.alarm());
     }
   };
 }
