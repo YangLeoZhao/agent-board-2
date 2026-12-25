@@ -530,8 +530,8 @@ exec "${realGit}" "$@"
     }
   }, 30_000);
 
-  test("a spec, a model-check config and a pin fall back, though a test names each", () => {
-    const files = ["spec/Queue.cfg", "core/test/Queue.conf.cfg", "scripts/configs.pin", "scripts/properties.pin", "scripts/mutants.count", "scripts/tests.floor"];
+  /** Each file is named by a test, so only the list of paths that always fall back can choose the fallback. */
+  function expectFallback(files: string[]): void {
     const repo = makeScratchRepo();
     addTest(repo, "src/named.test.ts", "test:named", files.map((f) => `// ${f}`).join("\n"));
     commitAll(repo, ...files);
@@ -545,6 +545,18 @@ exec "${realGit}" "$@"
       expect(r.markers, file).toEqual(["full:text-budget"]);
       git(repo, "checkout", "-q", "--", file);
     }
+  }
+
+  test("a spec, a model-check config and a pin fall back, though a test names each", () => {
+    expectFallback(["spec/Queue.cfg", "core/test/Queue.conf.cfg", "scripts/configs.pin", "scripts/properties.pin", "scripts/mutants.count", "scripts/tests.floor"]);
+  }, 30_000);
+
+  test("a prompt falls back, though a test names it", () => {
+    expectFallback(["prompts/build.md"]);
+  }, 30_000);
+
+  test("wrangler.toml and the rest of the factory's and CI's configuration fall back, though a test names each", () => {
+    expectFallback(["wrangler.toml", "wrangler.health.toml", "factory.config.json", "factory.deploy.json", ".github/CODEOWNERS", ".github/workflows/ci.yml"]);
   }, 30_000);
 
   test("a path with a leading '-', a space or a quote is searched for as text", () => {

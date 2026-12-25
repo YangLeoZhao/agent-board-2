@@ -36,14 +36,16 @@ run_full() {
 }
 
 # Whether a change to this path always falls back: it can change what every test does, or it is a spec,
-# a model-check config or a pin, whose tests list a directory and so need not name the file.
+# a model-check config, a pin, a prompt or the configuration of the factory or CI, which some test
+# reads without naming the file.
 always_falls_back() {
   case $1 in
     scripts/test.sh|scripts/vitest-tmp.sh) return 0 ;;
-    spec/*|core/test/*.cfg) return 0 ;;
+    spec/*|core/test/*.cfg|prompts/*|.github/*) return 0 ;;
     scripts/configs.pin|scripts/properties.pin|scripts/mutants.count|scripts/tests.floor) return 0 ;;
     */*) return 1 ;;
     package.json|package-lock.json|tsconfig.json|vitest*.config.*|vite.config.*) return 0 ;;
+    factory.config.json|factory.deploy.json|wrangler*.toml) return 0 ;;
   esac
   return 1
 }
