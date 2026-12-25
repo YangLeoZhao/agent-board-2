@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the full test check, identical locally (`npm test`) and in CI (issue #218),
-# or `--changed [base]` for type check + vitest related on changed `.ts` files (#310).
+# or `--changed [base]` for type check + vitest related on changed `.ts` files (#310) and, for any
+# other changed file, on the `.ts` files that name it and the tests beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,6 +35,31 @@ run_full() {
   run_lima_guard
 }
 
+# Whether a change to this path can change what every test does.
+affects_every_test() {
+  case $1 in
+    scripts/test.sh|scripts/vitest-tmp.sh) return 0 ;;
+    */*) return 1 ;;
+    package.json|package-lock.json|tsconfig.json|vitest*.config.*|vite.config.*) return 0 ;;
+  esac
+  return 1
+}
+
+# Adds a path to run_changed's related_args, once. The ./ prefix keeps a leading '-' from being parsed
+# as a vitest option (vitest's cac parser drops arguments after '--' from `related`'s file list).
+add_related() {
+  local arg=$1 have
+  if [[ $arg != /* && $arg != ./* ]]; then
+    arg=./$arg
+  fi
+  for have in ${related_args[@]+"${related_args[@]}"}; do
+    if [[ $have == "$arg" ]]; then
+      return 0
+    fi
+  done
+  related_args+=("$arg")
+}
+
 run_changed() {
   if [[ $# -gt 1 ]]; then
     echo "usage: scripts/test.sh --changed [base]" >&2
@@ -52,7 +78,7 @@ run_changed() {
   local has_runner=0
   local st p old_p
 
-  # Tracked changes against $base: any deletion, rename, type change, or non-.ts path falls back to full.
+  # Tracked changes against $base: any deletion, rename, type change or symlink falls back to full.
   while IFS= read -r -d '' st; do
     case $st in
       R*|C*)
@@ -67,7 +93,7 @@ run_changed() {
         changed+=("$p")
         if [[ $st != M && $st != A ]]; then
           need_full=1
-        elif [[ $p != *.ts || ! -f $p || -L $p ]]; then
+        elif [[ ! -f $p || -L $p ]]; then
           need_full=1
         fi
         ;;
@@ -77,7 +103,7 @@ run_changed() {
   # Untracked, non-ignored files.
   while IFS= read -r -d '' p; do
     changed+=("$p")
-    if [[ $p != *.ts || ! -f $p || -L $p ]]; then
+    if [[ ! -f $p || -L $p ]]; then
       need_full=1
     fi
   done <"$list_dir/untracked"
@@ -99,28 +125,92 @@ run_changed() {
     fallback=reduced
   fi
 
+  # vitest's `related` gets the changed .ts files and, for any other changed file, the .ts files that
+  # name it (its path or its base name; untracked ones too) and the tests in its own directory.
+  local -a related_args=() names=()
+  local has_md=0
+  : >"$list_dir/chosen"
+  local f base_name grep_status found naming
+  for p in "${changed[@]}"; do
+    if affects_every_test "$p"; then
+      need_full=1
+      echo "test.sh: $p: can change every test, falling back" >>"$list_dir/chosen"
+      continue
+    elif [[ $p == *.ts ]]; then
+      add_related "$p"
+      continue
+    elif [[ ! -f $p || -L $p ]]; then
+      continue
+    elif [[ $p == server/sim/* || $p == scripts/e2e/* ]]; then
+      need_full=1
+      echo "test.sh: $p: under server/sim or scripts/e2e, falling back" >>"$list_dir/chosen"
+      continue
+    fi
+
+    names=(-e "$p")
+    base_name=${p##*/}
+    if [[ ${#base_name} -ge 4 ]]; then
+      names+=(-e "$base_name")
+    fi
+    grep_status=0
+    git grep --untracked -l -z -F "${names[@]}" -- '*.ts' >"$list_dir/names" || grep_status=$?
+    if [[ $grep_status -gt 1 ]]; then
+      return "$grep_status" # 1 is only "no match"
+    fi
+    found=0
+    while IFS= read -r -d '' f; do
+      add_related "$f"
+      found=$((found + 1))
+    done <"$list_dir/names"
+
+    # The text budget is the test of a .md file that no .ts file names.
+    if [[ $p == *.md ]]; then
+      has_md=1
+      echo "test.sh: $p: $found files name it" >>"$list_dir/chosen"
+      continue
+    fi
+    naming=$found
+    for f in "$(dirname "./$p")"/*.test.ts; do
+      if [[ -f $f ]]; then
+        add_related "$f"
+        found=$((found + 1))
+      fi
+    done
+    if [[ $found -eq 0 ]]; then
+      need_full=1
+      echo "test.sh: $p: nothing names it, falling back" >>"$list_dir/chosen"
+    else
+      echo "test.sh: $p: $naming files name it" >>"$list_dir/chosen"
+    fi
+  done
+
   if [[ $need_full -eq 1 ]]; then
     echo "test.sh: $fallback (${#changed[@]} files)"
+    cat "$list_dir/chosen"
     run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
 
-  local -a related_args=()
   for p in "${changed[@]}"; do
     if [[ $p == runner/* ]]; then
       has_runner=1
     fi
-    # Prefix relative paths with ./ so a leading '-' is never parsed as a vitest option
-    # (vitest's cac parser drops arguments after '--' from `related`'s file list).
-    if [[ $p == /* || $p == ./* ]]; then
-      related_args+=("$p")
-    else
-      related_args+=("./$p")
-    fi
   done
 
-  # If skipping leaves no related tests, the run is main's: the change is to what only they import.
+  if [[ $has_md -eq 1 ]]; then
+    scripts/text-budget.sh
+  fi
   node_modules/.bin/tsc --noEmit
+  if [[ ${#related_args[@]} -eq 0 ]]; then
+    echo "test.sh: related (${#changed[@]} files)"
+    cat "$list_dir/chosen"
+    if [[ $has_runner -eq 1 ]]; then
+      run_lima_guard
+    fi
+    return 0
+  fi
+
+  # If skipping leaves no related tests, the run is main's: the change is to what only they import.
   local rel_out="$list_dir/related.out"
   local rel_status=0
   local excluded=0
@@ -136,10 +226,12 @@ run_changed() {
   fi
   if [[ $rel_status -eq 0 ]] && grep -q "No affected test files found" "$rel_out"; then
     echo "test.sh: $fallback (${#changed[@]} files, no related tests)"
+    cat "$list_dir/chosen"
     run_full ${skip_args[@]+"${skip_args[@]}"}
     return 0
   fi
   echo "test.sh: related (${#changed[@]} files)"
+  cat "$list_dir/chosen"
   if [[ $excluded -eq 1 ]]; then
     echo "$not_run_here"
   fi

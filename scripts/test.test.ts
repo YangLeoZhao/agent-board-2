@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -158,6 +158,32 @@ ${name === "runner.test.ts" ? 'import { h } from "./helper.ts";\n' : ""}test("gu
   return repo;
 }
 
+/** A test file that leaves `mark` when it runs; `text` is what else it says. */
+function addTest(repo: string, file: string, mark: string, text: string): void {
+  mkdirSync(dirname(join(repo, file)), { recursive: true });
+  writeFileSync(
+    join(repo, file),
+    `import { appendFileSync } from "node:fs";
+import { expect, test } from "vitest";
+${text}
+test("${mark}", () => {
+  if (process.env.MARKER_FILE) appendFileSync(process.env.MARKER_FILE, "${mark}\\n");
+  expect(1).toBe(1);
+});
+`,
+  );
+}
+
+/** Commits `files`, in directories made for them, with everything else in the repository. */
+function commitAll(repo: string, ...files: string[]): void {
+  for (const file of files) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), "one\n");
+  }
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "more files");
+}
+
 const NOT_RUN_HERE = "test.sh: tests under server/sim and scripts/e2e are not run here; CI runs them";
 
 function runTestSh(repo: string, args: string[], extraEnv: Record<string, string> = {}) {
@@ -210,12 +236,22 @@ test("new", () => {
     expect(r.markers).toEqual(["test:new"]);
   }, 30_000);
 
-  test("a .json change falls back to full mode", () => {
+  test("a .json change that a test names runs in related mode; package.json falls back to full mode", () => {
     const repo = makeScratchRepo();
+    addTest(repo, "src/data.test.ts", "test:data", 'export const file = "../data.json";');
+    addTest(repo, "src/package.test.ts", "test:package", 'export const file = "package.json";');
+    commitAll(repo);
     writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const named = runChanged(repo);
+    expect(named.status).toBe(0);
+    expect(named.stdout).toContain("test.sh: related (1 files)\ntest.sh: data.json: 1 files name it\n");
+    expect(named.markers).toEqual(["test:data"]);
+    git(repo, "checkout", "-q", "data.json");
+
+    writeFileSync(join(repo, "package.json"), readFileSync(join(repo, "package.json"), "utf8") + "\n");
     const r = runChanged(repo);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("test.sh: reduced (1 files)");
+    expect(r.stdout).toContain("test.sh: reduced (1 files)\ntest.sh: package.json: can change every test, falling back\n");
     expect(r.stdout).toContain(NOT_RUN_HERE);
     expect(r.markers).toContain("full:text-budget");
     expect(r.markers).not.toContain("full:aggregate");
@@ -437,6 +473,122 @@ exec "${realGit}" "$@"
       expect(r.status).not.toBe(0);
       expect(r.stdout).not.toContain("nothing to run");
     }
+  }, 30_000);
+
+  test("a changed file that is not .ts runs the test that names it, and no other", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "src/tool.test.ts", "test:tool", 'export const file = ["..", "ops", "tool.sh"];');
+    commitAll(repo, "ops/tool.sh");
+    writeFileSync(join(repo, "ops", "tool.sh"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`test.sh: related (1 files)\ntest.sh: ops/tool.sh: 1 files name it\n${NOT_RUN_HERE}\n`);
+    expect(r.markers).toEqual(["test:tool"]);
+
+    // Together with a changed .ts file and a new test, each once.
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    addTest(repo, "src/new.test.ts", "test:new", "// tool.sh");
+    const both = runChanged(repo);
+    expect(both.status).toBe(0);
+    expect(both.stdout).toContain("test.sh: related (3 files)\ntest.sh: ops/tool.sh: 2 files name it\n");
+    expect([...both.markers].sort()).toEqual(["test:a", "test:new", "test:tool"]);
+  }, 30_000);
+
+  test("a changed file that only a helper names runs the test that imports the helper", () => {
+    const repo = makeScratchRepo();
+    writeFileSync(join(repo, "src", "read-tool.ts"), 'export const file = "ops/tool.sh";\n');
+    addTest(repo, "src/tool.test.ts", "test:tool", 'import { file } from "./read-tool.ts";\nexport const used = file;');
+    commitAll(repo, "ops/tool.sh");
+    writeFileSync(join(repo, "ops", "tool.sh"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: ops/tool.sh: 1 files name it\n");
+    expect(r.markers).toEqual(["test:tool"]);
+  }, 30_000);
+
+  test("a changed file that nothing names runs its own directory's tests, not those below it", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "ops/beside.test.ts", "test:beside", "");
+    addTest(repo, "ops/deep/below.test.ts", "test:below", "");
+    commitAll(repo, "ops/tool.sh");
+    writeFileSync(join(repo, "ops", "tool.sh"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)\ntest.sh: ops/tool.sh: 0 files name it\n");
+    expect(r.markers).toEqual(["test:beside"]);
+  }, 30_000);
+
+  test("a changed file that nothing names, with no test beside it, falls back and says so", () => {
+    const repo = makeScratchRepo();
+    commitAll(repo, "ops/tool.sh");
+    writeFileSync(join(repo, "ops", "tool.sh"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: reduced (1 files)\ntest.sh: ops/tool.sh: nothing names it, falling back\n");
+    for (const mark of ["full:text-budget", "test:a", "test:b", "lima:lima:runner.test.ts"]) {
+      expect(r.markers, mark).toContain(mark);
+    }
+  }, 30_000);
+
+  test("a path with a leading '-', a space or a quote is searched for as text", () => {
+    const repo = makeScratchRepo();
+    const odd = `ops/it's a "tool".sh`;
+    addTest(repo, "src/dash.test.ts", "test:dash", "// reads -tool.sh");
+    addTest(repo, "src/odd.test.ts", "test:odd", `// reads ${odd}`);
+    commitAll(repo, "-tool.sh", odd);
+    for (const [file, mark] of [["-tool.sh", "test:dash"], [odd, "test:odd"]] as const) {
+      writeFileSync(join(repo, file), "two\n");
+      const r = runChanged(repo);
+      expect(r.status, file).toBe(0);
+      expect(r.stdout).toContain(`test.sh: related (1 files)\ntest.sh: ${file}: 1 files name it\n`);
+      expect(r.markers).toEqual([mark]);
+      git(repo, "checkout", "-q", "--", file);
+    }
+  }, 30_000);
+
+  test("a base name of three characters is not searched for, its path is", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "src/path.test.ts", "test:path", "// reads ops/t.x");
+    addTest(repo, "src/word.test.ts", "test:word", "// says t.x");
+    commitAll(repo, "ops/t.x");
+    writeFileSync(join(repo, "ops", "t.x"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: ops/t.x: 1 files name it\n");
+    expect(r.markers).toEqual(["test:path"]);
+  }, 30_000);
+
+  test("a changed .md file runs the text budget, then the tests that name it", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "src/named.test.ts", "test:named", "// reads NAMED.md");
+    commitAll(repo, "NAMED.md", "PLAIN.md");
+    writeFileSync(join(repo, "PLAIN.md"), "two\n");
+    const plain = runChanged(repo);
+    expect(plain.status).toBe(0);
+    expect(plain.stdout).toContain("test.sh: related (1 files)\ntest.sh: PLAIN.md: 0 files name it\n");
+    expect(plain.markers).toEqual(["full:text-budget"]);
+
+    writeFileSync(join(repo, "NAMED.md"), "two\n");
+    const named = runChanged(repo);
+    expect(named.status).toBe(0);
+    expect(named.markers).toEqual(["full:text-budget", "test:named"]);
+
+    writeFileSync(join(repo, "scripts", "text-budget.sh"), "#!/usr/bin/env bash\nexit 1\n");
+    git(repo, "commit", "-q", "-m", "a budget that is passed", "scripts/text-budget.sh");
+    const over = runChanged(repo);
+    expect(over.status).not.toBe(0);
+    expect(over.markers).toEqual([]);
+  }, 30_000);
+
+  test("a failed git grep fails the run", () => {
+    const repo = makeScratchRepo();
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const binDir = tempDir("fake-git-");
+    writeFileSync(join(binDir, "git"), `#!/usr/bin/env bash\n[[ $1 != grep ]] || exit 2\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(repo, "data.json"), "{\"x\":1}\n");
+    const r = runChanged(repo, [], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
+    expect(r.status).toBe(2);
+    expect(r.markers).toEqual([]);
   }, 30_000);
 });
 
