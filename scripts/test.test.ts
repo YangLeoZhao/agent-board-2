@@ -494,6 +494,19 @@ exec "${realGit}" "$@"
     expect([...both.markers].sort()).toEqual(["test:a", "test:new", "test:tool"]);
   }, 30_000);
 
+  test("with color.ui always, the test that names a changed file still runs beside a related .ts change", () => {
+    const repo = makeScratchRepo();
+    git(repo, "config", "color.ui", "always");
+    addTest(repo, "src/tool.test.ts", "test:tool", 'export const file = ["..", "ops", "tool.sh"];');
+    commitAll(repo, "ops/tool.sh");
+    writeFileSync(join(repo, "ops", "tool.sh"), "two\n");
+    writeFileSync(join(repo, "src", "a.ts"), "export const a = 1; // edited\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: ops/tool.sh: 1 files name it\n");
+    expect([...r.markers].sort()).toEqual(["test:a", "test:tool"]);
+  }, 30_000);
+
   test("a changed file that only a helper names runs the test that imports the helper", () => {
     const repo = makeScratchRepo();
     writeFileSync(join(repo, "src", "read-tool.ts"), 'export const file = "ops/tool.sh";\n');
@@ -530,16 +543,24 @@ exec "${realGit}" "$@"
     }
   }, 30_000);
 
-  /** Each file is named by a test, so only the list of paths that always fall back can choose the fallback. */
+  /**
+   * Each file is named by a test, so only the list of paths that always fall back can choose the fallback.
+   * A file the scratch repository needs to run gets a line appended instead of being written over.
+   */
   function expectFallback(files: string[]): void {
     const repo = makeScratchRepo();
     addTest(repo, "src/named.test.ts", "test:named", files.map((f) => `// ${f}`).join("\n"));
-    commitAll(repo, ...files);
+    const kept = new Set(files.filter((f) => existsSync(join(repo, f))));
+    commitAll(repo, ...files.filter((f) => !kept.has(f)));
     // A type error stops the fallback before its tests: the lines printed are what is checked here.
     writeFileSync(join(repo, "src", "b.ts"), "export const b: number = \"not a number\";\n");
     git(repo, "commit", "-q", "-am", "type error");
     for (const file of files) {
-      writeFileSync(join(repo, file), "two\n");
+      if (kept.has(file)) {
+        writeFileSync(join(repo, file), readFileSync(join(repo, file), "utf8") + "\n");
+      } else {
+        writeFileSync(join(repo, file), "two\n");
+      }
       const r = runChanged(repo);
       expect(r.stdout, file).toContain(`test.sh: reduced (1 files)\ntest.sh: ${file}: can change every test, falling back\n`);
       expect(r.markers, file).toEqual(["full:text-budget"]);
@@ -559,13 +580,19 @@ exec "${realGit}" "$@"
     expectFallback(["wrangler.toml", "wrangler.health.toml", "factory.config.json", "factory.deploy.json", ".github/CODEOWNERS", ".github/workflows/ci.yml"]);
   }, 30_000);
 
+  test("the lock file, the TypeScript, vitest and vite configs and the test scripts fall back, though a test names each", () => {
+    expectFallback(["package-lock.json", "tsconfig.json", "vitest.config.ts", "vitest.e2e.config.mts", "vite.config.ts", "scripts/test.sh", "scripts/vitest-tmp.sh"]);
+  }, 60_000);
+
   test("a path with a leading '-', a space or a quote is searched for as text", () => {
     const repo = makeScratchRepo();
     const odd = `ops/it's a "tool".sh`;
+    const brackets = "ops/x[ab].sh";
     addTest(repo, "src/dash.test.ts", "test:dash", "// reads -tool.sh");
     addTest(repo, "src/odd.test.ts", "test:odd", `// reads ${odd}`);
-    commitAll(repo, "-tool.sh", odd);
-    for (const [file, mark] of [["-tool.sh", "test:dash"], [odd, "test:odd"]] as const) {
+    addTest(repo, "src/brackets.test.ts", "test:brackets", `// reads ${brackets}`);
+    commitAll(repo, "-tool.sh", odd, brackets);
+    for (const [file, mark] of [["-tool.sh", "test:dash"], [odd, "test:odd"], [brackets, "test:brackets"]] as const) {
       writeFileSync(join(repo, file), "two\n");
       const r = runChanged(repo);
       expect(r.status, file).toBe(0);
@@ -608,6 +635,40 @@ exec "${realGit}" "$@"
     expect(over.status).not.toBe(0);
     expect(over.markers).toEqual([]);
   }, 30_000);
+
+  test("a change under runner/ with no related test still runs the RUNNER_SANDBOX=lima guard", () => {
+    const repo = makeScratchRepo();
+    commitAll(repo, "runner/notes.md");
+    writeFileSync(join(repo, "runner", "notes.md"), "two\n");
+    const r = runChanged(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("test.sh: related (1 files)\n");
+    expect(r.markers).toContain("full:text-budget");
+    expect(r.markers).toContain("lima:lima:runner.test.ts");
+    expect(r.markers).toContain("lima:lima:runner-lease.test.ts");
+    expect(r.markers.filter((m) => m.startsWith("test:"))).toEqual([]);
+  }, 30_000);
+
+  test("a changed symbolic link falls back, tracked or new, though a test names it", () => {
+    const repo = makeScratchRepo();
+    addTest(repo, "src/link.test.ts", "test:link", "// reads ops/link.sh and ops/new-link.sh");
+    mkdirSync(join(repo, "ops"), { recursive: true });
+    symlinkSync("tool.sh", join(repo, "ops", "link.sh"));
+    commitAll(repo, "ops/tool.sh", "ops/other.sh");
+    rmSync(join(repo, "ops", "link.sh"));
+    symlinkSync("other.sh", join(repo, "ops", "link.sh"));
+    const tracked = runChanged(repo);
+    expect(tracked.status).toBe(0);
+    expect(tracked.stdout).toContain("test.sh: reduced (1 files)\n");
+    expect(tracked.markers).toContain("test:a");
+    git(repo, "checkout", "-q", "--", "ops/link.sh");
+
+    symlinkSync("tool.sh", join(repo, "ops", "new-link.sh"));
+    const untracked = runChanged(repo);
+    expect(untracked.status).toBe(0);
+    expect(untracked.stdout).toContain("test.sh: reduced (1 files)\n");
+    expect(untracked.markers).toContain("test:a");
+  }, 60_000);
 
   test("a failed git grep fails the run", () => {
     const repo = makeScratchRepo();
