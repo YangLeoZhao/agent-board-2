@@ -410,7 +410,7 @@ test("an answer's findings are closed until pressed, stay open over a refresh, a
     ["src/a.ts:3", "src/a.ts:3this breaks the parser"], ["src/b.ts", "src/b.tsa name"], [null, "<b>x</b>"],
   ]);
   expect(details()[0]!.querySelectorAll("b").length).toBe(2);
-  expect(reviewsPanel(b)!.querySelector("a")).toBeNull();
+  expect(reviewsPanel(b)!.querySelector("a:not(.id)")).toBeNull();
   const press = (d: HTMLElement & { open: boolean }) => {
     d.open = !d.open;
     d.dispatchEvent(new b.window.Event("toggle"));
@@ -479,6 +479,65 @@ test("of seven reviews the five newest are shown; the button shows all and back,
   expect([ids().length, reviewsButton(b)!.textContent]).toEqual([5, "2 more"]);
   expect(b.document.activeElement).toBe(reviewsButton(b));
   expect(headings(b).map((h) => h[0])).toEqual(["Backlog", "Outside review · 24 h", "Runners · 24 h", "Throughput", "Health"]);
+});
+
+// T219: a ticket's number links to its pull request on GitHub, only for a plain owner/name and a whole number above zero.
+const links = (b: Board) => [...b.board.querySelectorAll("a.id")].map((a) =>
+  [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]);
+const pull = (pr: number) => `https://github.com/o/r/pull/${pr}`;
+function linked(tickets: Record<string, unknown>[], reviews: Record<string, unknown>[], repo?: unknown) {
+  const r = outsideReads([reviewer(1, "instinct")], reviews);
+  const factory: Record<string, unknown> = { ...r["/factory"], repo };
+  if (repo === undefined) delete factory.repo;
+  return { ...r, "/day": { ...r["/day"], tickets }, "/factory": factory };
+}
+
+test("a ticket's number with a pull request links to it in a new tab, in the backlog and the outside reviews; one without stays text", async () => {
+  const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr: 489 }, { ...ticket(8, "idle", "owner:approve"), pr: null }],
+    [review(1, [], { pr: 12 }), review(2, [], { pr: null })], "o/r"));
+  await pageDrawn(b);
+  expect(links(b)).toEqual([["T7", pull(489), "_blank", "noreferrer noopener"], ["T101", pull(12), "_blank", "noreferrer noopener"]]);
+  expect(work(b).querySelector(".item a.id")!.parentElement!.firstElementChild!.tagName).toBe("A");
+  const ready = [...work(b).querySelectorAll(".item")].find((e) => e.textContent!.startsWith("T8"))!;
+  expect([ready.firstElementChild!.tagName, ready.firstElementChild!.className, ready.querySelector("a")]).toEqual(["SPAN", "id", null]);
+  const plain = [...reviewsPanel(b)!.querySelectorAll(".item")].find((e) => e.textContent!.startsWith("T102"))!;
+  expect([plain.firstElementChild!.tagName, plain.querySelector("a")]).toEqual(["SPAN", null]);
+  expect(reviewRows(b).map((r) => r.slice(0, 2))).toEqual([["T101", "review 1 · PR #12"], ["T102", "review 2"]]);
+  expect(rows(b).filter((r) => r[0] === "T7" || r[0] === "T8").map((r) => r.slice(0, 2))).toEqual([["T7", "ticket 7"], ["T8", "ticket 8"]]);
+});
+
+test("no number links with a repo that is not owner/name, or a pull request that is not a whole number above zero", async () => {
+  for (const repo of ["o/r/x", "javascript:alert(1)", undefined, null, 7]) {
+    const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr: 489 }], [review(1, [], { pr: 12 })], repo));
+    await pageDrawn(b);
+    expect([repo, links(b)]).toEqual([repo, []]);
+  }
+  for (const pr of [0, -1, 1.5, "12", "12/../../x", 2 ** 53]) {
+    const b = openBoard(linked([{ ...ticket(7, "ci", "ci"), pr }], [review(1, [], { pr })], "o/r"));
+    await pageDrawn(b);
+    expect([pr, links(b)]).toEqual([pr, []]);
+    expect([...b.board.querySelectorAll(".item .id")].slice(0, 2).map((e) => [e.tagName, e.textContent])).toEqual([["SPAN", "T7"], ["SPAN", "T101"]]);
+  }
+});
+
+test("the show-all buttons' redraws keep the links", async () => {
+  const ready = Array.from({ length: 7 }, (_, i) => ({ ...ticket(i + 1, "idle", "owner:approve"), pr: i === 6 ? 70 : null }));
+  const b = openBoard(linked([{ ...ticket(9, "ci", "ci"), pr: 489 }, ...ready], Array.from({ length: 7 }, (_, i) => review(i + 1, [], { pr: i + 1 })), "o/r"));
+  await pageDrawn(b);
+  const hrefs = () => links(b).map((l) => l[1]);
+  const reviewLinks = (n: number) => Array.from({ length: n }, (_, i) => pull(i + 1));
+  expect(hrefs()).toEqual([pull(489), ...reviewLinks(5)]);
+  button(b)!.click();
+  expect(hrefs()).toEqual([pull(489), pull(70), ...reviewLinks(5)]);
+  reviewsButton(b)!.click();
+  expect(hrefs()).toEqual([pull(489), pull(70), ...reviewLinks(7)]);
+  expect(links(b).every((l) => l[2] === "_blank" && l[3] === "noreferrer noopener")).toBe(true);
+});
+
+test("a number's link looks like the number: its place, size and colour, underlined only under the pointer or with the focus ring", () => {
+  expect(BOARD_STYLE).toContain(".item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }\n" +
+    ".item a.id { text-decoration: none; } .item a.id:hover, .item a.id:focus-visible { text-decoration: underline; }\n" +
+    ".item a.id:focus-visible { outline: 2px solid var(--text); }\n");
 });
 
 // The runner cards, under the backlog.

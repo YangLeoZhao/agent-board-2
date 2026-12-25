@@ -248,17 +248,17 @@ function dayNow(
 
 type Reviewer = Pick<RunnerRow, "id" | "name" | "enabled" | "asked_at">;
 
-type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting };
+type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting; pr: number | null };
 
-// Every ticket neither archived nor merged, by id, through the partial index `listed`: four fields each, picked by
-// name, `waiting` as GET /tickets gives it.
+// Every ticket neither archived nor merged, by id, through the partial index `listed`: five fields each, picked by
+// name, `waiting` as GET /tickets gives it, `pr` its pull request's number or null.
 function openTickets(db: Sql, now: Ts): OpenTicket[] {
   const fr = factoryRow(db);
   const seen = seenRunners(db, now);
   const open = "id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged')";
   return Object.values(byId<TicketRow>(db, "tickets", open)).map((t) => {
     const { id, title, phase, waiting } = withWaiting(db, t, fr, seen);
-    return { id, title, phase, waiting };
+    return { id, title, phase, waiting, pr: t.pr_number };
   });
 }
 

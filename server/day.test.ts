@@ -28,7 +28,7 @@ async function get(w: World, path: string): Promise<unknown> {
 const day = (w: World) =>
   get(w, "/day") as Promise<{
     window: { from: number; to: number }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[];
-    tickets: { id: TicketId; title: string; phase: string; waiting: Waiting }[];
+    tickets: { id: TicketId; title: string; phase: string; waiting: Waiting; pr: number | null }[];
     reviewers: { id: number; name: string; enabled: boolean; asked_at: number | null }[]; reviews: DayReview[];
   }>;
 
@@ -282,7 +282,7 @@ test("GET /day walks one page of events back to the window, with no SCAN of even
   expect(plans.some((d) => /^SEARCH j USING INTEGER PRIMARY KEY/.test(d))).toBe(true);
 });
 
-// The open tickets, for the owner's page: four fields each, `waiting` as GET /tickets gives it.
+// The open tickets, for the owner's page: five fields each, `waiting` as GET /tickets gives it, `pr` its pull request (T219).
 test("tickets lists every ticket neither archived nor merged, by id, with its phase and what it waits on", async () => {
   const w = await new World().start(1);
   const [idle, approved, leased, held, archived, merged] = [
@@ -301,9 +301,9 @@ test("tickets lists every ticket neither archived nor merged, by id, with its ph
   const listed = (await get(w, "/tickets")) as { tickets: { id: TicketId; waiting: Waiting }[] };
   const waiting = (t: TicketId) => listed.tickets.find((x) => x.id === t)!.waiting;
   expect(r.tickets).toStrictEqual([idle, approved, leased, held].map((t) => (
-    { id: t, title: w.ticket(t).title, phase: w.ticket(t).phase, waiting: waiting(t) }
+    { id: t, title: w.ticket(t).title, phase: w.ticket(t).phase, waiting: waiting(t), pr: w.ticket(t).pr_number }
   )));
-  for (const t of r.tickets) expect(Object.keys(t).sort()).toEqual(["id", "phase", "title", "waiting"]);
+  for (const t of r.tickets) expect(Object.keys(t).sort()).toEqual(["id", "phase", "pr", "title", "waiting"]);
 });
 
 test("a ticket's body is nowhere in GET /day", async () => {
