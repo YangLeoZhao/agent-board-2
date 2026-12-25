@@ -1,6 +1,6 @@
 // An outside reviewer's answer to a review (T196): recorded on its job, timed, and nothing more.
 import { describe, expect, test } from "vitest";
-import { FINDING_MAX, FINDINGS_MAX, gone, reviewHead, reviewOk } from "./outside.ts";
+import { FINDING_MAX, FINDINGS_MAX, gone, reviewOk } from "./outside.ts";
 import { Run, initial, sha, withDoctor } from "./test/fixture.ts";
 import type { Actor, EventPayloads, JobId, OutsideFinding, TicketId } from "./types.ts";
 
@@ -19,17 +19,22 @@ function atReview(): { run: Run; t: TicketId; j: JobId } {
 const FINDING: OutsideFinding = { path: "src/a.ts", line: 3, text: "this breaks the parser" };
 
 function answer(run: Run, j: JobId, over: Partial<EventPayloads["OutsideReviewed"]> = {}, actor?: Actor) {
-  const job = run.job(j);
-  const p: EventPayloads["OutsideReviewed"] = { runner: CHECKER, job: j, head: reviewHead(job, run.ticket(job.ticket_id))!, verdict: "changes", findings: [FINDING], ...over };
+  const p: EventPayloads["OutsideReviewed"] = { runner: CHECKER, job: j, head: run.job(j).listed_head!, verdict: "changes", findings: [FINDING], ...over };
   return run.send("OutsideReviewed", p, null, actor ?? `runner:${p.runner}`);
 }
 
 const goneOf = (run: Run, j: JobId) => gone(run.job(j), run.ticket(run.job(j).ticket_id));
 
+// Another push to the pull request, read by the server.
+const push = (run: Run, t: TicketId, head: string) =>
+  run.send("PrObserved", run.read(t, { head_sha: sha(head), ci: { sha: sha(head), state: "pending", runs: [] } }));
+
 describe("an outside reviewer's answer", () => {
   test("before the review's lease: recorded, neither late nor moved, and nothing else changes", () => {
     const { run, t, j } = atReview();
     const before = run.state;
+    expect(run.job(j).listed_head).toBe(sha(`head-${t}`));
+    expect(run.job(j - 1)).toMatchObject({ kind: "build", listed_head: null });
     expect(goneOf(run, j)).toBeNull();
     const r = answer(run, j);
     expect(r).toMatchObject({ rejected: null, actions: [], effects: [], trace: [] });
@@ -49,7 +54,7 @@ describe("an outside reviewer's answer", () => {
     expect(run.job(j).outside).toHaveLength(1);
   });
 
-  test("a second answer by the same runner for the same job and head is refused", () => {
+  test("a second answer by the same runner for the same job is refused", () => {
     const { run, j } = atReview();
     expect(answer(run, j).rejected).toBeNull();
     const before = run.state;
@@ -62,6 +67,9 @@ describe("an outside reviewer's answer", () => {
     ["an actor that is the owner", (run, j) => answer(run, j, {}, "owner:leo"), "invalid"],
     ["an unknown runner", (run, j) => answer(run, j, { runner: 99 }), "invalid"],
     ["an unknown job", (run, j) => answer(run, j, { job: 99 }), "invalid"],
+    ["a null head", (run, j) => answer(run, j, { head: null as unknown as string }), "invalid"],
+    ["a head in capitals", (run, j) => answer(run, j, { head: run.job(j).listed_head!.toUpperCase() }), "invalid"],
+    ["a runner given as text", (run, j) => answer(run, j, { runner: String(CHECKER) as unknown as number }), "invalid"],
     ["a malformed verdict", (run, j) => answer(run, j, { verdict: "maybe" as "approve" }), "invalid"],
     ["a malformed finding", (run, j) => answer(run, j, { findings: [{ ...FINDING, line: 0 }] }), "invalid"],
     ["a disabled key", (run, j) => (run.send("RunnerDisabled", { runner: CHECKER }), answer(run, j)), "not-enabled"],
@@ -93,7 +101,7 @@ describe("an outside reviewer's answer", () => {
     const { run, t, j } = atReview();
     run.lease(t);
     const leased = run.job(j).head_at_lease!;
-    run.send("PrObserved", run.read(t, { head_sha: sha("other"), ci: { sha: sha("other"), state: "pending", runs: [] } }));
+    push(run, t, "other");
     expect(run.ticket(t).head_sha).toBe(sha("other"));
     expect(goneOf(run, j)).toBe("moved");
     expect(answer(run, j, { head: sha("other") }).rejected).toBe("not-enabled");
@@ -101,14 +109,81 @@ describe("an outside reviewer's answer", () => {
     expect(run.job(j).outside).toEqual([expect.objectContaining({ head: leased, late: false, moved: true })]);
   });
 
-  test("a push before the lease: moved too", () => {
+  test("a push before the lease: the listed head is moved, and the new one refused", () => {
     const { run, t, j } = atReview();
-    run.send("PrObserved", run.read(t, { head_sha: sha("other"), ci: { sha: sha("other"), state: "pending", runs: [] } }));
+    const listed = run.job(j).listed_head!;
+    push(run, t, "other");
     expect(run.ticket(t)).toMatchObject({ job_id: j, job_fresh: false, head_sha: sha("other") });
+    expect(run.job(j)).toMatchObject({ head_at_lease: null, listed_head: listed });
+    expect(goneOf(run, j)).toBe("moved");
+    expect(answer(run, j, { head: sha("other") }).rejected).toBe("not-enabled");
+    expect(answer(run, j, { head: listed }).rejected).toBeNull();
+    expect(run.job(j).outside).toEqual([expect.objectContaining({ head: listed, late: false, moved: true })]);
+  });
+
+  test("a push before the lease, then an expired lease and a new one: the job keeps its listed head", () => {
+    const { run, t, j } = atReview();
+    const listed = run.job(j).listed_head!;
+    push(run, t, "other");
+    const token = run.lease(t);
+    expect(run.job(j).head_at_lease).toBe(sha("other"));
+    expect(run.send("LeaseExpired", { job: j, token }).rejected).toBeNull();
+    run.lease(t);
+    expect(run.ticket(t).job_id).toBe(j);
+    expect(run.job(j)).toMatchObject({ state: "leased", head_at_lease: sha("other"), listed_head: listed });
+    expect(goneOf(run, j)).toBe("moved");
+    expect(answer(run, j, { head: sha("other") }).rejected).toBe("not-enabled");
+    expect(answer(run, j, { head: listed }).rejected).toBeNull();
+    expect(run.job(j).outside).toEqual([expect.objectContaining({ head: listed, moved: true })]);
+  });
+
+  test("a stopped job takes no later head", () => {
+    const { run, t, j } = atReview();
+    run.send("Stopped", { ticket: t });
+    push(run, t, "later");
+    expect(run.ticket(t)).toMatchObject({ phase: "hold", head_sha: sha("later") });
     expect(run.job(j).head_at_lease).toBeNull();
     expect(goneOf(run, j)).toBe("moved");
+    expect(answer(run, j, { head: sha("later") }).rejected).toBe("not-enabled");
+    expect(run.job(j).outside).toEqual([]);
+  });
+
+  test("a second check key may answer the same job, once", () => {
+    const { run, j } = atReview();
+    run.send("RunnerRegistered", { name: "outside-2", token_hash: "b".repeat(64), can: ["check"] });
+    const second = run.state.next.runner - 1;
     expect(answer(run, j).rejected).toBeNull();
-    expect(run.job(j).outside).toEqual([expect.objectContaining({ head: sha("other"), moved: true })]);
+    expect(answer(run, j, { runner: second, verdict: "approve", findings: [] }).rejected).toBeNull();
+    expect(answer(run, j, { runner: second }).rejected).toBe("not-enabled");
+    expect(run.job(j).outside.map((a) => [a.runner, a.verdict])).toEqual([[CHECKER, "changes"], [second, "approve"]]);
+  });
+
+  test("an answer in phase merge is not late", () => {
+    const { run, t, j } = atReview();
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "merge", merge_sha: null });
+    expect(answer(run, j).rejected).toBeNull();
+    expect(run.job(j).outside).toEqual([expect.objectContaining({ late: false, moved: false })]);
+  });
+
+  test("after a merge made outside the factory: late", () => {
+    const { run, t, j } = atReview();
+    run.send("PrObserved", run.read(t, { state: "closed", merged: true, merge_sha: sha("outside") }));
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", park_reason: "merged-outside", merge_sha: sha("outside") });
+    expect(answer(run, j).rejected).toBeNull();
+    expect(run.job(j).outside).toEqual([expect.objectContaining({ late: true, moved: false })]);
+  });
+
+  test("an outside finding, then the factory's own changes: the new build does not hold its text", () => {
+    const { run, t, j } = atReview();
+    answer(run, j);
+    run.lease(t);
+    expect(run.review(t, "changes").rejected).toBeNull();
+    const build = run.jobOf(t);
+    expect(build).toMatchObject({ kind: "build", cause: "review-changes", listed_head: null, outside: [] });
+    expect(JSON.stringify(build)).not.toContain(FINDING.text);
+    expect(run.job(j).outside).toEqual([expect.objectContaining({ findings: [FINDING] })]);
   });
 
   test("a stop, and a closed pull request: stopped", () => {

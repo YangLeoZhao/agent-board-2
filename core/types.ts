@@ -327,6 +327,7 @@ export interface JobRow {
   usage: Usage | null;
   created_seq: Seq;
   settled_seq: Seq | null;
+  listed_head: Sha | null; // a review's: the pull request's head when the job was made, and for good; null for a build
   outside: OutsideReview[]; // outside reviewers' answers to a review job (core/outside.ts)
 }
 

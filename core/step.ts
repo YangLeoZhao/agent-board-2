@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import * as D from "./door.ts";
 import * as L from "./lease.ts";
-import { gone, reviewHead, reviewOk } from "./outside.ts";
+import { gone, reviewOk } from "./outside.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
@@ -747,7 +747,8 @@ class Ctx {
       state: "queued", park_reason: null, gen: 0,
       max_gen: 1 + t.max_env - t.env_used, // the retries the ticket can still afford, plus the first run
       token: null, runner_id: null, leased_at: null, expires_at: null, head_at_lease: null,
-      result: null, outcome: null, usage: null, created_seq: this.e.seq, settled_seq: null, outside: [],
+      result: null, outcome: null, usage: null, created_seq: this.e.seq, settled_seq: null,
+      listed_head: kind === "review" ? t.head_sha : null, outside: [],
     };
     return { ...t, job_id: id };
   }
@@ -1236,14 +1237,16 @@ function apply(c: Ctx): void {
     // An outside reviewer's answer to a review (T196): recorded on the job, and nothing more. No action, no effect.
     case "OutsideReviewed": {
       const { runner, job: jid, head, verdict, findings } = e.payload;
-      need(e.actor === `runner:${runner}`, "invalid");
+      need(e.actor === `runner:${runner}` && typeof runner === "number", "invalid");
+      need(typeof head === "string" && SHA.test(head), "invalid");
       const r = c.runners[runner];
       need(r !== undefined, "invalid");
       const j = c.job(jid);
       need(reviewOk(verdict, findings), "invalid");
       const t = c.ticket(j.ticket_id);
-      need(r.enabled && r.can.includes("check") && j.kind === "review" && head === reviewHead(j, t));
-      need(!j.outside.some((a) => a.runner === runner && a.head === head));
+      // A review job is listed with one head, for good: an answer names it, once for each runner.
+      need(r.enabled && r.can.includes("check") && j.kind === "review" && head === j.listed_head);
+      need(!j.outside.some((a) => a.runner === runner));
       c.jobs[j.id] = {
         ...j,
         outside: [...j.outside, {

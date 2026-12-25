@@ -185,6 +185,7 @@ CREATE TABLE jobs (
   usage         TEXT,
   created_seq   INTEGER NOT NULL,
   settled_seq   INTEGER,
+  listed_head   TEXT,
   outside       TEXT NOT NULL DEFAULT '[]',
 
   -- LeaseShape: leased, a live token and a holder go together

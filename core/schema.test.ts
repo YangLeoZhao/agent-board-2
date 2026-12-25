@@ -126,9 +126,9 @@ const rowTypes = {
   jobs: columns<T.JobRow>()(
     ["id", "ticket_id", "kind", "approval_no", "cause", "inputs", "state", "park_reason", "gen", "max_gen",
       "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome", "usage",
-      "created_seq", "settled_seq", "outside"],
+      "created_seq", "settled_seq", "listed_head", "outside"],
     ["park_reason", "token", "runner_id", "leased_at", "expires_at", "head_at_lease", "result", "outcome",
-      "usage", "settled_seq"],
+      "usage", "settled_seq", "listed_head"],
   ),
   runners: columns<T.RunnerRow>()(
     ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can", "asked_at"],

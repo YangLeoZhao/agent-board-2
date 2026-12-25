@@ -55,6 +55,14 @@ test("runner and fault rows are written, and rebuild", () => {
   run.rebuilt();
 });
 
+test("a runner's asked_at is written outside the log, and the log still rebuilds (T196)", () => {
+  const run = new StoreRun(initial(0));
+  run.send("RunnerRegistered", { name: "outside", token_hash: "a".repeat(64), can: ["check"] });
+  run.db.exec("UPDATE runners SET asked_at = 1234 WHERE id = 1");
+  expect(run.db.exec("SELECT asked_at FROM runners")).toEqual([{ asked_at: 1234 }]);
+  run.rebuilt();
+});
+
 describe("a repeated dedup key", () => {
   const halted = (dedup: string, reason: "owner" | "baseline"): Incoming =>
     ({ ts: 5, actor: "owner:leo", ticket_id: null, dedup, kind: "Halted", payload: { reason, note: null } });

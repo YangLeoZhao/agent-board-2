@@ -25,7 +25,7 @@ import { ENV, FakeAlerts, FakeGitHub, VirtualClock } from "./test/world.ts";
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
 const V11_SCHEMA = SCHEMA
-  .replace("  outside       TEXT NOT NULL DEFAULT '[]',\n", "")
+  .replace("  listed_head   TEXT,\n  outside       TEXT NOT NULL DEFAULT '[]',\n", "")
   .replace(/-- the review jobs, newest first[^\n]*\nCREATE INDEX review_jobs ON [^\n]*\n/, "")
   .replace(`  can           TEXT NOT NULL DEFAULT '["build:factory","review"]',\n  asked_at      INTEGER\n`, `  can           TEXT NOT NULL DEFAULT '["build:factory","review"]'\n`)
   .replace(", 'DoorSet', 'OutsideReviewed')", ", 'DoorSet')");
@@ -709,8 +709,8 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(db.exec("SELECT main_red FROM factory")).toEqual([{ main_red: 0 }]);
   });
 
-  test("migration 12 upgrades a v11 database: a review job has no outside answer, a runner never asked, and OutsideReviewed is taken (T196)", async () => {
-    expect(V11_SCHEMA).not.toMatch(/^ {2}(outside|asked_at) |review_jobs|OutsideReviewed/m);
+  test("migration 12 upgrades a v11 database: a review job has no listed head and no outside answer, a runner never asked, and OutsideReviewed is taken (T196)", async () => {
+    expect(V11_SCHEMA).not.toMatch(/^ {2}(listed_head|outside|asked_at) |review_jobs|OutsideReviewed/m);
     const db = memory();
     await makeFactory(db, V11_SCHEMA, MIGRATIONS.filter((m) => m.version <= 11)).start();
     db.exec(`INSERT INTO runners (name, token_hash, can) VALUES ('outside', ?, '["check"]')`, ["h".repeat(64)]);
@@ -726,7 +726,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(LATEST_MIGRATION).toBe(12);
     verifySchema(db, SCHEMA);
     expect(db.exec("SELECT * FROM tickets")).toEqual(was.tickets);
-    expect(db.exec("SELECT * FROM jobs")).toEqual(was.jobs.map((j) => ({ ...j, outside: "[]" })));
+    expect(db.exec("SELECT * FROM jobs")).toEqual(was.jobs.map((j) => ({ ...j, listed_head: null, outside: "[]" })));
     expect(db.exec("SELECT * FROM runners")).toEqual(was.runners.map((r) => ({ ...r, asked_at: null })));
     expect(() => db.exec(answer, ["a".repeat(64)])).not.toThrow();
     expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'runner:1', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);

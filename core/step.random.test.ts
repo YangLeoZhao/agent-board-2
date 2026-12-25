@@ -15,7 +15,6 @@ import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
 import * as D from "./door.ts";
 import * as Q from "./queue.ts";
-import { reviewHead } from "./outside.ts";
 import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, step, type Applied, type State, type StepResult } from "./step.ts";
 import * as T from "./ticket.ts";
 import { events, prng } from "./test/events.ts";
@@ -247,7 +246,7 @@ function checkOutside(run: Run): boolean {
   const job = Object.values(s.jobs).filter((j) => j.kind === "review").sort((a, b) => b.id - a.id)[0];
   const key = Object.values(s.runners).find((r) => r.enabled && r.can.includes("check"));
   if (job === undefined || key === undefined) return false;
-  const head = reviewHead(job, s.tickets[job.ticket_id]!);
+  const head = job.listed_head;
   if (head === null) return false;
   const r = step(s, {
     seq: run.seq + 1, ts: run.ts, actor: `runner:${key.id}`, ticket_id: null, kind: "OutsideReviewed",

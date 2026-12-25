@@ -147,9 +147,10 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 12,
-    // No row is backfilled: no answer exists before this.
-    description: "jobs.outside, runners.asked_at, the review_jobs index and the OutsideReviewed event kind: an outside reviewer's answers (T196)",
+    // No row is backfilled: no answer exists before this, and a job made before was listed with no head.
+    description: "jobs.listed_head, jobs.outside, runners.asked_at, the review_jobs index and the OutsideReviewed event kind: an outside reviewer's answers (T196)",
     statements: [
+      "ALTER TABLE jobs ADD COLUMN listed_head TEXT",
       "ALTER TABLE jobs ADD COLUMN outside TEXT NOT NULL DEFAULT '[]'",
       "ALTER TABLE runners ADD COLUMN asked_at INTEGER",
       "CREATE INDEX review_jobs ON jobs (created_seq) WHERE kind = 'review'",
