@@ -1752,6 +1752,10 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
       { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? {} : body }, "the answer has no list of rows"],
     ["a schema version that is no number",
       { answer: (what, body) => what.includes("schema_migrations") ? { rows: [{ v: "x" }] } : body }, "database schema version is \"x\", not a number"],
+    ["no schema version row (the database is newer)",
+      { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? { rows: [] } : body }, "not a number"],
+    ["a null schema version (the database is newer)",
+      { migration: 1_000_000, answer: (what, body) => what.includes("schema_migrations") ? { rows: [{ v: null }] } : body }, "not a number"],
     ["no rows for the config change's jobs (a job queued)", {
       config_hash: DIFFERENT_CONFIG_HASH,
       jobs: [{ id: 76, ticket_id: 136, kind: "build", state: "queued" }],
@@ -1764,6 +1768,12 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
     }, "the answer has no list of rows"],
     ["no runners", { answer: factoryWithout((b) => without(b, "runners")) }, "the answer has no list of runners"],
     ["no halted", { answer: factoryWithout(unhalted) }, "the answer does not say whether the factory is halted"],
+    ["halted: 0", {
+      answer: factoryWithout((b) => {
+        const body = b as { factory: Record<string, unknown> };
+        return { ...body, factory: { ...body.factory, halted: 0 } };
+      }),
+    }, "the answer does not say whether the factory is halted"],
   ])("preflight: %s: refused, no halt", async (_name, init, says) => {
     await withRolloutFactory({ ...init, onDeploy: fullDeploy }, async (url, state, log) => {
       const r = await runRollout(url);

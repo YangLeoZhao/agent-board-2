@@ -350,7 +350,7 @@ EOF
           haltedByUs = 1;
         }
         const mrows = await sql("SELECT MAX(version) AS v FROM schema_migrations");
-        const dbMig = mrows[0]?.v ?? 0;
+        const dbMig = mrows[0]?.v;
         if (typeof dbMig !== "number") fail(`database schema version is ${JSON.stringify(dbMig)}, not a number`);
         if (dbMig > wantMig) {
           fail(`database schema version is ${dbMig}, newer than this checkout\x27s LATEST_MIGRATION (${wantMig}); deploying an older Worker would fail on startup`);
