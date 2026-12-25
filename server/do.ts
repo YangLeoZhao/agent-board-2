@@ -115,7 +115,7 @@ export class Factory {
       init(db, this.schema, {
         id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
         baseline: "unknown", next_token: 1, config_hash: this.config_hash, tick_at: this.now(),
-        door: "owner", door_streak: 0, main_red: false, // the door ships shut
+        door: "owner", door_streak: 0, seats: ["claude"], main_red: false, // the door ships shut
       }, this.migrations);
     } else {
       migrate(db, this.schema, this.now(), this.migrations);

@@ -175,7 +175,11 @@ export class LocalStack implements World {
     return `${words}\n\n\`\`\`e2e\n${JSON.stringify({ key: randomUUID(), ...plan })}\n\`\`\`\n`;
   }
 
+  // A push to a pull request the owner approved lands between two of the factory's readings of it, not inside one.
+  // A reading cut off is followed by a new one within the 2 s sweep: the limit is only for a factory that stopped reading.
   async push(branch: string, files: Record<string, string | null>, message: string): Promise<string> {
+    const approved = this.gh.openPulls().find((p) => p.head === branch && this.gh.approvedByOwner(p.number));
+    if (approved !== undefined) return this.gh.commitBetweenReadings(approved.number, branch, files, this.gh.opts.owner, message, this.patienceMs);
     return this.gh.commit(branch, files, this.gh.opts.owner, message);
   }
   async approvePr(pr: number, sha: string): Promise<void> {

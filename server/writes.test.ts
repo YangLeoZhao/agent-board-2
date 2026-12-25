@@ -22,7 +22,9 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   ],
   // migration 3 (#180): the renamed column held commits, not reviews; cleared once at upgrade, before any step runs
   // migration 11 (#406): the new column takes what the log already says; set once at upgrade
-  "migrations.ts": ["UPDATE tickets SET owner_reviews = NULL", "UPDATE factory SET main_red = COALESCE((SELECT "],
+  "migrations.ts": ["UPDATE tickets SET owner_reviews = NULL", "UPDATE factory SET main_red = COALESCE((SELECT ",
+    // migration 13: every review job and approval there was is the seat claude's; set once at upgrade
+    "UPDATE jobs SET seat = 'claude'", "UPDATE tickets SET rev_yes = ", "UPDATE tickets SET rev_open = ", "UPDATE tickets SET rev_fresh = "],
   "export.ts": ["INSERT INTO ${as}"], // insertRows: whole rows of an export, into an empty database or the import's copies
   "import.ts": [
     "DELETE FROM factory", // the empty factory's row, replaced by the export's in one transaction (#211)

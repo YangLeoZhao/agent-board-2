@@ -60,7 +60,7 @@ describe("a fix, from the proposal to the parent's retry", () => {
     expect(r.last!.actions).toEqual(["MergeOk", "Door.Merge"]);
     expect(r.step1(proposal)).toMatchObject({ rejected: null, actions: ["Door.AfterFix", "MachineRetry"] });
     const now = r.ticket(parent);
-    expect(now).toMatchObject({ phase: "build", work_used: 0, env_used: 0, rev_ok: false });
+    expect(now).toMatchObject({ phase: "build", work_used: 0, env_used: 0, rev_yes: [] });
     for (const k of ["approved", "approved_hash", "approval_no", "approved_by", "approved_seq", "spec_hash", "version", "max_work", "max_env", "branch"] as const) expect(now[k], k).toEqual(was[k]);
     expect(r.jobOf(parent)).toMatchObject({ kind: "build", cause: "approve", approval_no: 1 });
     expect(r.proposal(proposal).state).toBe("retried");

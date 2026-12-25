@@ -209,3 +209,18 @@ test("a merge through the API of a head that conflicts with main is answered wit
   expect(() => gh.mergeAsPerson(p.number)).toThrow(/GitHub refuses the person's merge: 405/);
   expect((await api(REVIEWER, "GET", `/pulls/${p.number}`)).status).toBe(200);
 });
+
+test("a commit between readings waits for the reviews of a reading under way, which still shows the approval", async () => {
+  const p = await pr({ "owned/between.txt": "approved\n" });
+  gh.approveAsOwner(p.number);
+  expect((await api(REVIEWER, "GET", `/pulls/${p.number}`)).status).toBe(200);
+  const pushed = gh.commitBetweenReadings(p.number, p.branch, { "owned/between.txt": "changed\n" }, "YangLeoZhao", "a person's push", 10_000);
+  for (let i = 0; i < 5; i++) expect((await api(REVIEWER, "GET", `/commits/${p.head}/check-runs`)).status).toBe(200);
+  expect(gh.branchSha(p.branch)).toBe(p.head);
+  expect(await reviewState(p)).toBe("APPROVED");
+  const sha = await pushed;
+  expect(gh.branchSha(p.branch)).toBe(sha);
+  expect(await reviewState(p)).toBe("DISMISSED");
+  const again = await gh.commitBetweenReadings(p.number, p.branch, { "owned/between.txt": "again\n" }, "YangLeoZhao", "a second push", 0);
+  expect(gh.branchSha(p.branch)).toBe(again);
+});
