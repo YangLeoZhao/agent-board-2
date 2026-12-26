@@ -548,6 +548,47 @@ describe("a limited runner", () => {
   });
 });
 
+describe("a runner the owner paused (T283)", () => {
+  test("is answered 204 and seen, with no GitHub token made; another runner gets the job", async () => {
+    const w = await world();
+    await w.approve(await w.create());
+    await w.send("PauseSet", { runner: 1, paused: true });
+    const asked = w.clock.now();
+    expect((await leaseTimesOut(w, 1)).status).toBe(204);
+    expect(w.state.runners[1]!.last_seen_at).toBeGreaterThanOrEqual(asked);
+    expect(w.github.count("mintToken")).toBe(0);
+    expect(w.events("LeaseGranted")).toEqual([]);
+    expect((await lease(2)).kind).toBe("build");
+  });
+
+  test("a waiting request is answered as the runner is unpaused", async () => {
+    const w = await world(1);
+    await w.approve(await w.create());
+    await w.send("PauseSet", { runner: 1, paused: true });
+    const { reply, waits } = waiting(w);
+    await waits();
+    await w.send("PauseSet", { runner: 1, paused: false });
+    const r = await reply;
+    expect(r.status).toBe(200);
+    expect(parseLeaseGrant(r.body, ENV.config).kind).toBe("build");
+  });
+
+  test("limited and then recovered, is still paused", async () => {
+    const w = await world(1);
+    await w.approve(await w.create());
+    await w.send("PauseSet", { runner: 1, paused: true });
+    const since = w.state.runners[1]!.paused_since;
+    expect(since).not.toBeNull();
+    expect((await post("/runner/lease", { limited: true, config_hash: serverHash, protocol: RUNNER_PROTOCOL })).status).toBe(204);
+    expect(w.state.runners[1]!.limited).toBe(true);
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.events("RunnerRecovered")).toMatchObject([{ actor: "runner:1", rejected: null }]);
+    expect(w.state.runners[1]).toMatchObject({ limited: false, paused_since: since });
+    expect((await leaseTimesOut(w)).status).toBe(204);
+    expect(w.events("LeaseGranted")).toEqual([]);
+  });
+});
+
 describe("heartbeat", () => {
   test("keeps the lease live, and hands over a fresh GitHub token only when the runner's is within 10 minutes of expiring", async () => {
     const w = await world();

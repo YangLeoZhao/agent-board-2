@@ -610,6 +610,21 @@ describe("GET /checker/proposals", () => {
     expect((await w.call(OWNER_TOKEN, "POST", "/factory/resume", {})).status).toBe(200);
     expect(await w.waiting(1)).toHaveLength(1);
   });
+
+  test("a runner the owner paused is given none to check, and its answer to one it has begun is taken (T283)", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.proposed();
+    expect(await w.waiting(1)).toHaveLength(1);
+    await w.send("PauseSet", { runner: 1, paused: true });
+    expect(await w.waiting(1)).toEqual([]);
+    expect(await w.waiting(2)).toHaveLength(1);
+    expect(await w.answer(1, id)).toEqual(PASS);
+    expect(w.proposal(id).answers.map((a) => a.runner)).toEqual([1]);
+    const other = await w.proposed();
+    expect(await w.waiting(1)).toEqual([]);
+    await w.send("PauseSet", { runner: 1, paused: false });
+    expect((await w.waiting(1)).map((x) => x.id)).toEqual([other]);
+  });
 });
 
 describe("POST /checker/proposals/<id>/answer", () => {

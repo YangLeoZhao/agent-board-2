@@ -624,7 +624,8 @@ export class Factory {
         const r = db.exec("SELECT seq, ts FROM events WHERE ticket_id = ? AND rejected IS NULL ORDER BY seq DESC LIMIT 1", [ticket])[0]!;
         return { seq: r.seq as number, ts: r.ts as Ts };
       },
-      resumed: (after) => (db.exec("SELECT ts FROM events WHERE seq > ? AND kind = 'Resumed' AND rejected IS NULL ORDER BY seq DESC LIMIT 1", [after])[0]?.ts ?? null) as Ts | null,
+      // A runner unpaused counts as a resume: the hours of a pause are the owner's wait, not `stuck` (T283).
+      resumed: (after) => (db.exec("SELECT ts FROM events WHERE seq > ? AND (kind = 'Resumed' OR (kind = 'PauseSet' AND json_extract(payload, '$.paused') = 0)) AND rejected IS NULL ORDER BY seq DESC LIMIT 1", [after])[0]?.ts ?? null) as Ts | null,
       invariant: () => {
         const r = db.exec("SELECT payload FROM events WHERE kind = 'InvariantViolated' ORDER BY seq DESC LIMIT 1")[0]!;
         return JSON.parse(r.payload as string);
