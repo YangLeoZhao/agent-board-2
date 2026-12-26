@@ -20,7 +20,7 @@ import { holdsToken, readToken } from "./account.ts";
 import { ADAPTER_NAME, adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { boundedLog } from "./log-file.ts";
-import { leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
+import { clearLeft, leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
 import { HttpServer } from "./server.ts";
 
 const KEYS = ["name", "server", "credential_file", "key_file", "settings_file", "work_dir", "github_api", "git_url", "factory_config", "devin_api"] as const;
@@ -68,6 +68,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
   const parsed = parseConfig(JSON.parse(rawConfig));
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const config = parsed.config;
+  await clearLeft(c.work_dir, Date.now(), log);
   const credential = (await readFile(c.credential_file, "utf8")).trim();
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const devin = new DevinApi(c.devin_api, settings.org_id, apiKey);
