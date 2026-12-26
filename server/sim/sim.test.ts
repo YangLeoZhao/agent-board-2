@@ -9,6 +9,7 @@ import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
 import { SimGitHub } from "./github.ts";
 import { registerSimChunk } from "./sim-chunk.ts";
+import type { Sql } from "../sql.ts";
 import { runSeed } from "./world.ts";
 
 describe("simulation harness", () => {
@@ -20,8 +21,9 @@ describe("simulation harness", () => {
     expect(() => parseArgs(["--start", "typo"])).toThrow(/--start/);
     expect(() => parseArgs(["--start", "-1"])).toThrow(/--start/);
     expect(() => parseArgs(["--seed", "-1"])).toThrow(/--seed/);
-    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50 });
-    expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined });
+    expect(parseArgs(["--seeds", "10", "--steps", "50"])).toEqual({ seeds: 10, start: 1, seed: null, steps: 50, outside: false });
+    expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined, outside: false });
+    expect(parseArgs(["--seed", "4", "--outside"])).toEqual({ seeds: 1000, start: 1, seed: 4, steps: undefined, outside: true });
   });
 
   // Two whole runs of one seed: about 5 s on CI, several times that in a build's VM. The limit is
@@ -31,6 +33,25 @@ describe("simulation harness", () => {
     const b = await runSeed(42);
     expect(b).toEqual(a);
   }, 120_000);
+
+  // A ticket merged on two approvals: the seat `claude`'s and the reviewer's, of its head, under its current approval.
+  const twoApprovals = (db: Sql): number => db.exec(`SELECT 1 FROM tickets t WHERE t.phase = 'merged' AND (SELECT count(DISTINCT j.seat) FROM jobs j
+    WHERE j.ticket_id = t.id AND j.kind = 'review' AND j.approval_no = t.approval_no AND j.outcome = 'approve' AND j.listed_head = t.head_sha) = 2`).length;
+
+  // T322: about a second a seed. Seeds from 1 until every count of the reviewer's has fired, at least 8 and at most 40.
+  it("holds with a reviewer outside: every kind of answer is met, and a change merges on two approvals", async () => {
+    const OUTSIDE = ["approve", "changes", "gone", "refused", "again"].map((k) => `Outside.${k}`);
+    const counts: Record<string, number> = Object.fromEntries(OUTSIDE.map((k) => [k, 0]));
+    let merged = 0;
+    for (let seed = 1; seed <= 40 && (seed <= 8 || OUTSIDE.some((k) => counts[k] === 0)); seed++) {
+      const r = await runSeed(seed, { outside: true, onEnd: async (db) => { merged += twoApprovals(db); } });
+      for (const k of OUTSIDE) counts[k]! += (r.actions as Record<string, number>)[k] ?? 0;
+    }
+    expect(OUTSIDE.filter((k) => counts[k] === 0)).toEqual([]);
+    expect(merged).toBeGreaterThan(0);
+    const plain = await runSeed(1);
+    expect(Object.keys(plain.actions).filter((k) => k.startsWith("Outside."))).toEqual([]);
+  }, 300_000);
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
     const r1 = new Rng(12345);

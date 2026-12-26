@@ -89,6 +89,8 @@ export const STEP_REASONS = {
   "devin-suspended": "Devin suspended the session: <word>",
   "history-rewritten": "the branch's history was rewritten",
   "main-not-merged": "main is not merged into the branch",
+  "devin-not-ended": "the Devin session could not be ended, so its review does not count",
+  "review-moved": "the branch moved during the review: the reviewer may have pushed",
   "touches-workflows": "the change touches .github/workflows/",
   "touches-submodule": "the change touches a submodule",
   "touches-withheld": "the change touches a file the factory withholds",
@@ -156,7 +158,7 @@ export function readStepLine(line: string): { step: BuildFailedStep; id: StepRea
 }
 
 // The whole-line notes the runner sends in place of the session's own.
-export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow" | "workflowDevin" | "devinNoReviews", ReasonLine>> = {
+export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow" | "workflowDevin", ReasonLine>> = {
   leak: LEAK_NOTE as ReasonLine,
   markers: "the runner found conflict markers left in the tree: nothing was committed or pushed" as ReasonLine,
   unresolved: "the session left the merge unresolved" as ReasonLine,
@@ -165,7 +167,6 @@ export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "wor
   // the Devin adapter (runner/devin.ts)
   workflowDevin:
     "Devin's change touches a file under .github/workflows/, which the builder App cannot push. Nothing reached the ticket's branch. Handle this change as the owner." as ReasonLine,
-  devinNoReviews: "the Devin adapter takes no review jobs" as ReasonLine,
 };
 
 // The line of a failed model session (T227): `session failed: <clauses><suffix>; duration <n>s; turns <n>`,

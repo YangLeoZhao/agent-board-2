@@ -188,6 +188,19 @@ test("the owner's page at / is public, and its policy names the hashes of the st
   ].join("; "));
 });
 
+// T304: the settings page is the same document under the same policy; it alone, not a path under it.
+test("the settings page at /settings is the document of /, under the same policy; /settings/ is no page", async () => {
+  const [home, settings] = [await mf.dispatchFetch("http://factory/"), await mf.dispatchFetch("http://factory/settings")];
+  const headers = (r: Response) => ["content-type", "cache-control", "x-content-type-options", "referrer-policy", "content-security-policy"].map((h) => r.headers.get(h));
+  expect(settings.status).toBe(200);
+  expect(headers(settings)).toEqual(headers(home));
+  expect(await settings.text()).toBe(await home.text());
+  // Not the page's: the owner's door's, which asks for a sign-in.
+  const slash = await mf.dispatchFetch("http://factory/settings/");
+  expect(slash.status).toBe(401);
+  expect(await slash.text()).not.toContain('<main id="board">');
+});
+
 test("the old page is at /work, and /board is no page but the owner's door's (T174)", async () => {
   const work = await mf.dispatchFetch("http://factory/work");
   const html = await work.text();

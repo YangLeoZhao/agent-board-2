@@ -5,6 +5,9 @@
 // - `/` is the front page (server/page/board.html): what each runner did in the last 24 hours, the
 //   merges per hour, and the factory's health. Its one command pauses or unpauses a runner
 //   (PUT /runners/<id>). Its script is inline: its policy names the hashes of its one script and one style.
+// - `/settings` is the same document, which draws the settings page at that path: the same status line
+//   and "Needs you", then the owner's two switches, the reviews a change needs and the doctor's door
+//   (POST /factory/seats and /factory/door), and the limits the factory runs with. One document, so one policy.
 // - `/work` is the old page (server/page/index.html, with /page.js): the tickets, and the only buttons
 //   to approve, stop, halt, resume and acknowledge, until the front page's "Needs you" holds them.
 //   Its policy lets it run its own script and style, talk to its own origin, and nothing else.
@@ -42,7 +45,7 @@ export async function page(req: Request): Promise<Response | null> {
   if (path === "/work") {
     return new Response(HTML, { headers: { ...COMMON, "content-type": "text/html; charset=utf-8", "content-security-policy": await POLICY } });
   }
-  if (path === "/") {
+  if (path === "/" || path === "/settings") {
     return new Response(BOARD, { headers: { ...COMMON, "content-type": "text/html; charset=utf-8", "content-security-policy": await BOARD_POLICY } });
   }
   if (path === "/page.js") return new Response(SCRIPT, { headers: { ...COMMON, "content-type": "text/javascript; charset=utf-8" } });
