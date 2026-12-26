@@ -275,6 +275,7 @@ export class GitHubObserver {
         sha: ciEval.sha,
         state: ciEval.state,
         runs: ciEval.runs,
+        ...(ciEval.failed.length > 0 ? { failed: ciEval.failed } : {}),
         ...(ciEval.unclosed !== undefined ? { unclosed: ciEval.unclosed } : {}),
       },
     };

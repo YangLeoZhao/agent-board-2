@@ -23,6 +23,7 @@ describe("server/github/ci", () => {
       state: "pending",
       runs: [1],
       failingSuites: [],
+      failed: [],
     });
   });
 
@@ -33,6 +34,7 @@ describe("server/github/ci", () => {
     ]);
     expect(res.state).toBe("pending");
     expect(res.runs).toEqual([1, 2]);
+    expect(res.failed).toEqual([]);
   });
 
   test("failure takes precedence over error conclusions (mix of failure and timeout)", () => {
@@ -45,6 +47,26 @@ describe("server/github/ci", () => {
     expect(res.failingSuites).toEqual([50]);
   });
 
+  test("names the failing required checks and the latest failed jobs of their suites", () => {
+    const res = evaluateCi("s", ["test"], [
+      run(1, "test", "completed", "failure", 10),
+      run(2, "test-shard (14)", "completed", "failure", 10),
+      run(3, "unrelated", "completed", "failure", 11),
+      run(4, "success", "completed", "success", 10),
+      run(5, "retried", "completed", "failure", 10),
+      run(6, "retried", "completed", "success", 10),
+      run(7, "slow", "completed", "timed_out", 10),
+      run(8, "This looks like a sentence", "completed", "failure", 10),
+    ]);
+    expect(res.failed).toEqual(["test", "slow", "test-shard (14)"]);
+  });
+
+  test("names at most six checks with failed required checks first", () => {
+    const jobs = ["g", "f", "e", "d", "c", "b", "a"].map((name, i) => run(i + 2, name, "completed", "failure"));
+    const res = evaluateCi("s", ["test"], [run(1, "test", "completed", "failure"), ...jobs]);
+    expect(res.failed).toEqual(["test", "a", "b", "c", "d", "e"]);
+  });
+
   test.each(["timed_out", "cancelled", "startup_failure", "stale", "action_required"])(
     "concluded %s with no failure reads as error",
     (conclusion) => {
@@ -53,6 +75,7 @@ describe("server/github/ci", () => {
         run(2, "lint", "completed", conclusion),
       ]);
       expect(res.state).toBe("error");
+      expect(res.failed).toEqual([]);
     },
   );
 
@@ -60,6 +83,7 @@ describe("server/github/ci", () => {
     const res = evaluateCi("sha1", ["ci"], [run(1, "ci", "completed", conclusion)]);
     expect(res.state).toBe("pass");
     expect(res.runs).toEqual([1]);
+    expect(res.failed).toEqual([]);
   });
 
   test("takes the latest check run by id when multiple runs share a name", () => {
@@ -139,10 +163,10 @@ describe("a check that ended and that GitHub never closed (#383)", () => {
     expect(isUnclosed(stuck(2), at - 1)).toBe(false);
     const checks = [run(1, "test", "completed", "success"), stuck(2)];
     expect(evaluateCi("s", ["test", "conformance"], checks, [], at)).toEqual({
-      sha: "s", state: "pending", runs: [1, 2], failingSuites: [], unclosed: [2],
+      sha: "s", state: "pending", runs: [1, 2], failingSuites: [], unclosed: [2], failed: [],
     });
     expect(evaluateCi("s", ["test", "conformance"], checks, [], at - 1)).toEqual({
-      sha: "s", state: "pending", runs: [1, 2], failingSuites: [],
+      sha: "s", state: "pending", runs: [1, 2], failingSuites: [], failed: [],
     });
     expect(evaluateCi("s", ["test", "conformance"], checks)).not.toHaveProperty("unclosed"); // no clock: never
   });
@@ -165,7 +189,7 @@ describe("a check that ended and that GitHub never closed (#383)", () => {
     expect(evaluateCi("s", ["test", "conformance"], [run(1, "test", "in_progress", null), stuck(2)], [], at)).not.toHaveProperty("unclosed");
     expect(evaluateCi("s", ["test", "conformance"], [stuck(2)], [], at)).not.toHaveProperty("unclosed");
     const rerun = evaluateCi("s", ["conformance"], [stuck(2), run(3, "conformance", "in_progress", null)], [], at);
-    expect(rerun).toEqual({ sha: "s", state: "pending", runs: [3], failingSuites: [] });
+    expect(rerun).toEqual({ sha: "s", state: "pending", runs: [3], failingSuites: [], failed: [] });
     // Beside a failed check, the unclosed one is still all CI waits for.
     expect(evaluateCi("s", ["test", "conformance"], [run(1, "test", "completed", "failure"), stuck(2)], [], at).unclosed).toEqual([2]);
   });
