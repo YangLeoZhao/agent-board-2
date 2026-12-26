@@ -69,7 +69,7 @@ const READS: Record<string, unknown> = {
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };
 
-test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as const)("at %i px, %s: nothing overflows, the policy refuses nothing, and a tap reads the nearest job", async (width, colorScheme) => {
+test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as const)("at %i px, %s: nothing overflows, the policy refuses nothing, a tap reads the nearest job, and a press of pause sends its PUT", async (width, colorScheme) => {
   if (typeof browser === "string") return;
   const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
   onTestFinished(() => mf.dispose());
@@ -80,7 +80,16 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
   for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  // T286: the first runner's pause is refused with a reason of about 120 characters, one word of 90 among them.
+  const puts: (string | null)[][] = [];
+  const reason = `a reason with ${"f".repeat(90)} in it, long enough to wrap`;
+  await page.route((u) => u.pathname === "/runners/1", (r) => {
+    const req = r.request();
+    puts.push([req.method(), req.headers()["content-type"] ?? null, req.headers()["idempotency-key"] ?? null, req.postData()]);
+    return r.fulfill({ status: 409, json: { seq: 1, rejected: "invalid", why: reason } });
+  });
   await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
@@ -102,6 +111,19 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   await page.mouse.click(own.x + own.width * (1326 / 1440), own.y + own.height / 4);
   expect(await third.locator(".readout").textContent()).toBe("REVIEW · T131 · 19:07–19:19 · 12m · approve");
   expect(errors).toEqual([]);
+  // T286: the first card's button is tall enough to tap; a press sends the PUT, and its reason wraps at every width.
+  const pause = page.locator("article.card").first().locator("button.pause");
+  expect(await page.locator("button.pause").count()).toBe(2);
+  await pause.scrollIntoViewIfNeeded();
+  expect((await pause.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await pause.click();
+  await page.locator(".undone").waitFor();
+  expect(puts).toEqual([["PUT", "application/json", expect.stringMatching(/^[0-9a-f-]{36}$/), '{"paused":true}']]);
+  expect(await page.locator(".undone").textContent()).toBe(`Not paused: ${reason}`);
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  // The browser logs the refusal it was given as a failed load: that alone.
+  expect(errors.filter((e) => !e.includes("status of 409"))).toEqual([]);
 });
 
 // T219: a ticket's number with a pull request is a link where the plain number was, and the policy lets it be.
