@@ -8,17 +8,18 @@
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
+import { CAP } from "../core/door.ts";
 import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Config, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
-import { faultAction } from "./faults.ts";
+import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { pausedFor, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
@@ -382,6 +383,23 @@ function faultsSince(db: Sql, first: Seq | null): MetricsFault[] {
   return faults.map((f) => ({ class: f.class, raised_at: at(f.raised_seq)!, acked_at: at(f.acked_seq), resolved_at: at(f.resolved_seq) }));
 }
 
+// The limits the factory runs with, for the settings page: the config's, and two of the code's, the wait before the
+// instinct alarm (server/faults.ts) and the doctor's proposals a day (core/door.ts). Times are in seconds.
+export function limitsOf(config: Config) {
+  return {
+    build_s: config.limits.build.wall_s,
+    review_s: config.limits.review.wall_s,
+    max_files: config.limits.diff.max_files,
+    max_bytes: config.limits.diff.max_bytes,
+    max_work: config.budgets.max_work,
+    max_env: config.budgets.max_env,
+    stuck_s: config.timers.stuck_s,
+    no_runner_s: config.timers.no_runner_s,
+    outside_s: OUTSIDE_WAIT_MS / 1000,
+    proposals_a_day: CAP,
+  };
+}
+
 function read(f: Factory, path: string, query: URLSearchParams): Response {
   const { db } = f.x;
   const now = f.x.clock.now();
@@ -411,7 +429,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks.
+  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks; the limits.
   if (path === "/factory") {
     const exp = f.exportStatus();
     const runners = Object.values(byId<RunnerRow>(db, "runners")).map((r) => ({
@@ -432,6 +450,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
+      limits: limitsOf(f.x.env.config),
       ...(exp === null ? {} : { export: exp }),
     });
   }
