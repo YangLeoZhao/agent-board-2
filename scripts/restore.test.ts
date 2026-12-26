@@ -81,30 +81,69 @@ test("the drill: an export restores into a new SQLite file with every table, che
   expect(existsSync(bad)).toBe(false);
 });
 
-test("a restore stopped while it reads a bucket leaves no file", async () => {
-  // An npx that hangs as wrangler does on a slow read; the command is stopped as Ctrl-C stops it.
-  const bin = join(dir, "bin");
-  const mark = join(dir, "npx-started");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "npx"), `#!/bin/sh\ntouch '${mark}'\nexec sleep 60\n`);
+// The command, its source a bucket read through `npx` that the test supplies, stopped as Ctrl-C
+// stops it once `npx` was started `at` times: the `at`-th read hangs, as wrangler does on a slow
+// read, and the reads before it return the objects of `from`. Whether the file is there once it ended.
+const stoppedAt = async (at: number, from: string, name: string): Promise<boolean> => {
+  const bin = mkdtempSync(join(dir, "bin-"));
+  const mark = join(bin, "started");
+  const count = join(bin, "count");
+  writeFileSync(join(bin, "npx"), `#!/bin/sh
+n=$(( $(cat '${count}' 2>/dev/null || echo 0) + 1 )); echo $n > '${count}'
+if [ $n -ge ${at} ]; then touch '${mark}'; exec sleep 60; fi
+exec cat '${from}/'"\${6#bucket/prefix/}"
+`);
   chmodSync(join(bin, "npx"), 0o755);
-  const file = join(dir, "stopped.sqlite");
+  const file = join(dir, name);
   const child = spawn(process.execPath, [join(ROOT, "scripts/restore.ts"), "r2:bucket/prefix/", file], {
     cwd: dir, detached: true, stdio: "ignore", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   });
   const ended = new Promise<void>((done) => child.once("exit", () => done()));
   try {
     for (let i = 0; !existsSync(mark); i++) {
-      if (i > 200) throw new Error("the restore never started reading");
+      if (i > 200) throw new Error(`the restore never started read ${at}`);
       await new Promise((r) => setTimeout(r, 50));
     }
     process.kill(-child.pid!, "SIGINT");
     await ended;
-    expect(existsSync(file)).toBe(false);
+    return existsSync(file);
   } finally {
     try { process.kill(-child.pid!, "SIGKILL"); } catch { /* the group has ended */ }
   }
+};
+
+const anExport = async (to: string): Promise<{ from: string; m: Manifest }> => {
+  const w = await new World().start();
+  await w.create();
+  const bucket = new MemoryBucket();
+  await exportSnapshot(w.db, bucket, w.clock.now(), 3);
+  return { from: copyOut(bucket, join(dir, to)), m: JSON.parse(bucket.objects.get(MANIFEST_KEY)!) as Manifest };
+};
+
+test("a restore stopped while it reads a bucket leaves no file", async () => {
+  expect(await stoppedAt(1, join(dir, "none"), "stopped.sqlite")).toBe(false);
 }, 20_000);
+
+test("a restore stopped at its third read, after the manifest and a chunk were read, leaves no file", async () => {
+  const { from, m } = await anExport("export-stopped");
+  expect(m.chunks.length).toBeGreaterThanOrEqual(2);
+  expect(await stoppedAt(3, from, "stopped-third.sqlite")).toBe(false);
+}, 20_000);
+
+test("an export whose load fails, after every object was read and checked, leaves neither the file nor its journal", async () => {
+  // The manifest leaves out the count of a table that has no rows: every chunk reads and checks, the load refuses.
+  const { from, m } = await anExport("export-uncounted");
+  const empty = Object.keys(m.rows).find((t) => m.rows[t] === 0)!;
+  expect(empty).toBeDefined();
+  const { [empty]: _, ...rows } = m.rows;
+  writeFileSync(join(from, MANIFEST_KEY), JSON.stringify({ ...m, rows }));
+  const file = join(dir, "uncounted.sqlite");
+  const r = restore(from, file);
+  expect(r).toMatchObject({ status: 1, out: expect.stringContaining(`restore refused, nothing written: the manifest does not count ${empty}`) });
+  expect(r.err).toContain(`restore: reading object ${m.chunks.length + 1}: `);
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(`${file}-journal`)).toBe(false);
+});
 
 test("the restore's module graph does not reach core/step.ts: it runs no rules", () => {
   const seen = new Set<string>();
