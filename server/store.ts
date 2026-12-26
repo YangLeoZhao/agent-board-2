@@ -488,8 +488,9 @@ export interface LoggedEventRow {
 export type UnloggedSnapshot = Readonly<Partial<Record<Table, readonly SqlRow[]>>>;
 
 // Replay a sequence of logged event rows into `into`, verifying every event
-// reproduces the logged answer.
-export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[]): void {
+// reproduces the logged answer. Before `builtFrom`, when migration 18 was applied, no
+// head had a builder (T280): each event from then is replayed as the live factory took it.
+export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0): void {
   for (const row of rows) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
@@ -511,6 +512,7 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
       if (JSON.stringify(replayed) !== JSON.stringify(logged)) {
         throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);
       }
+      if (row.ts < builtFrom) into.exec("UPDATE tickets SET built_by = NULL WHERE built_by IS NOT NULL");
     });
   }
 }
@@ -549,7 +551,8 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
   const rows = from.exec(
     "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
   ) as unknown as LoggedEventRow[];
-  replayLoggedEvents(into, env, rows);
+  const builtFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")[0]?.applied_at;
+  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0);
   applyUnlogged(into, readUnlogged(from));
 }
 

@@ -252,7 +252,7 @@ function checkRows(r: StepResult): void {
   if (f.halted && r.effects.some((e) => ["MergePr", "UpdateBranch", "RerunCi"].includes(e.kind))) fail("NoHaltBreach", r.effects);
 }
 
-// Who pushed each head, by the report a BuildPush took: `${ticket} ${sha}`.
+// Who pushed each head, by each accepted report that pushed it: `${ticket} ${sha}`.
 type Pushers = Map<string, number>;
 const pushedBy = (p: Pushers, j: JobRow): number | undefined => p.get(`${j.ticket_id} ${j.head_at_lease}`);
 function checkOwnReview(r: StepResult, p: Pushers): void {
@@ -311,7 +311,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
   const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0 };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
-    const g = prng(seed);
+    const g = prng(seed + 100);
     const run = new Run(start());
     const effectKinds = new Map<number, EffectKind>();
     const pushers: Pushers = new Map();
@@ -352,7 +352,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         checkBudgetEnv(before, r);
         checkDoor(before, r, was, run.ts);
         for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
-        if (e.kind === "JobReported" && r.actions.includes("BuildPush") && "pushed" in e.payload.result) {
+        if (e.kind === "JobReported" && "pushed" in e.payload.result && e.payload.result.pushed !== null) {
           pushers.set(`${before.jobs[e.payload.job]!.ticket_id} ${e.payload.result.pushed}`, e.payload.runner);
         }
         checkRows(r);

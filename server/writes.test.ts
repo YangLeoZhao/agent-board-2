@@ -19,6 +19,8 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
     "INSERT INTO ${table}", // commit: the rows `step` returned
     "UPDATE factory SET halted = 1, halt_reason = 'invariant'", // refuse: the logged InvariantViolated, replayed by rebuild
     "UPDATE ${table} SET ${cols", // applyUnlogged: UNLOGGED columns, copied
+    // replayLoggedEvents (T280): an event logged before migration 18 left every head without a builder, as the migration did
+    "UPDATE tickets SET built_by = NULL",
   ],
   // migration 3 (#180): the renamed column held commits, not reviews; cleared once at upgrade, before any step runs
   // migration 11 (#406): the new column takes what the log already says; set once at upgrade

@@ -1998,6 +1998,48 @@ describe("a review is never given to the runner that built its head (T280)", () 
     expect(r2.ticket(b)).toMatchObject({ head_sha: sha("theirs"), built_by: null });
   });
 
+  // A rework by runner 2 whose push GitHub shows before the runner's report of it: a reading, so nobody's.
+  function seenFirst() {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    changes(run, t, 2);
+    expect(offer(run, t, 2)).toBeNull();
+    const rework = sha("rework");
+    expect(run.send("PrObserved", run.read(t, { head_sha: rework, diff_fp: fp(rework), ci: { sha: rework, state: "pending", runs: [] } })).actions).toContain("OtherPush");
+    expect(run.ticket(t)).toMatchObject({ head_sha: rework, built_by: null });
+    return { run, t, rework };
+  }
+
+  test("a rework seen by a reading first, then reported: its runner built the head", () => {
+    const { run, t, rework } = seenFirst();
+    expect(run.push(t, rework).actions).toEqual(["Deliver", "BuildNoChange"]);
+    expect(run.ticket(t)).toMatchObject({ head_sha: rework, built_by: 2 });
+    run.ci(t, "pass", [2]);
+    expect(run.ticket(t).phase).toBe("review");
+    expect(offer(run, t, 2)).toBe("not-enabled");
+    expect(offer(run, t, 1)).toBeNull();
+  });
+
+  test("someone else's push seen in between, and the report's own reading shows the build's head: its runner built it", () => {
+    const { run, t, rework } = seenFirst();
+    const theirs = sha("theirs");
+    expect(run.send("PrObserved", run.read(t, { head_sha: theirs, diff_fp: fp(theirs), ci: { sha: theirs, state: "pending", runs: [] } })).actions).toContain("OtherPush");
+    expect(run.push(t, rework).actions).toContain("OtherPush");
+    expect(run.ticket(t)).toMatchObject({ head_sha: rework, built_by: 2 });
+    run.ci(t, "pass", [2]);
+    expect(run.ticket(t).phase).toBe("review");
+    expect(offer(run, t, 2)).toBe("not-enabled");
+  });
+
+  test("a report whose head is not the ticket's leaves the builder null", () => {
+    const { run, t, rework } = seenFirst();
+    const theirs = sha("theirs");
+    run.push(t, rework, { head_sha: theirs, diff_fp: fp(theirs), ci: { sha: theirs, state: "pending", runs: [] } });
+    expect(run.last!.rejected).toBeNull();
+    expect(run.ticket(t)).toMatchObject({ head_sha: theirs, built_by: null });
+  });
+
   test("a closed pull request built afresh: nobody built the head until the new build pushes", () => {
     const run = new Run();
     const t = run.create();

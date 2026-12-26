@@ -466,7 +466,6 @@ const PARK_REASON: Partial<Record<TicketAction, TicketParkReason | "closed">> = 
 interface Extra {
   readonly reading?: ReadingAction;
   readonly pushed?: Sha;
-  readonly runner?: RunnerId; // the runner whose report pushed
   readonly pr_number?: number;
   readonly diff_fp?: Hash | null;
   readonly head_sha?: Sha;
@@ -701,7 +700,7 @@ class Ctx {
         if (x.reading?.action === "OwnerApprove") t = { ...t, owner_reviews: { seen: t.owner_reviews?.seen ?? null, accepted: x.reading.approval } };
         break;
       case "BuildPush":
-        t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null), built_by: x.runner! };
+        t = { ...t, pr_number: x.pr_number!, ...newHead(x.pushed!, x.diff_fp ?? null) };
         break;
       case "CIDone":
         if (x.runs !== undefined) t = { ...t, ci_seen: [...x.runs] };
@@ -1426,7 +1425,6 @@ function apply(c: Ctx): void {
         m.action === "BuildPush"
           ? {
               pushed: pushed!,
-              runner: e.payload.runner,
               pr_number: o!.pr_number,
               diff_fp: matched ? o!.diff_fp : null,
               main_sha: o!.main_sha,
@@ -1449,6 +1447,9 @@ function apply(c: Ctx): void {
           c.read(t.id, o);
         }
       }
+      // The head is this build's push, also when a reading showed it first (OtherPush, then nobody's): its runner built it.
+      const now = c.ticket(t.id);
+      if ("pushed" in result && result.pushed !== null && now.head_sha === result.pushed) c.tickets[t.id] = { ...now, built_by: e.payload.runner };
       settled.push(t.id);
       break;
     }

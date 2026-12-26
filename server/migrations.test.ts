@@ -887,4 +887,59 @@ describe("schema migrations (#136, #165, #166)", () => {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "tickets" ? was[t]!.map((r) => ({ ...r, built_by: null })) : was[t]);
     }
   });
+
+  test("a v17 log in which a runner reviewed its own build rebuilds after migration 18, and from then the builder is refused its review (T280)", async () => {
+    // v17's code knew no builder: runner 1 builds the head, and takes its review.
+    const w = await new World().start(2);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    w.db.exec("UPDATE tickets SET built_by = NULL"); // what the v17 code wrote
+    await w.ciPass(t);
+    await w.lease(t, 1);
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "review", state: "leased", runner_id: 1 });
+    await w.review(t, "approve");
+    expect(w.ticket(t)).toMatchObject({ phase: "merge", built_by: null });
+
+    const db = memory();
+    await makeFactory(db, V17_SCHEMA, MIGRATIONS.filter((m) => m.version <= 17)).start();
+    db.exec("DELETE FROM factory");
+    db.transaction(() => {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+      for (const table of TABLES) {
+        for (const { built_by: _, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+          db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
+        }
+      }
+    });
+    const up = new World(db);
+    up.clock.t = w.clock.now() + 60_000;
+    await up.start(0);
+    expect(db.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")).toEqual([{ applied_at: up.clock.now() }]);
+    for (const table of ["tickets", "jobs"]) expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`));
+
+    const rebuilt = async () => {
+      const fresh = memory();
+      const clock = new VirtualClock();
+      await new Factory(fresh, { schema: SCHEMA, env: ENV, github: new FakeGitHub(), alerts: new FakeAlerts(clock), clock, config_hash: "c".repeat(64) }, () => Promise.resolve()).start();
+      rebuild(db, fresh, ENV);
+      for (const table of ["tickets", "jobs"]) expect(fresh.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(db.exec(`SELECT * FROM ${table} ORDER BY id`));
+    };
+    await rebuilt();
+
+    // A build after the upgrade: its runner is refused the review, and the other takes it.
+    const u = await up.create();
+    await up.approve(u);
+    await up.lease(u, 1);
+    await up.push(u);
+    await up.ciPass(u);
+    expect(up.ticket(u)).toMatchObject({ phase: "review", built_by: 1 });
+    await up.lease(u, 1);
+    expect(up.events().at(-1)).toMatchObject({ kind: "LeaseGranted", rejected: "not-enabled" });
+    expect(up.state.jobs[up.ticket(u).job_id!]).toMatchObject({ kind: "review", state: "queued" });
+    await up.lease(u, 2);
+    expect(up.state.jobs[up.ticket(u).job_id!]).toMatchObject({ kind: "review", state: "leased", runner_id: 2 });
+    await rebuilt();
+  });
 });
