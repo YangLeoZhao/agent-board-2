@@ -24,6 +24,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
+import { FINDINGS_MAX } from "../core/outside.ts";
 import { reason, SENTENCES, stepLine, type Reason, type ReasonLine, type StepReasonId } from "../core/reasons.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
 import { addedBytes } from "./added.ts";
@@ -1014,6 +1015,7 @@ export function parseReview(text: string, lines: Map<string, Set<number>>): { ve
   if (!(VERDICTS as readonly unknown[]).includes(verdict)) return { invalid: reason("review-verdict") };
   if (!Array.isArray(findings)) return { invalid: reason("review-findings") };
   if (verdict === "changes" && findings.length === 0) return { invalid: reason("review-no-finding") };
+  if (findings.length > FINDINGS_MAX) return { invalid: reason("review-invalid") }; // the one rule reported with no rule named
   for (const [i, f] of findings.entries()) {
     const n = i + 1;
     if (!exactKeys(f, ["path", "line", "text"])) return { invalid: reason("review-finding-keys", n) };

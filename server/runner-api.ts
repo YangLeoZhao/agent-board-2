@@ -14,6 +14,7 @@
 // naming both hashes (resolved when the runner reconnects with the matching hash, or
 // acknowledged). When a queued job carries a different `inputs.config_hash`, it is not
 // leased to that runner and a `config-mismatch` fault is raised on `J<id>` naming both.
+import { FINDINGS_MAX } from "../core/outside.ts";
 import type {
   BuildResult, ChangedFile, EventPayloads, EventRejection, FaultId, Hash, HeartbeatReply, JobId, JobRow, Json, LeaseGrant,
   Observation, ReportReply, ReportRefusal, ReportRequest, ReviewResult, RunnerId, RunnerRow, Sha, TicketId, TicketRow, Ts,
@@ -47,6 +48,8 @@ const note = maybe((v) => typeof v === "string" && v.length <= NOTE_LIMIT);
 export const FINDING_TEXT_LIMIT = 2_500; // a little above the runner's own (runner/job.ts)
 export const FINDING_PATH_LIMIT = 4_096;
 const within = (limit: number) => (v: unknown) => typeof v === "string" && v.length <= limit;
+const finding = shaped({ path: within(FINDING_PATH_LIMIT), line: maybe(positive), text: within(FINDING_TEXT_LIMIT) });
+const findings = (v: unknown) => list(finding)(v) && (v as unknown[]).length <= FINDINGS_MAX;
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 // `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner.
@@ -56,7 +59,7 @@ const result = (v: unknown) =>
     ["base"],
   )(v) ||
     shaped({
-      sha: text, verdict: maybe(oneOf(VERDICTS)), findings: list(shaped({ path: within(FINDING_PATH_LIMIT), line: maybe(positive), text: within(FINDING_TEXT_LIMIT) })),
+      sha: text, verdict: maybe(oneOf(VERDICTS)), findings,
       failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag,
     })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
