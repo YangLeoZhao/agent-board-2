@@ -138,7 +138,7 @@ test("a missing binding is refused on every call, not only the first", () => {
 test("Access's keys are kept by the Bindings: two checks ask the endpoint once", async () => {
   onTestFinished(() => void vi.unstubAllGlobals());
   const asked: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => (asked.push(url), Response.json({ keys: [{ kty: "RSA", kid: "k1" }] })));
+  vi.stubGlobal("fetch", async (url: string) => (asked.push(url), Response.json({ keys: [{ kty: "RSA", kid: "k1", n: "n", e: "AQAB" }] })));
   const b = bindings(declared());
   await b.owner.access!.keys("k1");
   await b.owner.access!.keys("k1");
