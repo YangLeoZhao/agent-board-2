@@ -71,7 +71,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
   "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed", "token-leak",
-  "builds-failing", "slow-query", "doctor",
+  "builds-failing", "slow-query", "doctor", "no-review",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
@@ -79,7 +79,7 @@ export type FaultClass = (typeof FAULT_CLASSES)[number];
 export const WAITING_ON = [
   "nothing", "owner:approve", "owner:github-review", "owner:resume",
   "runner:none-online", "runner:model-limit", "runner:busy", "job:running",
-  "ci", "baseline-probe", "merge-slot", "github:merge",
+  "ci", "baseline-probe", "merge-slot", "github:merge", "reviewer:outside",
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
 

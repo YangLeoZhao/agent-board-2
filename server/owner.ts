@@ -8,6 +8,7 @@
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
 // POSTs take a key and a JSON body too, but are not logged under the key.
 import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
+import { OUTSIDE } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
@@ -136,7 +137,13 @@ function seenRunners(db: Sql, now: Ts): RunnerRow[] {
 }
 
 function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly RunnerRow[]) {
-  const job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
+  // `job_id` is the oldest live job: when it is an outside seat's and a seat of the factory's own is open too,
+  // `waitingOn` is given that seat's job (T206).
+  let job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
+  const own = t.rev_open.find((s) => !OUTSIDE.includes(s));
+  if (job !== null && job.seat !== null && OUTSIDE.includes(job.seat) && own !== undefined) {
+    job = Object.values(byId<JobRow>(db, "jobs", "ticket_id = ? AND COALESCE(seat, 'build') = ? AND state IN ('queued', 'leased')", [t.id, own]))[0] ?? job;
+  }
   const w = waitingOn(t, f, job, seen);
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
   const unverified = t.phase === "owner" && db.exec(

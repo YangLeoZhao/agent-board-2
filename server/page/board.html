@@ -210,7 +210,8 @@ function groupOf(t, late) {
   if (t.phase === "owner") return late.has(`T${t.id}`) ? "stopped" : "owner";
   if (STOPPED.includes(t.phase)) return "stopped";
   if (MOVING.includes(t.phase)) return "moving";
-  if (t.phase === "build" || t.phase === "review") return t.waiting.on === "job:running" ? "moving" : "waiting";
+  // A review that waits for a reviewer outside alone is in progress: no runner of the factory is waited for.
+  if (t.phase === "build" || t.phase === "review") return t.waiting.on === "job:running" || t.waiting.on === "reviewer:outside" ? "moving" : "waiting";
   return t.phase === "idle" ? "ready" : null;
 }
 
@@ -223,6 +224,7 @@ function doing(t, group, day) {
   }
   const reason = Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
   if (group === "waiting") return ["dot dim", [`to ${t.phase}`, reason].filter((x) => x !== null).join(" · ")];
+  if (t.waiting.on === "reviewer:outside") return ["dot blue pulse", `${DOING[t.phase]} · waits for ${t.waiting.detail}`];
   const job = day.jobs.find((j) => j.ticket === t.id && j.end === null);
   const r = job === undefined ? undefined : day.runners.find((x) => x.id === job.runner);
   const by = job === undefined ? reason : `${r === undefined ? `R${job.runner}` : r.name} · ${span(day.window.to - job.start)} in`;

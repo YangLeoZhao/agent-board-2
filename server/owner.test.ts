@@ -634,6 +634,61 @@ describe("reads", () => {
     expect(await on()).toBe("runner:none-online");
   });
 
+  test("a review waits for the reviewer outside alone; with Claude's job made after it, for that job (T206)", async () => {
+    const w = await world();
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await w.send("SeatsSet", { seats: ["instinct"] })).rejected).toBeNull();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    await w.ciPass(t);
+    const waiting = async () => {
+      const one = (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+      const listed = (await call(w, "GET", "/tickets")).body.tickets.find((x: any) => x.id === t).waiting;
+      expect(listed).toEqual(one);
+      return one;
+    };
+    const outside = w.ticket(t).job_id!;
+    expect(w.ticket(t)).toMatchObject({ phase: "review", rev_open: ["instinct"] });
+    expect(w.state.jobs[outside]).toMatchObject({ seat: "instinct", state: "queued" });
+    expect(await waiting()).toEqual({ on: "reviewer:outside", detail: "instinct" });
+
+    // The seat claude turned on later: the outside job stays the ticket's oldest, and the wait is told of Claude's.
+    expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+    expect(w.ticket(t)).toMatchObject({ phase: "review", rev_open: ["claude", "instinct"], job_id: outside });
+    expect(await waiting()).toEqual({ on: "runner:none-online", detail: null });
+    w.factory.seen(1);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+    const claude = Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === "claude")!;
+    const lease = { job: claude.id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(t).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+    expect(w.ticket(t).job_id).toBe(outside);
+    expect(await waiting()).toEqual({ on: "job:running", detail: null });
+  });
+
+  test("two tickets, the outside jobs made first, one Claude job leased and one queued: each says its own (T206)", async () => {
+    const w = await world();
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await w.send("SeatsSet", { seats: ["instinct"] })).rejected).toBeNull();
+    const ts = [await w.create(), await w.create()];
+    for (const t of ts) {
+      await w.approve(t);
+      await w.lease(t, 1);
+      await w.push(t);
+      await w.ciPass(t);
+      expect(w.ticket(t)).toMatchObject({ phase: "review", rev_open: ["instinct"] });
+    }
+    expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+    const claude = (t: number) => Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === "claude")!;
+    const lease = { job: claude(ts[1]!).id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(ts[1]!).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+    expect(ts.map((t) => [w.state.jobs[w.ticket(t).job_id!]!.seat, claude(t).state])).toEqual([["instinct", "queued"], ["instinct", "leased"]]);
+    w.factory.seen(1);
+    const listed = (await call(w, "GET", "/tickets")).body.tickets;
+    expect(ts.map((t) => listed.find((x: any) => x.id === t).waiting)).toEqual([{ on: "runner:busy", detail: null }, { on: "job:running", detail: null }]);
+  });
+
   test("the factory, the faults, and the events after a seq, a page at a time", async () => {
     const w = await world();
     await w.send("FaultRaised", { class: "stuck", subject: "factory", detail: {} }, "timer");
