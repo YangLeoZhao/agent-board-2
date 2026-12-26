@@ -1081,9 +1081,10 @@ describe("the key of a seat outside (T208)", () => {
     while (w.github.count("changedLines") < 1) await new Promise((r) => setTimeout(r, 0));
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); // the second comes to the read too
     g.open();
-    expect((await Promise.all(replies)).map((r) => r.status)).toEqual([200, 409]);
+    const [one, two] = (await Promise.all(replies)).map((r) => r.status);
+    expect([one, two].sort()).toEqual([200, 409]); // which comes first is not fixed
     expect(w.github.count("changedLines")).toBe(1);
-    expect(w.events("SeatReported")).toHaveLength(1);
+    expect(w.events("SeatReported").map((e) => e.payload.verdict)).toEqual([one === 200 ? "changes" : "approve"]);
   });
 
   test("however many answers are refused, GitHub is read once for a job while main and its head stay; another job has its own read, and main moving reads again", async () => {

@@ -2,10 +2,14 @@
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
 // tickets with an event in the window and the faults raised in it in, plain JSON out; the window's end and the
 // price table are passed in.
+import type { DoorAction, LeaseAction, TicketAction } from "../core/step.ts";
 import { OUTSIDE, SEATS, type Seat } from "../core/ticket.ts";
 import type { JobId, JobOutcome, Price, Seq, Sha, TicketId, Ts, Usage } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+// An action as the event log names it: a name that is no action of the spec's does not compile.
+export type Action = TicketAction | LeaseAction | `Door.${DoorAction}`;
 
 // One event of a ticket's timeline, as the route reads it.
 export interface MetricsEvent {
@@ -14,7 +18,7 @@ export interface MetricsEvent {
   readonly ticket_id: TicketId;
   readonly kind: string;
   readonly actor: string;
-  readonly actions: readonly string[];
+  readonly actions: readonly Action[];
   readonly phase: string | null; // from `ticket_after`: null keeps the phase before
   readonly park_reason: string | null; // from `ticket_after`
   readonly rev_open: readonly Seat[] | null; // from `ticket_after`: null keeps the seats before; one from before the column has []
@@ -61,7 +65,7 @@ export type Times = Record<State, number>;
 
 // Reworks by cause, named as the job causes are (jobs.cause), and environment failures by action.
 export const REWORKS = ["review-changes", "build-failed", "no-change", "ci-failed", "conflict"] as const;
-export const ENV_FAILURES = ["BuildEnvFail", "ReviewEnvFail", "Expire"] as const;
+export const ENV_FAILURES = ["BuildEnvFail", "ReviewEnvFail", "Expire"] as const satisfies readonly Action[];
 export interface Counts {
   reworks: Record<(typeof REWORKS)[number], number>;
   env_failures: Record<(typeof ENV_FAILURES)[number], number>;
@@ -144,7 +148,7 @@ const zeroCounts = (): Counts => ({
   ci_runs: 0,
 });
 
-const REWORK_OF: Readonly<Record<string, (typeof REWORKS)[number]>> = {
+const REWORK_OF: Readonly<Partial<Record<Action, (typeof REWORKS)[number]>>> = {
   ReviewChanges: "review-changes", BuildFail: "build-failed", BuildNoChange: "no-change", CiBlame: "ci-failed",
 };
 
