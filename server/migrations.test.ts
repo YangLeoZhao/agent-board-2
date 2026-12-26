@@ -239,12 +239,13 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => verifySchema(db, SCHEMA)).not.toThrow();
   });
 
-  test("refuses to start on a database marked with a newer schema version than the code knows", async () => {
+  // The object's start no longer throws on it: it only reads (server/recovery.test.ts).
+  test("migrate refuses a database marked with a newer schema version than the code knows", async () => {
     const db = memory();
     await makeFactory(db).start();
     db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", [LATEST_MIGRATION + 1, 2_000]);
 
-    await expect(makeFactory(db).start()).rejects.toThrow(
+    expect(() => migrate(db, SCHEMA, 3_000)).toThrow(
       `Database schema version ${LATEST_MIGRATION + 1} is newer than this code supports (${LATEST_MIGRATION})`,
     );
   });

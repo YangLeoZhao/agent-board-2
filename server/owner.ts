@@ -24,6 +24,7 @@ import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag
 import { pausedFor, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
+import { RECOVERY } from "./recovery.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -452,6 +453,16 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   return json(404, { error: "no such read" });
 }
 
+// ------------------------------------------------------------------ the way back
+
+// GET /factory/recovery ?seq=: what runs, the database's migration, and what stands against going back (server/recovery.ts).
+// The only path that answers on a database newer than the code: it reads only what it names.
+function recovery(f: Factory, query: URLSearchParams): Response {
+  const seq = query.get("seq");
+  if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
+  return json(200, f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
+}
+
 // ------------------------------------------------------------------ a fresh start
 
 // GET: what a fresh start would discard, the phrase to type, and why it would refuse now.
@@ -511,6 +522,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
+  if (req.method === "GET" && url.pathname === RECOVERY) return recovery(f, url.searchParams);
   if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
     const refused = keyAndJson(req);
     if (refused !== null) return refused;
