@@ -96,23 +96,28 @@ export async function accessKeys(issuer: string, get: typeof fetch): Promise<Jso
 export const KEYS_KEPT_MS = 5 * 60_000;
 export const KEYS_AGAIN_MS = 30_000; // a key the kept read lacks is looked for at most this often
 
+// Whether every entry is an object, and every RSA key has the text of its numbers: what a check reads.
+const wellFormed = (keys: readonly unknown[]): boolean => keys.every((k) =>
+  typeof k === "object" && k !== null && ((k as JsonWebKey).kty !== "RSA" || (typeof (k as JsonWebKey).n === "string" && typeof (k as JsonWebKey).e === "string")));
+
 // One good read of the keys, kept for KEYS_KEPT_MS and shared by the checks made meanwhile. A
-// token naming a key the kept read lacks reads again, but at most once in KEYS_AGAIN_MS. A
-// failed read is not kept: the next check reads again.
+// token naming a key the kept read lacks reads again, but at most once in KEYS_AGAIN_MS.
+// A failed read, or a list with a malformed entry, is not kept: the next check reads again.
 export function keptKeys(read: () => Promise<JsonWebKey[]>, now: () => Ts): AccessConfig["keys"] {
   let kept: { readonly at: Ts; readonly keys: Promise<JsonWebKey[]> } | null = null;
   const fresh = () => {
     const mine = { at: now(), keys: read() };
     kept = mine;
-    mine.keys.catch(() => {
+    const drop = () => {
       if (kept === mine) kept = null;
-    });
+    };
+    mine.keys.then((keys) => wellFormed(keys) || drop(), drop);
     return mine.keys;
   };
   return async (kid) => {
     if (kept === null || now() - kept.at >= KEYS_KEPT_MS) return fresh();
     const keys = await kept.keys;
-    if (keys.some((k) => (k as { kid?: unknown }).kid === kid) || now() - kept.at < KEYS_AGAIN_MS) return keys;
+    if (keys.some((k) => (k as { kid?: unknown }).kid === kid) || kept === null || now() - kept.at < KEYS_AGAIN_MS) return keys;
     return fresh();
   };
 }

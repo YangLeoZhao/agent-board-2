@@ -149,7 +149,7 @@ describe("the kept keys", () => {
       t.reads++;
       const next = t.next;
       if (next instanceof Error) throw next;
-      return next.map((kid) => ({ kty: "RSA", kid }) as JsonWebKey);
+      return next.map((kid) => ({ kty: "RSA", kid, n: "n", e: "AQAB" }) as JsonWebKey);
     }, () => t.now);
     const kids = async (kid: string) => (await keys(kid)).map((k) => (k as { kid?: string }).kid);
     return { t, kids };
@@ -164,6 +164,55 @@ describe("the kept keys", () => {
     expect([await kids("k1"), t.reads]).toEqual([["k1"], 1]);
     t.now = NOW + KEYS_KEPT_MS;
     expect([await kids("k1"), t.reads]).toEqual([["k1", "k2"], 2]);
+  });
+
+  test("take a withdrawn key until five minutes after the read", async () => {
+    let now = NOW;
+    let next = [jwk];
+    const keys = keptKeys(async () => next, () => now);
+    const jwt = await sign(key, HEADER, { ...CLAIMS, exp: NOW / 1000 + 86_400 });
+    const check = () => accessOwner(jwt, { ...cfg, keys }, now);
+
+    expect(await check()).toBe(true);
+    next = [];
+    now = NOW + 299_999;
+    expect(await check()).toBe(true);
+    now = NOW + 300_000;
+    expect(await check()).toBe(false);
+  });
+
+  test.each([
+    { entry: "null before the good key", list: () => [null, jwk], throws: true },
+    { entry: 'the text "k1"', list: () => ["k1"] },
+    { entry: "an RSA key without n", list: () => {
+      const { n: _, ...withoutN } = jwk;
+      return [withoutN];
+    } },
+    { entry: "an RSA key with a number as e", list: () => [{ ...jwk, e: 65537 }] },
+  ])("are not kept with $entry", async ({ list, throws }) => {
+    let next = list() as JsonWebKey[];
+    const keys = keptKeys(async () => next, () => NOW);
+    const jwt = await sign(key, HEADER, CLAIMS);
+    const check = () => accessOwner(jwt, { ...cfg, keys }, NOW);
+
+    await Promise.all([check(), check()].map(async (result) => {
+      if (throws) await expect(result).rejects.toThrow(TypeError);
+      else expect(await result).toBe(false);
+    }));
+    next = [jwk];
+    expect(await check()).toBe(true);
+  });
+
+  test("are kept with an EC key beside the good key", async () => {
+    let reads = 0;
+    const ec = { kty: "EC", kid: "ec" } as JsonWebKey;
+    const keys = keptKeys(async () => (reads++, [ec, jwk]), () => NOW);
+    const jwt = await sign(key, HEADER, CLAIMS);
+    const check = () => accessOwner(jwt, { ...cfg, keys }, NOW);
+
+    expect(await check()).toBe(true);
+    expect(await check()).toBe(true);
+    expect(reads).toBe(1);
   });
 
   test("lacking a token's kid answer as kept within 30 seconds of the read, and are read anew from then on", async () => {
