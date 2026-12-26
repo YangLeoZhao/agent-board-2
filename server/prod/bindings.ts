@@ -6,6 +6,7 @@ import { createPrivateKey, sign } from "node:crypto";
 import { accessKeys, keptKeys } from "../auth.ts";
 import type { R2Like } from "../export.ts";
 import type { OwnerAuth } from "../owner.ts";
+import { wallClock } from "./clock.ts";
 
 export interface StoreSecret {
   get(): Promise<string>;
@@ -121,7 +122,7 @@ export function access(env: Readonly<Record<string, unknown>>): OwnerAuth["acces
     issuer,
     audience: text(env, "ACCESS_AUD", /^\S+$/, "the Access application's AUD tag"),
     email: text(env, "OWNER_EMAIL", /^[^@\s]+@[^@\s]+$/, "an email address"),
-    keys: keptKeys(() => accessKeys(issuer, fetch), Date.now),
+    keys: keptKeys(() => accessKeys(issuer, fetch), wallClock.now),
   };
 }
 
