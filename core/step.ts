@@ -104,8 +104,11 @@ export function specHash(title: string, body: string, lane: Lane = DEFAULT_LANE,
 // A review needs `review`; a build needs `build:<the ticket's lane>` (#337).
 export const needs = (job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane">): Capability =>
   job.kind === "build" ? `build:${t.lane}` : job.seat === "claude" ? "review" : `review:${job.seat}`;
-export function mayTake(r: Pick<RunnerRow, "can">, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane">): boolean {
-  return r.can.includes(needs(job, t));
+// A review of the seat claude is never the runner's that built the head it reviews (T280).
+export const ownWork = (r: Pick<RunnerRow, "id">, job: Pick<JobRow, "seat">, t: Pick<TicketRow, "built_by">): boolean =>
+  job.seat === "claude" && t.built_by === r.id;
+export function mayTake(r: Pick<RunnerRow, "id" | "can">, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">): boolean {
+  return r.can.includes(needs(job, t)) && !ownWork(r, job, t);
 }
 
 // `propose` and `check` each stand alone in a key (#406): a key that opens a door can do nothing else. So does
@@ -681,7 +684,7 @@ class Ctx {
         if (t0.pr === "closed") {
           t = {
             ...t, pr_number: null, head_sha: null, diff_fp: null, owner_reviews: null, observed_at: null,
-            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, merge_sha: null,
+            observed_seq: null, observe_due: null, ci_since: null, ci_seen: null, merge_sha: null, built_by: null,
           };
         }
         if (t0.pr === "closed" || t0.branch === null) t = { ...t, pr_gen: t.pr_gen + 1, branch: `factory/T${t.id}-${t.pr_gen + 1}` };
@@ -734,8 +737,13 @@ class Ctx {
       case "MergeOk":
         t = { ...t, merge_sha: x.merge_sha! };
         break;
+      // The factory's own merge of main keeps who built the head, also when it changed the diff; any other push is nobody's.
       case "OtherPush":
-        if (x.reading?.action === "OtherPush") t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp) };
+        if (x.reading?.action === "OtherPush") {
+          const e = this.e;
+          const merged = e.kind === "BranchAnswered" && e.payload.outcome === "updated" && e.payload.sha === x.reading.head_sha;
+          t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp), built_by: merged ? t.built_by : null };
+        }
         break;
       case "OtherClose":
         if (x.reading?.action === "OtherClose" && x.reading.merge_sha !== null) t = { ...t, merge_sha: x.reading.merge_sha };
@@ -1086,7 +1094,7 @@ function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: 
     pr: "none", pr_number: null, pr_gen: 0, branch: null, head_sha: null, up_to_date: true, diff_fp: null,
     owner_lane: false, owner_ok: false, owner_reviews: null, observed_at: null, observed_seq: null, observe_due: null,
     ci: "none", ci_retried: false, ci_red: false, ci_since: null, ci_seen: null, rev_open: [], rev_fresh: [], rev_yes: [], rev_at: 0,
-    pinned: false, merge_sha: null, merge_rec: null,
+    pinned: false, merge_sha: null, merge_rec: null, built_by: null,
   };
 }
 
@@ -1439,6 +1447,9 @@ function apply(c: Ctx): void {
           c.read(t.id, o);
         }
       }
+      // The head is this build's push, also when a reading showed it first (OtherPush, then nobody's): its runner built it.
+      const now = c.ticket(t.id);
+      if ("pushed" in result && result.pushed !== null && now.head_sha === result.pushed) c.tickets[t.id] = { ...now, built_by: e.payload.runner };
       settled.push(t.id);
       break;
     }

@@ -1338,3 +1338,60 @@ describe("a diff no reading could vouch for", () => {
     expect(Object.values(w.state.faults).filter((f) => f.resolved_seq === null)).toHaveLength(1);
   });
 });
+
+// T280: a review is never leased to the runner that built its head. With no other reviewer seen, it waits, and
+// `no-runner` says that the builder is the only one.
+describe("no-runner: the builder is the only reviewer (T280)", () => {
+  const open = (w: World) => Object.values(w.state.faults).filter((f) => f.class === "no-runner" && f.resolved_seq === null);
+  const raised = (w: World) => w.events("FaultRaised").filter((e) => e.payload.class === "no-runner");
+
+  test("raised once though the builder keeps asking, ended when another reviewer is seen", async () => {
+    const w = await new World().start(2);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    await w.ciPass(t);
+    expect(w.ticket(t)).toMatchObject({ phase: "review", built_by: 1 });
+    const job = w.ticket(t).job_id!;
+    // The builder asks for work every minute for half an hour, and is given none.
+    for (let m = 0; m < 30; m++) {
+      w.clock.advance(MIN);
+      w.factory.seen(1);
+      await w.alarm();
+    }
+    expect(w.state.jobs[job]).toMatchObject({ state: "queued" });
+    expect(raised(w).map((e) => e.payload)).toEqual([{ class: "no-runner", subject: "review", detail: { job, needs: "review", builder: 1 } }]);
+    const [f] = open(w);
+    expect(faultAction(f!)).toBe(
+      `Runner R1 built the change that job J${job} reviews, and a runner never reviews its own build: it is the only reviewer seen, so the review waits. ` +
+      "Start another runner that holds `review`.",
+    );
+    // Another reviewer is seen: the alarm ends, and the builder's asking raises no other.
+    w.clock.advance(MIN);
+    w.factory.seen(2);
+    await w.alarm();
+    expect(open(w)).toEqual([]);
+    w.clock.advance(MIN);
+    w.factory.seen(1);
+    await w.alarm();
+    expect(raised(w)).toHaveLength(1);
+  });
+
+  test("a reviewer seen that did not build the head: no alarm; and one with no builder named has no action", async () => {
+    const w = await new World().start(2);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    await w.ciPass(t);
+    const job = w.ticket(t).job_id!;
+    for (let m = 0; m < 11; m++) {
+      w.clock.advance(MIN);
+      w.factory.seen(2);
+      await w.alarm();
+    }
+    expect(raised(w)).toEqual([]); // runner 2 may take it
+    expect(faultAction({ class: "no-runner", detail: { job, needs: "review" } })).toBeNull();
+  });
+});

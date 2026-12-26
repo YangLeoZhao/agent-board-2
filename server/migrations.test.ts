@@ -21,10 +21,11 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V16_SCHEMA = SCHEMA
+const V17_SCHEMA = SCHEMA.replace("  built_by      INTEGER,\n", "");
+const V16_SCHEMA = V17_SCHEMA
   .replace("  asked_at      INTEGER,\n  paused_since  INTEGER\n);", "  asked_at      INTEGER\n);")
   .replace(", 'SeatReported', 'PauseSet')", ", 'SeatReported')");
 const V15_SCHEMA = V16_SCHEMA.replaceAll("'slow-query', 'doctor', 'no-review')", "'slow-query', 'doctor')");
@@ -769,7 +770,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           const row = table === "tickets" ? { ...now, rev_ok: rev_yes === "[]" ? 0 : 1, job_fresh: rev_fresh === "[]" ? now.job_fresh! : 1 } : now;
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
@@ -777,7 +778,9 @@ describe("schema migrations (#136, #165, #166)", () => {
     });
     migrate(db, V13_SCHEMA, 2_000, MIGRATIONS.filter((m) => m.version <= 13));
     expect(currentVersion(db)).toBe(13);
-    for (const table of ["factory", "tickets", "jobs"]) expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`));
+    for (const table of ["factory", "tickets", "jobs"]) {
+      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, ...row }) => row));
+    }
   });
 
   test("migration 14 upgrades a v13 database: its rows stay as they are, and SeatsSet is taken (T204)", async () => {
@@ -853,14 +856,90 @@ describe("schema migrations (#136, #165, #166)", () => {
     const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
     expect(was.runners).toHaveLength(2);
 
-    await makeFactory(db).start();
+    await makeFactory(db, V17_SCHEMA, MIGRATIONS.filter((m) => m.version <= 17)).start();
     expect(currentVersion(db)).toBe(17);
-    expect(LATEST_MIGRATION).toBe(17);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V17_SCHEMA);
     for (const t of TABLES) {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "runners" ? was[t]!.map((r) => ({ ...r, paused_since: null })) : was[t]);
     }
     expect(() => db.exec(pause, ["a".repeat(64)])).not.toThrow();
     expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'owner:leo', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
+  });
+
+  test("migration 18 upgrades a v17 database: its rows stay as they are, and no head has a builder, so no review is refused (T280)", async () => {
+    expect(V17_SCHEMA).not.toBe(SCHEMA);
+    expect(V17_SCHEMA).not.toMatch(/built_by/);
+    const db = memory();
+    await makeFactory(db, V17_SCHEMA, MIGRATIONS.filter((m) => m.version <= 17)).start();
+    expect(currentVersion(db)).toBe(17);
+    verifySchema(db, V17_SCHEMA);
+    db.exec("INSERT INTO runners (name, token_hash) VALUES ('r1', ?)", ["h".repeat(64)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq, pr, pr_number, head_sha) VALUES ('a', 'b', 'h', 1, 1, 'open', 7, ?)", ["c".repeat(40)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('d', 'e', 'i', 2, 2)");
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+    expect(was.tickets).toHaveLength(2);
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(18);
+    expect(LATEST_MIGRATION).toBe(18);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) {
+      expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "tickets" ? was[t]!.map((r) => ({ ...r, built_by: null })) : was[t]);
+    }
+  });
+
+  test("a v17 log in which a runner reviewed its own build rebuilds after migration 18, and from then the builder is refused its review (T280)", async () => {
+    // v17's code knew no builder: runner 1 builds the head, and takes its review.
+    const w = await new World().start(2);
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t, 1);
+    await w.push(t);
+    w.db.exec("UPDATE tickets SET built_by = NULL"); // what the v17 code wrote
+    await w.ciPass(t);
+    await w.lease(t, 1);
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "review", state: "leased", runner_id: 1 });
+    await w.review(t, "approve");
+    expect(w.ticket(t)).toMatchObject({ phase: "merge", built_by: null });
+
+    const db = memory();
+    await makeFactory(db, V17_SCHEMA, MIGRATIONS.filter((m) => m.version <= 17)).start();
+    db.exec("DELETE FROM factory");
+    db.transaction(() => {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+      for (const table of TABLES) {
+        for (const { built_by: _, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+          db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
+        }
+      }
+    });
+    const up = new World(db);
+    up.clock.t = w.clock.now() + 60_000;
+    await up.start(0);
+    expect(db.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")).toEqual([{ applied_at: up.clock.now() }]);
+    for (const table of ["tickets", "jobs"]) expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`));
+
+    const rebuilt = async () => {
+      const fresh = memory();
+      const clock = new VirtualClock();
+      await new Factory(fresh, { schema: SCHEMA, env: ENV, github: new FakeGitHub(), alerts: new FakeAlerts(clock), clock, config_hash: "c".repeat(64) }, () => Promise.resolve()).start();
+      rebuild(db, fresh, ENV);
+      for (const table of ["tickets", "jobs"]) expect(fresh.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(db.exec(`SELECT * FROM ${table} ORDER BY id`));
+    };
+    await rebuilt();
+
+    // A build after the upgrade: its runner is refused the review, and the other takes it.
+    const u = await up.create();
+    await up.approve(u);
+    await up.lease(u, 1);
+    await up.push(u);
+    await up.ciPass(u);
+    expect(up.ticket(u)).toMatchObject({ phase: "review", built_by: 1 });
+    await up.lease(u, 1);
+    expect(up.events().at(-1)).toMatchObject({ kind: "LeaseGranted", rejected: "not-enabled" });
+    expect(up.state.jobs[up.ticket(u).job_id!]).toMatchObject({ kind: "review", state: "queued" });
+    await up.lease(u, 2);
+    expect(up.state.jobs[up.ticket(u).job_id!]).toMatchObject({ kind: "review", state: "leased", runner_id: 2 });
+    await rebuilt();
   });
 });

@@ -350,6 +350,26 @@ describe("lease", () => {
   });
 });
 
+describe("a review is never the builder's (T280)", () => {
+  test("the builder is given nothing, then the next build; the other runner the review", async () => {
+    const w = await world();
+    const t = await w.create();
+    await toReview(w, t, 1);
+    expect(w.ticket(t).built_by).toBe(1);
+    // Only the review is queued: the runner that built its head waits, and is given nothing.
+    expect((await leaseTimesOut(w, 1)).status).toBe(204);
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "review", state: "queued" });
+    expect(w.github.count("mintToken")).toBe(0);
+    // A build is queued: it is given that, though the older review waits, reviews first.
+    const u = await w.create();
+    await w.approve(u);
+    const next = await lease(1);
+    expect([next.kind, next.inputs.ticket.id]).toEqual(["build", u]);
+    const review = await lease(2);
+    expect([review.kind, review.inputs.ticket.id, review.head_at_lease]).toEqual(["review", t, sha(`h${t}`)]);
+  });
+});
+
 describe("capabilities (#337)", () => {
   // r1 and r2 hold the default capabilities; r3, "devin", only build:devin.
   async function devinWorld(): Promise<World> {

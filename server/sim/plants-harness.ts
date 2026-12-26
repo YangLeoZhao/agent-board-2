@@ -23,7 +23,7 @@ export const PLANTS: readonly Plant[] = [
   ["a merge called while halted (both of the executor's halt guards)", "server/effects.ts",
     [["OR (SELECT halted FROM factory WHERE id = 1) = 0", "OR 1"], ["if (halted(x)) throw new Deferred(x.clock.now());", ""]], /NoHaltBreach/, 200, 9],
   ["a review counted for a head that moved", "core/ticket.ts",
-    [['if (!s.fresh.includes(r)) return { ...s, ...EndJob("ci") };', ""]], /ReviewMatchesHead|ReviewedMerge/, 200, 78],
+    [['if (!s.fresh.includes(r)) return { ...s, ...EndJob("ci") };', ""]], /ReviewMatchesHead|ReviewedMerge/, 900, 450],
   ["a failed effect retried without a limit", "server/effects.ts",
     [["if (answers || attempts <= delays.length) {", "if (true) {"]], /EffectRetryBound/, 470, 22],
   ["a merge call not pinned to the head", "server/effects.ts",
@@ -114,7 +114,7 @@ export const PLANTS: readonly Plant[] = [
   // on the earlier head; only the record of what the owner approved sees it.
   ["the old rule: a review on the head taken without the first-sighting record", "core/observe.ts",
     [["const fresh = r.on_head && seen !== null && seen.fp === o.diff_fp && !ids.some((i) => seen.ids.includes(i));", "const fresh = r.on_head;"]],
-    /^OwnerMerge: owner-lane PR/, 1400, 217],
+    /^OwnerMerge: owner-lane PR/, 1400, 757],
   // #201: a cut compare file list taken as complete, so an owner path past the cut clears the lane.
   ["a truncated compare clearing the owner lane", "server/github/fingerprint.ts",
     [["return !Array.isArray(c.files) || c.truncated === true || c.files.length", "return !Array.isArray(c.files) || c.files.length"]],
@@ -122,7 +122,7 @@ export const PLANTS: readonly Plant[] = [
   // #201: a branch update GitHub made, read after a compare lag past the window, answered as an error.
   ["a successful update answered as an error after a long lag", "server/github/calls.ts",
     [["  return head.githubCreated && head.parents.length === 2", "  return _reading.diff_fp !== null && head.githubCreated && head.parents.length === 2"]],
-    /^UpdateKept/, 550, 17],
+    /^UpdateKept/, 550, 87],
   ["an effect answer applied without its dedup key", "server/effects.ts",
     [["dedup: dedupOf(e.id)", "dedup: null"]],
     /^EffectAnswerDedup/, 10, 1],
