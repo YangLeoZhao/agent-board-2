@@ -9,7 +9,7 @@ import { NOTE_MAX } from "../runner/agent.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
 import { faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
-import { LEASE_WAIT_MS, NOTE_LIMIT, RunnerApi } from "./runner-api.ts";
+import { FINDING_PATH_LIMIT, FINDING_TEXT_LIMIT, LEASE_WAIT_MS, NOTE_LIMIT, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
 import { Factory } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
@@ -138,6 +138,8 @@ describe("who may call", () => {
     ["a push step on a review", "/runner/report", { job: 1, token: 1, result: { ...reviewed(sha("x"), "approve", []), failed_step: "push" } }],
     ["a finding with line 0", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 0, text: "t" }]) }],
     ["a finding with an extra field", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 1, text: "t", severity: 1 } as never]) }],
+    ["a finding whose text is over FINDING_TEXT_LIMIT", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 1, text: "t".repeat(FINDING_TEXT_LIMIT + 1) }]) }],
+    ["a second finding whose path is over FINDING_PATH_LIMIT", "/runner/report", { job: 1, token: 1, result: reviewed(sha("x"), "changes", [{ path: "a", line: 1, text: "t" }, { path: "p".repeat(FINDING_PATH_LIMIT + 1), line: null, text: "t" }]) }],
     ["usage with a negative count", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), usage: { input: -1, output: 0, cache_read: 0, cache_write: 0, turns: 0 } } }],
     ["a build result whose note is over NOTE_LIMIT", "/runner/report", { job: 1, token: 1, result: { ...pushed(sha("x"), 1), note: "n".repeat(NOTE_LIMIT + 1) } }],
     ["a review result whose note is over NOTE_LIMIT", "/runner/report", { job: 1, token: 1, result: { ...reviewed(sha("x"), "approve", []), note: "n".repeat(NOTE_LIMIT + 1) } }],
@@ -733,6 +735,17 @@ describe("report", () => {
       expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", [{ path: "src/a.ts", line: 3, text: "ok" }, finding]), 2)).toEqual({ accepted: true });
       expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewEnvFail"]);
       expect(w.ticket(t)).toMatchObject({ phase: "review", env_used: env + 1, rev_yes: [] });
+    });
+
+    test("with a finding at exactly the limits is taken, and its job holds the finding; the text limit is above the runner's own 2,000", async () => {
+      expect(FINDING_TEXT_LIMIT).toBeGreaterThan(2_000);
+      const { w, t, g } = await reviewing();
+      const finding = { path: "p".repeat(FINDING_PATH_LIMIT), line: null, text: "t".repeat(FINDING_TEXT_LIMIT) };
+      w.github.diffs.set(`${g.main_sha}..${g.head_at_lease}`, [{ path: finding.path, lines: [] }]);
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", [finding]), 2)).toEqual({ accepted: true });
+      expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewChanges"]);
+      expect(w.state.jobs[g.job]!.result).toMatchObject({ verdict: "changes", findings: [finding] });
+      expect(w.ticket(t).phase).toBe("build");
     });
 
     test("whose sha is empty, as the runner sends when the lease had no head, is a failed session", async () => {
