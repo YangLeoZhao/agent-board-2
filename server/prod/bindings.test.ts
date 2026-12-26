@@ -3,7 +3,7 @@
 // by name, and no error quotes a value.
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { parseToml } from "../test/toml.ts";
 import { BindingError, bindings, forget, readSecrets, type StoreSecret } from "./bindings.ts";
 
@@ -133,4 +133,14 @@ test("a missing binding is refused on every call, not only the first", () => {
   delete env.EXPORTS;
   expect(refusal(() => bindings(env)).binding).toBe("EXPORTS");
   expect(refusal(() => bindings(env)).binding).toBe("EXPORTS");
+});
+
+test("Access's keys are kept by the Bindings: two checks ask the endpoint once", async () => {
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => (asked.push(url), Response.json({ keys: [{ kty: "RSA", kid: "k1" }] })));
+  const b = bindings(declared());
+  await b.owner.access!.keys("k1");
+  await b.owner.access!.keys("k1");
+  expect(asked).toEqual(["https://fake-team.cloudflareaccess.com/cdn-cgi/access/certs"]);
 });

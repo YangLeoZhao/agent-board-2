@@ -346,6 +346,7 @@ export interface RunnerRow {
   last_seen_at: Ts | null;
   limited: boolean;
   limited_since: Ts | null;
+  paused_since: Ts | null; // when the owner paused it (PauseSet); null: not paused. A pausing fault pauses it too (isRunnerPaused)
   version: string | null;
   can: Capability[]; // what it may lease (#337)
   asked_at: Ts | null; // when an outside reviewer last asked for its list; not last_seen_at, which is there to take jobs
@@ -458,6 +459,7 @@ export interface EventPayloads {
   RunnerDisabled: { runner: RunnerId };
   DoorSet: { open: boolean };
   SeatsSet: { seats: Seat[] }; // one of NEEDS (core/ticket.ts), in its order
+  PauseSet: { runner: RunnerId; paused: boolean }; // paused, the runner is leased no job
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
   FixProposed: { runner: RunnerId; parent: TicketId; park: Seq; title: string; body: string; then: Then };
   FixChecked: { runner: RunnerId; proposal: ProposalId } & Answers;
@@ -499,7 +501,7 @@ export interface EventPayloads {
     archive: string; export_prefix: string;
     previous: { last_seq: Seq; tickets: number };
     next: { ticket: TicketId; job: JobId; effect: EffectId; fault: FaultId; token: number; proposal?: ProposalId }; // absent: 1 (before #406)
-    runners: (Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since"> & { can?: Capability[] })[];
+    runners: (Pick<RunnerRow, "id" | "name" | "token_hash" | "enabled" | "limited" | "limited_since"> & { can?: Capability[]; paused_since?: Ts | null })[]; // absent paused_since: null (before T282)
     seats?: Seat[]; // the old history's required seats; absent: ["claude"] (before T204)
   };
 }
@@ -512,7 +514,7 @@ export const EVENT_KINDS = [
   "PrObserved", "MainObserved",
   "BranchAnswered", "MergeAnswered", "EffectFailed",
   "InvariantViolated", "HistoryStarted",
-  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed", "SeatsSet", "SeatReported",
+  "FixProposed", "FixChecked", "FixStep", "DoorSet", "OutsideReviewed", "SeatsSet", "SeatReported", "PauseSet",
 ] as const satisfies readonly (keyof EventPayloads)[];
 export type EventKind = (typeof EVENT_KINDS)[number];
 
