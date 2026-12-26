@@ -1567,6 +1567,12 @@ describe("the owner pauses a runner (T282)", () => {
     run.approve(u);
     run.lease(u, 1);
     expect(run.last!.rejected).toBe("not-enabled");
+    run.lease(u, 2);
+    run.push(u, sha("other"));
+    run.ci(u, "pass", [2]);
+    expect(run.jobOf(u).kind).toBe("review");
+    run.lease(u, 1);
+    expect(run.last!.rejected).toBe("not-enabled");
     run.lease(t, 2);
     expect(run.last!.rejected).toBeNull();
   });
