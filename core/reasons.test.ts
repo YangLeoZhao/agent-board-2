@@ -82,6 +82,7 @@ const EXAMPLES: Record<StepReasonId, Reason> = {
   "devin-suspended": reason("devin-suspended", "usage_limit_exceeded"),
   "history-rewritten": reason("history-rewritten"),
   "main-not-merged": reason("main-not-merged"),
+  "review-moved": reason("review-moved"),
   "touches-workflows": reason("touches-workflows"),
   "touches-submodule": reason("touches-submodule"),
   "touches-withheld": reason("touches-withheld"),

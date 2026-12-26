@@ -408,6 +408,49 @@ describe("capabilities (#337)", () => {
     expect((await leaseTimesOut(w, 3)).status).toBe(204);
     expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toEqual([]);
   });
+
+  test("a runner with build:devin and review reviews another runner's change, never its own build", async () => {
+    const w = await world(2);
+    expect((await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(3), can: ["build:devin", "review"] })).rejected).toBeNull();
+    const a = await w.create();
+    await toReview(w, a, 1);
+    const rev = await lease(3);
+    expect([rev.kind, rev.inputs.ticket.id, rev.head_at_lease]).toEqual(["review", a, sha(`h${a}`)]);
+    expect(await report(rev.job, rev.token, reviewed(sha(`h${a}`), "approve", []), 3)).toEqual({ accepted: true });
+
+    const d = await devinTicket(w);
+    await toReview(w, d, 3);
+    expect((await leaseTimesOut(w, 3)).status).toBe(204);
+    const other = await lease(1);
+    expect([other.kind, other.inputs.ticket.id, other.head_at_lease]).toEqual(["review", d, sha(`h${d}`)]);
+  });
+
+  test("a push during a devin review: failed report leaves the ticket in review on the new head with no approval; another runner approves, then checks pass to merge", async () => {
+    const w = await world(2);
+    expect((await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(3), can: ["build:devin", "review"] })).rejected).toBeNull();
+    const a = await w.create();
+    await toReview(w, a, 1);
+    const g = await lease(3);
+    expect([g.kind, g.inputs.ticket.id, g.head_at_lease]).toEqual(["review", a, sha(`h${a}`)]);
+
+    const moved = sha("h1-moved");
+    const obs = { ...w.github.pr(50 + a), head_sha: moved, diff_fp: sha("fp1-moved"), ci: { sha: moved, state: "pending" as const, runs: [] } };
+    w.github.prs.set(50 + a, obs);
+    await w.send("PrObserved", obs, "github");
+    expect(await report(g.job, g.token, {
+      sha: sha(`h${a}`), verdict: null, findings: [], failed_step: "model",
+      note: "model: the branch moved during the review: the reviewer may have pushed", usage: null, leak: false,
+    }, 3)).toEqual({ accepted: true });
+    expect(w.ticket(a)).toMatchObject({ phase: "review", head_sha: moved, rev_yes: [] });
+
+    const retry = await lease(2);
+    expect([retry.kind, retry.inputs.ticket.id, retry.head_at_lease]).toEqual(["review", a, moved]);
+    expect(await report(retry.job, retry.token, reviewed(moved, "approve", []), 2)).toEqual({ accepted: true });
+    expect(w.ticket(a)).toMatchObject({ phase: "ci", head_sha: moved, rev_yes: ["claude"] });
+
+    await w.ciPass(a);
+    expect(w.ticket(a)).toMatchObject({ phase: "merge", head_sha: moved });
+  });
 });
 
 describe("a change built in another lane gets a review from every required seat (T212)", () => {

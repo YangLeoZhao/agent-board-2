@@ -20,12 +20,12 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { reason, SENTENCES, type ReasonLine } from "../core/reasons.ts";
-import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, ReviewResult } from "../core/types.ts";
+import { VERDICTS, type BuildFailedStep, type BuildResult, type Config, type JobInputs, type LeaseGrant, type ReviewResult } from "../core/types.ts";
 import { holdsToken, LEAKED } from "./account.ts";
 import { addedBytes } from "./added.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
-import { causeMessage, ciLogsText, commitMessage, END_MS, firstLine, isWorkflowPushRefusal, JOB_TEARDOWN_MS, keepBuild, LeaseLost, MARKERS_NOTE, START_MS, stepReason, timeOver, type Cause } from "./job.ts";
+import { causeMessage, changedLines, ciLogsText, commitMessage, END_MS, firstLine, isWorkflowPushRefusal, JOB_TEARDOWN_MS, keepBuild, LeaseLost, MARKERS_NOTE, parseReview, reviewDiff, START_MS, stepReason, timeOver, type Cause } from "./job.ts";
 import { sleep } from "./main.ts";
 import { within } from "./timers.ts";
 
@@ -192,6 +192,29 @@ export const OUTPUT_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+export const REVIEW_SCHEMA = {
+  type: "object",
+  properties: {
+    verdict: { type: "string", enum: VERDICTS },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          line: { type: ["integer", "null"] },
+          text: { type: "string" },
+        },
+        required: ["path", "line", "text"],
+        additionalProperties: false,
+      },
+    },
+    note: { type: "string", maxLength: NOTE_MAX },
+  },
+  required: ["verdict", "findings", "note"],
+  additionalProperties: false,
+} as const;
+
 const PROMPT_CI_LOG_BYTES = 16 * 1024;
 
 export function promptText(inputs: JobInputs, scratch: string, ciLogs: string): string {
@@ -208,6 +231,25 @@ export function promptText(inputs: JobInputs, scratch: string, ciLogs: string): 
             : "";
   return `You are building one ticket for the repository ${inputs.repo}. Work on the branch \`${scratch}\`, which already exists, and push your commits to that branch only. Do not open a pull request, do not merge, and do not push to any other branch: the factory does those.
 ${cause}Follow the repository's instruction files. Make the change the ticket asks for and nothing else. Add or update tests for the behaviour you change, and never loosen a test to make it pass. Check your work as the instruction files say. If the ticket needs no change or cannot be done as written, push nothing and say why. No one will answer questions during this job. End with a few sentences: what you changed, how you tested it, and anything you could not do.
+
+The ticket: ${inputs.ticket.title}
+${inputs.ticket.body}
+`;
+}
+
+export function reviewPromptText(inputs: JobInputs, commit: string): string {
+  return `You are reviewing one change to the repository ${inputs.repo} before it merges. The change is the branch ${inputs.branch} at commit ${commit}; compare it with the commit where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
+
+Judge whether the diff does what the ticket asks, correctly, and only that. Read the code around each change, not only the diff. CI runs the tests, so spend your attention on what tests miss: behaviour the ticket asks for that is missing or wrong, unhandled edge cases and errors, and tests loosened or deleted until they pass. Code the ticket did not ask for is a reason to ask for changes. Improvements you would like beyond the ticket are not: they belong in another ticket.
+
+Your verdict is \`approve\` if the change can merge as it is, or \`changes\` if something must change first. \`changes\` needs at least one finding. With \`approve\`, a finding is a remark: it is posted on the pull request, and nobody has to act on it. The builder starts a new session and sees only your findings, so each one must say what is wrong and why on its own.
+
+Give the review as the structured answer: \`verdict\`, and \`findings\`, a list that is empty when there are none. Each finding has \`path\`, \`line\` and \`text\`. The whole review is rejected for a finding that cannot be placed:
+- \`path\` is a file the change touches.
+- \`line\` is a line the change adds, numbered as in the new file, or \`null\` for a finding about a whole file or removed code.
+- \`text\` is not empty and has at most 2000 characters.
+
+No one will answer questions during this job. In \`note\`, in a few sentences, say what you checked and why you decided as you did.
 
 The ticket: ${inputs.ticket.title}
 ${inputs.ticket.body}
@@ -274,10 +316,6 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   const { grant: g } = d;
   const secrets = () => [d.apiKey, ...d.githubTokens()];
   const say = (l: string) => d.log(scrubSecrets(`runner: J${g.job}: ${l}`, secrets()));
-  if (g.kind !== "build") {
-    say(SENTENCES.devinNoReviews);
-    return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: SENTENCES.devinNoReviews, usage: null, leak: false };
-  }
   const at: At = { step: "clone", note: null, result: null };
   const limit = g.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
   const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (signal) => steps({ ...d, signal, lost: d.signal, startedAt, at }, say));
@@ -289,7 +327,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
 interface At {
   step: BuildFailedStep;
   note: string | null;
-  result: BuildResult | null;
+  result: BuildResult | ReviewResult | null;
 }
 
 interface Run extends DevinJobDeps {
@@ -305,9 +343,10 @@ function sessionLimit(d: Run): number {
   return ms;
 }
 
-async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
+async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | ReviewResult> {
   const { grant: g, lost, at } = d;
   const { inputs } = g;
+  const review = g.kind === "review";
   const scratch = `${scratchPrefix(d.name)}T${inputs.ticket.id}-j${g.job}`;
   const tag = adapterTag(d.config.repo.name, d.name);
   const clone = join(d.workDir, "clone");
@@ -318,20 +357,23 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
   let scratchMade = false;
   try {
     await mkdir(d.workDir, { recursive: true });
-    const start = inputs.pr_number === null ? g.main_sha : need(g.head_at_lease, "head_at_lease");
-    const main = inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
+    const start = review || inputs.pr_number !== null ? need(g.head_at_lease, "head_at_lease") : g.main_sha;
+    const main = !review && inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
     await git.clone();
-    await git.need(start);
-    if (main !== null) await git.need(main);
-    // Only names of exactly the factory's own form: Devin's own branches are his.
-    for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${scratchPrefix(d.name)}*`])).split("\n")) {
-      const name = ref.split("\t")[1];
-      if (name !== undefined && scratchRef(d.name).test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
+    const lines = review ? changedLines(await reviewDiff(git, g.main_sha, start)) : null;
+    if (!review) {
+      await git.need(start);
+      if (main !== null) await git.need(main);
+      // Only names of exactly the factory's own form: Devin's own branches are his.
+      for (const ref of (await git.run(["ls-remote", "--heads", "origin", `refs/heads/${scratchPrefix(d.name)}*`])).split("\n")) {
+        const name = ref.split("\t")[1];
+        if (name !== undefined && scratchRef(d.name).test(name) && name !== `refs/heads/${scratch}`) await git.run(["push", "-q", "origin", `:${name}`]);
+      }
+      await git.push(start, scratch, null);
+      scratchMade = true;
     }
-    await git.push(start, scratch, null);
-    scratchMade = true;
     await endStray(d.devin, d.log, tag).catch(account);
-    const ciLogs = inputs.context.cause === "ci-failed"
+    const ciLogs = !review && inputs.context.cause === "ci-failed"
       ? await ciLogsText({ pulls: d.pulls, modelToken: d.apiKey, githubToken: d.githubToken, githubTokens: d.githubTokens, signal: d.signal }, inputs.context.runs, PROMPT_CI_LOG_BYTES)
       : "";
 
@@ -340,27 +382,42 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     at.step = "model";
     createTried = true;
     const created = await createSession(d, tag, `J${g.job}`, say, {
-      prompt: promptText(inputs, scratch, ciLogs),
+      prompt: review ? reviewPromptText(inputs, start) : promptText(inputs, scratch, ciLogs),
       title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
       repos: [inputs.repo],
       tags: [FACTORY_TAG, tag, `T${inputs.ticket.id}`, `J${g.job}`],
       max_acu_limit: d.maxAcu,
       // The hard mark of issue #368: absent means false.
       devin_mode: (inputs.ticket as { hard?: boolean }).hard === true ? d.modeHard : d.mode,
-      structured_output_schema: OUTPUT_SCHEMA,
+      structured_output_schema: review ? REVIEW_SCHEMA : OUTPUT_SCHEMA,
       structured_output_required: true,
       resumable: false, // a disposable session (the API's own words)
     });
     sessionId = created.session_id;
     say(`Devin session ${sessionId} ${created.url}`);
     // A failed read of the branch is the environment's, not Devin's.
-    const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
-      throw new Failed("push", { caught: e });
-    })).split("\t")[0]!.trim() !== start;
-    const done = await wait(d, sessionId, say, pushed, limit);
+    const pushed = review
+      ? async () => false
+      : async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
+          throw new Failed("push", { caught: e });
+        })).split("\t")[0]!.trim() !== start;
+    const done = await wait(d, sessionId, say, pushed, review ? "verdict" : "outcome", limit);
     ended = done.status === "exit";
     const said = done.structured_output?.["note"];
     at.note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
+    if (lines !== null) {
+      // A session still alive could push after the look at the branch: it ends first.
+      if (!ended) await endSession(d, sessionId, say);
+      ended = true;
+      const now = (await git.run(["ls-remote", "origin", `refs/heads/${inputs.branch}`])).split("\t")[0]!.trim();
+      if (now !== start) throw new Failed("model", reason("review-moved"));
+      const { note: _, ...given } = done.structured_output ?? {};
+      const v = done.structured_output === null ? { invalid: reason("review-file") } : parseReview(JSON.stringify(given), lines);
+      if ("invalid" in v) throw new Failed("model", v.invalid);
+      if (v.findings.some((f) => holdsToken(`${f.path}\n${f.text}`, d.apiKey))) throw new Failed("model", reason("token"), null, true);
+      if (lost.aborted) throw new LeaseLost();
+      return at.result = { sha: start, ...v, failed_step: null, note: at.note, usage: null, leak: false };
+    }
 
     // What he pushed, from GitHub; his answer decides nothing.
     await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
@@ -446,16 +503,23 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
   }
 }
 
-function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string) => void): BuildResult {
-  const { inputs } = d.grant;
+function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string) => void): BuildResult | ReviewResult {
+  const { grant: g } = d;
+  const review = g.kind === "review";
   if (f.leak) {
     say("the Devin API key is in what the session produced; it is not sent");
-    return { ...result(inputs, null, null, null), ...LEAKED };
+    return review
+      ? { sha: g.head_at_lease ?? "", verdict: null, findings: [], usage: null, ...LEAKED }
+      : { ...result(g.inputs, null, null, null), ...LEAKED };
   }
+  if (review && (f.step === "push" || f.step === "workflow")) throw f;
   const reason = stepReason(f.step, f.why, [d.apiKey, ...d.githubTokens()], d.apiKey);
   say(`step failed: ${reason}`);
-  const text = f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`);
-  return { ...result(inputs, null, null, text.slice(0, NOTE_MAX)), failed_step: f.step };
+  const text = (f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`)).slice(0, NOTE_MAX);
+  if (!review || f.step === "push" || f.step === "workflow") {
+    return { ...result(g.inputs, null, null, text), failed_step: f.step };
+  }
+  return { sha: g.head_at_lease ?? "", verdict: null, findings: [], failed_step: f.step, note: text, usage: null, leak: false };
 }
 
 // Polls the session until his turn is over; throws a Failed for every other end.
@@ -464,7 +528,7 @@ function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string
 // (#338, amendment of Dec 23). Then only the scratch branch decides. Waiting
 // never fails a job: one nudge if he ended with no answer and nothing pushed,
 // and the next such end is measured as it is (no change, with his note).
-async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>, limit: number): Promise<DevinSession> {
+async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>, answerKey: "outcome" | "verdict", limit: number): Promise<DevinSession> {
   const deadline = performance.now() + limit;
   let nudged = false;
   let worked = false; // seen working since the nudge
@@ -489,7 +553,7 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
         if (detail === "inactivity" || detail === "user_request") return s;
         throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", reason("devin-suspended", /^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"));
       }
-      const answered = typeof s.structured_output?.["outcome"] === "string";
+      const answered = typeof s.structured_output?.[answerKey] === "string";
       const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || answered;
       if (nudged && detail === "working") worked = true;
       if (over && (answered || s.status === "exit")) return s;

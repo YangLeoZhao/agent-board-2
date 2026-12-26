@@ -1,4 +1,4 @@
-// The Devin adapter: a worker registered with `build:devin` only (issue #338).
+// The Devin adapter: a worker registered with `build:devin` and `review` (issue #338).
 // It leases, heartbeats and reports through the runner's own loop (main.ts
 // leaseOnce) and drives one Devin session per job (devin.ts). Usage:
 //   node runner/devin-main.ts devin.json
