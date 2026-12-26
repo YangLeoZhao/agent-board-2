@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { scrubSecrets } from "./git.ts";
-import { isSafeRelPath, killGroup, rootIsLink, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { isSafeRelPath, killGroup, refuseTrailingSlash, rootIsLink, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { listTree, MAX_DATA, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { sleep } from "./timers.ts";
 
@@ -639,6 +639,7 @@ export class LimaSandbox implements Sandbox {
 
   async copyOut(from: string, to: string, keep: Keep, max?: number): Promise<void> {
     if (this.destroyed) throw new Error("sandbox destroyed");
+    refuseTrailingSlash(from);
     // A bound on what is read, not a check of it: `from` can change after
     // the test below, so a directory in a file's place is cut off by the
     // same bound, and the caller still checks what arrives.
