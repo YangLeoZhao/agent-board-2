@@ -14,7 +14,7 @@ import { reviewOk, seatReviewOk } from "../core/outside.ts";
 import { doorAbstract, fixRefusal } from "../core/step.ts";
 import {
   QUESTIONS, type Answers, type ChangedFile, type EventPayloads, type Finding, type JobId, type JobRow, type OutsideFinding, type ProposalId,
-  type ProposalRow, type RunnerRow, type Seat, type Seq, type TicketRow, type Ts,
+  type ProposalRow, type RunnerRow, type Seat, type Seq, type Sha, type TicketRow, type Ts,
 } from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
@@ -32,6 +32,15 @@ const ANSWER = shaped({ ...Object.fromEntries(QUESTIONS.map((q) => [q, flag])), 
 const any: Check = () => true;
 const REVIEWED: Check = (v) => shaped({ head: (h) => typeof h === "string" && /^[0-9a-f]{40}$/.test(h), verdict: any, findings: any })(v) &&
   reviewOk((v as Reviewed).verdict, (v as Reviewed).findings);
+// How long a read of a change's diff that failed, or named no file, stands before an answer reads again.
+const READ_AGAIN_MS = 60_000;
+// GitHub's reading of a seat's job's diff against main at `main`: one read for every answer while the heads stay.
+interface Reading {
+  main: Sha;
+  head: Sha;
+  lines: Promise<ChangedFile[] | null>; // null: it failed, or named no file, at `failed`
+  failed: Ts | null;
+}
 const verdict = (a: Answers): "pass" | "veto" => (QUESTIONS.every((q) => a[q]) ? "pass" : "veto");
 const passes = (r: RunnerRow): boolean => r.can.includes("review");
 // When this checker's answer is too late: an outside one's with the window, a factory runner's with the limit.
@@ -68,6 +77,7 @@ const may = (r: RunnerRow, call: Call): boolean =>
 
 export class DoorApi {
   private readonly f: Factory;
+  private readonly readings = new Map<JobId, Reading>(); // of each open job of a seat outside
 
   constructor(f: Factory) {
     this.f = f;
@@ -235,14 +245,14 @@ export class DoorApi {
 
   // The key of a seat outside answers its seat's job, and the answer counts (SeatReported): as a lease and a report do.
   // One refused is none, and is refused here on the state `step` would see. GitHub is read for the lines the findings
-  // name last of all, and the key and the job are checked again on the state the event meets. The payload holds that
-  // diff, of main as it was: a repeat is known by its key and its job, head, verdict and findings, before GitHub is
-  // read and again after.
+  // name last of all, once for the job while main and its head stay (`diffOf`), and the key and the job are checked
+  // again on the state the event meets. The payload holds that diff, of main as it was: a repeat is known by its key
+  // and its job, head, verdict and findings, before GitHub is read and again after.
   private async seatReported(r: RunnerRow, seat: Seat, id: JobId, key: string, b: Reviewed): Promise<Response> {
-    const { db, github } = this.f.x;
+    const { db } = this.f.x;
     const findings = b.findings.map(({ path, line, text }) => ({ path, line, text }));
     const bad = findings.findIndex((f) => unfit(f) !== null);
-    if (bad >= 0) return json(400, { error: `finding ${bad}: ${unfit(findings[bad]!)}` });
+    if (bad >= 0) return json(400, { error: `finding ${bad + 1}: ${unfit(findings[bad]!)}` });
     if (!seatReviewOk(b.verdict, findings)) return json(400, { error: "body does not have this call's fields, or one is too long or holds a control character" });
     const dedup = `seat:${r.id}:${key}`;
     const asked = { job: id, head: b.head, verdict: b.verdict, findings };
@@ -253,14 +263,10 @@ export class DoorApi {
     let diff: ChangedFile[] | null = null;
     if (findings.length > 0) {
       const main = factoryRow(db).main_sha;
-      try {
-        if (main === null) throw new Error("main is not read yet");
-        diff = await github.changedLines(main, b.head);
-      } catch {
-        return json(503, { error: "GitHub could not be read for this change's diff: nothing was recorded; send this request again" });
-      }
+      diff = main === null ? null : await this.diffOf(id, main, b.head);
+      if (diff === null) return json(503, { error: "GitHub could not be read for this change's diff: nothing was recorded; send this request again in a minute" });
       const at = findings.findIndex((f) => offDiff(diff!, f) !== null);
-      if (at >= 0) return json(400, { error: `finding ${at}: ${offDiff(diff, findings[at]!)}` });
+      if (at >= 0) return json(400, { error: `finding ${at + 1}: ${offDiff(diff, findings[at]!)}` });
     }
     let refused: readonly [status: number, error: string] | null = null;
     const payload: EventPayloads["SeatReported"] = { runner: r.id, ...asked, diff };
@@ -273,6 +279,23 @@ export class DoorApi {
     });
     if (taken === null) return json(refused![0], { error: refused![1] });
     return seatAnswer(db, taken.seq, taken.rejected, asked);
+  }
+
+  // The lines `head` changes against `main`, read from GitHub at most once while both stay: the diff between two
+  // commits never changes, so however many answers the key sends, one read judges them all. Null if the read failed
+  // or named no file (GitHub is behind its own push), and then for a minute without another read.
+  private diffOf(id: JobId, main: Sha, head: Sha): Promise<ChangedFile[] | null> {
+    const had = this.readings.get(id);
+    if (had?.main === main && had.head === head && (had.failed === null || this.now() - had.failed < READ_AGAIN_MS)) return had.lines;
+    for (const j of [...this.readings.keys()]) if (row<JobRow>(this.f.x.db, "jobs", j)?.state !== "queued") this.readings.delete(j);
+    const lines = this.f.x.github.changedLines(main, head).catch(() => []).then((d) => {
+      if (d.length > 0) return d;
+      r.failed = this.now();
+      return null;
+    });
+    const r: Reading = { main, head, lines, failed: null };
+    this.readings.set(id, r); // kept as a promise: two answers at once share one read
+    return lines;
   }
 }
 
