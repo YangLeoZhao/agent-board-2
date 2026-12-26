@@ -2111,6 +2111,55 @@ describe("a seat outside reports its verdict (SeatReported)", () => {
     }
   });
 
+  test("a fresh job refuses an answer about another head", () => {
+    const { run, t, instinct, of } = atReview();
+    const job = of("instinct");
+    expect(job.listed_head).toBe(run.ticket(t).head_sha);
+    for (const verdict of ["approve", "changes"] as const) {
+      expect(refused(run, instinct, job.id, { head: sha("other"), verdict, findings: verdict === "changes" ? [FINDING] : [], diff: DIFF })).toBe("not-enabled");
+    }
+  });
+
+  test("with the ticket's head changed by hand, the job still fresh, an answer for the old head and one for the new are refused", () => {
+    // Given to `step`, not to a Run: no event moves a head and leaves the seat fresh, so no log replays to this state.
+    const { run, t, instinct, of } = atReview();
+    const job = of("instinct");
+    const old = job.listed_head!;
+    const other = sha("other");
+    const state: State = { ...run.state, tickets: { ...run.state.tickets, [t]: { ...run.ticket(t), head_sha: other } } };
+    expect(state.tickets[t]).toMatchObject({ rev_fresh: both, head_sha: other });
+    const answer = (head: string) => step(state, {
+      seq: run.seq + 1, ts: run.ts + 1000, actor: `runner:${instinct}`, ticket_id: null,
+      kind: "SeatReported", payload: { runner: instinct, job: job.id, head, verdict: "approve", findings: [], diff: null },
+    });
+    for (const head of [old, other]) {
+      const res = answer(head);
+      expect(res.rejected).toBe("not-enabled");
+      expect(res.state).toBe(state);
+    }
+  });
+
+  test("a factory key with `review` cannot answer Claude's queued review", () => {
+    const { run, of } = atReview();
+    const claude = of("claude");
+    expect(claude.state).toBe("queued");
+    const factory = key(run, ["review"], 6);
+    expect(refused(run, factory, claude.id)).toBe("not-enabled");
+    expect(refused(run, 1, claude.id)).toBe("not-enabled");
+  });
+
+  test("a finding with a hidden character is invalid from the seat, and taken from a `check` key", () => {
+    const { run, instinct, of } = atReview();
+    const job = of("instinct");
+    const hidden = { ...FINDING, text: "looks fine\u200b" };
+    expect(refused(run, instinct, job.id, { verdict: "changes", findings: [hidden], diff: DIFF })).toBe("invalid");
+    expect(refused(run, instinct, job.id, { verdict: "changes", findings: [{ ...FINDING, path: "src/a.ts\u2060" }], diff: [{ path: "src/a.ts\u2060", lines: [3] }] })).toBe("invalid");
+    const checker = key(run, ["check"], 3);
+    const res = run.send("OutsideReviewed", { runner: checker, job: job.id, head: job.listed_head!, verdict: "changes", findings: [hidden] }, null, `runner:${checker}`);
+    expect(res.rejected).toBeNull();
+    expect(run.job(job.id).outside).toEqual([expect.objectContaining({ runner: checker, findings: [hidden] })]);
+  });
+
   test("a finding outside the diff, one with no path, changes with none, and answers out of bounds are invalid", () => {
     const { run, instinct, of } = atReview();
     const job = of("instinct").id;

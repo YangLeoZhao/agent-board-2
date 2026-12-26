@@ -1,6 +1,6 @@
 // An outside reviewer's answer to a review (T196): recorded on its job, timed, and nothing more.
 import { describe, expect, test } from "vitest";
-import { FINDING_MAX, FINDINGS_MAX, gone, reviewOk } from "./outside.ts";
+import { FINDING_MAX, FINDINGS_MAX, gone, reviewOk, seatReviewOk } from "./outside.ts";
 import { Run, initial, sha, withDoctor } from "./test/fixture.ts";
 import type { Actor, EventPayloads, JobId, OutsideFinding, TicketId } from "./types.ts";
 
@@ -237,5 +237,57 @@ describe("reviewOk", () => {
     ["a text that is not text", "changes", [f({ text: 7 })], false],
   ])("%s: %s", (_, verdict, findings, ok) => {
     expect(reviewOk(verdict, findings)).toBe(ok);
+  });
+});
+
+describe("seatReviewOk", () => {
+  // The hidden characters, written out as the rule is: each single one, and each range by its ends.
+  const SINGLE = [0x00ad, 0x034f, 0x061c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180e, 0x3164, 0xfeff, 0xffa0];
+  const RANGES: [number, number][] = [[0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfff9, 0xfffb], [0xe0000, 0xe007f], [0xe0100, 0xe01ef]];
+  const refused = [...SINGLE, ...RANGES.flat()];
+  const hidden = (c: number) => SINGLE.includes(c) || RANGES.some(([a, b]) => c >= a && c <= b);
+  const neighbours = [...new Set(refused.flatMap((c) => [c - 1, c + 1]))].filter((c) => !hidden(c));
+  const hex = (c: number) => `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
+  const inText = (ch: string) => [{ ...FINDING, text: `this breaks${ch} the parser` }];
+  const inPath = (ch: string) => [{ ...FINDING, path: `src/a${ch}.ts` }];
+
+  test("a finding with no path is refused, though a `check` key may send it", () => {
+    const whole = [{ ...FINDING, path: null, line: null }];
+    expect(reviewOk("changes", whole)).toBe(true);
+    expect(seatReviewOk("changes", whole)).toBe(false);
+    expect(seatReviewOk("changes", [FINDING])).toBe(true);
+    expect(seatReviewOk("approve", [])).toBe(true);
+  });
+
+  test("what reviewOk refuses, it refuses", () => {
+    expect(seatReviewOk("changes", [])).toBe(false);
+    expect(seatReviewOk("changes", [{ ...FINDING, text: "a\u0000b" }])).toBe(false);
+    expect(seatReviewOk("maybe", [FINDING])).toBe(false);
+  });
+
+  test.each(refused.map((c) => [hex(c), c]))("%s is refused in a text and in a path", (_, c) => {
+    const ch = String.fromCodePoint(c);
+    expect(seatReviewOk("changes", inText(ch))).toBe(false);
+    expect(seatReviewOk("changes", inPath(ch))).toBe(false);
+    expect(seatReviewOk("approve", [FINDING, ...inText(ch)])).toBe(false);
+    // A `check` key's answer is as it was: the text is taken there.
+    expect(reviewOk("changes", inText(ch))).toBe(true);
+  });
+
+  test.each(neighbours.map((c) => [hex(c), c]))("its neighbour %s is taken in a text and in a path", (_, c) => {
+    const ch = String.fromCodePoint(c);
+    expect(seatReviewOk("changes", inText(ch))).toBe(true);
+    expect(seatReviewOk("changes", inPath(ch))).toBe(true);
+  });
+
+  test("unpaired surrogates are refused; a pair, and an emoji with U+FE0F, are taken", () => {
+    for (const ch of ["\ud800", "\udbff", "\udc00", "\udfff", "\udc00\ud800"]) {
+      expect(seatReviewOk("changes", inText(ch))).toBe(false);
+      expect(seatReviewOk("changes", inPath(ch))).toBe(false);
+    }
+    for (const ch of ["\ud7ff", "\ue000", "\u{1f600}", "\u2764\ufe0f", "\u{1f44d}\u{1f3fd}"]) {
+      expect(seatReviewOk("changes", inText(ch))).toBe(true);
+      expect(seatReviewOk("changes", inPath(ch))).toBe(true);
+    }
   });
 });

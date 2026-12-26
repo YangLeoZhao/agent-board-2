@@ -2,7 +2,7 @@
 // answer is. Its answers are recorded and timed (step.ts `OutsideReviewed`), and hold up nothing: no spec action
 // reads them.
 import { bodyOk, titleOk } from "./door.ts";
-import { VERDICTS, type JobRow, type OutsideFinding, type TicketRow, type Verdict } from "./types.ts";
+import { VERDICTS, type Finding, type JobRow, type OutsideFinding, type TicketRow, type Verdict } from "./types.ts";
 
 export const FINDINGS_MAX = 20;
 export const FINDING_MAX = 1_000; // characters of a finding's text
@@ -37,4 +37,14 @@ function findingOk(f: unknown): f is OutsideFinding {
 export function reviewOk(verdict: unknown, findings: unknown): findings is OutsideFinding[] {
   return VERDICTS.includes(verdict as Verdict) && Array.isArray(findings) && findings.length <= FINDINGS_MAX &&
     (verdict !== "changes" || findings.length > 0) && findings.every(findingOk);
+}
+
+// Characters no reader sees, refused in a seat's finding (SeatReported): its text may reach a build and is posted on
+// the pull request. Written out: \p{...} classes change with the engine's Unicode version, and a replay must answer the same.
+const HIDDEN =
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}\ud800-\udfff]/u; // the last: unpaired surrogates
+
+// A seat's answer: a `check` key's, each finding on a path, and none with a hidden character.
+export function seatReviewOk(verdict: unknown, findings: unknown): findings is Finding[] {
+  return reviewOk(verdict, findings) && findings.every((f) => f.path !== null && !HIDDEN.test(f.path) && !HIDDEN.test(f.text));
 }

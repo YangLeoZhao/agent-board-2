@@ -9,11 +9,11 @@
 
 import { parseDiffChangedLines } from "../../core/diff.ts";
 import type { GitHubPort } from "../../core/ports.ts";
+import { OUTSIDE } from "../../core/ticket.ts";
 import type {
   ChangedFile,
   EffectPayloads,
   EventPayloads,
-  Finding,
   GitHubGrant,
   JobId,
   JobKind,
@@ -22,6 +22,7 @@ import type {
   Sha,
   TicketId,
 } from "../../core/types.ts";
+import type { PostedReview } from "../store.ts";
 import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
 import { PASS_CONCLUSIONS } from "./ci.ts";
 import { GitHubObserver, rerunFailedJobs } from "./observe.ts";
@@ -40,8 +41,8 @@ export interface GitHubAdapterConfig {
   readonly reviewerLogin: string;
   // Resolves the ticket's PR number from the server's store (required for updateBranch and postStatus).
   readonly prNumberForTicket: (ticket: TicketId) => number | null;
-  // Resolves stored review findings for a review job (required for postStatus findings comments).
-  readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
+  // Resolves a review job's stored findings and seat (required for postStatus findings comments).
+  readonly reviewFindings: (job: JobId) => PostedReview | null;
 }
 
 type MergeAnswer = Omit<EventPayloads["MergeAnswered"], "ticket">;
@@ -91,10 +92,25 @@ export function reviewJobMarker(job: JobId): string {
   return `<!-- factory:review-job:${job} -->`;
 }
 
-function formatFindingsComment(job: JobId, findings: readonly Finding[] | null): string {
-  const header = `${reviewJobMarker(job)}\n**Factory review (job #${job})**`;
-  if (!findings || findings.length === 0) {
+// A fenced block that nothing inside can close: its fence is longer than any run of backticks in it.
+function fenced(body: string): string {
+  const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((r) => r.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${body}\n${fence}`;
+}
+
+// The factory's own reviewer writes Markdown, and its findings are posted as they are. An outside seat's are posted
+// as that seat's, each with its location in a fenced block, where nothing in them renders: no mention, no comment, no link.
+function formatFindingsComment(job: JobId, review: PostedReview | null): string {
+  const outside = review !== null && OUTSIDE.includes(review.seat);
+  const title = outside ? `Review by the outside seat ${review.seat} (job #${job})` : `Factory review (job #${job})`;
+  const header = `${reviewJobMarker(job)}\n**${title}**`;
+  const findings = review?.findings ?? [];
+  if (findings.length === 0) {
     return `${header}\n\nChanges requested.`;
+  }
+  if (outside) {
+    return `${header}\n\n${findings.map((f) => fenced(`${f.line === null ? f.path : `${f.path}:${f.line}`}\n${f.text}`)).join("\n\n")}`;
   }
   const bullets = findings.map((f) => {
     const loc = f.line === null ? `\`${f.path}\`` : `\`${f.path}:${f.line}\``;
@@ -149,7 +165,7 @@ export class GitHubAdapter implements GitHubPort {
   private readonly repo: string;
   private readonly reviewerLogin: string;
   private readonly prNumberForTicket: (ticket: TicketId) => number | null;
-  private readonly reviewFindings: (job: JobId) => readonly Finding[] | null;
+  private readonly reviewFindings: (job: JobId) => PostedReview | null;
 
   constructor(config: GitHubAdapterConfig) {
     this.builderAuth = config.builderAuth;
@@ -470,17 +486,17 @@ export class GitHubAdapter implements GitHubPort {
         (c) =>
           c.user?.login?.toLowerCase() === this.reviewerLogin &&
           typeof c.body === "string" &&
-          c.body.includes(marker),
+          c.body.startsWith(marker),
       )
     ) {
       return;
     }
 
-    const findings = this.reviewFindings(effect.review_job);
+    const review = this.reviewFindings(effect.review_job);
     await this.reviewerAuth.call(
       "POST",
       this.repoPath(`/issues/${prNum}/comments`),
-      { body: formatFindingsComment(effect.review_job, findings) },
+      { body: formatFindingsComment(effect.review_job, review) },
       [201],
     );
   }
