@@ -115,12 +115,17 @@ export class StdoutTail {
   }
 }
 
+export const rootIsLink = () => Object.assign(new Error("copy: the root is a link"), { code: "ENOTDIR" });
+
 // Copies `from` to `to` without following a symlink on either side: a link is
-// copied as a link, a FIFO or device is skipped, and a write into an existing
-// link fails. Existing directories under `to` are merged into.
+// copied as a link (refused at the root), a FIFO or device is skipped, and a
+// write into an existing link fails. Existing directories under `to` are merged into.
 export async function copyTree(from: string, to: string, keep: Keep, rel = ""): Promise<void> {
   const st = await lstat(from);
-  if (st.isSymbolicLink()) return symlink(await readlink(from), to);
+  if (st.isSymbolicLink()) {
+    if (rel === "") throw rootIsLink();
+    return symlink(await readlink(from), to);
+  }
   if (st.isFile()) {
     const flags = C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW;
     const src = await open(from, C.O_RDONLY | C.O_NOFOLLOW);
