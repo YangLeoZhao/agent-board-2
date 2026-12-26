@@ -7,6 +7,9 @@
 //   3. otherwise, any concluded timed_out | cancelled | startup_failure | stale |
 //      action_required (or commit status "error", or unknown conclusion) -> "error"
 //   4. otherwise (success | neutral | skipped) -> "pass"
+//
+// A required GitHub Actions check run that ended but that GitHub never closed (isUnclosed) is pending; when every
+// other required check is completed, its id is in `unclosed`, for the factory to re-run it (#383).
 
 import type { ObservedCiState, Sha } from "../../core/types.ts";
 
@@ -18,6 +21,7 @@ export interface GitHubCheckRun {
   readonly started_at?: string | null;
   readonly completed_at?: string | null;
   readonly check_suite?: { readonly id: number } | null;
+  readonly app?: { readonly slug?: string | null } | null;
 }
 
 export interface GitHubCommitStatus {
@@ -34,15 +38,38 @@ export interface CiEvaluation {
   readonly runs: number[];
   // Latest check-suite IDs for failing check runs, used by observeMain to rerun once.
   readonly failingSuites: number[];
+  // Unclosed required check runs, only when every other required check is completed; absent when there is none.
+  readonly unclosed?: number[];
 }
 
 export const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
+
+// How long after its `completed_at` a check run GitHub still holds open counts as unclosed.
+export const UNCLOSED_MS = 5 * 60_000;
+
+// A GitHub Actions check run that is over, a `conclusion` and a `completed_at` UNCLOSED_MS old or more, while
+// GitHub's record of it is not `completed`. A check with no conclusion is still running, however long.
+export function isUnclosed(
+  run: {
+    readonly status?: string | null;
+    readonly conclusion?: string | null;
+    readonly completed_at?: string | null;
+    readonly app?: { readonly slug?: string | null } | null;
+  },
+  now: number,
+): boolean {
+  if (run.status === "completed" || run.conclusion === null || run.conclusion === undefined) return false;
+  if (run.app?.slug !== "github-actions") return false;
+  const at = run.completed_at ? Date.parse(run.completed_at) : NaN;
+  return Number.isFinite(at) && now - at >= UNCLOSED_MS;
+}
 
 interface Entry {
   readonly id: number;
   readonly state: ObservedCiState;
   readonly ts: number;
   readonly suiteId: number | null;
+  readonly unclosed: boolean;
 }
 
 function parseTs(a?: string | null, b?: string | null): number {
@@ -78,6 +105,7 @@ export function evaluateCi(
   requiredChecks: readonly string[],
   checkRuns: readonly GitHubCheckRun[],
   statuses: readonly GitHubCommitStatus[] = [],
+  now = 0,
 ): CiEvaluation {
   const latestRun = new Map<string, Entry>();
   for (const c of checkRuns) {
@@ -88,6 +116,7 @@ export function evaluateCi(
         state: classifyCheckRun(c),
         ts: parseTs(c.completed_at, c.started_at),
         suiteId: c.check_suite?.id ?? null,
+        unclosed: isUnclosed(c, now),
       });
     }
   }
@@ -101,11 +130,14 @@ export function evaluateCi(
         state: classifyStatus(s),
         ts: parseTs(s.updated_at, s.created_at),
         suiteId: null,
+        unclosed: false,
       });
     }
   }
 
   let hasPending = false;
+  let waiting = false; // a required check pending that is not unclosed
+  const unclosed: number[] = [];
   let hasFail = false;
   let hasError = false;
   const runs: number[] = [];
@@ -122,10 +154,15 @@ export function evaluateCi(
     }
     if (chosen === undefined) {
       hasPending = true;
+      waiting = true;
       continue;
     }
     runs.push(chosen.id);
-    if (chosen.state === "pending") hasPending = true;
+    if (chosen.state === "pending") {
+      hasPending = true;
+      if (chosen.unclosed) unclosed.push(chosen.id);
+      else waiting = true;
+    }
     else if (chosen.state === "fail") {
       hasFail = true;
       if (chosen.suiteId !== null) suites.add(chosen.suiteId);
@@ -141,5 +178,7 @@ export function evaluateCi(
         ? "error"
         : "pass";
 
-  return { sha, state, runs, failingSuites: [...suites].sort((a, b) => a - b) };
+  const failingSuites = [...suites].sort((a, b) => a - b);
+  if (waiting || unclosed.length === 0) return { sha, state, runs, failingSuites };
+  return { sha, state, runs, failingSuites, unclosed: unclosed.sort((a, b) => a - b) };
 }

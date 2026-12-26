@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { classifyUpstream, type UpstreamJob } from "../../scripts/ci-aggregate.ts";
-import { evaluateCi, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import { evaluateCi, isUnclosed, UNCLOSED_MS, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
 
 const run = (
   id: number,
@@ -119,6 +119,55 @@ describe("server/github/ci", () => {
     expect(res.state).toBe("fail");
     expect(res.runs).toEqual([10]);
     expect(res.failingSuites).toEqual([50]);
+  });
+});
+
+describe("a check that ended and that GitHub never closed (#383)", () => {
+  const ended = Date.parse("2026-12-23T10:00:00Z");
+  const at = ended + 5 * 60_000;
+  // GitHub's record of #383: in progress, with a conclusion and a completed_at.
+  const stuck = (id: number, name = "conformance", over: Partial<GitHubCheckRun> = {}): GitHubCheckRun => ({
+    ...run(id, name, "in_progress", "success"),
+    completed_at: new Date(ended).toISOString(),
+    app: { slug: "github-actions" },
+    ...over,
+  });
+
+  test("is named at five minutes after its completed_at, not 1 ms before; its state stays pending", () => {
+    expect(UNCLOSED_MS).toBe(5 * 60_000);
+    expect(isUnclosed(stuck(2), at)).toBe(true);
+    expect(isUnclosed(stuck(2), at - 1)).toBe(false);
+    const checks = [run(1, "test", "completed", "success"), stuck(2)];
+    expect(evaluateCi("s", ["test", "conformance"], checks, [], at)).toEqual({
+      sha: "s", state: "pending", runs: [1, 2], failingSuites: [], unclosed: [2],
+    });
+    expect(evaluateCi("s", ["test", "conformance"], checks, [], at - 1)).toEqual({
+      sha: "s", state: "pending", runs: [1, 2], failingSuites: [],
+    });
+    expect(evaluateCi("s", ["test", "conformance"], checks)).not.toHaveProperty("unclosed"); // no clock: never
+  });
+
+  test("is not named without a conclusion, without a completed_at, of another app, or once completed", () => {
+    for (const c of [
+      stuck(2, "conformance", { conclusion: null }),
+      stuck(2, "conformance", { completed_at: null }),
+      stuck(2, "conformance", { app: { slug: "other-ci" } }),
+      stuck(2, "conformance", { app: null }),
+      stuck(2, "conformance", { status: "completed" }),
+    ]) {
+      expect(isUnclosed(c, at + 3_600_000)).toBe(false);
+      expect(evaluateCi("s", ["conformance"], [c], [], at + 3_600_000)).not.toHaveProperty("unclosed");
+    }
+    expect(evaluateCi("s", ["conformance"], [stuck(2, "conformance", { status: "completed" })], [], at).state).toBe("pass");
+  });
+
+  test("is not named beside a waiting check, a missing one, or once re-run", () => {
+    expect(evaluateCi("s", ["test", "conformance"], [run(1, "test", "in_progress", null), stuck(2)], [], at)).not.toHaveProperty("unclosed");
+    expect(evaluateCi("s", ["test", "conformance"], [stuck(2)], [], at)).not.toHaveProperty("unclosed");
+    const rerun = evaluateCi("s", ["conformance"], [stuck(2), run(3, "conformance", "in_progress", null)], [], at);
+    expect(rerun).toEqual({ sha: "s", state: "pending", runs: [3], failingSuites: [] });
+    // Beside a failed check, the unclosed one is still all CI waits for.
+    expect(evaluateCi("s", ["test", "conformance"], [run(1, "test", "completed", "failure"), stuck(2)], [], at).unclosed).toEqual([2]);
   });
 });
 

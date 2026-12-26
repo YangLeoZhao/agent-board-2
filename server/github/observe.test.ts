@@ -326,6 +326,28 @@ describe("server/github/observe", () => {
     await expect(obs.observePr(42)).rejects.toThrow();
   });
 
+  test("observePr names a required check GitHub never closed from five minutes after it ended, by the observer's clock (#383)", async () => {
+    const ended = Date.parse("2026-12-23T10:00:00Z");
+    const { auth } = makeServer(basePrRoutes({
+      "GET /repos/o/r/commits/head111/check-runs?filter=latest&per_page=100": {
+        body: {
+          check_runs: [
+            { id: 101, name: "ci", status: "completed", conclusion: "success", check_suite: { id: 10 }, app: { slug: "github-actions" } },
+            {
+              id: 102, name: "conformance", status: "in_progress", conclusion: "success", check_suite: { id: 10 },
+              started_at: "2026-12-23T09:59:55Z", completed_at: "2026-12-23T10:00:00Z", app: { slug: "github-actions" },
+            },
+          ],
+        },
+      },
+    }));
+    const clock = { t: ended + 5 * 60_000 - 1 };
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci", "conformance"], now: () => clock.t });
+    expect((await obs.observePr(42)).ci).toEqual({ sha: "head111", state: "pending", runs: [101, 102] });
+    clock.t += 1;
+    expect((await obs.observePr(42)).ci).toEqual({ sha: "head111", state: "pending", runs: [101, 102], unclosed: [102] });
+  });
+
   test("observePr rejects a pull request with no head branch: a first push is checked against it", async () => {
     const pr = basePrRoutes()["GET /repos/o/r/pulls/42"]!;
     const { auth } = makeServer(basePrRoutes({

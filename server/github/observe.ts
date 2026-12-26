@@ -245,7 +245,7 @@ export class GitHubObserver {
       ),
     ].sort();
     const owner_lane = unverified || isOwnerLane(codeowners, files);
-    const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses);
+    const ciEval = evaluateCi(head_sha, this.requiredChecks, checkRuns, statuses, this.now());
     // Reviews matter only on the owner lane, with a diff to bind an approval to (#212 S4).
     const reviews = owner_lane && diff_fp !== null ? await this.readReviews(pr_number) : [];
     const owners = ownerReviews(codeowners, files, reviews);
@@ -271,7 +271,12 @@ export class GitHubObserver {
       files,
       owner_lane,
       owner_review,
-      ci: { sha: ciEval.sha, state: ciEval.state, runs: ciEval.runs },
+      ci: {
+        sha: ciEval.sha,
+        state: ciEval.state,
+        runs: ciEval.runs,
+        ...(ciEval.unclosed !== undefined ? { unclosed: ciEval.unclosed } : {}),
+      },
     };
   }
 
