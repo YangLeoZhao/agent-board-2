@@ -234,7 +234,7 @@ export class LocalStack implements World {
   }
 
   private async kill(child: ChildProcess | null): Promise<boolean> {
-    if (child === null || child.exitCode !== null) return false;
+    if (child === null || child.exitCode !== null || child.signalCode !== null) return false;
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGKILL");
     await exited;

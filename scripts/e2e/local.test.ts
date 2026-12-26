@@ -1,5 +1,6 @@
 // The local stack binds the port it names, with no moment for another process to take it (#378),
 // and a restart of the server keeps that address, which the runner's settings name.
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { Server } from "node:net";
 import { Miniflare } from "miniflare";
@@ -50,5 +51,30 @@ test("a close whose server stop throws still ends the fake GitHub and removes th
     await expect(fetch(stack.gh.url)).rejects.toThrow();
   } finally {
     spy.mockRestore();
+  }
+}, 60_000);
+
+type Runners = { runner: ChildProcess | null; second: ChildProcess | null };
+
+test("a close after the runner died of a signal returns and removes the directory", async () => {
+  const stack = await LocalStack.start();
+  const runner = (stack as unknown as Runners).runner!;
+  const exit = new Promise((r) => runner.once("exit", r));
+  runner.kill("SIGKILL");
+  await exit;
+  await stack.close();
+  expect(existsSync(stack.dir)).toBe(false);
+}, 60_000);
+
+test("a close with a second runner stops both runners", async () => {
+  const stack = await LocalStack.start();
+  await stack.startSecondRunner();
+  const { runner, second } = stack as unknown as Runners;
+  try {
+    await stack.close();
+    expect(runner!.signalCode).toBe("SIGKILL");
+    expect(second!.signalCode).toBe("SIGKILL");
+  } finally {
+    second!.kill("SIGKILL");
   }
 }, 60_000);
