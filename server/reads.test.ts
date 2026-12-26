@@ -112,6 +112,7 @@ test("the fault read reaches tickets, jobs, faults and failed effects only throu
   expect(scans(r, () => {
     v = tables(w);
     v.lastEvent(live);
+    v.resumed(1);
     v.ts(1);
   })).toEqual([]);
   expect(v!.tickets.map((t) => t.id)).toEqual([again, live]);

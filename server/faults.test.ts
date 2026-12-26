@@ -418,7 +418,7 @@ describe("faultEvents", () => {
   };
   const tables = (w: World, over: Partial<Tables> = {}): Tables => ({
     factory: w.state.factory, tickets: Object.values(w.state.tickets), jobs: [], holders: [], runners: Object.values(w.state.runners),
-    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, unverifiedSince: () => null, ...over,
+    faults: [], effects: [], ts: (seq) => seq * 1000, lastEvent: () => ({ seq: 2, ts: 2000 }), resumed: () => null, invariant: () => ({ invariant: "OneJob", ticket: null, event: 1 }), accountNote: () => null, unverifiedSince: () => null, ...over,
   });
   const fault = (over: Partial<FaultRow>): FaultRow => ({
     id: 1, class: "parked", subject: "T1", detail: {}, raised_seq: 5, acked_seq: null, resolved_seq: null,
@@ -663,6 +663,32 @@ describe("faultEvents", () => {
       .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck");
     expect(raised([1])).toHaveLength(1); // a factory runner's lease: nobody is taking the devin job
     expect(raised([2])).toEqual([]);
+  });
+
+  test("stuck: the hours of a halt do not count; the wait starts again at the latest resume, not a refused one (T264)", async () => {
+    const w = await w0();
+    await w.approve(1); // its build job waits for a runner
+    const job = w.ticket(1).job_id;
+    const stuck = () => w.events("FaultRaised").filter((e) => e.payload.class === "stuck");
+    for (let i = 0; i < 2; i++) {
+      await w.send("Halted", { reason: "owner", note: null });
+      w.clock.advance(5 * 60 * MIN);
+      await w.alarm();
+      await w.send("Resumed", {});
+      await w.alarm();
+    }
+    expect(w.ticket(1)).toMatchObject({ phase: "build", job_id: job });
+    expect(stuck()).toEqual([]);
+    const at = w.events("Resumed").at(-1)!.ts;
+    w.clock.t = at + timers.stuck_s * 1000 - 6000;
+    await w.send("Resumed", {}); // five seconds before: refused, the factory runs
+    expect(w.events("Resumed").at(-1)).toMatchObject({ ts: at + timers.stuck_s * 1000 - 5000, rejected: expect.any(String) });
+    w.clock.t = at + timers.stuck_s * 1000 - 1;
+    await w.alarm();
+    expect(stuck()).toEqual([]);
+    w.clock.t = at + timers.stuck_s * 1000;
+    await w.alarm();
+    expect(stuck().map((e) => e.payload.subject)).toEqual(["T1"]);
   });
 
   test("model-account ends when that runner is no longer limited", async () => {
