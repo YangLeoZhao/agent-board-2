@@ -123,6 +123,15 @@ class StepFailed extends Error {
   }
 }
 
+// A review.json that broke a rule: the reason names the first rule broken, never the file's words.
+export class ReviewInvalid extends Error {
+  readonly reason: Reason;
+  constructor(r: Reason) {
+    super("review.json is invalid");
+    this.reason = r;
+  }
+}
+
 // Strict allowlist of runner-owned error shapes: every match gives a reason of
 // core/reasons.ts with strictly validated facts, never archive-provided paths,
 // link targets, or free-form subprocess stderr.
@@ -200,6 +209,7 @@ function jobSecrets(d: JobDeps): string[] {
 }
 
 function classifyStepCause(rawCause: unknown): Reason {
+  if (rawCause instanceof ReviewInvalid) return rawCause.reason;
   const raw = rawCause instanceof Error ? rawCause.message : String(rawCause);
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
@@ -475,8 +485,8 @@ async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<Revie
       // The file alone: a directory there comes out empty.
       const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false, REVIEW_MAX)
         .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
-      const verdict = text === null ? null : parseReview(text, lines);
-      if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
+      const verdict = text === null ? { invalid: reason("review-file") } : parseReview(text, lines);
+      if ("invalid" in verdict) throw new StepFailed("model", new ReviewInvalid(verdict.invalid), outcome);
       return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage, leak: false };
     });
   } catch (e) {
@@ -995,23 +1005,29 @@ export { changedLines };
 
 const FINDING_TEXT_MAX = 2000;
 
-export function parseReview(text: string, lines: Map<string, Set<number>>): { verdict: Verdict; findings: Finding[] } | null {
+// The review, or the first rule it broke; a finding is numbered from 1.
+export function parseReview(text: string, lines: Map<string, Set<number>>): { verdict: Verdict; findings: Finding[] } | { invalid: Reason } {
   let v: unknown;
   try {
     v = JSON.parse(text);
   } catch {
-    return null;
+    return { invalid: reason("review-json") };
   }
-  if (!exactKeys(v, ["verdict", "findings"])) return null;
+  if (!exactKeys(v, ["verdict", "findings"])) return { invalid: reason("review-keys") };
   const { verdict, findings } = v as { verdict: unknown; findings: unknown };
-  if (!(VERDICTS as readonly unknown[]).includes(verdict) || !Array.isArray(findings)) return null;
-  if (verdict === "changes" && findings.length === 0) return null;
-  for (const f of findings) {
-    if (!exactKeys(f, ["path", "line", "text"])) return null;
+  if (!(VERDICTS as readonly unknown[]).includes(verdict)) return { invalid: reason("review-verdict") };
+  if (!Array.isArray(findings)) return { invalid: reason("review-findings") };
+  if (verdict === "changes" && findings.length === 0) return { invalid: reason("review-no-finding") };
+  for (const [i, f] of findings.entries()) {
+    const n = i + 1;
+    if (!exactKeys(f, ["path", "line", "text"])) return { invalid: reason("review-finding-keys", n) };
     const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
-    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") return null;
-    if (text === "" || text.length > FINDING_TEXT_MAX) return null;
-    if (line === null ? !lines.has(path) : !lines.get(path)?.has(line)) return null;
+    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") {
+      return { invalid: reason("review-finding-types", n) };
+    }
+    if (text === "" || text.length > FINDING_TEXT_MAX) return { invalid: reason("review-finding-text", n) };
+    if (!lines.has(path)) return { invalid: reason("review-finding-path", n) };
+    if (line !== null && !lines.get(path)!.has(line)) return { invalid: reason("review-finding-line", n) };
   }
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }

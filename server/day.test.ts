@@ -119,6 +119,29 @@ test("a failed job says its step and why in plain words, from the runner's own l
   for (const words of ["I could not finish", "<b>x</b>", "keep failing", "the rest of the note", "duration"]) expect(text).not.toContain(words);
 });
 
+test("a review whose review.json is invalid says the rule it broke, or the old line, without its step", async () => {
+  const w = await new World().start(1);
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  await w.ciPass(t);
+  for (const note of ["model: review.json is invalid: finding 2: its line is not one the change adds\n\nmy note", "model: review.json is invalid\n\nmy note"]) {
+    await w.lease(t);
+    const j = w.state.jobs[w.ticket(t).job_id!]!;
+    await w.send("JobReported", {
+      job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
+      result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "model", note, usage: null, leak: false },
+    }, `runner:${j.runner_id}`);
+  }
+  const r = await day(w);
+  expect(r.jobs.filter((j) => j.kind === "review").map((j) => [j.outcome, j.failed_step, j.reason])).toEqual([
+    ["failed", "model", "review.json is invalid: finding 2: its line is not one the change adds"],
+    ["failed", "model", "review.json is invalid"],
+  ]);
+  expect(JSON.stringify(r)).not.toContain("my note");
+});
+
 test("a lease that expired is lost, and the second lease of the same job is an entry of its own", async () => {
   const w = await new World().start(1);
   const t = await w.create();
