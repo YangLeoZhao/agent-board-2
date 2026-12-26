@@ -568,8 +568,6 @@ test.each([
   const main_sha = s.w.commit("main", { "a.txt": contents });
   editScratch(s.w, () => chmodSync(join(s.w.seed, "a.txt"), 0o755));
   failBlobReads();
-  const gitRun = vi.spyOn(Git.prototype, "run");
-  onTestFinished(() => { gitRun.mockRestore(); });
   s.w.grant("build", {}, { main_sha, max_bytes: 1 });
   await run(s);
   const pushed = s.w.head(BRANCH);
@@ -577,7 +575,6 @@ test.each([
   expect(result(s)).toMatchObject({ pushed, failed_step: null });
   expect(git(s.w.origin, "ls-tree", BRANCH, "a.txt")).toMatch(/^100755 blob /);
   expect(blobRead).not.toHaveBeenCalled();
-  expect(gitRun.mock.calls.some(([args]) => args[0] === "cat-file" && args[1] === "blob")).toBe(false);
 });
 
 test("two modified files and one added file all count toward the byte limit", { timeout: T }, async () => {

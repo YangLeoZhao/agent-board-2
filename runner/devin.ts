@@ -358,7 +358,6 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     if (overFiles || bytes > max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
     const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
     for (const e of added) {
-      if (e.status === "M" && e.oldSha === e.newSha) continue;
       const blob = await git.run(["cat-file", "blob", e.newSha]);
       if (holdsToken(blob, d.apiKey)) throw leaked();
       if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
