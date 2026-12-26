@@ -7,8 +7,10 @@
 // InvariantViolated through `step`, which halts the factory.
 import { DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
+import type { Seat } from "../core/ticket.ts";
 import type {
-  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, JobRow, ProposalRow, RunnerRow, Seq, TicketId, TicketRow, Ts,
+  Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, Finding, JobId, JobRow, ProposalRow, ReviewResult, RunnerRow, Seq,
+  TicketId, TicketRow, Ts,
 } from "../core/types.ts";
 import { QUESTIONS } from "../core/types.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
@@ -127,6 +129,17 @@ export function row<R>(db: Sql, table: Table, id: number): R | undefined {
   return r === undefined ? undefined : decode<R>(table, r);
 }
 export const factoryRow = (db: Sql): FactoryRow => row<FactoryRow>(db, "factory", 1)!;
+
+// A review's findings as the pull request is shown them, with the seat that wrote them: an outside seat's are posted
+// as its own (server/github/calls.ts). Null for a build, an unknown job, or a review not yet answered.
+export interface PostedReview {
+  readonly seat: Seat;
+  readonly findings: readonly Finding[];
+}
+export function reviewOf(db: Sql, job: JobId): PostedReview | null {
+  const j = row<JobRow>(db, "jobs", job);
+  return j?.kind === "review" && j.seat !== null && j.result !== null ? { seat: j.seat, findings: (j.result as ReviewResult).findings } : null;
+}
 
 // The whole state `step` reads.
 export function load(db: Sql, env: Env): State {

@@ -17,6 +17,7 @@ import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
 
 const [DOCTOR, OUTSIDE, DOCTOR2, OUTSIDE2] = [4, 5, 6, 7]; // the rest build and review
+const INSTINCT = 13; // the key of the seat outside, where a test registers it
 const BUILDERS = [1, 2, 3, 8, 9, 10, 11, 12];
 let auth: OwnerAuth;
 beforeAll(async () => {
@@ -128,6 +129,21 @@ class ApiWorld extends World {
     return this.as(runner, "POST", `/checker/reviews/${job}/answer`, { head, verdict: "changes", findings: [{ path: "server/x.ts", line: 12, text: "a finding" }], ...over }, key);
   }
 
+  // The key of the seat outside, and both seats required (T208); or the seats given.
+  async seated(seats: EventPayloads["SeatsSet"]["seats"] = ["claude", "instinct"]): Promise<void> {
+    expect((await this.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(INSTINCT), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await this.send("SeatsSet", { seats })).rejected).toBeNull();
+  }
+
+  // The seat outside's newest job on this ticket.
+  seatJob(t: TicketId): number {
+    return Object.values(this.state.jobs).findLast((j) => j.ticket_id === t && j.seat === "instinct")!.id;
+  }
+
+  seat(job: number, head: string, over: object = {}, key?: string | null): Promise<Reply> {
+    return this.as(INSTINCT, "POST", `/checker/reviews/${job}/answer`, { head, verdict: "changes", findings: [{ path: "server/x.ts", line: 12, text: "a finding" }], ...over }, key);
+  }
+
   // GitHub reads another head on the ticket's pull request: somebody pushed.
   async pushed(t: TicketId, head: string): Promise<void> {
     await this.send("PrObserved", this.sync(t, { head_sha: head, diff_fp: fp(head), ci: { sha: head, state: "pending", runs: [] } }), "github");
@@ -157,6 +173,7 @@ describe("each key opens one door", () => {
   }) as const;
   type Door = keyof ReturnType<typeof DOOR>;
 
+  // With both seats required: the seat outside's key answers its own seat's job, the others Claude's.
   test.each<[string, () => string | null, number, readonly Door[]]>([
     ["no key", () => null, 401, []],
     ["a key nobody has", () => "not-registered", 401, []],
@@ -164,11 +181,14 @@ describe("each key opens one door", () => {
     ["the doctor's key", () => credential(DOCTOR), 403, ["parked", "propose"]],
     ["an outside checker's key", () => credential(OUTSIDE), 403, ["waiting", "answer", "reviews", "reviewed"]],
     ["a factory runner's key", () => credential(1), 403, ["waiting", "answer"]],
+    ["the seat outside's key (T208)", () => credential(INSTINCT), 403, ["reviews", "reviewed"]],
   ])("%s: refused at every other door, and nothing is written", async (_, token, status, opens) => {
     const w = await ApiWorld.open();
+    await w.seated();
     const id = await w.proposed();
     const parent = await w.parked();
-    const { job, head } = await w.reviewing();
+    const r = await w.reviewing();
+    const [job, head] = [token() === credential(INSTINCT) ? w.seatJob(r.t) : r.job, r.head];
     for (const [door, [method, path, body]] of Object.entries(DOOR(id, parent, w.ticket(parent).phase_seq, job, head))) {
       if (opens.includes(door as Door)) continue;
       const before = w.rows();
@@ -188,7 +208,7 @@ describe("each key opens one door", () => {
     for (const [method, path, body] of Object.values(DOOR(id, 1, 1))) expect((await w.as(13, method, path, body)).status).toBe(403);
   });
 
-  test("a key for the seat outside opens neither, and is given no lease; nothing is written (T204)", async () => {
+  test("a key for the seat outside opens no door of the doctor's or of proposals, and is given no lease; nothing is written (T204)", async () => {
     const w = await ApiWorld.open();
     const id = await w.proposed();
     const parent = await w.parked();
@@ -196,6 +216,7 @@ describe("each key opens one door", () => {
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(13), can: ["review:instinct"] })).rejected).toBeNull();
     const before = w.rows();
     for (const [door, [method, path, body]] of Object.entries(DOOR(id, parent, w.ticket(parent).phase_seq, job, head))) {
+      if (door === "reviews" || door === "reviewed") continue; // its seat's (T208)
       expect([door, (await w.as(13, method, path, body)).status]).toEqual([door, 403]);
     }
     expect((await w.as(13, "POST", "/runner/lease", { limited: false, config_hash: "c".repeat(64), protocol: RUNNER_PROTOCOL })).status).toBe(403);
@@ -910,6 +931,220 @@ describe("an outside reviewer's reviews", () => {
   });
 });
 
+describe("the key of a seat outside (T208)", () => {
+  const FINDING = { path: "server/x.ts", line: 12, text: "a finding" };
+  const DIFF = [{ path: "server/x.ts", lines: [11, 12] }, { path: "server/y.ts", lines: [3] }];
+  const COUNTED = { status: 200, body: { recorded: true, counted: true } };
+  const TAKEN = { status: 200, body: { recorded: true, late: false, moved: false } };
+
+  // A ticket through CI with both seats required: Claude's job and the seat outside's are queued, and GitHub has the
+  // lines its head changes against main.
+  async function both(w: ApiWorld): Promise<{ t: TicketId; job: number; claude: number; head: string }> {
+    const r = await w.reviewing();
+    w.github.diffs.set(`${w.state.factory.main_sha}..${r.head}`, DIFF);
+    const job = w.seatJob(r.t);
+    expect(w.state.jobs[job]).toMatchObject({ kind: "review", seat: "instinct", state: "queued", listed_head: r.head });
+    return { t: r.t, job, claude: r.job, head: r.head };
+  }
+  async function open(): Promise<ApiWorld> {
+    const w = await ApiWorld.open();
+    await w.seated();
+    return w;
+  }
+
+  test("the list holds a job as soon as CI passes, and not one of the seat claude; it stays after 25 hours; off after the answer, a stop, a push, and Claude's changes", async () => {
+    const w = await open();
+    const t = await w.create();
+    await w.approve(t);
+    await w.lease(t);
+    await w.push(t, sha(`head-${t}`));
+    expect(await w.reviews(INSTINCT)).toEqual({ waiting: 0, reviews: [] });
+    await w.ciPass(t);
+    const a = { t, job: w.seatJob(t), head: sha(`head-${t}`) };
+    const since = new Date(w.events().find((e) => e.seq === w.state.jobs[a.job]!.created_seq)!.ts).toISOString();
+    expect(await w.reviews(INSTINCT)).toEqual({
+      waiting: 1, reviews: [{ job: a.job, ticket: { id: t, title: `t${t}`, body: "b" }, pr: 50 + t, head: a.head, since, merged: false }],
+    });
+    expect(w.state.runners[INSTINCT]!.asked_at).toBe(w.clock.t); // stored as for a `check` key
+    const [stop, push, changes, last] = [await both(w), await both(w), await both(w), await both(w)];
+    expect(await w.listed(INSTINCT)).toEqual([a.job, stop.job, push.job, changes.job, last.job]);
+    w.clock.advance(25 * 60 * 60 * 1000);
+    expect(await w.listed(INSTINCT)).toEqual([a.job, stop.job, push.job, changes.job, last.job]);
+
+    w.github.diffs.set(`${w.state.factory.main_sha}..${a.head}`, DIFF);
+    expect(await w.seat(a.job, a.head)).toEqual(COUNTED);
+    await w.send("Stopped", { ticket: stop.t });
+    await w.lease(push.t, 2); // Claude's review is out: the push leaves the seat's job queued, its diff gone
+    await w.pushed(push.t, sha("pushed"));
+    expect(w.state.jobs[push.job]).toMatchObject({ state: "queued", listed_head: push.head });
+    expect(w.ticket(push.t).rev_fresh).toEqual([]);
+    await w.lease(changes.t, 3);
+    await w.review(changes.t, "changes");
+    expect(await w.listed(INSTINCT)).toEqual([last.job]);
+  });
+
+  test("both approve: the ticket is in line", async () => {
+    const w = await open();
+    const a = await both(w);
+    expect(await w.seat(a.job, a.head, { verdict: "approve", findings: [] })).toEqual(COUNTED);
+    expect(w.github.count("changedLines")).toBe(0); // no findings: nothing to read
+    expect(w.events("SeatReported").map((e) => [e.actor, e.ticket_id, e.actions, e.rejected, e.payload])).toEqual([
+      [`runner:${INSTINCT}`, a.t, ["Lease", "Deliver", "ReviewApprove"], null, { runner: INSTINCT, job: a.job, head: a.head, verdict: "approve", findings: [], diff: null }],
+    ]);
+    expect(w.ticket(a.t)).toMatchObject({ phase: "review", rev_yes: ["instinct"] });
+    await w.lease(a.t);
+    await w.review(a.t);
+    expect(w.ticket(a.t)).toMatchObject({ phase: "merge", rev_yes: ["claude", "instinct"] });
+  });
+
+  test("the outside `changes` first: the build starts, its context holds the finding, and Claude's running lease is cancelled", async () => {
+    const w = await open();
+    const a = await both(w);
+    await w.lease(a.t);
+    expect(w.state.jobs[a.claude]!.state).toBe("leased");
+    expect(await w.seat(a.job, a.head, { findings: [{ text: "a finding", line: 12, path: "server/x.ts" }, { ...FINDING, line: null }] })).toEqual(COUNTED);
+    expect(w.github.calls.filter((c) => c.method === "changedLines").map((c) => c.arg)).toEqual([`${w.state.factory.main_sha}..${a.head}`]);
+    expect(w.events("SeatReported")[0]!.payload).toEqual({
+      runner: INSTINCT, job: a.job, head: a.head, verdict: "changes", findings: [FINDING, { ...FINDING, line: null }], diff: DIFF,
+    });
+    expect(w.state.jobs[a.claude]).toMatchObject({ state: "parked", park_reason: "cancelled" });
+    const build = w.state.jobs[w.ticket(a.t).job_id!]!;
+    expect(w.ticket(a.t).phase).toBe("build");
+    expect(build).toMatchObject({ kind: "build", cause: "review-changes", inputs: { context: { cause: "review-changes", review_job: a.job, findings: [FINDING, { ...FINDING, line: null }] } } });
+  });
+
+  test("each refusal, with no row changed and nothing read from GitHub but for a finding off the diff", async () => {
+    const w = await open();
+    const a = await both(w);
+    const stopped = await both(w);
+    await w.send("Stopped", { ticket: stopped.t });
+    const moved = await both(w);
+    await w.lease(moved.t, 2);
+    await w.pushed(moved.t, sha("pushed"));
+    const answered = await both(w);
+    expect(await w.seat(answered.job, answered.head, { verdict: "approve", findings: [] })).toEqual(COUNTED);
+    const build = w.events().find((e) => e.kind === "JobReported")!.payload.job as number;
+    const body = JSON.stringify({ head: a.head, verdict: "changes", findings: [FINDING] });
+    const raw = (headers: Record<string, string>, text = body) =>
+      new DoorApi(w.factory).handle(new Request(`http://factory/checker/reviews/${a.job}/answer`, { method: "POST", headers: { ...bearerOf(credential(INSTINCT)), ...headers }, body: text }));
+    const findings = (...f: object[]) => ({ findings: f });
+    const before = w.rows();
+    for (const [why, status, reply, error] of [
+      ["no key", 400, () => w.seat(a.job, a.head, {}, null), undefined],
+      ["no content type", 400, () => raw({ "idempotency-key": "x" }), undefined],
+      ["changes with no finding", 400, () => w.seat(a.job, a.head, findings()), undefined],
+      ["a finding with a field more", 400, () => w.seat(a.job, a.head, findings({ ...FINDING, severity: "high" })), undefined],
+      ["a finding on no path", 400, () => w.seat(a.job, a.head, findings(FINDING, { ...FINDING, path: null, line: null })), "finding 1: no path"],
+      ["a hidden character in a text", 400, () => w.seat(a.job, a.head, findings(FINDING, FINDING, { ...FINDING, text: "fine​" })), "finding 2: a hidden character in its text"],
+      ["a hidden character in a path", 400, () => w.seat(a.job, a.head, findings({ ...FINDING, path: "server/x.ts⁠" })), "finding 0: a hidden character in its path"],
+      ["a key nobody has", 401, () => w.call("runner-0-nothing", "POST", `/checker/reviews/${a.job}/answer`, JSON.parse(body)), undefined],
+      ["the doctor", 403, () => w.as(DOCTOR, "POST", `/checker/reviews/${a.job}/answer`, JSON.parse(body)), undefined],
+      ["no such job", 404, () => w.seat(999, a.head), undefined],
+      ["Claude's job", 404, () => w.seat(a.claude, a.head), undefined],
+      ["a build job", 404, () => w.seat(build, a.head), undefined],
+      ["answered", 409, () => w.seat(answered.job, answered.head), undefined],
+      ["called off", 410, () => w.seat(stopped.job, stopped.head), undefined],
+      ["its diff moved, at the head listed", 410, () => w.seat(moved.job, moved.head), undefined],
+      ["its diff moved, at the new head", 410, () => w.seat(moved.job, sha("pushed")), undefined],
+      ["another head", 410, () => w.seat(a.job, sha("other")), undefined],
+      ["a body too large", 413, () => raw({ "idempotency-key": "x", "content-type": "application/json" }, "x".repeat((1 << 20) + 1)), undefined],
+    ] as const) {
+      const r = await reply();
+      expect([why, r.status]).toEqual([why, status]);
+      if (error !== undefined) expect([why, await (r instanceof Response ? r.json() : r.body)]).toEqual([why, { error }]);
+    }
+    expect(w.github.count("changedLines")).toBe(0);
+    expect(w.rows()).toBe(before);
+    for (const [f, error] of [
+      [{ ...FINDING, line: 13 }, "finding 1: not a line this change adds"],
+      [{ ...FINDING, path: "server/z.ts", line: null }, "finding 1: not a file this change changes"],
+    ] as const) {
+      expect(await w.seat(a.job, a.head, findings(FINDING, f))).toEqual({ status: 400, body: { error } });
+    }
+    expect(w.github.count("changedLines")).toBe(2);
+    expect(w.rows()).toBe(before);
+    expect(w.state.jobs[a.job]!.state).toBe("queued"); // the job stays open: a corrected answer counts
+    expect(await w.seat(a.job, a.head, findings(FINDING, { ...FINDING, path: "server/y.ts", line: 3 }))).toEqual(COUNTED);
+    expect(w.events("SeatReported")).toHaveLength(2);
+  });
+
+  test("two answers at once give one event", async () => {
+    const w = await open();
+    const a = await both(w);
+    const g = gate();
+    w.github.gates.changedLines = g.promise;
+    const replies = [w.seat(a.job, a.head, {}, "one"), w.seat(a.job, a.head, { verdict: "approve" }, "two")];
+    while (w.github.count("changedLines") < 2) await new Promise((r) => setTimeout(r, 0));
+    g.open();
+    expect((await Promise.all(replies)).map((r) => r.status)).toEqual([200, 409]);
+    expect(w.events("SeatReported")).toHaveLength(1);
+  });
+
+  test("GitHub failing gives 503, nothing is recorded, and the retry counts", async () => {
+    const w = await open();
+    const a = await both(w);
+    w.github.failures.changedLines = 1;
+    const before = w.rows();
+    expect((await w.seat(a.job, a.head, {}, "again")).status).toBe(503);
+    expect(w.rows()).toBe(before);
+    expect(await w.seat(a.job, a.head, {}, "again")).toEqual(COUNTED);
+    expect(w.events("SeatReported")).toHaveLength(1);
+  });
+
+  test.each([
+    ["a key disabled", 401, (w: ApiWorld) => w.send("RunnerDisabled", { runner: INSTINCT })],
+    ["a push", 410, async (w: ApiWorld, t: TicketId) => (await w.lease(t, 2), await w.pushed(t, sha("pushed")))],
+  ] as const)("%s during the read of the diff: %i, and no event", async (_, status, meanwhile) => {
+    const w = await open();
+    const a = await both(w);
+    const g = gate();
+    w.github.gates.changedLines = g.promise;
+    const reply = w.seat(a.job, a.head);
+    while (w.github.count("changedLines") < 1) await new Promise((r) => setTimeout(r, 0));
+    await meanwhile(w, a.t);
+    g.open();
+    expect((await reply).status).toBe(status);
+    expect(w.events("SeatReported")).toEqual([]);
+  });
+
+  test("the same request again after main has moved gets the first answer, reads nothing from GitHub and writes nothing; its key with another verdict is the 409", async () => {
+    const w = await open();
+    const a = await both(w);
+    expect(await w.seat(a.job, a.head, {}, "same")).toEqual(COUNTED);
+    await w.send("MainObserved", { main_sha: sha("m1"), ci: "pass" }, "github");
+    expect(w.state.factory.main_sha).toBe(sha("m1"));
+    w.github.diffs.set(`${sha("m1")}..${a.head}`, [...DIFF, { path: "server/z.ts", lines: [1] }]); // what a new read would give
+    const [reads, before] = [w.github.count("changedLines"), w.rows()];
+    expect(await w.seat(a.job, a.head, { findings: [{ text: "a finding", path: "server/x.ts", line: 12 }] }, "same")).toEqual(COUNTED);
+    expect(await w.seat(a.job, a.head, { verdict: "approve", findings: [] }, "same")).toEqual(KEY_USED);
+    expect(await w.seat(a.job, a.head, { findings: [{ ...FINDING, line: 11 }] }, "same")).toEqual(KEY_USED);
+    expect([w.github.count("changedLines"), w.rows()]).toEqual([reads, before]);
+    expect(w.events("SeatReported")).toHaveLength(1);
+  });
+
+  test("a `check` key beside it: one job for each change, and its `changes` moves nothing; with only the seat outside required, its list is empty", async () => {
+    const w = await open();
+    const a = await both(w);
+    expect(await w.listed(OUTSIDE)).toEqual([a.claude]);
+    const before = w.rows();
+    expect((await w.outside(OUTSIDE, a.job, a.head)).status).toBe(404);
+    expect(w.rows()).toBe(before);
+    const ticket = w.ticket(a.t);
+    expect(await w.outside(OUTSIDE, a.claude, a.head)).toEqual(TAKEN);
+    expect(w.ticket(a.t)).toEqual(ticket);
+    expect(w.state.jobs[a.job]!.state).toBe("queued");
+    expect(await w.listed(INSTINCT)).toEqual([a.job]);
+    expect((await w.call(OWNER_TOKEN, "GET", "/day")).body.reviews.map((r: { job: number }) => r.job)).toEqual([a.claude]);
+
+    const only = await ApiWorld.open();
+    await only.seated(["instinct"]);
+    const b = await only.reviewing();
+    expect(only.state.jobs[b.job]!.seat).toBe("instinct");
+    expect(await only.reviews(OUTSIDE)).toEqual({ waiting: 0, reviews: [] });
+    expect(await only.listed(INSTINCT)).toEqual([b.job]);
+  });
+});
+
 describe("what a model wrote never reaches the doctor or a checker", () => {
   const seen = async (w: ApiWorld) => {
     const text = JSON.stringify([await w.doctor(), await w.waiting(OUTSIDE), await w.waiting(1)]);
@@ -950,6 +1185,39 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     await w.proposed(id);
     const [t] = await seen(w);
     expect(t).toMatchObject({ id, park_reason: "budget-work", verdict: null, failure: [{ job: expect.any(Number), step: "review", reason: "a review asked for changes" }] });
+  });
+
+  test("a review with no verdict: the runner's reason of its failed step in brackets, and nothing else", async () => {
+    const w = await ApiWorld.open();
+    let n = 0;
+    const noVerdict = async (failed_step: "model" | null, note: string) => {
+      const id = await w.create();
+      await w.approve(id);
+      await w.lease(id);
+      await w.push(id);
+      await w.ciPass(id);
+      const runner = BUILDERS[n++]!;
+      while (w.ticket(id).phase !== "parked") {
+        const token = await w.lease(id, runner);
+        const j = w.state.jobs[w.ticket(id).job_id!]!;
+        const result = { sha: j.head_at_lease!, verdict: null, findings: [], failed_step, note, usage: null, leak: false };
+        await w.send("JobReported", { job: j.id, token, runner, observation: null, diff: null, result }, `runner:${runner}`);
+      }
+      return id;
+    };
+    const ids = [
+      await noVerdict("model", `model: review.json is invalid: finding 2: its line is not one the change adds\n\n${WRITTEN}`),
+      await noVerdict("model", `model: review.json is invalid\n\n${WRITTEN}`),
+      await noVerdict("model", `${WRITTEN} review.json is invalid`),
+      await noVerdict(null, "model: review.json is invalid: not JSON"),
+    ];
+    const parked = await seen(w);
+    expect(ids.map((id) => parked.find((t: any) => t.id === id).failure)).toEqual([
+      "the review gave no verdict (model: review.json is invalid: finding 2: its line is not one the change adds)",
+      "the review gave no verdict (model: review.json is invalid)",
+      "the review gave no verdict",
+      "the review gave no verdict",
+    ].map((reason) => [{ job: expect.any(Number), step: "review", reason }]));
   });
 
   test("CI that failed is a fixed line too, and so is a park no attempt explains", async () => {

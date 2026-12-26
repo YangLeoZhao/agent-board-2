@@ -370,6 +370,24 @@ describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh"
     expect(roots).toEqual([]);
   });
 
+  test.each(["a directory", "a file", "nothing"])("copyOut of a link to %s is refused, and makes nothing", async (to) => {
+    const { dir, sandbox } = fakeSsh(undefined, defaultRun);
+    mkdirSync(join(dir, "outside"));
+    writeFileSync(join(dir, "outside", "secret"), "outside\n");
+    const from = join(dir, "from");
+    symlinkSync(join(dir, { "a directory": "outside", "a file": "outside/secret", nothing: "nothing" }[to]!), from);
+    const made = join(dir, "made");
+    await expect(sandbox.copyOut(from, made, () => true)).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(() => lstatSync(made)).toThrow(/ENOENT/);
+  });
+
+  test("copyOut of one regular file gives its text", async () => {
+    const { dir, sandbox } = fakeSsh(undefined, defaultRun);
+    writeFileSync(join(dir, "from"), "text\n");
+    await sandbox.copyOut(join(dir, "from"), join(dir, "made"), () => false, 1000);
+    expect(readFileSync(join(dir, "made"), "utf8")).toBe("text\n");
+  });
+
   test("an ssh that cannot start rejects with an error that does not hold the token", async () => {
     const { dir, sandbox } = fakeSsh();
     rmSync(join(dir, "ssh"));

@@ -217,3 +217,78 @@ test("the doctor's and the checkers' keys reach their own door through the Worke
   expect((await send("POST", "/factory/door", as(key.doctor), { open: true })).status).toBe(401);
   expect((await send("POST", "/runner/lease", as(key.outside), { limited: false })).status).toBe(403);
 });
+
+test("the owner turns the seat outside on: a ticket is reviewed by both and merged; turned off with its answer waiting, a ticket goes on (T209)", async () => {
+  const INSTINCT_CREDENTIAL = "instinct-test-credential";
+  const submit = async (kind: string, payload: unknown, actor: string) =>
+    (await (await mf.dispatchFetch("http://factory/test/submit", { method: "POST", body: JSON.stringify({ actor, ticket_id: null, dedup: null, kind, payload }) })).json()) as { rejected: string | null };
+  const lease = async () => {
+    const r = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, protocol: RUNNER_PROTOCOL });
+    expect(r.status).toBe(200);
+    return parseLeaseGrant(r.body, ENV.config);
+  };
+  const ticket = async (id: number) => (await owner("GET", `/tickets/${id}`)).body.ticket;
+  // GitHub's part, which the fakes here do not play: the build's PR, its CI, and the merge's answer.
+  const reading = async (id: number, ci: "pending" | "pass") => {
+    const t = await ticket(id);
+    const main = (await owner("GET", "/factory")).body.factory.main_sha;
+    return {
+      pr_number: 700 + id, state: "open", merged: false, merge_sha: null, base_ref: ENV.config.repo.main, head_ref: t.branch, head_sha: `${id}`.padStart(40, "e"),
+      main_sha: main, behind_by: 0, diff_fp: "f".repeat(64), files: [], owner_lane: false, owner_review: null, ci: { sha: `${id}`.padStart(40, "e"), state: ci, runs: ci === "pass" ? [id] : [] },
+    };
+  };
+  // A new ticket, approved, built and through CI: its reviews are queued.
+  const reviewing = async (key: string, title: string): Promise<{ id: number; head: string }> => {
+    const { ticket: id } = (await owner("POST", "/tickets", { title, body: "Make it so." }, `k-create-${key}`)).body;
+    expect((await owner("POST", `/tickets/${id}/approve`, { spec_hash: (await ticket(id)).spec_hash }, `k-approve-${key}`)).status).toBe(200);
+    const g = await lease();
+    expect([g.kind, g.inputs.ticket.id]).toEqual(["build", id]);
+    const o = await reading(id, "pending");
+    const result = { pushed: o.head_sha, pr_number: o.pr_number, failed_step: null, note: null, usage: null, leak: false };
+    expect((await submit("JobReported", { job: g.job, token: g.token, runner: 1, result, observation: o, diff: null }, "runner:1")).rejected).toBeNull();
+    expect((await submit("PrObserved", await reading(id, "pass"), "github")).rejected).toBeNull();
+    expect((await ticket(id)).phase).toBe("review");
+    return { id, head: o.head_sha };
+  };
+  // The factory's own reviewer leases the seat claude's job and approves, through the runner's door.
+  const claude = async (x: { id: number; head: string }) => {
+    const g = await lease();
+    expect([g.kind, g.inputs.ticket.id]).toEqual(["review", x.id]);
+    const result = { sha: x.head, verdict: "approve", findings: [], failed_step: null, note: null, usage: null, leak: false };
+    expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result })).body)).toEqual({ accepted: true });
+  };
+  const outside = { authorization: `Bearer ${INSTINCT_CREDENTIAL}` };
+  const listed = async () => (await send("GET", "/checker/reviews", outside)).body.reviews as { job: number; ticket: { id: number }; head: string }[];
+  // The merge slot's reading, then GitHub's answer to the merge call.
+  const merged = async (id: number) => {
+    expect((await ticket(id)).phase).toBe("merge");
+    expect((await submit("PrObserved", await reading(id, "pass"), "github")).rejected).toBeNull();
+    expect((await ticket(id)).phase).toBe("merging");
+    expect((await submit("MergeAnswered", { ticket: id, outcome: "merged", merge_sha: `${id}`.padStart(40, "d"), observation: null }, "github")).rejected).toBeNull();
+    expect((await ticket(id)).phase).toBe("merged");
+  };
+
+  expect((await owner("POST", "/factory/seats", { seats: ["instinct", "claude"] }, "k-seats-early")).body).toEqual({ why: "no-key" });
+  const token_hash = createHash("sha256").update(INSTINCT_CREDENTIAL).digest("hex");
+  expect((await owner("POST", "/runners", { name: "instinct", token_hash, can: ["review:instinct"] }, "k-register-instinct")).status).toBe(200);
+  expect((await owner("POST", "/factory/seats", { seats: ["instinct", "claude"] }, "k-seats-on")).status).toBe(200);
+  expect((await owner("GET", "/factory")).body.factory.seats).toEqual(["claude", "instinct"]);
+
+  const a = await reviewing("a", "Reviewed by both");
+  await claude(a);
+  expect((await ticket(a.id)).phase).toBe("review"); // the seat outside has not answered
+  const [job] = (await listed()).filter((r) => r.ticket.id === a.id);
+  expect(job!.head).toBe(a.head);
+  const answer = { head: a.head, verdict: "approve", findings: [] };
+  expect((await send("POST", `/checker/reviews/${job!.job}/answer`, { ...outside, "idempotency-key": "k-instinct-a" }, answer)).body).toEqual({ recorded: true, counted: true });
+  await merged(a.id);
+
+  const b = await reviewing("b", "Goes on without the seat outside");
+  await claude(b);
+  expect((await listed()).map((r) => r.ticket.id)).toContain(b.id);
+  expect((await ticket(b.id)).phase).toBe("review");
+  expect((await owner("POST", "/factory/seats", { seats: ["claude"] }, "k-seats-off")).status).toBe(200);
+  expect((await owner("GET", "/factory")).body.factory.seats).toEqual(["claude"]);
+  expect((await listed()).map((r) => r.ticket.id)).not.toContain(b.id); // its job is called off
+  await merged(b.id);
+});

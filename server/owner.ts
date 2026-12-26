@@ -6,11 +6,12 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
-// POSTs take a key and a JSON body too, but are not logged under the key.
-import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
-import { OUTSIDE } from "../core/ticket.ts";
+// POSTs take a key and a JSON body too, but are not logged under the key. The setting of
+// the required seats is logged when taken only (`setSeats`).
+import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
+import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -20,9 +21,9 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
-import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
-import { dayReviews, type DayReview } from "./outside.ts";
-import { byId, factoryRow, madeFrom, row, type Incoming } from "./store.ts";
+import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
+import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
+import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
@@ -86,7 +87,7 @@ const COMMANDS: readonly Command[] = [
   // The credential is made by the owner's client: only its hash ever reaches the server.
   { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
     build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }),
-    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose and check each stand alone in a key: register one key for each" : null) },
+    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose, check and review:instinct each stand alone in a key: register one key for each" : null) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];
@@ -128,6 +129,37 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   // A used key writes nothing and gives the first event's seq: no lock is needed to see whose it was.
   if (!madeFrom(f.x.db, a.seq, e)) return keyUsed();
   return answer(f.x.db, a.seq);
+}
+
+// POST /factory/seats {seats}: the review seats required (T209), in any order; the event has them in the order of SEATS.
+// It is filed under no ticket, and why `step` would refuse it cannot be told from the log afterwards: so it is refused
+// here, on the very state the event would meet (Factory.submit), by `step`'s own function, and a refusal writes nothing.
+// A repeat of a refused request is decided afresh; of one taken, gets its answer; its key with other seats, a 409.
+const seatsBody = shaped({ seats: list((v) => typeof v === "string") });
+async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Response> {
+  const { db, env } = f.x;
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  if (!seatsBody(body)) return json(400, { error: "body does not have this command's fields" });
+  const asked = body.seats as string[];
+  if (asked.length === 0 || new Set(asked).size !== asked.length || !asked.every((s) => (SEATS as readonly string[]).includes(s))) {
+    return json(400, { error: `seats: one or more of ${SEATS.join(", ")}, each once` });
+  }
+  const payload: EventPayloads["SeatsSet"] = { seats: SEATS.filter((s) => asked.includes(s)) };
+  const dedup = `owner:${key}`;
+  let why: SeatsRefusal | null = null;
+  const taken = await f.submit((): Incoming | null => {
+    const e: Incoming = { ts: f.x.clock.now(), actor, ticket_id: null, dedup, kind: "SeatsSet", payload };
+    if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
+    why = seatsRefusal(loadForEvent(db, env, e), payload.seats);
+    return why === null ? e : null;
+  });
+  if (taken === null) return json(409, { why });
+  if (!madeFrom(db, taken.seq, { kind: "SeatsSet", payload })) return keyUsed();
+  if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
+  return json(200, { seq: taken.seq });
 }
 
 // ------------------------------------------------------------------ reads
@@ -200,8 +232,13 @@ const SETTLED = "CASE kind WHEN 'LeaseGranted' THEN (SELECT j.settled_seq FROM j
 // raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
 function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const { ids, first } = inWindow(db, now - WINDOW_MS);
+  // Read the bounded review jobs and their event times alongside the ticket timelines.
   const rows = db.exec(
-    `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
+    `WITH recent_reviews AS (
+       SELECT ticket_id, approval_no, seat, created_seq, settled_seq, outcome, json_extract(result, '$.sha') AS sha
+       FROM jobs WHERE kind = 'review' ORDER BY created_seq DESC LIMIT ${RECENT_REVIEWS}
+     )
+     SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
       CASE WHEN ticket_after IS NOT NULL THEN COALESCE(json_extract(ticket_after, '$.rev_open'), '[]') END AS rev_open,
       ${JOB_OF} AS job, ${SETTLED} AS settled,
@@ -209,15 +246,21 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
       CASE WHEN kind = 'JobReported' THEN CASE
         WHEN json_type(payload, '$.result.pushed') IS NOT NULL THEN 'build'
         WHEN json_type(payload, '$.result.verdict') IS NOT NULL THEN 'review' END END AS job_kind,
-      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.usage') END AS usage
-     FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) ORDER BY ticket_id, seq`,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.usage') END AS usage, NULL AS review_jobs
+     FROM events WHERE ticket_id IN (SELECT value FROM json_each(?))
+     UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+       json_group_array(json_object('ticket_id', j.ticket_id, 'approval_no', j.approval_no, 'seat', j.seat,
+         'created_seq', j.created_seq, 'settled_seq', j.settled_seq, 'created_at', c.ts, 'settled_at', s.ts, 'outcome', j.outcome, 'sha', j.sha))
+     FROM recent_reviews j JOIN events c ON c.seq = j.created_seq JOIN events s ON s.seq = j.settled_seq
+     WHERE j.seat IS NOT NULL`,
     [JSON.stringify([...ids])],
   );
-  const timeline = rows.map((e) => ({
+  const reviews = JSON.parse(rows.find((e) => e.review_jobs !== null)!.review_jobs as string) as MetricsReview[];
+  const timeline = rows.filter((e) => e.review_jobs === null).map((e) => ({
     ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
     rev_open: e.rev_open === null ? null : JSON.parse(e.rev_open as string),
   }) as unknown as MetricsEvent);
-  return metrics(timeline, faultsSince(db, first), now, table);
+  return metrics(timeline, faultsSince(db, first), now, table, reviews);
 }
 
 // The jobs of the last 24 hours (server/day.ts): the tickets with an event in the window, as for the metrics;
@@ -225,8 +268,8 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // lease's job kind and settling seq by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
 // The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
-// runners give the outside reviewers, every key with `check` by id; and the review jobs of the last 24 hours with
-// their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
+// runners give the outside reviewers, every key with `check` or a `review:<seat>` by id; and the review jobs of the last
+// 24 hours with their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
 ): {
@@ -262,7 +305,7 @@ function dayNow(
   return {
     window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
     tickets: openTickets(db, now),
-    reviewers: runners.filter((r) => r.can.includes("check")).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
+    reviewers: runners.filter((r) => r.can.some((c) => c === "check" || c.startsWith("review:"))).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
     reviews: dayReviews(db, now),
   };
 }
@@ -439,6 +482,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
   if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
+  if (req.method === "POST" && url.pathname === "/factory/seats") return setSeats(f, actor, req);
   for (const c of COMMANDS) {
     const m = c.path.exec(url.pathname);
     if (m === null || c.method !== req.method) continue;
