@@ -12,6 +12,8 @@ import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
 import { adapterTag, DevinApi, endStray, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
+import { parseNote } from "../server/diagnose.ts";
+import { WORKFLOW_NOTE_DEVIN } from "./devin.ts";
 
 const BRANCH = "factory/T12-1";
 const SCRATCH = "factory-devin/devin/T12-j40";
@@ -717,4 +719,30 @@ test("the launchd job for the adapter: its own label and program, beside the run
   expect(xml).toContain(`<string>${p.repo}/runner/devin-main.ts</string>\n    <string>${p.runnerJson}</string>`);
   expect(plist(p)).toContain(`<string>${p.repo}/runner/main.ts</string>`);
   expect(() => parseArgs(["--worker", "claude"])).toThrow("--worker: runner or devin");
+});
+
+test("every end the adapter names itself is a reason the server reads: the note's first line", { timeout: 10 * T }, async () => {
+  const ends: [string, Step[], "build" | "review", Partial<Parameters<World["grant"]>[2]>, string, ((s: Stand) => void)?][] = [
+    ["a session gone", [{ detail: "working" }], "build", {}, "model: the Devin session is gone", (s) => void (s.devin.glitches = [{ status: 404, body: "{}" }])],
+    ["ended in error", [{ status: "error", detail: "error" }], "build", {}, "account: the Devin session ended in error"],
+    ["suspended for out_of_credits", [{ status: "suspended", detail: "out_of_credits" }], "build", {}, "account: Devin suspended the session: out_of_credits"],
+    ["timed out", [{ detail: "working" }], "build", { wall_s: 1 }, "model: timed out"],
+    ["a rewritten history", [{ detail: "finished", push: "orphan" }], "build", {}, "model: the branch's history was rewritten"],
+    ["a submodule", [{ detail: "finished", push: "gitlink" }], "build", {}, "model: the change touches a submodule"],
+    ["a withheld file", [{ detail: "finished", push: { ".claude/settings.json": "{}\n" } }], "build", {}, "model: the change touches a file the factory withholds"],
+    ["a workflow file", [{ detail: "finished", push: { ".github/workflows/ci.yml": "on: push\n" } }], "build", {}, WORKFLOW_NOTE_DEVIN],
+    ["a review job", [finished()], "review", {}, "the Devin adapter takes no review jobs"],
+  ];
+  for (const [name, plan, kind, over, first, setUp] of ends) {
+    const s = await stand(plan);
+    setUp?.(s);
+    s.w.grant(kind, {}, kind === "review" ? { head_at_lease: s.w.main_sha, ...over } : over);
+    await run(s);
+    const note = (s.w.reports.at(-1) as { note: string | null }).note;
+    expect(note, name).not.toBeNull();
+    const reason = parseNote(note, null).reason;
+    expect(reason, name).not.toBeNull();
+    expect(reason, name).toBe(note!.split("\n")[0]);
+    expect(reason, name).toBe(first);
+  }
 });

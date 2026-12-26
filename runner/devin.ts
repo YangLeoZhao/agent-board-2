@@ -19,12 +19,13 @@ import { execFile } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { reason, SENTENCES, type ReasonLine } from "../core/reasons.ts";
 import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, ReviewResult } from "../core/types.ts";
 import { holdsToken, LEAKED } from "./account.ts";
 import { addedBytes } from "./added.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
-import { ciLogsText, commitMessage, END_MS, firstLine, isWorkflowPushRefusal, JOB_TEARDOWN_MS, keepBuild, LeaseLost, MARKERS_NOTE, START_MS, stepReason, timeOver } from "./job.ts";
+import { causeMessage, ciLogsText, commitMessage, END_MS, firstLine, isWorkflowPushRefusal, JOB_TEARDOWN_MS, keepBuild, LeaseLost, MARKERS_NOTE, START_MS, stepReason, timeOver, type Cause } from "./job.ts";
 import { sleep } from "./main.ts";
 import { within } from "./timers.ts";
 
@@ -247,21 +248,20 @@ const ACCOUNT_SUSPENSIONS = new Set([
 const WAITING = new Set(["waiting_for_user", "waiting_for_approval"]);
 const REFUSED = new Set([401, 402, 403]);
 
-export const WORKFLOW_NOTE_DEVIN =
-  "Devin's change touches a file under .github/workflows/, which the builder App cannot push. Nothing reached the ticket's branch. Handle this change as the owner.";
+export const WORKFLOW_NOTE_DEVIN = SENTENCES.workflowDevin;
 
 // The API refusing the key, or the account's standing, is the account's failure.
 function account(e: unknown): never {
-  throw e instanceof DevinApiError && REFUSED.has(e.status) ? new Failed("account", e) : e;
+  throw e instanceof DevinApiError && REFUSED.has(e.status) ? new Failed("account", { caught: e }) : e;
 }
 
 class Failed extends Error {
   readonly step: BuildFailedStep;
-  readonly why: unknown;
-  readonly note: string | null;
+  readonly why: Cause;
+  readonly note: ReasonLine | null;
   readonly leak: boolean;
-  constructor(step: BuildFailedStep, cause: unknown, note: string | null = null, leak = false) {
-    super(`${step}: ${String(cause)}`);
+  constructor(step: BuildFailedStep, cause: Cause, note: ReasonLine | null = null, leak = false) {
+    super(causeMessage(step, cause));
     this.step = step;
     this.why = cause;
     this.note = note;
@@ -275,15 +275,15 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   const secrets = () => [d.apiKey, ...d.githubTokens()];
   const say = (l: string) => d.log(scrubSecrets(`runner: J${g.job}: ${l}`, secrets()));
   if (g.kind !== "build") {
-    say("the Devin adapter takes no review jobs");
-    return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: "the Devin adapter takes no review jobs", usage: null, leak: false };
+    say(SENTENCES.devinNoReviews);
+    return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: SENTENCES.devinNoReviews, usage: null, leak: false };
   }
   const at: At = { step: "clone", note: null, result: null };
   const limit = g.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
   const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (signal) => steps({ ...d, signal, lost: d.signal, startedAt, at }, say));
   if (r !== null) return r;
   if (d.signal.aborted) throw new LeaseLost();
-  return at.result ?? failed(d, new Failed(at.step, timeOver()), at.note, say);
+  return at.result ?? failed(d, new Failed(at.step, { caught: timeOver() }), at.note, say);
 }
 
 interface At {
@@ -301,7 +301,7 @@ interface Run extends DevinJobDeps {
 function sessionLimit(d: Run): number {
   const wallMs = d.grant.inputs.limits.wall_s * 1000;
   const ms = Math.min(wallMs, wallMs + (d.startMs ?? START_MS) - (performance.now() - d.startedAt));
-  if (ms < wallMs / 2) throw new Failed("clone", timeOver());
+  if (ms < wallMs / 2) throw new Failed("clone", { caught: timeOver() });
   return ms;
 }
 
@@ -355,7 +355,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     say(`Devin session ${sessionId} ${created.url}`);
     // A failed read of the branch is the environment's, not Devin's.
     const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
-      throw new Failed("push", e);
+      throw new Failed("push", { caught: e });
     })).split("\t")[0]!.trim() !== start;
     const done = await wait(d, sessionId, say, pushed, limit);
     ended = done.status === "exit";
@@ -366,8 +366,8 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
     const head = (await git.run(["rev-parse", `refs/remotes/origin/${scratch}^{commit}`])).trim();
     if (head === start) return at.result = result(inputs, null, null, at.note);
-    if (!(await isAncestor(git, start, head))) throw new Failed("model", "the branch's history was rewritten");
-    if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", "main is not merged into the branch");
+    if (!(await isAncestor(git, start, head))) throw new Failed("model", reason("history-rewritten"));
+    if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", reason("main-not-merged"));
     // Measured from git, not from a tree filtered for a sandbox: Devin commits to
     // git directly. Against the start, with main merged in for a conflict, as the
     // runner measures: every path, mode and gitlink, the bytes the change adds, and
@@ -375,31 +375,31 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     // in a commit made here: none of his commits, blobs or parents is pushed.
     const base = await baseTree(git, start, main);
     const entries = await diffRaw(git, base.tree, head);
-    const leaked = () => new Failed("model", "the token is in the session's output", null, true);
+    const leaked = () => new Failed("model", reason("token"), null, true);
     if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
     // A key inside a file about to be refused is still a leak, and said so.
     for (const e of entries) {
       if (!keepBuild(e.path) && e.status !== "D" && e.newMode !== GITLINK && holdsToken(await git.run(["cat-file", "blob", e.newSha]), d.apiKey)) throw leaked();
     }
-    if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
-    if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
-    if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+    if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", reason("touches-submodule"));
+    if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", reason("touches-withheld"));
+    if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", reason("touches-workflows"), WORKFLOW_NOTE_DEVIN);
     const { max_files, max_bytes } = inputs.limits;
     const overFiles = entries.length > max_files;
     const sizes = await blobSizes(git, entries);
     const added = entries.filter((e) => e.status !== "D");
     const bytes = await changeBytes(git, added, sizes, overFiles, max_bytes, d.signal);
-    if (overFiles || bytes > max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
+    if (overFiles || bytes > max_bytes) throw new Failed("model", reason("too-big", entries.length, bytes));
     const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
     for (const e of added) {
       const blob = await git.run(["cat-file", "blob", e.newSha]);
       if (holdsToken(blob, d.apiKey)) throw leaked();
-      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+      if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", reason("markers"), MARKERS_NOTE);
     }
     // A conflicted file he left as git wrote it is not in the diff: read it at the head.
     for (const path of base.conflicted) {
       const blob = await git.run(["cat-file", "blob", `${head}:${path}`]).catch(() => "");
-      if (main !== null && holdsMarkers(blob, main, sizesOf.get(path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
+      if (main !== null && holdsMarkers(blob, main, sizesOf.get(path))) throw new Failed("model", reason("markers"), MARKERS_NOTE);
     }
     // As the runner: no change is no change, except a conflict job's merge.
     if (main === null && entries.length === 0) return at.result = result(inputs, null, null, at.note);
@@ -413,7 +413,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     try {
       await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(g.head_at_lease, "head_at_lease"));
     } catch (e) {
-      if (isWorkflowPushRefusal(e)) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+      if (isWorkflowPushRefusal(e)) throw new Failed("workflow", reason("touches-workflows"), WORKFLOW_NOTE_DEVIN);
       throw e;
     }
     const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`));
@@ -421,7 +421,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     return at.result = result(inputs, sha, pr, at.note);
   } catch (e) {
     if (lost.aborted) throw new LeaseLost();
-    let f = e instanceof Failed ? e : new Failed(at.step, d.signal.aborted ? timeOver() : e);
+    let f = e instanceof Failed ? e : new Failed(at.step, { caught: d.signal.aborted ? timeOver() : e });
     // His last message, as the runner's note is the session's, if it is not yet read.
     if (!d.signal.aborted && !f.leak && sessionId !== null && at.note === null) {
       at.note = await noteOf(d, sessionId, null).catch((n: unknown) => (n instanceof Failed ? ((f = n), null) : null));
@@ -471,23 +471,23 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
   let polls = 0; // since the nudge
   for (;;) {
     if (d.signal.aborted) throw new LeaseLost();
-    if (performance.now() >= deadline) throw new Failed("model", "timed out");
+    if (performance.now() >= deadline) throw new Failed("model", reason("timed-out"));
     let s: DevinSession | null = null;
     try {
       s = await d.devin.get(id);
     } catch (e) {
       if (!(e instanceof DevinApiError)) say(`Devin: ${reasonOf(e)}`);
-      else if (REFUSED.has(e.status)) throw new Failed("account", e);
-      else if (e.status === 404 || e.status === 410) throw new Failed("model", "the Devin session is gone");
+      else if (REFUSED.has(e.status)) throw new Failed("account", { caught: e });
+      else if (e.status === 404 || e.status === 410) throw new Failed("model", reason("devin-gone"));
       else say(`Devin: ${e.message}`);
     }
     if (d.signal.aborted) throw new LeaseLost();
     if (s !== null) {
       const detail = s.status_detail ?? "";
-      if (s.status === "error") throw new Failed("account", "the Devin session ended in error");
+      if (s.status === "error") throw new Failed("account", reason("devin-error"));
       if (s.status === "suspended") {
         if (detail === "inactivity" || detail === "user_request") return s;
-        throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", `Devin suspended the session: ${/^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"}`);
+        throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", reason("devin-suspended", /^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"));
       }
       const answered = typeof s.structured_output?.["outcome"] === "string";
       const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || answered;
@@ -524,7 +524,7 @@ async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l:
     } catch (e) {
       failure = e;
     }
-    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) throw new Failed("account", failure);
+    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) throw new Failed("account", { caught: failure });
     const answered = failure instanceof DevinApiError ? failure.status : "nothing";
     const found = await jobSession(d, tag, job);
     if (found !== null) {
@@ -532,7 +532,7 @@ async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l:
       return found;
     }
     const again = !(failure instanceof DevinApiError) || failure.status === 429 || failure.status >= 500;
-    if (!again || i >= CREATE_TRIES) throw new Failed("clone", failure);
+    if (!again || i >= CREATE_TRIES) throw new Failed("clone", { caught: failure });
     await sleep(d.pollMs ?? POLL_MS, d.signal);
     if (d.signal.aborted) throw new LeaseLost();
     const late = await jobSession(d, tag, job);
@@ -554,8 +554,8 @@ async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<De
       for (const extra of mine.slice(1)) await d.devin.end(extra.session_id).catch(() => {});
       return mine[0] ?? null;
     } catch (e) {
-      if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", e);
-      if (i >= LIST_TRIES) throw new Failed("clone", "the state of the job's Devin session is unknown");
+      if (e instanceof DevinApiError && REFUSED.has(e.status)) throw new Failed("account", { caught: e });
+      if (i >= LIST_TRIES) throw new Failed("clone", reason("devin-unknown"));
       await sleep(d.pollMs ?? POLL_MS, d.signal);
       if (d.signal.aborted) throw new LeaseLost();
     }
@@ -682,7 +682,7 @@ function holdsMarkers(text: string, main: string, size = 7): boolean {
 async function noteOf(d: DevinJobDeps, id: string, said: string | null): Promise<string | null> {
   const text = said ?? (await d.devin.lastMessage(id).catch(() => null));
   if (text === null) return null;
-  if (holdsToken(text, d.apiKey)) throw new Failed("model", "the token is in the session's output", null, true);
+  if (holdsToken(text, d.apiKey)) throw new Failed("model", reason("token"), null, true);
   return scrubSecrets(text, d.githubTokens()).slice(0, NOTE_MAX);
 }
 
