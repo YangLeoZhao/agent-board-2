@@ -1,9 +1,11 @@
-// An outside reviewer's list (T197): the review jobs that wait for its answer. The rule has no choice in it: every
-// review job made in the last 24 hours that nobody need answer still (core/outside.ts `gone`), and that this key has
-// not answered, oldest first, each with the head it was listed with and never another. A halted factory lists the same.
+// An outside reviewer's list (T197): the review jobs that wait for its answer. The rule has no choice in it: for a
+// `check` key, every review job of the seat `claude` made in the last 24 hours that nobody need answer still
+// (core/outside.ts `gone`), and that this key has not answered; for the key of a seat (`review:<seat>`, T208), every
+// queued job of its seat whose diff is current, however old. Oldest first, each with the head it was listed with and
+// never another. A halted factory lists the same.
 import { DAY_MS } from "../core/door.ts";
 import { gone, type Gone } from "../core/outside.ts";
-import type { JobId, JobRow, OutsideFinding, OutsideReview, RunnerId, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
+import type { JobId, JobRow, OutsideFinding, OutsideReview, RunnerId, Seat, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import { stamp } from "./fresh.ts";
 import type { Sql } from "./sql.ts";
 import { byId } from "./store.ts";
@@ -23,15 +25,28 @@ export interface Recent {
   gone: Gone | null;
 }
 
-// The review jobs made in the last 24 hours, oldest first.
+// The review jobs of the seat `claude` made in the last 24 hours, oldest first: one for each change.
 export function recentReviews(db: Sql, now: Ts): Recent[] {
   const rows = db.exec(`SELECT j.id, j.ticket_id, e.ts FROM jobs j JOIN events e ON e.seq = j.created_seq WHERE j.kind = 'review'
-    ORDER BY j.created_seq DESC LIMIT ${RECENT_REVIEWS}`).filter((r) => now - (r.ts as Ts) < DAY_MS);
+    AND j.seat = 'claude' ORDER BY j.created_seq DESC LIMIT ${RECENT_REVIEWS}`).filter((r) => now - (r.ts as Ts) < DAY_MS);
+  return recents(db, rows.reverse());
+}
+
+// The queued review jobs of this seat whose diff is current (the seat is in the ticket's `rev_fresh`), oldest first:
+// those its key may answer, read from the live jobs (index `live_job`). None waits on a clock.
+export function seatReviews(db: Sql, seat: Seat): Recent[] {
+  const rows = db.exec(`SELECT j.id, j.ticket_id, e.ts FROM jobs j JOIN events e ON e.seq = j.created_seq
+    WHERE j.state IN ('queued', 'leased') AND COALESCE(j.seat, 'build') = ? ORDER BY j.created_seq`, [seat]);
+  return recents(db, rows).filter(({ job, ticket, head }) =>
+    job.kind === "review" && job.state === "queued" && head !== null && ticket.rev_fresh.includes(seat)).map((r) => ({ ...r, gone: null }));
+}
+
+function recents(db: Sql, rows: readonly Record<string, unknown>[]): Recent[] {
   if (rows.length === 0) return [];
   const ids = (key: string) => [JSON.stringify([...new Set(rows.map((r) => r[key] as number))])];
   const jobs = byId<JobRow>(db, "jobs", "id IN (SELECT value FROM json_each(?))", ids("id"));
   const tickets = byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", ids("ticket_id"));
-  return rows.reverse().map((r) => {
+  return rows.map((r) => {
     const job = jobs[r.id as number]!;
     const ticket = tickets[r.ticket_id as number]!;
     return { job, ticket, head: job.listed_head, since: r.ts as Ts, gone: gone(job, ticket) };
@@ -39,7 +54,7 @@ export function recentReviews(db: Sql, now: Ts): Recent[] {
 }
 
 // What waits for this runner's answer: how many, and the oldest LISTED_MAX. The words are those the change is
-// reviewed against, the job's own; no answer to it, this runner's or another's, is given.
+// reviewed against, the job's own; no answer to it, this runner's or another's, or another seat's, is given.
 export function reviewsFor(recent: readonly Recent[], runner: RunnerId) {
   const open = recent.filter((r) => r.head !== null && r.gone === null && !r.job.outside.some((a) => a.runner === runner));
   return {
