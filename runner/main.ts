@@ -28,7 +28,7 @@ import { LeaseLost, runJob } from "./job.ts";
 import { boundedLog } from "./log-file.ts";
 import { LocalSandboxes, type Sandboxes } from "./sandbox.ts";
 import { LimaSandboxes } from "./sandbox-lima.ts";
-import { HttpServer, isFinal, type Checker, type Server } from "./server.ts";
+import { HttpServer, isFinal, ServerHttpError, type Checker, type Server } from "./server.ts";
 import { every, sleep } from "./timers.ts";
 
 export { sleep };
@@ -284,7 +284,7 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
           d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
           return false;
         }
-        d.log(`runner: J${g.job}: report: ${String(err)}`);
+        d.log(`runner: J${g.job}: report: ${undelivered(err)}`);
       }
       await sleep(wait, signal);
       wait = Math.min(wait * 2, 30_000);
@@ -296,6 +296,12 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     await beats;
   }
   return false;
+}
+
+// Why a report is sent again, in one line of our own: never the answer's text, which has no bound and may hold a line break.
+function undelivered(err: unknown): string {
+  if (err instanceof ServerHttpError) return `${err.name}: server report: ${err.status}`;
+  return err instanceof SyntaxError ? "SyntaxError: the answer is not JSON" : String(err);
 }
 
 // A limited runner takes no work, even if offered: the lease expires.

@@ -35,12 +35,14 @@ const result: BuildResult = {
 // One lease of job 9 whose report is answered, try by try, with `answers`: an error is thrown.
 async function deliver(answers: (ReportReply | Error)[]) {
   const sent: ReportRequest["result"][] = [];
+  const leases: { job: number; token: number }[] = [];
   const logs: string[] = [];
   const server: Server = {
     lease: async () => grant,
     heartbeat: async () => ({ live: true, github: null }),
     report: async (req) => {
       sent.push(req.result);
+      leases.push({ job: req.job, token: req.token });
       const a = answers.shift();
       if (a === undefined) throw new Error("no answer left");
       if (a instanceof Error) throw a;
@@ -49,7 +51,7 @@ async function deliver(answers: (ReportReply | Error)[]) {
   };
   const worker: Worker = { run: async () => result, probe: async () => true };
   const done = await leaseOnce({ server, config, configHash: "c".repeat(64), log: (l) => void logs.push(l), version: null }, worker, new AbortController().signal);
-  return { done, sent, lines: logs.filter((l) => l.startsWith("runner: J9: report")) };
+  return { done, sent, leases, lines: logs.filter((l) => l.startsWith("runner: J9: report")) };
 }
 
 describe("a job's report (T271)", () => {
@@ -60,6 +62,24 @@ describe("a job's report (T271)", () => {
     expect(lines).toStrictEqual([
       "runner: J9: report: ServerHttpError: server report: 503",
       "runner: J9: report: TypeError: fetch failed",
+      "runner: J9: report accepted",
+    ]);
+  }, 20_000);
+
+  test("each try names the same job and lease token", async () => {
+    const { leases } = await deliver([new TypeError("fetch failed"), { accepted: true }]);
+    expect(leases).toStrictEqual([{ job: 9, token: 3 }, { job: 9, token: 3 }]);
+  }, 20_000);
+
+  test("a try that is repeated has one line, with the status and nothing of the answer's own text", async () => {
+    let notJson: unknown;
+    try { JSON.parse("<p>\nbusy</p>"); } catch (e) { notJson = e; }
+    if (!(notJson instanceof SyntaxError)) throw new Error("JSON.parse did not throw a SyntaxError");
+    const reason = `busy\nrunner: J9: report accepted ${"x".repeat(5_000)}`;
+    const { lines } = await deliver([new ServerHttpError("report", 503, reason), notJson, { accepted: true }]);
+    expect(lines).toStrictEqual([
+      "runner: J9: report: ServerHttpError: server report: 503",
+      "runner: J9: report: SyntaxError: the answer is not JSON",
       "runner: J9: report accepted",
     ]);
   }, 20_000);
