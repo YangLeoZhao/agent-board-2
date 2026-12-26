@@ -15,6 +15,9 @@ import { FAKE_AGENT, git, LIMA_FAKE_AGENT, REPO, world, type World } from "./tes
 import { tempDir } from "../core/test/temp.ts";
 import { basic, BOOT, BRANCH, commitOf, FACTORY, gitAuth, jobDeps, LIMA, local, MESSAGE, nothingLeft, runLocal, show, T, waitFor, watched, type Local } from "./test/helpers.ts";
 
+// The note of a review whose review.json did not come out as a regular file.
+const NO_FILE = "model: review.json is invalid: the file is missing, not a regular file, too large, or could not be copied";
+
 describe("a build", () => {
   test("that changes files pushes one commit and reports its SHA and the PR", async () => {
     const w = await world();
@@ -1015,6 +1018,16 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, findings: [], failed_step: "model" });
   }, T);
 
+  test("with a bad line in its second finding names the rule and the finding, in the note and the log line", async () => {
+    const { w, head } = await reviewWorld();
+    const review = { verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "fine" }, { path: "src/a.ts", line: 2, text: "unchanged line" }] };
+    const grant = w.grant("review", { job: { "review.json": JSON.stringify(review) }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
+    await w.run();
+    const line = "model: review.json is invalid: finding 2: its line is not one the change adds";
+    expect(w.result).toMatchObject({ verdict: null, findings: [], failed_step: "model", note: `${line}\n\nmy note` });
+    expect(w.log).toContain(`runner: J${grant.job}: step failed: ${line}`);
+  }, T);
+
   test("with no findings file is a failed session", async () => {
     const { w, head } = await reviewWorld();
     w.grant("review", {}, { head_at_lease: head, pr_number: 57 });
@@ -1028,7 +1041,7 @@ describe("a review", () => {
     writeFileSync(outside, "{\"verdict\":\"approve\",\"findings\":[]}");
     w.grant("review", { links: { "../job/review.json": outside }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("judges the diff from where the branch left main, however far main has moved", async () => {
@@ -1041,11 +1054,30 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, failed_step: "model" });
   }, T);
 
+  test("whose findings file is a link once copied out is a failed session: the host never reads through it [local]", async () => {
+    const { w, head } = await reviewWorld();
+    const outside = tempDir("runner-outside-");
+    const old = outsideFile(outside, "review.json");
+    const target = join(outside, "review.json");
+    writeFileSync(target, "{\"verdict\":\"approve\",\"findings\":[]}");
+    const grant = w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
+    const linking = watched(local(w), {
+      copiedOut: (to) => {
+        rmSync(to);
+        symlinkSync(target, to);
+      },
+    });
+    const r = await runJob(jobDeps(w, grant, linking, new AbortController().signal));
+    expect(r).toMatchObject({ verdict: null, failed_step: "model" });
+    expect(r.note).toMatch(/^model: review\.json is invalid/);
+    expect(statSync(target).atimeMs).toBe(old);
+  }, T);
+
   test("hands the agent the ticket and the diff from the merge base", async () => {
     const { w, head } = await reviewWorld();
     w.grant("review", { show: "job" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    const files = JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as Record<string, string>;
+    const files = JSON.parse(w.result.note!.replace(`${NO_FILE}\n\n`, "")) as Record<string, string>;
     expect(Object.keys(files)).toEqual(["diff.patch", "ticket.md"]);
     expect(files["diff.patch"]!.trimEnd()).toBe(git(w.origin, "-c", "core.quotePath=false", "diff", w.main_sha, head));
     expect(files["ticket.md"]).toBe("# T12: Add a feature\n\nThe body.\n");
@@ -1056,7 +1088,7 @@ describe("a review", () => {
     const review = JSON.stringify({ verdict: "approve", findings: [] });
     w.grant("review", { job: { "review.json": review }, job_pad: (1 << 20) + 1 - review.length, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     await w.run();
-    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+    expect(w.result).toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
   }, T);
 
   test("whose findings file is a directory is a failed session, and the directory is not copied [local]", async () => {
@@ -1065,7 +1097,7 @@ describe("a review", () => {
     const grant = w.grant("review", { write: { "../job/review.json/inside": "x" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
     const sandboxes = watched(local(w), { copiedOut: (to) => void copied.push(readdirSync(to)) });
     expect(await runJob(jobDeps(w, grant, sandboxes, new AbortController().signal)))
-      .toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nmy note", usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
+      .toMatchObject({ verdict: null, failed_step: "model", note: `${NO_FILE}\n\nmy note`, usage: { input: 10, output: 20, cache_read: 30, cache_write: 40, turns: 3 } });
     expect(copied).toEqual([[]]);
   }, T);
 
@@ -1114,7 +1146,7 @@ function asPassed<E extends Record<string, string> | string[]>(env: E, platform:
 }
 
 describe("what the agent sees", () => {
-  const listing = (w: World) => JSON.parse(w.result.note!.replace(/^model: review\.json is invalid\n\n/, "")) as { tree: string[]; job: string[]; env: string[] };
+  const listing = (w: World) => JSON.parse(w.result.note!.replace(`${NO_FILE}\n\n`, "")) as { tree: string[]; job: string[]; env: string[] };
 
   test("only on macOS, and only the one variable macOS adds itself, is left out of the environment compared", () => {
     const seen = { HOME: "/h", [DARWIN_ADDS]: "0x1F7:0x0:0x52" };

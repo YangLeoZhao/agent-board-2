@@ -24,7 +24,7 @@ import type {
   BuildFailedStep, BuildResult, Config, Finding, JobInputs, LeaseGrant, ReviewResult, Verdict,
 } from "../core/types.ts";
 import { VERDICTS } from "../core/types.ts";
-import { reason, SENTENCES, stepLine, type Reason, type ReasonLine } from "../core/reasons.ts";
+import { reason, SENTENCES, stepLine, type Reason, type ReasonLine, type StepReasonId } from "../core/reasons.ts";
 import { holdsToken, LEAKED, probe } from "./account.ts";
 import { addedBytes } from "./added.ts";
 import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAgent, type Fill, type Outcome } from "./agent.ts";
@@ -84,7 +84,7 @@ interface At {
 export class LeaseLost extends Error {}
 
 // The cause of a step ended by the job's limit: stepReason gives `<step>: step error (JOB_TIME_OVER)`.
-function timeOver(): Error {
+export function timeOver(): Error {
   return Object.assign(new Error("the job's time is over"), { code: "JOB_TIME_OVER" });
 }
 
@@ -100,26 +100,47 @@ export function isWorkflowPushRefusal(err: unknown): boolean {
   return WORKFLOW_PUSH_REFUSAL.test(msg);
 }
 
-class StepFailed extends Error {
+// Why a step failed: a reason of core/reasons.ts the runner names itself, or an error it caught,
+// which stepReason reads through FIXED_STEP_PATTERNS. A plain string is neither.
+export type Cause = Reason | { readonly caught: unknown };
+
+// `<step>: ` and the reason's line, or the caught error's message.
+export function causeMessage(step: BuildFailedStep, cause: Cause): string {
+  if (!("caught" in cause)) return stepLine(step, cause);
+  return `${step}: ${cause.caught instanceof Error ? cause.caught.message : String(cause.caught)}`;
+}
+
+export class StepFailed extends Error {
   readonly step: BuildFailedStep;
   readonly outcome: Outcome | null;
   readonly leak: boolean;
   readonly sentence: ReasonLine | null; // the note, in place of the session's
-  readonly rawCause: unknown;
+  readonly why: Cause;
 
   constructor(
     step: BuildFailedStep,
-    cause: unknown,
+    cause: Cause,
     outcome: Outcome | null = null,
     leak = false,
     sentence: ReasonLine | null = null,
   ) {
-    super(`${step}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    super(causeMessage(step, cause));
     this.step = step;
     this.outcome = outcome;
     this.leak = leak;
     this.sentence = sentence;
-    this.rawCause = cause;
+    this.why = cause;
+  }
+}
+
+// A review.json that broke a rule: the reason names the first rule broken, never the file's words.
+export class ReviewInvalid extends Error implements Reason {
+  readonly id: StepReasonId;
+  readonly args: readonly (string | number)[];
+  constructor(r: Reason) {
+    super("review.json is invalid");
+    this.id = r.id;
+    this.args = r.args;
   }
 }
 
@@ -168,26 +189,10 @@ const FIXED_STEP_PATTERNS: readonly [RegExp, (...groups: string[]) => Reason][] 
   [/^tar: .* passes through a non-directory$/, () => reason("tar-non-dir")],
   [/^tar:/, () => reason("tar-invalid")],
   // job (runner/job.ts)
-  [/^the session failed$/, () => reason("session-failed")],
-  [/^the token is in the session's output$/, () => reason("token")],
-  [/^the session left conflict markers$/, () => reason("markers")],
-  [/^the session left the merge unresolved$/, () => reason("unresolved")],
-  [/^review\.json is invalid$/, () => reason("review-invalid")],
-  [/^the change is (\d+) files and (\d+) bytes$/, (files, bytes) => reason("too-big", files, bytes)],
   [/^the lease has no ([a-z_]+)$/, (field) => reason("lease-field", field)],
   [/^prompt .* is outside the factory$/, () => reason("prompt-outside")],
   [/^prompt .* does not match its hash$/, () => reason("prompt-hash")],
   // the Devin adapter (runner/devin.ts)
-  [/^timed out$/, () => reason("timed-out")],
-  [/^the state of the job's Devin session is unknown$/, () => reason("devin-unknown")],
-  [/^the Devin session ended in error$/, () => reason("devin-error")],
-  [/^the Devin session is gone$/, () => reason("devin-gone")],
-  [/^Devin suspended the session: ([a-z_]+)$/, (word) => reason("devin-suspended", word)],
-  [/^the branch's history was rewritten$/, () => reason("history-rewritten")],
-  [/^main is not merged into the branch$/, () => reason("main-not-merged")],
-  [/^the change touches \.github\/workflows\/$/, () => reason("touches-workflows")],
-  [/^the change touches a submodule$/, () => reason("touches-submodule")],
-  [/^the change touches a file the factory withholds$/, () => reason("touches-withheld")],
   [/^Devin (GET|POST|DELETE) ([a-z/{}]+): (\d{3})$/, (method, call, status) => reason("devin-status", method, call, status)],
   [/^Devin (GET|POST|DELETE) ([a-z/{}]+): bad JSON$/, (method, call) => reason("devin-bad-json", method, call)],
   // GitHub API (runner/git.ts)
@@ -199,7 +204,8 @@ function jobSecrets(d: JobDeps): string[] {
   return [d.modelToken, ...(d.githubTokens ? d.githubTokens() : [d.githubToken()])].filter((s) => s !== "");
 }
 
-function classifyStepCause(rawCause: unknown): Reason {
+function classifyCaught(rawCause: unknown): Reason {
+  if (rawCause instanceof ReviewInvalid) return rawCause;
   const raw = rawCause instanceof Error ? rawCause.message : String(rawCause);
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
@@ -216,14 +222,14 @@ function classifyStepCause(rawCause: unknown): Reason {
 
 // The one-line reason of a failed step: a line of core/reasons.ts, never free
 // text, with every secret scrubbed; `token` is the one that must not appear at all.
-export function stepReason(step: BuildFailedStep, cause: unknown, secrets: readonly string[], token: string): ReasonLine {
-  const r = classifyStepCause(cause);
+export function stepReason(step: BuildFailedStep, cause: Cause, secrets: readonly string[], token: string): ReasonLine {
+  const r = "caught" in cause ? classifyCaught(cause.caught) : cause;
   const line = stepLine(step, { id: r.id, args: r.args.map((a) => (typeof a === "string" ? scrubSecrets(a, secrets) : a)) });
   return holdsToken(line, token) ? stepLine(step, reason("redacted")) : line;
 }
 
 function formatStepReason(d: JobDeps, e: StepFailed): ReasonLine {
-  return stepReason(e.step, e.rawCause, jobSecrets(d), d.modelToken);
+  return stepReason(e.step, e.why, jobSecrets(d), d.modelToken);
 }
 
 function outcomeWithStepReason(d: JobDeps, e: StepFailed, reason: string): Outcome {
@@ -291,7 +297,7 @@ export async function runJob(d: JobDeps): Promise<BuildResult | ReviewResult> {
   const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (ending) => steps({ ...d, ending, startedAt, at }));
   if (r !== null) return r;
   if (d.signal.aborted) throw new LeaseLost();
-  return sealed(d, failedResult(d, new StepFailed(at.step, timeOver(), at.outcome)));
+  return sealed(d, failedResult(d, new StepFailed(at.step, { caught: timeOver() }, at.outcome)));
 }
 
 async function steps(d: Run): Promise<BuildResult | ReviewResult> {
@@ -331,7 +337,7 @@ async function step<T>(d: Run, name: BuildFailedStep, fn: () => Promise<T>): Pro
   } catch (e) {
     if (d.signal.aborted) throw new LeaseLost();
     if (e instanceof StepFailed) throw e;
-    throw d.ending.aborted ? new StepFailed(name, timeOver(), d.at.outcome) : new StepFailed(name, e);
+    throw d.ending.aborted ? new StepFailed(name, { caught: timeOver() }, d.at.outcome) : new StepFailed(name, { caught: e });
   } finally {
     timing(d, `step-${name}`, performance.now() - startedAt);
   }
@@ -384,12 +390,12 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
         const copyKeep = await buildCopyOutKeep(git, sandbox);
         await sandbox.copyOut(sandbox.work, out, copyKeep);
       }).catch((e: unknown) => {
-        throw new StepFailed("model", e, outcome);
+        throw new StepFailed("model", { caught: e }, outcome);
       });
       // copyOut refuses a link; this refuses anything but a directory, before
       // anything reads `out`.
       if ((await lstat(out).catch(() => null))?.isDirectory() !== true) {
-        throw new StepFailed("model", Object.assign(new Error("the work directory came back as no directory"), { code: "ENOTDIR" }), outcome);
+        throw new StepFailed("model", { caught: Object.assign(new Error("the work directory came back as no directory"), { code: "ENOTDIR" }) }, outcome);
       }
       const { max_files, max_bytes } = inputs.limits;
       // `git.dir` still holds the tree before the session: what each changed file adds.
@@ -399,17 +405,17 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       const ignored = await ignoredPaths(git);
       const after = await manifest(git.dir, (rel) => keepBuild(rel) && !ignored.has(rel));
       if (await treeHoldsToken(git.dir, before, after, d.modelToken) || holdsToken(outcome.note ?? "", d.modelToken)) {
-        throw new StepFailed("model", "the token is in the session's output", outcome, true);
+        throw new StepFailed("model", reason("token"), outcome, true);
       }
       const changed = changes(before, after, added);
       if (changed.files > max_files || changed.bytes > max_bytes) {
-        throw new StepFailed("model", `the change is ${changed.files} files and ${changed.bytes} bytes`, outcome);
+        throw new StepFailed("model", reason("too-big", changed.files, changed.bytes), outcome);
       }
       // After the size check. It counts what the change adds, so a changed file read
       // here may be larger than the limit, as it was before the session; what came
       // back from the VM is bounded by copyOut's archive bound, as before.
       if (markers !== null && (await markersLeft(git.dir, markers, before, after))) {
-        throw new StepFailed("model", "the session left conflict markers", outcome, false, SENTENCES.markers);
+        throw new StepFailed("model", reason("markers"), outcome, false, SENTENCES.markers);
       }
       return { outcome, changed };
     });
@@ -421,12 +427,12 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
         await git.run(["add", "-A"]);
       } catch (e) {
         if (hasMerge && (await hasUnmerged(git))) {
-          throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, outcome, false, SENTENCES.unresolved);
+          throw new StepFailed("push", reason("unresolved"), outcome, false, SENTENCES.unresolved);
         }
         throw e;
       }
       if (hasMerge && (await hasUnmerged(git))) {
-        throw new StepFailed("push", UNRESOLVED_MERGE_NOTE, outcome, false, SENTENCES.unresolved);
+        throw new StepFailed("push", reason("unresolved"), outcome, false, SENTENCES.unresolved);
       }
       const t = inputs.ticket;
       await git.run(["commit", "-q", "-F", "-"], commitMessage(t, d.grant.job));
@@ -436,7 +442,7 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       try {
         await git.push(sha, inputs.branch, inputs.pr_number === null ? null : need(head_at_lease, "head_at_lease"));
       } catch (e) {
-        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", e, outcome, false, SENTENCES.workflow);
+        if (isWorkflowPushRefusal(e)) throw new StepFailed("workflow", { caught: e }, outcome, false, SENTENCES.workflow);
         throw e;
       }
       const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${t.id}: ${firstLine(t.title)}`));
@@ -475,8 +481,8 @@ async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<Revie
       // The file alone: a directory there comes out empty.
       const text = await sandbox.copyOut(join(sandbox.job, "review.json"), file, () => false, REVIEW_MAX)
         .then(() => readRegular(file, REVIEW_MAX)).catch(() => null);
-      const verdict = text === null ? null : parseReview(text, lines);
-      if (verdict === null) throw new StepFailed("model", "review.json is invalid", outcome);
+      const verdict = text === null ? { invalid: reason("review-file") } : parseReview(text, lines);
+      if ("invalid" in verdict) throw new StepFailed("model", verdict.invalid, outcome);
       return { sha, ...verdict, failed_step: null, note: outcome.note, usage: outcome.usage, leak: false };
     });
   } catch (e) {
@@ -602,7 +608,7 @@ async function jobFiles(d: JobDeps, sandbox: Sandbox, files: Record<string, stri
 async function session(d: Run, sandbox: Sandbox, template: readonly string[], fill: Fill): Promise<Outcome> {
   const wallMs = d.grant.inputs.limits.wall_s * 1000;
   const limitMs = Math.floor(Math.min(wallMs, wallMs + (d.startMs ?? START_MS) - (performance.now() - d.startedAt)));
-  if (limitMs < wallMs / 2) throw new StepFailed("clone", timeOver());
+  if (limitMs < wallMs / 2) throw new StepFailed("clone", { caught: timeOver() });
   const outcome = await runAgent(
     sandbox,
     template,
@@ -621,10 +627,10 @@ async function session(d: Run, sandbox: Sandbox, template: readonly string[], fi
   const leftMs = wallMs + (d.endMs ?? END_MS) - (performance.now() - d.startedAt);
   if (leftMs < (d.probeMinMs ?? PROBE_MIN_MS)) {
     d.log?.(`runner: J${d.grant.job}: no probe: ${Math.max(0, Math.floor(leftMs / 1000))} s are left of the job's time`);
-    throw new StepFailed("model", "the session failed", outcome);
+    throw new StepFailed("model", reason("session-failed"), outcome);
   }
   const account = await probe(d.sandboxes, d.config, d.grant.inputs.model, d.modelToken, d.log ?? (() => {}), d.ending);
-  throw new StepFailed(account === false ? "account" : "model", "the session failed", outcome);
+  throw new StepFailed(account === false ? "account" : "model", reason("session-failed"), outcome);
 }
 
 async function timed<T>(d: JobDeps, name: string, fn: () => Promise<T>): Promise<T> {
@@ -995,23 +1001,29 @@ export { changedLines };
 
 const FINDING_TEXT_MAX = 2000;
 
-export function parseReview(text: string, lines: Map<string, Set<number>>): { verdict: Verdict; findings: Finding[] } | null {
+// The review, or the first rule it broke; a finding is numbered from 1.
+export function parseReview(text: string, lines: Map<string, Set<number>>): { verdict: Verdict; findings: Finding[] } | { invalid: Reason } {
   let v: unknown;
   try {
     v = JSON.parse(text);
   } catch {
-    return null;
+    return { invalid: reason("review-json") };
   }
-  if (!exactKeys(v, ["verdict", "findings"])) return null;
+  if (!exactKeys(v, ["verdict", "findings"])) return { invalid: reason("review-keys") };
   const { verdict, findings } = v as { verdict: unknown; findings: unknown };
-  if (!(VERDICTS as readonly unknown[]).includes(verdict) || !Array.isArray(findings)) return null;
-  if (verdict === "changes" && findings.length === 0) return null;
-  for (const f of findings) {
-    if (!exactKeys(f, ["path", "line", "text"])) return null;
+  if (!(VERDICTS as readonly unknown[]).includes(verdict)) return { invalid: reason("review-verdict") };
+  if (!Array.isArray(findings)) return { invalid: reason("review-findings") };
+  if (verdict === "changes" && findings.length === 0) return { invalid: reason("review-no-finding") };
+  for (const [i, f] of findings.entries()) {
+    const n = i + 1;
+    if (!exactKeys(f, ["path", "line", "text"])) return { invalid: reason("review-finding-keys", n) };
     const { path, line, text } = f as { path: unknown; line: unknown; text: unknown };
-    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") return null;
-    if (text === "" || text.length > FINDING_TEXT_MAX) return null;
-    if (line === null ? !lines.has(path) : !lines.get(path)?.has(line)) return null;
+    if (typeof path !== "string" || (line !== null && typeof line !== "number") || typeof text !== "string") {
+      return { invalid: reason("review-finding-types", n) };
+    }
+    if (text === "" || text.length > FINDING_TEXT_MAX) return { invalid: reason("review-finding-text", n) };
+    if (!lines.has(path)) return { invalid: reason("review-finding-path", n) };
+    if (line !== null && !lines.get(path)!.has(line)) return { invalid: reason("review-finding-line", n) };
   }
   return { verdict: verdict as Verdict, findings: findings as Finding[] };
 }

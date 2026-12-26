@@ -175,12 +175,19 @@ export function failureLines(db: Sql, ticket: TicketId): FailureLine[] {
   if (t === undefined || t.phase !== "parked") return [];
   const builds = parkedBuildAttempts(db, ticket);
   if (builds.length > 0) return builds.map((a) => ({ job: a.job, step: a.failed_step, reason: normalizeReason(a.reason) || NO_REASON }));
-  const e = db.exec("SELECT actions, json_extract(payload, '$.job') AS job FROM events WHERE seq = ?", [t.phase_seq])[0];
-  const line = (JSON.parse((e?.actions as string | undefined) ?? "[]") as string[]).map((a) => (Object.hasOwn(PARK_LINES, a) ? PARK_LINES[a] : undefined)).findLast((l) => l !== undefined);
+  const e = db.exec("SELECT kind, payload, actions, json_extract(payload, '$.job') AS job FROM events WHERE seq = ?", [t.phase_seq])[0];
+  const actions = JSON.parse((e?.actions as string | undefined) ?? "[]") as string[];
+  const line = actions.map((a) => (Object.hasOwn(PARK_LINES, a) ? PARK_LINES[a] : undefined)).findLast((l) => l !== undefined);
   const budget = t.park_reason === "budget-work" || t.park_reason === "budget-env";
-  return !budget || line === undefined
-    ? [{ job: null, step: "park", reason: t.park_reason ?? NO_REASON }]
-    : [{ job: typeof e?.job === "number" ? e.job : null, step: line[0], reason: line[1] }];
+  if (!budget || line === undefined) return [{ job: null, step: "park", reason: t.park_reason ?? NO_REASON }];
+  return [{ job: typeof e?.job === "number" ? e.job : null, step: line[0], reason: `${line[1]}${line === PARK_LINES.ReviewEnvFail ? reviewReason(e!) : ""}` }];
+}
+
+// The runner's reason a review gave no verdict, in brackets, or nothing: a note with no failed step is the session's own.
+function reviewReason(e: Record<string, unknown>): string {
+  const a = attemptOf(e.kind as string, JSON.parse(e.payload as string) as Record<string, unknown>);
+  const r = a === null || a.failed_step === "no-verdict" ? "" : normalizeReason(a.reason);
+  return r === "" ? "" : ` (${r})`;
 }
 
 // Read all failed build attempts of a ticket since its approval, or the machine's retry of it (#406), from SQLite.

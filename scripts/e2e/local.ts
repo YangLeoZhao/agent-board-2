@@ -234,7 +234,7 @@ export class LocalStack implements World {
   }
 
   private async kill(child: ChildProcess | null): Promise<boolean> {
-    if (child === null || child.exitCode !== null) return false;
+    if (child === null || child.exitCode !== null || child.signalCode !== null) return false;
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGKILL");
     await exited;
@@ -271,9 +271,12 @@ export class LocalStack implements World {
     await this.killRunner();
     await this.kill(this.second);
     this.serverAbort.abort();
-    await this.mf?.dispose();
-    await Promise.allSettled(this.deliveries);
-    await this.gh.close();
-    rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      await this.mf?.dispose(); // after a start that failed, it throws that start's error again
+    } finally {
+      await Promise.allSettled(this.deliveries);
+      await this.gh.close();
+      rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+    }
   }
 }

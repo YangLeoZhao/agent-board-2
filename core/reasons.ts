@@ -66,6 +66,17 @@ export const STEP_REASONS = {
   "markers": "the session left conflict markers",
   "unresolved": "the session left the merge unresolved",
   "review-invalid": "review.json is invalid",
+  "review-file": "review.json is invalid: the file is missing, not a regular file, too large, or could not be copied",
+  "review-json": "review.json is invalid: not JSON",
+  "review-keys": "review.json is invalid: its keys are not exactly verdict and findings",
+  "review-verdict": "review.json is invalid: its verdict is not approve or changes",
+  "review-findings": "review.json is invalid: its findings are not a list",
+  "review-no-finding": "review.json is invalid: it asks for changes with no finding",
+  "review-finding-keys": "review.json is invalid: finding <n>: its keys are not exactly path, line and text",
+  "review-finding-types": "review.json is invalid: finding <n>: its path, line or text is of the wrong type",
+  "review-finding-text": "review.json is invalid: finding <n>: its text is empty or too long",
+  "review-finding-path": "review.json is invalid: finding <n>: its path is not in the change",
+  "review-finding-line": "review.json is invalid: finding <n>: its line is not one the change adds",
   "too-big": "the change is <n> files and <n> bytes",
   "lease-field": "the lease has no <field>",
   "prompt-outside": "prompt is outside the factory",
@@ -145,12 +156,16 @@ export function readStepLine(line: string): { step: BuildFailedStep; id: StepRea
 }
 
 // The whole-line notes the runner sends in place of the session's own.
-export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow", ReasonLine>> = {
+export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow" | "workflowDevin" | "devinNoReviews", ReasonLine>> = {
   leak: LEAK_NOTE as ReasonLine,
   markers: "the runner found conflict markers left in the tree: nothing was committed or pushed" as ReasonLine,
   unresolved: "the session left the merge unresolved" as ReasonLine,
   workflow:
     "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner." as ReasonLine,
+  // the Devin adapter (runner/devin.ts)
+  workflowDevin:
+    "Devin's change touches a file under .github/workflows/, which the builder App cannot push. Nothing reached the ticket's branch. Handle this change as the owner." as ReasonLine,
+  devinNoReviews: "the Devin adapter takes no review jobs" as ReasonLine,
 };
 
 // The line of a failed model session (T227): `session failed: <clauses><suffix>; duration <n>s; turns <n>`,

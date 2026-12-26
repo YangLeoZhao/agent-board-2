@@ -32,7 +32,7 @@ export function initial(runners = 2): State {
     jobs: {},
     runners: Object.fromEntries(
       Array.from({ length: runners }, (_, i) => [i + 1, {
-        id: i + 1, name: `r${i + 1}`, token_hash: "h", enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null, can: ["build:factory", "review"], asked_at: null,
+        id: i + 1, name: `r${i + 1}`, token_hash: "h", enabled: true, last_seen_at: null, limited: false, limited_since: null, paused_since: null, version: null, can: ["build:factory", "review"], asked_at: null,
       }]),
     ),
     faults: {},

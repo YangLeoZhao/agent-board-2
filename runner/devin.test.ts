@@ -1,19 +1,39 @@
 // The Devin adapter against the runner's fake factory and git server and a fake
 // of Devin's API (test/fake-devin.ts). Devin's pushes are made by the fake.
+import type { ExecFileOptions } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { promisify } from "node:util";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { BuildResult, JobContext } from "../core/types.ts";
 import { main } from "./devin-main.ts";
+import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
 import { adapterTag, DevinApi, endStray, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
+import { parseNote } from "../server/diagnose.ts";
+import { WORKFLOW_NOTE_DEVIN } from "./devin.ts";
 
 const BRANCH = "factory/T12-1";
 const SCRATCH = "factory-devin/devin/T12-j40";
 const TAG = adapterTag("owner/name", "devin");
 const T = 30_000;
+
+const blobRead = vi.hoisted(() => vi.fn<(sha: string) => void>());
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  const runFile = promisify(real.execFile);
+  return {
+    ...real,
+    execFile: Object.assign(real.execFile.bind(undefined), {
+      [promisify.custom]: async (cmd: string, args: string[], opts: ExecFileOptions) => {
+        if (cmd === "git" && args[0] === "cat-file" && args[1] === "blob") blobRead(args[2]!);
+        return runFile(cmd, args, opts);
+      },
+    }),
+  };
+});
 
 async function until(cond: () => boolean, ms = 20_000): Promise<void> {
   for (const end = Date.now() + ms; !cond(); await new Promise((r) => setTimeout(r, 10))) {
@@ -475,6 +495,111 @@ test("the size is measured from git: a deleted file counts, and bytes are the ne
   expect(result(s).note).toMatch(/^model: the change is 2 files and 6 bytes/);
 });
 
+const largeFile = "original line\n".repeat(1_000);
+
+test.each([
+  ["an append fits at the limit", `${largeFile}0123456789\n`, 11, null],
+  ["an append that grows past the limit counts the whole file", `${largeFile}0123456789\n`, 10, largeFile.length + 11],
+  ["a rewrite over the limit counts every rewritten line", "new line\n".repeat(1_000), 11, 9_000],
+  ["removing lines in place adds no bytes", "original line\n", 1, null],
+] as const)("%s", { timeout: T }, async (_name, contents, max_bytes, refusedBytes) => {
+  const s = await stand([{ detail: "finished", push: { "large.txt": contents } }]);
+  const main_sha = s.w.commit("main", { "large.txt": largeFile });
+  s.w.grant("build", {}, { main_sha, max_bytes });
+  await run(s);
+  if (refusedBytes === null) {
+    const pushed = s.w.head(BRANCH);
+    expect(pushed).not.toBeNull();
+    expect(result(s)).toMatchObject({ pushed, failed_step: null });
+  } else {
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${refusedBytes} bytes\n\nmy last message` });
+  }
+});
+
+function failBlobReads(): void {
+  blobRead.mockClear();
+  blobRead.mockImplementation(() => { throw new Error("git cat-file: test blob read failed"); });
+  onTestFinished(() => { blobRead.mockReset(); });
+}
+
+test.each([
+  ["too many files", { "large.txt": "old\nx\n", "new.txt": "y\n" }, { max_files: 1 }, 2, 8],
+  ["a file grew by more than max_bytes", { "large.txt": "old\n0123456789\n" }, { max_bytes: 10 }, 1, 15],
+] as const)("%s: refused from sizes alone", { timeout: T }, async (_name, push, limits, files, bytes) => {
+  const s = await stand([{ detail: "finished", push }]);
+  const main_sha = s.w.commit("main", { "large.txt": "old\n" });
+  failBlobReads();
+  const gitRun = vi.spyOn(Git.prototype, "run");
+  onTestFinished(() => { gitRun.mockRestore(); });
+  s.w.grant("build", {}, { main_sha, ...limits });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is ${files} files and ${bytes} bytes\n\nmy last message` });
+  expect(blobRead).not.toHaveBeenCalled();
+  expect(gitRun.mock.calls.some(([args]) => args[0] === "cat-file" && args[1] === "blob")).toBe(false);
+  expect(s.w.head(BRANCH)).toBeNull();
+});
+
+test("a blob read failure fails the model step without handing in a change", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "a.txt": "old\nx\n" } }]);
+  const main_sha = s.w.commit("main", { "a.txt": "old\n" });
+  failBlobReads();
+  s.w.grant("build", {}, { main_sha, max_bytes: 2 });
+  await run(s);
+  expect(blobRead).toHaveBeenCalled();
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model" });
+  expect(result(s).note).toBe("model: git cat-file failed\n\nmy last message");
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.head(SCRATCH)).toBeNull();
+});
+
+function editScratch(w: World, edit: () => void): void {
+  const commit = w.commit.bind(w);
+  const spy = vi.spyOn(w, "commit").mockImplementation((branch, files, message) => {
+    if (branch !== SCRATCH) return commit(branch, files, message);
+    edit();
+    return commit(branch, {}, message);
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+}
+
+test.each([
+  ["text", "text long enough to exceed the limit\n"],
+  ["NUL bytes", "\0\0\n"],
+] as const)("a mode change alone counts zero without reading the blob (%s)", { timeout: T }, async (_name, contents) => {
+  const s = await stand([{ detail: "finished", push: {} }]);
+  const main_sha = s.w.commit("main", { "a.txt": contents });
+  editScratch(s.w, () => chmodSync(join(s.w.seed, "a.txt"), 0o755));
+  failBlobReads();
+  s.w.grant("build", {}, { main_sha, max_bytes: 1 });
+  await run(s);
+  const pushed = s.w.head(BRANCH);
+  expect(pushed).not.toBeNull();
+  expect(result(s)).toMatchObject({ pushed, failed_step: null });
+  expect(git(s.w.origin, "ls-tree", BRANCH, "a.txt")).toMatch(/^100755 blob /);
+  expect(blobRead).not.toHaveBeenCalled();
+});
+
+test("two modified files and one added file all count toward the byte limit", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "a.txt": "old\nx\n", "b.txt": "old\nyy\n", "c.txt": "zzz\n" } }]);
+  const main_sha = s.w.commit("main", { "a.txt": "old\n", "b.txt": "old\n" });
+  s.w.grant("build", {}, { main_sha, max_bytes: 8 });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 3 files and 9 bytes\n\nmy last message" });
+  expect(s.w.head(BRANCH)).toBeNull();
+});
+
+test("different invalid UTF-8 bytes count as a new line of two bytes", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: {} }]);
+  const path = join(s.w.seed, "a.txt");
+  writeFileSync(path, Buffer.from([0xff, 0x0a]));
+  const main_sha = s.w.commit("main", {});
+  editScratch(s.w, () => writeFileSync(path, Buffer.from([0xfe, 0x0a])));
+  s.w.grant("build", {}, { main_sha, max_bytes: 1 });
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: "model: the change is 1 files and 2 bytes\n\nmy last message" });
+  expect(s.w.head(BRANCH)).toBeNull();
+});
+
 test("the API key in a Devin error answer or a bad body reaches no log line", { timeout: T }, async () => {
   const s = await stand([finished()]);
   s.devin.glitches = [{ status: 500, body: `{"detail":"${KEY}"}` }, { status: 200, body: `not json ${KEY}` }];
@@ -524,6 +649,20 @@ test("a conflict job with main merged cleanly is handed in, main's change counte
   const head = s.w.head(BRANCH)!;
   expect(result(s)).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
   expect(git(s.w.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([b, m]);
+});
+
+test("a change to a file from merged main counts only the lines Devin added", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: "merge-main" },
+    { detail: "finished", push: { "README.md": "main moved\nx\n" } },
+  ]);
+  const { b, m } = rework(s.w);
+  s.w.grant("build", {}, { pr_number: 57, head_at_lease: b, main_sha: m, context: { cause: "conflict", main_sha: m }, max_bytes: 2 });
+  await run(s);
+  const pushed = s.w.head(BRANCH);
+  expect(pushed).not.toBe(b);
+  expect(result(s)).toMatchObject({ pushed, failed_step: null });
+  expect(git(s.w.origin, "show", `${pushed}:README.md`)).toBe("main moved\nx");
 });
 
 test("a conflict job whose merge left conflict markers: nothing reaches the ticket's branch", { timeout: T }, async () => {
@@ -580,4 +719,30 @@ test("the launchd job for the adapter: its own label and program, beside the run
   expect(xml).toContain(`<string>${p.repo}/runner/devin-main.ts</string>\n    <string>${p.runnerJson}</string>`);
   expect(plist(p)).toContain(`<string>${p.repo}/runner/main.ts</string>`);
   expect(() => parseArgs(["--worker", "claude"])).toThrow("--worker: runner or devin");
+});
+
+test("every end the adapter names itself is a reason the server reads: the note's first line", { timeout: 10 * T }, async () => {
+  const ends: [string, Step[], "build" | "review", Partial<Parameters<World["grant"]>[2]>, string, ((s: Stand) => void)?][] = [
+    ["a session gone", [{ detail: "working" }], "build", {}, "model: the Devin session is gone", (s) => void (s.devin.glitches = [{ status: 404, body: "{}" }])],
+    ["ended in error", [{ status: "error", detail: "error" }], "build", {}, "account: the Devin session ended in error"],
+    ["suspended for out_of_credits", [{ status: "suspended", detail: "out_of_credits" }], "build", {}, "account: Devin suspended the session: out_of_credits"],
+    ["timed out", [{ detail: "working" }], "build", { wall_s: 1 }, "model: timed out"],
+    ["a rewritten history", [{ detail: "finished", push: "orphan" }], "build", {}, "model: the branch's history was rewritten"],
+    ["a submodule", [{ detail: "finished", push: "gitlink" }], "build", {}, "model: the change touches a submodule"],
+    ["a withheld file", [{ detail: "finished", push: { ".claude/settings.json": "{}\n" } }], "build", {}, "model: the change touches a file the factory withholds"],
+    ["a workflow file", [{ detail: "finished", push: { ".github/workflows/ci.yml": "on: push\n" } }], "build", {}, WORKFLOW_NOTE_DEVIN],
+    ["a review job", [finished()], "review", {}, "the Devin adapter takes no review jobs"],
+  ];
+  for (const [name, plan, kind, over, first, setUp] of ends) {
+    const s = await stand(plan);
+    setUp?.(s);
+    s.w.grant(kind, {}, kind === "review" ? { head_at_lease: s.w.main_sha, ...over } : over);
+    await run(s);
+    const note = (s.w.reports.at(-1) as { note: string | null }).note;
+    expect(note, name).not.toBeNull();
+    const reason = parseNote(note, null).reason;
+    expect(reason, name).not.toBeNull();
+    expect(reason, name).toBe(note!.split("\n")[0]);
+    expect(reason, name).toBe(first);
+  }
 });

@@ -367,3 +367,28 @@ test("a ticket whose events exactly fill the page reports no older events", asyn
   expect(await read(1)).toEqual([1, true]);
   expect(await read(2)).toEqual([2, false]);
 });
+
+// The owner's browser is signed in by a cookie, and only a command that is not a GET needs an
+// `Idempotency-Key`; so no GET may change anything, even on a path that also takes a POST.
+test("no GET of the owner's interface writes to the database", async () => {
+  const w = await new World().start();
+  const t = await w.create();
+  await w.toMerge(t);
+  const auth = await ownerAuth(async () => []);
+  const state = (path: string) => ({ path, dump: dump(w.db), changes: w.db.exec("SELECT total_changes() AS n")[0]!.n });
+  const reads = ["/healthz", "/factory", "/faults", "/faults?open=1", "/proposals", "/metrics", "/day", "/events", "/tickets",
+    `/tickets/${t}`, `/tickets/${t}/diagnose`, "/jobs/1", "/factory/fresh-start", "/factory/import?prefix="];
+  const commands = ["/factory/halt", "/factory/resume", "/factory/door", "/factory/seats", "/factory/sql", "/runners", "/runners/1",
+    "/faults/1/ack", `/tickets/${t}/approve`, `/tickets/${t}/stop`, `/tickets/${t}/archive`];
+  for (const [paths, status] of [[reads, 200], [commands, 404]] as const) {
+    for (const path of paths) {
+      const before = state(path);
+      const res = await owner(w.factory, auth, new Request(`http://factory${path}`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "k", "content-type": "application/json" },
+      }));
+      expect({ path, status: res.status }).toEqual({ path, status });
+      expect(state(path)).toEqual(before);
+    }
+  }
+});

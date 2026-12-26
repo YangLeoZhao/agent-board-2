@@ -14,7 +14,8 @@ import { tempDir } from "../core/test/temp.ts";
 import { holdsToken, TOKEN_WINDOW } from "./account.ts";
 import { bashName, COMMAND_WORDS_MAX, commandWords, fillTemplate, NOTE_MAX, runAgent, TIMING_LINE_MAX, TIMING_PENDING_MAX } from "./agent.ts";
 import { Git, GITHUB_TIMEOUT_MS, GitHubPulls, JobLogError, readScrubbedTail, scrubSecrets, tailUtf8 } from "./git.ts";
-import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview } from "./job.ts";
+import { CI_LOG_MAX_BYTES, changedLines, ciLogsText, keepBuild, keepReview, parseReview, ReviewInvalid, stepReason } from "./job.ts";
+import { reason, type Reason } from "../core/reasons.ts";
 import { loadedFromExit } from "./mac.ts";
 import { main, readCommit, sleep } from "./main.ts";
 import { copyTree, type ExecResult, type Sandbox } from "./sandbox.ts";
@@ -131,7 +132,8 @@ describe("changedLines", () => {
 describe("parseReview", () => {
   const lines = changedLines(DIFF);
   const ok = (v: object) => expect(parseReview(JSON.stringify(v), lines)).toEqual(v);
-  const bad = (text: string) => expect(parseReview(text, lines)).toBeNull();
+  const bad = (text: string, r: Reason) => expect(parseReview(text, lines)).toEqual({ invalid: r });
+  const finding = (...fs: object[]) => JSON.stringify({ verdict: "changes", findings: fs });
 
   test("accepts findings on changed lines and file-level (line: null) findings on touched files", () => {
     ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x" }, { path: "new.ts", line: 2, text: "y" }] });
@@ -140,20 +142,40 @@ describe("parseReview", () => {
     ok({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2000) }] });
   });
 
-  test("refuses anything else", () => {
-    bad("not json");
-    bad("[]");
-    bad(JSON.stringify({ verdict: "approve" }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "context line" }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "gone.ts", line: 1, text: "deleted" }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "untouched.ts", line: null, text: "not in diff" }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: "3", text: "x" }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "" }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x".repeat(2001) }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: "x", severity: 1 }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: 7 }] }));
-    bad(JSON.stringify({ verdict: "changes", findings: [{ path: "src/a.ts", line: 3, text: ["x"] }] }));
-    bad(JSON.stringify({ verdict: "approve", findings: "" }));
+  test("refuses anything else, naming the first rule it broke", () => {
+    bad("not json", reason("review-json"));
+    bad("[]", reason("review-keys"));
+    bad(JSON.stringify({ verdict: "approve" }), reason("review-keys"));
+    bad(JSON.stringify({ verdict: "approve", findings: [], note: "x" }), reason("review-keys"));
+    bad(JSON.stringify({ verdict: "maybe", findings: "" }), reason("review-verdict"));
+    bad(JSON.stringify({ verdict: "approve", findings: "" }), reason("review-findings"));
+    bad(JSON.stringify({ verdict: "changes", findings: [] }), reason("review-no-finding"));
+    bad(finding({ path: "src/a.ts", line: 1, text: "context line" }), reason("review-finding-line", 1));
+    bad(finding({ path: "gone.ts", line: 1, text: "deleted" }), reason("review-finding-line", 1));
+    bad(finding({ path: "untouched.ts", line: null, text: "not in diff" }), reason("review-finding-path", 1));
+    bad(finding({ path: "untouched.ts", line: 3, text: "not in diff" }), reason("review-finding-path", 1));
+    bad(finding({ path: "src/a.ts", line: "3", text: "x" }), reason("review-finding-types", 1));
+    bad(finding({ path: "src/a.ts", line: 3, text: "" }), reason("review-finding-text", 1));
+    bad(finding({ path: "src/a.ts", line: 3, text: "x".repeat(2001) }), reason("review-finding-text", 1));
+    bad(finding({ path: "src/a.ts", line: 3, text: "x", severity: 1 }), reason("review-finding-keys", 1));
+    bad(finding({ path: "src/a.ts", line: 3, text: 7 }), reason("review-finding-types", 1));
+    bad(finding({ path: "src/a.ts", line: 3, text: ["x"] }), reason("review-finding-types", 1));
+  });
+
+  test("a finding is counted from 1", () => {
+    bad(finding({ path: "src/a.ts", line: 3, text: "x" }, { path: "src/a.ts", line: 1, text: "y" }), reason("review-finding-line", 2));
+    bad(finding({ path: "src/a.ts", line: 3, text: "x" }, { path: "src/a.ts", line: 3, text: "y" }, { path: 3 }), reason("review-finding-keys", 3));
+  });
+
+  test("the line names the rule only: a path or text worded like a rule never shows", () => {
+    const words = "review.json is invalid: not JSON";
+    for (const f of [{ path: words, line: null, text: "x" }, { path: "src/a.ts", line: 3, text: words.repeat(100) }]) {
+      const r = parseReview(finding(f), lines);
+      expect("invalid" in r).toBe(true);
+      const line = stepReason("model", new ReviewInvalid((r as { invalid: Reason }).invalid), [], "sk-ant-oat01-unused");
+      expect(line).toMatch(/^model: review\.json is invalid: finding 1: /);
+      expect(line).not.toContain(words);
+    }
   });
 });
 

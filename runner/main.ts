@@ -15,7 +15,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -139,11 +139,30 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
   } else {
     sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
   }
+  await clearLeft(runner.work_dir, Date.now(), log);
   const credential = (await readFile(runner.credential_file, "utf8")).trim();
   // Anything else fails in the header, and the error would quote it.
   if (!/^[\x21-\x7e]+$/.test(credential)) throw new Error("credential_file: must hold printable ASCII with no spaces");
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
   return { server: new HttpServer(runner.server, credential, parsed.config), config: parsed.config, configHash, runner, sandboxes, log, version };
+}
+
+// A job's folder, or a check's, that a killed runner left in work_dir. One not changed for a day is no live job's.
+const LEFT = /^(?:job|check)-\d+-\d+$/;
+export const LEFT_MS = 24 * 3_600_000;
+
+export async function clearLeft(workDir: string, now: number, log: (l: string) => void): Promise<void> {
+  const names = (await readdir(workDir).catch(() => [] as string[])).filter((n) => LEFT.test(n)).sort();
+  for (const name of names) {
+    const path = join(workDir, name);
+    try {
+      if (now - (await lstat(path)).mtimeMs < LEFT_MS) continue;
+      await rm(path, { recursive: true, force: true });
+      log(`runner: removed ${name}, left by a runner that was killed`);
+    } catch (e) {
+      log(`runner: ${name} could not be removed: ${(e as { code?: string }).code ?? "unknown"}`);
+    }
+  }
 }
 
 function runnerConfig(v: unknown): RunnerConfig {
@@ -255,24 +274,17 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
     const result = await worker.run({ grant: g, githubToken: () => github.token, githubTokens: () => [...seenGithubTokens], signal });
     d.log(`runner: J${g.job}: failed_step ${result.failed_step ?? "none"}`);
     if (result.failed_step === "account") limit(d, g.inputs.model);
-    let report = result;
     for (let wait = 1_000; !signal.aborted;) {
       try {
-        const reply = await d.server.report({ job: g.job, token: g.token, result: report });
+        const reply = await d.server.report({ job: g.job, token: g.token, result });
         d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
         return false;
       } catch (err) {
         if (isFinal(err)) {
-          // A server from before `base` refuses a report that has it: send it once more without.
-          if (err.status === 400 && "base" in report) {
-            const { base: _base, ...rest } = report as BuildResult;
-            report = rest;
-            d.log(`runner: J${g.job}: report refused with its base; sending it once more without`);
-            continue;
-          }
           d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);
           return false;
         }
+        d.log(`runner: J${g.job}: report: ${String(err)}`);
       }
       await sleep(wait, signal);
       wait = Math.min(wait * 2, 30_000);

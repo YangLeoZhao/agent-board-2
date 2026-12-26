@@ -24,6 +24,8 @@ describe("simulation harness", () => {
     expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined });
   });
 
+  // Two whole runs of one seed: about 5 s on CI, which is vitest's default limit. The limit is
+  // not a rule of the simulation; the comparison is.
   it("reproduces a seed identically across runs", async () => {
     const a = await runSeed(42);
     const b = await runSeed(42);

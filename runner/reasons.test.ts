@@ -1,17 +1,18 @@
 // stepReason writes every reason of core/reasons.ts from an error as the code below throws it (T226): a reason
 // the runner can never write fails here, and one without a message does not compile.
 import { describe, expect, test } from "vitest";
-import { readStepLine, type StepReasonId } from "../core/reasons.ts";
+import { readStepLine, reason, type Reason, type StepReasonId } from "../core/reasons.ts";
 import { BUILD_FAILED_STEPS } from "../core/types.ts";
-import { stepReason } from "./job.ts";
+import { StepFailed, stepReason } from "./job.ts";
 
 const TOKEN = `sk-ant-oat01-${"Qx7".repeat(30)}`;
 const GITHUB = `ghs_${"a1B2c3".repeat(6)}`;
 const SECRETS = [TOKEN, GITHUB];
 const coded = (message: string, code: string) => Object.assign(new Error(message), { code });
 
-// Each reason's error, and the text after `<step>: ` the runner writes for it today.
-const MESSAGES: Record<StepReasonId, readonly [error: Error, text: string]> = {
+// Each reason's error as it is caught, or the reason as the runner names it, and the text after
+// `<step>: ` the runner writes for it today.
+const MESSAGES: Record<StepReasonId, readonly [cause: Error | Reason, text: string]> = {
   "git-aborted": [new Error("git fetch: aborted"), "git fetch: aborted"],
   "git-no-answer": [new Error("git clone: no answer in 600000 ms"), "git clone: no answer in 600000 ms"],
   "git-output": [new Error("git diff: more than 16777216 bytes of output"), "git diff: more than 16777216 bytes of output"],
@@ -49,25 +50,36 @@ const MESSAGES: Record<StepReasonId, readonly [error: Error, text: string]> = {
   "tar-unsafe": [new Error(`tar: unsafe path "/etc/passwd"`), "tar: unsafe path"],
   "tar-non-dir": [new Error("tar: a/b/c passes through a non-directory"), "tar: path passes through a non-directory"],
   "tar-invalid": [new Error("tar: something the archive says"), "tar: invalid archive"],
-  "session-failed": [new Error("the session failed"), "the session failed"],
-  "token": [new Error("the token is in the session's output"), "the token is in the session's output"],
-  "markers": [new Error("the session left conflict markers"), "the session left conflict markers"],
-  "unresolved": [new Error("the session left the merge unresolved"), "the session left the merge unresolved"],
-  "review-invalid": [new Error("review.json is invalid"), "review.json is invalid"],
-  "too-big": [new Error("the change is 41 files and 2000000 bytes"), "the change is 41 files and 2000000 bytes"],
+  "session-failed": [reason("session-failed"), "the session failed"],
+  "token": [reason("token"), "the token is in the session's output"],
+  "markers": [reason("markers"), "the session left conflict markers"],
+  "unresolved": [reason("unresolved"), "the session left the merge unresolved"],
+  "review-invalid": [reason("review-invalid"), "review.json is invalid"],
+  "review-file": [reason("review-file"), "review.json is invalid: the file is missing, not a regular file, too large, or could not be copied"],
+  "review-json": [reason("review-json"), "review.json is invalid: not JSON"],
+  "review-keys": [reason("review-keys"), "review.json is invalid: its keys are not exactly verdict and findings"],
+  "review-verdict": [reason("review-verdict"), "review.json is invalid: its verdict is not approve or changes"],
+  "review-findings": [reason("review-findings"), "review.json is invalid: its findings are not a list"],
+  "review-no-finding": [reason("review-no-finding"), "review.json is invalid: it asks for changes with no finding"],
+  "review-finding-keys": [reason("review-finding-keys", 1), "review.json is invalid: finding 1: its keys are not exactly path, line and text"],
+  "review-finding-types": [reason("review-finding-types", 2), "review.json is invalid: finding 2: its path, line or text is of the wrong type"],
+  "review-finding-text": [reason("review-finding-text", 3), "review.json is invalid: finding 3: its text is empty or too long"],
+  "review-finding-path": [reason("review-finding-path", 4), "review.json is invalid: finding 4: its path is not in the change"],
+  "review-finding-line": [reason("review-finding-line", 12), "review.json is invalid: finding 12: its line is not one the change adds"],
+  "too-big": [reason("too-big", 41, 2000000), "the change is 41 files and 2000000 bytes"],
   "lease-field": [new Error("the lease has no head_at_lease"), "the lease has no head_at_lease"],
   "prompt-outside": [new Error("prompt ../../etc/passwd is outside the factory"), "prompt is outside the factory"],
   "prompt-hash": [new Error("prompt build.md does not match its hash"), "prompt does not match its hash"],
-  "timed-out": [new Error("timed out"), "timed out"],
-  "devin-unknown": [new Error("the state of the job's Devin session is unknown"), "the state of the job's Devin session is unknown"],
-  "devin-error": [new Error("the Devin session ended in error"), "the Devin session ended in error"],
-  "devin-gone": [new Error("the Devin session is gone"), "the Devin session is gone"],
-  "devin-suspended": [new Error("Devin suspended the session: usage_limit_exceeded"), "Devin suspended the session: usage_limit_exceeded"],
-  "history-rewritten": [new Error("the branch's history was rewritten"), "the branch's history was rewritten"],
-  "main-not-merged": [new Error("main is not merged into the branch"), "main is not merged into the branch"],
-  "touches-workflows": [new Error("the change touches .github/workflows/"), "the change touches .github/workflows/"],
-  "touches-submodule": [new Error("the change touches a submodule"), "the change touches a submodule"],
-  "touches-withheld": [new Error("the change touches a file the factory withholds"), "the change touches a file the factory withholds"],
+  "timed-out": [reason("timed-out"), "timed out"],
+  "devin-unknown": [reason("devin-unknown"), "the state of the job's Devin session is unknown"],
+  "devin-error": [reason("devin-error"), "the Devin session ended in error"],
+  "devin-gone": [reason("devin-gone"), "the Devin session is gone"],
+  "devin-suspended": [reason("devin-suspended", "usage_limit_exceeded"), "Devin suspended the session: usage_limit_exceeded"],
+  "history-rewritten": [reason("history-rewritten"), "the branch's history was rewritten"],
+  "main-not-merged": [reason("main-not-merged"), "main is not merged into the branch"],
+  "touches-workflows": [reason("touches-workflows"), "the change touches .github/workflows/"],
+  "touches-submodule": [reason("touches-submodule"), "the change touches a submodule"],
+  "touches-withheld": [reason("touches-withheld"), "the change touches a file the factory withholds"],
   "devin-status": [new Error("Devin GET sessions/{id}: 503"), "Devin GET sessions/{id}: 503"],
   "devin-bad-json": [new Error("Devin POST sessions: bad JSON"), "Devin POST sessions: bad JSON"],
   "github-status": [new Error("GitHub PATCH /repos/o/r/pulls/7: 422"), "GitHub PATCH /repos/o/r/pulls/7: 422"],
@@ -82,16 +94,24 @@ const CASES = (Object.keys(MESSAGES) as StepReasonId[]).flatMap((id) => BUILD_FA
 
 describe("stepReason", () => {
   test.each(CASES)("writes %s on %s", (id, step) => {
-    const [error, text] = MESSAGES[id];
-    const line = stepReason(step, error, SECRETS, TOKEN);
+    const [cause, text] = MESSAGES[id];
+    const line = stepReason(step, cause instanceof Error ? { caught: cause } : cause, SECRETS, TOKEN);
     expect(line).toBe(`${step}: ${text}`);
     expect(readStepLine(line)).toEqual({ step, id });
   });
 
   test("a secret in a GitHub path is scrubbed in place, and the line still reads back", () => {
-    const line = stepReason("push", new Error(`GitHub GET /repos/o/r/pulls?token=${GITHUB}: 404`), SECRETS, TOKEN);
+    const line = stepReason("push", { caught: new Error(`GitHub GET /repos/o/r/pulls?token=${GITHUB}: 404`) }, SECRETS, TOKEN);
     expect(line).toBe("push: GitHub GET /repos/o/r/pulls?token=[REDACTED]: 404");
     expect(readStepLine(line)).toEqual({ step: "push", id: "github-status" });
+  });
+
+  test("a reason not in the table does not compile", () => {
+    // @ts-expect-error a plain string is no Cause
+    const named = () => new StepFailed("model", "a new reason");
+    // @ts-expect-error no such reason in STEP_REASONS
+    const unknown = () => reason("no-such-reason");
+    expect([named, unknown]).toHaveLength(2);
   });
 
 });

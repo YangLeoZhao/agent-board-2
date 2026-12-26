@@ -1,7 +1,7 @@
 // The sign-in checks, tried as an attacker would: every way a token can be wrong.
 import { createHash, createHmac, type webcrypto } from "node:crypto";
 import { beforeAll, describe, expect, test } from "vitest";
-import { accessKeys, accessOwner, bearer, sameText, sha256Hex, type AccessConfig, type JsonWebKey } from "./auth.ts";
+import { KEYS_AGAIN_MS, KEYS_KEPT_MS, accessKeys, accessOwner, bearer, keptKeys, sameText, sha256Hex, type AccessConfig, type JsonWebKey } from "./auth.ts";
 import { AUDIENCE, CLAIMS, EMAIL, ISSUER, NOW, b64json, b64url, keyPair, sign } from "./test/access.ts";
 
 type CryptoKey = webcrypto.CryptoKey;
@@ -130,6 +130,60 @@ describe("an Access token", () => {
     expect(await ok(await sign(key, HEADER, { ...CLAIMS, aud: ["other"] }), NOW, failing)).toBe(false);
     expect(reads).toBe(0);
     await expect(ok(await sign(key, HEADER, CLAIMS), NOW, failing)).rejects.toThrow("certs down");
+  });
+
+  test("is checked against the keys asked for by its kid", async () => {
+    const kids: string[] = [];
+    const asking: AccessConfig = { ...cfg, keys: async (kid) => (kids.push(kid), [jwk]) };
+    expect(await ok(await sign(key, HEADER, CLAIMS), NOW, asking)).toBe(true);
+    expect(await ok(await sign(key, { ...HEADER, kid: "k2" }, CLAIMS), NOW, asking)).toBe(false);
+    expect(kids).toEqual(["k1", "k2"]);
+  });
+});
+
+describe("the kept keys", () => {
+  // A clock and a read the test sets: each read answers with the keys `next` names, or fails.
+  const kept = () => {
+    const t = { now: NOW, reads: 0, next: ["k1"] as string[] | Error };
+    const keys = keptKeys(async () => {
+      t.reads++;
+      const next = t.next;
+      if (next instanceof Error) throw next;
+      return next.map((kid) => ({ kty: "RSA", kid }) as JsonWebKey);
+    }, () => t.now);
+    const kids = async (kid: string) => (await keys(kid)).map((k) => (k as { kid?: string }).kid);
+    return { t, kids };
+  };
+
+  test("are read once for five minutes, by checks at once too, and read again at five minutes", async () => {
+    const { t, kids } = kept();
+    expect(await Promise.all([kids("k1"), kids("k1")])).toEqual([["k1"], ["k1"]]);
+    expect(t.reads).toBe(1);
+    t.next = ["k1", "k2"];
+    t.now = NOW + KEYS_KEPT_MS - 1;
+    expect([await kids("k1"), t.reads]).toEqual([["k1"], 1]);
+    t.now = NOW + KEYS_KEPT_MS;
+    expect([await kids("k1"), t.reads]).toEqual([["k1", "k2"], 2]);
+  });
+
+  test("lacking a token's kid answer as kept within 30 seconds of the read, and are read anew from then on", async () => {
+    const { t, kids } = kept();
+    await kids("k1");
+    t.next = ["k1", "k2"];
+    t.now = NOW + KEYS_AGAIN_MS - 1;
+    expect([await kids("k2"), await kids("made-up"), t.reads]).toEqual([["k1"], ["k1"], 1]);
+    t.now = NOW + KEYS_AGAIN_MS;
+    expect([await kids("k2"), t.reads]).toEqual([["k1", "k2"], 2]);
+    t.next = ["k3"];
+    expect([await kids("made-up"), await kids("k1"), t.reads]).toEqual([["k1", "k2"], ["k1", "k2"], 2]);
+  });
+
+  test("are not kept from a failed read: it throws, and the next check reads again", async () => {
+    const { t, kids } = kept();
+    t.next = new Error("certs down");
+    await expect(kids("k1")).rejects.toThrow("certs down");
+    t.next = ["k1"];
+    expect([await kids("k1"), t.reads]).toEqual([["k1"], 2]);
   });
 });
 
