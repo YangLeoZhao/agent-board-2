@@ -434,7 +434,9 @@ export interface Observation {
   // sees on a diff; `on_head`, GitHub reports every counted one on the head this reading's diff is of. No
   // fingerprint: which diff an approval is for is the ticket's record (`owner_reviews`), not GitHub's word (#180).
   owner_review: { state: "approved" | "partial"; id: string; present: string; on_head: boolean } | null;
-  ci: { sha: Sha; state: ObservedCiState; runs: number[] };
+  // `unclosed`: the required check runs that ended (a `conclusion` and a `completed_at` 5 minutes old) that GitHub
+  // still holds open, when CI waits for nothing else (server/github/ci.ts isUnclosed); absent when there is none.
+  ci: { sha: Sha; state: ObservedCiState; runs: number[]; unclosed?: number[] };
 }
 
 // A file a diff touches, and the new-side lines it adds (runner/job.ts changedLines).

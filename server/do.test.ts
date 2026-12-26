@@ -411,6 +411,40 @@ describe("the CI timeout", () => {
     expect(w.events("CiTimedOut")).toHaveLength(1);
   });
 
+  test("a check GitHub never closed is re-run once; then the timeout decides, counted from that re-run (#383)", async () => {
+    const [w, t] = await pending();
+    const ci = { sha: w.ticket(t).head_sha!, state: "pending" as const, runs: [1, 2], unclosed: [2] };
+    await w.send("PrObserved", w.sync(t, { ci }), "github");
+    expect(w.events("PrObserved").at(-1)!.actions).toEqual(["CIDone", "CiEnv"]);
+    await w.alarm(); // the re-run is sent now
+    expect(w.effect("RerunCi").map((e) => [e.payload, e.state])).toEqual([[{ ticket: t, sha: ci.sha, runs: [2] }, "done"]]);
+    const sent = w.clock.now();
+    const timeout = ENV.config.timers.ci_timeout_s * S;
+    w.clock.t = sent + timeout - 1;
+    await w.alarm(); // GitHub still holds it open: read again, and not re-run again
+    expect(w.events("CiTimedOut")).toEqual([]);
+    expect(w.effect("RerunCi")).toHaveLength(1);
+    w.clock.t = sent + timeout;
+    await w.alarm();
+    expect(w.events("CiTimedOut").map((e) => e.actions)).toEqual([["CIDone", "CiEnv"]]); // as any timeout: its own re-run
+    expect(w.effect("RerunCi").at(-1)!.payload).toEqual({ ticket: t, sha: ci.sha, runs: [2] });
+  });
+
+  test("every check unclosed, its re-run failing and the check closed as passed before it is sent: review, not parked (#383)", async () => {
+    const [w, t] = await pending();
+    const ci = { sha: w.ticket(t).head_sha!, state: "pending" as const, runs: [1], unclosed: [1] };
+    await w.send("PrObserved", w.sync(t, { ci }), "github");
+    expect(w.events("PrObserved").at(-1)!.actions).toEqual(["CIDone", "CiEnv"]);
+    w.sync(t, { ci: { sha: ci.sha, state: "pass", runs: [1] } }); // GitHub closes it under the same id
+    w.github.failures.rerunCi = 1000; // the re-run finds nothing to re-run
+    const timeout = ENV.config.timers.ci_timeout_s * S;
+    for (let i = 0; i < 10 && w.ticket(t).phase === "ci"; i++) {
+      w.clock.advance(timeout);
+      await w.alarm();
+    }
+    expect(w.ticket(t).phase).toBe("review");
+  });
+
   test("a rerun whose call is still out holds back the timeout of its head", async () => {
     const [w, t] = await pending();
     await w.send("PrObserved", w.sync(t, { ci: { sha: w.ticket(t).head_sha!, state: "fail", runs: [1] } }), "github"); // CiRetry: a rerun

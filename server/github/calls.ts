@@ -24,7 +24,7 @@ import type {
 } from "../../core/types.ts";
 import type { PostedReview } from "../store.ts";
 import { AppAuth, GitHubApiError, type GitHubResponse, type TokenScope } from "./auth.ts";
-import { PASS_CONCLUSIONS } from "./ci.ts";
+import { isUnclosed, PASS_CONCLUSIONS } from "./ci.ts";
 import { GitHubObserver, rerunFailedJobs } from "./observe.ts";
 
 export { parseDiffChangedLines };
@@ -72,7 +72,14 @@ interface GitHubCheckRunDetail {
   readonly head_sha?: string | null;
   readonly status?: string | null;
   readonly conclusion?: string | null;
+  readonly completed_at?: string | null;
   readonly check_suite?: { readonly id?: number } | null;
+  readonly app?: { readonly slug?: string | null } | null;
+}
+
+// A check run's (check suite, name) key: its re-runs share it.
+function checkRunKey(cr: GitHubCheckRunDetail): string {
+  return typeof cr.check_suite?.id === "number" ? `${cr.check_suite.id}:${cr.name}` : `:${cr.name}`;
 }
 
 interface GitHubWorkflowRunRow {
@@ -368,9 +375,13 @@ export class GitHubAdapter implements GitHubPort {
   async rerunCi(effect: EffectPayloads["RerunCi"]): Promise<void> {
     if (effect.runs.length === 0) return;
     const failedRuns: { name: string | null; suiteId: number }[] = [];
+    // Ended, but GitHub never closed them (ci.ts isUnclosed): `rerun-failed-jobs` would skip them, so each job is
+    // re-run by its id, which is its check run's (#383).
+    const unclosed: GitHubCheckRunDetail[] = [];
+    const now = this.reviewerAuth.clock.now();
     let running = 0;
     let statusIds: Set<number> | null = null;
-    for (const runId of effect.runs) {
+    for (const runId of new Set(effect.runs)) {
       const path = this.repoPath(`/check-runs/${runId}`);
       const res = await this.reviewerAuth.request<GitHubCheckRunDetail>("GET", path);
       if (res.status === 404) {
@@ -389,6 +400,10 @@ export class GitHubAdapter implements GitHubPort {
       if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
       const detail = res.body;
       if (detail?.head_sha !== effect.sha) continue;
+      if (typeof detail.id === "number" && typeof detail.name === "string" && isUnclosed(detail, now)) {
+        unclosed.push(detail);
+        continue;
+      }
       if (detail.status === "queued" || detail.status === "in_progress") {
         running++;
         continue;
@@ -404,7 +419,7 @@ export class GitHubAdapter implements GitHubPort {
         failedRuns.push({ name, suiteId: detail.check_suite.id });
       }
     }
-    if (failedRuns.length === 0) {
+    if (failedRuns.length === 0 && unclosed.length === 0) {
       if (running > 0) return;
       throw new Error(`rerunCi: no qualifying failed check run for ${effect.sha}`);
     }
@@ -414,18 +429,29 @@ export class GitHubAdapter implements GitHubPort {
     // (check_suite_id, name) on `effect.sha` so a same-name check in another workflow
     // cannot suppress retrying the failed suite.
     const latestByKey = new Map<string, GitHubCheckRunDetail>();
-    if (failedRuns.some((r) => r.name !== null)) {
+    if (unclosed.length > 0 || failedRuns.some((r) => r.name !== null)) {
       const shaCheckRuns = await this.reviewerAuth.paginate<GitHubCheckRunDetail>(
         this.repoPath(`/commits/${encodeURIComponent(effect.sha)}/check-runs?per_page=100`),
         (b) => ((b as { check_runs?: readonly GitHubCheckRunDetail[] })?.check_runs ?? []),
       );
       for (const cr of shaCheckRuns) {
         if (typeof cr.name !== "string" || typeof cr.id !== "number") continue;
-        const suiteKey = typeof cr.check_suite?.id === "number" ? `${cr.check_suite.id}:${cr.name}` : `:${cr.name}`;
+        const suiteKey = checkRunKey(cr);
         const prev = latestByKey.get(suiteKey);
         if (prev === undefined || cr.id > (prev.id ?? -1)) latestByKey.set(suiteKey, cr);
       }
     }
+
+    // A newer run of the same check is the re-run already: it is re-run only if it is unclosed too. The latest run,
+    // read after the detail, may be the same run, closed since: then it is not re-run.
+    for (const d of unclosed) {
+      const latest = latestByKey.get(checkRunKey(d)) ?? d;
+      if (isUnclosed(latest, now)) {
+        await this.reviewerAuth.call("POST", this.repoPath(`/actions/jobs/${latest.id}/rerun`), undefined, [201]);
+      }
+      running++;
+    }
+    if (failedRuns.length === 0) return;
 
     const suiteIds = new Set<number>();
     for (const r of failedRuns) {

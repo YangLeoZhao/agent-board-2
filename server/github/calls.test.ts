@@ -56,7 +56,13 @@ class MockGitHubHttp {
   ];
   compareDiff = "";
   checkSuiteId = 700;
-  commitCheckRuns: { id: number; name: string; status: string; conclusion: string | null; check_suite?: { id: number } }[] = [
+  jobRerunStatus = 201;
+  // Check runs by id, read before the fixed ones below.
+  checkRunDetails: Record<number, object> = {};
+  commitCheckRuns: {
+    id: number; name: string; status: string; conclusion: string | null; check_suite?: { id: number };
+    completed_at?: string; app?: { slug: string };
+  }[] = [
     { id: 1, name: "ci", status: "completed", conclusion: "success", check_suite: { id: 700 } },
   ];
   workflowRuns: { id: number; check_suite_id: number; status?: string }[] = [
@@ -224,6 +230,8 @@ class MockGitHubHttp {
 
     if (req.method === "GET" && url.startsWith("/repos/o/r/check-runs/")) {
       const id = Number(url.split("/").pop());
+      const detail = this.checkRunDetails[id];
+      if (detail !== undefined) return send(200, detail);
       if (id === 999) return send(404, { message: "Not Found (commit status id)" });
       if (id === 998) return send(404, { message: "Not Found (unknown / permission error)" });
       if (id === 12) return send(200, { id, name: "lint", head_sha: HEAD_SHA, status: "completed", conclusion: "success", check_suite: { id: 701 } });
@@ -249,6 +257,9 @@ class MockGitHubHttp {
         return send(200, { workflow_runs: [{ id: 900, check_suite_id: this.checkSuiteId, status: "completed" }] });
       }
       return send(200, { workflow_runs: this.workflowRuns });
+    }
+    if (req.method === "POST" && /^\/repos\/o\/r\/actions\/jobs\/\d+\/rerun$/.test(url)) {
+      return send(this.jobRerunStatus, {});
     }
     if (req.method === "POST" && url.endsWith("/rerun-failed-jobs")) {
       return send(this.rerunStatus, {});
@@ -649,6 +660,74 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     const reruns = mock.requests.filter((r) => r.method === "POST" && r.url.endsWith("/rerun-failed-jobs"));
     expect(reruns).toHaveLength(1);
     expect(reruns[0]!.url).toBe("/repos/o/r/actions/runs/900/rerun-failed-jobs");
+  });
+
+  describe("rerunCi on a check that ended and that GitHub never closed (#383)", () => {
+    // The adapter's clock is 2030-01-01T00:00:00Z: this run ended five minutes before it.
+    const stuck = (id: number, completed_at = "2029-12-31T23:55:00Z") => ({
+      id, name: "conformance", head_sha: HEAD_SHA, status: "in_progress", conclusion: "success",
+      completed_at, check_suite: { id: 700 }, app: { slug: "github-actions" },
+    });
+    const posts = (m: MockGitHubHttp) => m.requests.filter((r) => r.method === "POST" && r.url.includes("/rerun"));
+
+    test("re-runs that job by its id, once, and no workflow run", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30) };
+      mock.commitCheckRuns = [stuck(30)];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+      expect(posts(mock).map((r) => r.url)).toEqual(["/repos/o/r/actions/jobs/30/rerun"]);
+      expect(posts(mock)[0]!.auth).toBe("Bearer ghs_reviewer_token");
+    });
+
+    test("re-runs none when a newer run of that check exists, unless it is unclosed too", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30) };
+      mock.commitCheckRuns = [stuck(30), { id: 31, name: "conformance", status: "in_progress", conclusion: null, check_suite: { id: 700 } }];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+      mock.commitCheckRuns = [stuck(30), { ...stuck(31), completed_at: "2029-12-31T23:59:00Z" }]; // ended, not yet unclosed
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+      mock.commitCheckRuns = [stuck(30), { id: 31, name: "conformance", status: "completed", conclusion: "success", check_suite: { id: 700 } }];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+      expect(posts(mock)).toEqual([]);
+      mock.commitCheckRuns = [stuck(30), stuck(31)];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+      expect(posts(mock).map((r) => r.url)).toEqual(["/repos/o/r/actions/jobs/31/rerun"]);
+    });
+
+    test("re-runs none when the latest reading is the same run, closed since the detail was read", async () => {
+      for (const conclusion of ["success", "failure"]) {
+        const { adapter, mock } = await setup();
+        mock.checkRunDetails = { 30: stuck(30) };
+        mock.commitCheckRuns = [{ ...stuck(30), status: "completed", conclusion }];
+        await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+        expect(posts(mock)).toEqual([]);
+        await mock.stop();
+      }
+    });
+
+    test("re-runs a run given twice once", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30) };
+      mock.commitCheckRuns = [stuck(30)];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30, 30] })).resolves.toBeUndefined();
+      expect(posts(mock).map((r) => r.url)).toEqual(["/repos/o/r/actions/jobs/30/rerun"]);
+    });
+
+    test("is a run still going 1 ms before five minutes, and one with no conclusion is never re-run", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30, "2029-12-31T23:55:00.001Z"), 32: { ...stuck(32, "2029-12-31T00:00:00Z"), conclusion: null } };
+      mock.commitCheckRuns = [stuck(30), stuck(32)];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30, 32] })).resolves.toBeUndefined();
+      expect(posts(mock)).toEqual([]);
+    });
+
+    test("rejects when GitHub refuses the re-run", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30) };
+      mock.commitCheckRuns = [stuck(30)];
+      mock.jobRerunStatus = 403;
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).rejects.toThrow(/403/);
+    });
   });
 
   test("rerunCi reruns the failed workflow while another workflow on the commit is still running", async () => {

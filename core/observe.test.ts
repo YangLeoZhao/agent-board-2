@@ -1,4 +1,4 @@
-// The seven rules of core/observe.ts, one at a time, on a ticket in `ci` with an open PR.
+// The eight rules of core/observe.ts, one at a time, on a ticket in `ci` with an open PR.
 import { describe, expect, test } from "vitest";
 import { actionsFromReading, ownerSeen, ownerTakes, sameRuns } from "./observe.ts";
 import { Run, fp, reading, sha } from "./test/fixture.ts";
@@ -127,6 +127,24 @@ describe("actionsFromReading", () => {
     expect(on({ ...t, ci: "pass" }, { ...o, ci })).toEqual([]); // not waiting for CI
   });
 
+  test("8: a check GitHub never closed, when CI waits for nothing else, is a CI error once a head (#383)", () => {
+    const { t, o } = inCi();
+    const ci = { sha: sha("abc"), state: "pending" as const, runs: [1, 2], unclosed: [2] };
+    const error = [{ action: "CIDone", result: "error", runs: [2] }];
+    expect(on(t, { ...o, ci })).toEqual(error); // the unclosed runs alone
+    expect(on({ ...t, phase: "review" }, { ...o, ci })).toEqual([]); // not in ci
+    expect(on({ ...t, ci: "error" }, { ...o, ci })).toEqual([]); // not waiting for CI
+    expect(on({ ...t, ci_seen: [1] }, { ...o, ci })).toEqual([]); // a result on this head already
+    expect(on({ ...t, env_used: t.max_env }, { ...o, ci })).toEqual([]); // no environment retry left
+    expect(on(t, { ...o, ci: { ...ci, sha: sha("old") } })).toEqual([]); // another head
+    expect(on(t, { ...o, ci: { ...ci, state: "pass" } })).toEqual([{ action: "CIDone", result: "pass", runs: [1, 2] }]); // rule 7's
+    const { unclosed: _, ...waiting } = ci;
+    expect(on(t, { ...o, ci: waiting })).toEqual([]); // none unclosed, or CI waits for something else
+    expect(on({ ...t, env_used: t.max_env - 1 }, { ...o, ci })).toEqual(error);
+    const all = { sha: sha("abc"), state: "pending" as const, runs: [2], unclosed: [2] };
+    expect(on(t, { ...o, ci: all })).toEqual([{ action: "CIDone", result: "error", runs: [2, 2] }]); // every run: one twice
+  });
+
   test("the rules come in their fixed order", () => {
     const { t, o } = inCi();
     const lane = { ...t, owner_lane: true, owner_ok: true };
@@ -150,5 +168,34 @@ describe("step applies the rules in order, each on the row the rules before it l
     const r = run.send("PrObserved", run.read(t.id, { head_sha: h, diff_fp: fp("theirs"), ci: { sha: h, state: "pass", runs: [4] } }));
     expect(r.actions).toEqual(["OtherPush", "CIDone", "CiPass"]);
     expect(run.ticket(t.id)).toMatchObject({ head_sha: h, ci_seen: [4], phase: "review" });
+  });
+});
+
+describe("an unclosed check through step (#383)", () => {
+  test("one re-run of that run alone, nothing on a second sighting, and a late pass taken", () => {
+    const { run, t } = inCi();
+    const ci = { sha: sha("abc"), state: "pending" as const, runs: [1, 2], unclosed: [2] };
+    const first = run.send("PrObserved", run.read(t.id, { ci }));
+    expect(first.actions).toEqual(["CIDone", "CiEnv"]);
+    expect(first.effects.filter((e) => e.kind === "RerunCi").map((e) => e.payload)).toEqual([{ ticket: t.id, sha: sha("abc"), runs: [2] }]);
+    expect(run.ticket(t.id)).toMatchObject({ ci: "pending", ci_seen: [2], env_used: t.env_used + 1 });
+
+    const again = run.send("PrObserved", run.read(t.id, { ci }));
+    expect(again.actions).toEqual([]);
+    expect(again.effects.filter((e) => e.kind === "RerunCi")).toEqual([]);
+
+    const late = run.send("PrObserved", run.read(t.id, { ci: { sha: sha("abc"), state: "pass", runs: [1, 2] } }));
+    expect(late.actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(t.id)).toMatchObject({ ci_seen: [1, 2], phase: "review" });
+  });
+
+  test.each([[[2]], [[1, 2, 3]]])("every run %j unclosed: nothing on a second sighting, and the same runs, closed, are a pass", (runs) => {
+    const { run, t } = inCi();
+    const ci = { sha: sha("abc"), state: "pending" as const, runs, unclosed: runs };
+    expect(run.send("PrObserved", run.read(t.id, { ci })).actions).toEqual(["CIDone", "CiEnv"]);
+    expect(run.send("PrObserved", run.read(t.id, { ci })).actions).toEqual([]);
+    const late = run.send("PrObserved", run.read(t.id, { ci: { sha: sha("abc"), state: "pass", runs } }));
+    expect(late.actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(t.id)).toMatchObject({ phase: "review" });
   });
 });

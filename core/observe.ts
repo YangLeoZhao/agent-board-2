@@ -1,4 +1,4 @@
-// From a reading of GitHub to spec actions: the seven ordered rules. This is the
+// From a reading of GitHub to spec actions: the eight ordered rules. This is the
 // one layer with no spec behind it, so it stays small and pure.
 //
 // `step` applies the rules one at a time, each on the row as the rules before
@@ -94,6 +94,19 @@ export const RULES: readonly Rule[] = [
   (t, o) =>
     t.ci === "pending" && o.ci.sha === t.head_sha && o.ci.state !== "pending" && !sameRuns(o.ci.runs, t.ci_seen)
       ? { action: "CIDone", result: o.ci.state, runs: o.ci.runs }
+      : null,
+  // 8. A required check ended but GitHub never closed it, and CI waits for nothing else (#383): a CI error, once a
+  // head, before any other result on it. It consumes only the unclosed runs, so a late pass is still read. When
+  // every run is unclosed, the first is given twice: sameRuns compares lengths, so the same runs, once closed, are
+  // a new result for rule 7.
+  (t, o) =>
+    t.phase === "ci" && t.ci === "pending" && t.ci_seen === null && t.env_used < t.max_env &&
+    o.ci.sha === t.head_sha && o.ci.state === "pending" && o.ci.unclosed !== undefined
+      ? {
+          action: "CIDone",
+          result: "error",
+          runs: o.ci.unclosed.length === o.ci.runs.length ? [...o.ci.unclosed, o.ci.unclosed[0]!] : o.ci.unclosed,
+        }
       : null,
 ];
 
