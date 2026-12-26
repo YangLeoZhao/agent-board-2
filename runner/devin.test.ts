@@ -203,6 +203,18 @@ for (const [name, step] of [["an error", { status: "error", detail: "error" }], 
   });
 }
 
+for (const status of [401, 402, 403]) {
+  test(`a session read answered ${status}: the account's failure, the adapter limited`, { timeout: T }, async () => {
+    const s = await stand([{ detail: "working" }]);
+    s.devin.glitches = [{ status, body: JSON.stringify({ title: "refused", status }) }];
+    s.w.grant("build", {});
+    await run(s);
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: "account" });
+    expect(s.w.log).toContain("runner: the model account failed its probe: limited");
+    keyKept(s);
+  });
+}
+
 test("the wall time passes: the session is ended, a failed model step, timed out", { timeout: T }, async () => {
   const s = await stand([{ detail: "working" }]);
   s.w.grant("build", {}, { wall_s: 1 });
@@ -284,6 +296,25 @@ test("the API key never leaves: in his note it is a leak, and the note is not se
 test("the API key in a pushed file is a leak: nothing reaches the ticket's branch", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: { "src/b.ts": `const k = "${KEY}";\n` } }]);
   s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  keyKept(s);
+});
+
+test("the API key written into a file that was there before is a leak", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/a.ts": `line 1\nconst k = "${KEY}";\n` } }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  keyKept(s);
+});
+
+test("the API key in a file whose mode alone changed is a leak", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: "mode" }]);
+  const main_sha = s.w.commit("main", { "src/a.ts": `const k = "${KEY}";\n` });
+  s.w.grant("build", {}, { main_sha });
   await run(s);
   expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
   expect(s.w.head(BRANCH)).toBeNull();
