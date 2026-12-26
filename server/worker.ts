@@ -57,7 +57,7 @@ export function worker<E extends { FACTORY: Namespace }>(
 
     // A database newer than the code answers GET /factory/recovery alone: everything else, /healthz too, is a 503.
     private route(req: Request, path: string): Promise<Response> {
-      const refused = onlyRecovery(this.factory.tooNew, path);
+      const refused = onlyRecovery(this.factory.tooNew, req.method, path);
       if (refused !== null) return Promise.resolve(refused);
       if (path === "/github/webhook") return this.webhook(req);
       if (path.startsWith("/doctor/") || path.startsWith("/checker/")) return this.door.handle(req);

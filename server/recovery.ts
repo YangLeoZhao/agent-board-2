@@ -26,9 +26,9 @@ export interface RecoveryStatus {
 export const tooNewText = (database: number, code: number): string =>
   `the database is at migration ${database}, newer than this code's ${code}: only GET ${RECOVERY} answers`;
 
-// The 503 for any path but the recovery read while the database is too new, or null.
-export const onlyRecovery = (tooNew: string | null, path: string): Response | null =>
-  tooNew === null || path === RECOVERY ? null : json(503, { error: tooNew });
+// The 503 for any request but the recovery read, GET alone, while the database is too new, or null.
+export const onlyRecovery = (tooNew: string | null, method: string, path: string): Response | null =>
+  tooNew === null || (method === "GET" && path === RECOVERY) ? null : json(503, { error: tooNew });
 
 // `migration`: the code's last. With no `seq`, of the log's end.
 export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq): RecoveryStatus {

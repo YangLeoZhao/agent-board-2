@@ -176,6 +176,7 @@ describe("in workerd", () => {
         ["POST", "/runner/lease", { authorization: "Bearer runner-1-test-credential", "content-type": "application/json" }],
         ["GET", "/doctor/parked", { authorization: "Bearer runner-1-test-credential" }],
         ["POST", "/github/webhook", { "x-github-event": "ping", "content-type": "application/json" }],
+        ["POST", RECOVERY, { ...BEARER, "content-type": "application/json" }],
       ] as const;
       for (const [method, path, headers] of refused) {
         expect([path, await send(method, path, headers, method === "POST" ? "{}" : undefined)]).toEqual([path, { status: 503, body: { error: TOO_NEW } }]);
