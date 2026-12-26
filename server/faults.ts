@@ -33,7 +33,7 @@ export interface Tables {
   readonly effects: readonly EffectRow[];
   readonly ts: (seq: Seq) => Ts; // when an event happened
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
-  readonly resumed: (after: Seq) => Ts | null; // when the factory was last resumed, or a runner unpaused, after this event, if it was
+  readonly resumed: (after: Seq, runners: readonly RunnerId[]) => Ts | null; // when the factory was last resumed, or one of these runners unpaused, after this event, if it was
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
   // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
@@ -108,6 +108,8 @@ const paused = (j: JobRow, t: TicketRow, v: Tables): boolean => {
   const able = v.runners.filter((r) => r.enabled && mayTake(r, j, t));
   return able.length > 0 && able.every((r) => r.paused_since !== null);
 };
+// The ticket's queued jobs (`jobs` holds the queued ones; the filter says so).
+const queuedJobs = (t: TicketRow, v: Tables): JobRow[] => v.jobs.filter((j) => j.ticket_id === t.id && j.state === "queued");
 
 // When the ticket last moved: its last event, or a later one filed under another ticket that changed its phase or
 // made its queued job (SeatsSet, Resumed, the merge slot let go).
@@ -118,11 +120,13 @@ const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts
 };
 
 // Whether the ticket has stood still for `ms` while the factory ran. A halted factory moves nothing, so the wait starts
-// again at the resume; so it does when a runner is unpaused, as a paused runner's job is not stuck (T283). The resume
-// is looked for only when the last move is old enough.
+// again at the resume; so it does when a runner that may take the ticket's queued job is unpaused, as a paused runner's
+// job is not stuck (T283). Another runner's unpause, or any pause, does not (T298). The resume is looked for only when
+// the last move is old enough.
 const stoodStill = (t: TicketRow, v: Tables, now: Ts, ms: number): boolean => {
   const last = lastMove(t, v);
-  return now - last.ts >= ms && now - (v.resumed(last.seq) ?? last.ts) >= ms;
+  const able = () => v.runners.filter((r) => queuedJobs(t, v).some((j) => mayTake(r, j, t))).map((r) => r.id);
+  return now - last.ts >= ms && now - (v.resumed(last.seq, able()) ?? last.ts) >= ms;
 };
 
 // Spec `Busy`: the phases the factory moves on its own.
@@ -302,19 +306,20 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // A ticket whose job waits in line while a runner that may take it holds another lease is not stuck:
   // its queue is moving (T86). A runner of another lane does not count (#337). Nor is one in review for
   // seats outside alone: it waits for their reviewer, of whom `no-review` speaks (T206). Nor is one whose job only
-  // paused runners may take: it waits for the owner, who paused them (T283).
+  // paused runners may take: it waits for the owner, who paused them (T283); an open alarm ends then, as `no-runner`'s
+  // does, and comes back an hour after the unpause. A paused runner's lease is no moving queue: it takes nothing after (T298).
   stuck: {
     raise: (v, now, timers) =>
       v.factory.halted
         ? []
         : v.tickets
             .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && stoodStill(t, v, now, timers.stuck_s * 1000))
-            .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
-              (paused(j, t, v) || v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t)))))
+            .filter((t) => !queuedJobs(t, v).some((j) =>
+              paused(j, t, v) || v.runners.some((r) => v.holders.includes(r.id) && r.paused_since === null && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;
-      return lastMove(t, v).seq > f.raised_seq;
+      return lastMove(t, v).seq > f.raised_seq || queuedJobs(t, v).some((j) => paused(j, t, v));
     },
   },
   // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
