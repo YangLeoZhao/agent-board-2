@@ -361,7 +361,7 @@ test("reviews: the review jobs of the last 24 hours, newest first, each with its
   const r = await day(w);
   const review = (x: typeof a, answers: DayReview["answers"]) => ({
     job: x.job, ticket: x.t, title: `t${x.t}`, pr: 50 + x.t, since: madeAt(w, x.job), gone: null, answers,
-    seats: [{ seat: "claude", state: "waiting", since: madeAt(w, x.job), at: null }],
+    seats: [{ seat: "claude", state: "waiting", since: madeAt(w, x.job), at: null, runner: null }],
   });
   expect(r.reviews).toStrictEqual([
     review(b, []),
@@ -460,8 +460,9 @@ test("two seats: the outside approval comes while the factory's review runs; its
   const x = await bothSeats();
   const start = at(x.w, x.t, "LeaseGranted");
   const since = madeAt(x.w, x.own);
-  const live = [{ seat: "claude", state: "running", since, at: null }, { seat: "instinct", state: "waiting", since, at: null }];
+  const live = [{ seat: "claude", state: "running", since, at: null, runner: null }, { seat: "instinct", state: "waiting", since, at: null, runner: null }];
   expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, since, gone: null, answers: [], seats: live }]);
+  expect((await day(x.w)).reviewers).toStrictEqual([{ id: x.key, name: "instinct", enabled: true, asked_at: null }]);
   const answered = await answer(x, "approve");
   expect(await reviews(x)).toEqual([[x.own, start, null, "running"]]);
   await x.w.review(x.t);
@@ -469,7 +470,7 @@ test("two seats: the outside approval comes while the factory's review runs; its
   expect((await day(x.w)).jobs.map((j) => j.job)).not.toContain(x.outside);
   const ended = at(x.w, x.t, "JobReported");
   expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, answers: [], seats: [
-    { seat: "claude", state: "approve", since, at: ended }, { seat: "instinct", state: "approve", since, at: answered },
+    { seat: "claude", state: "approve", since, at: ended, runner: 1 }, { seat: "instinct", state: "approve", since, at: answered, runner: x.key },
   ] }]);
 });
 
@@ -483,7 +484,7 @@ test("two seats: the factory's own changes, which call the outside job off, end 
   expect(await reviews(x)).toEqual([[x.own, start, report.ts, "ok"]]);
   const since = madeAt(x.w, x.own);
   expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, seats: [
-    { seat: "claude", state: "changes", since, at: report.ts }, { seat: "instinct", state: "called-off", since, at: report.ts },
+    { seat: "claude", state: "changes", since, at: report.ts, runner: 1 }, { seat: "instinct", state: "called-off", since, at: report.ts, runner: null },
   ] }]);
 });
 
@@ -494,6 +495,7 @@ test("two seats: an outside changes stops the running entry at its event, and ma
   expect(x.w.state.jobs[x.own]!.park_reason).toBe("cancelled");
   expect(await reviews(x)).toEqual([[x.own, start, answered, "stopped"]]);
   const r = await day(x.w);
+  expect(r.reviews[0]!.seats).toMatchObject([{ seat: "claude", state: "called-off", runner: null }, { seat: "instinct", state: "changes", runner: x.key }]);
   expect(r.jobs.map((j) => j.job)).not.toContain(x.outside);
   expect(r.runners.find((u) => u.id === x.key)).toMatchObject({ reviews: 0, review_ms: 0, failed: 0 });
 });
@@ -506,7 +508,7 @@ test("a failed review shows its own settling event, not a verdict", async () => 
     result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true },
   }, `runner:${j.runner_id}`)).rejected).toBeNull();
   expect((await day(x.w)).reviews[0]!.seats[0]).toEqual({
-    seat: "claude", state: "failed", since: madeAt(x.w, x.own), at: at(x.w, x.t, "JobReported"),
+    seat: "claude", state: "failed", since: madeAt(x.w, x.own), at: at(x.w, x.t, "JobReported"), runner: null,
   });
 });
 
