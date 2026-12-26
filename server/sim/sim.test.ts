@@ -30,7 +30,7 @@ describe("simulation harness", () => {
     const a = await runSeed(42);
     const b = await runSeed(42);
     expect(b).toEqual(a);
-  }, 60_000);
+  }, 30_000);
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
     const r1 = new Rng(12345);
