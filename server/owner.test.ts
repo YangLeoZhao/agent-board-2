@@ -60,7 +60,7 @@ describe("who may send a command or read", () => {
     ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"], ["GET", "/metrics"], ["GET", "/day"], ["GET", "/proposals"], ["POST", "/factory/door"],
     ["POST", "/tickets"], ["PUT", "/tickets/1"], ["POST", "/tickets/1/approve"], ["POST", "/tickets/1/stop"],
     ["POST", "/tickets/1/archive"], ["POST", "/factory/halt"], ["POST", "/factory/resume"], ["POST", "/faults/1/ack"],
-    ["POST", "/runners"], ["DELETE", "/runners/1"], ["POST", "/factory/seats"], ["GET", "/nowhere"], ["POST", "/nowhere"],
+    ["POST", "/runners"], ["DELETE", "/runners/1"], ["PUT", "/runners/1"], ["POST", "/factory/seats"], ["GET", "/nowhere"], ["POST", "/nowhere"],
   ];
   const strangers: [string, Record<string, string>][] = [
     ["no credential", {}],
@@ -307,6 +307,90 @@ describe("commands that are taken", () => {
       expect((await call(w, "POST", "/runners", { body })).body).toMatchObject({ rejected: "invalid", why: null });
     }
     expect(Object.keys(w.state.runners)).toEqual(["1"]);
+  });
+});
+
+describe("PUT /runners/:id-or-name", () => {
+  const put = (w: World, target: string, c: Call) => call(w, "PUT", `/runners/${target}`, c);
+  const register = (w: World, name: string, digit: string, can?: string[]) =>
+    call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64), can } });
+
+  test.each(["1", "r1"])("pauses and unpauses %s, and both reads show since when", async (target) => {
+    const w = await world();
+    for (const paused of [true, false]) {
+      w.clock.advance(1_000);
+      const result = await put(w, target, { body: { paused } });
+      const e = lastEvent(w);
+      expect(result).toEqual({ status: 200, body: { seq: e.seq } });
+      expect(e).toMatchObject({ kind: "PauseSet", actor: "owner:cli", payload: { runner: 1, paused } });
+      for (const path of ["/factory", "/day"]) {
+        const read = await call(w, "GET", path);
+        expect(read.status).toBe(200);
+        expect(read.body.runners).toMatchObject([{ id: 1, paused_since: paused ? e.ts : null }]);
+      }
+    }
+  });
+
+  test("decodes names with spaces and slashes, but an id wins over the same name", async () => {
+    const w = await world();
+    expect(await register(w, "the mac/2", "a")).toMatchObject({ status: 200, body: { runner: 2 } });
+    expect(await register(w, "1", "b")).toMatchObject({ status: 200, body: { runner: 3 } });
+    const body = { paused: true };
+    expect((await put(w, "the%20mac%2F2", { body })).status).toBe(200);
+    expect(lastEvent(w).payload).toEqual({ runner: 2, paused: true });
+    expect((await put(w, "1", { body })).status).toBe(200);
+    expect(lastEvent(w).payload).toEqual({ runner: 1, paused: true });
+    expect(w.state.runners[3]!.paused_since).toBeNull();
+    expect((await call(w, "DELETE", "/runners/the%20mac%2F2")).status).toBe(404);
+    expect(w.state.runners[2]!.enabled).toBe(true);
+  });
+
+  test("refuses a runner already in the requested state or whose key takes no job", async () => {
+    const w = await world();
+    expect((await put(w, "1", { body: { paused: true } })).status).toBe(200);
+    const since = w.state.runners[1]!.paused_since;
+    w.clock.advance(1_000);
+    expect(await put(w, "1", { body: { paused: true } })).toEqual({
+      status: 409, body: { seq: lastEvent(w).seq, rejected: "not-enabled", why: "already" },
+    });
+    expect(w.state.runners[1]!.paused_since).toBe(since);
+    for (const [can, digit] of [["propose", "a"], ["check", "b"], ["review:instinct", "c"]] as const) {
+      expect((await register(w, can, digit, [can])).status).toBe(200);
+      expect(await put(w, can, { body: { paused: true } })).toEqual({
+        status: 409, body: { seq: lastEvent(w).seq, rejected: "invalid", why: "no-jobs" },
+      });
+    }
+  });
+
+  test("rejects missing runners, malformed bodies and missing keys without recording an event", async () => {
+    const w = await world();
+    const before = w.state.runners;
+    const events = w.events().length;
+    for (const target of ["9", "nobody", "%zz", "0"]) {
+      expect((await put(w, target, { body: { paused: true } })).status).toBe(404);
+    }
+    for (const body of [{}, "yes", null, { paused: "yes" }, { paused: null }, { paused: true, extra: true }]) {
+      expect((await put(w, "1", { raw: JSON.stringify(body) })).status).toBe(400);
+    }
+    expect((await put(w, "1", { body: { paused: true }, key: null })).status).toBe(400);
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.runners).toEqual(before);
+  });
+
+  test("a used key replays the first answer by id or name, not for another runner or pause value", async () => {
+    const w = await world();
+    expect((await register(w, "mac-2", "a")).status).toBe(200);
+    const c = { key: "pause", body: { paused: true } };
+    const first = await put(w, "1", c);
+    expect(first).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    const events = w.events().length;
+    expect(await put(w, "1", c)).toEqual(first);
+    expect(await put(w, "r1", c)).toEqual(first);
+    expect(await put(w, "mac-2", c)).toEqual(KEY_USED);
+    expect(await put(w, "1", { ...c, body: { paused: false } })).toEqual(KEY_USED);
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.runners[1]!.paused_since).toBe(lastEvent(w).ts);
+    expect(w.state.runners[2]!.paused_since).toBeNull();
   });
 });
 

@@ -264,7 +264,7 @@ test("each runner's day: the jobs that ended, the busy time inside the window, a
   const r = await day(w);
   expect(r.window).toEqual({ from, to: now });
   const span = (t: TicketId) => at(w, t, "JobReported") - at(w, t, "LeaseGranted");
-  const card = { can: ["build:factory", "review"], enabled: true, limited: false, reviews: 0 };
+  const card = { can: ["build:factory", "review"], enabled: true, limited: false, paused_since: null, reviews: 0 };
   expect(r.runners).toEqual([
     { ...card, id: 1, name: "r1", last_seen_at: now - 5_000, online: true, since: from, builds: 1, failed: 0, build_ms: 300_000, review_ms: 0 },
     {
