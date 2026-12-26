@@ -110,13 +110,27 @@ function formatFindingsComment(job: JobId, review: PostedReview | null): string 
     return `${header}\n\nChanges requested.`;
   }
   if (outside) {
-    return `${header}\n\n${findings.map((f) => fenced(`${f.line === null ? f.path : `${f.path}:${f.line}`}\n${f.text}`)).join("\n\n")}`;
+    return fitted(header, findings.map((f) => fenced(`${f.line === null ? f.path : `${f.path}:${f.line}`}\n${f.text}`)), "\n\n");
   }
   const bullets = findings.map((f) => {
     const loc = f.line === null ? `\`${f.path}\`` : `\`${f.path}:${f.line}\``;
     return `- ${loc}: ${f.text}`;
   });
-  return `${header}\n\n${bullets.join("\n")}`;
+  return fitted(header, bullets, "\n");
+}
+
+export const COMMENT_MAX = 60_000; // GitHub refuses a comment over 65,536 characters
+
+// Whole parts only: a cut one could leave a fence open.
+function fitted(header: string, parts: readonly string[], gap: string): string {
+  let body = `${header}\n\n`;
+  let shown = 0;
+  for (const p of parts) {
+    if (body.length + p.length + gap.length > COMMENT_MAX) break;
+    body += (shown++ === 0 ? "" : gap) + p;
+  }
+  const left = parts.length - shown;
+  return left === 0 ? body : `${body}${shown === 0 ? "" : "\n\n"}${left} of ${parts.length} findings are not shown: this comment would be too long.`;
 }
 
 function commitStatusState(phase: Phase): "pending" | "success" | "failure" | "error" {

@@ -6,7 +6,7 @@ import type { JobId, Phase, Sha } from "../../core/types.ts";
 import { changedLines as runnerChangedLines } from "../../runner/job.ts";
 import type { PostedReview } from "../store.ts";
 import { AppAuth } from "./auth.ts";
-import { GitHubAdapter, parseDiffChangedLines, reviewJobMarker, tokenScopeForJob } from "./calls.ts";
+import { COMMENT_MAX, GitHubAdapter, parseDiffChangedLines, reviewJobMarker, tokenScopeForJob } from "./calls.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -790,6 +790,28 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
         "one ` two ``",
         "``````",
       ].join("\n"));
+    });
+
+    // 40 findings of 1,990 characters, each opening a fence: far over GitHub's limit together.
+    const many = Array.from({ length: 40 }, (_, i) => ({ path: `src/f${i}.ts`, line: i + 1, text: `${B3}${String(i).padStart(2, "0")}`.padEnd(1_990, "x") }));
+
+    test.each([
+      ["the factory's own reviewer", "claude", "\n"],
+      ["an outside seat", "instinct", "\n\n"],
+    ] as const)("a long review by %s is cut after the last whole finding that fits, and says how many are left out", async (_, seat, gap) => {
+      const body = await posted({ seat, findings: many });
+      expect(body.length).toBeLessThanOrEqual(COMMENT_MAX + 200);
+      const full = await posted({ seat, findings: many.slice(0, 2) });
+      expect(body.startsWith(`${full}${gap}`)).toBe(true);
+      const shown = many.filter((f) => body.includes(f.text)).length;
+      expect(shown).toBeGreaterThan(2);
+      expect(many.slice(0, shown).every((f) => body.includes(f.text))).toBe(true);
+      expect(body.endsWith(`\n\n${40 - shown} of 40 findings are not shown: this comment would be too long.`)).toBe(true);
+      if (seat === "instinct") {
+        const fences = body.split("\n").filter((l) => /^`{3,}$/.test(l));
+        expect(fences.length).toBe(2 * shown);
+        for (let i = 0; i < fences.length; i += 2) expect(fences[i + 1]).toBe(fences[i]);
+      }
     });
 
     test("with no finding, or none stored, the comment asks for changes, under the seat's name", async () => {

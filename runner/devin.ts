@@ -21,8 +21,9 @@ import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, Revie
 import { holdsToken, LEAKED } from "./account.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
-import { ciLogsText, commitMessage, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
+import { ciLogsText, commitMessage, END_MS, firstLine, isWorkflowPushRefusal, JOB_TEARDOWN_MS, keepBuild, LeaseLost, MARKERS_NOTE, START_MS, stepReason, timeOver } from "./job.ts";
 import { sleep } from "./main.ts";
+import { within } from "./timers.ts";
 
 // ---------------------------------------------------------------- the API (docs.devin.ai, v3)
 
@@ -228,6 +229,9 @@ export interface DevinJobDeps {
   signal: AbortSignal;
   log: (line: string) => void;
   pollMs?: number;
+  startMs?: number;
+  endMs?: number;
+  teardownMs?: number;
 }
 
 export const POLL_MS = 20_000;
@@ -263,6 +267,7 @@ class Failed extends Error {
 }
 
 export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | ReviewResult> {
+  const startedAt = performance.now();
   const { grant: g } = d;
   const secrets = () => [d.apiKey, ...d.githubTokens()];
   const say = (l: string) => d.log(scrubSecrets(`runner: J${g.job}: ${l}`, secrets()));
@@ -270,17 +275,44 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     say("the Devin adapter takes no review jobs");
     return { sha: g.head_at_lease ?? g.main_sha, verdict: null, findings: [], failed_step: "clone", note: "the Devin adapter takes no review jobs", usage: null, leak: false };
   }
+  const at: At = { step: "clone", note: null, result: null };
+  const limit = g.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
+  const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (signal) => steps({ ...d, signal, lost: d.signal, startedAt, at }, say));
+  if (r !== null) return r;
+  if (d.signal.aborted) throw new LeaseLost();
+  return at.result ?? failed(d, new Failed(at.step, timeOver()), at.note, say);
+}
+
+interface At {
+  step: BuildFailedStep;
+  note: string | null;
+  result: BuildResult | null;
+}
+
+interface Run extends DevinJobDeps {
+  lost: AbortSignal;
+  startedAt: number;
+  at: At;
+}
+
+function sessionLimit(d: Run): number {
+  const wallMs = d.grant.inputs.limits.wall_s * 1000;
+  const ms = Math.min(wallMs, wallMs + (d.startMs ?? START_MS) - (performance.now() - d.startedAt));
+  if (ms < wallMs / 2) throw new Failed("clone", timeOver());
+  return ms;
+}
+
+async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
+  const { grant: g, lost, at } = d;
   const { inputs } = g;
   const scratch = `${scratchPrefix(d.name)}T${inputs.ticket.id}-j${g.job}`;
   const tag = adapterTag(d.config.repo.name, d.name);
   const clone = join(d.workDir, "clone");
   const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
-  let stage: BuildFailedStep = "clone";
   let sessionId: string | null = null;
   let createTried = false;
   let ended = false;
   let scratchMade = false;
-  let note: string | null = null;
   try {
     await mkdir(d.workDir, { recursive: true });
     const start = inputs.pr_number === null ? g.main_sha : need(g.head_at_lease, "head_at_lease");
@@ -300,7 +332,9 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
       ? await ciLogsText({ pulls: d.pulls, modelToken: d.apiKey, githubToken: d.githubToken, githubTokens: d.githubTokens, signal: d.signal }, inputs.context.runs, PROMPT_CI_LOG_BYTES)
       : "";
 
-    stage = "model";
+    if (d.signal.aborted) throw new LeaseLost();
+    const limit = sessionLimit(d);
+    at.step = "model";
     createTried = true;
     const created = await createSession(d, tag, `J${g.job}`, say, {
       prompt: promptText(inputs, scratch, ciLogs),
@@ -320,15 +354,15 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     const pushed = async () => (await git.run(["ls-remote", "origin", `refs/heads/${scratch}`]).catch((e: unknown) => {
       throw new Failed("push", e);
     })).split("\t")[0]!.trim() !== start;
-    const done = await wait(d, sessionId, say, pushed);
+    const done = await wait(d, sessionId, say, pushed, limit);
     ended = done.status === "exit";
     const said = done.structured_output?.["note"];
-    note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
+    at.note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
 
     // What he pushed, from GitHub; his answer decides nothing.
     await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
     const head = (await git.run(["rev-parse", `refs/remotes/origin/${scratch}^{commit}`])).trim();
-    if (head === start) return result(inputs, null, null, note);
+    if (head === start) return at.result = result(inputs, null, null, at.note);
     if (!(await isAncestor(git, start, head))) throw new Failed("model", "the branch's history was rewritten");
     if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", "main is not merged into the branch");
     // Measured from git, not from a tree filtered for a sandbox: Devin commits to
@@ -363,9 +397,9 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
       if (main !== null && holdsMarkers(blob, main, sizesOf.get(path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
     }
     // As the runner: no change is no change, except a conflict job's merge.
-    if (main === null && entries.length === 0) return result(inputs, null, null, note);
+    if (main === null && entries.length === 0) return at.result = result(inputs, null, null, at.note);
 
-    stage = "push";
+    at.step = "push";
     // The ticket's branch gets one commit of the factory's, as the runner makes it:
     // the measured tree, the start as parent (and main's commit for a conflict).
     const t = inputs.ticket;
@@ -378,20 +412,17 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
       throw e;
     }
     const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`));
-    return result(inputs, sha, pr, note);
+    if (lost.aborted) throw new LeaseLost();
+    return at.result = result(inputs, sha, pr, at.note);
   } catch (e) {
-    if (d.signal.aborted) throw new LeaseLost();
-    let f = e instanceof Failed ? e : new Failed(stage, e);
+    if (lost.aborted) throw new LeaseLost();
+    let f = e instanceof Failed ? e : new Failed(at.step, d.signal.aborted ? timeOver() : e);
     // His last message, as the runner's note is the session's, if it is not yet read.
-    if (!f.leak && sessionId !== null && note === null) note = await noteOf(d, sessionId, null).catch((n: unknown) => (n instanceof Failed ? ((f = n), null) : null));
-    if (f.leak) {
-      say("the Devin API key is in what the session produced; it is not sent");
-      return { ...result(inputs, null, null, null), ...LEAKED };
+    if (!d.signal.aborted && !f.leak && sessionId !== null && at.note === null) {
+      at.note = await noteOf(d, sessionId, null).catch((n: unknown) => (n instanceof Failed ? ((f = n), null) : null));
+      if (lost.aborted) throw new LeaseLost();
     }
-    const reason = stepReason(f.step, f.why, secrets(), d.apiKey);
-    say(`step failed: ${reason}`);
-    const text = f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`);
-    return { ...result(inputs, null, null, text.slice(0, NOTE_MAX)), failed_step: f.step };
+    return at.result = failed(d, f, at.note, say);
   } finally {
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
     if (sessionId !== null && !ended) await endSession(d, sessionId, say);
@@ -410,20 +441,32 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   }
 }
 
+function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string) => void): BuildResult {
+  const { inputs } = d.grant;
+  if (f.leak) {
+    say("the Devin API key is in what the session produced; it is not sent");
+    return { ...result(inputs, null, null, null), ...LEAKED };
+  }
+  const reason = stepReason(f.step, f.why, [d.apiKey, ...d.githubTokens()], d.apiKey);
+  say(`step failed: ${reason}`);
+  const text = f.note ?? (note === null || note === "" ? reason : `${reason}\n\n${note}`);
+  return { ...result(inputs, null, null, text.slice(0, NOTE_MAX)), failed_step: f.step };
+}
+
 // Polls the session until his turn is over; throws a Failed for every other end.
 // A turn is over at `exit`, `finished`, a structured answer, or waiting for a
 // user or an approval: a finished turn commonly reads `waiting_for_user`
 // (#338, amendment of Dec 23). Then only the scratch branch decides. Waiting
 // never fails a job: one nudge if he ended with no answer and nothing pushed,
 // and the next such end is measured as it is (no change, with his note).
-async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>): Promise<DevinSession> {
-  const deadline = Date.now() + d.grant.inputs.limits.wall_s * 1000;
+async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>, limit: number): Promise<DevinSession> {
+  const deadline = performance.now() + limit;
   let nudged = false;
   let worked = false; // seen working since the nudge
   let polls = 0; // since the nudge
   for (;;) {
     if (d.signal.aborted) throw new LeaseLost();
-    if (Date.now() >= deadline) throw new Failed("model", "timed out");
+    if (performance.now() >= deadline) throw new Failed("model", "timed out");
     let s: DevinSession | null = null;
     try {
       s = await d.devin.get(id);
@@ -433,6 +476,7 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
       else if (e.status === 404 || e.status === 410) throw new Failed("model", "the Devin session is gone");
       else say(`Devin: ${e.message}`);
     }
+    if (d.signal.aborted) throw new LeaseLost();
     if (s !== null) {
       const detail = s.status_detail ?? "";
       if (s.status === "error") throw new Failed("account", "the Devin session ended in error");
@@ -452,7 +496,7 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
       } else if (over && (worked || polls >= NUDGE_POLLS)) return s;
       if (nudged) polls++;
     }
-    await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - Date.now())), d.signal);
+    await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - performance.now())), d.signal);
   }
 }
 

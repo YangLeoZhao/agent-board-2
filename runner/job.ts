@@ -84,7 +84,7 @@ interface At {
 export class LeaseLost extends Error {}
 
 // The cause of a step ended by the job's limit: stepReason gives `<step>: step error (JOB_TIME_OVER)`.
-function timeOver(): Error {
+export function timeOver(): Error {
   return Object.assign(new Error("the job's time is over"), { code: "JOB_TIME_OVER" });
 }
 
