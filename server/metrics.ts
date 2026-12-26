@@ -2,8 +2,8 @@
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
 // tickets with an event in the window and the faults raised in it in, plain JSON out; the window's end and the
 // price table are passed in.
-import { OUTSIDE, type Seat } from "../core/ticket.ts";
-import type { JobId, Price, Seq, TicketId, Ts, Usage } from "../core/types.ts";
+import { OUTSIDE, SEATS, type Seat } from "../core/ticket.ts";
+import type { JobId, JobOutcome, Price, Seq, Sha, TicketId, Ts, Usage } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -32,6 +32,18 @@ export interface MetricsFault {
   readonly raised_at: Ts;
   readonly acked_at: Ts | null;
   readonly resolved_at: Ts | null;
+}
+
+export interface MetricsReview {
+  readonly ticket_id: TicketId;
+  readonly approval_no: number;
+  readonly seat: Seat;
+  readonly created_seq: Seq;
+  readonly settled_seq: Seq;
+  readonly created_at: Ts;
+  readonly settled_at: Ts;
+  readonly outcome: JobOutcome | null;
+  readonly sha: Sha | null;
 }
 
 // The config's `models` and `prices` (design §3.13): a price is in millionths of a dollar per million tokens.
@@ -96,6 +108,12 @@ export interface Metrics {
     readonly jobs_without_usage: number;
   };
   readonly tickets: readonly TicketMetrics[];
+  readonly reviews: {
+    readonly seats: Partial<Record<Seat, { answered: number; changes: number; time: Spread }>>;
+    readonly both: number;
+    readonly apart: Spread;
+    readonly disagreed: number;
+  };
   // Time to awareness (design §11): of the faults raised in the window, from raised to acknowledged.
   readonly alerts: {
     readonly raised: { readonly count: number; readonly by_class: Record<string, number> };
@@ -232,6 +250,51 @@ function spread(values: readonly number[]): Spread {
   return { median_ms: median, max_ms: max, n };
 }
 
+function reviewMetrics(
+  jobs: readonly MetricsReview[], from: Ts, to: Ts, byTicket: ReadonlyMap<TicketId, readonly MetricsEvent[]>,
+): Metrics["reviews"] {
+  const answered = jobs.filter((j) => j.settled_at >= from && j.settled_at <= to && (j.outcome === "approve" || j.outcome === "changes"));
+  const seats: Metrics["reviews"]["seats"] = {};
+  for (const seat of SEATS) {
+    const own = answered.filter((j) => j.seat === seat);
+    if (own.length > 0) seats[seat] = {
+      answered: own.length,
+      changes: own.filter((j) => j.outcome === "changes").length,
+      time: spread(own.map((j) => Math.max(0, j.settled_at - j.created_at))),
+    };
+  }
+
+  const pushes = new Map<TicketId, Seq[]>();
+  const batches = new Map<string, MetricsReview[][]>();
+  for (const job of answered) {
+    let ticketPushes = pushes.get(job.ticket_id);
+    if (ticketPushes === undefined) {
+      ticketPushes = (byTicket.get(job.ticket_id) ?? []).filter((e) => e.actions.includes("BuildPush") || e.actions.includes("OtherPush")).map((e) => e.seq);
+      pushes.set(job.ticket_id, ticketPushes);
+    }
+    const push = ticketPushes.findLast((seq) => seq <= job.created_seq);
+    const key = `${job.ticket_id}:${job.approval_no}:${push ?? ""}`;
+    const diffs = batches.get(key) ?? [];
+    const same = (diff: readonly MetricsReview[]) =>
+      diff.some((j) => j.created_seq === job.created_seq || (job.sha !== null && j.sha === job.sha));
+    batches.set(key, [...diffs.filter((diff) => !same(diff)), [job, ...diffs.filter(same).flat()]]);
+  }
+
+  const apart: number[] = [];
+  let disagreed = 0;
+  for (const diffs of batches.values()) for (const diff of diffs) {
+    const first = new Map<Seat, MetricsReview>();
+    for (const j of diff.sort((a, b) => a.settled_seq - b.settled_seq)) {
+      if (j.outcome === "approve" && !first.has(j.seat)) first.set(j.seat, j);
+    }
+    const [a, b] = first.values();
+    if (a !== undefined && b !== undefined) apart.push(Math.max(0, b.settled_at - a.settled_at));
+    // The first changes calls off the other review, so a disagreement only sees an approval that came first.
+    if (diff.some((j) => j.outcome === "changes" && [...first.values()].some((a) => a.seat !== j.seat && a.settled_seq < j.settled_seq))) disagreed++;
+  }
+  return { seats, both: apart.length, apart: spread(apart), disagreed };
+}
+
 // The faults raised in the window; one raised before it is left out. A negative time to ack counts as zero.
 function alerts(faults: readonly MetricsFault[], from: Ts): Metrics["alerts"] {
   const raised = faults.filter((f) => f.raised_at >= from);
@@ -249,7 +312,9 @@ function alerts(faults: readonly MetricsFault[], from: Ts): Metrics["alerts"] {
 
 // The tickets with an event in [to - WINDOW_MS, ...], each with its whole timeline. Counts and the merged
 // tickets' spreads are of tickets merged or parked in the window; `totals` of the actions in the window.
-export function metrics(events: readonly MetricsEvent[], faults: readonly MetricsFault[], to: Ts, table: PriceTable): Metrics {
+export function metrics(
+  events: readonly MetricsEvent[], faults: readonly MetricsFault[], to: Ts, table: PriceTable, reviews: readonly MetricsReview[] = [],
+): Metrics {
   const from = to - WINDOW_MS;
   const byTicket = new Map<TicketId, MetricsEvent[]>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
@@ -285,6 +350,7 @@ export function metrics(events: readonly MetricsEvent[], faults: readonly Metric
       jobs_without_usage: walked.reduce((s, w) => s + w.row.jobs_without_usage, 0),
     },
     tickets: walked.map((w) => w.row),
+    reviews: reviewMetrics(reviews, from, to, byTicket),
     alerts: alerts(faults, from),
   };
 }
