@@ -1,6 +1,8 @@
 // The local stack binds the port it names, with no moment for another process to take it (#378),
 // and a restart of the server keeps that address, which the runner's settings name.
+import { existsSync } from "node:fs";
 import { Server } from "node:net";
+import { Miniflare } from "miniflare";
 import { expect, test, vi } from "vitest";
 import { LocalStack } from "./local.ts";
 
@@ -31,5 +33,22 @@ test("another process that takes each port closed on 127.0.0.1 does not stop the
     spy.mockRestore();
     await stack?.close();
     await Promise.all(taken.map((s) => new Promise<void>((r) => s.close(() => r()))));
+  }
+}, 60_000);
+
+test("a close whose server stop throws still ends the fake GitHub and removes the directory, and rejects with that error", async () => {
+  const stack = await LocalStack.start();
+  const dispose = Miniflare.prototype.dispose;
+  const spy = vi.spyOn(Miniflare.prototype, "dispose").mockImplementation(async function (this: Miniflare) {
+    await dispose.call(this);
+    throw new Error("cannot stop");
+  });
+  try {
+    await fetch(stack.gh.url);
+    await expect(stack.close()).rejects.toThrow("cannot stop");
+    expect(existsSync(stack.dir)).toBe(false);
+    await expect(fetch(stack.gh.url)).rejects.toThrow();
+  } finally {
+    spy.mockRestore();
   }
 }, 60_000);

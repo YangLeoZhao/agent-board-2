@@ -271,9 +271,12 @@ export class LocalStack implements World {
     await this.killRunner();
     await this.kill(this.second);
     this.serverAbort.abort();
-    await this.mf?.dispose();
-    await Promise.allSettled(this.deliveries);
-    await this.gh.close();
-    rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      await this.mf?.dispose(); // after a start that failed, it throws that start's error again
+    } finally {
+      await Promise.allSettled(this.deliveries);
+      await this.gh.close();
+      rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+    }
   }
 }
