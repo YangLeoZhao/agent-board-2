@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import * as D from "./door.ts";
 import * as L from "./lease.ts";
-import { gone, reviewOk } from "./outside.ts";
+import { gone, reviewOk, seatReviewOk } from "./outside.ts";
 import { LATER_RULES, PR_RULES, RULES, ownerSeen, ownerStands, prClosed, type ReadingAction, type Rule } from "./observe.ts";
 import * as Q from "./queue.ts";
 import * as T from "./ticket.ts";
@@ -1332,8 +1332,8 @@ function apply(c: Ctx): void {
       const r = c.runners[runner];
       need(r !== undefined, "invalid");
       const j = c.job(jid);
-      // Bounded as a `check` key's answer is, and each finding on this diff: its text may reach a build.
-      need(reviewOk(verdict, findings) && findings.every((f) => f.path !== null && inDiff(diff)(f)), "invalid");
+      // Bounded as a `check` key's answer is, with no hidden character, and each finding on this diff: its text may reach a build.
+      need(seatReviewOk(verdict, findings) && findings.every(inDiff(diff)), "invalid");
       const t = c.ticket(j.ticket_id);
       need(r.enabled && j.kind === "review" && r.can.includes(`review:${j.seat}`));
       need(j.state === "queued" && t.rev_fresh.includes(j.seat!) && head === t.head_sha && head === j.listed_head);

@@ -150,22 +150,10 @@ function checkQueue(before: State, r: StepResult): void {
 // The env-retry pair: a job parks with budget-env exactly when its ticket's
 // BuildEnvFail or ReviewEnvFail parks the ticket. (A ticket can also park on
 // CiEnv in the event its job succeeded: that job is not parked.)
-function checkBudgetEnv(before: State, r: StepResult, seats: boolean): void {
+function checkBudgetEnv(before: State, r: StepResult): void {
   const jobsParked = Object.values(r.state.jobs)
     .filter((j) => j.park_reason === "budget-env" && before.jobs[j.id]?.state !== "parked")
     .map((j) => j.id);
-  if (seats) {
-    for (const id of jobsParked) {
-      const t = r.state.tickets[r.state.jobs[id]!.ticket_id]!;
-      if (before.tickets[t.id]!.phase === "parked" || t.phase !== "parked" || t.park_reason !== "budget-env") fail(`J${id} parked with budget-env, and its ticket did not`, { t, actions: r.actions });
-    }
-    for (const t of Object.values(r.state.tickets)) {
-      if (t.phase !== "parked" || t.park_reason !== "budget-env") continue;
-      const live = Object.values(r.state.jobs).filter((j) => j.ticket_id === t.id && (j.state === "queued" || j.state === "leased"));
-      if (live.length > 0) fail(`T${t.id} parked with budget-env and has a live job`, live);
-    }
-    return;
-  }
   const byTicket = r.trace
     .flatMap((a) => (a.spec === "Ticket" && (a.action === "BuildEnvFail" || a.action === "ReviewEnvFail") && a.after.ticket!.phase === "parked" ? [a.before.ticket!.job_id!] : []));
   if (!isDeepStrictEqual(jobsParked.sort(), byTicket.sort())) fail("a job and its ticket parked with budget-env at different events", { jobsParked, byTicket, actions: r.actions });
@@ -335,7 +323,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         for (const a of r.actions) seen.set(a, (seen.get(a) ?? 0) + 1);
         checkCommuting(before, r);
         checkQueue(before, r);
-        checkBudgetEnv(before, r, seats);
+        checkBudgetEnv(before, r);
         checkDoor(before, r, was, run.ts);
         for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
         checkRows(r);

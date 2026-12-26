@@ -171,7 +171,7 @@ async function createAdapterFixture(): Promise<PortFixture> {
     reviewerAuth,
     reviewerLogin: "agent-board-reviewer[bot]",
     prNumberForTicket: () => prNumber,
-    reviewFindings: (job) => [{ path: "src/a.ts", line: 2, text: `finding ${job}` }],
+    reviewFindings: (job) => ({ seat: "claude", findings: [{ path: "src/a.ts", line: 2, text: `finding ${job}` }] }),
   });
 
   return {

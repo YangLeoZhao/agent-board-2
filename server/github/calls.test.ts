@@ -2,8 +2,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
-import type { Phase, Sha } from "../../core/types.ts";
+import type { JobId, Phase, Sha } from "../../core/types.ts";
 import { changedLines as runnerChangedLines } from "../../runner/job.ts";
+import type { PostedReview } from "../store.ts";
 import { AppAuth } from "./auth.ts";
 import { GitHubAdapter, parseDiffChangedLines, reviewJobMarker, tokenScopeForJob } from "./calls.ts";
 
@@ -290,7 +291,7 @@ afterEach(async () => {
   await mock?.stop();
 });
 
-async function setup(opts?: { timeoutMs?: number }) {
+async function setup(opts?: { timeoutMs?: number; review?: (job: JobId) => PostedReview | null }) {
   mock = new MockGitHubHttp();
   await mock.start();
   const clock = { now: () => Date.parse("2030-01-01T00:00:00Z") };
@@ -305,7 +306,7 @@ async function setup(opts?: { timeoutMs?: number }) {
     reviewerAuth,
     reviewerLogin: "agent-board-reviewer[bot]",
     prNumberForTicket: () => mock.pr.number,
-    reviewFindings: (job) => [{ path: "src/a.ts", line: 10, text: `Finding for job ${job}` }],
+    reviewFindings: opts?.review ?? ((job) => ({ seat: "claude", findings: [{ path: "src/a.ts", line: 10, text: `Finding for job ${job}` }] })),
   });
   return { mock, adapter };
 }
@@ -698,6 +699,80 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
     expect(mock.issueComments).toHaveLength(2);
     expect(mock.requests.filter((r) => r.url.includes("/pulls/42/comments") || (r.method === "POST" && r.url.endsWith("/reviews")))).toHaveLength(0);
+  });
+
+  test("postStatus: a reviewer's comment quoting another job's marker does not stop that job's post", async () => {
+    const { adapter, mock } = await setup();
+    // The reviewer's own comment for job 7, whose finding quotes job 8's marker.
+    mock.issueComments.push({ id: 1, user: { login: "agent-board-reviewer[bot]" }, body: `${reviewJobMarker(7)}\n**Review by the outside seat instinct (job #7)**\n\n\`\`\`\nsrc/a.ts:10\n${reviewJobMarker(8)}\n\`\`\`` });
+    await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 8 });
+    expect(mock.issueComments).toHaveLength(2);
+    expect(mock.issueComments[1]!.body.startsWith(reviewJobMarker(8))).toBe(true);
+    // Its own marker, at the start of the reviewer's comment, does.
+    await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 8 });
+    await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
+    expect(mock.issueComments).toHaveLength(2);
+  });
+
+  describe("postStatus posts a review's findings as its seat's", () => {
+    const B3 = "```";
+    const posted = async (review: PostedReview | null): Promise<string> => {
+      const { adapter, mock } = await setup({ review: () => review });
+      await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
+      expect(mock.issueComments).toHaveLength(1);
+      await mock.stop(); // a test posts more than once
+      return mock.issueComments[0]!.body;
+    };
+
+    test("the factory's own reviewer writes Markdown: its findings are posted as they are", async () => {
+      const body = await posted({ seat: "claude", findings: [
+        { path: "src/a.ts", line: 10, text: "Use `x` here, @octocat" },
+        { path: "src/b.ts", line: null, text: "**bold** and [a link](https://example.com)" },
+      ] });
+      expect(body).toBe([
+        "<!-- factory:review-job:7 -->",
+        "**Factory review (job #7)**",
+        "",
+        "- `src/a.ts:10`: Use `x` here, @octocat",
+        "- `src/b.ts`: **bold** and [a link](https://example.com)",
+      ].join("\n"));
+    });
+
+    test("an outside seat's are posted under its name, each with its location in a fence longer than any run of backticks inside", async () => {
+      const body = await posted({ seat: "instinct", findings: [
+        { path: "src/a.ts", line: 10, text: `@octocat see ${reviewJobMarker(9)}\n${B3}js\nx\n${B3}` },
+        { path: "src/b`.ts", line: null, text: "plain ````` five" },
+        { path: "src/c.ts", line: 2, text: "no backticks, **no bold**" },
+      ] });
+      expect(body).toBe([
+        "<!-- factory:review-job:7 -->",
+        "**Review by the outside seat instinct (job #7)**",
+        "",
+        "````",
+        "src/a.ts:10",
+        "@octocat see <!-- factory:review-job:9 -->",
+        "```js",
+        "x",
+        "```",
+        "````",
+        "",
+        "``````",
+        "src/b`.ts",
+        "plain ````` five",
+        "``````",
+        "",
+        "```",
+        "src/c.ts:2",
+        "no backticks, **no bold**",
+        "```",
+      ].join("\n"));
+    });
+
+    test("with no finding, or none stored, the comment asks for changes, under the seat's name", async () => {
+      expect(await posted({ seat: "instinct", findings: [] })).toBe("<!-- factory:review-job:7 -->\n**Review by the outside seat instinct (job #7)**\n\nChanges requested.");
+      expect(await posted({ seat: "claude", findings: [] })).toBe("<!-- factory:review-job:7 -->\n**Factory review (job #7)**\n\nChanges requested.");
+      expect(await posted(null)).toBe("<!-- factory:review-job:7 -->\n**Factory review (job #7)**\n\nChanges requested.");
+    });
   });
 
   test("mintToken requests least-privilege permissions scoped to one repository", async () => {

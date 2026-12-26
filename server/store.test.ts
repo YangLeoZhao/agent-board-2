@@ -6,9 +6,9 @@ import { DAY_MS, WINDOW_MS } from "../core/door.ts";
 import { step, type NewEffect, type State, type StepEvent } from "../core/step.ts";
 import { events, prng, type Rng } from "../core/test/events.ts";
 import { Run, fp, initial, reading, sha, withDoctor } from "../core/test/fixture.ts";
-import type { EffectKind, JobRow, ProposalRow, TicketId, TicketRow } from "../core/types.ts";
+import type { EffectKind, JobRow, ProposalRow, ReviewResult, TicketId, TicketRow } from "../core/types.ts";
 import type { Sql, SqlValue } from "./sql.ts";
-import { INVARIANTS, apply, init, load, loadForEvent, rebuild, type Incoming, type Transition } from "./store.ts";
+import { INVARIANTS, apply, init, load, loadForEvent, rebuild, reviewOf, type Incoming, type Transition } from "./store.ts";
 import { DoorRun, OUTSIDE } from "./test/door.ts";
 import { SCHEMA, backed, dump, envOf, incoming, memory, opened, seeded } from "./test/harness.ts";
 
@@ -92,6 +92,30 @@ test("the log of tickets reviewed by both seats, the one outside by SeatReported
   expect([first, second].map((t) => run.ticket(t).rev_yes)).toEqual([["claude", "instinct"], ["claude", "instinct"]]);
   expect(run.db.exec("SELECT kind, job_id, actions FROM events WHERE kind = 'SeatReported' AND rejected IS NULL").map((e) => e.actions))
     .toEqual(['["Lease","Deliver","ReviewChanges","Cancel"]', '["Lease","Deliver","ReviewApprove"]', '["Lease","Deliver","ReviewApprove"]']);
+  run.rebuilt();
+});
+
+test("reviewOf gives a review's findings with its seat, for each seat; null for a build, a review not answered, an unknown job", () => {
+  const s = initial();
+  const run = new StoreRun({ ...s, factory: { ...s.factory, seats: ["claude", "instinct"] } });
+  run.send("RunnerRegistered", { name: "instinct", token_hash: "7".repeat(64), can: ["review:instinct"] });
+  const key = run.state.next.runner - 1;
+  const theirs = { path: "src/a.ts", line: 1, text: "the seat's finding" };
+  const t = run.create();
+  run.toReview(t);
+  const build = Object.values(run.state.jobs).find((x) => x.ticket_id === t && x.kind === "build")!.id;
+  const of = (seat: string) => Object.values(run.state.jobs).findLast((x) => x.ticket_id === t && x.seat === seat)!.id;
+  const [claude, instinct] = [of("claude"), of("instinct")];
+  expect([reviewOf(run.db, claude), reviewOf(run.db, instinct)]).toEqual([null, null]);
+  expect(run.send("SeatReported", { runner: key, job: instinct, head: run.ticket(t).head_sha!, verdict: "approve", findings: [theirs], diff: [{ path: "src/a.ts", lines: [1] }] }).rejected).toBeNull();
+  run.lease(t);
+  run.review(t, "approve");
+  const ours = (run.job(claude).result as ReviewResult).findings;
+  expect(reviewOf(run.db, instinct)).toEqual({ seat: "instinct", findings: [theirs] });
+  expect(reviewOf(run.db, claude)).toEqual({ seat: "claude", findings: ours });
+  expect(run.job(build).result).not.toBeNull();
+  expect(reviewOf(run.db, build)).toBeNull();
+  expect(reviewOf(run.db, 999)).toBeNull();
   run.rebuilt();
 });
 
