@@ -1506,7 +1506,7 @@ describe("no-runner: the builder is the only reviewer (T280)", () => {
     expect(raised(w).map((e) => e.payload)).toEqual([{ class: "no-runner", subject: "review", detail: { job, needs: "review", builder: 1 } }]);
     const [f] = open(w);
     expect(faultAction(f!)).toBe(
-      `Runner R1 built the change that job J${job} reviews, and a runner never reviews its own build: it is the only reviewer seen, so the review waits. ` +
+      `Runner R1 built the change that job J${job} reviews, or was reviewing it when somebody pushed, and a runner never reviews what may be its own: it is the only reviewer seen, so the review waits. ` +
       "Start another runner that holds `review`.",
     );
     // Another reviewer is seen: the alarm ends, and the builder's asking raises no other.
