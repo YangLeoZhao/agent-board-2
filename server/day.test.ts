@@ -173,7 +173,7 @@ test("a job whose ticket the owner stopped is stopped, and a job that runs has n
   await w.lease(running, 2);
   await w.push(running);
   await w.ciPass(running);
-  await w.lease(running, 2);
+  await w.lease(running, 1);
   const r = await day(w);
   expect(r.jobs.map((j) => [j.ticket, j.kind, j.pr, j.end, j.outcome, j.failed_step, j.reason])).toEqual([
     [stopped, "build", null, at(w, stopped, "Stopped"), "stopped", null, null],
@@ -447,14 +447,14 @@ test("the review jobs are read through the index review_jobs, each job's event b
 
 // ------------------------------------------------------------------ two seats (T207)
 
-// A ticket in review for both seats: the factory's own job leased by runner 1, the seat outside's queued.
+// A ticket in review for both seats: built by runner 2, the factory's own job leased by runner 1, the seat outside's queued.
 async function bothSeats(): Promise<{ w: World; t: TicketId; own: number; outside: number; key: number }> {
-  const w = await new World().start(1);
+  const w = await new World().start(2);
   expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(9), can: ["review:instinct"] })).rejected).toBeNull();
   expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
   const t = await w.create();
   await w.approve(t);
-  await w.lease(t);
+  await w.lease(t, 2);
   await w.push(t);
   await w.ciPass(t);
   const seat = (s: string) => Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === s && j.state === "queued")!.id;

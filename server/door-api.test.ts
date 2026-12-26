@@ -1235,7 +1235,7 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
       const token = await w.lease(id);
       const j = w.state.jobs[w.ticket(id).job_id!]!;
       const result = { sha: j.head_at_lease!, verdict: "changes" as const, findings: [{ path: "a.ts", line: 1, text: WRITTEN }], failed_step: null, note: WRITTEN, usage: null, leak: false };
-      await w.send("JobReported", { job: j.id, token, runner: 1, observation: null, diff: [{ path: "a.ts", lines: [1] }], result }, "runner:1");
+      await w.send("JobReported", { job: j.id, token, runner: j.runner_id!, observation: null, diff: [{ path: "a.ts", lines: [1] }], result }, `runner:${j.runner_id}`);
     }
     await w.proposed(id);
     const [t] = await seen(w);
@@ -1251,7 +1251,7 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
       await w.lease(id);
       await w.push(id);
       await w.ciPass(id);
-      const runner = BUILDERS[n++]!;
+      const runner = BUILDERS[1 + n++]!; // not runner 1, which built it
       while (w.ticket(id).phase !== "parked") {
         const token = await w.lease(id, runner);
         const j = w.state.jobs[w.ticket(id).job_id!]!;

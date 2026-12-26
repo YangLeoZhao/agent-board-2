@@ -350,9 +350,9 @@ describe("lease", () => {
 });
 
 describe("capabilities (#337)", () => {
-  // r1 holds the default capabilities; r3, "devin", only build:devin.
+  // r1 and r2 hold the default capabilities; r3, "devin", only build:devin.
   async function devinWorld(): Promise<World> {
-    const w = await world(1);
+    const w = await world(2);
     expect((await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(3), can: ["build:devin"] })).rejected).toBeNull();
     return w;
   }
@@ -370,10 +370,10 @@ describe("capabilities (#337)", () => {
     await w.approve(d);
     // step refuses the lease itself, whoever asks for it: the devin runner is idle here.
     const factoryBuild = w.ticket(a).job_id!;
-    expect((await w.send("LeaseGranted", { job: factoryBuild, runner: 2, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, "runner:2")).rejected).toBe("not-enabled");
+    expect((await w.send("LeaseGranted", { job: factoryBuild, runner: 3, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, "runner:3")).rejected).toBe("not-enabled");
     const g = await lease(3);
     expect([g.kind, g.inputs.ticket.id]).toEqual(["build", d]);
-    await toReview(w, b); // a review is queued beside a's factory build
+    await toReview(w, b, 2); // a review is queued beside a's factory build
     expect((await leaseTimesOut(w, 3)).status).toBe(204);
     const first = await lease(1);
     expect([first.kind, first.inputs.ticket.id]).toEqual(["review", b]);
@@ -1179,7 +1179,7 @@ describe("a report with leak", () => {
 
     // Review unsealed leak: true variants (non-null verdict, non-empty findings, free-text note, invalid/mismatched sha) are also refused before storage.
     const t2 = await w.create();
-    await toReview(w, t2);
+    await toReview(w, t2, 2);
     const rJob = w.ticket(t2).job_id!;
     const rTok = await w.lease(t2);
     const revSealed = { sha: sha(`h${t2}`), verdict: null, findings: [], failed_step: "model" as const, note: LEAK_NOTE, usage: null, leak: true as const };
@@ -1243,7 +1243,7 @@ describe("a report with leak", () => {
   test("stale review leak report after lease expiry returns stale-token without storing unverified sha (#204)", async () => {
     const w = await world();
     const t = await w.create();
-    await toReview(w, t);
+    await toReview(w, t, 2);
     const job = w.ticket(t).job_id!;
     const token = await w.lease(t);
     // Expire the lease so head_at_lease is cleared.
@@ -1308,7 +1308,7 @@ describe("a report with leak", () => {
   test("a review's leak parks the ticket and raises token-leak too", async () => {
     const w = await world();
     const t = await w.create();
-    await toReview(w, t);
+    await toReview(w, t, 2);
     const job = w.ticket(t).job_id!;
     const token = await w.lease(t);
     expect(await report(job, token, { sha: sha(`h${t}`), verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true })).toEqual({ accepted: true });
@@ -1431,7 +1431,7 @@ describe("a report with leak", () => {
     try {
       const w = await world();
       const t = await w.create();
-      await toReview(w, t);
+      await toReview(w, t, 2);
       const job = w.ticket(t).job_id!;
       const token = await w.lease(t);
       // What the session produced, and what the runner sends in its place (runner/job.ts `sealed`).
@@ -1459,7 +1459,7 @@ describe("lagging GitHub PR read after rework build push (#190)", () => {
   test("runner report + observer wait for GitHub to catch up without OtherPush or a wasted review lease", async () => {
     const w = await world();
     const t = await w.create();
-    await toReview(w, t);
+    await toReview(w, t, 2);
     const pr = w.ticket(t).pr_number!;
     const h1 = w.ticket(t).head_sha!;
     const h2 = sha("rework2");

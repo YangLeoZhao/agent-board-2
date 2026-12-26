@@ -1000,7 +1000,7 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
+      job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
       result: { sha: sha("other"), verdict: "approve", findings: [], failed_step: null, note: null, usage: null, leak: false },
     });
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
@@ -1027,7 +1027,7 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, runner: 1, observation: null, diff: null,
+      job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
       result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "x" }], failed_step: null, note: null, usage: null, leak: false },
     });
     expect(r.actions).toEqual(["Deliver", "ReviewEnvFail"]);
@@ -1040,7 +1040,7 @@ describe("rejections", () => {
     run.lease(t);
     const j = run.jobOf(t);
     const r = run.send("JobReported", {
-      job: j.id, token: j.token!, runner: 1, observation: null, diff: [{ path: "src/a.ts", lines: [2] }, { path: "b.bin", lines: [] }],
+      job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: [{ path: "src/a.ts", lines: [2] }, { path: "b.bin", lines: [] }],
       result: { sha: sha("abc"), verdict: "changes", findings: [{ path: "src/a.ts", line: 2, text: "x" }, { path: "b.bin", line: null, text: "y" }], failed_step: null, note: null, usage: null, leak: false },
     });
     expect(r.actions.slice(0, 2)).toEqual(["Deliver", "ReviewChanges"]);
@@ -1563,7 +1563,9 @@ describe("the owner pauses a runner (T282)", () => {
     expect(run.job(held.id)).toMatchObject({ state: "succeeded", outcome: "pushed" });
     run.ci(t, "pass", [1]);
     expect(run.jobOf(t).kind).toBe("review");
-    run.lease(t, 1);
+    const u = run.create();
+    run.approve(u);
+    run.lease(u, 1);
     expect(run.last!.rejected).toBe("not-enabled");
     run.lease(t, 2);
     expect(run.last!.rejected).toBeNull();
