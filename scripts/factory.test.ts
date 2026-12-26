@@ -96,6 +96,8 @@ describe("each command sends its request", () => {
     [["resume"], "POST", "/factory/resume", {}],
     [["door", "open"], "POST", "/factory/door", { open: true }],
     [["door", "close"], "POST", "/factory/door", { open: false }],
+    [["seats", "claude,instinct"], "POST", "/factory/seats", { seats: ["claude", "instinct"] }],
+    [["seats", " claude "], "POST", "/factory/seats", { seats: ["claude"] }],
     [["runner-disable", "2"], "DELETE", "/runners/2", undefined],
   ])("%j", async (args, method, path, body) => {
     const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
@@ -146,7 +148,7 @@ describe("runner-add", () => {
     expect(JSON.parse(seen[0]!.body).can).toEqual(["build:devin", "build:claude", "review"]);
   });
 
-  test.each(["propose", "check"])("--can %s alone is sent", async (can) => {
+  test.each(["propose", "check", "review:instinct"])("--can %s alone is sent", async (can) => {
     await run(["runner-add", "doctor", join(dir, `${can}.credential`), "--can", can]);
     expect(JSON.parse(seen[0]!.body).can).toEqual([can]);
   });
@@ -179,6 +181,9 @@ describe("runner-add", () => {
     [["runner-add", "r", "CRED", "--can", "propose,check"]],
     [["runner-add", "r", "CRED", "--can", "review,propose"]],
     [["runner-add", "r", "CRED", "--can", "check", "--can", "build:devin"]],
+    [["runner-add", "r", "CRED", "--can", "review,review:instinct"]],
+    [["runner-add", "r", "CRED", "--can", "review:other"]],
+    [["runner-add", "r", "CRED", "--can", "review:"]],
     [["create", "T", "-", "--lane", "Devin"]],
     [["create", "T", "-", "--hard"]],
     [["create", "T", "-", "--hard", "yes"]],
@@ -291,6 +296,8 @@ describe("the answer", () => {
     ["a command from Object's prototype", ["toString"], {}],
     ["too few arguments", ["approve", "3"], {}],
     ["a door neither opened nor closed", ["door", "ajar"], {}],
+    ["seats with no name", ["seats"], {}],
+    ["seats with two arguments", ["seats", "claude", "instinct"], {}],
     ["no URL", ["resume"], { FACTORY_URL: undefined }],
     ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
   ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {

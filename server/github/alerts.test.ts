@@ -172,7 +172,7 @@ describe("GitHubAlerts (issue #24)", () => {
     const body = formatFaultBody(f, "");
     expect(alertTitle(f)).toBe("ALERT: no-review review:instinct");
     for (const line of ["- subject: `review:instinct`", "- ticket: `7`", "- job: `12`", "- waiting: `3`"]) expect(body).toContain(line);
-    expect(body).toContain("the seat instinct has not answered for 20 minutes: 3 reviews wait, the oldest job J12 for T7");
+    expect(body).toContain("the seat instinct has not answered for 20 minutes. When this alarm was raised, 3 reviews waited, the oldest job J12 for T7. Nothing parks");
     expect(body).toContain("stop requiring the seat instinct, which lets the waiting tickets go on at once");
   });
 

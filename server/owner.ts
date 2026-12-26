@@ -268,8 +268,8 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // lease's job kind and settling seq by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
 // The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
-// runners give the outside reviewers, every key with `check` by id; and the review jobs of the last 24 hours with
-// their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
+// runners give the outside reviewers, every key with `check` or a `review:<seat>` by id; and the review jobs of the last
+// 24 hours with their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
 ): {
@@ -305,7 +305,7 @@ function dayNow(
   return {
     window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
     tickets: openTickets(db, now),
-    reviewers: runners.filter((r) => r.can.includes("check")).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
+    reviewers: runners.filter((r) => r.can.some((c) => c === "check" || c.startsWith("review:"))).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
     reviews: dayReviews(db, now),
   };
 }
