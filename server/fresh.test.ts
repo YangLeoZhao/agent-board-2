@@ -56,11 +56,11 @@ function wired(w: World, bucket: Bucket | null): Factory {
   return w.factory;
 }
 
-// The rehearsal's history: T1 merged, T2 built and stopped, then the factory halted and exported.
+// The rehearsal's history, with two runners: T1 merged, T2 built and stopped, then the factory halted and exported.
 async function history(bucket: Bucket | null = new Bucket()): Promise<[World, Bucket]> {
   const w = new World();
   wired(w, bucket);
-  await w.start(1);
+  await w.start(2);
   w.factory.seen(1);
   const t1 = await w.create();
   await w.toMerging(t1);
@@ -197,8 +197,8 @@ describe("a fresh start", () => {
     const [w, b] = await history();
     const old = w.state;
     w.db.exec("UPDATE runners SET asked_at = ? WHERE id = 1", [w.clock.now() - 5_000]); // as an outside reviewer's ask would (T196)
-    const runner = w.db.exec("SELECT * FROM runners")[0]!;
-    expect(runner.asked_at).toBe(w.clock.now() - 5_000);
+    const runners = w.db.exec("SELECT * FROM runners");
+    expect(runners.map((x) => x.asked_at)).toEqual([w.clock.now() - 5_000, null]);
     const factory = w.db.exec("SELECT tick_at, config_hash, next_token FROM factory")[0]!;
     const last = w.db.exec("SELECT MAX(seq) AS n FROM events")[0]!.n as number;
     const whole = dumpAll(w.db);
@@ -224,12 +224,12 @@ describe("a fresh start", () => {
       payload: {
         archive: r.body.archive, export_prefix: r.body.export_prefix, previous: { last_seq: last, tickets: 2 },
         next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token, proposal: old.next.proposal },
-        runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, paused_since: null, can: ["build:factory", "review"] }],
+        runners: [1, 2].map((id) => ({ id, name: `r${id}`, token_hash: credentialHash(id), enabled: true, limited: false, limited_since: null, paused_since: null, can: ["build:factory", "review"] })),
         seats: ["claude"],
       },
     })]);
-    // Kept: the runner with its id, credential, last sighting and last ask; tick_at, config_hash and the token count.
-    expect(w.db.exec("SELECT * FROM runners")).toEqual([runner]);
+    // Kept: the runners with their ids, credentials, last sightings and last asks; tick_at, config_hash and the token count.
+    expect(w.db.exec("SELECT * FROM runners")).toEqual(runners);
     expect(w.db.exec("SELECT halted, halt_reason, halt_seq, tick_at, config_hash, next_token, main_sha, baseline FROM factory")).toEqual([
       { halted: 1, halt_reason: "owner", halt_seq: 1, ...factory, main_sha: null, baseline: "unknown" },
     ]);
@@ -312,7 +312,6 @@ describe("a fresh start", () => {
 
   test("keeps the pause the owner set on a runner, and its log rebuilds it (T282)", async () => {
     const [w] = await history();
-    expect(await w.send("RunnerRegistered", { name: "r2", token_hash: credentialHash(2) })).toMatchObject({ rejected: null });
     expect(await w.send("PauseSet", { runner: 1, paused: true })).toMatchObject({ actions: [], rejected: null });
     const since = w.state.runners[1]!.paused_since;
     expect(since).not.toBeNull();

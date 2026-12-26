@@ -10,13 +10,13 @@ const DOCTOR = "fake-doctor-credential";
 
 export function doctorOn(getStack: () => LocalStack) {
   let ids: { doctor: number; second: number } | null = null;
-  // The doctor's key, the open door and the second runner, once for all the tests here.
+  // The doctor's key and the open door, once for all the tests here; the second runner is the stack's own.
   const ready = async () => {
     const stack = getStack();
     if (ids !== null) return ids;
     const doctor = await stack.owner.runnerAdd("doctor", createHash("sha256").update(DOCTOR).digest("hex"), ["propose"]);
     await stack.owner.door(true);
-    return (ids = { doctor, second: await stack.startSecondRunner() });
+    return (ids = { doctor, second: stack.reviewer });
   };
 
   const door = async (method: string, path: string, body?: object): Promise<any> => {

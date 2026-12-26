@@ -141,7 +141,10 @@ export class Run {
     return this.send("Approved", { ticket: id, spec_hash: this.ticket(id).spec_hash });
   }
 
-  lease(id: TicketId, runner = 1): number {
+  // Who pushed each ticket's head: a review is leased by another runner (#279).
+  readonly builders = new Map<TicketId, number>();
+
+  lease(id: TicketId, runner = this.jobOf(id).kind === "review" && this.builders.get(id) !== 2 ? 2 : 1): number {
     const j = this.jobOf(id);
     const token = this.state.factory.next_token;
     this.send("LeaseGranted", { job: j.id, runner, token, head_at_lease: this.ticket(id).head_sha, main_sha: this.state.factory.main_sha });
@@ -158,6 +161,7 @@ export class Run {
       pr_number: pr, head_sha: head, behind_by: 0, diff_fp: fp(head), owner_lane: false, owner_review: null,
       ci: { sha: head, state: "pending", runs: [] }, ...over,
     };
+    this.builders.set(id, j.runner_id!);
     return this.send("JobReported", {
       job: j.id, token: j.token!, runner: j.runner_id!,
       result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null, leak: false },

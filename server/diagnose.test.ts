@@ -384,16 +384,16 @@ describe("diagnoseTicket & GET /tickets/:id/diagnose (#251)", () => {
     await w.push(1);
     await w.ciPass(1);
     for (let i = 0; i < 10 && w.ticket(1).phase !== "parked"; i++) {
-      const token = await w.lease(1, 1);
+      const token = await w.lease(1);
       const j = w.state.jobs[w.ticket(1).job_id!]!;
       await w.send("JobReported", {
         job: j.id,
         token,
-        runner: 1,
+        runner: j.runner_id!,
         observation: null,
         diff: null,
         result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "clone", note: "clone: git fetch failed", usage: null, leak: false },
-      }, "runner:1");
+      }, `runner:${j.runner_id}`);
     }
     expect(w.ticket(1).phase).toBe("parked");
     const diag = diagnoseTicket(w.db, 1, w.clock.now());

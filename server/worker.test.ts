@@ -220,10 +220,13 @@ test("the doctor's and the checkers' keys reach their own door through the Worke
 
 test("the owner turns the seat outside on: a ticket is reviewed by both and merged; turned off with its answer waiting, a ticket goes on (T209)", async () => {
   const INSTINCT_CREDENTIAL = "instinct-test-credential";
+  const REVIEWER_CREDENTIAL = "reviewer-test-credential"; // the factory's own reviewer: runner 1 builds
   const submit = async (kind: string, payload: unknown, actor: string) =>
     (await (await mf.dispatchFetch("http://factory/test/submit", { method: "POST", body: JSON.stringify({ actor, ticket_id: null, dedup: null, kind, payload }) })).json()) as { rejected: string | null };
-  const lease = async () => {
-    const r = await runner("lease", { limited: false, config_hash: WORKERD_CONFIG_HASH, protocol: RUNNER_PROTOCOL });
+  const reviewer = { authorization: `Bearer ${REVIEWER_CREDENTIAL}` };
+  const lease = async (as?: Record<string, string>) => {
+    const body = { limited: false, config_hash: WORKERD_CONFIG_HASH, protocol: RUNNER_PROTOCOL };
+    const r = as === undefined ? await runner("lease", body) : await send("POST", "/runner/lease", as, body);
     expect(r.status).toBe(200);
     return parseLeaseGrant(r.body, ENV.config);
   };
@@ -252,10 +255,10 @@ test("the owner turns the seat outside on: a ticket is reviewed by both and merg
   };
   // The factory's own reviewer leases the seat claude's job and approves, through the runner's door.
   const claude = async (x: { id: number; head: string }) => {
-    const g = await lease();
+    const g = await lease(reviewer);
     expect([g.kind, g.inputs.ticket.id]).toEqual(["review", x.id]);
     const result = { sha: x.head, verdict: "approve", findings: [], failed_step: null, note: null, usage: null, leak: false };
-    expect(parseReportReply((await runner("report", { job: g.job, token: g.token, result })).body)).toEqual({ accepted: true });
+    expect(parseReportReply((await send("POST", "/runner/report", reviewer, { job: g.job, token: g.token, result })).body)).toEqual({ accepted: true });
   };
   const outside = { authorization: `Bearer ${INSTINCT_CREDENTIAL}` };
   const listed = async () => (await send("GET", "/checker/reviews", outside)).body.reviews as { job: number; ticket: { id: number }; head: string }[];
@@ -269,6 +272,8 @@ test("the owner turns the seat outside on: a ticket is reviewed by both and merg
   };
 
   expect((await owner("POST", "/factory/seats", { seats: ["instinct", "claude"] }, "k-seats-early")).body).toEqual({ why: "no-key" });
+  const reviewer_hash = createHash("sha256").update(REVIEWER_CREDENTIAL).digest("hex");
+  expect((await owner("POST", "/runners", { name: "reviewer", token_hash: reviewer_hash, can: ["review"] }, "k-register-reviewer")).status).toBe(200);
   const token_hash = createHash("sha256").update(INSTINCT_CREDENTIAL).digest("hex");
   expect((await owner("POST", "/runners", { name: "instinct", token_hash, can: ["review:instinct"] }, "k-register-instinct")).status).toBe(200);
   expect((await owner("POST", "/factory/seats", { seats: ["instinct", "claude"] }, "k-seats-on")).status).toBe(200);
