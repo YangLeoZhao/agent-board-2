@@ -638,6 +638,22 @@ test("the three small numbers: merges per hour, jobs failed, and busy of the tim
   expect(mini(b)).toEqual([["1.1", "PER HOUR"], ["3", "JOBS FAILED"], ["29%", "RUNNER BUSY · ALL"]]);
 });
 
+test("RUNNER BUSY · ALL counts only the keys that take jobs: not check, propose or review:instinct", async () => {
+  const busy = async (runners: Record<string, unknown>[]) => {
+    const b = openBoard(merges(HOURS, runners));
+    await panelDrawn(b);
+    return mini(b)[2];
+  };
+  const worker = { build_ms: 12 * 3600000 };
+  expect(await busy([worker])).toEqual(["50%", "RUNNER BUSY · ALL"]);
+  for (const can of ["check", "propose", "review:instinct"]) {
+    expect([can, await busy([worker, { can: [can] }])]).toEqual([can, ["50%", "RUNNER BUSY · ALL"]]);
+  }
+  // A second runner that did nothing still could have worked: 12 h of 48 h.
+  expect(await busy([worker, { can: ["review"] }])).toEqual(["25%", "RUNNER BUSY · ALL"]);
+  expect(await busy([{ can: ["check"] }])).toEqual(["0%", "RUNNER BUSY · ALL"]);
+});
+
 // Under the box, how many jobs began in each quarter hour; under the axis, the chosen job in words.
 const line = (c: Element) => c.querySelector(".timeline") as unknown as HTMLElement;
 const pressed = (m: HTMLElement) => m.getAttribute("aria-pressed") === "true";
