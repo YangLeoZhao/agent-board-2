@@ -181,5 +181,5 @@ export class FakeDevin {
 
 // The branch the prompt tells him to work on.
 function scratch(created: Record<string, unknown>): string {
-  return /Work on the branch `([^`]+)`/.exec(created.prompt as string)![1]!;
+  return /(?:Work on the branch `|The change is the branch )([^` ]+)/.exec(created.prompt as string)![1]!;
 }

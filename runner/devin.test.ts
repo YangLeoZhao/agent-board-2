@@ -5,11 +5,12 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
-import type { BuildResult, JobContext } from "../core/types.ts";
+import type { BuildResult, JobContext, ReviewResult } from "../core/types.ts";
+import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
 import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
-import { adapterTag, DevinApi, endStray, NUDGE, OUTPUT_SCHEMA, promptText } from "./devin.ts";
+import { adapterTag, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 import { parseNote } from "../server/diagnose.ts";
@@ -72,7 +73,9 @@ async function run(s: Stand, done: () => boolean = () => s.w.reports.length > 0)
 }
 
 const result = (s: Stand) => s.w.reports.at(-1) as BuildResult;
+const reviewResult = (s: Stand) => s.w.reports.at(-1) as ReviewResult;
 const finished = (note = "Done."): Step => ({ detail: "finished", output: { outcome: "pushed", note } });
+const reviewBranch = (w: World) => w.commit(BRANCH, { "src/a.ts": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\n" }, "change");
 
 // The key is in no log line, no report and no commit message the adapter made.
 function keyKept(s: Stand): void {
@@ -708,12 +711,240 @@ test("a conflict job whose merge left conflict markers: nothing reaches the tick
   expect(s.w.head(BRANCH)).toBe(b);
 });
 
-test("a review job is refused as a failure, and no session is started", { timeout: T }, async () => {
-  const s = await stand([finished()]);
-  s.w.grant("review", {}, { head_at_lease: s.w.main_sha });
+test.each([
+  ["approve", "approve", [], "Looks good."],
+  ["approve with a remark", "approve", [{ path: "src/a.ts", line: 6, text: "Optional remark." }], "Minor remark."],
+  ["changes with a finding", "changes", [{ path: "src/a.ts", line: 7, text: "Handle empty input." }], "One issue."],
+] as const)("review %s: report, schema, prompt, no nudge, no push, session ended", { timeout: T }, async (_name, verdict, findings, note) => {
+  const s = await stand([{ detail: "finished", output: { verdict, findings: [...findings], note } }]);
+  const head = reviewBranch(s.w);
+  const gitPush = vi.spyOn(Git.prototype, "push");
+  onTestFinished(() => gitPush.mockRestore());
+  s.w.grant("review", {}, { head_at_lease: head });
+  expect(await run(s)).toBe(0);
+  expect(reviewResult(s)).toEqual({ sha: head, verdict, findings: [...findings], failed_step: null, note, usage: null, leak: false });
+  expect(s.devin.created).toHaveLength(1);
+  expect(s.devin.created[0]).toMatchObject({ title: "T12: Add a feature", repos: ["owner/name"], tags: ["factory", TAG, "T12", "J40"], max_acu_limit: 7, devin_mode: "fusion", structured_output_schema: REVIEW_SCHEMA, structured_output_required: true, resumable: false });
+  expect(s.devin.created[0]!.prompt).toContain(`The change is the branch ${BRANCH} at commit ${head}; compare it with commit ${s.w.main_sha}, where that branch left main.`);
+  expect(s.devin.messages).toEqual([]);
+  expect(gitPush).not.toHaveBeenCalled();
+  expect(s.w.head(SCRATCH)).toBeNull();
+  expect(s.w.head(BRANCH)).toBe(head);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  keyKept(s);
+});
+
+test.each([
+  ["a line not added", { verdict: "changes", findings: [{ path: "src/a.ts", line: 1, text: "old line" }], note: "Checked." }, "model: review.json is invalid: finding 1: its line is not one the change adds\n\nChecked."],
+  ["a file not touched", { verdict: "changes", findings: [{ path: "README.md", line: null, text: "wrong file" }], note: "Checked." }, "model: review.json is invalid: finding 1: its path is not in the change\n\nChecked."],
+  ["changes with no finding", { verdict: "changes", findings: [], note: "Checked." }, "model: review.json is invalid: it asks for changes with no finding\n\nChecked."],
+  ["a key more", { verdict: "approve", findings: [], note: "Checked.", extra: 1 }, "model: review.json is invalid: its keys are not exactly verdict and findings\n\nChecked."],
+] as const)("review broken rule (%s): fails with the runner's own line", { timeout: T }, async (_name, output, note) => {
+  const s = await stand([{ detail: "finished", output }]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head });
   await run(s);
-  expect(s.w.reports.at(-1)).toMatchObject({ verdict: null, failed_step: "clone" });
-  expect(s.devin.created).toEqual([]);
+  expect(reviewResult(s)).toEqual({ sha: head, verdict: null, findings: [], failed_step: "model", note, usage: null, leak: false });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("review with no answer at all: one nudge, then fails with the runner's own line", { timeout: T }, async () => {
+  const s = await stand([{ detail: "waiting_for_user" }, { detail: "working" }, { detail: "waiting_for_user" }]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(s.devin.messages).toEqual([NUDGE]);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: review.json is invalid: the file is missing, not a regular file, too large, or could not be copied\n\nmy last message",
+    usage: null, leak: false,
+  });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("review where he pushes and answers approve: failed, no verdict", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: { "src/a.ts": "edited\n" } },
+    { detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } },
+  ]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the branch moved during the review: the reviewer may have pushed\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("review where the branch moved and another branch, whose name ends in its full name, is at the leased head: failed, no verdict", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: { "src/a.ts": "edited\n" } },
+    { detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } },
+  ]);
+  const head = reviewBranch(s.w);
+  git(s.w.seed, "push", "-q", "origin", `${head}:refs/heads/a/refs/heads/${BRANCH}`);
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the branch moved during the review: the reviewer may have pushed\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("review where the branch moves just as the session is ended: failed, no verdict", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
+  const head = reviewBranch(s.w);
+  const realEnd = DevinApi.prototype.end;
+  const spy = vi.spyOn(DevinApi.prototype, "end").mockImplementation(async function (this: DevinApi, id: string) {
+    await realEnd.call(this, id);
+    if (id === "devin-1") s.w.commit(BRANCH, { "src/a.ts": "moved\n" }, "late push");
+  });
+  onTestFinished(() => spy.mockRestore());
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the branch moved during the review: the reviewer may have pushed\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test.each([
+  ["409 each time", [409], 10, []],
+  ["500 each time", [500], 2, []],
+  ["500 once, then the real end", [500, 0], 2, ["devin-1"]],
+] as const)("review whose session cannot be ended (%s): failed, no verdict", { timeout: T }, async (_name, statuses, calls, deleted) => {
+  const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
+  const head = reviewBranch(s.w);
+  const realEnd = DevinApi.prototype.end;
+  let n = 0;
+  const spy = vi.spyOn(DevinApi.prototype, "end").mockImplementation(async function (this: DevinApi, id: string) {
+    const status = statuses[Math.min(n++, statuses.length - 1)]!;
+    if (status === 0) return realEnd.call(this, id);
+    throw new DevinApiError("DELETE", "sessions/{id}", status);
+  });
+  onTestFinished(() => spy.mockRestore());
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the Devin session could not be ended, so its review does not count\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(n).toBe(calls);
+  expect(s.devin.deleted).toEqual(deleted);
+});
+
+test.each([
+  ["finished", { detail: "finished" }, "changes", null],
+  ["waiting_for_user", { detail: "waiting_for_user" }, "changes", null],
+  ["status exit", { status: "exit" }, "changes", null],
+  ["suspended with inactivity", { status: "suspended", detail: "inactivity" }, "changes", null],
+  ["suspended with user_request", { status: "suspended", detail: "user_request" }, null, "model: Devin suspended the session: user_request"],
+  ["working for ever", { detail: "working" }, null, "model: timed out"],
+] as const)("review with a verdict while he works, then %s: only the answer at the turn's end counts", { timeout: T }, async (_name, then, verdict, failed) => {
+  const finding = { path: "src/a.ts", line: 6, text: "Handle empty input." };
+  const keeps = verdict === null;
+  const s = await stand([
+    { detail: "working", output: { verdict: "approve", findings: [], note: "Approved." } },
+    { ...then, output: keeps ? { verdict: "approve", findings: [], note: "Approved." } : { verdict: "changes", findings: [finding], note: "One issue." } },
+  ]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head, ...(_name === "working for ever" ? { wall_s: 1 } : {}) });
+  await run(s);
+  const r = reviewResult(s);
+  if (failed === null) {
+    expect(r).toEqual({ sha: head, verdict: "changes", findings: [finding], failed_step: null, note: "One issue.", usage: null, leak: false });
+  } else {
+    expect(r).toEqual({ sha: head, verdict: null, findings: [], failed_step: "model", note: `${failed}\n\nmy last message`, usage: null, leak: false });
+  }
+  expect(s.devin.messages).toEqual([]);
+  expect([...s.devin.sessions.values()].map((x) => x.status)).toEqual(["exit"]);
+});
+
+test.each([
+  ["in a finding", { verdict: "changes", findings: [{ path: "src/a.ts", line: 6, text: `leak ${KEY}` }], note: "Checked." }],
+  ["in the note", { verdict: "approve", findings: [], note: `leak ${KEY}` }],
+] as const)("review with the API key %s: the leak report, and the key nowhere", { timeout: T }, async (_name, output) => {
+  const s = await stand([{ detail: "finished", output }]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({ sha: head, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  keyKept(s);
+});
+
+test("review past its time, out of credits, and a lease with no head: the reason a build gives, no session left", { timeout: T }, async () => {
+  const t1 = await stand([{ detail: "working" }]);
+  const h1 = reviewBranch(t1.w);
+  t1.w.grant("review", {}, { head_at_lease: h1, wall_s: 1 });
+  await run(t1);
+  expect(reviewResult(t1)).toEqual({ sha: h1, verdict: null, findings: [], failed_step: "model", note: "model: timed out\n\nmy last message", usage: null, leak: false });
+  expect(t1.devin.deleted).toEqual(["devin-1"]);
+
+  const t2 = await stand([{ status: "suspended", detail: "out_of_credits" }]);
+  const h2 = reviewBranch(t2.w);
+  t2.w.grant("review", {}, { head_at_lease: h2 });
+  await run(t2);
+  expect(reviewResult(t2)).toEqual({ sha: h2, verdict: null, findings: [], failed_step: "account", note: "account: Devin suspended the session: out_of_credits\n\nmy last message", usage: null, leak: false });
+  expect(t2.devin.deleted).toEqual(["devin-1"]);
+  expect(t2.w.log).toContain("runner: the model account failed its probe: limited");
+
+  const t3 = await stand([finished()]);
+  t3.w.grant("review", {}, { head_at_lease: null });
+  await run(t3);
+  expect(reviewResult(t3)).toEqual({ sha: "", verdict: null, findings: [], failed_step: "clone", note: "clone: the lease has no head_at_lease", usage: null, leak: false });
+  expect(t3.devin.created).toEqual([]);
+});
+
+test("review where the integration branch is not called main: the findings and the prompt's commit are where the branch left it", { timeout: T }, async () => {
+  const findings = [{ path: "src/a.ts", line: 5, text: "Handle empty input." }];
+  const s = await stand([{ detail: "finished", output: { verdict: "changes", findings, note: "One issue." } }]);
+  s.w.config((c) => void (c.repo.main = "trunk"));
+  const left = s.w.commit("trunk", { "src/a.ts": "line 1\nline 2\nline 3\nline 4\n" }, "cut");
+  const head = reviewBranch(s.w);
+  git(s.w.seed, "checkout", "-q", "-B", "trunk", left);
+  const trunk = s.w.commit("trunk", { "README.md": "trunk moved\n" }, "trunk");
+  expect(new Set([left, s.w.main_sha, trunk]).size).toBe(3);
+  s.w.grant("review", {}, { head_at_lease: head, main_sha: trunk });
+  await run(s);
+  expect(reviewResult(s)).toEqual({ sha: head, verdict: "changes", findings, failed_step: null, note: "One issue.", usage: null, leak: false });
+  expect(s.devin.created[0]!.prompt).toContain(`at commit ${head}; compare it with commit ${left}, where that branch left main.`);
+});
+
+test("the whole review prompt, sharing paragraphs 2 and 3 with prompts/review.md", () => {
+  const paragraphs = readFileSync(new URL("../prompts/review.md", import.meta.url), "utf8").trim().split(/\n\n+/).map((p) => p.replace(/\n/g, " "));
+  const inputs = {
+    ticket: { id: 12, title: "Fix parser", body: "Handle empty input.", spec_hash: "h" },
+    repo: "owner/name", branch: "factory/T12-1", pr_number: 57,
+    prompt: { file: "prompts/review.md", hash: "h" }, model: "m",
+    limits: { wall_s: 1, max_turns: 1, max_files: 1, max_bytes: 1 },
+    context: { cause: "approve" } as JobContext, config_hash: "c",
+  };
+  expect(reviewPromptText(inputs, "deadbeef", "cafef00d")).toBe(
+    `You are reviewing one change to the repository owner/name before it merges. The change is the branch factory/T12-1 at commit deadbeef; compare it with commit cafef00d, where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
+
+${paragraphs[1]}
+
+${paragraphs[2]}
+
+Give the review as the structured answer: \`verdict\`, and \`findings\`, a list that is empty when there are none. Each finding has \`path\`, \`line\` and \`text\`. The whole review is rejected for a finding that cannot be placed:
+- \`path\` is a file the change touches.
+- \`line\` is a line the change adds, numbered as in the new file, or \`null\` for a finding about a whole file or removed code.
+- \`text\` is not empty and has at most 2000 characters.
+
+No one will answer questions during this job. In \`note\`, in a few sentences, say what you checked and why you decided as you did.
+
+The ticket: Fix parser
+Handle empty input.
+`,
+  );
 });
 
 test("refuses to start on a key file others can read, or a wrong key", { timeout: T }, async () => {
@@ -762,12 +993,12 @@ test("every end the adapter names itself is a reason the server reads: the note'
     ["a submodule", [{ detail: "finished", push: "gitlink" }], "build", {}, "model: the change touches a submodule"],
     ["a withheld file", [{ detail: "finished", push: { ".claude/settings.json": "{}\n" } }], "build", {}, "model: the change touches a file the factory withholds"],
     ["a workflow file", [{ detail: "finished", push: { ".github/workflows/ci.yml": "on: push\n" } }], "build", {}, WORKFLOW_NOTE_DEVIN],
-    ["a review job", [finished()], "review", {}, "the Devin adapter takes no review jobs"],
+    ["a review whose branch moved", [{ detail: "working", push: { "src/a.ts": "moved\n" } }, { detail: "finished", output: { verdict: "approve", findings: [], note: "ok" } }], "review", {}, "model: the branch moved during the review: the reviewer may have pushed", (s) => void reviewBranch(s.w)],
   ];
   for (const [name, plan, kind, over, first, setUp] of ends) {
     const s = await stand(plan);
     setUp?.(s);
-    s.w.grant(kind, {}, kind === "review" ? { head_at_lease: s.w.main_sha, ...over } : over);
+    s.w.grant(kind, {}, kind === "review" ? { head_at_lease: s.w.head(BRANCH) ?? s.w.main_sha, ...over } : over);
     await run(s);
     const note = (s.w.reports.at(-1) as { note: string | null }).note;
     expect(note, name).not.toBeNull();
