@@ -10,6 +10,7 @@ import { OUTSIDE, type Seat } from "../core/ticket.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
+import { pausedFor } from "./pause.ts";
 import type { DbCalls } from "./sql.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
@@ -104,10 +105,7 @@ const unanswered = (v: Tables, now: Ts, seat: Seat): JobRow[] =>
 
 // A queued job is the owner's wait when the runners that may take it are all paused by the owner (T283): at least one
 // enabled runner may take it, and each such one is paused. It raises neither `no-runner` nor `stuck`; its card says so.
-const paused = (j: JobRow, t: TicketRow, v: Tables): boolean => {
-  const able = v.runners.filter((r) => r.enabled && mayTake(r, j, t));
-  return able.length > 0 && able.every((r) => r.paused_since !== null);
-};
+const paused = (j: JobRow, t: TicketRow, v: Tables): boolean => pausedFor(j, t, v.runners).length > 0;
 // The ticket's queued jobs (`jobs` holds the queued ones; the filter says so).
 const queuedJobs = (t: TicketRow, v: Tables): JobRow[] => v.jobs.filter((j) => j.ticket_id === t.id && j.state === "queued");
 

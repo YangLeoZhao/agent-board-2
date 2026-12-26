@@ -21,6 +21,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
@@ -124,6 +125,11 @@ function answer(db: Sql, seq: Seq): Response {
   if (event.kind === "Halted" && e.actions === "[]") return json(200, { seq, already: "the factory was already halted: nothing changed" });
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
+  }
+  // A pause, or an unpause, says what the pauses leave with no runner, as it is now (server/pause.ts, T301).
+  if (event.kind === "PauseSet") {
+    const consequences = pauseTells(readWaits(db), event.payload.runner);
+    return json(200, consequences.length === 0 ? { seq } : { seq, consequences });
   }
   return json(200, { seq });
 }
@@ -288,11 +294,13 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
 // runners give the outside reviewers, every key with `check` or a `review:<seat>` by id; and the review jobs of the last
 // 24 hours with their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
+// When some runner is paused, what the pauses leave (server/pause.ts) and the tickets that wait on each paused runner,
+// from the open faults and the queued jobs and their tickets; with none paused, nothing more is read.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
 ): {
-  window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[];
-  reviewers: Reviewer[]; reviews: DayReview[];
+  window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: (DayRunner & { tickets_waiting?: number })[]; merges_by_hour: number[];
+  tickets: OpenTicket[]; reviewers: Reviewer[]; reviews: DayReview[]; pauses: Pauses | null;
 } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
@@ -320,11 +328,15 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
+  const waits = runners.some((r) => r.paused_since !== null) ? readWaits(db) : null;
+  const cards = dayRunners(runners, registered, jobs, window, ONLINE_MS)
+    .map((r) => (waits === null || r.paused_since === null ? r : { ...r, tickets_waiting: ticketsWaiting(waits, [r.id]) }));
   return {
-    window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
+    window, jobs, runners: cards, merges_by_hour: mergesByHour(events, from),
     tickets: openTickets(db, now),
     reviewers: runners.filter((r) => r.can.some((c) => c === "check" || c.startsWith("review:"))).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
     reviews: dayReviews(db, now),
+    pauses: waits === null ? null : pausesLeave(waits),
   };
 }
 
