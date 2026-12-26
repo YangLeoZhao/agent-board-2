@@ -75,10 +75,10 @@ export const FAULT_CLASSES = [
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
-// §3.2, the codes `waitingOn` returns.
+// §3.2, the codes `waitingOn` returns; `runner:paused` the reads give, not `waitingOn` (T302).
 export const WAITING_ON = [
   "nothing", "owner:approve", "owner:github-review", "owner:resume",
-  "runner:none-online", "runner:model-limit", "runner:busy", "job:running",
+  "runner:none-online", "runner:model-limit", "runner:busy", "runner:paused", "job:running",
   "ci", "baseline-probe", "merge-slot", "github:merge", "reviewer:outside",
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
