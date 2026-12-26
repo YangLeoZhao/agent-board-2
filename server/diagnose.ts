@@ -207,7 +207,13 @@ function ciLines(db: Sql, t: TicketRow): FailureLine[] {
      ORDER BY created_seq, id`,
     [t.id, since],
   );
-  const heads = new Set([...jobs.map((j) => j.sha), t.head_sha].filter((sha): sha is string => typeof sha === "string"));
+  // The head the ticket had at its park, not now: a push after it is another head. The park may be an event about main, under no ticket.
+  const parkedHead = db.exec(
+    `SELECT json_extract(ticket_after, '$.head_sha') AS sha FROM events
+     WHERE ticket_id = ? AND seq <= ? AND ticket_after IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+    [t.id, t.phase_seq],
+  )[0]?.sha;
+  const heads = new Set([...jobs.map((j) => j.sha), parkedHead].filter((sha): sha is string => typeof sha === "string"));
   const [step, reason] = PARK_LINES.CiBlame!;
   return [...heads].slice(-MAX_ATTEMPTS).map((sha) => {
     const reading = db.exec(
@@ -216,10 +222,10 @@ function ciLines(db: Sql, t: TicketRow): FailureLine[] {
               CASE WHEN json_type(payload, '$.files') = 'array' THEN json_extract(payload, '$.files') END AS files,
               json_extract(payload, '$.diff_fp') AS diff_fp
        FROM events
-       WHERE ticket_id = ? AND kind = 'PrObserved' AND seq > ? AND rejected IS NULL
+       WHERE ticket_id = ? AND kind = 'PrObserved' AND seq > ? AND seq <= ? AND rejected IS NULL
          AND json_extract(payload, '$.ci.sha') = ? AND json_extract(payload, '$.ci.state') = 'fail'
        ORDER BY seq DESC LIMIT 1`,
-      [t.id, since, sha],
+      [t.id, since, t.phase_seq, sha],
     )[0];
     const names: unknown = typeof reading?.failed === "string" ? JSON.parse(reading.failed) : null;
     const failed = Array.isArray(names) ? names.filter((name) => typeof name === "string" && CHECK_NAME.test(name)).slice(0, FAILED_MAX) : [];
