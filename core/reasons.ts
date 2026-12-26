@@ -89,6 +89,7 @@ export const STEP_REASONS = {
   "devin-suspended": "Devin suspended the session: <word>",
   "history-rewritten": "the branch's history was rewritten",
   "main-not-merged": "main is not merged into the branch",
+  "devin-not-ended": "the Devin session could not be ended, so its review does not count",
   "review-moved": "the branch moved during the review: the reviewer may have pushed",
   "touches-workflows": "the change touches .github/workflows/",
   "touches-submodule": "the change touches a submodule",

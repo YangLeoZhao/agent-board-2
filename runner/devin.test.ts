@@ -10,7 +10,7 @@ import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
 import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
-import { adapterTag, DevinApi, endStray, NUDGE, OUTPUT_SCHEMA, promptText, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
+import { adapterTag, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 import { parseNote } from "../server/diagnose.ts";
@@ -795,6 +795,32 @@ test("review where the branch moves just as the session is ended: failed, no ver
     usage: null, leak: false,
   });
   expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test.each([
+  ["409 each time", [409], 10, []],
+  ["500 each time", [500], 2, []],
+  ["500 once, then the real end", [500, 0], 2, ["devin-1"]],
+] as const)("review whose session cannot be ended (%s): failed, no verdict", { timeout: T }, async (_name, statuses, calls, deleted) => {
+  const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
+  const head = reviewBranch(s.w);
+  const realEnd = DevinApi.prototype.end;
+  let n = 0;
+  const spy = vi.spyOn(DevinApi.prototype, "end").mockImplementation(async function (this: DevinApi, id: string) {
+    const status = statuses[Math.min(n++, statuses.length - 1)]!;
+    if (status === 0) return realEnd.call(this, id);
+    throw new DevinApiError("DELETE", "sessions/{id}", status);
+  });
+  onTestFinished(() => spy.mockRestore());
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the Devin session could not be ended, so its review does not count\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(n).toBe(calls);
+  expect(s.devin.deleted).toEqual(deleted);
 });
 
 test.each([

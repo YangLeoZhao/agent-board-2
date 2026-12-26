@@ -77,6 +77,7 @@ const MESSAGES: Record<StepReasonId, readonly [cause: Error | Reason, text: stri
   "devin-suspended": [reason("devin-suspended", "usage_limit_exceeded"), "Devin suspended the session: usage_limit_exceeded"],
   "history-rewritten": [reason("history-rewritten"), "the branch's history was rewritten"],
   "main-not-merged": [reason("main-not-merged"), "main is not merged into the branch"],
+  "devin-not-ended": [reason("devin-not-ended"), "the Devin session could not be ended, so its review does not count"],
   "review-moved": [reason("review-moved"), "the branch moved during the review: the reviewer may have pushed"],
   "touches-workflows": [reason("touches-workflows"), "the change touches .github/workflows/"],
   "touches-submodule": [reason("touches-submodule"), "the change touches a submodule"],

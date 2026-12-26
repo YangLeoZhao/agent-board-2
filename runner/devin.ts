@@ -407,8 +407,8 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     at.note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
     if (lines !== null) {
       // A session still alive could push after the look at the branch: it ends first.
-      if (!ended) await endSession(d, sessionId, say);
-      ended = true;
+      if (!ended) ended = await endSession(d, sessionId, say);
+      if (!ended) throw new Failed("model", reason("devin-not-ended"));
       const now = (await git.run(["ls-remote", "origin", `refs/heads/${inputs.branch}`])).split("\t")[0]!.trim();
       if (now !== start) throw new Failed("model", reason("review-moved"));
       const { note: _, ...given } = done.structured_output ?? {};
@@ -627,20 +627,26 @@ async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<De
 }
 
 // DELETE until the session is ended. A 409 is tried again; one still not
-// ended is ended by the sweep at the next job or start (endStray).
-async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<void> {
+// ended is ended by the sweep at the next job or start (endStray). True once ended.
+async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<boolean> {
   for (let i = 1; i <= END_TRIES; i++) {
     try {
       await d.devin.end(id);
-      return say(`ended Devin session ${id}`);
+      say(`ended Devin session ${id}`);
+      return true;
     } catch (e) {
       if (!(e instanceof DevinApiError && e.status === 409) || i === END_TRIES) {
-        return say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
+        say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
+        return false;
       }
-      if ((await d.devin.get(id).catch(() => null))?.status === "exit") return say(`ended Devin session ${id}`);
+      if ((await d.devin.get(id).catch(() => null))?.status === "exit") {
+        say(`ended Devin session ${id}`);
+        return true;
+      }
       await sleep(Math.min(d.pollMs ?? POLL_MS, 5_000), new AbortController().signal);
     }
   }
+  return false;
 }
 
 const GITLINK = "160000";
