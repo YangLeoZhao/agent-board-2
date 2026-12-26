@@ -15,10 +15,13 @@
 // is suspended for usage or credits), `model` the session and what it pushed,
 // `workflow` a change under .github/workflows/, `push` the hand-in.
 
+import { execFile } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { BuildFailedStep, BuildResult, Config, JobInputs, LeaseGrant, ReviewResult } from "../core/types.ts";
 import { holdsToken, LEAKED } from "./account.ts";
+import { addedBytes } from "./added.ts";
 import { NOTE_MAX } from "./agent.ts";
 import { Git, GIT_TIMEOUT_MS, scrubSecrets, type PullRequests } from "./git.ts";
 import { ciLogsText, commitMessage, firstLine, isWorkflowPushRefusal, keepBuild, LeaseLost, MARKERS_NOTE, stepReason } from "./job.ts";
@@ -333,7 +336,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", "main is not merged into the branch");
     // Measured from git, not from a tree filtered for a sandbox: Devin commits to
     // git directly. Against the start, with main merged in for a conflict, as the
-    // runner measures: every path, mode and gitlink, every new blob's size, and
+    // runner measures: every path, mode and gitlink, the bytes the change adds, and
     // every new blob and path searched for the key. Only this tree is handed in,
     // in a commit made here: none of his commits, blobs or parents is pushed.
     const base = await baseTree(git, start, main);
@@ -348,8 +351,7 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
     if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
     const added = entries.filter((e) => e.status !== "D");
-    const sizes = await blobSizes(git, added.map((e) => e.newSha));
-    const bytes = sizes.reduce((n, x) => n + x, 0);
+    const bytes = await changeBytes(git, added, d.signal);
     if (entries.length > inputs.limits.max_files || bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
     const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
     for (const e of added) {
@@ -536,6 +538,7 @@ const SYMLINK = "120000";
 interface RawEntry {
   oldMode: string;
   newMode: string;
+  oldSha: string;
   newSha: string;
   status: string;
   path: string;
@@ -558,16 +561,41 @@ async function diffRaw(git: Git, base: string, head: string): Promise<RawEntry[]
   const parts = (await git.run(["-c", "core.quotePath=false", "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head])).split("\0");
   const out: RawEntry[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
-    const [oldMode, newMode, , newSha, status] = parts[i]!.replace(/^:/, "").split(" ");
-    out.push({ oldMode: oldMode!, newMode: newMode!, newSha: newSha!, status: status!, path: parts[i + 1]! });
+    const [oldMode, newMode, oldSha, newSha, status] = parts[i]!.replace(/^:/, "").split(" ");
+    out.push({ oldMode: oldMode!, newMode: newMode!, oldSha: oldSha!, newSha: newSha!, status: status!, path: parts[i + 1]! });
   }
   return out;
 }
 
-async function blobSizes(git: Git, shas: readonly string[]): Promise<number[]> {
-  if (shas.length === 0) return [];
-  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${shas.join("\n")}\n`);
-  return out.trim().split("\n").map((n) => Number.parseInt(n, 10));
+const execFileAsync = promisify(execFile);
+const regularMode = (mode: string): boolean => mode === "100644" || mode === "100755";
+
+async function readBlob(git: Git, sha: string, signal: AbortSignal): Promise<Buffer> {
+  const { stdout } = await execFileAsync("git", ["cat-file", "blob", sha], {
+    cwd: git.dir, encoding: "buffer", signal, timeout: GIT_TIMEOUT_MS, maxBuffer: 100 << 20,
+    env: {
+      PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_TERMINAL_PROMPT: "0",
+    },
+  });
+  return stdout;
+}
+
+async function changeBytes(git: Git, entries: readonly RawEntry[], signal: AbortSignal): Promise<number> {
+  const whole: string[] = [];
+  let bytes = 0;
+  for (const e of entries) {
+    if (e.status === "M" && regularMode(e.oldMode) && regularMode(e.newMode)) {
+      bytes += addedBytes(await readBlob(git, e.oldSha, signal), await readBlob(git, e.newSha, signal));
+    } else {
+      whole.push(e.newSha);
+    }
+  }
+  if (whole.length === 0) return bytes;
+  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${whole.join("\n")}\n`);
+  return out.trim().split("\n").reduce((n, size) => n + Number.parseInt(size, 10), bytes);
 }
 
 // Each path's conflict-marker-size, where the runner reads it: git's

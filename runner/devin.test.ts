@@ -475,6 +475,27 @@ test("the size is measured from git: a deleted file counts, and bytes are the ne
   expect(result(s).note).toMatch(/^model: the change is 2 files and 6 bytes/);
 });
 
+const largeFile = "original line\n".repeat(1_000);
+
+test.each([
+  ["an append fits at the limit", `${largeFile}0123456789\n`, 11, null],
+  ["an append over the limit counts only its new line", `${largeFile}0123456789\n`, 10, 11],
+  ["a rewrite over the limit counts every rewritten line", "new line\n".repeat(1_000), 11, 9_000],
+  ["removing lines in place adds no bytes", "original line\n", 1, null],
+] as const)("%s", { timeout: T }, async (_name, contents, max_bytes, refusedBytes) => {
+  const s = await stand([{ detail: "finished", push: { "large.txt": contents } }]);
+  const main_sha = s.w.commit("main", { "large.txt": largeFile });
+  s.w.grant("build", {}, { main_sha, max_bytes });
+  await run(s);
+  if (refusedBytes === null) {
+    const pushed = s.w.head(BRANCH);
+    expect(pushed).not.toBeNull();
+    expect(result(s)).toMatchObject({ pushed, failed_step: null });
+  } else {
+    expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", note: `model: the change is 1 files and ${refusedBytes} bytes\n\nmy last message` });
+  }
+});
+
 test("the API key in a Devin error answer or a bad body reaches no log line", { timeout: T }, async () => {
   const s = await stand([finished()]);
   s.devin.glitches = [{ status: 500, body: `{"detail":"${KEY}"}` }, { status: 200, body: `not json ${KEY}` }];
