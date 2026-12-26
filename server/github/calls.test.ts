@@ -714,6 +714,17 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
     expect(mock.issueComments).toHaveLength(2);
   });
 
+  test("postStatus: a reviewer's comment with a space before the marker, or the marker cut short, does not count as posted", async () => {
+    for (const body of [` ${reviewJobMarker(7)}\nfindings`, `${reviewJobMarker(7).slice(0, -1)}\nfindings`]) {
+      const { adapter, mock } = await setup();
+      mock.issueComments.push({ id: 1, user: { login: "agent-board-reviewer[bot]" }, body });
+      await adapter.postStatus({ ticket: 1, sha: HEAD_SHA, phase: "build", review_job: 7 });
+      expect(mock.issueComments).toHaveLength(2);
+      expect(mock.issueComments[1]!.body.startsWith(reviewJobMarker(7))).toBe(true);
+      await mock.stop();
+    }
+  });
+
   describe("postStatus posts a review's findings as its seat's", () => {
     const B3 = "```";
     const posted = async (review: PostedReview | null): Promise<string> => {
@@ -765,6 +776,19 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
         "src/c.ts:2",
         "no backticks, **no bold**",
         "```",
+      ].join("\n"));
+    });
+
+    test("a path with a run of backticks longer than any in the text still gets a longer fence", async () => {
+      const body = await posted({ seat: "instinct", findings: [{ path: "src/`````d.ts", line: 3, text: "one ` two ``" }] });
+      expect(body).toBe([
+        "<!-- factory:review-job:7 -->",
+        "**Review by the outside seat instinct (job #7)**",
+        "",
+        "``````",
+        "src/`````d.ts:3",
+        "one ` two ``",
+        "``````",
       ].join("\n"));
     });
 
