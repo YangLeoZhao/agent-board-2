@@ -98,21 +98,8 @@ export class Refused extends Error {
   }
 }
 
-// A time as YYYY-MM-DDTHH-MM-SSZ, for object keys (days to a civil date: H. Hinnant's algorithm).
-export function stamp(ts: Ts): string {
-  const z = Math.floor(ts / 86_400_000) + 719_468;
-  const era = Math.floor(z / 146_097);
-  const doe = z - era * 146_097;
-  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365);
-  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
-  const mp = Math.floor((5 * doy + 2) / 153);
-  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
-  const m = mp < 10 ? mp + 3 : mp - 9;
-  const y = yoe + era * 400 + (m <= 2 ? 1 : 0);
-  const s = Math.floor((ts % 86_400_000) / 1000);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${y}-${two(m)}-${two(d)}T${two(Math.floor(s / 3600))}-${two(Math.floor(s / 60) % 60)}-${two(s % 60)}Z`;
-}
+// A time as YYYY-MM-DDTHH-MM-SSZ, for object keys.
+export const stamp = (ts: Ts): string => `${new Date(ts).toISOString().slice(0, 19).replaceAll(":", "-")}Z`;
 
 export async function freshStart(c: FreshCtx, actor: Actor, confirm: unknown, now: Ts): Promise<FreshDone> {
   const p = await plan(c);
