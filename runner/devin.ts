@@ -410,7 +410,9 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
       // A session still alive could push after the look at the branch: it ends first.
       if (!ended) ended = await endSession(d, sessionId, say);
       if (!ended) throw new Failed("model", reason("devin-not-ended"));
-      const now = (await git.run(["ls-remote", "origin", `refs/heads/${inputs.branch}`])).split("\t")[0]!.trim();
+      // git matches the end of a name: `x/refs/heads/<branch>` is listed too.
+      const ref = `refs/heads/${inputs.branch}`;
+      const now = (await git.run(["ls-remote", "origin", ref])).split("\n").find((l) => l.split("\t")[1] === ref)?.split("\t")[0];
       if (now !== start) throw new Failed("model", reason("review-moved"));
       const { note: _, ...given } = done.structured_output ?? {};
       const v = done.structured_output === null ? { invalid: reason("review-file") } : parseReview(JSON.stringify(given), lines);
@@ -529,8 +531,10 @@ function failed(d: DevinJobDeps, f: Failed, note: string | null, say: (l: string
 // (#338, amendment of Dec 23). Then only the scratch branch decides. Waiting
 // never fails a job: one nudge if he ended with no answer and nothing pushed,
 // and the next such end is measured as it is (no change, with his note).
+// A review's answer is its verdict, so it ends no turn: he may still change it while he works.
 async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushed: () => Promise<boolean>, answerKey: "outcome" | "verdict", limit: number): Promise<DevinSession> {
   const deadline = performance.now() + limit;
+  const review = answerKey === "verdict";
   let nudged = false;
   let worked = false; // seen working since the nudge
   let polls = 0; // since the nudge
@@ -551,11 +555,11 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
       const detail = s.status_detail ?? "";
       if (s.status === "error") throw new Failed("account", reason("devin-error"));
       if (s.status === "suspended") {
-        if (detail === "inactivity" || detail === "user_request") return s;
+        if (detail === "inactivity" || (detail === "user_request" && !review)) return s;
         throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", reason("devin-suspended", /^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"));
       }
       const answered = typeof s.structured_output?.[answerKey] === "string";
-      const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || answered;
+      const over = s.status === "exit" || detail === "finished" || WAITING.has(detail) || (answered && !review);
       if (nudged && detail === "working") worked = true;
       if (over && (answered || s.status === "exit")) return s;
       if (over && !nudged) {

@@ -778,6 +778,23 @@ test("review where he pushes and answers approve: failed, no verdict", { timeout
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
 
+test("review where the branch moved and another branch, whose name ends in its full name, is at the leased head: failed, no verdict", { timeout: T }, async () => {
+  const s = await stand([
+    { detail: "working", push: { "src/a.ts": "edited\n" } },
+    { detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } },
+  ]);
+  const head = reviewBranch(s.w);
+  git(s.w.seed, "push", "-q", "origin", `${head}:refs/heads/a/refs/heads/${BRANCH}`);
+  s.w.grant("review", {}, { head_at_lease: head });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "model",
+    note: "model: the branch moved during the review: the reviewer may have pushed\n\nApproved.",
+    usage: null, leak: false,
+  });
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
 test("review where the branch moves just as the session is ended: failed, no verdict", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
   const head = reviewBranch(s.w);
@@ -821,6 +838,33 @@ test.each([
   });
   expect(n).toBe(calls);
   expect(s.devin.deleted).toEqual(deleted);
+});
+
+test.each([
+  ["finished", { detail: "finished" }, "changes", null],
+  ["waiting_for_user", { detail: "waiting_for_user" }, "changes", null],
+  ["status exit", { status: "exit" }, "changes", null],
+  ["suspended with inactivity", { status: "suspended", detail: "inactivity" }, "changes", null],
+  ["suspended with user_request", { status: "suspended", detail: "user_request" }, null, "model: Devin suspended the session: user_request"],
+  ["working for ever", { detail: "working" }, null, "model: timed out"],
+] as const)("review with a verdict while he works, then %s: only the answer at the turn's end counts", { timeout: T }, async (_name, then, verdict, failed) => {
+  const finding = { path: "src/a.ts", line: 6, text: "Handle empty input." };
+  const keeps = verdict === null;
+  const s = await stand([
+    { detail: "working", output: { verdict: "approve", findings: [], note: "Approved." } },
+    { ...then, output: keeps ? { verdict: "approve", findings: [], note: "Approved." } : { verdict: "changes", findings: [finding], note: "One issue." } },
+  ]);
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head, ...(_name === "working for ever" ? { wall_s: 1 } : {}) });
+  await run(s);
+  const r = reviewResult(s);
+  if (failed === null) {
+    expect(r).toEqual({ sha: head, verdict: "changes", findings: [finding], failed_step: null, note: "One issue.", usage: null, leak: false });
+  } else {
+    expect(r).toEqual({ sha: head, verdict: null, findings: [], failed_step: "model", note: `${failed}\n\nmy last message`, usage: null, leak: false });
+  }
+  expect(s.devin.messages).toEqual([]);
+  expect([...s.devin.sessions.values()].map((x) => x.status)).toEqual(["exit"]);
 });
 
 test.each([
