@@ -770,8 +770,9 @@ describe("reads", () => {
     w.factory.seen(1);
     expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
     const claude = Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === "claude")!;
-    const lease = { job: claude.id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(t).head_sha, main_sha: w.state.factory.main_sha };
-    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+    const runner = await w.reviewer(t);
+    const lease = { job: claude.id, runner, token: w.state.factory.next_token, head_at_lease: w.ticket(t).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, `runner:${runner}`)).rejected).toBeNull();
     expect(w.ticket(t).job_id).toBe(outside);
     expect(await waiting()).toEqual({ on: "job:running", detail: null });
   });
@@ -790,8 +791,9 @@ describe("reads", () => {
     }
     expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
     const claude = (t: number) => Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === "claude")!;
-    const lease = { job: claude(ts[1]!).id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(ts[1]!).head_sha, main_sha: w.state.factory.main_sha };
-    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+    const runner = await w.reviewer(ts[1]!);
+    const lease = { job: claude(ts[1]!).id, runner, token: w.state.factory.next_token, head_at_lease: w.ticket(ts[1]!).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, `runner:${runner}`)).rejected).toBeNull();
     expect(ts.map((t) => [w.state.jobs[w.ticket(t).job_id!]!.seat, claude(t).state])).toEqual([["instinct", "queued"], ["instinct", "leased"]]);
     w.factory.seen(1);
     const listed = (await call(w, "GET", "/tickets")).body.tickets;

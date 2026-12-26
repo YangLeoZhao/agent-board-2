@@ -280,8 +280,20 @@ export class World {
     return this.send("Approved", { ticket: id, spec_hash: this.ticket(id).spec_hash });
   }
 
-  async lease(id: TicketId, runner = 1): Promise<number> {
+  // Who pushed each ticket's head: a review is leased by another runner (#279).
+  readonly builders = new Map<TicketId, number>();
+
+  // A runner that may review the ticket and did not build it, registered if there is none.
+  async reviewer(id: TicketId): Promise<number> {
+    const found = () => Object.values(this.state.runners).find((r) => r.enabled && r.can.includes("review") && r.id !== this.builders.get(id));
+    if (found() === undefined) await this.send("RunnerRegistered", { name: "reviewer", token_hash: credentialHash(99) });
+    return found()!.id;
+  }
+
+  // A review leased with no runner given goes to the reviewer; a build, to runner 1.
+  async lease(id: TicketId, runner?: number): Promise<number> {
     const t = this.ticket(id);
+    runner ??= this.state.jobs[t.job_id!]?.kind === "review" ? await this.reviewer(id) : 1;
     const token = this.state.factory.next_token;
     await this.send("LeaseGranted", { job: t.job_id!, runner, token, head_at_lease: t.head_sha, main_sha: this.state.factory.main_sha }, `runner:${runner}`);
     return token;
@@ -297,6 +309,7 @@ export class World {
       owner_review: null, main_sha: this.github.main.main_sha, ci: { sha: head, state: "pending", runs: [] }, ...over,
     };
     this.github.prs.set(pr, o);
+    this.builders.set(id, j.runner_id!);
     await this.send("JobReported", {
       job: j.id, token: j.token!, runner: j.runner_id!, result: { pushed: head, pr_number: pr, failed_step: null, note: null, usage: null, leak: false }, observation: o, diff: null,
     }, `runner:${j.runner_id}`);

@@ -1120,8 +1120,9 @@ describe("no-review", () => {
   // Claude's queued job of the ticket leased by runner 1: its verdict is taken only inside the lease.
   async function leaseClaude(w: World, ticket: TicketId): Promise<void> {
     const j = Object.values(w.state.jobs).find((x) => x.ticket_id === ticket && x.seat === "claude" && x.state === "queued")!;
-    const lease = { job: j.id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(ticket).head_sha, main_sha: w.state.factory.main_sha };
-    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+    const runner = await w.reviewer(ticket);
+    const lease = { job: j.id, runner, token: w.state.factory.next_token, head_at_lease: w.ticket(ticket).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, `runner:${runner}`)).rejected).toBeNull();
   }
   async function otherPush(w: World, ticket: TicketId): Promise<void> {
     const head = sha("moved");

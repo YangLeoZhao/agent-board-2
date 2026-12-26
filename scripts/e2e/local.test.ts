@@ -68,7 +68,6 @@ test("a close after the runner died of a signal returns and removes the director
 
 test("a close with a second runner stops both runners", async () => {
   const stack = await LocalStack.start();
-  await stack.startSecondRunner();
   const { runner, second } = stack as unknown as Runners;
   try {
     await stack.close();

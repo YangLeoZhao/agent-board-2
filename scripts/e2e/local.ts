@@ -24,6 +24,7 @@ const AGENT = join(ROOT, "scripts/e2e/agent.ts");
 const OWNER_TOKEN = "fake-owner-token";
 const WEBHOOK_SECRET = "fake-webhook-secret";
 const RUNNER_CREDENTIAL = "fake-runner-credential";
+const REVIEWER_CREDENTIAL = "fake-second-credential";
 const CLOCK_USES: Record<string, [from: string, to: (ahead: number) => string]> = {
   "server/prod/clock.ts": ["Date.now()", (ms) => `Date.now() + ${ms}`],
   "server/do.ts": ["ctx.storage.setAlarm(at)", (ms) => `ctx.storage.setAlarm(at - ${ms})`],
@@ -54,7 +55,8 @@ export class LocalStack implements World {
   private readonly keys = { BUILDER_APP_KEY: pem(), REVIEWER_APP_KEY: pem(), WEBHOOK_SECRET };
   private mf: Miniflare | null = null;
   private runner: ChildProcess | null = null;
-  private second: ChildProcess | null = null; // a second runner, once a test asks for one
+  private second: ChildProcess | null = null; // the second runner, which only reviews
+  reviewer = 0; // the second runner's id
   private ahead = 0; // how far the Worker's clock runs ahead of this machine's
   private port = 0;
   private serverAbort = new AbortController();
@@ -96,6 +98,7 @@ export class LocalStack implements World {
     }));
     await s.owner.runnerAdd("local-1", sha256(RUNNER_CREDENTIAL));
     await s.startRunner();
+    await s.startReviewer();
     return s;
   }
 
@@ -206,16 +209,15 @@ export class LocalStack implements World {
     this.log("runner: started");
   }
 
-  // A second runner, with its own key and its own work directory. It stays until the stack closes.
-  async startSecondRunner(): Promise<number> {
-    const credential = "fake-second-credential";
-    writeFileSync(join(this.dir, "credential-2"), `${credential}\n`, { mode: 0o600 });
+  // The second runner, with its own key and its own work directory, which may only review: the first builds
+  // everything, so a review goes to another runner than the build's. It stays until the stack closes.
+  private async startReviewer(): Promise<void> {
+    writeFileSync(join(this.dir, "credential-2"), `${REVIEWER_CREDENTIAL}\n`, { mode: 0o600 });
     const first = JSON.parse(readFileSync(join(this.dir, "runner.json"), "utf8"));
     writeFileSync(join(this.dir, "runner-2.json"), JSON.stringify({ ...first, credential_file: join(this.dir, "credential-2"), work_dir: join(this.dir, "work-2") }));
-    const id = await this.owner.runnerAdd("local-2", sha256(credential));
+    this.reviewer = await this.owner.runnerAdd("local-2", sha256(REVIEWER_CREDENTIAL), ["review"]);
     this.second = this.spawnRunner("runner-2.json");
     this.log("second runner: started");
-    return id;
   }
 
   // The Worker started again with its clock this much further ahead: a wait the factory measures, without waiting.

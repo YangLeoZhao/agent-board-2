@@ -66,9 +66,9 @@ test("the production wiring posts each seat's findings, under its own title, on 
   await w.lease(t);
   const j = w.state.jobs[own]!;
   expect((await w.send("JobReported", {
-    job: own, token: j.token!, runner: 1, observation: null, diff,
+    job: own, token: j.token!, runner: j.runner_id!, observation: null, diff,
     result: { sha: head, verdict: "changes", findings: [{ path: "a.ts", line: 1, text: ownFinding }], failed_step: null, note: null, usage: null, leak: false },
-  }, "runner:1")).rejected).toBeNull();
+  }, `runner:${j.runner_id}`)).rejected).toBeNull();
 
   const pr = w.ticket(t).pr_number!;
   expect(pr).not.toBe(t);

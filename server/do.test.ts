@@ -827,10 +827,10 @@ test("rebuild refuses a source that lacks a row it rebuilt", async () => {
 
 describe("a call that never settles, or work that throws, stops nothing else", () => {
   test("a status post that hangs across two alarms: leases expire, faults are raised, tick_at moves, a later merge is made", async () => {
-    const [w, t] = await world(2);
+    const [w, t] = await world(3);
     const u = await w.create();
     await w.approve(u);
-    await w.lease(u, 2); // a lease that will expire while the post hangs
+    await w.lease(u, 3); // a lease that will expire while the post hangs
     w.github.gates.postStatus = new Promise(() => undefined); // never settles
     await w.approve(t);
     await w.lease(t);
