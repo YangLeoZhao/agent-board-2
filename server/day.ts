@@ -13,8 +13,8 @@ export interface DayEvent {
   readonly ticket_id: TicketId;
   readonly kind: string;
   readonly actions: readonly string[];
-  // A LeaseGranted's job and runner, from its payload, and the job's kind, from `jobs`; else null.
-  readonly job: JobId | null;
+  readonly job: JobId | null; // the job the event is about: `events.job_id`, else its payload's `job`
+  // A LeaseGranted's runner, from its payload, and its job's kind, from `jobs`; else null.
   readonly runner: RunnerId | null;
   readonly job_kind: JobKind | null;
   readonly changed: boolean; // `ticket_after` is set: the event changed the ticket
@@ -45,16 +45,16 @@ export interface DayJob {
 // The ticket actions of a report the job's work did not survive.
 const FAILURES = ["BuildFail", "BuildEnvFail", "BuildWorkflow", "BuildLeak", "ReviewEnvFail", "ReviewLeak"];
 
-// The outcome of a lease ended by an event with these actions, after `ms` (design: the note is never
-// parsed, so a failure that lasted the wall limit of its kind is the honest sign of a timeout).
+// The outcome of a lease ended by its own report or expiry, with these actions, after `ms` (design: the note is
+// never parsed, so a failure that lasted the wall limit of its kind is the honest sign of a timeout). A `Cancel`
+// beside its report is another job's.
 function outcome(actions: readonly string[], ms: number, wall_ms: number): DayOutcome {
   if (actions.includes("Expire")) return "lost";
-  if (actions.includes("Cancel")) return "stopped";
   if (!actions.some((a) => FAILURES.includes(a))) return "ok";
   return ms >= wall_ms ? "timeout" : "failed";
 }
 
-const ENDS = ["Deliver", "Expire", "Cancel"];
+const ENDS = ["Deliver", "Expire"];
 
 // A reason of parseNote, without its duration and turns (normalizeReason), in plain words: a sandbox that
 // could not be made or started is `VM did not start`; any other loses its leading `<step>: ` or
@@ -71,28 +71,33 @@ function why(e: DayEvent, ended: DayOutcome): Pick<DayJob, "failed_step" | "reas
   return { failed_step: e.failed_step, reason: reason === "" ? null : plainReason(reason) };
 }
 
-// The leases that run, or ended at or after `from`, oldest start first. A ticket has at most one
-// job at a time, so the open lease is kept per ticket; `wall_ms` is each kind's wall limit.
-export function dayJobs(events: readonly DayEvent[], from: Ts, wall_ms: Readonly<Record<JobKind, number>>): DayJob[] {
-  const open = new Map<TicketId, { job: JobId; runner: RunnerId; kind: JobKind; start: Ts; seq: Seq }>();
+// The leases that run, or ended at or after `from`, oldest start first. A review has a job for each seat, so the
+// open leases are kept by job. One ends with its own report or expiry, or else with the event at the seq that
+// settled its job (`settled`, by job: `jobs.settled_seq`), as stopped; an outside seat's answer leases no runner, so it
+// is no entry. `wall_ms` is each kind's wall limit.
+export function dayJobs(
+  events: readonly DayEvent[], settled: ReadonlyMap<JobId, Seq>, from: Ts, wall_ms: Readonly<Record<JobKind, number>>,
+): DayJob[] {
+  const open = new Map<JobId, { job: JobId; runner: RunnerId; kind: JobKind; ticket: TicketId; start: Ts; seq: Seq; settled: Seq | null }>();
   const pr = new Map<TicketId, number | null>();
   const out: (DayJob & { seq: Seq })[] = [];
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
     if (e.changed) pr.set(e.ticket_id, e.pr);
-    const lease = open.get(e.ticket_id);
-    if (lease !== undefined && e.actions.some((a) => ENDS.includes(a))) {
-      open.delete(e.ticket_id);
+    for (const lease of [...open.values()]) {
+      const own = lease.job === e.job && e.actions.some((a) => ENDS.includes(a));
+      if (!own && lease.settled !== e.seq) continue;
+      open.delete(lease.job);
       if (e.ts >= from) {
-        const { seq, job, runner, kind, start } = lease;
-        const ended = outcome(e.actions, e.ts - start, wall_ms[kind]);
-        out.push({ seq, job, runner, kind, ticket: e.ticket_id, pr: pr.get(e.ticket_id) ?? null, start, end: e.ts, outcome: ended, ...why(e, ended) });
+        const { seq, job, runner, kind, ticket, start } = lease;
+        const ended = own ? outcome(e.actions, e.ts - start, wall_ms[kind]) : "stopped";
+        out.push({ seq, job, runner, kind, ticket, pr: pr.get(ticket) ?? null, start, end: e.ts, outcome: ended, ...why(e, ended) });
       }
     }
     if (e.kind === "LeaseGranted" && e.actions.includes("Lease") && e.job !== null && e.runner !== null && e.job_kind !== null) {
-      open.set(e.ticket_id, { job: e.job, runner: e.runner, kind: e.job_kind, start: e.ts, seq: e.seq });
+      open.set(e.job, { job: e.job, runner: e.runner, kind: e.job_kind, ticket: e.ticket_id, start: e.ts, seq: e.seq, settled: settled.get(e.job) ?? null });
     }
   }
-  for (const [ticket, { seq, job, runner, kind, start }] of open) {
+  for (const { seq, job, runner, kind, ticket, start } of open.values()) {
     out.push({ seq, job, runner, kind, ticket, pr: pr.get(ticket) ?? null, start, end: null, outcome: "running", failed_step: null, reason: null });
   }
   return out.sort((a, b) => a.start - b.start || a.seq - b.seq).map(({ seq: _, ...j }) => j);

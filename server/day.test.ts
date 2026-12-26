@@ -400,3 +400,68 @@ test("the review jobs are read through the index review_jobs, each job's event b
     "SCAN j USING INDEX review_jobs", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
   ]);
 });
+
+// ------------------------------------------------------------------ two seats (T207)
+
+// A ticket in review for both seats: the factory's own job leased by runner 1, the seat outside's queued.
+async function bothSeats(): Promise<{ w: World; t: TicketId; own: number; outside: number; key: number }> {
+  const w = await new World().start(1);
+  expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(9), can: ["review:instinct"] })).rejected).toBeNull();
+  expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+  const t = await w.create();
+  await w.approve(t);
+  await w.lease(t);
+  await w.push(t);
+  await w.ciPass(t);
+  const seat = (s: string) => Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === s && j.state === "queued")!.id;
+  const [own, outside] = [seat("claude"), seat("instinct")];
+  expect(w.ticket(t).job_id).toBe(own);
+  await w.lease(t);
+  expect(w.state.jobs[own]!.state).toBe("leased");
+  return { w, t, own, outside, key: Object.values(w.state.runners).find((r) => r.name === "instinct")!.id };
+}
+
+// The seat outside answers its job: in one event, a lease and a report of it.
+async function answer(x: Awaited<ReturnType<typeof bothSeats>>, verdict: "approve" | "changes"): Promise<number> {
+  const findings = verdict === "changes" ? [{ path: "a.ts", line: 1, text: "x" }] : [];
+  const r = await x.w.send("SeatReported", {
+    runner: x.key, job: x.outside, head: x.w.ticket(x.t).head_sha!, verdict, findings, diff: verdict === "changes" ? [{ path: "a.ts", lines: [1] }] : null,
+  }, `runner:${x.key}`);
+  expect(r.rejected).toBeNull();
+  return x.w.events("SeatReported").at(-1)!.ts;
+}
+
+// The review entries of `t`: the build before them is the first entry.
+const reviews = async (x: { w: World; t: TicketId }) =>
+  (await day(x.w)).jobs.filter((j) => j.ticket === x.t && j.kind === "review").map((j) => [j.job, j.start, j.end, j.outcome]);
+
+test("two seats: the outside approval comes while the factory's review runs; its entry goes on, and ends with its own report", async () => {
+  const x = await bothSeats();
+  const start = at(x.w, x.t, "LeaseGranted");
+  await answer(x, "approve");
+  expect(await reviews(x)).toEqual([[x.own, start, null, "running"]]);
+  await x.w.review(x.t);
+  expect(await reviews(x)).toEqual([[x.own, start, at(x.w, x.t, "JobReported"), "ok"]]);
+  expect((await day(x.w)).jobs.map((j) => j.job)).not.toContain(x.outside);
+});
+
+test("two seats: the factory's own changes, which call the outside job off, end its entry ok, not stopped", async () => {
+  const x = await bothSeats();
+  const start = at(x.w, x.t, "LeaseGranted");
+  await x.w.review(x.t, "changes");
+  const report = x.w.events("JobReported").at(-1)!;
+  expect(report.actions).toEqual(expect.arrayContaining(["Deliver", "ReviewChanges", "Cancel"]));
+  expect(x.w.state.jobs[x.outside]!.park_reason).toBe("cancelled");
+  expect(await reviews(x)).toEqual([[x.own, start, report.ts, "ok"]]);
+});
+
+test("two seats: an outside changes stops the running entry at its event, and makes no entry of its own", async () => {
+  const x = await bothSeats();
+  const start = at(x.w, x.t, "LeaseGranted");
+  const answered = await answer(x, "changes");
+  expect(x.w.state.jobs[x.own]!.park_reason).toBe("cancelled");
+  expect(await reviews(x)).toEqual([[x.own, start, answered, "stopped"]]);
+  const r = await day(x.w);
+  expect(r.jobs.map((j) => j.job)).not.toContain(x.outside);
+  expect(r.runners.find((u) => u.id === x.key)).toMatchObject({ reviews: 0, review_ms: 0, failed: 0 });
+});
