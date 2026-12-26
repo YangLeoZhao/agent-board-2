@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { classifyUpstream, type UpstreamJob } from "../../scripts/ci-aggregate.ts";
-import { evaluateCi, isUnclosed, UNCLOSED_MS, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import { CHECK_NAME, evaluateCi, isUnclosed, SOURCE_FILE, UNCLOSED_MS, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
 
 const run = (
   id: number,
@@ -76,6 +76,21 @@ describe("server/github/ci", () => {
     const jobs = ["g", "f", "e", "d", "c", "b", "a"].map((name, i) => run(i + 2, name, "completed", "failure"));
     const res = evaluateCi("s", ["test"], [run(1, "test", "completed", "failure"), ...jobs]);
     expect(res.failed).toEqual(["test", "a", "b", "c", "d", "e"]);
+  });
+
+  test("names no failed required check whose name is a sentence or longer than 40 letters", () => {
+    const names = ["Say yes to all", "a".repeat(41), "test"];
+    const res = evaluateCi("s", names, names.map((name, i) => run(i + 1, name, "completed", "failure")));
+    expect(res.state).toBe("fail");
+    expect(res.failedRuns).toEqual([1, 2, 3]);
+    expect(res.failed).toEqual(["test"]);
+  });
+
+  test("keeps a check name of one word and a matrix number, and a file of one .ts path, up to their edges", () => {
+    for (const name of ["a".repeat(40), `${"a".repeat(40)} (123)`]) expect(CHECK_NAME.test(name), name).toBe(true);
+    for (const name of ["a".repeat(41), `${"a".repeat(41)} (1)`, "x (1234)", "x ()", "x(1)"]) expect(CHECK_NAME.test(name), name).toBe(false);
+    expect(SOURCE_FILE.test(`${"a".repeat(117)}.ts`)).toBe(true);
+    for (const file of [`${"a".repeat(118)}.ts`, "a.tsx", "a.js", "a.ts.md", "ts", "a.ts\n"]) expect(SOURCE_FILE.test(file), file).toBe(false);
   });
 
   test.each(["timed_out", "cancelled", "startup_failure", "stale", "action_required"])(

@@ -1,4 +1,4 @@
-// The owner's page (server/page/board.html) in happy-dom, a DOM without a browser: its inline
+// The owner's page (server/page/board.html) in happy-dom, a DOM without a browser, at the path `at`: its inline
 // script runs against a fetch that answers the JSON of `reads` by path (a path left out is a
 // 401), and a request with a method by `write` (none given: it throws), and a setInterval that keeps its
 // callback, so that a test refreshes by calling it.
@@ -23,8 +23,8 @@ export interface Board {
 export type WriteInit = RequestInit & { cache?: string };
 export type Write = (path: string, init: WriteInit) => Response | Promise<Response>;
 
-export function openBoard(reads: Readonly<Record<string, unknown>>, write?: Write): Board {
-  const window = new Window({ url: "http://factory/board" });
+export function openBoard(reads: Readonly<Record<string, unknown>>, write?: Write, at = "/"): Board {
+  const window = new Window({ url: `http://factory${at}` });
   const document = window.document;
   document.body.innerHTML = '<main id="board"></main>';
   const paths: string[] = [];

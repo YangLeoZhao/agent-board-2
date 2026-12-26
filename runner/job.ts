@@ -455,6 +455,16 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
   }
 }
 
+// Checks out the head a review is of. Its base, where the branch left main, and its diff from there: what a finding may point into.
+export async function reviewDiff(git: Git, main_sha: string, head: string): Promise<{ base: string; diff: string }> {
+  await git.need(head);
+  await git.need(main_sha);
+  await git.run(["checkout", "-q", "--detach", head]);
+  const base = (await git.run(["merge-base", main_sha, head])).trim();
+  // Paths as they are, so a finding can name a file with a non-ASCII name.
+  return { base, diff: await git.run(["-c", "core.quotePath=false", "diff", base, head]) };
+}
+
 async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<ReviewResult> {
   const { inputs, main_sha } = d.grant;
   const sha = d.grant.head_at_lease ?? "";
@@ -464,12 +474,7 @@ async function review(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<Revie
       const fill = await promptFill(d, d.config.models.effort);
       const head = need(d.grant.head_at_lease, "head_at_lease");
       await git.clone();
-      await git.need(head);
-      await git.need(main_sha);
-      await git.run(["checkout", "-q", "--detach", head]);
-      const base = (await git.run(["merge-base", main_sha, head])).trim();
-      // Paths as they are, so a finding can name a file with a non-ASCII name.
-      const diff = await git.run(["-c", "core.quotePath=false", "diff", base, head]);
+      const { diff } = await reviewDiff(git, main_sha, head);
       const sandbox = await sandboxFor();
       await sandbox.copyIn(git.dir, sandbox.work, keepReview);
       await jobFiles(d, sandbox, { "ticket.md": ticketText(inputs), "diff.patch": diff });
