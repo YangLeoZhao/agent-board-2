@@ -476,7 +476,7 @@ describe("deploy.sh rollout (#339)", () => {
     failLeased?: (poll: number) => boolean; // true: that query for leased jobs is answered HTTP 503
     onFactoryPoll?: (poll: number, state: FakeState) => void;
     failFactory?: (poll: number) => boolean; // true: that GET /factory is answered HTTP 503
-    onSudo?: (args: string, state: FakeState) => void; // the fake sudo ran with these arguments
+    onSudo?: (args: string, state: FakeState) => void | Promise<void>; // the fake sudo ran with these arguments; it is answered when this ends
     // The JSON of a 200 from GET /factory, GET /faults or a query (what: "GET /factory", "GET /faults" or its SQL), replaced.
     answer?: (what: string, body: unknown, state: FakeState) => unknown;
   }
@@ -488,7 +488,7 @@ describe("deploy.sh rollout (#339)", () => {
 
   async function withRolloutFactory(
     init: Partial<FakeState>,
-    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[]; pid: number }) => Promise<void>,
+    fn: (url: string, state: FakeState, log: { halts: string[]; resumes: number; deploys: number; sudo: string[]; order: string[]; pid: number; refreshes: number[] }) => Promise<void>,
   ) {
     const { createServer } = await import("node:http");
     const now = Date.now();
@@ -515,8 +515,8 @@ describe("deploy.sh rollout (#339)", () => {
     }
     const seenKeys = new Map<string, string>();
     // order: the halts and the fake sudo's calls, in the order they came; "ask sudo ..." when sudo asked for the password.
-    // pid: the process that ran sudo -v (deploy.sh).
-    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[], pid: 0 };
+    // pid: the process that ran sudo -v (deploy.sh). refreshes: when each sudo -n -v began, in ms (0 or NaN: not known).
+    const log = { halts: [] as string[], resumes: 0, deploys: 0, sudo: [] as string[], order: [] as string[], pid: 0, refreshes: [] as number[] };
     let leasedPolls = 0;
     let factoryPolls = 0;
 
@@ -709,13 +709,14 @@ describe("deploy.sh rollout (#339)", () => {
         const args = await readBody(req);
         log.order.push(`${req.headers["x-asked"] === "1" ? "ask " : ""}sudo ${args}`);
         if (args === "-v") log.pid = Number(req.headers["x-ppid"]);
+        if (args === "-n -v") log.refreshes.push(Number(req.headers["x-start"]) * 1000);
         if (args === "-v" || args === "-n -v") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end("{}");
           return;
         }
         log.sudo.push(args);
-        state.onSudo?.(args, state);
+        await state.onSudo?.(args, state);
         res.writeHead(200, { "content-type": "application/json" });
         res.end("{}");
         return;
@@ -791,9 +792,10 @@ exit "\${WRANGLER_EXIT:-0}"
       const stamp = join(dir, "stamp");
       const checks = join(dir, "checks");
       writeFileSync(join(dir, "sudo"), `#!/usr/bin/env bash
+start=\${EPOCHREALTIME-}
 asked=0
 if [[ $1 != -n && ! -e "${stamp}" ]]; then asked=1; ${opts.sudoKeeps === false ? ":" : `touch "${stamp}"`}; fi
-curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" -H "x-ppid: $PPID" --data-raw "$*" "${url}/_test/sudo" >/dev/null
+curl -fsS -X POST -H "authorization: Bearer ${SECRET_TOKEN}" -H "x-asked: $asked" -H "x-ppid: $PPID" -H "x-start: $start" --data-raw "$*" "${url}/_test/sudo" >/dev/null
 ${opts.sudoHangs ? `if [[ "$*" == "-n -v" ]]; then echo >>"${checks}"; [[ $(wc -l <"${checks}") -ne ${opts.sudoHangs} ]] || exec /bin/sleep 20; fi` : ""}
 [[ $1 != -n || -e "${stamp}" ]] || exit 1
 ${opts.sudoLoses ? `[[ "$*" != "-n -v" ]] || rm -f "${stamp}"` : ""}
@@ -1411,10 +1413,25 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
   }, 20_000);
 
   ttyTest("password: the loop that keeps it fresh stops after step 7's install, saying nothing", async () => {
-    await withRolloutFactory({ ...oneService(), onSudo: () => {} }, async (url, state, log) => {
-      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_RUNNER_WAIT_S: "2.5" } });
+    await withRolloutFactory({ ...oneService() }, async (url, state, log) => {
+      // The install is answered just after a refresh, so the next is due a second later; step 7's wait,
+      // after stop_sudo, begins with the first GET /factory after that. A loop that goes on refreshes about four times in it.
+      let answered = false;
+      let waiting = 0;
+      state.onSudo = async (args) => {
+        if (args !== MAIN) return;
+        const seen = log.refreshes.length;
+        while (log.refreshes.length === seen) await new Promise((resolve) => setTimeout(resolve, 10));
+        answered = true;
+      };
+      state.onFactoryPoll = () => { if (answered && waiting === 0) waiting = Date.now(); };
+      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_RUNNER_WAIT_S: "4" } });
       expect(r.status).toBe(1);
-      expect(log.order.slice(-1)).toEqual([`sudo ${MAIN}`]);
+      expect(log.order).toContain(`sudo ${MAIN}`);
+      expect(waiting).toBeGreaterThan(0);
+      for (const at of log.refreshes) expect(at).toBeGreaterThan(0);
+      // A refresh that began before stop_sudo may be written down after the install; none may begin in the wait.
+      expect(log.refreshes.filter((at) => at > waiting)).toEqual([]);
       expect(r.stdout).not.toContain("no longer keeps");
       expect(state.halted).toBe(true);
     });
