@@ -350,11 +350,15 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
     if (entries.some((e) => e.oldMode === GITLINK || e.newMode === GITLINK)) throw new Failed("model", "the change touches a submodule");
     if (entries.some((e) => !keepBuild(e.path))) throw new Failed("model", "the change touches a file the factory withholds");
     if (entries.some((e) => e.path.startsWith(".github/workflows/"))) throw new Failed("workflow", "the change touches .github/workflows/", WORKFLOW_NOTE_DEVIN);
+    const { max_files, max_bytes } = inputs.limits;
+    const overFiles = entries.length > max_files;
+    const sizes = await blobSizes(git, entries);
     const added = entries.filter((e) => e.status !== "D");
-    const bytes = await changeBytes(git, added, d.signal);
-    if (entries.length > inputs.limits.max_files || bytes > inputs.limits.max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
+    const bytes = await changeBytes(git, added, sizes, overFiles, max_bytes, d.signal);
+    if (overFiles || bytes > max_bytes) throw new Failed("model", `the change is ${entries.length} files and ${bytes} bytes`);
     const sizesOf = main === null ? new Map<string, number>() : await markerSizes(git, head, [...added.map((e) => e.path), ...base.conflicted]);
     for (const e of added) {
+      if (e.status === "M" && e.oldSha === e.newSha) continue;
       const blob = await git.run(["cat-file", "blob", e.newSha]);
       if (holdsToken(blob, d.apiKey)) throw leaked();
       if (main !== null && e.newMode !== SYMLINK && holdsMarkers(blob, main, sizesOf.get(e.path))) throw new Failed("model", "the session left conflict markers", MARKERS_NOTE);
@@ -583,19 +587,31 @@ async function readBlob(git: Git, sha: string, signal: AbortSignal): Promise<Buf
   return stdout;
 }
 
-async function changeBytes(git: Git, entries: readonly RawEntry[], signal: AbortSignal): Promise<number> {
-  const whole: string[] = [];
+async function blobSizes(git: Git, entries: readonly RawEntry[]): Promise<Map<string, number>> {
+  const shas = new Set<string>();
+  for (const e of entries) {
+    if (e.status !== "A") shas.add(e.oldSha);
+    if (e.status !== "D") shas.add(e.newSha);
+  }
+  if (shas.size === 0) return new Map();
+  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${[...shas].join("\n")}\n`);
+  const sizes = out.trim().split("\n").map(Number);
+  if (sizes.length !== shas.size || sizes.some((n) => !Number.isSafeInteger(n) || n < 0)) throw new Error("git cat-file: invalid blob sizes");
+  return new Map([...shas].map((sha, i) => [sha, sizes[i]!]));
+}
+
+async function changeBytes(git: Git, entries: readonly RawEntry[], sizes: ReadonlyMap<string, number>, overFiles: boolean, max_bytes: number, signal: AbortSignal): Promise<number> {
   let bytes = 0;
   for (const e of entries) {
-    if (e.status === "M" && regularMode(e.oldMode) && regularMode(e.newMode)) {
+    if (e.status === "M" && e.oldSha === e.newSha) continue;
+    const size = sizes.get(e.newSha)!;
+    if (!overFiles && e.status === "M" && regularMode(e.oldMode) && regularMode(e.newMode) && size - sizes.get(e.oldSha)! <= max_bytes) {
       bytes += addedBytes(await readBlob(git, e.oldSha, signal), await readBlob(git, e.newSha, signal));
     } else {
-      whole.push(e.newSha);
+      bytes += size;
     }
   }
-  if (whole.length === 0) return bytes;
-  const out = await git.run(["cat-file", "--batch-check=%(objectsize)"], `${whole.join("\n")}\n`);
-  return out.trim().split("\n").reduce((n, size) => n + Number.parseInt(size, 10), bytes);
+  return bytes;
 }
 
 // Each path's conflict-marker-size, where the runner reads it: git's
