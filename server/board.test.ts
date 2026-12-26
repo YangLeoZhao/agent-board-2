@@ -351,7 +351,7 @@ const pageDrawn = (b: Board) => expect.poll(() => b.board.querySelector("section
 const headings = (b: Board) => [...b.document.querySelectorAll(".label")].map((l) => [l.querySelector("h2")!.textContent, l.querySelector("span")!.textContent]);
 
 // T219: a ticket's number links to its pull request on GitHub, only for a plain owner/name and a whole number above zero.
-const links = (b: Board) => [...b.board.querySelectorAll("a.id")].map((a) =>
+const links = (b: Board, selector = "a.id") => [...b.board.querySelectorAll(selector)].map((a) =>
   [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]);
 const pull = (pr: number) => `https://github.com/o/r/pull/${pr}`;
 function linked(tickets: Record<string, unknown>[], repo?: unknown) {
@@ -402,6 +402,12 @@ test("a number's link looks like the number: its place, size and colour, underli
   expect(BOARD_STYLE).toContain(".item .id { font-family: var(--mono); font-size: 11px; color: var(--faint); }\n" +
     ".item a.id { text-decoration: none; } .item a.id:hover, .item a.id:focus-visible { text-decoration: underline; }\n" +
     ".item a.id:focus-visible { outline: 2px solid var(--text); }\n");
+});
+
+test("ticket links on runner cards and alarms keep their colour and underline only on hover or focus", () => {
+  expect(BOARD_STYLE).toContain(":is(.now, .readout, .row) a.id { color: inherit; text-decoration: none; }");
+  expect(BOARD_STYLE).toContain(":is(.now, .readout, .row) a.id:is(:hover, :focus-visible) { text-decoration: underline; }");
+  expect(BOARD_STYLE).toContain(":is(.now, .readout, .row) a.id:focus-visible { outline: 1px solid var(--text); outline-offset: -1px; }");
 });
 
 // The runner cards, under the backlog.
@@ -648,6 +654,33 @@ function tap(b: Board, c: Element, minute: number, half: "upper" | "lower") {
   l.dispatchEvent(new b.window.MouseEvent("click", { clientX: minute, clientY: half === "upper" ? 10 : 30, detail: 1 }));
 }
 
+test("the running and chosen jobs link their ticket numbers without changing their words or timeline marks", async () => {
+  const jobs = (buildPr: number | null, reviewPr: number | null) => [
+    { ...job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN, "failed"), pr: buildPr },
+    { ...job(1, "review", 151, NOW - 6 * MIN, null, "running"), pr: reviewPr },
+  ];
+  const b = openBoard(day([{}], jobs(327, 328)));
+  await cardsDrawn(b);
+  const c = cards(b)[0]!;
+  expect(head(c)[2]).toBe("reviewing T151 · 6m in");
+  expect(c.querySelector(".now > span")!.textContent).toBe("reviewing T151 · 6m in");
+  expect(links(b, ".now a")).toEqual([["T151", pull(328), "_blank", "noreferrer noopener"]]);
+  expect(read(c)).toEqual(["readout bad", "BUILD · T150 · PR #327 · 15:45–15:55 · 10m · FAILED"]);
+  expect(links(b, ".readout a")).toEqual([["T150", pull(327), "_blank", "noreferrer noopener"]]);
+  expect(links(b, ".timeline a")).toEqual([]);
+  expect(marks(c).map((m) => m.getAttribute("aria-label"))).toEqual([
+    "BUILD · T150 · PR #327 · 15:45–15:55 · 10m · FAILED",
+    "REVIEW · T151 · PR #328 · 13:59–now · 6m · RUNNING",
+  ]);
+
+  const unlinked = openBoard(day([{}], jobs(null, null)));
+  await cardsDrawn(unlinked);
+  const plain = cards(unlinked)[0]!;
+  expect(head(plain)[2]).toBe("reviewing T151 · 6m in");
+  expect(read(plain)).toEqual(["readout bad", "BUILD · T150 · 15:45–15:55 · 10m · FAILED"]);
+  expect(links(unlinked, ".now a, .readout a, .timeline a")).toEqual([]);
+});
+
 test("a tap chooses the job nearest the finger in the half tapped, and says it", async () => {
   const b = openBoard(day([{}], [job(1, "build", 150, FROM + 100 * MIN, FROM + 110 * MIN), job(1, "review", 151, FROM + 120 * MIN, FROM + 130 * MIN)]));
   await cardsDrawn(b);
@@ -875,6 +908,17 @@ test("a tap on an outside reviewer's timeline chooses the nearest answer in eith
   chosenIs(cards(b)[1]!, 2);
 });
 
+test("an outside reviewer's chosen answer links its ticket number only with a pull request", async () => {
+  const { b, c } = await own(ownReads());
+  marks(c)[1]!.click();
+  chosenIs(c, 1);
+  expect(links(b, ".readout a")).toEqual([["T102", pull(52), "_blank", "noreferrer noopener"]]);
+  marks(c)[2]!.click();
+  chosenIs(c, 2);
+  expect(read(c)[1]).toBe("REVIEW · T103 · 12:05–13:35 · 1h 30m · approve · late: already merged");
+  expect(links(b, ".readout a, .timeline a")).toEqual([]);
+});
+
 test("with fifty reviews or more the card says they are the newest fifty, and since when; with 49 it does not", async () => {
   const many = (n: number) => Array.from({ length: n }, (_, i) => review(i + 1, [], { since: NOW - (i + 1) * 10 * MIN }));
   const fifty = await own(outsideDay([{}, OWN], [reviewer(2, "instinct-own")], many(50)));
@@ -892,6 +936,29 @@ test("a key with check and another capability has the ordinary card and none of 
   expect(marks(c).map((m) => m.className)).toEqual(["mark build ok"]);
   const off = await own(outsideDay([{}, { ...OWN, enabled: false }], [reviewer(2, "instinct-own", false)], [review(1, [answer(2, "approve", 5)])]));
   expect([head(off.c)[2], dot(off.c)]).toEqual(["disabled", "dot dim"]);
+});
+
+// T257: the key of a review seat. Its reviews are those with a job of its seat no other key answered, its verdict in the seat.
+const seat = (state: string, since: number, at: number | null = null, runner: number | null = null) => ({ seat: "instinct", state, since, at, runner });
+const claude = { seat: "claude", state: "waiting", since: SINCE, at: null, runner: null };
+test("a seat's key has the outside reviewer's card: its verdicts are blue marks, and a job called off or answered by another key is not its answer", async () => {
+  const { c } = await own(outsideDay([{}, { ...OWN, can: ["review:instinct"] }], [reviewer(2, "instinct-own")], [
+    review(6, [], { seats: [claude, seat("waiting", SINCE)] }),
+    review(5, [], { seats: [claude, seat("changes", SINCE + 5 * MIN, SINCE + 20 * MIN, 2)] }),
+    review(4, [], { seats: [seat("called-off", SINCE - 30 * MIN, SINCE - 20 * MIN)], since: SINCE - 30 * MIN }),
+    review(3, [], { seats: [seat("approve", SINCE - 60 * MIN, SINCE - 50 * MIN, 7)], since: SINCE - 60 * MIN }),
+    review(2, [], { seats: [seat("approve", SINCE - 120 * MIN, SINCE - 100 * MIN, 2)], since: SINCE - 120 * MIN }),
+    review(1, [answer(2, "approve", -170)], { seats: [{ ...claude, since: SINCE - 180 * MIN }], since: SINCE - 180 * MIN }),
+  ]));
+  expect(head(c)).toEqual(["instinct-own", "REVIEWS INSTINCT", "last asked 3m ago · 1 waiting"]);
+  expect(marks(c).map((m) => [m.className, m.getAttribute("aria-label")])).toEqual([
+    ["mark review approve", "REVIEW · T102 · PR #52 · 11:05–11:25 · 20m · approve"],
+    ["mark review changes", "REVIEW · T105 · PR #55 · 13:10–13:25 · 15m · changes"],
+  ]);
+  expect(stats(c)).toEqual([
+    ["2", "2of 4 reviews answered", ""], ["1", "1asked for changes", ""], ["1", "1gone unanswered", ""], ["15m", "15mmiddle wait", ""],
+  ]);
+  expect(c.querySelector(".busy")).toBeNull();
 });
 
 test("an outside reviewer's name and verdict are text, never markup", async () => {
@@ -1017,6 +1084,19 @@ test("two open faults: the alarms in coral, a line each, as text", async () => {
   await healthDrawn(b);
   expect(healthRows(b)[3]).toEqual(["Alarms", "2 open", ["stuck T73", "config-mismatch <b>R1</b>"]]);
   expect([...b.document.querySelectorAll("section.health .bad")].map((e) => e.textContent)).toEqual(["2 open"]);
+  expect(b.document.querySelector("section.health b")).toBeNull();
+});
+
+test("only an alarm on a known ticket with a pull request links its number", async () => {
+  const faults = ["T7", "T8", "T9", "R1", "<b>T7</b>"].map((subject, i) => ({
+    id: i + 1, class: "stuck", subject, resolved_seq: null, acked_seq: null,
+  }));
+  const b = openBoard(backlog([{ ...ticket(7, "ci", "ci"), pr: 52 }, { ...ticket(8, "idle"), pr: null }], [], faults));
+  await healthDrawn(b);
+  expect(healthRows(b)[3]).toEqual(["Alarms", "5 open", ["stuck T7", "stuck T8", "stuck T9", "stuck R1", "stuck <b>T7</b>"]]);
+  expect(links(b, "section.health a")).toEqual([["T7", pull(52), "_blank", "noreferrer noopener"]]);
+  const lines = [...b.document.querySelectorAll("section.health .row:last-child p")];
+  expect(lines.map((p) => p.querySelector("a")?.textContent ?? null)).toEqual(["T7", null, null, null, null]);
   expect(b.document.querySelector("section.health b")).toBeNull();
 });
 

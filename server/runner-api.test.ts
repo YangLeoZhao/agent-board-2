@@ -12,6 +12,7 @@ import { formatFaultBody } from "./github/alerts.ts";
 import { LEASE_WAIT_MS, NOTE_LIMIT, RunnerApi } from "./runner-api.ts";
 import { OWNER_TOKEN } from "./test/access.ts";
 import { Factory } from "./do.ts";
+import { DoorApi } from "./door-api.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
 import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
@@ -383,6 +384,65 @@ describe("capabilities (#337)", () => {
     w.db.exec("UPDATE jobs SET inputs = json_set(inputs, '$.config_hash', ?) WHERE id = ?", ["0".repeat(64), w.ticket(a).job_id!]);
     expect((await leaseTimesOut(w, 3)).status).toBe(204);
     expect(Object.values(w.state.faults).filter((f) => f.class === "config-mismatch")).toEqual([]);
+  });
+});
+
+describe("a change built in another lane gets a review from every required seat (T212)", () => {
+  // r1 is the factory's runner; credential 3, "claude", holds only build:claude; credential 4 only review:instinct.
+  const [WORKER, INSTINCT] = [3, 4];
+  const FINDING = { path: "server/x.ts", line: 12, text: "a finding" };
+  const COUNTED = { status: 200, body: { recorded: true, counted: true } };
+  const door = async (w: World, runner: number, method: string, path: string, body?: unknown): Promise<Reply> => {
+    const headers = { ...as(runner), ...(body === undefined ? {} : { "content-type": "application/json", "idempotency-key": `k${runner}-${path}` }) };
+    const res = await new DoorApi(w.factory).handle(new Request(`http://factory${path}`, { method, headers, body: body === undefined ? null : JSON.stringify(body) }));
+    return { status: res.status, body: await res.json() };
+  };
+
+  // The ticket in lane claude, built and pushed by the worker through the door, and through CI.
+  async function built() {
+    const w = await world(1);
+    expect((await w.send("RunnerRegistered", { name: "claude", token_hash: credentialHash(WORKER), can: ["build:claude"] })).rejected).toBeNull();
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(INSTINCT), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+    expect((await w.send("TicketCreated", { title: "c", body: "b", lane: "claude" })).rejected).toBeNull();
+    const t = w.state.next.ticket - 1;
+    await w.approve(t);
+    const b = await lease(WORKER);
+    expect([b.kind, b.inputs.ticket.id]).toEqual(["build", t]);
+    const head = sha(`h${t}`);
+    w.github.prs.set(50 + t, { ...w.sync(t), pr_number: 50 + t, head_sha: head, diff_fp: sha(`fp${t}`), behind_by: 0 });
+    expect(await report(b.job, b.token, pushed(head, 50 + t), WORKER)).toEqual({ accepted: true });
+    await w.ciPass(t);
+    expect(w.ticket(t).phase).toBe("review");
+    const jobs = Object.values(w.state.jobs).filter((j) => j.ticket_id === t && j.kind === "review");
+    expect(jobs.map((j) => [j.seat, j.state])).toEqual([["claude", "queued"], ["instinct", "queued"]]);
+    w.github.diffs.set(`${w.state.factory.main_sha}..${head}`, [{ path: "server/x.ts", lines: [12] }]);
+    return { w, t, head, claude: jobs[0]!.id, seat: jobs[1]!.id };
+  }
+
+  test("the factory's runner reviews for the seat claude, the outside key has its own listed, the worker neither; both approve: the merge", async () => {
+    const { w, t, head, claude, seat } = await built();
+    expect((await leaseTimesOut(w, WORKER)).status).toBe(204);
+    expect(await door(w, WORKER, "GET", "/checker/reviews")).toEqual({ status: 403, body: { error: "this key does not open this door" } });
+    expect((await door(w, INSTINCT, "GET", "/checker/reviews")).body.reviews.map((r: { job: number }) => r.job)).toEqual([seat]);
+    const g = await lease(1);
+    expect([g.kind, g.job, g.inputs.ticket.id]).toEqual(["review", claude, t]);
+    expect((await leaseTimesOut(w, WORKER)).status).toBe(204);
+    expect(w.state.jobs[seat]).toMatchObject({ state: "queued", runner_id: null });
+    expect(await report(g.job, g.token, reviewed(head, "approve", []))).toEqual({ accepted: true });
+    expect(w.ticket(t)).toMatchObject({ phase: "review", rev_yes: ["claude"] });
+    expect(await door(w, INSTINCT, "POST", `/checker/reviews/${seat}/answer`, { head, verdict: "approve", findings: [] })).toEqual(COUNTED);
+    expect(w.ticket(t)).toMatchObject({ phase: "merge", rev_yes: ["claude", "instinct"] });
+  });
+
+  test("the outside `changes` sends the build back to the worker of lane claude, with the finding", async () => {
+    const { w, t, head, seat } = await built();
+    expect(await door(w, INSTINCT, "POST", `/checker/reviews/${seat}/answer`, { head, verdict: "changes", findings: [FINDING] })).toEqual(COUNTED);
+    expect(w.ticket(t).phase).toBe("build");
+    expect((await leaseTimesOut(w, 1)).status).toBe(204);
+    const b = await lease(WORKER);
+    expect([b.kind, b.inputs.ticket.id]).toEqual(["build", t]);
+    expect(b.inputs.context).toMatchObject({ cause: "review-changes", review_job: seat, findings: [FINDING] });
   });
 });
 

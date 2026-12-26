@@ -5,6 +5,7 @@
 // never another. A halted factory lists the same.
 import { DAY_MS } from "../core/door.ts";
 import { gone, type Gone } from "../core/outside.ts";
+import { SEATS } from "../core/ticket.ts";
 import type { JobId, JobRow, OutsideFinding, OutsideReview, RunnerId, Seat, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import { stamp } from "./fresh.ts";
 import type { Sql } from "./sql.ts";
@@ -71,6 +72,14 @@ export function reviewsFor(recent: readonly Recent[], runner: RunnerId) {
 }
 
 export type DayAnswer = Pick<OutsideReview, "runner" | "verdict" | "findings" | "at" | "late" | "moved">;
+export interface DayReviewSeat {
+  seat: Seat;
+  state: "waiting" | "running" | "approve" | "changes" | "called-off" | "failed";
+  since: Ts;
+  at: Ts | null;
+  runner: RunnerId | null; // whose verdict it is
+}
+
 export interface DayReview {
   job: JobId;
   ticket: TicketId;
@@ -79,21 +88,47 @@ export interface DayReview {
   since: Ts; // when the job was made, and listed
   gone: Gone | null;
   answers: DayAnswer[]; // about the head the review is of
+  seats: DayReviewSeat[];
 }
 
-// For the owner's page (GET /day): the newest DAY_REVIEWS review jobs of the last 24 hours, newest first, each with
-// the outside reviewers' answers to it and their times. No ticket body is in it.
+function reviewState(job: JobRow): DayReviewSeat["state"] {
+  if (job.state === "queued") return "waiting";
+  if (job.state === "leased") return "running";
+  if (job.outcome === "approve" || job.outcome === "changes") return job.outcome;
+  return job.park_reason === "cancelled" ? "called-off" : "failed";
+}
+
+// For the owner's page (GET /day): one entry per ticket and event that made review jobs.
 export function dayReviews(db: Sql, now: Ts): DayReview[] {
+  const rows = db.exec(`SELECT j.id, j.ticket_id, e.ts, s.ts AS settled_at,
+    CASE WHEN j.outcome IN ('approve', 'changes') THEN json_extract(s.payload, '$.runner') END AS runner
+    FROM jobs j JOIN events e ON e.seq = j.created_seq
+    LEFT JOIN events s ON s.seq = j.settled_seq WHERE j.kind = 'review'
+    ORDER BY j.created_seq DESC LIMIT ${RECENT_REVIEWS}`).filter((r) => now - (r.ts as Ts) < DAY_MS);
+  const groups = new Map<string, (Recent & { at: Ts | null; runner: RunnerId | null })[]>();
+  for (const [i, recent] of recents(db, rows).entries()) {
+    const key = `${recent.job.ticket_id}:${recent.job.created_seq}`;
+    const group = groups.get(key) ?? [];
+    group.push({ ...recent, at: rows[i]!.settled_at as Ts | null, runner: rows[i]!.runner as RunnerId | null });
+    groups.set(key, group);
+  }
   const finding = ({ path, line, text }: OutsideFinding): OutsideFinding => ({ path, line, text });
-  return recentReviews(db, now).reverse().slice(0, DAY_REVIEWS).map(({ job, head, since, gone }) => ({
-    job: job.id,
-    ticket: job.ticket_id,
-    title: job.inputs.ticket.title,
-    pr: job.inputs.pr_number,
-    since,
-    gone,
-    answers: job.outside.filter((a) => a.head === head).map(({ runner, verdict, findings, at, late, moved }) => (
-      { runner, verdict, findings: findings.map(finding), at, late, moved }
-    )),
-  }));
+  return [...groups.values()].slice(0, DAY_REVIEWS).map((group) => {
+    const { job, head, since, gone } = group.find((r) => r.job.seat === "claude") ?? group[0]!;
+    return {
+      job: job.id,
+      ticket: job.ticket_id,
+      title: job.inputs.ticket.title,
+      pr: job.inputs.pr_number,
+      since,
+      gone,
+      answers: job.outside.filter((a) => a.head === head).map(({ runner, verdict, findings, at, late, moved }) => (
+        { runner, verdict, findings: findings.map(finding), at, late, moved }
+      )),
+      seats: SEATS.flatMap((seat) => {
+        const r = group.find((r) => r.job.seat === seat);
+        return r === undefined ? [] : [{ seat, state: reviewState(r.job), since: r.since, at: r.at, runner: r.runner }];
+      }),
+    };
+  });
 }

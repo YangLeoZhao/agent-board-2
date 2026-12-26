@@ -7,7 +7,7 @@ import { fp, sha } from "../core/test/fixture.ts";
 import { LEAK_NOTE, type BuildFailedStep, type TicketId } from "../core/types.ts";
 import { mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { DoorApi } from "./door-api.ts";
-import { WINDOW_MS } from "./metrics.ts";
+import { WINDOW_MS, type Metrics } from "./metrics.ts";
 import type { DayReview } from "./outside.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import type { Sql, SqlValue } from "./sql.ts";
@@ -384,6 +384,7 @@ test("reviews: the review jobs of the last 24 hours, newest first, each with its
   const r = await day(w);
   const review = (x: typeof a, answers: DayReview["answers"]) => ({
     job: x.job, ticket: x.t, title: `t${x.t}`, pr: 50 + x.t, since: madeAt(w, x.job), gone: null, answers,
+    seats: [{ seat: "claude", state: "waiting", since: madeAt(w, x.job), at: null, runner: null }],
   });
   expect(r.reviews).toStrictEqual([
     review(b, []),
@@ -413,15 +414,35 @@ test("the review jobs are read through the index review_jobs, each job's event b
   const inner = memory();
   const seen: [string, readonly SqlValue[]][] = [];
   const w = await new World({ ...inner, exec: (q, p = []) => (seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
-  await reviewing(w);
+  const x = await reviewing(w);
+  await w.lease(x.t);
+  await w.review(x.t);
   seen.length = 0;
   expect((await day(w)).reviews).toHaveLength(1);
+  expect(seen).toHaveLength(10);
   const recent = seen.filter(([q]) => /FROM jobs j JOIN events e ON e.seq = j.created_seq/.test(q));
   expect(recent).toHaveLength(1);
   const [[q, p]] = recent as [[string, readonly SqlValue[]]];
-  expect(w.db.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string)).toEqual([
-    "SCAN j USING INDEX review_jobs", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
+  expect(inner.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string)).toEqual([
+    "SCAN j USING INDEX review_jobs", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH s USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
   ]);
+  const plans = seen.flatMap(([q, p]) => inner.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
+  expect(plans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d) && d !== "SCAN tickets USING INDEX listed")).toEqual([]);
+
+  seen.length = 0;
+  const metrics = await get(w, "/metrics") as Metrics;
+  const ms = at(w, x.t, "JobReported") - madeAt(w, x.job);
+  expect(metrics.reviews).toEqual({
+    seats: { claude: { answered: 1, changes: 0, time: { median_ms: ms, max_ms: ms, n: 1 } } },
+    both: 0, apart: { median_ms: null, max_ms: null, n: 0 }, disagreed: 0,
+  });
+  const reviewQueries = seen.filter(([q]) => q.includes("WITH recent_reviews AS"));
+  expect(reviewQueries).toHaveLength(1);
+  const metricsPlans = reviewQueries.flatMap(([q, p]) => inner.exec(`EXPLAIN QUERY PLAN ${q}`, p).map((d) => d.detail as string));
+  expect(metricsPlans).toEqual(expect.arrayContaining([
+    "SCAN jobs USING INDEX review_jobs", "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH s USING INTEGER PRIMARY KEY (rowid=?)",
+  ]));
+  expect(metricsPlans.filter((d) => /^SCAN (events|jobs|tickets)\b/.test(d) && d !== "SCAN jobs USING INDEX review_jobs")).toEqual([]);
 });
 
 // ------------------------------------------------------------------ two seats (T207)
@@ -461,11 +482,19 @@ const reviews = async (x: { w: World; t: TicketId }) =>
 test("two seats: the outside approval comes while the factory's review runs; its entry goes on, and ends with its own report", async () => {
   const x = await bothSeats();
   const start = at(x.w, x.t, "LeaseGranted");
-  await answer(x, "approve");
+  const since = madeAt(x.w, x.own);
+  const live = [{ seat: "claude", state: "running", since, at: null, runner: null }, { seat: "instinct", state: "waiting", since, at: null, runner: null }];
+  expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, since, gone: null, answers: [], seats: live }]);
+  expect((await day(x.w)).reviewers).toStrictEqual([{ id: x.key, name: "instinct", enabled: true, asked_at: null }]);
+  const answered = await answer(x, "approve");
   expect(await reviews(x)).toEqual([[x.own, start, null, "running"]]);
   await x.w.review(x.t);
   expect(await reviews(x)).toEqual([[x.own, start, at(x.w, x.t, "JobReported"), "ok"]]);
   expect((await day(x.w)).jobs.map((j) => j.job)).not.toContain(x.outside);
+  const ended = at(x.w, x.t, "JobReported");
+  expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, answers: [], seats: [
+    { seat: "claude", state: "approve", since, at: ended, runner: 1 }, { seat: "instinct", state: "approve", since, at: answered, runner: x.key },
+  ] }]);
 });
 
 test("two seats: the factory's own changes, which call the outside job off, end its entry ok, not stopped", async () => {
@@ -476,6 +505,10 @@ test("two seats: the factory's own changes, which call the outside job off, end 
   expect(report.actions).toEqual(expect.arrayContaining(["Deliver", "ReviewChanges", "Cancel"]));
   expect(x.w.state.jobs[x.outside]!.park_reason).toBe("cancelled");
   expect(await reviews(x)).toEqual([[x.own, start, report.ts, "ok"]]);
+  const since = madeAt(x.w, x.own);
+  expect((await day(x.w)).reviews).toMatchObject([{ job: x.own, seats: [
+    { seat: "claude", state: "changes", since, at: report.ts, runner: 1 }, { seat: "instinct", state: "called-off", since, at: report.ts, runner: null },
+  ] }]);
 });
 
 test("two seats: an outside changes stops the running entry at its event, and makes no entry of its own", async () => {
@@ -485,6 +518,36 @@ test("two seats: an outside changes stops the running entry at its event, and ma
   expect(x.w.state.jobs[x.own]!.park_reason).toBe("cancelled");
   expect(await reviews(x)).toEqual([[x.own, start, answered, "stopped"]]);
   const r = await day(x.w);
+  expect(r.reviews[0]!.seats).toMatchObject([{ seat: "claude", state: "called-off", runner: null }, { seat: "instinct", state: "changes", runner: x.key }]);
   expect(r.jobs.map((j) => j.job)).not.toContain(x.outside);
   expect(r.runners.find((u) => u.id === x.key)).toMatchObject({ reviews: 0, review_ms: 0, failed: 0 });
+});
+
+test("a failed review shows its own settling event, not a verdict", async () => {
+  const x = await bothSeats();
+  const j = x.w.state.jobs[x.own]!;
+  expect((await x.w.send("JobReported", {
+    job: j.id, token: j.token!, runner: j.runner_id!, observation: null, diff: null,
+    result: { sha: j.head_at_lease!, verdict: null, findings: [], failed_step: "model", note: LEAK_NOTE, usage: null, leak: true },
+  }, `runner:${j.runner_id}`)).rejected).toBeNull();
+  expect((await day(x.w)).reviews[0]!.seats[0]).toEqual({
+    seat: "claude", state: "failed", since: madeAt(x.w, x.own), at: at(x.w, x.t, "JobReported"), runner: null,
+  });
+});
+
+test("jobs added by a later seat setting have their own entries, even when several tickets gain the seat together", async () => {
+  const w = await checkWorld();
+  const a = await reviewing(w);
+  const b = await reviewing(w);
+  await w.send("RunnerRegistered", { name: "instinct", token_hash: credentialHash(9), can: ["review:instinct"] });
+  expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+  const since = w.events("SeatsSet").at(-1)!.ts;
+  const outside = (t: TicketId) => Object.values(w.state.jobs).find((j) => j.ticket_id === t && j.seat === "instinct")!.id;
+  const result = (await day(w)).reviews;
+  expect(result.slice(0, 2).sort((x, y) => x.ticket - y.ticket)).toMatchObject([a, b].map(({ t }) => ({
+    job: outside(t), ticket: t, since, answers: [], seats: [{ seat: "instinct", state: "waiting", since, at: null }],
+  })));
+  expect(result.slice(2)).toMatchObject([b, a].map(({ t, job }) => ({
+    job, ticket: t, since: madeAt(w, job), answers: [], seats: [{ seat: "claude", state: "waiting", since: madeAt(w, job), at: null }],
+  })));
 });
