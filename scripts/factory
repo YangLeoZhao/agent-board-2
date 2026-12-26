@@ -22,6 +22,8 @@ const USAGE = `usage: scripts/factory <command>
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256; [--can review,build:<lane>] (repeatable),
                                       or --can propose, --can check or --can review:instinct: each alone in its key, and no jobs
+  pause <runner>                      by id or name: it is given no new job, and finishes the one it has
+  unpause <runner>                    it is given jobs again
   runner-disable <id>
   fresh-start                         discards the whole history, after archiving its export: halted and idle only
   import <prefix>                     loads an export into this factory, empty: after its storage was lost
@@ -53,6 +55,8 @@ const COMMANDS = {
   door: (to) => (to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }] : usage(`door open, or door close, not "${to}"`)),
   seats: (names) => ["POST", "factory/seats", { seats: names.split(",").map((x) => x.trim()) }],
   "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file), ...(flags.can.length === 0 ? {} : { can: flags.can }) }],
+  pause: (runner) => ["PUT", `runners/${encodeURIComponent(runner)}`, { paused: true }],
+  unpause: (runner) => ["PUT", `runners/${encodeURIComponent(runner)}`, { paused: false }],
   "runner-disable": (id) => ["DELETE", `runners/${id}`],
 };
 
