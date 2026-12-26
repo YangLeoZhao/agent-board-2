@@ -2,7 +2,8 @@
 // every call (design §11). Nothing is stored. This is the pure part: the timelines of the
 // tickets with an event in the window and the faults raised in it in, plain JSON out; the window's end and the
 // price table are passed in.
-import type { Price, Seq, TicketId, Ts, Usage } from "../core/types.ts";
+import { OUTSIDE, type Seat } from "../core/ticket.ts";
+import type { JobId, Price, Seq, TicketId, Ts, Usage } from "../core/types.ts";
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -16,6 +17,9 @@ export interface MetricsEvent {
   readonly actions: readonly string[];
   readonly phase: string | null; // from `ticket_after`: null keeps the phase before
   readonly park_reason: string | null; // from `ticket_after`
+  readonly rev_open: readonly Seat[] | null; // from `ticket_after`: null keeps the seats before; one from before the column has []
+  readonly job: JobId | null; // the job the event is about: `events.job_id`, else its payload's `job`
+  readonly settled: Seq | null; // a LeaseGranted's: the seq at which its job was settled (`jobs.settled_seq`); else null
   readonly title: string | null; // from a TicketCreated payload, or the doctor's fix as the FixStep that made it left it (#406)
   // From a JobReported payload's result: a build's carries `pushed`, a review's `verdict`.
   readonly job_kind: "build" | "review" | null;
@@ -39,7 +43,7 @@ export interface PriceTable {
 export const TOKENS = ["input", "output", "cache_read", "cache_write"] as const;
 export type Tokens = Record<(typeof TOKENS)[number], number>;
 
-export const STATES = ["waiting_runner", "job_running", "ci", "owner", "slot", "other"] as const;
+export const STATES = ["waiting_runner", "waiting_review", "job_running", "ci", "owner", "slot", "other"] as const;
 export type State = (typeof STATES)[number];
 export type Times = Record<State, number>;
 
@@ -102,10 +106,12 @@ export interface Metrics {
   };
 }
 
-function stateOf(phase: string | null, leased: boolean): State {
+// A review whose open seats are all outside, with nothing leased, waits for that reviewer, not for a runner.
+function stateOf(phase: string | null, leased: boolean, open: readonly Seat[]): State {
   if (leased) return "job_running";
   switch (phase) {
-    case "build": case "review": return "waiting_runner";
+    case "review": return open.length > 0 && open.every((s) => OUTSIDE.includes(s)) ? "waiting_review" : "waiting_runner";
+    case "build": return "waiting_runner";
     case "ci": return "ci";
     case "owner": case "hold": return "owner";
     case "queued": case "merge": case "merging": return "slot";
@@ -113,7 +119,7 @@ function stateOf(phase: string | null, leased: boolean): State {
   }
 }
 
-const zeroTimes = (): Times => ({ waiting_runner: 0, job_running: 0, ci: 0, owner: 0, slot: 0, other: 0 });
+const zeroTimes = (): Times => ({ waiting_runner: 0, waiting_review: 0, job_running: 0, ci: 0, owner: 0, slot: 0, other: 0 });
 const zeroCounts = (): Counts => ({
   reworks: { "review-changes": 0, "build-failed": 0, "no-change": 0, "ci-failed": 0, conflict: 0 },
   env_failures: { BuildEnvFail: 0, ReviewEnvFail: 0, Expire: 0 },
@@ -179,23 +185,26 @@ function walk(es: readonly MetricsEvent[], from: Ts, window: Counts, table: Pric
   const time = zeroTimes();
   const counts = zeroCounts();
   let phase: string | null = null;
-  let leased = false;
+  // The ticket's leased jobs, each with the seq that settled it. An outside seat's answer leases and delivers its
+  // job in one event, so it neither starts nor ends the running time of another.
+  const leased = new Map<JobId | null, Seq | null>();
+  let open: readonly Seat[] = [];
   let parked_at: Ts | null = null;
   let park_reason: string | null = null;
   let title: string | null = null;
   for (const [i, e] of es.entries()) {
     const before = phase;
-    for (const a of e.actions) {
-      if (a === "Lease") leased = true;
-      if (a === "Deliver" || a === "Expire" || a === "Cancel") leased = false;
-    }
+    if (e.actions.includes("Lease")) leased.set(e.job, e.settled);
+    if (e.actions.includes("Deliver") || e.actions.includes("Expire")) leased.delete(e.job);
+    for (const [job, settled] of leased) if (settled === e.seq) leased.delete(job);
     if (e.phase !== null) phase = e.phase;
+    if (e.rev_open !== null) open = e.rev_open;
     if (phase === "ci" && before !== "ci") counts.ci_runs++;
     if (phase === "parked" && before !== "parked") [parked_at, park_reason] = [e.ts, e.park_reason];
     if (title === null) title = e.title;
     tally(counts, e);
     if (e.ts >= from) tally(window, e);
-    if (i >= start && i < end) time[stateOf(phase, leased)] += Math.max(0, es[i + 1]!.ts - e.ts);
+    if (i >= start && i < end) time[stateOf(phase, leased.size > 0, open)] += Math.max(0, es[i + 1]!.ts - e.ts);
   }
   const outcome = phase === "merged" ? "merged" : phase === "parked" ? "parked" : "in_flight";
   const cycle_ms = outcome === "merged" ? STATES.reduce((s, k) => s + time[k], 0) : null;

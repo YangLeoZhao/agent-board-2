@@ -28,13 +28,16 @@ const metrics = (events: readonly MetricsEvent[], to: number, table: PriceTable 
 
 // [minutes after t0, kind, actions, phase after (null: unchanged), park_reason, a report's usage]
 type Step = readonly [number, string, readonly string[], string | null, (string | undefined)?, Usage?];
+// Each lease is of a job of its own, and the report or expiry after it is of that job.
 let seq = 0;
+let jobs = 0;
 function life(id: number, t0: number, steps: readonly Step[]): MetricsEvent[] {
   return steps.map(([at, kind, actions, phase, park_reason, usage]) => ({
     seq: ++seq, ts: t0 + at * M, ticket_id: id, kind, actor: ACTOR[kind] ?? "server", actions, phase,
     park_reason: park_reason ?? null, title: kind === "TicketCreated" ? `ticket ${id}` : null,
     job_kind: kind !== "JobReported" ? null : actions.some((a) => a.startsWith("Review")) ? "review" : "build",
-    usage: usage ?? null,
+    usage: usage ?? null, rev_open: null, settled: null,
+    job: actions.includes("Lease") ? ++jobs : actions.includes("Deliver") || actions.includes("Expire") ? jobs : null,
   }));
 }
 
@@ -75,7 +78,7 @@ test("a straight path: each interval goes to the state after its earlier event",
   expect(m.window).toEqual({ from: TO - WINDOW_MS, to: TO });
   expect(m.tickets).toEqual([{
     id: 1, title: "ticket 1", outcome: "merged", cycle_ms: 49 * M,
-    time: { waiting_runner: 4 * M, job_running: 20 * M, ci: 20 * M, owner: 0, slot: 5 * M, other: 0 },
+    time: { waiting_runner: 4 * M, waiting_review: 0, job_running: 20 * M, ci: 20 * M, owner: 0, slot: 5 * M, other: 0 },
     counts: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: 1 },
     tokens: NO_TOKENS, turns: 0, cost_usd: 0, jobs_without_usage: 2,
   }]);
@@ -119,7 +122,7 @@ test("a rework loop: each cause is counted, a clean branch update is not a confl
   sums(m, es);
   const reworks = { "review-changes": 1, "build-failed": 1, "no-change": 1, "ci-failed": 1, conflict: 1 };
   expect(m.tickets[0]!.counts).toEqual({ reworks, env_failures: NO_ENV, ci_runs: 5 });
-  expect(m.tickets[0]!.time).toEqual({ waiting_runner: 8 * M, job_running: 49 * M, ci: 59 * M, owner: 0, slot: 8 * M, other: 0 });
+  expect(m.tickets[0]!.time).toEqual({ waiting_runner: 8 * M, waiting_review: 0, job_running: 49 * M, ci: 59 * M, owner: 0, slot: 8 * M, other: 0 });
   expect(m.totals.reworks).toEqual(reworks);
   expect(m.totals.ci_runs).toEqual({ total: 5, per_merge: 5 });
 });
@@ -151,7 +154,7 @@ test("an environment retry: an expired lease ends the job's running time and cou
   const env = { BuildEnvFail: 1, ReviewEnvFail: 1, Expire: 1 };
   expect(m.tickets[0]!.counts.env_failures).toEqual(env);
   expect(m.totals.env_failures).toEqual(env);
-  expect(m.tickets[0]!.time).toEqual({ waiting_runner: 2 * M + 7 * M + M + M, job_running: 30 * M + 10 * M + M + 7 * M, ci: 10 * M, owner: 0, slot: 5 * M, other: 0 });
+  expect(m.tickets[0]!.time).toEqual({ waiting_runner: 2 * M + 7 * M + M + M, waiting_review: 0, job_running: 30 * M + 10 * M + M + 7 * M, ci: 10 * M, owner: 0, slot: 5 * M, other: 0 });
 });
 
 test("a parked ticket is counted by its reason, has no cycle time, and is left out of the merged tickets' spreads", () => {
@@ -375,4 +378,74 @@ test("alerts: no fault raised in the window", () => {
 test("alerts: an acknowledgement stamped before its fault was raised counts as zero", () => {
   const early: MetricsFault = { class: "stuck", raised_at: T, acked_at: T - M, resolved_at: null };
   expect(metrics([], TO, TABLE, [early]).alerts.time_to_ack).toEqual({ median_ms: 0, max_ms: 0, n: 1 });
+});
+
+// T207: a review for both seats. The factory's own job (claude) is leased by a runner; the seat outside (instinct)
+// answers in one event that leases and delivers its job. [minutes, kind, actions, phase, the open seats after
+// (null: unchanged), the job, the job's settling minute for a lease].
+type SeatStep = readonly [number, string, readonly string[], string | null, readonly ("claude" | "instinct")[] | null, number | null, number?];
+function seated(id: number, t0: number, steps: readonly SeatStep[]): MetricsEvent[] {
+  const base = seq;
+  const seqAt = (minute: number) => base + 1 + steps.findIndex((s) => s[0] === minute);
+  return steps.map(([at, kind, actions, phase, open, job, settles]) => ({
+    seq: ++seq, ts: t0 + at * M, ticket_id: id, kind, actor: ACTOR[kind] ?? (kind === "SeatReported" ? "runner:2" : "server"), actions, phase,
+    park_reason: null, title: null, job_kind: null, usage: null, rev_open: open, job, settled: settles === undefined ? null : seqAt(settles),
+  }));
+}
+const BOTH = ["claude", "instinct"] as const;
+const built: SeatStep[] = [
+  [0, "TicketCreated", [], "idle", [], null],
+  [1, "Approved", ["Approve"], "build", [], null],
+  [3, "LeaseGranted", ["Lease"], null, null, 1, 13],
+  [13, "JobReported", ["Deliver", "BuildPush"], "ci", [], 1],
+  [30, "PrObserved", ["CIDone", "CiPass"], "review", BOTH, null],
+];
+const merges = (at: number): SeatStep[] => [
+  [at, "PrObserved", ["SlotGrant"], "merge", null, null],
+  [at + 1, "PrObserved", ["RequestMerge"], "merging", null, null],
+  [at + 4, "MergeAnswered", ["MergeOk"], "merged", null, null],
+];
+
+test("two seats: an outside answer neither starts nor ends the running time; waiting on the seat outside alone is waiting_review", () => {
+  // The outside approval first, inside the factory's lease: the lease runs on to its own report.
+  const first = seated(21, T, [
+    ...built,
+    [32, "LeaseGranted", ["Lease"], null, null, 2, 42],
+    [35, "SeatReported", ["Lease", "Deliver", "ReviewApprove"], "review", ["claude"], 3],
+    [42, "JobReported", ["Deliver", "ReviewApprove"], "queued", [], 2],
+    ...merges(43),
+  ]);
+  // The outside approval last: after the factory's verdict the ticket waits on the seat outside alone.
+  const last = seated(22, T, [
+    ...built,
+    [32, "LeaseGranted", ["Lease"], null, null, 2, 42],
+    [42, "JobReported", ["Deliver", "ReviewApprove"], "review", ["instinct"], 2],
+    [50, "SeatReported", ["Lease", "Deliver", "ReviewApprove"], "queued", [], 3],
+    ...merges(51),
+  ]);
+  // An outside changes calls the factory's leased job off: its running time ends there, at the seq that settled it.
+  const called = seated(23, T, [
+    ...built,
+    [32, "LeaseGranted", ["Lease"], null, null, 2, 36],
+    [36, "SeatReported", ["Lease", "Deliver", "ReviewChanges", "Cancel"], "build", [], 3],
+    [37, "LeaseGranted", ["Lease"], null, null, 4, 47],
+    [47, "JobReported", ["Deliver", "BuildPush"], "ci", [], 4],
+    [60, "PrObserved", ["CIDone", "CiPass"], "review", BOTH, null],
+    [61, "LeaseGranted", ["Lease"], null, null, 5, 71],
+    [63, "SeatReported", ["Lease", "Deliver", "ReviewApprove"], "review", ["claude"], 6],
+    [71, "JobReported", ["Deliver", "ReviewApprove"], "queued", [], 5],
+    ...merges(72),
+  ]);
+  const es = [...first, ...last, ...called];
+  const m = metrics(es, TO);
+  sums(m, es);
+  expect(m.tickets.map((r) => [r.id, r.cycle_ms, r.time])).toEqual([
+    // 1-3 and 30-32 wait for a runner; 3-13 and 32-42 run; 13-30 is CI; 42-47 the slot.
+    [21, 46 * M, { waiting_runner: 4 * M, waiting_review: 0, job_running: 20 * M, ci: 17 * M, owner: 0, slot: 5 * M, other: 0 }],
+    // ...and 42-50 waits on the seat outside alone; 50-55 the slot.
+    [22, 54 * M, { waiting_runner: 4 * M, waiting_review: 8 * M, job_running: 20 * M, ci: 17 * M, owner: 0, slot: 5 * M, other: 0 }],
+    // 1-3, 30-32, 36-37, 60-61 wait; 3-13, 32-36, 37-47, 61-71 run; 13-30 and 47-60 are CI; 71-76 the slot.
+    [23, 75 * M, { waiting_runner: 6 * M, waiting_review: 0, job_running: 34 * M, ci: 30 * M, owner: 0, slot: 5 * M, other: 0 }],
+  ]);
+  expect(m.merged.time.waiting_review).toEqual({ median_ms: 0, max_ms: 8 * M, n: 3 });
 });

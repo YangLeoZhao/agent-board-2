@@ -10,7 +10,7 @@
 import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
 import { OUTSIDE } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, FactoryRow, FaultRow, Hash, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -187,9 +187,15 @@ function inWindow(db: Sql, from: Ts): { ids: Set<number>; first: Seq | null } {
   return { ids, first };
 }
 
+// The job an event is about: the one its lease actions are of, else its payload's. A `Cancel` in another job's
+// event is named by neither, so each LeaseGranted carries the seq at which its job was settled, read by key.
+const JOB_OF = "COALESCE(job_id, json_extract(payload, '$.job'))";
+const SETTLED = "CASE kind WHEN 'LeaseGranted' THEN (SELECT j.settled_seq FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END";
+
 // The last 24 hours (server/metrics.ts), in reads by key or index: the tickets with an event in the window,
 // walking `events` back by its key a page at a time to the first older event; then their whole timelines
-// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind. Then the
+// through `ticket_events`, the ids bound as one JSON parameter, with each report's usage and kind, each event's
+// job, each lease's settling seq and the review seats open after it. Then the
 // faults raised in the window, walking `faults` back by its key (ids rise with `raised_seq`) to the first
 // raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
 function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
@@ -197,6 +203,8 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const rows = db.exec(
     `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
+      CASE WHEN ticket_after IS NOT NULL THEN COALESCE(json_extract(ticket_after, '$.rev_open'), '[]') END AS rev_open,
+      ${JOB_OF} AS job, ${SETTLED} AS settled,
       CASE kind WHEN 'TicketCreated' THEN json_extract(payload, '$.title') WHEN 'FixStep' THEN json_extract(ticket_after, '$.title') END AS title,
       CASE WHEN kind = 'JobReported' THEN CASE
         WHEN json_type(payload, '$.result.pushed') IS NOT NULL THEN 'build'
@@ -207,13 +215,14 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   );
   const timeline = rows.map((e) => ({
     ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
+    rev_open: e.rev_open === null ? null : JSON.parse(e.rev_open as string),
   }) as unknown as MetricsEvent);
   return metrics(timeline, faultsSince(db, first), now, table);
 }
 
 // The jobs of the last 24 hours (server/day.ts): the tickets with an event in the window, as for the metrics;
-// then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each lease's
-// job kind by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
+// then their accepted events through `ticket_events`, the ids bound as one JSON parameter, each with its job, and each
+// lease's job kind and settling seq by key. A LeaseGranted's `ticket_after` is null, and so is any that left the ticket as it was.
 // Then each runner's sums: the runners, and when those registered in the window did, from the window's first event by key.
 // The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
 // runners give the outside reviewers, every key with `check` by id; and the review jobs of the last 24 hours with
@@ -228,9 +237,10 @@ function dayNow(
   const { ids, first } = inWindow(db, from);
   const rows = db.exec(
     `SELECT seq, ts, kind, ticket_id, actions, ticket_after IS NOT NULL AS changed, json_extract(ticket_after, '$.pr_number') AS pr,
-      CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.job') END AS job,
+      ${JOB_OF} AS job,
       CASE kind WHEN 'LeaseGranted' THEN json_extract(payload, '$.runner') END AS runner,
       CASE kind WHEN 'LeaseGranted' THEN (SELECT j.kind FROM jobs j WHERE j.id = json_extract(payload, '$.job')) END AS job_kind,
+      ${SETTLED} AS settled,
       CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.failed_step') END AS failed_step,
       CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.leak') END AS leak,
       CASE kind WHEN 'JobReported' THEN substr(json_extract(payload, '$.result.note'), 1, 1000) END AS note
@@ -241,7 +251,8 @@ function dayNow(
     ...e, actions: JSON.parse(e.actions as string), changed: e.changed === 1, leak: e.leak === null ? null : e.leak === 1,
   }) as unknown as DayEvent);
   const wall_ms = { build: limits.build.wall_s * 1000, review: limits.review.wall_s * 1000 };
-  const jobs = dayJobs(events, from, wall_ms);
+  const settled = new Map(rows.filter((e) => e.settled !== null).map((e) => [e.job as JobId, e.settled as Seq]));
+  const jobs = dayJobs(events, settled, from, wall_ms);
   const registered = new Map(first === null ? [] : db.exec(
     "SELECT ts, json_extract(payload, '$.name') AS name FROM events WHERE seq >= ? AND kind = 'RunnerRegistered' AND rejected IS NULL",
     [first],
