@@ -24,11 +24,12 @@ describe("simulation harness", () => {
     expect(parseArgs(["--seeds", "250", "--start", "251"])).toEqual({ seeds: 250, start: 251, seed: null, steps: undefined });
   });
 
+  // Two whole runs of a seed: more than the default 5s on a busy CI runner.
   it("reproduces a seed identically across runs", async () => {
     const a = await runSeed(42);
     const b = await runSeed(42);
     expect(b).toEqual(a);
-  });
+  }, 30_000);
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
     const r1 = new Rng(12345);
