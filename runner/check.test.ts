@@ -1,6 +1,6 @@
 // A runner's check of a doctor's proposal (check.ts, #406), against the fake server and the scripted agent: what the
 // sandbox holds, what is sent, and every way a check ends with nothing sent. All on the local sandbox.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NOTE_MAX } from "../core/door.ts";
@@ -16,6 +16,7 @@ import type { Sandbox } from "./sandbox.ts";
 import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
 import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
+import { tempDir } from "../core/test/temp.ts";
 
 const YES: Answers = { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "It removes the cause." };
 const TOKEN = "model-token-for-tests"; // World's
@@ -169,6 +170,24 @@ describe("checkOnce", () => {
     expect(s.w.log).toEqual(["runner: P12: checking the fix proposed for T154, try 1", "runner: P12: check.json is not a valid form, nothing is sent"]);
     expect(probes(s.w)).toBe(0);
     await nothingLeft(s.w);
+  }, T);
+
+  test("a form that is a link once copied out is no valid form: nothing is sent, and its target is not read [local]", async () => {
+    const outside = tempDir("check-outside-");
+    const target = join(outside, "check.json");
+    writeFileSync(target, form());
+    const old = new Date("2001-01-01T00:00:00Z");
+    utimesSync(target, old, statSync(target).mtime);
+    const s = await stand({ job: { "check.json": form() } }, [open()], {
+      copiedOut: (to) => {
+        rmSync(to);
+        symlinkSync(target, to);
+      },
+    });
+    expect(await checkOnce(s.d, going().signal)).toBeNull();
+    expect(s.w.answers).toEqual([]);
+    expect(s.w.log.at(-1)).toBe("runner: P12: check.json is not a valid form, nothing is sent");
+    expect(statSync(target).atimeMs).toBe(old.getTime());
   }, T);
 
   // Each writes a valid form with four yeses first.

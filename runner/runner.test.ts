@@ -1054,6 +1054,25 @@ describe("a review", () => {
     expect(w.result).toMatchObject({ sha: head, verdict: null, failed_step: "model" });
   }, T);
 
+  test("whose findings file is a link once copied out is a failed session: the host never reads through it [local]", async () => {
+    const { w, head } = await reviewWorld();
+    const outside = tempDir("runner-outside-");
+    const old = outsideFile(outside, "review.json");
+    const target = join(outside, "review.json");
+    writeFileSync(target, "{\"verdict\":\"approve\",\"findings\":[]}");
+    const grant = w.grant("review", { job: { "review.json": "{\"verdict\":\"approve\",\"findings\":[]}" }, result: "my note" }, { head_at_lease: head, pr_number: 57 });
+    const linking = watched(local(w), {
+      copiedOut: (to) => {
+        rmSync(to);
+        symlinkSync(target, to);
+      },
+    });
+    const r = await runJob(jobDeps(w, grant, linking, new AbortController().signal));
+    expect(r).toMatchObject({ verdict: null, failed_step: "model" });
+    expect(r.note).toMatch(/^model: review\.json is invalid/);
+    expect(statSync(target).atimeMs).toBe(old);
+  }, T);
+
   test("hands the agent the ticket and the diff from the merge base", async () => {
     const { w, head } = await reviewWorld();
     w.grant("review", { show: "job" }, { head_at_lease: head, pr_number: 57 });
