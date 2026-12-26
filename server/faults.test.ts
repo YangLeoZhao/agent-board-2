@@ -944,6 +944,32 @@ describe("no-review", () => {
     expect(outsideJobs(w)).toHaveLength(3);
   });
 
+  test("the last key of a required outside seat can be disabled, and its job still raises no-review", async () => {
+    const { w, at } = await waiting(1, ["claude", "instinct"]);
+    await leaseClaude(w, 1);
+    await w.review(1);
+    expect(w.ticket(1)).toMatchObject({ phase: "review", rev_yes: ["claude"], rev_open: ["instinct"] });
+    const [job] = outsideJobs(w);
+    const runner = key(w);
+
+    expect((await w.send("RunnerDisabled", { runner })).rejected).toBeNull();
+    expect(w.state.runners[runner]!.enabled).toBe(false);
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS - 1;
+    await w.alarm();
+    expect(raised(w, "no-review")).toEqual([]);
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(raised(w, "no-review").map((e) => e.payload)).toEqual([
+      { class: "no-review", subject: "review:instinct", detail: { seat: "instinct", job: job!.id, ticket: 1, waiting: 1 } },
+    ]);
+    expect(w.ticket(1)).toMatchObject({ phase: "review", job_id: job!.id, rev_open: ["instinct"] });
+
+    expect((await w.send("SeatsSet", { seats: ["claude"] })).rejected).toBeNull();
+    expect(w.ticket(1).phase).toBe("merge");
+  });
+
   test("three tickets waiting at once: one alarm, with the oldest job's ticket and the three", async () => {
     const { w, at } = await waiting(3);
     const [first] = outsideJobs(w);
