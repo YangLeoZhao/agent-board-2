@@ -156,12 +156,16 @@ export function readStepLine(line: string): { step: BuildFailedStep; id: StepRea
 }
 
 // The whole-line notes the runner sends in place of the session's own.
-export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow", ReasonLine>> = {
+export const SENTENCES: Readonly<Record<"leak" | "markers" | "unresolved" | "workflow" | "workflowDevin" | "devinNoReviews", ReasonLine>> = {
   leak: LEAK_NOTE as ReasonLine,
   markers: "the runner found conflict markers left in the tree: nothing was committed or pushed" as ReasonLine,
   unresolved: "the session left the merge unresolved" as ReasonLine,
   workflow:
     "GitHub refused the push because it changes a file under .github/workflows/ and the builder App lacks the workflows permission. Handle this change as the owner." as ReasonLine,
+  // the Devin adapter (runner/devin.ts)
+  workflowDevin:
+    "Devin's change touches a file under .github/workflows/, which the builder App cannot push. Nothing reached the ticket's branch. Handle this change as the owner." as ReasonLine,
+  devinNoReviews: "the Devin adapter takes no review jobs" as ReasonLine,
 };
 
 // The line of a failed model session (T227): `session failed: <clauses><suffix>; duration <n>s; turns <n>`,
