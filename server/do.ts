@@ -22,6 +22,7 @@ import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone,
 import { logError, logged } from "./log.ts";
 import { MIGRATIONS, currentVersion, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
+import { wallWait } from "./prod/clock.ts";
 import { RESTORING, recoveryPhrase, recoveryStatus, tooNewText, type Past, type RecoveryStatus } from "./recovery.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
@@ -783,7 +784,7 @@ export function pastOf(ctx: DurableState): Past | null {
   return {
     now: () => storage.getCurrentBookmark!(),
     backAtNextStart: (bookmark) => storage.onNextSessionRestoreBookmark!(bookmark),
-    restart: () => ctx.waitUntil(new Promise((resolve) => setTimeout(resolve, RESTART_MS))
+    restart: () => ctx.waitUntil(wallWait(RESTART_MS)
       .then(() => ctx.abort!("the database is put back at this start (POST /factory/recovery)"))
       .catch((err: unknown) => logError("restart", err))),
   };
