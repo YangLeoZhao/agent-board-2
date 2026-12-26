@@ -6,11 +6,12 @@
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
-// POSTs take a key and a JSON body too, but are not logged under the key.
-import { mixedCan, openLanes, ownerRefusal, waitingOn, type Waiting } from "../core/step.ts";
-import { OUTSIDE } from "../core/ticket.ts";
+// POSTs take a key and a JSON body too, but are not logged under the key. The setting of
+// the required seats is logged when taken only (`setSeats`).
+import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
+import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
@@ -22,7 +23,7 @@ import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
 import { dayReviews, type DayReview } from "./outside.ts";
-import { byId, factoryRow, madeFrom, row, type Incoming } from "./store.ts";
+import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
 export interface OwnerAuth {
@@ -86,7 +87,7 @@ const COMMANDS: readonly Command[] = [
   // The credential is made by the owner's client: only its hash ever reaches the server.
   { method: "POST", path: /^\/runners$/, ticket: false, body: shaped({ name: text, token_hash: text, can }, ["can"]),
     build: (_, b) => ({ kind: "RunnerRegistered", payload: { name: b.name as string, token_hash: b.token_hash as string, ...opt(b, "can") } }),
-    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose and check each stand alone in a key: register one key for each" : null) },
+    refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose, check and review:instinct each stand alone in a key: register one key for each" : null) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
 ];
@@ -128,6 +129,37 @@ async function command(f: Factory, actor: Actor, c: Command, id: number, req: Re
   // A used key writes nothing and gives the first event's seq: no lock is needed to see whose it was.
   if (!madeFrom(f.x.db, a.seq, e)) return keyUsed();
   return answer(f.x.db, a.seq);
+}
+
+// POST /factory/seats {seats}: the review seats required (T209), in any order; the event has them in the order of SEATS.
+// It is filed under no ticket, and why `step` would refuse it cannot be told from the log afterwards: so it is refused
+// here, on the very state the event would meet (Factory.submit), by `step`'s own function, and a refusal writes nothing.
+// A repeat of a refused request is decided afresh; of one taken, gets its answer; its key with other seats, a 409.
+const seatsBody = shaped({ seats: list((v) => typeof v === "string") });
+async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Response> {
+  const { db, env } = f.x;
+  const key = idempotencyKey(req);
+  if (key instanceof Response) return key;
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  if (!seatsBody(body)) return json(400, { error: "body does not have this command's fields" });
+  const asked = body.seats as string[];
+  if (asked.length === 0 || new Set(asked).size !== asked.length || !asked.every((s) => (SEATS as readonly string[]).includes(s))) {
+    return json(400, { error: `seats: one or more of ${SEATS.join(", ")}, each once` });
+  }
+  const payload: EventPayloads["SeatsSet"] = { seats: SEATS.filter((s) => asked.includes(s)) };
+  const dedup = `owner:${key}`;
+  let why: SeatsRefusal | null = null;
+  const taken = await f.submit((): Incoming | null => {
+    const e: Incoming = { ts: f.x.clock.now(), actor, ticket_id: null, dedup, kind: "SeatsSet", payload };
+    if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
+    why = seatsRefusal(loadForEvent(db, env, e), payload.seats);
+    return why === null ? e : null;
+  });
+  if (taken === null) return json(409, { why });
+  if (!madeFrom(db, taken.seq, { kind: "SeatsSet", payload })) return keyUsed();
+  if (taken.rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
+  return json(200, { seq: taken.seq });
 }
 
 // ------------------------------------------------------------------ reads
@@ -439,6 +471,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
   if (req.method === "POST" && url.pathname === "/factory/sql") return readOnlyQuery(f, req);
+  if (req.method === "POST" && url.pathname === "/factory/seats") return setSeats(f, actor, req);
   for (const c of COMMANDS) {
     const m = c.path.exec(url.pathname);
     if (m === null || c.method !== req.method) continue;
