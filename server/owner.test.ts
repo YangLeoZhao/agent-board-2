@@ -4,7 +4,8 @@ import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { CAP } from "../core/door.ts";
 import { specHash } from "../core/step.ts";
 import type { JsonWebKey } from "./auth.ts";
-import { owner, type OwnerAuth } from "./owner.ts";
+import { OUTSIDE_WAIT_MS } from "./faults.ts";
+import { limitsOf, owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
 import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
 import { WINDOW_MS } from "./metrics.ts";
@@ -1014,6 +1015,30 @@ describe("reads", () => {
   test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP, checking: 0, building: 0 });
+  });
+
+  // T304: what the settings page shows. Ten different numbers, so that no figure is read for another.
+  test("the factory's read has the limits it runs with: the config's eight, and the code's instinct wait and proposals a day", async () => {
+    const config = {
+      ...ENV.config,
+      limits: { build: { wall_s: 1001 }, review: { wall_s: 1002 }, diff: { max_files: 3, max_bytes: 4004 } },
+      budgets: { max_work: 5, max_env: 6 },
+      timers: { ...ENV.config.timers, stuck_s: 1007, no_runner_s: 1008 },
+    };
+    expect([OUTSIDE_WAIT_MS, CAP]).toEqual([1_200_000, 3]);
+    expect(limitsOf(config)).toEqual({
+      build_s: 1001, review_s: 1002, max_files: 3, max_bytes: 4004, max_work: 5, max_env: 6,
+      stuck_s: 1007, no_runner_s: 1008, outside_s: 1200, proposals_a_day: 3,
+    });
+    const w = await world();
+    const { limits } = (await call(w, "GET", "/factory")).body;
+    expect(limits).toEqual(limitsOf(ENV.config));
+    const c = ENV.config;
+    expect(limits).toEqual({
+      build_s: c.limits.build.wall_s, review_s: c.limits.review.wall_s, max_files: c.limits.diff.max_files, max_bytes: c.limits.diff.max_bytes,
+      max_work: c.budgets.max_work, max_env: c.budgets.max_env, stuck_s: c.timers.stuck_s, no_runner_s: c.timers.no_runner_s,
+      outside_s: OUTSIDE_WAIT_MS / 1000, proposals_a_day: CAP,
+    });
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
