@@ -355,6 +355,33 @@ exit "\${WRANGLER_EXIT:-0}"
     }
   });
 
+  test("a /factory read that hangs gives up after DEPLOY_CALL_S and the next read sees the deployed commit", async () => {
+    const { createServer } = await import("node:http");
+    let asked = 0;
+    const server = createServer((req, res) => {
+      if (req.url !== "/factory") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      if (asked++ === 0) return; // the first read never gets an answer
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ commit: NEW_COMMIT }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const r = await runDeploy(`http://127.0.0.1:${port}`, { DEPLOY_WAIT_S: "8", DEPLOY_CALL_S: "0.3" });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain(`deploy.sh: object now runs commit ${NEW_COMMIT}`);
+      expect(r.stderr).not.toContain("the object still runs");
+      expect(asked).toBe(2);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   test("refuses a checkout older than the database before wrangler, waits 600s by default, and goes on when the version cannot be read", async () => {
     const { LATEST_MIGRATION } = await import("../../server/migrations.ts");
     await withFakeFactory([NEW_COMMIT], async (url) => {
@@ -389,6 +416,10 @@ exit "\${WRANGLER_EXIT:-0}"
       expect(r2.status).toBe(1);
       expect(r2.wranglerArgs).toBe("");
       expect(r2.stderr).toContain("DEPLOY_POLL_S must be a non-negative number");
+      const r3 = await runDeploy(url, { DEPLOY_CALL_S: "soon" });
+      expect(r3.status).toBe(1);
+      expect(r3.wranglerArgs).toBe("");
+      expect(r3.stderr).toContain("DEPLOY_CALL_S must be a non-negative number");
     });
   });
 
