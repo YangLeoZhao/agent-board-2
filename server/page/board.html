@@ -48,6 +48,11 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .head .can { font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--faint); letter-spacing: 0.06em; margin-left: 7px; }
 .now { display: inline-flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .now .dot { width: 7px; height: 7px; }
+.side { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+.pause { min-height: 44px; margin: -12px 0; padding: 0; border: 0; background: none; font-family: var(--mono); font-size: 11px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.pause:disabled { color: var(--faint); cursor: default; }
+.pause:focus-visible { outline: 2px solid var(--text); }
+.undone { margin-top: 6px; font-family: var(--mono); font-size: 11px; }
 .busy { display: flex; height: 8px; border-radius: 99px; background: var(--track); margin-top: 12px; overflow: hidden; }
 .busy .build { background: var(--green); } .busy .review { background: var(--blue); }
 .busy .tail { border-radius: 0 99px 99px 0; }
@@ -130,9 +135,10 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <main id="board">Reading…</main>
 <script>
 // The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
-// door (server/owner.ts) and draws them. It holds no credential, and no state but the job chosen on
-// each runner's timeline and whether all the ready tickets are shown. Every text from the server is put in the
-// page as text, never as markup.
+// door (server/owner.ts) and draws them. Its one command pauses or unpauses a runner (PUT /runners/<id>); the
+// others are on /work. It holds no credential, and no state but the job chosen on each runner's timeline, whether
+// all the ready tickets are shown, and each runner's press of pause or unpause. Every text from the server is put
+// in the page as text, never as markup.
 "use strict";
 
 const HOUR = 3600000, DAY = 24 * HOUR, TROUBLE = ["failed", "timeout", "lost"];
@@ -330,16 +336,21 @@ const answered = (r, day) => [...asked(r, day)].reverse().flatMap((v) => v.answe
 })));
 const answeredBy = (v, r) => v.answers.some((a) => a.runner === r.id);
 
+// Whether a runner takes the factory's jobs (core/step.ts takesJobs): only such a one can be paused.
+const takesJobs = (r) => r.can.some((c) => c === "review" || c.startsWith("build:"));
+
 // What a runner does now: its running job, else why it cannot work, else how long it has been idle. An outside
 // reviewer, which never heartbeats, says when it last asked for reviews and how many still wait for its answer.
+// One the owner paused says so: after its running job, in place of idle, or after when it was last seen.
 function now(r, day, repo) {
   const to = day.window.to;
+  const paused = typeof r.paused_since === "number" ? `paused for ${span(to - r.paused_since)}` : null;
   const own = day.jobs.filter((j) => j.runner === r.id);
   const job = own.find((j) => j.end === null);
   if (job !== undefined) {
     const build = job.kind === "build";
     return [build ? "dot pulse" : "dot blue pulse",
-      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`)];
+      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`, paused === null ? null : " · then paused")];
   }
   if (!r.enabled) return ["dot dim", "disabled"];
   const o = outsider(r, day);
@@ -347,10 +358,66 @@ function now(r, day, repo) {
     const waiting = asked(r, day).filter((v) => v.gone === null && !answeredBy(v, r)).length;
     return ["dot dim", `${o.asked_at === null ? "never asked" : `last asked ${span(to - o.asked_at)} ago`} · ${waiting === 0 ? "none" : waiting} waiting`];
   }
-  if (!r.online) return ["dot dim", r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`];
+  if (!r.online) return ["dot dim", [r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`, paused].filter((x) => x !== null).join(" · ")];
   const ends = own.map((j) => j.end).filter((e) => e !== null);
   const last = ends.length === 0 ? "no job in 24 h" : `last job ${span(to - Math.max(...ends))} ago`;
-  return ["dot dim", `${r.limited ? "paused: usage limit" : "idle"} · ${last}`];
+  return ["dot dim", `${paused ?? (r.limited ? "at its usage limit" : "idle")} · ${last}`];
+}
+
+// Each runner's press of pause or unpause, by runner id: the state asked for, and why it was not done, null while
+// the answer is out. A failed one stays until a read shows the state asked for. It outlives a redraw.
+const presses = new Map();
+
+// Asks the owner's door for a runner paused or not: null when done, else why not. A runner already so is no failure.
+async function setPaused(id, paused) {
+  let res;
+  try {
+    res = await fetch(`/runners/${id}`, {
+      method: "PUT", cache: "no-store",
+      headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+      body: JSON.stringify({ paused }),
+    });
+  } catch (e) {
+    return `no answer: ${e.message}`;
+  }
+  if (res.ok) return null;
+  const body = await res.json().catch(() => ({}));
+  if (body?.why === "already") return null;
+  return typeof body?.why === "string" ? body.why : typeof body?.error === "string" ? body.error : String(res.status);
+}
+
+// A runner's button: `pause`, or `unpause` when the owner paused it. A press asks for that state; the button is
+// disabled until the answer, then the page is read again, and the new button has the focus if nothing else has.
+function pauseButton(r) {
+  const paused = typeof r.paused_since === "number";
+  const b = el("button", "pause", paused ? "unpause" : "pause");
+  b.type = "button";
+  b.setAttribute("data-runner", String(r.id));
+  b.setAttribute("aria-label", `${paused ? "unpause" : "pause"} ${r.name}`);
+  b.disabled = presses.get(r.id)?.why === null;
+  b.addEventListener("click", async () => {
+    if (presses.get(r.id)?.why === null) return;
+    presses.set(r.id, { paused: !paused, why: null });
+    b.disabled = true;
+    const why = await setPaused(r.id, !paused);
+    if (why === null) presses.delete(r.id);
+    else presses.set(r.id, { paused: !paused, why });
+    await load();
+    const next = board.querySelector(`button.pause[data-runner="${r.id}"]`);
+    if (next !== null && (document.activeElement === null || document.activeElement === document.body)) next.focus();
+  });
+  return b;
+}
+
+// The coral line of a press not done, or null. It goes once the runner is in the state asked for.
+function undone(r) {
+  const p = presses.get(r.id);
+  if (p === undefined || p.why === null) return null;
+  if ((typeof r.paused_since === "number") === p.paused) {
+    presses.delete(r.id);
+    return null;
+  }
+  return el("p", "undone bad", `Not ${p.paused ? "paused" : "unpaused"}: ${p.why}`);
 }
 
 // A number in bold and its word, muted.
@@ -506,17 +573,18 @@ function reviewStats(r, day) {
       ? el("span", "of", `newest ${day.reviews.length}, since ${clock(Math.min(...day.reviews.map((v) => v.since)))}`) : null);
 }
 
-// One runner's card: its name, what it can do and does now; its busy bar; its numbers; its timeline. The shares
-// are of the time it could work in the window, from `since`, not of 24 hours. An outside reviewer has its own numbers.
+// One runner's card: its name, what it can do and does now, with its pause button if it is enabled and takes jobs,
+// and a press not done; its busy bar; its numbers; its timeline. The shares are of the time it could work in the
+// window, from `since`, not of 24 hours. An outside reviewer has its own numbers.
 function runnerCard(r, day, repo) {
   const avail = day.window.to - r.since;
   const of = (ms) => (avail > 0 ? ms / avail : 0);
   const [dot, doing] = now(r, day, repo);
   const head = el("div", "head",
     el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
-    el("span", "now", el("i", dot), doing));
-  if (outsider(r, day) !== null) return el("article", "card", head, reviewStats(r, day), ...timeline(r, day, repo));
-  return el("article", "card", head,
+    el("span", "side", el("span", "now", el("i", dot), doing), r.enabled && takesJobs(r) ? pauseButton(r) : null));
+  if (outsider(r, day) !== null) return el("article", "card", head, undone(r), reviewStats(r, day), ...timeline(r, day, repo));
+  return el("article", "card", head, undone(r),
     el("div", "busy",
       place(el("i", r.review_ms > 0 ? "build" : "build tail"), { width: pct(of(r.build_ms)) }),
       place(el("i", r.review_ms > 0 ? "review tail" : "review"), { width: pct(of(r.review_ms)) })),
@@ -543,8 +611,7 @@ function throughput(day) {
   }
   const sum = (f) => day.runners.reduce((a, r) => a + f(r), 0);
   // A key that takes no job of the factory's is no runner here: its hours would lower the share.
-  const NO_JOB = ["check", "propose", "review:instinct"];
-  const works = day.runners.filter((r) => !r.can.some((c) => NO_JOB.includes(c)));
+  const works = day.runners.filter(takesJobs);
   const mini = (value, word) => el("div", "", el("b", "", value), el("span", "", word));
   return el("section", "panel throughput",
     el("div", "top",
