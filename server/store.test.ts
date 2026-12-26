@@ -276,6 +276,37 @@ describe("the runtime invariants", () => {
   ] as const)("%s holds on the nearest legal transition", (name, t) => {
     expect(breach(name, t)).toBeNull();
   });
+
+  test("OneJob: in review, one job per open seat required and job_id naming the oldest", () => {
+    const both = ["claude", "instinct"] as const;
+    const s = initial();
+    const review = new Run({ ...s, factory: { ...s.factory, seats: both } });
+    const id = review.create();
+    review.toReview(id);
+    const t = review.ticket(id);
+    const state = review.state;
+    const queued = Object.values(state.jobs).filter((j) => j.state === "queued");
+    const claude = queued.find((j) => j.seat === "claude")!;
+    const instinct = queued.find((j) => j.seat === "instinct")!;
+    const two = [claude, instinct];
+    function check(ticket: TicketRow, jobs: JobRow[], seats: State["factory"]["seats"] = both) {
+      const after: State = {
+        ...state,
+        factory: { ...state.factory, seats },
+        tickets: { [id]: ticket },
+        jobs: Object.fromEntries(jobs.map((j) => [j.id, j])),
+      };
+      return breach("OneJob", { before: state, after, tickets: [ticket], jobs, effects: [], ts: 0 });
+    }
+
+    expect(check(t, two)).toBeNull();
+    expect(check(t, two, ["claude"]), "an open seat is not required").toBe(id);
+    expect(check(t, [claude]), "an open seat has no job").toBe(id);
+    expect(check(t, [...two, { ...claude, id: state.next.job }]), "an open seat has an extra job").toBe(id);
+    expect(check(t, [claude, { ...instinct, seat: "claude" }]), "two jobs for one seat and none for the other").toBe(id);
+    expect(check({ ...t, job_id: instinct.id }, two), "job_id does not name the oldest job").toBe(id);
+    expect(check({ ...t, phase: "ci", job_id: null, rev_fresh: [] }, []), "seats are open outside review").toBe(id);
+  });
 });
 
 describe("the runtime invariants of the door (#406), read from the rows alone", () => {
