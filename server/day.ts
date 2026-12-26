@@ -114,7 +114,7 @@ export function mergesByHour(events: readonly DayEvent[], from: Ts): number[] {
 }
 
 // A runner as GET /factory gives it, without its credential.
-export type DayRunnerRow = Pick<RunnerRow, "id" | "name" | "can" | "enabled" | "limited" | "last_seen_at">;
+export type DayRunnerRow = Pick<RunnerRow, "id" | "name" | "can" | "enabled" | "limited" | "paused_since" | "last_seen_at">;
 
 // One runner's day: since when it could work in the window, the jobs that ended in it, and the time
 // spent on each kind inside it. `failed` counts the jobs whose work did not survive; a stopped job is the owner's.
@@ -145,7 +145,7 @@ export function dayRunners(
     const ended = (kind: JobKind) => own.filter((j) => j.kind === kind && j.end !== null).length;
     const busy = (kind: JobKind) => own.filter((j) => j.kind === kind).reduce((ms, j) => ms + (j.end ?? to) - Math.max(j.start, from), 0);
     return [{
-      id: r.id, name: r.name, can: r.can, enabled: r.enabled, limited: r.limited, last_seen_at: r.last_seen_at,
+      id: r.id, name: r.name, can: r.can, enabled: r.enabled, limited: r.limited, paused_since: r.paused_since, last_seen_at: r.last_seen_at,
       online: r.last_seen_at !== null && r.last_seen_at > to - online_ms,
       since: Math.max(from, registered.get(r.name) ?? from),
       builds: ended("build"),

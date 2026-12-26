@@ -55,6 +55,7 @@ interface Command {
   readonly path: RegExp; // the id, if any, is its first group
   readonly body: Check;
   readonly ticket: boolean; // the id is a ticket's: the event is filed under it
+  readonly runner?: true; // the id may be a runner's name
   readonly build: Build;
   readonly refuse?: (body: Record<string, unknown>) => string | null; // why a well-formed body is refused, answered 400
 }
@@ -90,13 +91,30 @@ const COMMANDS: readonly Command[] = [
     refuse: (b) => (mixedCan((b.can ?? []) as string[]) ? "can: propose, check and review:instinct each stand alone in a key: register one key for each" : null) },
   { method: "DELETE", path: /^\/runners\/([^/]+)$/, ticket: false, body: none,
     build: (id) => ({ kind: "RunnerDisabled", payload: { runner: id } }) },
+  { method: "PUT", path: /^\/runners\/([^/]+)$/, ticket: false, runner: true, body: shaped({ paused: flag }),
+    build: (id, b) => ({ kind: "PauseSet", payload: { runner: id, paused: b.paused as boolean } }) },
 ];
+
+function runnerNamed(db: Sql, text: string): number | null {
+  const id = idOf(text);
+  let name: string;
+  try {
+    name = decodeURIComponent(text);
+  } catch {
+    return null;
+  }
+  return (db.exec("SELECT id FROM runners WHERE id = ? OR name = ? ORDER BY id = ? DESC LIMIT 1", [id, name, id])[0]?.id ?? null) as number | null;
+}
 
 // The answer to the command logged at `seq`.
 function answer(db: Sql, seq: Seq): Response {
   const e = db.exec("SELECT kind, ticket_id, payload, actions, rejected, ticket_after FROM events WHERE seq = ?", [seq])[0]!;
   const event = { kind: e.kind, payload: JSON.parse(e.payload as string) } as Event;
   if (e.rejected !== null) {
+    if (event.kind === "PauseSet") {
+      const why = e.rejected === "not-enabled" ? "already" : e.rejected === "invalid" ? "no-jobs" : null;
+      return json(409, { seq, rejected: e.rejected, why });
+    }
     const stood = e.ticket_after === null ? null : (JSON.parse(e.ticket_after as string) as TicketRow);
     const why = event.kind === "TicketCreated" || event.kind === "DoorSet" || stood !== null ? ownerRefusal(event, stood, openLanes(Object.values(byId<RunnerRow>(db, "runners")))) : null;
     return json(409, { seq, rejected: e.rejected, why });
@@ -382,6 +400,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       name: r.name,
       enabled: r.enabled,
       limited: r.limited,
+      paused_since: r.paused_since,
       last_seen_at: r.last_seen_at,
       asked_at: r.asked_at,
       version: r.version,
@@ -486,7 +505,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   for (const c of COMMANDS) {
     const m = c.path.exec(url.pathname);
     if (m === null || c.method !== req.method) continue;
-    const id = m[1] === undefined ? 0 : idOf(m[1]);
+    const id = m[1] === undefined ? 0 : c.runner ? runnerNamed(f.x.db, m[1]) : idOf(m[1]);
     return id === null ? json(404, { error: "no such id" }) : command(f, actor, c, id, req);
   }
   return json(404, { error: "no such command" });
