@@ -1,10 +1,10 @@
 // GitHub read adapter: complete PR and main observations (issue #18).
-// Every call uses AppAuth (fetch + 60s AbortSignal.timeout). Any failed call
+// Every call uses AppAuth (fetch + 60s AbortSignal.timeout). A failed required read
 // rejects the entire reading so the observer discards it and retries next tick.
 
 import type { EventPayloads, Observation, Sha } from "../../core/types.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
-import { evaluateCi, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import { evaluateCi, FAILED_IN_MAX, SOURCE_FILE, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
 import {
   CODEOWNERS_PATHS,
   isOwnerLane,
@@ -72,6 +72,8 @@ interface GitHubWorkflowRuns {
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 const CACHE_CAP = 1000;
+// How many failure paths one reading may look up on main.
+const MAIN_LOOKUPS = 6;
 
 export class GitHubObserver {
   private readonly auth: AppAuth;
@@ -80,6 +82,7 @@ export class GitHubObserver {
   private readonly defaultBranch: string;
   private readonly requiredChecks: readonly string[];
   private readonly codeownersCache = new Map<Sha, readonly CodeownersRule[]>();
+  private readonly failurePathsCache = new Map<string, string[]>();
   // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
   private readonly mainRerunTriggered = new Set<string>();
   private readonly empties = new EmptyCompares();
@@ -194,6 +197,50 @@ export class GitHubObserver {
     });
   }
 
+  private async failurePaths(runs: readonly number[]): Promise<string[]> {
+    if (runs.length === 0) return [];
+    const key = runs.join(",");
+    const cached = this.failurePathsCache.get(key);
+    if (cached !== undefined) return cached;
+
+    const paths = new Set<string>();
+    for (const id of runs) {
+      const path = this.repoPath(`/check-runs/${id}/annotations?per_page=50`);
+      const body = await this.auth.call<unknown>("GET", path);
+      if (!Array.isArray(body)) throw new GitHubApiError("GET", path, 200, "missing annotations array");
+      for (const annotation of body) {
+        if (annotation?.annotation_level === "failure" && typeof annotation.path === "string" && SOURCE_FILE.test(annotation.path)) {
+          paths.add(annotation.path);
+        }
+      }
+    }
+    const sorted = [...paths].sort();
+    if (this.failurePathsCache.size >= CACHE_CAP) this.failurePathsCache.delete(this.failurePathsCache.keys().next().value!);
+    this.failurePathsCache.set(key, sorted);
+    return sorted;
+  }
+
+  private async failedIn(runs: readonly number[], files: readonly string[], main_sha: Sha): Promise<string[]> {
+    const kept: string[] = [];
+    let lookups = 0;
+    try {
+      for (const file of await this.failurePaths(runs)) {
+        if (!files.includes(file)) {
+          if (++lookups > MAIN_LOOKUPS) continue;
+          const path = this.repoPath(`/contents/${file}?ref=${encodeURIComponent(main_sha)}`);
+          const res = await this.auth.request("GET", path);
+          if (res.status === 404) continue;
+          if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+        }
+        kept.push(file);
+        if (kept.length === FAILED_IN_MAX) break;
+      }
+    } catch {
+      return [];
+    }
+    return kept;
+  }
+
   async observePr(pr_number: number): Promise<Observation> {
     const prPath = this.repoPath(`/pulls/${pr_number}`);
     const [pr, main_sha] = await Promise.all([
@@ -257,6 +304,7 @@ export class GitHubObserver {
         on_head: owners.counted.every((r) => r.commit_id === head_sha), // the head this reading's compare is of
       };
 
+    const failed_in = ciEval.state === "fail" ? await this.failedIn(ciEval.failedRuns, files, main_sha) : [];
     return {
       pr_number,
       state,
@@ -275,6 +323,8 @@ export class GitHubObserver {
         sha: ciEval.sha,
         state: ciEval.state,
         runs: ciEval.runs,
+        ...(ciEval.failed.length > 0 ? { failed: ciEval.failed } : {}),
+        ...(failed_in.length > 0 ? { failed_in } : {}),
         ...(ciEval.unclosed !== undefined ? { unclosed: ciEval.unclosed } : {}),
       },
     };

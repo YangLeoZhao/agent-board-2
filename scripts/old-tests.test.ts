@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { tempDir } from "../core/test/temp.ts";
 
@@ -90,16 +91,23 @@ function deadRun(repo: string, vitest?: unknown): string {
 
 // A process group whose member writes a growing number to a mark file for as long as it runs; its
 // leader waits for it, or has ended. Whether it still runs is seen in the mark, not in the pid: in
-// a container an ended process can stay listed.
+// a container an ended process can stay listed. The member runs for about a minute at most, so
+// one a killed test run leaves behind ends by itself.
 async function group(leader: "waits" | "ended") {
   const mark = join(tempDir("old-tests-mark-"), "n");
-  const child = spawn("sh", ["-c", `(n=0; while :; do n=$((n+1)); echo $n > "$0"; sleep 0.05; done) & ${leader === "waits" ? "wait" : ""}`, mark], { detached: true, stdio: "ignore" });
+  const child = spawn("sh", ["-c", `(n=0; while [ $n -lt 1200 ]; do n=$((n+1)); echo $n > "$0"; sleep 0.05; done) & ${leader === "waits" ? "wait" : ""}`, mark], { detached: true, stdio: "ignore" });
+  const pid = child.pid!;
+  const end = () => { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } };
   let exited = false;
   child.on("exit", () => { exited = true; });
-  for (let i = 0; i < 300 && !(existsSync(mark) && (leader === "waits" || exited)); i++) await sleep(100);
-  expect(existsSync(mark)).toBe(true);
-  if (leader === "ended") expect(exited).toBe(true);
-  const pid = child.pid!;
+  try {
+    for (let i = 0; i < 300 && !(existsSync(mark) && (leader === "waits" || exited)); i++) await sleep(100);
+    expect(existsSync(mark)).toBe(true);
+    if (leader === "ended") expect(exited).toBe(true);
+  } catch (error) {
+    end();
+    throw error;
+  }
   return {
     pid,
     changes: async () => {
@@ -107,8 +115,36 @@ async function group(leader: "waits" | "ended") {
       await sleep(500);
       return readFileSync(mark, "utf8") !== n;
     },
-    end: () => { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } },
+    end,
   };
+}
+
+// The start time ps gives for a process, as the script reads it.
+function startOf(pid: number): string {
+  return spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout.trim();
+}
+
+// Runs the script with a stand-in for process.kill that delivers only the question whether a
+// process lives and writes every other call down; what it wrote, after a first line `on`.
+function runRecordingKills(repo: string): string {
+  const dir = tempDir("old-tests-kill-");
+  const log = join(dir, "log");
+  writeFileSync(join(dir, "kill.mjs"), `import { appendFileSync } from "node:fs";
+const real = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  if (signal === 0) return real(pid, 0);
+  appendFileSync(process.env.KILL_LOG, pid + " " + signal + "\\n");
+  return true;
+};
+appendFileSync(process.env.KILL_LOG, "on\\n");
+`);
+  const tmp = tempDir("old-tests-tmp-");
+  const r = spawnSync("node", ["--import", pathToFileURL(join(dir, "kill.mjs")).href, "scripts/old-tests.ts", "main"], {
+    cwd: repo, encoding: "utf8", env: { ...GIT_ENV, GITHUB_ACTIONS: "", TMPDIR: tmp, KILL_LOG: log },
+  });
+  expect(r.status).toBe(0);
+  expectNothingLeft(repo, tmp);
+  return readFileSync(log, "utf8");
 }
 
 describe("scripts/old-tests.ts", () => {
@@ -712,6 +748,43 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     const r = run(repo);
     expect(r.status).toBe(0);
     expect(existsSync(dir)).toBe(false);
+  }, 60_000);
+
+  test("a dead run's directory that cannot be removed does not keep the others from being removed", () => {
+    const repo = makeScratchRepo();
+    const dirs = [deadRun(repo), deadRun(repo)];
+    // The one the script comes to first is the one that cannot be removed.
+    const listed = git(repo, "worktree", "list", "--porcelain");
+    const [kept, other] = listed.indexOf(dirs[0]!) < listed.indexOf(dirs[1]!) ? [dirs[0]!, dirs[1]!] : [dirs[1]!, dirs[0]!];
+    const bin = tempDir("old-tests-bin-");
+    writeFileSync(join(bin, "rm"), '#!/bin/sh\nfor a; do [ "$a" = "$KEPT" ] && exit 1; done\nexec /bin/rm "$@"\n');
+    chmodSync(join(bin, "rm"), 0o755);
+    const failed = spawnSync("node", ["scripts/old-tests.ts", "main"], {
+      cwd: repo, encoding: "utf8", env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, KEPT: kept, TMPDIR: tempDir("old-tests-tmp-") },
+    });
+    expect(failed.status).toBe(0);
+    expect(failed.stderr).toContain(`old-tests: could not remove ${kept}, left by an earlier run`);
+    expect(existsSync(kept)).toBe(true);
+    expect(existsSync(other)).toBe(false);
+    expect(run(repo).status).toBe(0);
+    expect(existsSync(kept)).toBe(false);
+  }, 60_000);
+
+  test("a vitest record that names process 1 ends nothing; one that names a live vitest ends its group with SIGKILL", async () => {
+    const init = startOf(1);
+    expect(init).not.toBe("");
+    const repo = makeScratchRepo();
+    const first = deadRun(repo, { pid: 1, start: init });
+    expect(runRecordingKills(repo)).toBe("on\n");
+    expect(existsSync(first)).toBe(false);
+    const g = await group("waits");
+    try {
+      const dir = deadRun(repo, { pid: g.pid, start: startOf(g.pid) });
+      expect(runRecordingKills(repo)).toBe(`on\n-${g.pid} SIGKILL\n`);
+      expect(existsSync(dir)).toBe(false);
+    } finally {
+      g.end();
+    }
   }, 60_000);
 
   test("a run killed by SIGKILL: the next one ends the vitest it left", async () => {

@@ -36,6 +36,8 @@ export interface CiEvaluation {
   readonly sha: Sha;
   readonly state: ObservedCiState;
   readonly runs: number[];
+  readonly failed: string[];
+  readonly failedRuns: number[];
   // Latest check-suite IDs for failing check runs, used by observeMain to rerun once.
   readonly failingSuites: number[];
   // Unclosed required check runs, only when every other required check is completed; absent when there is none.
@@ -43,6 +45,14 @@ export interface CiEvaluation {
 }
 
 export const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
+
+// One word and a matrix number, so that no sentence passes for a name.
+export const CHECK_NAME = /^[A-Za-z0-9-]{1,40}(?: \(\d{1,3}\))?$/;
+export const FAILED_MAX = 6;
+
+// One word, no `..`, and no empty or `.` segment: a file has one spelling.
+export const SOURCE_FILE = /^(?!.*(?:\.\.|\/\.?\/))[A-Za-z0-9_][A-Za-z0-9_./-]{0,116}\.ts$/;
+export const FAILED_IN_MAX = 3;
 
 // How long after its `completed_at` a check run GitHub still holds open counts as unclosed.
 export const UNCLOSED_MS = 5 * 60_000;
@@ -107,7 +117,7 @@ export function evaluateCi(
   statuses: readonly GitHubCommitStatus[] = [],
   now = 0,
 ): CiEvaluation {
-  const latestRun = new Map<string, Entry>();
+  const latestRun = new Map<string, Entry & { timedOut: boolean }>();
   for (const c of checkRuns) {
     const prev = latestRun.get(c.name);
     if (prev === undefined || c.id > prev.id) {
@@ -117,6 +127,7 @@ export function evaluateCi(
         ts: parseTs(c.completed_at, c.started_at),
         suiteId: c.check_suite?.id ?? null,
         unclosed: isUnclosed(c, now),
+        timedOut: c.status === "completed" && c.conclusion === "timed_out",
       });
     }
   }
@@ -141,7 +152,9 @@ export function evaluateCi(
   let hasFail = false;
   let hasError = false;
   const runs: number[] = [];
+  const failedRuns: number[] = [];
   const suites = new Set<number>();
+  const failedNames = new Set<string>();
 
   for (const name of requiredChecks) {
     const r = latestRun.get(name);
@@ -165,11 +178,14 @@ export function evaluateCi(
     }
     else if (chosen.state === "fail") {
       hasFail = true;
+      if (chosen === r) failedRuns.push(chosen.id);
       if (chosen.suiteId !== null) suites.add(chosen.suiteId);
+      if (CHECK_NAME.test(name)) failedNames.add(name);
     } else if (chosen.state === "error") hasError = true;
   }
 
   runs.sort((a, b) => a - b);
+  failedRuns.sort((a, b) => a - b);
   const state: ObservedCiState = hasPending
     ? "pending"
     : hasFail
@@ -179,6 +195,13 @@ export function evaluateCi(
         : "pass";
 
   const failingSuites = [...suites].sort((a, b) => a - b);
-  if (waiting || unclosed.length === 0) return { sha, state, runs, failingSuites };
-  return { sha, state, runs, failingSuites, unclosed: unclosed.sort((a, b) => a - b) };
+  if (state === "fail") {
+    for (const name of [...latestRun.keys()].sort()) {
+      const run = latestRun.get(name)!;
+      if (run.suiteId !== null && suites.has(run.suiteId) && (run.state === "fail" || run.timedOut) && CHECK_NAME.test(name)) failedNames.add(name);
+    }
+  }
+  const failed = state === "fail" ? [...failedNames].slice(0, FAILED_MAX) : [];
+  if (waiting || unclosed.length === 0) return { sha, state, runs, failingSuites, failed, failedRuns };
+  return { sha, state, runs, failingSuites, failed, failedRuns, unclosed: unclosed.sort((a, b) => a - b) };
 }
