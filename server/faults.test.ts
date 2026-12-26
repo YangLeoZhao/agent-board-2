@@ -898,7 +898,7 @@ describe("no-review", () => {
   async function waiting(n: number, seats: ("claude" | "instinct")[] = ["instinct"]): Promise<{ w: World; at: Ts[] }> {
     const w = await new World().start();
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
-    expect((await w.send("SeatsSet", { seats })).rejected).toBeNull();
+    if (seats.join() !== w.state.factory.seats.join()) expect((await w.send("SeatsSet", { seats })).rejected).toBeNull();
     const at: Ts[] = [];
     for (let i = 0; i < n; i++) {
       const t = await w.create();
@@ -1010,6 +1010,96 @@ describe("no-review", () => {
     w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
     await w.alarm();
     expect(open(w, "no-review").map((f) => f.subject)).toEqual(["review:instinct"]);
+  });
+
+  // Claude's queued job of the ticket leased by runner 1: its verdict is taken only inside the lease.
+  async function leaseClaude(w: World, ticket: TicketId): Promise<void> {
+    const j = Object.values(w.state.jobs).find((x) => x.ticket_id === ticket && x.seat === "claude" && x.state === "queued")!;
+    const lease = { job: j.id, runner: 1, token: w.state.factory.next_token, head_at_lease: w.ticket(ticket).head_sha, main_sha: w.state.factory.main_sha };
+    expect((await w.send("LeaseGranted", lease, "runner:1")).rejected).toBeNull();
+  }
+  async function otherPush(w: World, ticket: TicketId): Promise<void> {
+    const head = sha("moved");
+    await w.send("PrObserved", w.sync(ticket, { head_sha: head, diff_fp: fp("moved"), ci: { sha: head, state: "pending", runs: [] } }), "github");
+  }
+
+  test("a push while both reviews are open ends the wait for good; after Claude's verdict and CI, the new job is timed from its making", async () => {
+    for (const pushAt of [OUTSIDE_WAIT_MS - MIN, OUTSIDE_WAIT_MS + MIN]) {
+      const { w, at } = await waiting(1, ["claude", "instinct"]);
+      const [stale] = outsideJobs(w);
+      if (pushAt > OUTSIDE_WAIT_MS) {
+        w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+        await w.alarm();
+        expect(open(w, "no-review")).toHaveLength(1);
+      }
+      w.clock.t = at[0]! + pushAt;
+      await leaseClaude(w, 1);
+      await otherPush(w, 1);
+      // The seat outside's job stays queued, but no answer to it can be taken any more.
+      expect(w.ticket(1)).toMatchObject({ phase: "review", rev_open: ["claude", "instinct"], rev_fresh: [] });
+      expect(w.state.jobs[stale!.id]!.state).toBe("queued");
+      for (const after of [0, MIN / 2]) { // inside the lease of Claude's job
+        w.clock.t = Math.max(w.clock.now(), at[0]! + OUTSIDE_WAIT_MS + after);
+        await w.alarm();
+        expect(open(w, "no-review")).toEqual([]);
+      }
+      await w.review(1); // of the old head: back to CI, and the seat outside's job is called off
+      expect(w.ticket(1).phase).toBe("ci");
+      expect(outsideJobs(w)).toEqual([]);
+      await w.ciPass(1);
+      expect(w.ticket(1)).toMatchObject({ phase: "review", rev_fresh: ["claude", "instinct"] });
+      const [fresh] = outsideJobs(w);
+      const made = w.clock.now();
+      w.clock.t = made + OUTSIDE_WAIT_MS - 1;
+      await w.alarm();
+      expect(open(w, "no-review")).toEqual([]);
+      w.clock.t = made + OUTSIDE_WAIT_MS;
+      await w.alarm();
+      expect(open(w, "no-review").map((f) => f.detail)).toEqual([{ seat: "instinct", job: fresh!.id, ticket: 1, waiting: 1 }]);
+    }
+  });
+
+  test("a seat turned on late in a review: 20 minutes from its job, not from the review", async () => {
+    const { w, at } = await waiting(1, ["claude"]);
+    w.clock.t = at[0]! + 30 * MIN;
+    expect((await w.send("SeatsSet", { seats: ["claude", "instinct"] })).rejected).toBeNull();
+    expect(w.ticket(1)).toMatchObject({ phase: "review", rev_open: ["claude", "instinct"] });
+    const [job] = outsideJobs(w);
+    const made = w.clock.now();
+    w.clock.t = made + OUTSIDE_WAIT_MS - 1;
+    await w.alarm();
+    expect(open(w, "no-review")).toEqual([]);
+    w.clock.t = made + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(open(w, "no-review").map((f) => f.detail)).toEqual([{ seat: "instinct", job: job!.id, ticket: 1, waiting: 1 }]);
+  });
+
+  test("stuck after two hours in review with claude alone in rev_open", async () => {
+    const { w, at } = await waiting(1, ["claude", "instinct"]);
+    await answer(w, 1);
+    expect(w.ticket(1)).toMatchObject({ phase: "review", rev_open: ["claude"] });
+    w.clock.t = at[0]! + 2 * 60 * MIN;
+    await w.alarm();
+    expect(open(w, "stuck").map((f) => f.subject)).toEqual(["T1"]);
+  });
+
+  test("stuck after two hours in review with claude beside instinct, and no-review beside it", async () => {
+    const { w, at } = await waiting(1, ["claude", "instinct"]);
+    w.clock.t = at[0]! + 2 * 60 * MIN;
+    await w.alarm();
+    expect(open(w, "stuck").map((f) => f.subject)).toEqual(["T1"]);
+    expect(open(w, "no-review").map((f) => f.subject)).toEqual(["review:instinct"]);
+  });
+
+  test("an open no-runner for review:instinct ends, though the seat outside's job is queued", async () => {
+    const { w } = await waiting(1);
+    const [job] = outsideJobs(w);
+    const r = await w.send("FaultRaised", { class: "no-runner", subject: "review:instinct", detail: { job: job!.id, needs: "review:instinct" } }, "timer");
+    expect(r.rejected).toBeNull();
+    const [f] = open(w, "no-runner");
+    await w.alarm();
+    expect(outsideJobs(w)).toHaveLength(1);
+    expect(w.state.faults[f!.id]!.resolved_seq).not.toBeNull();
   });
 
   test("its advice: wait, ask the reviewer, or stop requiring the seat", () => {

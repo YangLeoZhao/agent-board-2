@@ -90,10 +90,16 @@ export const OUTSIDE_WAIT_MS = 20 * 60_000;
 // A job of a seat outside, which no runner of the factory takes: `no-review` speaks for it, not `no-runner` or `stuck`.
 const outsideJob = (j: Pick<JobRow, "seat">): boolean => j.seat !== null && OUTSIDE.includes(j.seat);
 const onlyOutside = (t: TicketRow): boolean => t.phase === "review" && t.rev_open.length > 0 && t.rev_open.every((s) => OUTSIDE.includes(s));
-// The queued jobs of `seat` that have waited OUTSIDE_WAIT_MS or longer, oldest first.
+// The queued jobs of `seat` that have waited OUTSIDE_WAIT_MS or longer, oldest first. Only one the reviewer may still
+// answer counts, as SeatReported requires: its ticket's `rev_fresh` holds the seat and the job was listed with the
+// ticket's head. A push while both reviews are open ends that for good, though the job stays queued until Claude's
+// verdict calls it off; a new job is made after it, so the wait runs from the job's `created_seq`.
 const unanswered = (v: Tables, now: Ts, seat: Seat): JobRow[] =>
-  v.jobs.filter((j) => j.state === "queued" && j.seat === seat && now - v.ts(j.created_seq) >= OUTSIDE_WAIT_MS)
-    .sort((a, b) => a.created_seq - b.created_seq);
+  v.jobs.filter((j) => {
+    const t = v.tickets.find((x) => x.id === j.ticket_id);
+    return j.state === "queued" && j.seat === seat && t !== undefined && t.rev_fresh.includes(seat) && j.listed_head === t.head_sha &&
+      now - v.ts(j.created_seq) >= OUTSIDE_WAIT_MS;
+  }).sort((a, b) => a.created_seq - b.created_seq);
 
 // Spec `Busy`: the phases the factory moves on its own.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
@@ -214,8 +220,9 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
   },
   // A seat outside's job queued OUTSIDE_WAIT_MS or longer (T206): one alarm for the seat, with its oldest job, that
-  // job's ticket and how many wait. Nothing parks and nothing else is tried; it ends when none of the seat's jobs has
-  // waited that long: answered, called off (the ticket stopped, or pushed to), or the seat turned off.
+  // job's ticket and how many wait. Nothing parks and nothing else is tried; it ends when none of the seat's jobs that
+  // may still be answered has waited that long: answered, called off (the ticket stopped), the seat turned off, or
+  // its ticket pushed to, which leaves the job queued but unanswerable (`unanswered`).
   "no-review": {
     raise: (v, now) =>
       OUTSIDE.flatMap((seat) => {
