@@ -154,7 +154,9 @@ describe("server/github/observe", () => {
     const { auth, calls } = makeServer(basePrRoutes({
       [`GET ${prChecksPath}`]: { body: { check_runs: [failedCheck, { ...failedCheck, id: 102, name: "lint" }] } },
       "GET /repos/o/r/compare/main000...head111": {
-        body: { behind_by: 2, files: ["src/added.ts", ".github/workflows/ci.ts", "src/a space.ts", "src/a..b.ts", "src/warning.ts"].map(
+        body: { behind_by: 2, files: [
+          "src/added.ts", ".github/workflows/ci.ts", "src/a space.ts", "src/a..b.ts", "src/a-warning.ts", "src//b.ts", "src/./c.ts",
+        ].map(
           (filename) => ({ status: "added", filename, patch: "@@ -0,0 +1 @@\n+line" }),
         ) },
       },
@@ -162,7 +164,7 @@ describe("server/github/observe", () => {
         body: [
           failure("src/z.ts"), failure("src/main.ts"), failure("src/added.ts"),
           failure("src/absent.ts"), failure(".github/workflows/ci.ts"), failure("src/a space.ts"), failure("src/a..b.ts"),
-          { path: "src/warning.ts", annotation_level: "warning" },
+          failure("src//b.ts"), failure("src/./c.ts"), { path: "src/a-warning.ts", annotation_level: "warning" },
         ],
       },
       [`GET ${annotationsPath(102)}`]: { body: [failure("src/main.ts"), failure("src/other.ts")] },
@@ -188,6 +190,64 @@ describe("server/github/observe", () => {
     ]);
   });
 
+  test("observePr chooses failure paths again when main or the comparison changes", async () => {
+    let main = "main000";
+    let files = ["src/app.ts"];
+    const { auth, calls } = makeServer({
+      ...basePrRoutes({
+        [`GET ${prChecksPath}`]: { body: { check_runs: [failedCheck] } },
+        [`GET ${annotationsPath(101)}`]: { body: ["src/new.ts", "src/old.ts"].map((path) => ({ path, annotation_level: "failure" })) },
+        "GET /repos/o/r/contents/src/old.ts?ref=main000": { body: {} },
+        "GET /repos/o/r/contents/src/new.ts?ref=main001": { body: {} },
+      }),
+      "GET /repos/o/r/git/ref/heads/main": () => ({ body: { object: { sha: main } } }),
+      "GET /repos/o/r/compare/main001...head111": () => ({
+        body: { behind_by: 3, files: files.map((filename) => ({ status: "added", filename, patch: "@@ -0,0 +1 @@\n+line" })) },
+      }),
+    });
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/old.ts"]);
+    main = "main001";
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/new.ts"]);
+    files = [...files, "src/old.ts"];
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/new.ts", "src/old.ts"]);
+    expect(calls.filter((c) => c.path === annotationsPath(101))).toHaveLength(1);
+  });
+
+  test("observePr caches failure paths by all failed runs", async () => {
+    let lintRun = 102;
+    const { auth } = makeServer({
+      ...basePrRoutes({
+        [`GET ${annotationsPath(101)}`]: { body: [{ path: "src/a.ts", annotation_level: "failure" }] },
+        [`GET ${annotationsPath(102)}`]: { body: [{ path: "src/b.ts", annotation_level: "failure" }] },
+        [`GET ${annotationsPath(103)}`]: { body: [{ path: "src/c.ts", annotation_level: "failure" }] },
+        "GET /repos/o/r/contents/src/a.ts?ref=main000": { body: {} },
+        "GET /repos/o/r/contents/src/b.ts?ref=main000": { body: {} },
+        "GET /repos/o/r/contents/src/c.ts?ref=main000": { body: {} },
+      }),
+      [`GET ${prChecksPath}`]: () => ({ body: { check_runs: [failedCheck, { ...failedCheck, id: lintRun, name: "lint" }] } }),
+    });
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci", "lint"] });
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/a.ts", "src/b.ts"]);
+    lintRun = 103;
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/a.ts", "src/c.ts"]);
+  });
+
+  test("observePr keeps a changed failure path after six main lookups among nine missing paths", async () => {
+    const missing = Array.from({ length: 9 }, (_, i) => `src/absent${i}.ts`);
+    const { auth, calls } = makeServer(basePrRoutes({
+      [`GET ${prChecksPath}`]: { body: { check_runs: [failedCheck] } },
+      [`GET ${annotationsPath(101)}`]: {
+        body: [...missing, "src/app.ts"].map((path) => ({ path, annotation_level: "failure" })),
+      },
+    }));
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/app.ts"]);
+    expect(calls.filter((c) => c.path.startsWith("/repos/o/r/contents/src/")).map((c) => c.path)).toEqual(
+      missing.slice(0, 6).map((file) => `/repos/o/r/contents/${file}?ref=main000`),
+    );
+  });
+
   test.each(["annotations", "contents"])("observePr retries a failed %s lookup without losing the reading", async (lookup) => {
     let attempts = 0;
     const { auth, calls } = makeServer({
@@ -210,7 +270,7 @@ describe("server/github/observe", () => {
     });
     expect(reading.ci).toEqual({ sha: "head111", state: "fail", runs: [101], failed: ["ci"] });
     expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/main.ts"]);
-    expect(calls.filter((c) => c.path === annotationsPath(101))).toHaveLength(2);
+    expect(calls.filter((c) => c.path === annotationsPath(101))).toHaveLength(lookup === "annotations" ? 2 : 1);
   });
 
   test("observePr evaluates owner_lane and owner_review semantics", async () => {
