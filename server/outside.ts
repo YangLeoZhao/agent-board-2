@@ -77,6 +77,7 @@ export interface DayReviewSeat {
   state: "waiting" | "running" | "approve" | "changes" | "called-off" | "failed";
   since: Ts;
   at: Ts | null;
+  runner: RunnerId | null; // whose verdict it is
 }
 
 export interface DayReview {
@@ -99,14 +100,16 @@ function reviewState(job: JobRow): DayReviewSeat["state"] {
 
 // For the owner's page (GET /day): one entry per ticket and event that made review jobs.
 export function dayReviews(db: Sql, now: Ts): DayReview[] {
-  const rows = db.exec(`SELECT j.id, j.ticket_id, e.ts, s.ts AS settled_at FROM jobs j JOIN events e ON e.seq = j.created_seq
+  const rows = db.exec(`SELECT j.id, j.ticket_id, e.ts, s.ts AS settled_at,
+    CASE WHEN j.outcome IN ('approve', 'changes') THEN json_extract(s.payload, '$.runner') END AS runner
+    FROM jobs j JOIN events e ON e.seq = j.created_seq
     LEFT JOIN events s ON s.seq = j.settled_seq WHERE j.kind = 'review'
     ORDER BY j.created_seq DESC LIMIT ${RECENT_REVIEWS}`).filter((r) => now - (r.ts as Ts) < DAY_MS);
-  const groups = new Map<string, (Recent & { at: Ts | null })[]>();
+  const groups = new Map<string, (Recent & { at: Ts | null; runner: RunnerId | null })[]>();
   for (const [i, recent] of recents(db, rows).entries()) {
     const key = `${recent.job.ticket_id}:${recent.job.created_seq}`;
     const group = groups.get(key) ?? [];
-    group.push({ ...recent, at: rows[i]!.settled_at as Ts | null });
+    group.push({ ...recent, at: rows[i]!.settled_at as Ts | null, runner: rows[i]!.runner as RunnerId | null });
     groups.set(key, group);
   }
   const finding = ({ path, line, text }: OutsideFinding): OutsideFinding => ({ path, line, text });
@@ -124,7 +127,7 @@ export function dayReviews(db: Sql, now: Ts): DayReview[] {
       )),
       seats: SEATS.flatMap((seat) => {
         const r = group.find((r) => r.job.seat === seat);
-        return r === undefined ? [] : [{ seat, state: reviewState(r.job), since: r.since, at: r.at }];
+        return r === undefined ? [] : [{ seat, state: reviewState(r.job), since: r.since, at: r.at, runner: r.runner }];
       }),
     };
   });

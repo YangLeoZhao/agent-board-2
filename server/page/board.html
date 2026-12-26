@@ -302,13 +302,29 @@ const canText = (can) => can.map((c) => {
   return [VERBS[verb] ?? verb.toUpperCase(), ...rest.map((x) => x.toUpperCase())].join(" ");
 }).join(" · ");
 
-// An outside reviewer's entry of `day.reviewers`, for a runner whose `can` is exactly `check`; else null. A key
-// with `check` has no other capability (core/step.ts validCan): one that had would be drawn as any runner.
-const outsider = (r, day) => r.can.length === 1 && r.can[0] === "check" ? day.reviewers.find((x) => x.id === r.id) ?? null : null;
+// The seat of a runner whose `can` is exactly `review:<seat>`; else null. Plain `review` is no seat's.
+const seatOf = (r) => r.can.length === 1 && r.can[0].startsWith("review:") ? r.can[0].slice("review:".length) : null;
+
+// An outside reviewer's entry of `day.reviewers`, for a runner whose `can` is exactly `check` or one seat's; else
+// null. A key with `check` has no other capability (core/step.ts validCan): one that had would be drawn as any runner.
+const outsider = (r, day) => (r.can.length === 1 && r.can[0] === "check") || seatOf(r) !== null
+  ? day.reviewers.find((x) => x.id === r.id) ?? null : null;
+
+// The reviews an outside reviewer was asked for, as /day gives them, newest first. A seat's key was asked for those
+// with a job of its seat that no other key answered; its verdict is its one answer, and a job called off or failed is
+// gone unanswered.
+function asked(r, day) {
+  const seat = seatOf(r);
+  if (seat === null) return day.reviews;
+  return day.reviews.flatMap((v) => v.seats.filter((s) => s.seat === seat && (s.runner === null || s.runner === r.id)).map((s) => ({
+    ...v, since: s.since, gone: s.state === "called-off" || s.state === "failed" ? s.state : null,
+    answers: s.state === "approve" || s.state === "changes" ? [{ runner: s.runner, verdict: s.state, at: s.at, late: false, moved: false }] : [],
+  })));
+}
 
 // An outside reviewer's answers as jobs, for mark and jobParts: each from its review's `since` to the answer, its
-// verdict as the outcome, oldest review first. /day gives the reviews newest first.
-const answered = (r, day) => [...day.reviews].reverse().flatMap((v) => v.answers.filter((a) => a.runner === r.id).map((a) => ({
+// verdict as the outcome, oldest review first.
+const answered = (r, day) => [...asked(r, day)].reverse().flatMap((v) => v.answers.filter((a) => a.runner === r.id).map((a) => ({
   runner: r.id, kind: "review", ticket: v.ticket, pr: v.pr, start: v.since, end: a.at, outcome: a.verdict,
   note: a.late ? "late: already merged" : a.moved ? "the head had moved" : null,
 })));
@@ -328,7 +344,7 @@ function now(r, day, repo) {
   if (!r.enabled) return ["dot dim", "disabled"];
   const o = outsider(r, day);
   if (o !== null) {
-    const waiting = day.reviews.filter((v) => v.gone === null && !answeredBy(v, r)).length;
+    const waiting = asked(r, day).filter((v) => v.gone === null && !answeredBy(v, r)).length;
     return ["dot dim", `${o.asked_at === null ? "never asked" : `last asked ${span(to - o.asked_at)} ago`} · ${waiting === 0 ? "none" : waiting} waiting`];
   }
   if (!r.online) return ["dot dim", r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`];
@@ -478,7 +494,7 @@ function timeline(r, day, repo) {
 // most DAY_REVIEWS (server/outside.ts): at that many, a stretch before the oldest is not known to be empty.
 const DAY_REVIEWS = 50;
 function reviewStats(r, day) {
-  const { reviews } = day;
+  const reviews = asked(r, day);
   const own = answered(r, day);
   const waits = own.map((j) => j.end - j.start).sort((x, y) => x - y);
   return el("div", "stats",
@@ -486,7 +502,8 @@ function reviewStats(r, day) {
     stat("", own.filter((j) => j.outcome === "changes").length, "asked for changes"),
     stat("", reviews.filter((v) => v.gone !== null && !answeredBy(v, r)).length, "gone unanswered"),
     waits.length === 0 ? null : stat("", span(waits[Math.floor((waits.length - 1) / 2)]), "middle wait"),
-    reviews.length >= DAY_REVIEWS ? el("span", "of", `newest ${reviews.length}, since ${clock(Math.min(...reviews.map((v) => v.since)))}`) : null);
+    day.reviews.length >= DAY_REVIEWS
+      ? el("span", "of", `newest ${day.reviews.length}, since ${clock(Math.min(...day.reviews.map((v) => v.since)))}`) : null);
 }
 
 // One runner's card: its name, what it can do and does now; its busy bar; its numbers; its timeline. The shares

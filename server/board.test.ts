@@ -938,6 +938,29 @@ test("a key with check and another capability has the ordinary card and none of 
   expect([head(off.c)[2], dot(off.c)]).toEqual(["disabled", "dot dim"]);
 });
 
+// T257: the key of a review seat. Its reviews are those with a job of its seat no other key answered, its verdict in the seat.
+const seat = (state: string, since: number, at: number | null = null, runner: number | null = null) => ({ seat: "instinct", state, since, at, runner });
+const claude = { seat: "claude", state: "waiting", since: SINCE, at: null, runner: null };
+test("a seat's key has the outside reviewer's card: its verdicts are blue marks, and a job called off or answered by another key is not its answer", async () => {
+  const { c } = await own(outsideDay([{}, { ...OWN, can: ["review:instinct"] }], [reviewer(2, "instinct-own")], [
+    review(6, [], { seats: [claude, seat("waiting", SINCE)] }),
+    review(5, [], { seats: [claude, seat("changes", SINCE + 5 * MIN, SINCE + 20 * MIN, 2)] }),
+    review(4, [], { seats: [seat("called-off", SINCE - 30 * MIN, SINCE - 20 * MIN)], since: SINCE - 30 * MIN }),
+    review(3, [], { seats: [seat("approve", SINCE - 60 * MIN, SINCE - 50 * MIN, 7)], since: SINCE - 60 * MIN }),
+    review(2, [], { seats: [seat("approve", SINCE - 120 * MIN, SINCE - 100 * MIN, 2)], since: SINCE - 120 * MIN }),
+    review(1, [answer(2, "approve", -170)], { seats: [{ ...claude, since: SINCE - 180 * MIN }], since: SINCE - 180 * MIN }),
+  ]));
+  expect(head(c)).toEqual(["instinct-own", "REVIEWS INSTINCT", "last asked 3m ago · 1 waiting"]);
+  expect(marks(c).map((m) => [m.className, m.getAttribute("aria-label")])).toEqual([
+    ["mark review approve", "REVIEW · T102 · PR #52 · 11:05–11:25 · 20m · approve"],
+    ["mark review changes", "REVIEW · T105 · PR #55 · 13:10–13:25 · 15m · changes"],
+  ]);
+  expect(stats(c)).toEqual([
+    ["2", "2of 4 reviews answered", ""], ["1", "1asked for changes", ""], ["1", "1gone unanswered", ""], ["15m", "15mmiddle wait", ""],
+  ]);
+  expect(c.querySelector(".busy")).toBeNull();
+});
+
 test("an outside reviewer's name and verdict are text, never markup", async () => {
   const { b, c } = await own(outsideDay([{}, { ...OWN, name: "<b>x</b>" }], [reviewer(2, "<b>x</b>")], [review(1, [answer(2, "<b>x</b>", 5)])]));
   tap(b, c, 1385, "upper");
