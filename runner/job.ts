@@ -386,8 +386,8 @@ async function build(d: Run, sandboxFor: () => Promise<Sandbox>): Promise<BuildR
       }).catch((e: unknown) => {
         throw new StepFailed("model", e, outcome);
       });
-      // The session may have replaced its work directory by a link, which copyOut
-      // made here: nothing reads `out` before this, and nothing through a link.
+      // copyOut refuses a link; this refuses anything but a directory, before
+      // anything reads `out`.
       if ((await lstat(out).catch(() => null))?.isDirectory() !== true) {
         throw new StepFailed("model", Object.assign(new Error("the work directory came back as no directory"), { code: "ENOTDIR" }), outcome);
       }

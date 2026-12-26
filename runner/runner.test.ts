@@ -471,6 +471,23 @@ describe("a work directory that comes back as no directory", () => {
     expect(statSync(join(outside, "secret.txt")).atimeMs).toBe(old);
   }, T);
 
+  test("a link the sandbox made on the host all the same is refused before anything reads through it [local]", async () => {
+    const w = await world();
+    const outside = tempDir("runner-outside-");
+    const old = outsideFile(outside, "secret.txt");
+    const linking = watched(local(w), {
+      copiedOut: (to) => {
+        rmSync(to, { recursive: true });
+        symlinkSync(outside, to);
+      },
+    });
+    const grant = w.grant("build", { write: { "x.txt": "x\n" }, result: "replaced" });
+    const pulls = { findOrOpen: () => Promise.resolve(57) };
+    const r = await runJob({ ...jobDeps(w, grant, linking, new AbortController().signal), pulls });
+    expect(r).toMatchObject({ pushed: null, failed_step: "model", note: "model: step error (ENOTDIR)\n\nreplaced" });
+    expect(statSync(join(outside, "secret.txt")).atimeMs).toBe(old);
+  }, T);
+
   test("a dangling link is refused [local]", async () => {
     const w = await world();
     await refused(w, (work) => symlinkSync(join(w.dir, "nothing-here"), work));

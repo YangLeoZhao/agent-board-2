@@ -3,7 +3,7 @@
 // between the look and the open. Then LocalSandbox's exec.
 
 import { execFileSync } from "node:child_process";
-import { constants as C, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants as C, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,6 +113,25 @@ test("exec starts nothing and no copy runs once a destroy has begun, so nothing 
   await expect(s.copyOut(src, dst, all)).rejects.toThrow(/sandbox destroyed/);
   expect(existsSync(join(dst, "a"))).toBe(false);
   await destroyed;
+});
+
+test.each(["a directory", "a file", "nothing"])("a copy whose root is a link to %s is refused, and makes nothing", async (to) => {
+  const s = await sandbox();
+  const { dir, dst, outside } = tree();
+  const from = join(dir, "from");
+  symlinkSync({ "a directory": outside, "a file": join(outside, "secret"), nothing: join(dir, "nothing") }[to]!, from);
+  const made = join(dst, "made");
+  for (const copy of [() => s.copyOut(from, made, all), () => copyTree(from, made, all)]) {
+    await expect(copy()).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(() => lstatSync(made)).toThrow(/ENOENT/);
+  }
+});
+
+test("a link inside a copied tree is copied as a link", async () => {
+  const { src, dst, outside } = tree();
+  symlinkSync(outside, join(src, "link"));
+  await copyTree(src, join(dst, "made"), all);
+  expect(readlinkSync(join(dst, "made", "link"))).toBe(outside);
 });
 
 // The group id of a command that has ended may belong to another process by now.

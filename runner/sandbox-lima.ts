@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { scrubSecrets } from "./git.ts";
-import { isSafeRelPath, killGroup, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
+import { isSafeRelPath, killGroup, rootIsLink, StdoutTail, type DirEntry, type ExecOptions, type ExecResult, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { listTree, MAX_DATA, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { sleep } from "./timers.ts";
 
@@ -643,7 +643,7 @@ export class LimaSandbox implements Sandbox {
     // the test below, so a directory in a file's place is cut off by the
     // same bound, and the caller still checks what arrives.
     const maxStdout = max === undefined ? this.deps.maxArchive : fileArchiveBound(max);
-    const isDir = (await this.ssh(`test -d ${quote(from)} && echo dir || echo file`)).trim() === "dir";
+    const isDir = (await this.ssh(`test -d ${quote(from)} && ! test -L ${quote(from)} && echo dir || echo file`)).trim() === "dir";
     if (isDir) {
       const r = await this.deps.run(this.sshArgv(tarOut(from, keep.prune ?? [], keep.prunePaths ?? [])), { maxStdout, timeoutMs: SSH_MS });
       if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
@@ -655,6 +655,7 @@ export class LimaSandbox implements Sandbox {
     if (r.code !== 0) throw new Error(`copyOut: tar in the sandbox failed (exit ${r.code})`);
     const [entry] = unpackTar(r.stdout);
     if (entry === undefined) throw new Error(`copyOut: ${from} is not in the sandbox`);
+    if (entry.type === "link") throw rootIsLink();
     entry.path = basename(to);
     await writeTree([entry], dirname(to), () => true);
   }
