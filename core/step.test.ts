@@ -2053,6 +2053,29 @@ describe("a review is never given to the runner that built its head (T280)", () 
     expect(run.ticket(t).built_by).toBe(2);
   });
 
+  // T300: a push seen while runner 2 reviews may be runner 2's own.
+  test("a reading that names the runner reviewing: it is refused the new head, and its approval of the old one counts for nothing", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    expect(offer(run, t, 2)).toBeNull();
+    const theirs = sha("theirs");
+    const moved = { ...run.read(t, { head_sha: theirs, diff_fp: fp(theirs), ci: { sha: theirs, state: "pending", runs: [] } }), reviewer: 2 };
+    expect(run.send("PrObserved", moved).actions).toContain("OtherPush");
+    expect(run.ticket(t)).toMatchObject({ head_sha: theirs, built_by: 2 });
+    run.review(t, "approve");
+    expect(run.ticket(t)).toMatchObject({ phase: "ci", rev_yes: [], slot: false });
+    run.ci(t, "pass", [2]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", rev_yes: [] });
+    expect(offer(run, t, 2)).toBe("not-enabled");
+    expect(offer(run, t, 1)).toBeNull();
+
+    // The next push, read with nobody named, is nobody's.
+    const next = sha("next");
+    expect(run.send("PrObserved", run.read(t, { head_sha: next, diff_fp: fp(next), ci: { sha: next, state: "pending", runs: [] } })).actions).toContain("OtherPush");
+    expect(run.ticket(t)).toMatchObject({ head_sha: next, built_by: null });
+  });
+
   test("the seat outside beside it: its job is not refused for who built the head", () => {
     const s = initial();
     const run = new Run({ ...s, factory: { ...s.factory, seats: ["claude", "instinct"] } });

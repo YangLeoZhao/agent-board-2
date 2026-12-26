@@ -737,12 +737,14 @@ class Ctx {
       case "MergeOk":
         t = { ...t, merge_sha: x.merge_sha! };
         break;
-      // The factory's own merge of main keeps who built the head, also when it changed the diff; any other push is nobody's.
+      // The factory's own merge of main keeps who built the head, also when it changed the diff. A reading names the
+      // runner that held the review when it saw the push, which may be its own (T300); any other push is nobody's.
       case "OtherPush":
         if (x.reading?.action === "OtherPush") {
           const e = this.e;
           const merged = e.kind === "BranchAnswered" && e.payload.outcome === "updated" && e.payload.sha === x.reading.head_sha;
-          t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp), built_by: merged ? t.built_by : null };
+          const built_by = merged ? t.built_by : e.kind === "PrObserved" ? (e.payload.reviewer ?? null) : null;
+          t = { ...t, ...newHead(x.reading.head_sha, x.reading.diff_fp), built_by };
         }
         break;
       case "OtherClose":
