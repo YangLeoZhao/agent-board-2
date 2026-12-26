@@ -330,9 +330,10 @@ describe("a fresh start", () => {
   });
 
   test("stamp writes a time as the ISO date, for keys", () => {
-    for (const t of [0, 951_782_400_000, 1_797_216_184_000, 4_102_444_799_000]) {
-      expect(stamp(t)).toBe(new Date(t).toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-"));
-    }
+    expect(stamp(0)).toBe("1970-01-01T00-00-00Z");
+    expect(stamp(951_782_400_000)).toBe("2000-02-29T00-00-00Z");
+    expect(stamp(1_797_216_184_567)).toBe("2026-12-14T02-43-04Z");
+    expect(stamp(4_102_444_799_999)).toBe("2099-12-31T23-59-59Z");
   });
 });
 
