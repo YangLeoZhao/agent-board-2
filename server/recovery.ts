@@ -1,0 +1,71 @@
+// The way back from a rollout that changed the database (T312): `GET /factory/recovery`, the owner's read of
+// what runs and what stands against going back. An older Worker on a newer database answers it, and nothing
+// else (`onlyRecovery`): so it reads only the columns it names, on a schema that may be later than its own.
+import type { RunnerId, Seq, TicketId, Ts } from "../core/types.ts";
+import { HARD_LIMIT_GRACE_MS } from "./do.ts";
+import { json } from "./http.ts";
+import { currentVersion } from "./migrations.ts";
+import type { Sql } from "./sql.ts";
+
+export const RECOVERY = "/factory/recovery";
+
+export interface RecoveryStatus {
+  readonly commit: string | null; // the commit that runs
+  readonly code_migration: number; // the last migration the code knows
+  readonly migration: number; // the database's
+  readonly too_new: boolean;
+  readonly halted: boolean;
+  readonly now: Ts;
+  readonly last_seq: Seq; // the log's end
+  // What came after event `seq`: how many events, which tickets, its time and the next one's.
+  readonly after: { readonly seq: Seq; readonly ts: Ts | null; readonly next_ts: Ts | null; readonly events: number; readonly tickets: TicketId[] };
+  readonly runners: { readonly id: RunnerId; readonly name: string; readonly enabled: boolean }[];
+  readonly refusals: string[]; // what stands against going back
+}
+
+export const tooNewText = (database: number, code: number): string =>
+  `the database is at migration ${database}, newer than this code's ${code}: only GET ${RECOVERY} answers`;
+
+// The 503 for any request but the recovery read, GET alone, while the database is too new, or null.
+export const onlyRecovery = (tooNew: string | null, method: string, path: string): Response | null =>
+  tooNew === null || (method === "GET" && path === RECOVERY) ? null : json(503, { error: tooNew });
+
+// `migration`: the code's last. With no `seq`, of the log's end.
+export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq): RecoveryStatus {
+  const migration = currentVersion(db);
+  const too_new = migration > code.migration;
+  const halted = db.exec("SELECT halted FROM factory WHERE id = 1")[0]!.halted === 1;
+  const last_seq = db.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM events")[0]!.n as Seq;
+  const at = seq ?? last_seq;
+  const ts = (db.exec("SELECT ts FROM events WHERE seq = ?", [at])[0]?.ts ?? null) as Ts | null;
+  const next_ts = (db.exec("SELECT ts FROM events WHERE seq > ? ORDER BY seq LIMIT 1", [at])[0]?.ts ?? null) as Ts | null;
+  const events = db.exec("SELECT COUNT(*) AS n FROM events WHERE seq > ?", [at])[0]!.n as number;
+  const tickets = db.exec("SELECT DISTINCT ticket_id FROM events WHERE seq > ? AND ticket_id IS NOT NULL ORDER BY ticket_id", [at])
+    .map((r) => r.ticket_id as TicketId);
+  const runners = db.exec("SELECT id, name, enabled FROM runners ORDER BY id")
+    .map((r) => ({ id: r.id as RunnerId, name: r.name as string, enabled: r.enabled === 1 }));
+
+  // On a database too new nothing runs: no event is taken and no call is made, so only a lease with time left
+  // stands against going back (its runner may still report). Its end is do.ts `deadline`.
+  const refusals: string[] = [];
+  if (!too_new && !halted) refusals.push("the factory is not halted: halt it first (POST /factory/halt)");
+  const leases = db.exec(
+    "SELECT id, ticket_id, runner_id, MIN(expires_at, leased_at + json_extract(inputs, '$.limits.wall_s') * 1000 + ?) AS ends FROM jobs WHERE state = 'leased' ORDER BY id",
+    [HARD_LIMIT_GRACE_MS],
+  );
+  for (const j of leases) {
+    if (too_new && (j.ends as Ts) <= now) continue;
+    refusals.push(`job ${j.id} of ticket ${j.ticket_id} is leased to runner ${j.runner_id}: stop the ticket, or wait for the lease to end`);
+  }
+  if (!too_new) {
+    for (const e of db.exec("SELECT id, kind, ticket_id FROM effects WHERE state = 'running' ORDER BY id")) {
+      const of = e.ticket_id === null ? "" : ` of ticket ${e.ticket_id}`;
+      refusals.push(`effect ${e.id} (${e.kind})${of} is a call that is out: wait for its answer`);
+    }
+  }
+
+  return {
+    commit: code.commit, code_migration: code.migration, migration, too_new, halted, now, last_seq,
+    after: { seq: at, ts, next_ts, events, tickets }, runners, refusals,
+  };
+}
