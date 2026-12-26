@@ -33,7 +33,7 @@ export interface Tables {
   readonly effects: readonly EffectRow[];
   readonly ts: (seq: Seq) => Ts; // when an event happened
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
-  readonly resumed: (after: Seq) => Ts | null; // when the factory was last resumed after this event, if it was
+  readonly resumed: (after: Seq) => Ts | null; // when the factory was last resumed, or a runner unpaused, after this event, if it was
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
   // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
@@ -102,6 +102,13 @@ const unanswered = (v: Tables, now: Ts, seat: Seat): JobRow[] =>
       now - v.ts(j.created_seq) >= OUTSIDE_WAIT_MS;
   }).sort((a, b) => a.created_seq - b.created_seq);
 
+// A queued job is the owner's wait when the runners that may take it are all paused by the owner (T283): at least one
+// enabled runner may take it, and each such one is paused. It raises neither `no-runner` nor `stuck`; its card says so.
+const paused = (j: JobRow, t: TicketRow, v: Tables): boolean => {
+  const able = v.runners.filter((r) => r.enabled && mayTake(r, j, t));
+  return able.length > 0 && able.every((r) => r.paused_since !== null);
+};
+
 // When the ticket last moved: its last event, or a later one filed under another ticket that changed its phase or
 // made its queued job (SeatsSet, Resumed, the merge slot let go).
 const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts } => {
@@ -111,7 +118,8 @@ const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts
 };
 
 // Whether the ticket has stood still for `ms` while the factory ran. A halted factory moves nothing, so the wait starts
-// again at the resume. The resume is looked for only when the last move is old enough.
+// again at the resume; so it does when a runner is unpaused, as a paused runner's job is not stuck (T283). The resume
+// is looked for only when the last move is old enough.
 const stoodStill = (t: TicketRow, v: Tables, now: Ts, ms: number): boolean => {
   const last = lastMove(t, v);
   return now - last.ts >= ms && now - (v.resumed(last.seq) ?? last.ts) >= ms;
@@ -213,13 +221,15 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // With no enabled runner seen at all, one alert for the factory; else one per capability missing, so that
   // an outage of one lane, acknowledged, does not hide another's. A disabled runner may still poll: not counted.
   // A review whose only reviewer seen built its head names that runner, `builder` (T280).
+  // A paused runner is not counted as seen, to raise or to end, and a job only paused runners may take is the owner's
+  // wait, of which nothing is raised (T283).
   "no-runner": {
     raise: (v, now, timers) => {
       const window = timers.no_runner_s * 1000;
-      const seen = v.runners.filter((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at > now - window);
+      const seen = v.runners.filter((r) => r.enabled && r.paused_since === null && r.last_seen_at !== null && r.last_seen_at > now - window);
       const blocked = v.jobs.flatMap((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        if (j.state !== "queued" || outsideJob(j) || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) return [];
+        if (j.state !== "queued" || outsideJob(j) || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t)) || paused(j, t, v)) return [];
         const builder = seen.find((r) => r.can.includes("review") && ownWork(r, j, t));
         return [{ job: j.id, needs: needs(j, t), ...(builder === undefined ? {} : { builder: builder.id }) }];
       });
@@ -228,13 +238,21 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     },
     // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when each queued job
     // needing it has a runner seen since that may take it, which the runner that built its head is not. With no such
-    // job (its ticket stopped, or moved to another lane), it ends too.
+    // job (its ticket stopped, or moved to another lane), it ends too. Either ends when its jobs, each of them, become
+    // the owner's wait (T283); the factory's needs some such job.
     ended: (f, v) => {
-      const since = (r: RunnerRow) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq);
-      if (f.subject === "factory") return v.runners.some(since);
+      const since = (r: RunnerRow) => r.enabled && r.paused_since === null && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq);
+      const cap = f.subject === "factory" ? null : f.subject;
+      const queued = v.jobs.flatMap((j) => {
+        const t = v.tickets.find((x) => x.id === j.ticket_id);
+        return j.state === "queued" && !outsideJob(j) && t !== undefined && (cap === null || needs(j, t) === cap) ? [paused(j, t, v)] : [];
+      });
+      const needed = (cap === null && queued.length === 0) || queued.includes(false);
+      if (!needed) return true;
+      if (cap === null) return v.runners.some(since);
       return v.jobs.every((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        return j.state !== "queued" || outsideJob(j) || t === undefined || needs(j, t) !== f.subject || v.runners.some((r) => since(r) && mayTake(r, j, t));
+        return j.state !== "queued" || outsideJob(j) || t === undefined || needs(j, t) !== cap || paused(j, t, v) || v.runners.some((r) => since(r) && mayTake(r, j, t));
       });
     },
   },
@@ -283,7 +301,8 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   },
   // A ticket whose job waits in line while a runner that may take it holds another lease is not stuck:
   // its queue is moving (T86). A runner of another lane does not count (#337). Nor is one in review for
-  // seats outside alone: it waits for their reviewer, of whom `no-review` speaks (T206).
+  // seats outside alone: it waits for their reviewer, of whom `no-review` speaks (T206). Nor is one whose job only
+  // paused runners may take: it waits for the owner, who paused them (T283).
   stuck: {
     raise: (v, now, timers) =>
       v.factory.halted
@@ -291,7 +310,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
         : v.tickets
             .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && stoodStill(t, v, now, timers.stuck_s * 1000))
             .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
-              v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t))))
+              (paused(j, t, v) || v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t)))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;

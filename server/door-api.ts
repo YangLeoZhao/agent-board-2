@@ -180,9 +180,11 @@ export class DoorApi {
 
   // The proposals this checker may still answer. A halted factory approves nothing, so its own runners are given none
   // to check then: a check started in a rollout's halt would hold the rollout. An outside checker keeps its veto.
+  // A runner the owner paused is given none either, for a check costs its account a session; its answer to one it has
+  // begun is taken (T283).
   private waiting(r: RunnerRow) {
     const { db } = this.f.x;
-    if (passes(r) && factoryRow(db).halted) return [];
+    if (passes(r) && (factoryRow(db).halted || r.paused_since !== null)) return [];
     const now = this.now();
     return Object.values(byId<ProposalRow>(db, "proposals", `${LIVE_FIX} AND state = 'open'`))
       .filter((x) => refusedAnswer(r, x, now) === null)
