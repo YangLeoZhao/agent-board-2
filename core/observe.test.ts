@@ -141,6 +141,8 @@ describe("actionsFromReading", () => {
     const { unclosed: _, ...waiting } = ci;
     expect(on(t, { ...o, ci: waiting })).toEqual([]); // none unclosed, or CI waits for something else
     expect(on({ ...t, env_used: t.max_env - 1 }, { ...o, ci })).toEqual(error);
+    const all = { sha: sha("abc"), state: "pending" as const, runs: [2], unclosed: [2] };
+    expect(on(t, { ...o, ci: all })).toEqual([{ action: "CIDone", result: "error", runs: [2, 2] }]); // every run: one twice
   });
 
   test("the rules come in their fixed order", () => {
@@ -185,5 +187,15 @@ describe("an unclosed check through step (#383)", () => {
     const late = run.send("PrObserved", run.read(t.id, { ci: { sha: sha("abc"), state: "pass", runs: [1, 2] } }));
     expect(late.actions).toEqual(["CIDone", "CiPass"]);
     expect(run.ticket(t.id)).toMatchObject({ ci_seen: [1, 2], phase: "review" });
+  });
+
+  test.each([[[2]], [[1, 2, 3]]])("every run %j unclosed: nothing on a second sighting, and the same runs, closed, are a pass", (runs) => {
+    const { run, t } = inCi();
+    const ci = { sha: sha("abc"), state: "pending" as const, runs, unclosed: runs };
+    expect(run.send("PrObserved", run.read(t.id, { ci })).actions).toEqual(["CIDone", "CiEnv"]);
+    expect(run.send("PrObserved", run.read(t.id, { ci })).actions).toEqual([]);
+    const late = run.send("PrObserved", run.read(t.id, { ci: { sha: sha("abc"), state: "pass", runs } }));
+    expect(late.actions).toEqual(["CIDone", "CiPass"]);
+    expect(run.ticket(t.id)).toMatchObject({ phase: "review" });
   });
 });

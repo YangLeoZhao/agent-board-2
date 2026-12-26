@@ -694,6 +694,25 @@ describe("GitHubAdapter.rerunCi, postStatus, mintToken, changedLines, timeout", 
       expect(posts(mock).map((r) => r.url)).toEqual(["/repos/o/r/actions/jobs/31/rerun"]);
     });
 
+    test("re-runs none when the latest reading is the same run, closed since the detail was read", async () => {
+      for (const conclusion of ["success", "failure"]) {
+        const { adapter, mock } = await setup();
+        mock.checkRunDetails = { 30: stuck(30) };
+        mock.commitCheckRuns = [{ ...stuck(30), status: "completed", conclusion }];
+        await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30] })).resolves.toBeUndefined();
+        expect(posts(mock)).toEqual([]);
+        await mock.stop();
+      }
+    });
+
+    test("re-runs a run given twice once", async () => {
+      const { adapter, mock } = await setup();
+      mock.checkRunDetails = { 30: stuck(30) };
+      mock.commitCheckRuns = [stuck(30)];
+      await expect(adapter.rerunCi({ ticket: 1, sha: HEAD_SHA, runs: [30, 30] })).resolves.toBeUndefined();
+      expect(posts(mock).map((r) => r.url)).toEqual(["/repos/o/r/actions/jobs/30/rerun"]);
+    });
+
     test("is a run still going 1 ms before five minutes, and one with no conclusion is never re-run", async () => {
       const { adapter, mock } = await setup();
       mock.checkRunDetails = { 30: stuck(30, "2029-12-31T23:55:00.001Z"), 32: { ...stuck(32, "2029-12-31T00:00:00Z"), conclusion: null } };

@@ -381,7 +381,7 @@ export class GitHubAdapter implements GitHubPort {
     const now = this.reviewerAuth.clock.now();
     let running = 0;
     let statusIds: Set<number> | null = null;
-    for (const runId of effect.runs) {
+    for (const runId of new Set(effect.runs)) {
       const path = this.repoPath(`/check-runs/${runId}`);
       const res = await this.reviewerAuth.request<GitHubCheckRunDetail>("GET", path);
       if (res.status === 404) {
@@ -442,10 +442,11 @@ export class GitHubAdapter implements GitHubPort {
       }
     }
 
-    // A newer run of the same check is the re-run already: it is re-run only if it is unclosed too.
+    // A newer run of the same check is the re-run already: it is re-run only if it is unclosed too. The latest run,
+    // read after the detail, may be the same run, closed since: then it is not re-run.
     for (const d of unclosed) {
       const latest = latestByKey.get(checkRunKey(d)) ?? d;
-      if (latest.id === d.id || isUnclosed(latest, now)) {
+      if (isUnclosed(latest, now)) {
         await this.reviewerAuth.call("POST", this.repoPath(`/actions/jobs/${latest.id}/rerun`), undefined, [201]);
       }
       running++;
