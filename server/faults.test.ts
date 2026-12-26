@@ -612,6 +612,26 @@ describe("faultEvents", () => {
       .toEqual([{ kind: "FaultResolved", payload: { fault: 1 } }]);
   });
 
+  test("stuck: a queued ticket's alarm ends when stopping another ticket gives it the merge slot", async () => {
+    const w = await new World().start();
+    const first = await w.create();
+    const next = await w.create();
+    await w.toMerge(first);
+    await w.toMerge(next);
+    expect(w.ticket(first).phase).toBe("merge");
+    expect(w.ticket(next).phase).toBe("queued");
+
+    w.clock.advance(timers.stuck_s * 1000);
+    await w.send("FaultRaised", { class: "stuck", subject: `T${next}`, detail: { ticket: next, phase: "queued" } }, "timer");
+    const fault = Object.values(w.state.faults).find((f) => f.class === "stuck" && f.subject === `T${next}`)!;
+    expect(fault.resolved_seq).toBeNull();
+    const stopped = await w.send("Stopped", { ticket: first });
+    expect(w.ticket(next)).toMatchObject({ phase: "merge", phase_seq: stopped.seq });
+    expect(w.events("Stopped").at(-1)).toMatchObject({ seq: stopped.seq, ticket_id: first });
+    await w.alarm();
+    expect(w.state.faults[fault.id]!.resolved_seq).not.toBeNull();
+  });
+
   test("stuck: a ticket whose job waits in line while another job is leased is not stuck; with none leased it is (T86)", async () => {
     const w = await w0();
     const late = timers.stuck_s * 1000 + 2000;
@@ -999,6 +1019,39 @@ describe("no-review", () => {
     expect(raised(w, "stuck")).toEqual([]);
   });
 
+  test("turning off the only outside seat moves both waiting tickets without raising stuck", async () => {
+    const { w } = await waiting(2, ["claude", "instinct"]);
+    for (const ticket of [1, 2]) {
+      await leaseClaude(w, ticket);
+      await w.review(ticket);
+    }
+    expect((await w.send("SeatsSet", { seats: ["instinct"] })).rejected).toBeNull();
+    expect([w.ticket(1).rev_open, w.ticket(2).rev_open]).toEqual([["instinct"], ["instinct"]]);
+    w.clock.advance(5 * 60 * MIN);
+    const changed = await w.send("SeatsSet", { seats: ["claude"] });
+    expect(changed.rejected).toBeNull();
+    expect([w.ticket(1).phase_seq, w.ticket(2).phase_seq]).toEqual([changed.seq, changed.seq]);
+    await w.alarm();
+    expect(raised(w, "stuck")).toEqual([]);
+  });
+
+  test("adding Claude's seat starts a new stuck wait for both tickets without changing their phase", async () => {
+    const { w } = await waiting(2);
+    const phases = [w.ticket(1).phase_seq, w.ticket(2).phase_seq];
+    w.clock.advance(5 * 60 * MIN);
+    const changed = await w.send("SeatsSet", { seats: ["claude", "instinct"] });
+    expect(changed.rejected).toBeNull();
+    expect([w.ticket(1).phase_seq, w.ticket(2).phase_seq]).toEqual(phases);
+    expect(Object.values(w.state.jobs).filter((j) => j.seat === "claude" && j.state === "queued")
+      .map((j) => [j.ticket_id, j.created_seq])).toEqual([[1, changed.seq], [2, changed.seq]]);
+    await w.alarm();
+    expect(raised(w, "stuck")).toEqual([]);
+
+    w.clock.advance(2 * 60 * MIN);
+    await w.alarm();
+    expect(open(w, "stuck").map((f) => f.subject)).toEqual(["T1", "T2"]);
+  });
+
   test("beside the seat outside's job, Claude's that no runner takes still raises no-runner, and it names that job", async () => {
     const { w, at } = await waiting(1, ["claude", "instinct"]);
     const claude = Object.values(w.state.jobs).find((j) => j.seat === "claude" && j.state === "queued")!;
@@ -1104,7 +1157,7 @@ describe("no-review", () => {
 
   test("its advice: wait, ask the reviewer, or stop requiring the seat", () => {
     const action = faultAction({ class: "no-review", detail: { seat: "instinct", job: 4, ticket: 2, waiting: 1 } })!;
-    expect(action).toContain("1 review waits, the oldest job J4 for T2");
+    expect(action).toContain("has not answered for 20 minutes. When this alarm was raised, 1 review waited, the oldest job J4 for T2. Nothing parks");
     for (const words of ["Wait", "ask the reviewer", "stop requiring the seat instinct, which lets the waiting tickets go on at once"]) expect(action).toContain(words);
   });
 });
