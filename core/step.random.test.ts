@@ -6,15 +6,14 @@
 //   outside an action, so the abstraction of the end state is the composition.
 // - determinism: settle never finds two factory actions enabled (it throws).
 // - queue refinement: each Ticket action is a Queue action or changes nothing in Queue.
-// - a job parks with budget-env at exactly the event its ticket does. With two seats, two jobs draw on one budget, so a
-//   ticket can park while the job that failed had runs of its own left: there, a job that parks with budget-env parks
-//   its ticket in that event, and a ticket parked with budget-env has no live job.
+// - a job parks with budget-env at exactly the event its ticket does, with one seat or two.
 // - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
 // - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events.
 // - an outside reviewer's answer (T196), tried every tenth event and thrown away: taken, and it moves nothing
 //   but its job's `outside`. Not one of the events: that would change every sequence.
-// It also checks the single-row invariants the schema enforces, and that every action is reached.
+// It also checks the single-row invariants the schema enforces, that a ticket neither in build nor in review has no
+// queued or leased job (with two seats, the other seat's job too), and that every action is reached.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
 import * as D from "./door.ts";
@@ -150,22 +149,10 @@ function checkQueue(before: State, r: StepResult): void {
 // The env-retry pair: a job parks with budget-env exactly when its ticket's
 // BuildEnvFail or ReviewEnvFail parks the ticket. (A ticket can also park on
 // CiEnv in the event its job succeeded: that job is not parked.)
-function checkBudgetEnv(before: State, r: StepResult, seats: boolean): void {
+function checkBudgetEnv(before: State, r: StepResult): void {
   const jobsParked = Object.values(r.state.jobs)
     .filter((j) => j.park_reason === "budget-env" && before.jobs[j.id]?.state !== "parked")
     .map((j) => j.id);
-  if (seats) {
-    for (const id of jobsParked) {
-      const t = r.state.tickets[r.state.jobs[id]!.ticket_id]!;
-      if (before.tickets[t.id]!.phase === "parked" || t.phase !== "parked" || t.park_reason !== "budget-env") fail(`J${id} parked with budget-env, and its ticket did not`, { t, actions: r.actions });
-    }
-    for (const t of Object.values(r.state.tickets)) {
-      if (t.phase !== "parked" || t.park_reason !== "budget-env") continue;
-      const live = Object.values(r.state.jobs).filter((j) => j.ticket_id === t.id && (j.state === "queued" || j.state === "leased"));
-      if (live.length > 0) fail(`T${t.id} parked with budget-env and has a live job`, live);
-    }
-    return;
-  }
   const byTicket = r.trace
     .flatMap((a) => (a.spec === "Ticket" && (a.action === "BuildEnvFail" || a.action === "ReviewEnvFail") && a.after.ticket!.phase === "parked" ? [a.before.ticket!.job_id!] : []));
   if (!isDeepStrictEqual(jobsParked.sort(), byTicket.sort())) fail("a job and its ticket parked with budget-env at different events", { jobsParked, byTicket, actions: r.actions });
@@ -254,6 +241,9 @@ function checkRows(r: StepResult): void {
     if (j.state === "queued" || j.state === "leased") live.set(j.ticket_id, (live.get(j.ticket_id) ?? 0) + 1);
     if (j.state === "leased") held.set(j.runner_id!, (held.get(j.runner_id!) ?? 0) + 1);
   }
+  // A ticket neither in build nor in review has no live job: not its own, and not another seat's.
+  const idle = [...live.keys()].filter((t) => !["build", "review"].includes(s.tickets[t]!.phase));
+  if (idle.length > 0) fail("a live job for a ticket neither in build nor in review", idle.map((t) => s.tickets[t]));
   // A ticket in review has a live job for each seat it asked; any other, one at most.
   const most = (t: TicketId) => Math.max(1, s.tickets[t]!.rev_open.length);
   if ([...live].some(([t, n]) => n > most(t)) || [...held.values()].some((n) => n > 1)) fail("more live jobs for a ticket than its seats, or two leases for a runner", { live: [...live], held: [...held] });
@@ -335,7 +325,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         for (const a of r.actions) seen.set(a, (seen.get(a) ?? 0) + 1);
         checkCommuting(before, r);
         checkQueue(before, r);
-        checkBudgetEnv(before, r, seats);
+        checkBudgetEnv(before, r);
         checkDoor(before, r, was, run.ts);
         for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
         checkRows(r);

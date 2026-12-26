@@ -5,14 +5,14 @@
 // runner hashes on the Mac. The bindings are checked in ./bindings.ts.
 import { createHash } from "node:crypto";
 import { parseConfig } from "../../core/config.ts";
-import type { Config, Finding, JobRow, ReviewResult, TicketRow } from "../../core/types.ts";
+import type { Config, TicketRow } from "../../core/types.ts";
 import type { Wiring } from "../do.ts";
 import { r2Bucket } from "../export.ts";
 import { GitHubAlerts } from "../github/alerts.ts";
 import { AppAuth } from "../github/auth.ts";
 import { GitHubAdapter } from "../github/calls.ts";
 import type { Sql } from "../sql.ts";
-import { row } from "../store.ts";
+import { reviewOf, row } from "../store.ts";
 import { BindingError, type App, type Bindings } from "./bindings.ts";
 import { wallClock } from "./clock.ts";
 // @ts-expect-error: TypeScript reads a .json import as JSON; wrangler.toml's Text rule bundles this one as its text.
@@ -51,11 +51,6 @@ export function config(raw: string): Config {
   return c;
 }
 
-function findings(db: Sql, job: number): Finding[] | null {
-  const j = row<JobRow>(db, "jobs", job);
-  return j?.kind === "review" && j.result !== null ? (j.result as ReviewResult).findings : null;
-}
-
 export function wiring(b: Bindings, db: Sql, t: Texts): Wiring {
   const c = config(t.config);
   const auth = (a: App) => new AppAuth({ appId: a.appId, installationId: a.installationId, privateKeyPem: a.key }, { clock: wallClock });
@@ -65,7 +60,7 @@ export function wiring(b: Bindings, db: Sql, t: Texts): Wiring {
     owner, repo, defaultBranch: c.repo.main, requiredChecks: c.repo.required_checks,
     builderAuth: auth(b.builder), reviewerAuth, reviewerLogin: b.botLogin,
     prNumberForTicket: (id) => row<TicketRow>(db, "tickets", id)?.pr_number ?? null,
-    reviewFindings: (job) => findings(db, job),
+    reviewFindings: (job) => reviewOf(db, job),
   });
   const alerts = new GitHubAlerts({ auth: reviewerAuth, repo: c.alerts.repo, mention: c.alerts.mention, botLogin: b.botLogin });
   return {

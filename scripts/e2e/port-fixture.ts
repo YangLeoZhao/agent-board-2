@@ -27,7 +27,7 @@ export async function createGitFakeFixture(): Promise<{
   const port = new GitHubAdapter({
     owner: "o", repo: "r", requiredChecks: ["ci"], builderAuth, reviewerAuth: auth("202"), reviewerLogin: REVIEWER,
     prNumberForTicket: () => opened.number,
-    reviewFindings: (job) => [{ path: "src/a.ts", line: 2, text: `finding ${job}` }],
+    reviewFindings: (job) => ({ seat: "claude", findings: [{ path: "src/a.ts", line: 2, text: `finding ${job}` }] }),
   });
   return {
     port, prNumber: opened.number, branch, headSha,
