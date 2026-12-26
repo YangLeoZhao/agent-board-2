@@ -7,7 +7,7 @@
 // A reading is complete or it is discarded: if the port's promise rejects, no
 // event is produced, and the PR is read again at its next sweep.
 import { sweepSeconds, type StepResult } from "../core/step.ts";
-import type { FactoryRow, Seq, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
+import type { EventPayloads, FactoryRow, Observation, RunnerId, Seq, Sha, TicketId, TicketRow, Ts } from "../core/types.ts";
 import type { Ctx } from "./effects.ts";
 import type { Sql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, applyIf, byId, factoryRow, row, type Incoming } from "./store.ts";
@@ -29,6 +29,17 @@ export function unverifiedSince(db: Sql, ticket: TicketId, since: Seq): Ts | nul
     first = r.ts as Ts;
   }
   return first;
+}
+
+// A reading as its event's payload. A head that is not the ticket's, seen while a runner holds the ticket's review of
+// the seat claude, names that runner: the push may be its own, and it is refused the review of that head (T300).
+export function prObserved(db: Sql, t: TicketRow, o: Observation): EventPayloads["PrObserved"] {
+  if (o.head_sha === t.head_sha) return o;
+  const held = db.exec(
+    "SELECT runner_id FROM jobs WHERE ticket_id = ? AND state IN ('queued', 'leased') AND seat = 'claude' AND runner_id IS NOT NULL",
+    [t.id],
+  )[0];
+  return held === undefined ? o : { ...o, reviewer: held.runner_id as RunnerId };
 }
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
@@ -146,7 +157,7 @@ export class Observer {
     quiet(false);
     if (o.ci.runs.length > 0) this.started.set(t.id, o.ci.sha);
     const before = row<TicketRow>(this.x.db, "tickets", t.id) ?? undefined;
-    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: o }, before);
+    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: prObserved(this.x.db, before ?? t, o) }, before);
     return true;
   }
 

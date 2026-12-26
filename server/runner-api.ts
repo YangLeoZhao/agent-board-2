@@ -24,6 +24,7 @@ import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
+import { prObserved } from "./observer.ts";
 import type { Sql, SqlRow } from "./sql.ts";
 import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
@@ -294,6 +295,7 @@ export class RunnerApi {
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
     if (preview(db, this.f.x.env, event(null, null)).rejected === "stale-token") return reply((await this.f.submit(event(null, null))).rejected);
     // What GitHub is read for follows the job's kind, not the result's: a result of the other kind is refused unread.
+    if (job?.kind === "review" && "verdict" in res) await this.headMoved(job);
     // A build's push comes with a reading of its PR: the ticket's own once it has one, never the one the runner names.
     const own = job?.kind === "build" ? row<TicketRow>(db, "tickets", job.ticket_id) : undefined;
     const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;
@@ -302,5 +304,23 @@ export class RunnerApi {
     const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, job!.ticket_id, req.job, req.token) : null;
     const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;
     return reply((await this.f.submit(event(observation, diff))).rejected);
+  }
+
+  // Before a review's report: once the job is over nobody can tell who held it, so a push to its PR not yet seen is
+  // made an event first, naming its reviewer (prObserved, T300). A reading that fails is let go: the report is taken
+  // as it would have been. So is one overtaken while it was out by a change of the ticket's head.
+  private async headMoved(job: JobRow): Promise<void> {
+    const { db, github } = this.f.x;
+    const t0 = row<TicketRow>(db, "tickets", job.ticket_id);
+    if (t0 === undefined || t0.pr !== "open" || t0.effect_id !== null) return;
+    let o: Observation;
+    try {
+      o = await github.observePr(t0.pr_number!);
+    } catch {
+      return;
+    }
+    const t = row<TicketRow>(db, "tickets", job.ticket_id)!;
+    if (t.head_sha !== t0.head_sha || o.head_sha === t.head_sha) return;
+    await this.f.submit({ ts: this.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: prObserved(db, t, o) });
   }
 }
