@@ -121,9 +121,25 @@ describe("server/github/observe", () => {
       ci: { sha: "head111", state: "pass", runs: [101] },
     });
     expect(reading.diff_fp).toMatch(/^[0-9a-f]{64}$/);
+    expect(reading.ci).not.toHaveProperty("failed");
     expect(calls.some((c) => c.path === "/repos/o/r/contents/.github/CODEOWNERS?ref=main000")).toBe(true);
     expect(calls.some((c) => c.path.includes("CODEOWNERS") && c.path.includes("head111"))).toBe(false);
     expect(calls.some((c) => c.path.includes("/reviews"))).toBe(false); // off the owner lane, reviews are not read (#212 S4)
+  });
+
+  test("observePr keeps failed check names", async () => {
+    const { auth } = makeServer(basePrRoutes({
+      "GET /repos/o/r/commits/head111/check-runs?filter=latest&per_page=100": {
+        body: { check_runs: [
+          { id: 101, name: "test", status: "completed", conclusion: "failure", check_suite: { id: 10 } },
+          { id: 102, name: "test-shard (14)", status: "completed", conclusion: "failure", check_suite: { id: 10 } },
+        ] },
+      },
+    }));
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["test"] });
+    expect((await obs.observePr(42)).ci).toEqual({
+      sha: "head111", state: "fail", runs: [101], failed: ["test", "test-shard (14)"],
+    });
   });
 
   test("observePr evaluates owner_lane and owner_review semantics", async () => {

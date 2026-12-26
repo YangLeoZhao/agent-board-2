@@ -1290,7 +1290,36 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     await w.lease(closed);
     await w.push(closed);
     await w.send("PrObserved", w.sync(closed, { state: "closed" }), "github");
-    expect((await seen(w)).map((t: any) => t.failure)).toEqual([[{ job: null, step: "ci", reason: "CI failed on the change" }], [{ job: null, step: "park", reason: "pr-closed" }]]);
+    expect((await seen(w)).map((t: any) => t.failure)).toEqual([
+      Array.from({ length: 3 }, () => ({ job: null, step: "ci", reason: "CI failed on the change" })),
+      [{ job: null, step: "park", reason: "pr-closed" }],
+    ]);
+  });
+
+  test("CI names the last failure for each head of the current approval, oldest first", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    const park = async (label: string) => {
+      expect((await w.approve(id)).rejected).toBeNull();
+      for (const i of [1, 2, 3]) {
+        const head = sha(`${label}-${i}`);
+        await w.lease(id);
+        await w.push(id, head);
+        for (const run of [1, 2]) {
+          const failed = run === 1 ? ["first-run"] : [`${label}-${i}`, "test-shard (14)", `${WRITTEN} is not a check name`];
+          const observation = w.sync(id, { ci: { sha: head, state: "fail", runs: [i * 10 + run], failed } });
+          expect((await w.send("PrObserved", observation, "github")).rejected).toBeNull();
+        }
+        await w.send("MainObserved", { main_sha: w.github.main.main_sha, ci: "pass" }, "github");
+      }
+      expect(w.ticket(id).phase).toBe("parked");
+      const [t] = await seen(w);
+      expect(t.failure).toEqual([1, 2, 3].map((i) => ({
+        job: null, step: "ci", reason: `CI failed on the change: ${label}-${i}, test-shard (14)`,
+      })));
+    };
+    await park("first");
+    await park("second");
   });
 });
 

@@ -8,6 +8,7 @@
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
+import { CHECK_NAME, FAILED_MAX } from "./github/ci.ts";
 import { scrubText } from "./log.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
@@ -153,8 +154,7 @@ export function parkedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
   return failedBuildAttempts(db, ticket);
 }
 
-// Why a ticket parked, for the doctor and the checkers (#406): its failed builds by their allowlisted reasons, and for
-// any other park one fixed line. Never a review's findings or a note: those are a model's words.
+// Why a ticket parked, for the doctor and the checkers (#406). Never a review's findings or a note: those are a model's words.
 export interface FailureLine {
   readonly job: number | null; // null: no job failed
   readonly step: string;
@@ -180,6 +180,7 @@ export function failureLines(db: Sql, ticket: TicketId): FailureLine[] {
   const line = actions.map((a) => (Object.hasOwn(PARK_LINES, a) ? PARK_LINES[a] : undefined)).findLast((l) => l !== undefined);
   const budget = t.park_reason === "budget-work" || t.park_reason === "budget-env";
   if (!budget || line === undefined) return [{ job: null, step: "park", reason: t.park_reason ?? NO_REASON }];
+  if (line === PARK_LINES.CiBlame) return ciLines(db, t);
   return [{ job: typeof e?.job === "number" ? e.job : null, step: line[0], reason: `${line[1]}${line === PARK_LINES.ReviewEnvFail ? reviewReason(e!) : ""}` }];
 }
 
@@ -190,14 +191,40 @@ function reviewReason(e: Record<string, unknown>): string {
   return r === "" ? "" : ` (${r})`;
 }
 
-// Read all failed build attempts of a ticket since its approval, or the machine's retry of it (#406), from SQLite.
-export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
+function attemptStart(db: Sql, ticket: TicketId): number {
   const approved = db.exec(
     "SELECT seq FROM events WHERE ticket_id = ? AND (kind = 'Approved' OR (kind = 'FixStep' AND instr(actions, '\"MachineRetry\"') > 0)) AND rejected IS NULL ORDER BY seq DESC LIMIT 1",
     [ticket],
   )[0];
-  const since = typeof approved?.seq === "number" ? approved.seq : 0;
+  return typeof approved?.seq === "number" ? approved.seq : 0;
+}
 
+function ciLines(db: Sql, t: TicketRow): FailureLine[] {
+  const since = attemptStart(db, t.id);
+  const jobs = db.exec(
+    `SELECT json_extract(inputs, '$.context.sha') AS sha FROM jobs
+     WHERE ticket_id = ? AND kind = 'build' AND cause = 'ci-failed' AND created_seq > ?
+     ORDER BY created_seq, id`,
+    [t.id, since],
+  );
+  const heads = new Set([...jobs.map((j) => j.sha), t.head_sha].filter((sha): sha is string => typeof sha === "string"));
+  const [step, reason] = PARK_LINES.CiBlame!;
+  return [...heads].slice(-MAX_ATTEMPTS).map((sha) => {
+    const reading = db.exec(
+      `SELECT CASE WHEN json_type(payload, '$.ci.failed') = 'array' THEN json_extract(payload, '$.ci.failed') END AS failed FROM events
+       WHERE ticket_id = ? AND kind = 'PrObserved' AND seq > ? AND rejected IS NULL
+         AND json_extract(payload, '$.ci.sha') = ? AND json_extract(payload, '$.ci.state') = 'fail'
+       ORDER BY seq DESC LIMIT 1`,
+      [t.id, since, sha],
+    )[0];
+    const names: unknown = typeof reading?.failed === "string" ? JSON.parse(reading.failed) : null;
+    const failed = Array.isArray(names) ? names.filter((name) => typeof name === "string" && CHECK_NAME.test(name)).slice(0, FAILED_MAX) : [];
+    return { job: null, step, reason: failed.length > 0 ? `${reason}: ${failed.join(", ")}` : reason };
+  });
+}
+
+// Read all failed build attempts of a ticket since its approval, or the machine's retry of it (#406), from SQLite.
+export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] {
   const rows = db.exec(
     `SELECT e.kind, e.payload, j.kind AS job_kind
      FROM events AS e
@@ -205,7 +232,7 @@ export function failedBuildAttempts(db: Sql, ticket: TicketId): FailedAttempt[] 
      WHERE e.ticket_id = ? AND e.seq > ? AND e.rejected IS NULL
        AND e.kind IN ('JobReported', 'LeaseExpired')
      ORDER BY e.seq ASC`,
-    [ticket, since],
+    [ticket, attemptStart(db, ticket)],
   );
 
   const out: FailedAttempt[] = [];
