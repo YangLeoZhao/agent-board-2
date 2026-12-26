@@ -133,8 +133,8 @@ const rowTypes = {
       "usage", "settled_seq", "listed_head", "seat"],
   ),
   runners: columns<T.RunnerRow>()(
-    ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can", "asked_at"],
-    ["last_seen_at", "limited_since", "version", "asked_at"],
+    ["id", "name", "token_hash", "enabled", "last_seen_at", "limited", "limited_since", "version", "can", "asked_at", "paused_since"],
+    ["last_seen_at", "limited_since", "version", "asked_at", "paused_since"],
   ),
   events: columns<OneOf<T.EventRow>>()(
     ["seq", "ts", "kind", "actor", "ticket_id", "job_id", "dedup", "payload", "actions", "rejected",
