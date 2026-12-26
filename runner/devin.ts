@@ -412,7 +412,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
       throw e;
     }
     const pr = inputs.pr_number ?? (await d.pulls.findOrOpen(inputs.branch, `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`));
-    if (d.signal.aborted) throw new LeaseLost();
+    if (lost.aborted) throw new LeaseLost();
     return at.result = result(inputs, sha, pr, at.note);
   } catch (e) {
     if (lost.aborted) throw new LeaseLost();
@@ -424,7 +424,6 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
     }
     return at.result = failed(d, f, at.note, say);
   } finally {
-    const wasLost = lost.aborted;
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
     if (sessionId !== null && !ended) await endSession(d, sessionId, say);
     // A create whose outcome is unknown may have made a session: one best-effort
@@ -439,7 +438,6 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult> {
       await cleanup.run(["push", "-q", "origin", `:refs/heads/${scratch}`]).catch((e: unknown) => say(`could not delete ${scratch}: ${reasonOf(e)}`));
     }
     await rm(d.workDir, { recursive: true, force: true });
-    if (!wasLost && lost.aborted) throw new LeaseLost();
   }
 }
 

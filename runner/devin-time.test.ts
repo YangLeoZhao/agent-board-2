@@ -85,6 +85,37 @@ describe("the Devin job's own limit", () => {
     expect(r).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
   }, T);
 
+  test("a pull request answered after the limit, inside the teardown, is reported", async () => {
+    const { w, d } = await stand(FINISHED, 1, { teardownMs: 4_000, pulls: { findOrOpen: () => wait(4_500).then(() => 57) } });
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
+  }, T);
+
+  test("a lease lost during the pull request call gives no result", async () => {
+    const lost = new AbortController();
+    const findOrOpen = () => {
+      lost.abort();
+      return Promise.resolve(57);
+    };
+    const { fake, d } = await stand(FINISHED, 1, { signal: lost.signal, pulls: { findOrOpen } });
+    await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("a lease lost during the cleanup does not replace the result", async () => {
+    const lost = new AbortController();
+    const { w, fake, devin, d } = await stand(FINISHED, 1, { signal: lost.signal });
+    const end = devin.end.bind(devin);
+    devin.end = (id) => {
+      lost.abort();
+      return end(id);
+    };
+    const r = await runDevinJob(d);
+    expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
   test("what a slow setup takes beyond startMs comes off the session", async () => {
     const { fake, devin, d } = await stand(WORKING, 6, { startMs: 0 });
     const list = devin.list.bind(devin);
