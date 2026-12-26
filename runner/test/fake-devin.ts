@@ -17,8 +17,9 @@ export interface Step {
   detail?: string | null;
   output?: Record<string, unknown> | null;
   // What to push to the scratch branch first: files to commit, a commit not on
-  // the start, a submodule, or main merged with its conflicts committed as they are.
-  push?: Record<string, string | null> | "orphan" | "gitlink" | "merge-main" | "merge-unrelated";
+  // the start, a submodule, main merged with its conflicts committed as they are,
+  // or `mode`: src/a.ts made executable and nothing else.
+  push?: Record<string, string | null> | "orphan" | "gitlink" | "merge-main" | "merge-unrelated" | "mode";
   message?: string; // that commit's message
 }
 
@@ -151,6 +152,10 @@ export class FakeDevin {
       if (step.push === "gitlink") {
         git(this.w.seed, "update-index", "--add", "--cacheinfo", `160000,${this.w.main_sha},vendor/lib`);
         git(this.w.seed, "commit", "-q", "-m", "a submodule");
+        git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
+      } else if (step.push === "mode") {
+        git(this.w.seed, "update-index", "--chmod=+x", "src/a.ts");
+        git(this.w.seed, "commit", "-q", "-m", "a mode");
         git(this.w.seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
       } else if (step.push === "merge-unrelated") {
         git(this.w.seed, "checkout", "-q", "--orphan", "unrelated");
