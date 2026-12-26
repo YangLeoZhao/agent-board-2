@@ -6,6 +6,7 @@
 // with the same Idempotency-Key.
 import { factoryObject, type DurableState, type Wiring } from "./do.ts";
 import { DoorApi } from "./door-api.ts";
+import { Refused } from "./fresh.ts";
 import { json } from "./http.ts";
 import { logError, logged } from "./log.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
@@ -15,6 +16,12 @@ import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
 import { RunnerApi } from "./runner-api.ts";
 import type { Sql } from "./sql.ts";
+
+// An event is refused while an import runs (Factory.submit): a 503 that says so. No other refusal gets here.
+function importing(err: unknown): Response {
+  if (err instanceof Refused) return json(503, { error: err.refusals.join("; ") });
+  throw err;
+}
 
 interface Namespace {
   idFromName(name: string): unknown;
@@ -44,7 +51,7 @@ export function worker<E extends { FACTORY: Namespace }>(
     // An exception is printed with the method and the path, never the query, a header or the body.
     fetch(req: Request): Promise<Response> {
       const path = new URL(req.url).pathname;
-      return logged(`${req.method} ${path}`, () => this.route(req, path));
+      return logged(`${req.method} ${path}`, () => this.route(req, path).catch(importing));
     }
 
     private route(req: Request, path: string): Promise<Response> {
