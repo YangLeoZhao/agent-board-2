@@ -429,7 +429,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
   }
   if (f.class === "no-runner" && f.detail.builder !== undefined) {
     const r = Number.isSafeInteger(f.detail.builder) ? `R${f.detail.builder}` : "R?";
-    return `Runner ${r} built the change that job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} reviews, and a runner never reviews its own build: ` +
+    return `Runner ${r} built the change that job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} reviews, or was reviewing it when somebody pushed, and a runner never reviews what may be its own: ` +
       `it is the only reviewer seen, so the review waits. Start another runner that holds \`review\`.`;
   }
   if (f.class === "slow-query") {

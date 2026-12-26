@@ -145,6 +145,7 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
 // but the new copy beside the old one.
 const OUT = ["bootout system/com.agentboard2.runner"];
 const IN = [...OUT, "enable system/com.agentboard2.runner", expect.stringMatching(/^bootstrap system /)];
+const temporary = (world: string) => readdirSync(world).filter((f) => f.startsWith("tmp."));
 test.each<{ name: string; spoil: (w: ReturnType<typeof makeWorld>) => void; error: string | RegExp; launchctl: unknown[]; copied?: true }>([
   { name: "the checkout has changes", spoil: (w) => writeFileSync(join(w.checkout, "old.txt"), "edited\n"), error: "has changes: ", launchctl: [] },
   { name: "a secret's mode is not 600", spoil: (w) => w.edit("stat", "600", "644"), error: "/runner-credential must be owned by", launchctl: [] },
@@ -152,6 +153,10 @@ test.each<{ name: string; spoil: (w: ReturnType<typeof makeWorld>) => void; erro
   { name: "a secret is missing", spoil: (w) => rmSync(join(w.world, "home/.factory/model-token")), error: "/model-token is missing (runner.json's token_file)", launchctl: [] },
   { name: "the runner's user can replace node", spoil: (w) => w.edit("stat", "echo root", "echo fafactoryctory"), error: " belongs to fafactoryctory: ", launchctl: [] },
   { name: "the commit cannot be copied", spoil: (w) => writeFileSync(join(w.world, "bin/tar"), "#!/bin/sh\necho no room >&2\nexit 1\n", { mode: 0o755 }), error: /^no room$/m, launchctl: [], copied: true },
+  { name: "the service file cannot be rendered", spoil: (w) => {
+    writeFileSync(join(w.checkout, "runner/launchd.ts"), "process.exit(2);\n");
+    w.git("commit", "-q", "-am", "unrenderable");
+  }, error: "could not render the plist", launchctl: [], copied: true },
   { name: "the service file does not lint", spoil: (w) => w.edit("plutil", "exit 0", "exit 1"), error: "the rendered plist does not lint", launchctl: [], copied: true },
   { name: "a log is a link", spoil: (w) => {
     const log = join(w.world, "Library/Logs/agentboard2/runner.log");
@@ -169,6 +174,32 @@ test.each<{ name: string; spoil: (w: ReturnType<typeof makeWorld>) => void; erro
   expect(r.status).toBe(1);
   expect(r.stderr).toMatch(error);
   expect(r.launchctl).toEqual(launchctl);
+  expect(temporary(w.world)).toEqual([]);
   const left = changed(before, files(w.world));
   expect(copied ? left.filter((f) => !f.startsWith("home/agent-board-2.new/")) : left).toEqual([]);
+}, 20_000);
+
+test("while the old job is loaded, its copy and its service file stay; the next run clears the new copy left beside them and installs", () => {
+  const w = makeWorld();
+  expect(w.run("install.sh", ["--server", "https://factory.example"]).status).toBe(0);
+  const installed = files(w.world);
+  const template = join(w.checkout, "runner/launchd/runner.plist");
+  writeFileSync(template, `${readFileSync(template, "utf8")}<!-- changed -->\n`);
+  w.git("commit", "-q", "-am", "second");
+
+  w.edit("launchctl", "bootout) rm", "bootout) : rm");
+  const before = files(w.world);
+  const stuck = w.run("install.sh", []);
+  expect(stuck.status).toBe(1);
+  const left = changed(before, files(w.world));
+  expect(left).toContain("home/agent-board-2.new/.commit");
+  expect(left.filter((f) => !f.startsWith("home/agent-board-2.new/"))).toEqual([]);
+
+  w.edit("launchctl", "bootout) : rm", "bootout) rm");
+  const r = w.run("install.sh", []);
+  expect([r.status, r.stderr]).toEqual([0, ""]);
+  expect(changed(installed, files(w.world))).toEqual(
+    ["home/agent-board-2/.commit", "home/agent-board-2/runner/launchd/runner.plist", "Library/LaunchDaemons/com.agentboard2.runner.plist"].sort());
+  expect(existsSync(join(w.world, "home/agent-board-2.new"))).toBe(false);
+  expect(temporary(w.world)).toEqual([]);
 }, 20_000);
