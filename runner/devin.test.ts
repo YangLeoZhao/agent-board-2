@@ -725,7 +725,7 @@ test.each([
   expect(reviewResult(s)).toEqual({ sha: head, verdict, findings: [...findings], failed_step: null, note, usage: null, leak: false });
   expect(s.devin.created).toHaveLength(1);
   expect(s.devin.created[0]).toMatchObject({ title: "T12: Add a feature", repos: ["owner/name"], tags: ["factory", TAG, "T12", "J40"], max_acu_limit: 7, devin_mode: "fusion", structured_output_schema: REVIEW_SCHEMA, structured_output_required: true, resumable: false });
-  expect(s.devin.created[0]!.prompt).toContain(`The change is the branch ${BRANCH} at commit ${head};`);
+  expect(s.devin.created[0]!.prompt).toContain(`The change is the branch ${BRANCH} at commit ${head}; compare it with commit ${s.w.main_sha}, where that branch left main.`);
   expect(s.devin.messages).toEqual([]);
   expect(gitPush).not.toHaveBeenCalled();
   expect(s.w.head(SCRATCH)).toBeNull();
@@ -859,18 +859,19 @@ test("review past its time, out of credits, and a lease with no head: the reason
   expect(t3.devin.created).toEqual([]);
 });
 
-test("review of a branch that left another integration branch than main: fails before any session", { timeout: T }, async () => {
-  const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
-  const trunk = s.w.commit("trunk", { "README.md": "trunk\n" }, "trunk");
+test("review where the integration branch is not called main: the findings and the prompt's commit are where the branch left it", { timeout: T }, async () => {
+  const findings = [{ path: "src/a.ts", line: 5, text: "Handle empty input." }];
+  const s = await stand([{ detail: "finished", output: { verdict: "changes", findings, note: "One issue." } }]);
+  s.w.config((c) => void (c.repo.main = "trunk"));
+  const left = s.w.commit("trunk", { "src/a.ts": "line 1\nline 2\nline 3\nline 4\n" }, "cut");
   const head = reviewBranch(s.w);
+  git(s.w.seed, "checkout", "-q", "-B", "trunk", left);
+  const trunk = s.w.commit("trunk", { "README.md": "trunk moved\n" }, "trunk");
+  expect(new Set([left, s.w.main_sha, trunk]).size).toBe(3);
   s.w.grant("review", {}, { head_at_lease: head, main_sha: trunk });
   await run(s);
-  expect(reviewResult(s)).toEqual({
-    sha: head, verdict: null, findings: [], failed_step: "clone",
-    note: "clone: the branch did not leave main at the commit the review is checked against",
-    usage: null, leak: false,
-  });
-  expect(s.devin.created).toEqual([]);
+  expect(reviewResult(s)).toEqual({ sha: head, verdict: "changes", findings, failed_step: null, note: "One issue.", usage: null, leak: false });
+  expect(s.devin.created[0]!.prompt).toContain(`at commit ${head}; compare it with commit ${left}, where that branch left main.`);
 });
 
 test("the whole review prompt, sharing paragraphs 2 and 3 with prompts/review.md", () => {
@@ -882,8 +883,8 @@ test("the whole review prompt, sharing paragraphs 2 and 3 with prompts/review.md
     limits: { wall_s: 1, max_turns: 1, max_files: 1, max_bytes: 1 },
     context: { cause: "approve" } as JobContext, config_hash: "c",
   };
-  expect(reviewPromptText(inputs, "deadbeef")).toBe(
-    `You are reviewing one change to the repository owner/name before it merges. The change is the branch factory/T12-1 at commit deadbeef; compare it with the commit where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
+  expect(reviewPromptText(inputs, "deadbeef", "cafef00d")).toBe(
+    `You are reviewing one change to the repository owner/name before it merges. The change is the branch factory/T12-1 at commit deadbeef; compare it with commit cafef00d, where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
 
 ${paragraphs[1]}
 

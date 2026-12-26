@@ -237,8 +237,8 @@ ${inputs.ticket.body}
 `;
 }
 
-export function reviewPromptText(inputs: JobInputs, commit: string): string {
-  return `You are reviewing one change to the repository ${inputs.repo} before it merges. The change is the branch ${inputs.branch} at commit ${commit}; compare it with the commit where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
+export function reviewPromptText(inputs: JobInputs, commit: string, base: string): string {
+  return `You are reviewing one change to the repository ${inputs.repo} before it merges. The change is the branch ${inputs.branch} at commit ${commit}; compare it with commit ${base}, where that branch left main. The ticket it was made for is at the end of this message. Push nothing, open or merge nothing, and write nothing on the pull request: your only output is the structured answer.
 
 Judge whether the diff does what the ticket asks, correctly, and only that. Read the code around each change, not only the diff. CI runs the tests, so spend your attention on what tests miss: behaviour the ticket asks for that is missing or wrong, unhandled edge cases and errors, and tests loosened or deleted until they pass. Code the ticket did not ask for is a reason to ask for changes. Improvements you would like beyond the ticket are not: they belong in another ticket.
 
@@ -360,9 +360,8 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     const start = review || inputs.pr_number !== null ? need(g.head_at_lease, "head_at_lease") : g.main_sha;
     const main = !review && inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
     await git.clone();
-    const lines = review ? changedLines(await reviewDiff(git, g.main_sha, start)) : null;
-    // The prompt says only "where that branch left main": that must be the base its findings are placed against.
-    if (review && !(await leftMainAt(git, g.main_sha, start))) throw new Failed("clone", reason("review-base"));
+    const change = review ? await reviewDiff(git, g.main_sha, start) : null;
+    const lines = change === null ? null : changedLines(change.diff);
     if (!review) {
       await git.need(start);
       if (main !== null) await git.need(main);
@@ -384,7 +383,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     at.step = "model";
     createTried = true;
     const created = await createSession(d, tag, `J${g.job}`, say, {
-      prompt: review ? reviewPromptText(inputs, start) : promptText(inputs, scratch, ciLogs),
+      prompt: change !== null ? reviewPromptText(inputs, start, change.base) : promptText(inputs, scratch, ciLogs),
       title: `T${inputs.ticket.id}: ${firstLine(inputs.ticket.title)}`,
       repos: [inputs.repo],
       tags: [FACTORY_TAG, tag, `T${inputs.ticket.id}`, `J${g.job}`],
@@ -766,15 +765,6 @@ async function isAncestor(git: Git, a: string, b: string): Promise<boolean> {
     if (/^git merge-base: exit 1$/.test(reasonOf(e))) return false;
     throw e;
   }
-}
-
-// Whether the branch left GitHub's main where it left the lease's main_sha: the diff the prompt names is the one checked.
-async function leftMainAt(git: Git, main_sha: string, head: string): Promise<boolean> {
-  const main = (await git.run(["ls-remote", "origin", "refs/heads/main"])).split("\t")[0]!.trim();
-  if (main === "") return false;
-  await git.need(main);
-  const base = (sha: string) => git.run(["merge-base", sha, head]).then((b) => b.trim(), () => "");
-  return (await base(main)) === (await base(main_sha));
 }
 
 function need(sha: string | null, what: string): string {
