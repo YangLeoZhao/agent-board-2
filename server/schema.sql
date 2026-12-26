@@ -107,6 +107,7 @@ CREATE TABLE tickets (
   rev_open      TEXT NOT NULL DEFAULT '[]',
   rev_fresh     TEXT NOT NULL DEFAULT '[]',
   rev_yes       TEXT NOT NULL DEFAULT '[]',
+  built_by      INTEGER,
 
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),

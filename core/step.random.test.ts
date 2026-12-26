@@ -11,6 +11,7 @@
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
 // - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events; so is the
 //   owner's pause of a runner (T282), and no runner paused is granted a job.
+// - no review of the seat claude is leased to the runner whose report pushed the head it reviews (T280).
 // - an outside reviewer's answer (T196), tried every tenth event and thrown away: taken, and it moves nothing
 //   but its job's `outside`. Not one of the events: that would change every sequence.
 // It also checks the single-row invariants the schema enforces, that a ticket neither in build nor in review has no
@@ -251,6 +252,15 @@ function checkRows(r: StepResult): void {
   if (f.halted && r.effects.some((e) => ["MergePr", "UpdateBranch", "RerunCi"].includes(e.kind))) fail("NoHaltBreach", r.effects);
 }
 
+// Who pushed each head, by the report a BuildPush took: `${ticket} ${sha}`.
+type Pushers = Map<string, number>;
+const pushedBy = (p: Pushers, j: JobRow): number | undefined => p.get(`${j.ticket_id} ${j.head_at_lease}`);
+function checkOwnReview(r: StepResult, p: Pushers): void {
+  for (const j of Object.values(r.state.jobs)) {
+    if (j.kind === "review" && j.seat === "claude" && j.state === "leased" && pushedBy(p, j) === j.runner_id) fail(`J${j.id}: a review leased to the runner that pushed its head`, j);
+  }
+}
+
 // An answer to the newest review job by the enabled `check` key, on the state reached; false when there is no such
 // job or key. It must be taken with no action, effect or trace, and change nothing but that job's `outside`.
 function checkOutside(run: Run): boolean {
@@ -293,16 +303,18 @@ interface Tally {
   outside: number;
   readonly seat: Map<string, number>; // SeatReported: each verdict taken, and the refusals
   paused: number; // grants refused to a runner the owner paused (T282)
+  own: number; // grants of a review refused to the runner that pushed its head (T280)
 }
 
 // `seeds` runs of `count` events each from `start`, every check on every event.
 function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
-  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0 };
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0 };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
     const g = prng(seed);
     const run = new Run(start());
     const effectKinds = new Map<number, EffectKind>();
+    const pushers: Pushers = new Map();
     let n = 0;
     const fresh = () => String(seed * 1_000_000 + ++n);
     for (let i = 0; i < count; i++) {
@@ -321,6 +333,12 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
           if (r.rejected === null) fail(`a runner the owner paused was granted J${e.payload.job}`, before.runners[e.payload.runner]);
           tally.paused++;
         }
+        const offered = e.kind === "LeaseGranted" ? before.jobs[e.payload.job] : undefined;
+        if (e.kind === "LeaseGranted" && offered?.kind === "review" && offered.seat === "claude" &&
+          pushedBy(pushers, { ...offered, head_at_lease: before.tickets[offered.ticket_id]!.head_sha }) === e.payload.runner) {
+          if (r.rejected === null) fail(`J${offered.id} was granted to the runner that pushed its head`, offered);
+          tally.own++;
+        }
         if (r.rejected !== null) {
           tally.rejected++;
           if (run.state !== before) fail("a rejected event changed the state", r.rejected);
@@ -334,14 +352,18 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         checkBudgetEnv(before, r);
         checkDoor(before, r, was, run.ts);
         for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
+        if (e.kind === "JobReported" && r.actions.includes("BuildPush") && "pushed" in e.payload.result) {
+          pushers.set(`${before.jobs[e.payload.job]!.ticket_id} ${e.payload.result.pushed}`, e.payload.runner);
+        }
         checkRows(r);
+        checkOwnReview(r, pushers);
       } catch (err) {
         throw new Error(`seed ${seed}, event ${i}: ${(err as Error).message}`);
       }
     }
     tally.merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
   }
-  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}, grants refused to a paused runner: ${tally.paused}, seat reports: ${JSON.stringify(Object.fromEntries(tally.seat))}`);
+  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}, grants refused to a paused runner: ${tally.paused}, reviews refused to their builder: ${tally.own}, seat reports: ${JSON.stringify(Object.fromEntries(tally.seat))}`);
   return tally;
 }
 
@@ -355,8 +377,9 @@ function withBothSeats(): State {
 }
 
 describe("step on random events", () => {
-  test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env, the door`, () => {
-    const { seen, ends, outside } = runs(SEEDS, EVENTS, () => withDoctor(initial(3)), false);
+  test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env, the door, no review its builder's`, () => {
+    const { seen, ends, outside, own } = runs(SEEDS, EVENTS, () => withDoctor(initial(3)), false);
+    expect(own).toBeGreaterThan(1_000);
     const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS, ...DOOR_ACTIONS].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
     expect(outside).toBeGreaterThan(1_000);
@@ -367,8 +390,9 @@ describe("step on random events", () => {
   }, 120_000);
 
   test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204), SeatReported and PauseSet (T282): the same checks`, () => {
-    const { seen, merged, seat, paused } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+    const { seen, merged, seat, paused, own } = runs(SEEDS_2, EVENTS, withBothSeats, true);
     expect(paused).toBeGreaterThan(100);
+    expect(own).toBeGreaterThan(100);
     // The seat's verdicts, both taken, and refused for each of its reasons.
     expect(["approve", "changes", "invalid", "not-enabled"].filter((k) => !seat.has(k))).toEqual([]);
     // What the seats move: a setting, a review alone or beside another, its job cancelled, and merges past it.

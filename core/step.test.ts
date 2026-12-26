@@ -2,7 +2,7 @@
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { abstract, mixedCan, needs, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
+import { abstract, mayTake, mixedCan, needs, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha, withDoctor } from "./test/fixture.ts";
 import type { Actor, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
@@ -1864,6 +1864,170 @@ describe("two seats", () => {
     expect([needs(of("claude"), run.ticket(t)), needs(of("instinct"), run.ticket(t))]).toEqual(["review", "review:instinct"]);
     expect(run.send("Stopped", { ticket: t }).actions).toEqual(["Stop", "Cancel", "Cancel"]);
     expect(run.ticket(t)).toMatchObject({ phase: "hold", job_id: null, rev_open: [] });
+  });
+});
+
+describe("a review is never given to the runner that built its head (T280)", () => {
+  // The review queued for `t`, offered to `runner`: the refusal, or null when it is granted.
+  const offer = (run: Run, t: TicketId, runner: number) => {
+    run.lease(t, runner);
+    return run.last!.rejected;
+  };
+  const changes = (run: Run, t: TicketId, reviewer: number) => {
+    expect(offer(run, t, reviewer)).toBeNull();
+    expect(run.review(t, "changes").actions).toEqual(["Deliver", "ReviewChanges"]);
+  };
+
+  test("the builder is refused its own head's review, and another runner takes it", () => {
+    const run = new Run();
+    const t = run.create();
+    expect(run.ticket(t).built_by).toBeNull();
+    run.toReview(t);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", built_by: 1 });
+    const before = run.state;
+    expect(offer(run, t, 1)).toBe("not-enabled");
+    expect(run.state).toBe(before);
+    expect(offer(run, t, 2)).toBeNull();
+    expect(run.jobOf(t)).toMatchObject({ state: "leased", runner_id: 2 });
+    const r = (id: number) => run.state.runners[id]!;
+    expect([ownWork(r(1), run.jobOf(t), run.ticket(t)), mayTake(r(1), run.jobOf(t), run.ticket(t)), mayTake(r(2), run.jobOf(t), run.ticket(t))]).toEqual([true, false, true]);
+  });
+
+  test("the builder may still build: a rework of its own change, and the rework's runner is the builder after it", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    changes(run, t, 2);
+    expect(offer(run, t, 1)).toBeNull(); // a build, of the head runner 1 built
+    expect(run.push(t, sha("rework-1")).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.ticket(t).built_by).toBe(1);
+    run.ci(t, "pass", [2]);
+    changes(run, t, 2);
+    expect(offer(run, t, 2)).toBeNull();
+    run.push(t, sha("rework-2"));
+    expect(run.ticket(t).built_by).toBe(2);
+    run.ci(t, "pass", [3]);
+    expect(offer(run, t, 2)).toBe("not-enabled");
+    expect(offer(run, t, 1)).toBeNull();
+  });
+
+  test("a build of another lane: its runner built the head", () => {
+    const run = new Run();
+    expect(run.send("RunnerRegistered", { name: "devin", token_hash: "7".repeat(64), can: ["build:devin", "review"] }).rejected).toBeNull();
+    const devin = run.state.next.runner - 1;
+    expect(run.send("TicketCreated", { title: "A", body: "b", lane: "devin" }).rejected).toBeNull();
+    const t = run.state.next.ticket - 1;
+    run.approve(t);
+    expect(offer(run, t, devin)).toBeNull();
+    run.push(t, sha("devin"));
+    run.ci(t, "pass", [1]);
+    expect(run.ticket(t)).toMatchObject({ phase: "review", built_by: devin });
+    expect(offer(run, t, devin)).toBe("not-enabled");
+    expect(offer(run, t, 1)).toBeNull();
+  });
+
+  test("a build that pushes nothing leaves the builder as it was", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    changes(run, t, 2);
+    expect(offer(run, t, 2)).toBeNull();
+    const j = run.jobOf(t);
+    expect(run.send("JobReported", {
+      job: j.id, token: j.token!, runner: 2, result: { pushed: null, pr_number: 50 + t, failed_step: null, note: null, usage: null, leak: false }, observation: null, diff: null,
+    }).actions).toEqual(["Deliver", "BuildNoChange", "CiPass"]); // CI passed on the head already
+    expect(run.ticket(t)).toMatchObject({ phase: "review", built_by: 1 });
+    expect(offer(run, t, 1)).toBe("not-enabled");
+  });
+
+  // Two tickets reviewed by runner 2; `a` merges, and `b`, built by runner 1, is behind main at the front.
+  function behind() {
+    const run = new Run();
+    const a = run.create("A");
+    const b = run.create("B");
+    for (const x of [a, b]) {
+      run.toReview(x);
+      run.lease(x);
+      run.review(x, "approve");
+    }
+    run.send("PrObserved", run.read(a));
+    run.send("MergeAnswered", { ticket: a, outcome: "merged", merge_sha: sha("m1"), observation: null });
+    expect(kinds(run.send("PrObserved", run.read(b, { behind_by: 1, main_sha: sha("m1") })))).toEqual(["UpdateBranch"]);
+    expect(run.ticket(b)).toMatchObject({ phase: "merge", built_by: 1 });
+    return { run, b };
+  }
+  const h2 = sha("h2");
+  const updated = (run: Run, b: TicketId, over: Partial<Observation> = {}) =>
+    run.send("BranchAnswered", { ticket: b, outcome: "updated", sha: h2, observation: run.read(b, { head_sha: h2, behind_by: 0, main_sha: sha("m1"), ci: { sha: h2, state: "pending", runs: [] }, ...over }) });
+
+  test("the factory's own merge of main keeps the builder, with the diff kept and with it changed", () => {
+    const kept = behind();
+    expect(updated(kept.run, kept.b).actions).toEqual(["UpdateBranch"]);
+    expect(kept.run.ticket(kept.b)).toMatchObject({ head_sha: h2, built_by: 1 });
+
+    const moved = behind();
+    expect(updated(moved.run, moved.b, { diff_fp: fp("merged") }).actions).toContain("OtherPush");
+    expect(moved.run.ticket(moved.b)).toMatchObject({ head_sha: h2, rev_yes: [], built_by: 1 });
+    moved.run.ci(moved.b, "pass", [9]);
+    expect(moved.run.ticket(moved.b).phase).toBe("review");
+    expect(offer(moved.run, moved.b, 1)).toBe("not-enabled");
+  });
+
+  test("the conflict's build: its runner built the head", () => {
+    const { run, b } = behind();
+    expect(run.send("BranchAnswered", { ticket: b, outcome: "conflict", sha: null, observation: run.read(b, { behind_by: 1, main_sha: sha("m1") }) }).actions).toContain("UpdateBranch");
+    expect(run.jobOf(b)).toMatchObject({ kind: "build", cause: "conflict" });
+    expect(offer(run, b, 2)).toBeNull();
+    run.push(b, sha("resolved"));
+    expect(run.ticket(b).built_by).toBe(2);
+  });
+
+  test("another push from outside is nobody's, and nobody is refused", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    const theirs = sha("theirs");
+    expect(run.send("PrObserved", run.read(t, { head_sha: theirs, diff_fp: fp("theirs"), ci: { sha: theirs, state: "pending", runs: [] } })).actions).toContain("OtherPush");
+    expect(run.ticket(t).built_by).toBeNull();
+    run.ci(t, "pass", [2]);
+    expect(offer(run, t, 1)).toBeNull();
+
+    // A branch update GitHub answers with another head than its own: someone pushed in between.
+    const { run: r2, b } = behind();
+    expect(updated(r2, b, { head_sha: sha("theirs"), diff_fp: fp("theirs") }).actions).toContain("OtherPush");
+    expect(r2.ticket(b)).toMatchObject({ head_sha: sha("theirs"), built_by: null });
+  });
+
+  test("a closed pull request built afresh: nobody built the head until the new build pushes", () => {
+    const run = new Run();
+    const t = run.create();
+    run.toReview(t);
+    run.send("PrObserved", run.read(t, { state: "closed" }));
+    expect(run.ticket(t)).toMatchObject({ phase: "parked", built_by: 1 });
+    run.approve(t);
+    expect(run.ticket(t)).toMatchObject({ phase: "build", head_sha: null, built_by: null });
+    expect(offer(run, t, 2)).toBeNull();
+    run.push(t, sha("afresh"));
+    expect(run.ticket(t).built_by).toBe(2);
+  });
+
+  test("the seat outside beside it: its job is not refused for who built the head", () => {
+    const s = initial();
+    const run = new Run({ ...s, factory: { ...s.factory, seats: ["claude", "instinct"] } });
+    expect(run.send("RunnerRegistered", { name: "instinct", token_hash: "7".repeat(64), can: ["review:instinct"] }).rejected).toBeNull();
+    const key = run.state.next.runner - 1;
+    const t = run.create();
+    run.toReview(t);
+    const of = (seat: string) => Object.values(run.state.jobs).findLast((j) => j.ticket_id === t && j.seat === seat)!;
+    expect(run.ticket(t).built_by).toBe(1);
+    expect([ownWork({ id: 1 }, of("claude"), run.ticket(t)), ownWork({ id: 1 }, of("instinct"), run.ticket(t))]).toEqual([true, false]);
+    // Had the key built the head, it would still answer for its seat: no event can make it so, for such a key builds nothing.
+    const built = { ...run.ticket(t), built_by: key };
+    expect([mayTake(run.state.runners[key]!, of("instinct"), built), mayTake({ id: key, can: ["review"] }, of("claude"), built)]).toEqual([true, false]);
+    const r = run.send("SeatReported", { runner: key, job: of("instinct").id, head: run.ticket(t).head_sha!, verdict: "approve", findings: [], diff: null }, null, `runner:${key}`);
+    expect(r).toMatchObject({ rejected: null, actions: ["Lease", "Deliver", "ReviewApprove"] });
+    expect(offer(run, t, 1)).toBe("not-enabled");
+    expect(offer(run, t, 2)).toBeNull();
   });
 });
 

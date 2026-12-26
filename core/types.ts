@@ -226,6 +226,7 @@ export interface TicketRow {
   pinned: boolean;
   merge_sha: Sha | null;
   merge_rec: MergeRec | null;
+  built_by: RunnerId | null; // the runner whose build pushed the head; no review of the seat claude is leased to it (T280)
 }
 
 // A checker's answer to a proposal: four questions, each yes or no. Any "no" is a veto.

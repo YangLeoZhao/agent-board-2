@@ -5,7 +5,7 @@ import type {
   Config, EffectRow, EventPayloads, FactoryRow, FaultClass, FaultId, FaultRow, JobRow, Json, ProposalReason, ProposalRow, RunnerId, RunnerRow, Seq, TicketId,
   TicketRow, Ts,
 } from "../core/types.ts";
-import { mayTake, needs } from "../core/step.ts";
+import { mayTake, needs, ownWork } from "../core/step.ts";
 import { OUTSIDE, type Seat } from "../core/ticket.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
@@ -212,6 +212,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
   // A queued job no enabled runner that may take it was seen for (#337), naming the capability it needs.
   // With no enabled runner seen at all, one alert for the factory; else one per capability missing, so that
   // an outage of one lane, acknowledged, does not hide another's. A disabled runner may still poll: not counted.
+  // A review whose only reviewer seen built its head names that runner, `builder` (T280).
   "no-runner": {
     raise: (v, now, timers) => {
       const window = timers.no_runner_s * 1000;
@@ -219,20 +220,22 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const blocked = v.jobs.flatMap((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
         if (j.state !== "queued" || outsideJob(j) || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) return [];
-        return [{ job: j.id, needs: needs(j, t) }];
+        const builder = seen.find((r) => r.can.includes("review") && ownWork(r, j, t));
+        return [{ job: j.id, needs: needs(j, t), ...(builder === undefined ? {} : { builder: builder.id }) }];
       });
       if (seen.length === 0) return blocked.slice(0, 1).flatMap((d) => factory(d));
       return blocked.map((d) => ({ subject: d.needs, detail: d }));
     },
-    // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when one holding
-    // it is, or once no queued job needs it (its ticket stopped, or moved to another lane).
+    // The factory's alert ends when any enabled runner is seen since its raise; a capability's, when each queued job
+    // needing it has a runner seen since that may take it, which the runner that built its head is not. With no such
+    // job (its ticket stopped, or moved to another lane), it ends too.
     ended: (f, v) => {
-      const cap = f.subject === "factory" ? null : f.subject;
-      const needed = cap === null || v.jobs.some((j) => {
+      const since = (r: RunnerRow) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq);
+      if (f.subject === "factory") return v.runners.some(since);
+      return v.jobs.every((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        return j.state === "queued" && !outsideJob(j) && t !== undefined && needs(j, t) === cap;
+        return j.state !== "queued" || outsideJob(j) || t === undefined || needs(j, t) !== f.subject || v.runners.some((r) => since(r) && mayTake(r, j, t));
       });
-      return !needed || v.runners.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (cap === null || r.can.includes(cap)));
     },
   },
   // A seat outside's job queued OUTSIDE_WAIT_MS or longer (T206): one alarm for the seat, with its oldest job, that
@@ -401,6 +404,11 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
     return `The reviewer outside for the seat ${seat} has not answered for 20 minutes. When this alarm was raised, ${n === 1 ? "1 review" : `${n} reviews`} waited, ` +
       `the oldest job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} for ${t("ticket")}. Nothing parks and nothing else is tried: the tickets wait. ` +
       `Wait, for this ends by itself once the reviewer answers; ask the reviewer; or stop requiring the seat ${seat}, which lets the waiting tickets go on at once.`;
+  }
+  if (f.class === "no-runner" && f.detail.builder !== undefined) {
+    const r = Number.isSafeInteger(f.detail.builder) ? `R${f.detail.builder}` : "R?";
+    return `Runner ${r} built the change that job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} reviews, and a runner never reviews its own build: ` +
+      `it is the only reviewer seen, so the review waits. Start another runner that holds \`review\`.`;
   }
   if (f.class === "slow-query") {
     const cost = typeof f.detail.ms === "number" ? `took ${f.detail.ms} ms` : `read ${Number.isSafeInteger(f.detail.rows_read) ? f.detail.rows_read : "?"} rows`;

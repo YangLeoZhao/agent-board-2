@@ -214,6 +214,12 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER events_kind_insert BEFORE INSERT ON events WHEN NEW.kind NOT IN ('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet', 'SeatReported', 'PauseSet') BEGIN SELECT RAISE(ABORT, 'invalid events.kind'); END",
     ],
   },
+  {
+    version: 18,
+    // No backfill: a head built before it refuses nobody.
+    description: "tickets.built_by: the runner that built the head, which is leased no review of it (T280)",
+    statements: ["ALTER TABLE tickets ADD COLUMN built_by INTEGER"],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
