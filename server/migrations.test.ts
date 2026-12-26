@@ -21,10 +21,13 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V15_SCHEMA = SCHEMA.replaceAll("'slow-query', 'doctor', 'no-review')", "'slow-query', 'doctor')");
+const V16_SCHEMA = SCHEMA
+  .replace("  asked_at      INTEGER,\n  paused_since  INTEGER\n);", "  asked_at      INTEGER\n);")
+  .replace(", 'SeatReported', 'PauseSet')", ", 'SeatReported')");
+const V15_SCHEMA = V16_SCHEMA.replaceAll("'slow-query', 'doctor', 'no-review')", "'slow-query', 'doctor')");
 const V14_SCHEMA = V15_SCHEMA.replace(", 'SeatsSet', 'SeatReported')", ", 'SeatsSet')");
 const V13_SCHEMA = V14_SCHEMA.replace(", 'OutsideReviewed', 'SeatsSet')", ", 'OutsideReviewed')");
 const V12_SCHEMA = V13_SCHEMA
@@ -149,7 +152,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     const newTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak', 'superseded')";
     const oldTicketParkValues = "('budget-work', 'budget-env', 'pr-closed', 'merged-outside', 'workflow-change', 'token-leak')";
     const oldEventKindList =
-      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet', 'SeatReported')";
+      "('TicketCreated', 'TicketEdited', 'Approved', 'Stopped', 'Halted', 'Resumed', 'TicketArchived', 'FaultAcked', 'RunnerRegistered', 'RunnerDisabled', 'LeaseGranted', 'RunnerLimited', 'RunnerRecovered', 'JobReported', 'LeaseExpired', 'CiTimedOut', 'FaultRaised', 'FaultResolved', 'PrObserved', 'MainObserved', 'BranchAnswered', 'MergeAnswered', 'EffectFailed', 'InvariantViolated', 'HistoryStarted', 'FixProposed', 'FixChecked', 'FixStep', 'DoorSet', 'OutsideReviewed', 'SeatsSet', 'SeatReported', 'PauseSet')";
     const newEventKindList = oldEventKindList.replace(")", ", 'TicketSuperseded')");
 
     const nextSchema = SCHEMA
@@ -304,8 +307,8 @@ describe("schema migrations (#136, #165, #166)", () => {
     // Code with a migration that cannot run twice (ADD COLUMN) refuses the export, naming the
     // migration to restore it at; restored at that one, the newer code's start migrates it once.
     const schemaWithZz = SCHEMA.replace(
-      "  asked_at      INTEGER\n);",
-      "  asked_at      INTEGER,\n  zz            TEXT\n);",
+      "  paused_since  INTEGER\n);",
+      "  paused_since  INTEGER,\n  zz            TEXT\n);",
     );
     expect(schemaWithZz).not.toBe(SCHEMA);
     const migrationsWithZz: readonly Migration[] = [
@@ -766,7 +769,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { seats: _, seat: __, rev_open: ___, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           const row = table === "tickets" ? { ...now, rev_ok: rev_yes === "[]" ? 0 : 1, job_fresh: rev_fresh === "[]" ? now.job_fresh! : 1 } : now;
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
@@ -828,12 +831,36 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => db.exec("UPDATE faults SET class = 'no-review'")).toThrow(ConstraintError);
     const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
 
-    await makeFactory(db).start();
+    await makeFactory(db, V16_SCHEMA, MIGRATIONS.filter((m) => m.version <= 16)).start();
     expect(currentVersion(db)).toBe(16);
-    expect(LATEST_MIGRATION).toBe(16);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V16_SCHEMA);
     for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
     expect(() => db.exec(fault)).not.toThrow();
     expect(() => db.exec("UPDATE faults SET class = 'bogus'")).toThrow(ConstraintError);
+  });
+
+  test("migration 17 upgrades a v16 database: its rows stay as they are, no runner is paused, and PauseSet is taken (T282)", async () => {
+    expect(V16_SCHEMA).not.toBe(SCHEMA);
+    expect(V16_SCHEMA).not.toMatch(/paused_since|PauseSet/);
+    const db = memory();
+    await makeFactory(db, V16_SCHEMA, MIGRATIONS.filter((m) => m.version <= 16)).start();
+    expect(currentVersion(db)).toBe(16);
+    verifySchema(db, V16_SCHEMA);
+    db.exec("INSERT INTO runners (name, token_hash, limited, limited_since) VALUES ('r1', ?, 1, 500)", ["h".repeat(64)]);
+    db.exec(`INSERT INTO runners (name, token_hash, can) VALUES ('outside', ?, '["check"]')`, ["i".repeat(64)]);
+    const pause = "INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'PauseSet', 'owner:leo', '{\"runner\":1,\"paused\":true}', ?)";
+    expect(() => db.exec(pause, ["a".repeat(64)])).toThrow(ConstraintError);
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+    expect(was.runners).toHaveLength(2);
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(17);
+    expect(LATEST_MIGRATION).toBe(17);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) {
+      expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "runners" ? was[t]!.map((r) => ({ ...r, paused_since: null })) : was[t]);
+    }
+    expect(() => db.exec(pause, ["a".repeat(64)])).not.toThrow();
+    expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'owner:leo', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
   });
 });
