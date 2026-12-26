@@ -53,12 +53,14 @@ function heldBy(v: Waits): (r: RunnerRow) => boolean {
   return (r) => isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults }, r.id);
 }
 
-// The tickets with a queued job that waits on one of these runners, not held by a fault: unpausing a held one would
-// not let it take the job. The alarms (faults.ts) still count it as the owner's wait.
+// The tickets with a queued job that waits on one of these runners. A runner held by a fault is left out before the
+// wait is decided: unpausing it would not let it take the job, and its fault is no owner's pause that frees the job
+// from waiting on the others. The alarms (faults.ts) still count all runners.
 export function ticketsWaiting(v: Waits, ids: readonly RunnerId[]): number {
   const held = heldBy(v);
+  const unheld = v.runners.filter((r) => !held(r));
   return v.tickets.filter((t) => v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
-    pausedFor(j, t, v.runners).some((r) => ids.includes(r.id) && !held(r)))).length;
+    pausedFor(j, t, unheld).some((r) => ids.includes(r.id)))).length;
 }
 
 const names = (rs: readonly Pick<RunnerRow, "name">[]): string =>

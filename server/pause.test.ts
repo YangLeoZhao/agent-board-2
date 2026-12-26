@@ -188,4 +188,20 @@ describe("the tickets that wait on a paused runner", () => {
     expect(ticketsWaiting(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))), [1])).toBe(1);
     expect(pausesLeave(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))))).toMatchObject({ runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
   });
+
+  test("a job two runners may take, one paused by the owner and one held by a fault only, waits on the paused one", () => {
+    const devin = { can: ["build:devin"] };
+    const runners = [paused(1, "mac", devin), runner(2, "d2", devin), runner(3, "jessie")];
+    const rows = (f: FaultRow): Rows => ({ runners, faults: [f], jobs: [build(1)], tickets: [ticket(1, { lane: "devin" })] });
+    for (const cls of ["token-leak", "builds-failing"] as const) {
+      expect(ticketsWaiting(waits(rows(fault(cls, 2))), [1])).toBe(1);
+      expect(ticketsWaiting(waits(rows(fault(cls, 2))), [2])).toBe(0);
+      expect(pausesLeave(waits(rows(fault(cls, 2))))).toMatchObject({ runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
+      expect(tells(rows(fault(cls, 2)), 1).at(-1)).toBe("1 ticket waits on mac.");
+    }
+    // The alarms' rule is unchanged: d2 is no owner's pause, so the job is not the owner's wait.
+    expect(pausedFor(build(1), ticket(1, { lane: "devin" }), runners)).toEqual([]);
+    // Acknowledged, d2 is free and may take the job: it waits on no one.
+    expect(ticketsWaiting(waits(rows(fault("token-leak", 2, { acked_seq: 5 }))), [1])).toBe(0);
+  });
 });
