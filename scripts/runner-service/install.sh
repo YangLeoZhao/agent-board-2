@@ -112,25 +112,17 @@ for key in $SECRETS; do
   private "$(as_user "$NODE" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? "")' "$RUNNER_JSON" "$key")" "runner.json's $key"
 done
 
-# The job is out while its code is replaced.
-launchctl bootout "system/$LABEL" 2>/dev/null || true
-for _ in $(seq 1 20); do launchctl print "system/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
-! launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is still loaded 10 s after bootout: run uninstall.sh${devin:+ --devin}${name:+ --name $name}, then this again"
+# What can fail beforehand is done while the old job still runs.
 commit=$(as_you git -C "$SRC" rev-parse HEAD)
 as_user rm -rf "$REPO.new"
 as_user mkdir "$REPO.new"
 as_you git -C "$SRC" archive "$commit" | as_user tar -x -C "$REPO.new"
 printf '%s\n' "$commit" | as_user tee "$REPO.new/.commit" >/dev/null
-as_user rm -rf "$REPO"
-as_user mv "$REPO.new" "$REPO"
-echo "install.sh: $REPO is commit $commit"
-
 tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
 as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR" --node "$NODE" --repo "$REPO" \
   --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" --worker "$WORKER" ${name:+--name "$name"} >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
-install -o root -g wheel -m 644 "$tmp" "$PLIST"
-rm -f "$tmp"
 # launchd opens the log as root. It lives in a directory only root can change, so the runner's
 # user can write the file but cannot put a symlink in its place. The runner bounds it itself
 # (runner/log-file.ts) by copying it to runner.log.1, made here since that user cannot make a file.
@@ -144,6 +136,15 @@ for f in "$LOG_DIR/runner.log" "$LOG_DIR/runner.log.1"; do
   chown "$RUNNER_USER" "$f"
   chmod 600 "$f"
 done
+
+# Only the swap is left: the job is out while its code is replaced.
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+for _ in $(seq 1 20); do launchctl print "system/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
+! launchctl print "system/$LABEL" >/dev/null 2>&1 || die "$LABEL is still loaded 10 s after bootout: run uninstall.sh${devin:+ --devin}${name:+ --name $name}, then this again"
+as_user rm -rf "$REPO"
+as_user mv "$REPO.new" "$REPO"
+echo "install.sh: $REPO is commit $commit"
+install -o root -g wheel -m 644 "$tmp" "$PLIST"
 launchctl enable "system/$LABEL"
 launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
 sleep 5

@@ -88,6 +88,7 @@ export interface WorkerOptions {
   readonly config?: Config;
   readonly commit?: string | null;
   readonly stderr?: (text: string) => void; // what workerd prints there, in pieces as they arrive
+  readonly persist?: string; // a directory for the object's database, kept from one start to the next
 }
 
 // Both streams are read, or workerd may stall on a full pipe.
@@ -113,6 +114,7 @@ export function startWorker(o: WorkerOptions): Miniflare {
         ISSUER: o.auth.access!.issuer, AUDIENCE: o.auth.access!.audience, EMAIL: o.auth.access!.email,
         ...(o.commit !== undefined ? { COMMIT: o.commit } : {}),
       },
+      ...(o.persist !== undefined ? { durableObjectsPersist: o.persist } : {}),
       ...(o.listen === true ? { host: "127.0.0.1", port: 0 } : {}),
       ...(o.stderr !== undefined ? stdio(o.stderr) : {}),
     });

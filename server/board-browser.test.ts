@@ -65,11 +65,12 @@ const READS: Record<string, unknown> = {
   "/factory": {
     factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
     repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 0, checking: 2, building: 1 },
+    limits: { build_s: 2700, review_s: 1200, max_files: 60, max_bytes: 400000, max_work: 2, max_env: 2, stuck_s: 3600, no_runner_s: 630, outside_s: 1200, proposals_a_day: 3 },
   },
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };
 
-test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as const)("at %i px, %s: nothing overflows, the policy refuses nothing, and a tap reads the nearest job", async (width, colorScheme) => {
+test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as const)("at %i px, %s: nothing overflows, the policy refuses nothing, a tap reads the nearest job, and a press of pause sends its PUT", async (width, colorScheme) => {
   if (typeof browser === "string") return;
   const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
   onTestFinished(() => mf.dispose());
@@ -80,7 +81,16 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
   for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  // T286: the first runner's pause is refused with a reason of about 120 characters, one word of 90 among them.
+  const puts: (string | null)[][] = [];
+  const reason = `a reason with ${"f".repeat(90)} in it, long enough to wrap`;
+  await page.route((u) => u.pathname === "/runners/1", (r) => {
+    const req = r.request();
+    puts.push([req.method(), req.headers()["content-type"] ?? null, req.headers()["idempotency-key"] ?? null, req.postData()]);
+    return r.fulfill({ status: 409, json: { seq: 1, rejected: "invalid", why: reason } });
+  });
   await page.goto(`${origin}/`);
   await page.locator(".health").waitFor();
   const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
@@ -101,6 +111,61 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   const own = (await third.locator(".timeline").boundingBox())!;
   await page.mouse.click(own.x + own.width * (1326 / 1440), own.y + own.height / 4);
   expect(await third.locator(".readout").textContent()).toBe("REVIEW · T131 · 19:07–19:19 · 12m · approve");
+  expect(errors).toEqual([]);
+  // T286: the first card's button is tall enough to tap; a press sends the PUT, and its reason wraps at every width.
+  const pause = page.locator("article.card").first().locator("button.pause");
+  expect(await page.locator("button.pause").count()).toBe(2);
+  await pause.scrollIntoViewIfNeeded();
+  expect((await pause.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await pause.click();
+  await page.locator(".undone").waitFor();
+  expect(puts).toEqual([["PUT", "application/json", expect.stringMatching(/^[0-9a-f-]{36}$/), '{"paused":true}']]);
+  expect(await page.locator(".undone").textContent()).toBe(`Not paused: ${reason}`);
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  // The browser logs the refusal it was given as a failed load: that alone.
+  expect(errors.filter((e) => !e.includes("status of 409"))).toEqual([]);
+});
+
+// T303: the card at the top while the owner's pauses hold work back, with two runners of 59-letter names.
+test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: the card of pauses holding work back, with two names of 59 letters: nothing overflows, each button at least 44 px high", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  const day = READS["/day"] as { runners: Record<string, unknown>[] };
+  const names = ["l".repeat(59), "d".repeat(59)];
+  const runners = day.runners.map((r, i) => (i < 2 ? { ...r, name: names[i], paused_since: TO - HOUR, tickets_waiting: 2 } : r));
+  const pauses = {
+    consequences: [
+      { what: "The factory stands still.", why: `No reviewer is left: no change that still needs a review can merge until ${names[0]} or ${names[1]} is unpaused.` },
+      { what: "Nothing is built in the lane factory.", why: `No runner is left for it until ${names[0]} or ${names[1]} is unpaused.` },
+    ],
+    runners: [{ id: 1, name: names[0] }, { id: 2, name: names[1] }],
+    waiting: `3 tickets wait on ${names[0]} or ${names[1]}.`,
+  };
+  const reads = { ...READS, "/day": { ...day, runners, pauses } };
+  for (const [path, body] of Object.entries(reads)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/`);
+  await page.locator(".health").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  const go = page.locator("section.needs.held button.go");
+  expect(await go.allTextContents()).toEqual(names.map((n) => `unpause ${n}`));
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  // Each button is tall enough to tap and stays inside the card.
+  const card = (await page.locator("section.needs.held").boundingBox())!;
+  for (const b of await go.all()) {
+    const box = (await b.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+  }
   expect(errors).toEqual([]);
 });
 
@@ -140,6 +205,43 @@ test("a number's link stands where a plain number would: the same left edge, bas
   expect(plain![7]).toBe("none");
   await link.hover();
   expect(await page.evaluate(`getComputedStyle(document.querySelector("section.work a.id")).textDecorationLine`)).toBe("underline");
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+// T304: the settings page, reached from the homepage's link, at the narrowest width and the widest.
+test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: a tap on settings opens the settings page; nothing overflows, the policy refuses nothing, the links are 44 px high", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
+  for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/`);
+  await page.locator(".health").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  const link = page.locator(".bar a");
+  expect(await link.evaluate((a: any) => [a.textContent, a.getAttribute("href")])).toEqual(["settings", "/settings"]);
+  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await link.click();
+  await page.locator("section.limits").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  expect([new URL(page.url()).pathname, await page.title(), await page.locator("h1").textContent()]).toEqual(["/settings", "Settings", "Settings"]);
+  expect(await page.locator("section.limits .limit").count()).toBe(8);
+  const back = page.locator(".bar a");
+  expect(await back.evaluate((a: any) => [a.textContent, a.getAttribute("href")])).toEqual(["factory", "/"]);
+  expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  // The heading of the limits stays on one line beside its note.
+  const h2 = (await page.locator(".label h2").boundingBox())!;
+  expect(h2.height).toBeLessThan(20);
   expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
 });

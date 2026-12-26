@@ -38,16 +38,33 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .status > span:not(.run, .when) { position: relative; }
 .status > span:not(.run, .when)::before { content: "·"; position: absolute; right: 100%; margin-right: 10px; color: var(--faint); }
 .status .when { margin-left: auto; color: var(--faint); }
+.bar { display: flex; align-items: center; gap: 6px 27px; }
+.bar .status { flex: 1 1 0; min-width: 0; }
+.bar a { flex: none; display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.bar a:focus-visible { outline: 2px solid var(--text); }
+.title { margin-top: 22px; font-size: 22px; font-weight: 600; line-height: 1.2; }
 .needs { margin-top: 12px; border: 1px dashed var(--line-2); border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .needs h2 { letter-spacing: 0.14em; color: var(--muted); }
+.needs.held { display: block; border: 1px solid var(--line); border-left: 4px solid var(--coral); background: var(--panel); padding: 12px 14px; font: 13px/1.45 var(--sans); color: var(--text); }
+.needs.held h2 { font-family: var(--mono); font-size: 10px; color: var(--coral); }
+.needs.held p { margin-top: 6px; } .needs.held .lead { font-weight: 600; }
+.needs.held .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.go { min-height: 44px; max-width: 100%; padding: 6px 14px; border: 0; border-radius: 8px; background: var(--text); color: var(--panel); font-family: var(--mono); font-size: 12px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.go:disabled { opacity: 0.55; cursor: default; }
+.go:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
-.label h2 { letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.label h2 { flex: none; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 12px; margin-bottom: 12px; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
 .head h3 { font-size: 15px; font-weight: 600; }
 .head .can { font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--faint); letter-spacing: 0.06em; margin-left: 7px; }
 .now { display: inline-flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .now .dot { width: 7px; height: 7px; }
+.side { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+.pause { min-height: 44px; margin: -12px 0; padding: 0; border: 0; background: none; font-family: var(--mono); font-size: 11px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.pause:disabled { color: var(--faint); cursor: default; }
+.pause:focus-visible { outline: 2px solid var(--text); }
+.undone { margin-top: 6px; font-family: var(--mono); font-size: 11px; }
 .busy { display: flex; height: 8px; border-radius: 99px; background: var(--track); margin-top: 12px; overflow: hidden; }
 .busy .build { background: var(--green); } .busy .review { background: var(--blue); }
 .busy .tail { border-radius: 0 99px 99px 0; }
@@ -116,6 +133,12 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .row a { color: inherit; } .ok { color: var(--green); font-weight: 600; } .row .bad { font-weight: 600; }
 .more { margin-top: 18px; text-align: center; font-family: var(--mono); font-size: 11px; }
 .more a { color: var(--muted); }
+.limits { padding: 6px 16px; }
+.limit { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 11px 0; border-top: 1px solid var(--line); }
+.limit:first-child { border-top: 0; }
+.limit b { flex: none; min-width: 8em; font-size: 15px; font-weight: 600; }
+.limit div { flex: 1 1 16em; min-width: 0; }
+.limit h3 { font-weight: 600; } .limit p { font-size: 12px; color: var(--muted); }
 .sha { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11.5px; }
 @media (min-width: 900px) {
   body { padding: 24px 28px 26px; font-size: 14px; }
@@ -129,10 +152,11 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <body>
 <main id="board">Reading…</main>
 <script>
-// The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
-// door (server/owner.ts) and draws them. It holds no credential, and no state but the job chosen on
-// each runner's timeline and whether all the ready tickets are shown. Every text from the server is put in the
-// page as text, never as markup.
+// The owner's pages (server/page.ts): at `/` it reads the factory's last 24 hours through the owner's
+// door (server/owner.ts) and draws them; at `/settings` the same reads, status line and "Needs you", then the limits. Its one command pauses or unpauses a runner (PUT /runners/<id>); the
+// others are on /work. It holds no credential, and no state but the job chosen on each runner's timeline, whether
+// all the ready tickets are shown, and each runner's press of pause or unpause. Every text from the server is put
+// in the page as text, never as markup.
 "use strict";
 
 const HOUR = 3600000, DAY = 24 * HOUR, TROUBLE = ["failed", "timeout", "lost"];
@@ -152,6 +176,8 @@ const share = (part, whole) => `${whole > 0 ? Math.round((part / whole) * 100) :
 const label = (title, note) => el("div", "label", el("h2", "", title), el("span", "", note));
 
 const board = document.getElementById("board");
+const SETTINGS = document.location.pathname === "/settings";
+if (SETTINGS) document.title = "Settings";
 
 async function read(path) {
   const res = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
@@ -192,8 +218,27 @@ function statusLine(day, factory, faults) {
     el("span", "when", clock(day.window.to)));
 }
 
-// The things that need the owner go here; this slot is reserved.
-const needsYou = () => el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "reserved — nothing here yet"));
+// Names in a list: `a`, `a and b`, `a, b and c`.
+const listed = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+// The things that need the owner: while the owner's pauses hold work back (`day.pauses`, server/pause.ts), a card
+// with whom they paused and what that holds back, in the server's words, and a button to unpause each; else that
+// nothing does. Each button is the runner card's own (pauseButton), its row taken from `day.runners` by id, and a
+// press not done says why under the buttons. It reads nothing else of the page, which the settings page shows too.
+function needsYou(day) {
+  const p = day.pauses ?? null;
+  if (p === null) return el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "nothing right now"));
+  const [first, ...rest] = p.consequences;
+  const rows = p.runners.map((x) => day.runners.find((r) => r.id === x.id)).filter((r) => r !== undefined);
+  return el("section", "needs held",
+    el("h2", "", "NEEDS YOU · YOUR PAUSE HOLDS WORK BACK"),
+    el("p", "lead", [`You paused ${listed(p.runners.map((r) => r.name))}.`, first?.what ?? null].filter((x) => x !== null).join(" ")),
+    first === undefined ? null : el("p", "", first.why),
+    ...rest.map((c) => el("p", "", `${c.what} ${c.why}`)),
+    p.waiting === null ? null : el("p", "", p.waiting),
+    el("div", "buttons", ...rows.map((r) => pauseButton(r, "go", `unpause ${r.name}`))),
+    ...rows.map(undone));
+}
 
 // The backlog runs low under LOW ready tickets: at about two merges an hour, five tickets are two to three
 // hours of work, enough time to write more. Of the ready tickets the SHOWN oldest are listed unless all are.
@@ -201,8 +246,9 @@ const LOW = 5, SHOWN = 5;
 // Whether all the ready tickets are shown. It outlives a redraw.
 let allReady = false;
 
-// The phases in words, and the reasons a ticket in progress or released may give. Any other `waiting.on`
-// adds nothing: the server gives `runner:busy` also when no runner it sees can take this kind of job.
+// The phases in words, and the reasons a ticket in progress or released may give; one that waits on `runner:paused`
+// names the paused runners. Any other `waiting.on` adds nothing: the server gives `runner:busy` also when no runner it
+// sees can take this kind of job.
 const DOING = { build: "building", review: "reviewing", ci: "in CI", queued: "in line to merge", merge: "merging", merging: "merging" };
 const REASON = { "owner:resume": "factory halted", "runner:none-online": "no runner online", "runner:model-limit": "runners at their usage limit" };
 const STOPPED = ["hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
@@ -225,7 +271,7 @@ function doing(t, group, day) {
   if (group === "stopped") {
     return ["dot bad", t.phase === "owner" ? "waits for the owner's review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
   }
-  const reason = Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
+  const reason = t.waiting.on === "runner:paused" ? `paused: ${t.waiting.detail}` : Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
   if (group === "waiting") return ["dot dim", [`to ${t.phase}`, reason].filter((x) => x !== null).join(" · ")];
   if (t.waiting.on === "reviewer:outside") return ["dot blue pulse", `${DOING[t.phase]} · waits for ${t.waiting.detail}`];
   const job = day.jobs.find((j) => j.ticket === t.id && j.end === null);
@@ -330,16 +376,24 @@ const answered = (r, day) => [...asked(r, day)].reverse().flatMap((v) => v.answe
 })));
 const answeredBy = (v, r) => v.answers.some((a) => a.runner === r.id);
 
+// Whether a runner takes the factory's jobs (core/step.ts takesJobs): only such a one can be paused.
+const takesJobs = (r) => r.can.some((c) => c === "review" || c.startsWith("build:"));
+
 // What a runner does now: its running job, else why it cannot work, else how long it has been idle. An outside
 // reviewer, which never heartbeats, says when it last asked for reviews and how many still wait for its answer.
+// One the owner paused says so: after its running job, in place of idle, or after when it was last seen; and how many
+// tickets wait on it (`tickets_waiting`), when any do.
 function now(r, day, repo) {
   const to = day.window.to;
+  const n = typeof r.tickets_waiting === "number" ? r.tickets_waiting : 0;
+  const waits = n > 0 ? ` · ${n} ${n === 1 ? "ticket waits" : "tickets wait"} on it` : "";
+  const paused = typeof r.paused_since === "number" ? `paused for ${span(to - r.paused_since)}${waits}` : null;
   const own = day.jobs.filter((j) => j.runner === r.id);
   const job = own.find((j) => j.end === null);
   if (job !== undefined) {
     const build = job.kind === "build";
     return [build ? "dot pulse" : "dot blue pulse",
-      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`)];
+      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`, paused === null ? null : ` · then paused${waits}`)];
   }
   if (!r.enabled) return ["dot dim", "disabled"];
   const o = outsider(r, day);
@@ -347,10 +401,67 @@ function now(r, day, repo) {
     const waiting = asked(r, day).filter((v) => v.gone === null && !answeredBy(v, r)).length;
     return ["dot dim", `${o.asked_at === null ? "never asked" : `last asked ${span(to - o.asked_at)} ago`} · ${waiting === 0 ? "none" : waiting} waiting`];
   }
-  if (!r.online) return ["dot dim", r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`];
+  if (!r.online) return ["dot dim", [r.last_seen_at === null ? "never seen" : `not seen since ${clock(r.last_seen_at)}`, paused].filter((x) => x !== null).join(" · ")];
   const ends = own.map((j) => j.end).filter((e) => e !== null);
   const last = ends.length === 0 ? "no job in 24 h" : `last job ${span(to - Math.max(...ends))} ago`;
-  return ["dot dim", `${r.limited ? "paused: usage limit" : "idle"} · ${last}`];
+  return ["dot dim", `${paused ?? (r.limited ? "at its usage limit" : "idle")} · ${last}`];
+}
+
+// Each runner's press of pause or unpause, by runner id: the state asked for, and why it was not done, null while
+// the answer is out. A failed one stays until a read shows the state asked for. It outlives a redraw.
+const presses = new Map();
+
+// Asks the owner's door for a runner paused or not: null when done, else why not. A runner already so is no failure.
+async function setPaused(id, paused) {
+  let res;
+  try {
+    res = await fetch(`/runners/${id}`, {
+      method: "PUT", cache: "no-store",
+      headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+      body: JSON.stringify({ paused }),
+    });
+  } catch (e) {
+    return `no answer: ${e.message}`;
+  }
+  if (res.ok) return null;
+  const body = await res.json().catch(() => ({}));
+  if (body?.why === "already") return null;
+  return typeof body?.why === "string" ? body.why : typeof body?.error === "string" ? body.error : String(res.status);
+}
+
+// A runner's button, of class `cls`: `pause`, or `unpause` when the owner paused it, or `words` if given. A press asks
+// for that state; every button of the runner is disabled until the answer, then the page is read again, and the new
+// button of the same class has the focus if nothing else has.
+function pauseButton(r, cls = "pause", words = null) {
+  const paused = typeof r.paused_since === "number";
+  const b = el("button", cls, words ?? (paused ? "unpause" : "pause"));
+  b.type = "button";
+  b.setAttribute("data-runner", String(r.id));
+  b.setAttribute("aria-label", `${paused ? "unpause" : "pause"} ${r.name}`);
+  b.disabled = presses.get(r.id)?.why === null;
+  b.addEventListener("click", async () => {
+    if (presses.get(r.id)?.why === null) return;
+    presses.set(r.id, { paused: !paused, why: null });
+    for (const x of document.querySelectorAll(`button[data-runner="${r.id}"]`)) x.disabled = true;
+    const why = await setPaused(r.id, !paused);
+    if (why === null) presses.delete(r.id);
+    else presses.set(r.id, { paused: !paused, why });
+    await load();
+    const next = board.querySelector(`button.${cls}[data-runner="${r.id}"]`);
+    if (next !== null && (document.activeElement === null || document.activeElement === document.body)) next.focus();
+  });
+  return b;
+}
+
+// The coral line of a press not done, or null. It goes once the runner is in the state asked for.
+function undone(r) {
+  const p = presses.get(r.id);
+  if (p === undefined || p.why === null) return null;
+  if ((typeof r.paused_since === "number") === p.paused) {
+    presses.delete(r.id);
+    return null;
+  }
+  return el("p", "undone bad", `Not ${p.paused ? "paused" : "unpaused"}: ${p.why}`);
 }
 
 // A number in bold and its word, muted.
@@ -506,17 +617,18 @@ function reviewStats(r, day) {
       ? el("span", "of", `newest ${day.reviews.length}, since ${clock(Math.min(...day.reviews.map((v) => v.since)))}`) : null);
 }
 
-// One runner's card: its name, what it can do and does now; its busy bar; its numbers; its timeline. The shares
-// are of the time it could work in the window, from `since`, not of 24 hours. An outside reviewer has its own numbers.
+// One runner's card: its name, what it can do and does now, with its pause button if it is enabled and takes jobs,
+// and a press not done; its busy bar; its numbers; its timeline. The shares are of the time it could work in the
+// window, from `since`, not of 24 hours. An outside reviewer has its own numbers.
 function runnerCard(r, day, repo) {
   const avail = day.window.to - r.since;
   const of = (ms) => (avail > 0 ? ms / avail : 0);
   const [dot, doing] = now(r, day, repo);
   const head = el("div", "head",
     el("h3", "", r.name, r.can.length > 0 ? el("span", "can", canText(r.can)) : null),
-    el("span", "now", el("i", dot), doing));
-  if (outsider(r, day) !== null) return el("article", "card", head, reviewStats(r, day), ...timeline(r, day, repo));
-  return el("article", "card", head,
+    el("span", "side", el("span", "now", el("i", dot), doing), r.enabled && takesJobs(r) ? pauseButton(r) : null));
+  if (outsider(r, day) !== null) return el("article", "card", head, undone(r), reviewStats(r, day), ...timeline(r, day, repo));
+  return el("article", "card", head, undone(r),
     el("div", "busy",
       place(el("i", r.review_ms > 0 ? "build" : "build tail"), { width: pct(of(r.build_ms)) }),
       place(el("i", r.review_ms > 0 ? "review tail" : "review"), { width: pct(of(r.review_ms)) })),
@@ -543,8 +655,7 @@ function throughput(day) {
   }
   const sum = (f) => day.runners.reduce((a, r) => a + f(r), 0);
   // A key that takes no job of the factory's is no runner here: its hours would lower the share.
-  const NO_JOB = ["check", "propose", "review:instinct"];
-  const works = day.runners.filter((r) => !r.can.some((c) => NO_JOB.includes(c)));
+  const works = day.runners.filter(takesJobs);
   const mini = (value, word) => el("div", "", el("b", "", value), el("span", "", word));
   return el("section", "panel throughput",
     el("div", "top",
@@ -608,6 +719,36 @@ function health(factory, faults, day) {
       })));
 }
 
+// The status line with the way to the other page beside it: `settings` at its right on the homepage, `factory` back to
+// the homepage before it on the settings page.
+function bar(status) {
+  const a = el("a", "", SETTINGS ? "factory" : "settings");
+  a.href = SETTINGS ? "/" : "/settings";
+  return SETTINGS ? el("div", "bar", a, status) : el("div", "bar", status, a);
+}
+
+// The limits the factory runs with (`limits` of /factory, server/owner.ts), read only. A time is in minutes, with one
+// decimal at most.
+const minutes = (s) => `${Math.round(s / 6) / 10} min`;
+function limits(l) {
+  const limit = (figure, name, what) => el("div", "limit", el("b", "", figure), el("div", "", el("h3", "", name), el("p", "", what)));
+  return el("section", "panel limits",
+    limit(minutes(l.build_s), "Build time", "a build is stopped after this"),
+    limit(minutes(l.review_s), "Review time", "a review is stopped after this"),
+    limit(`${l.max_files.toLocaleString("en-US")} files · ${l.max_bytes.toLocaleString("en-US")} bytes`, "Change size", "a bigger change is refused"),
+    limit(`${l.max_work} + ${l.max_env}`, "Retries per ticket", "for the work, and for the environment"),
+    limit(minutes(l.stuck_s), "Stuck alarm", "a ticket nobody picks up"),
+    limit(minutes(l.no_runner_s), "No-runner alarm", "work no runner can take"),
+    limit(minutes(l.outside_s), "Instinct alarm", "a review left unanswered"),
+    limit(`${l.proposals_a_day} a day`, "Doctor's proposals", "fixes it may propose for parked tickets"));
+}
+
+// The settings page under the status line and "Needs you": its title, then the limits.
+function settingsPage(factory) {
+  return [el("h1", "title", "Settings"),
+    label("Limits", "set in the repository · changed by a reviewed change and a rollout"), limits(factory.limits)];
+}
+
 // The way to the old page (server/page.ts), which still has the tickets and the owner's commands.
 function more() {
   const a = el("a", "", "Tickets and commands");
@@ -615,7 +756,16 @@ function more() {
   return el("p", "more", a);
 }
 
-// Reads the three parts together and draws them, then the way to the old page, unless a newer read began meanwhile.
+// The homepage under the status line and "Needs you": the backlog, the runners, the throughput, the health, and the
+// way to the old page.
+function homePage(day, factory, faults) {
+  return [label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
+    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day, factory.repo)),
+    label("Throughput", "merged per hour · last 24 h"), throughput(day),
+    label("Health", ""), health(factory, faults, day), more()];
+}
+
+// Reads the three parts together and draws the status line, "Needs you" and the page, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
   const n = ++latest;
@@ -628,11 +778,8 @@ async function load() {
   }
   if (n !== latest) return;
   const [day, factory, faults] = parts;
-  board.replaceChildren(statusLine(day, factory, faults), needsYou(),
-    label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
-    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day, factory.repo)),
-    label("Throughput", "merged per hour · last 24 h"), throughput(day),
-    label("Health", ""), health(factory, faults, day), more());
+  board.replaceChildren(bar(statusLine(day, factory, faults)), needsYou(day),
+    ...(SETTINGS ? settingsPage(factory) : homePage(day, factory, faults)));
 }
 
 const visible = () => document.visibilityState === "visible";

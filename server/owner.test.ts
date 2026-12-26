@@ -4,7 +4,8 @@ import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { CAP } from "../core/door.ts";
 import { specHash } from "../core/step.ts";
 import type { JsonWebKey } from "./auth.ts";
-import { owner, type OwnerAuth } from "./owner.ts";
+import { OUTSIDE_WAIT_MS } from "./faults.ts";
+import { limitsOf, owner, type OwnerAuth } from "./owner.ts";
 import { MAX_BODY } from "./http.ts";
 import { CLAIMS, EMAIL, NOW, OWNER_TOKEN, keyPair, ownerAuth, sign } from "./test/access.ts";
 import { WINDOW_MS } from "./metrics.ts";
@@ -321,7 +322,11 @@ describe("PUT /runners/:id-or-name", () => {
       w.clock.advance(1_000);
       const result = await put(w, target, { body: { paused } });
       const e = lastEvent(w);
-      expect(result).toEqual({ status: 200, body: { seq: e.seq } });
+      const consequences = [
+        "The factory stands still. No reviewer is left: no change that still needs a review can merge until r1 is unpaused.",
+        "Nothing is built in the lane factory. No runner is left for it until r1 is unpaused.",
+      ];
+      expect(result).toEqual({ status: 200, body: paused ? { seq: e.seq, consequences } : { seq: e.seq } });
       expect(e).toMatchObject({ kind: "PauseSet", actor: "owner:cli", payload: { runner: 1, paused } });
       for (const path of ["/factory", "/day"]) {
         const read = await call(w, "GET", path);
@@ -382,7 +387,10 @@ describe("PUT /runners/:id-or-name", () => {
     expect((await register(w, "mac-2", "a")).status).toBe(200);
     const c = { key: "pause", body: { paused: true } };
     const first = await put(w, "1", c);
-    expect(first).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(first).toEqual({ status: 200, body: {
+      seq: lastEvent(w).seq,
+      consequences: ["Every change mac-2 builds will wait. mac-2 is now the only reviewer and cannot review its own builds."],
+    } });
     const events = w.events().length;
     expect(await put(w, "1", c)).toEqual(first);
     expect(await put(w, "r1", c)).toEqual(first);
@@ -391,6 +399,44 @@ describe("PUT /runners/:id-or-name", () => {
     expect(w.events()).toHaveLength(events);
     expect(w.state.runners[1]!.paused_since).toBe(lastEvent(w).ts);
     expect(w.state.runners[2]!.paused_since).toBeNull();
+  });
+
+  test("a pause and an unpause say what the pauses leave with no runner, and GET /day says it while it holds (T301)", async () => {
+    const w = await world();
+    expect((await register(w, "jessie", "a")).status).toBe(200);
+    expect((await register(w, "devin", "b", ["build:devin"])).status).toBe(200);
+    expect((await call(w, "POST", "/factory/door", { body: { open: true } })).status).toBe(200);
+    const t = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "devin" } });
+    await w.approve(t.body.ticket);
+    const day = async () => {
+      const b = (await call(w, "GET", "/day")).body;
+      return { pauses: b.pauses, waiting: b.runners.map((r: { tickets_waiting?: number }) => r.tickets_waiting) };
+    };
+    expect(await day()).toEqual({ pauses: null, waiting: [undefined, undefined, undefined] });
+
+    const last = { what: "Every change r1 builds will wait.", why: "r1 is now the only reviewer and cannot review its own builds." };
+    const doctor = { what: "The doctor's fixes will be dropped.", why: "Each needs 2 runners to check it within 2 hours, and only 1 is left." };
+    const lane = { what: "Nothing is built in the lane devin.", why: "No runner is left for it until devin is unpaused." };
+    const said = (c: { what: string; why: string }) => `${c.what} ${c.why}`;
+    const jessie = { id: 2, name: "jessie" };
+    const devin = { id: 3, name: "devin" };
+
+    const seq = () => lastEvent(w).seq;
+    expect(await put(w, "jessie", { body: { paused: true } })).toEqual({ status: 200, body: { seq: seq(), consequences: [said(last), said(doctor)] } });
+    expect(await day()).toEqual({ pauses: { consequences: [last, doctor], runners: [jessie], waiting: null }, waiting: [undefined, 0, undefined] });
+
+    expect(await put(w, "devin", { body: { paused: true } })).toEqual({
+      status: 200, body: { seq: seq(), consequences: [said(last), said(lane), said(doctor), "1 ticket waits on devin."] },
+    });
+    expect(await day()).toEqual({
+      pauses: { consequences: [last, lane, doctor], runners: [jessie, devin], waiting: "1 ticket waits on devin." }, waiting: [undefined, 0, 1],
+    });
+
+    expect(await put(w, "jessie", { body: { paused: false } })).toEqual({ status: 200, body: { seq: seq(), consequences: [said(lane)] } });
+    expect(await day()).toEqual({ pauses: { consequences: [lane], runners: [devin], waiting: "1 ticket waits on devin." }, waiting: [undefined, undefined, 1] });
+
+    expect(await put(w, "devin", { body: { paused: false } })).toEqual({ status: 200, body: { seq: seq() } });
+    expect(await day()).toEqual({ pauses: null, waiting: [undefined, undefined, undefined] });
   });
 });
 
@@ -827,6 +873,51 @@ describe("reads", () => {
     expect(await on()).toBe("runner:none-online");
   });
 
+  test("a job that only paused runners may take waits on runner:paused, naming them, seen or not; halted, on owner:resume (T302)", async () => {
+    const w = await new World().start(0);
+    w.clock.t = NOW;
+    for (const [name, digit] of [["mac", "a"], ["devin", "b"]] as const) {
+      expect((await call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64) } })).status).toBe(200);
+    }
+    const [mac, devin] = [1, 2];
+    const t = await w.create();
+    await w.approve(t);
+    const pause = async (name: string, paused: boolean) => expect((await call(w, "PUT", `/runners/${name}`, { body: { paused } })).status).toBe(200);
+    const waiting = async () => {
+      const one = (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+      const listed = (await call(w, "GET", "/tickets")).body.tickets.find((x: any) => x.id === t).waiting;
+      const day = (await call(w, "GET", "/day")).body.tickets.find((x: any) => x.id === t).waiting;
+      expect([listed, day]).toEqual([one, one]);
+      return one;
+    };
+    w.factory.seen(mac);
+    w.factory.seen(devin);
+    await pause("mac", true);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+    await pause("devin", true);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac, devin" });
+    w.clock.advance(120_000);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac, devin" });
+
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(await waiting()).toEqual({ on: "owner:resume", detail: w.state.factory.halt_reason });
+    expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
+
+    await pause("mac", false);
+    expect(await waiting()).toEqual({ on: "runner:none-online", detail: null });
+
+    // mac builds, then is paused again: it may not review its own change, so the review waits on devin alone.
+    await w.lease(t, mac);
+    await w.push(t);
+    await w.ciPass(t);
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "review", state: "queued" });
+    w.factory.seen(mac);
+    await pause("mac", true);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "devin" });
+    await pause("devin", false);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+  });
+
   test("a review waits for the reviewer outside alone; with Claude's job made after it, for that job (T206)", async () => {
     const w = await world();
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
@@ -924,6 +1015,30 @@ describe("reads", () => {
   test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
     const w = await world();
     expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP, checking: 0, building: 0 });
+  });
+
+  // T304: what the settings page shows. Ten different numbers, so that no figure is read for another.
+  test("the factory's read has the limits it runs with: the config's eight, and the code's instinct wait and proposals a day", async () => {
+    const config = {
+      ...ENV.config,
+      limits: { build: { wall_s: 1001 }, review: { wall_s: 1002 }, diff: { max_files: 3, max_bytes: 4004 } },
+      budgets: { max_work: 5, max_env: 6 },
+      timers: { ...ENV.config.timers, stuck_s: 1007, no_runner_s: 1008 },
+    };
+    expect([OUTSIDE_WAIT_MS, CAP]).toEqual([1_200_000, 3]);
+    expect(limitsOf(config)).toEqual({
+      build_s: 1001, review_s: 1002, max_files: 3, max_bytes: 4004, max_work: 5, max_env: 6,
+      stuck_s: 1007, no_runner_s: 1008, outside_s: 1200, proposals_a_day: 3,
+    });
+    const w = await world();
+    const { limits } = (await call(w, "GET", "/factory")).body;
+    expect(limits).toEqual(limitsOf(ENV.config));
+    const c = ENV.config;
+    expect(limits).toEqual({
+      build_s: c.limits.build.wall_s, review_s: c.limits.review.wall_s, max_files: c.limits.diff.max_files, max_bytes: c.limits.diff.max_bytes,
+      max_work: c.budgets.max_work, max_env: c.budgets.max_env, stuck_s: c.timers.stuck_s, no_runner_s: c.timers.no_runner_s,
+      outside_s: OUTSIDE_WAIT_MS / 1000, proposals_a_day: CAP,
+    });
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {

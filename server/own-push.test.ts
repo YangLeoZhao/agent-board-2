@@ -1,0 +1,264 @@
+// T300: the runner that was reviewing when a branch moved is given no review of the new head. Runner 1's change is
+// in review at runner 2, through the runner's door (RunnerApi) of a factory with fake ports (World).
+import { describe, expect, test, vi } from "vitest";
+import { fp, sha } from "../core/test/fixture.ts";
+import { RUNNER_PROTOCOL, type Observation, type ReviewResult, type TicketId } from "../core/types.ts";
+import { parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
+import { Factory } from "./do.ts";
+import { faultAction } from "./faults.ts";
+import { prObserved } from "./observer.ts";
+import { LEASE_WAIT_MS, RunnerApi } from "./runner-api.ts";
+import { rebuild } from "./store.ts";
+import { SCHEMA, dump, memory } from "./test/harness.ts";
+import { ENV, World, credential, credentialHash, gate } from "./test/world.ts";
+
+const MIN = 60_000;
+
+async function post(api: RunnerApi, path: string, body: unknown, runner: number) {
+  const res = await api.handle(new Request(`http://factory${path}`, { method: "POST", headers: { authorization: `Bearer ${credential(runner)}` }, body: JSON.stringify(body) }));
+  return { status: res.status, body: res.status === 204 ? null : await res.json() };
+}
+
+class Story {
+  readonly w: World;
+  readonly api: RunnerApi;
+  readonly t: TicketId;
+  readonly pr: number;
+
+  private constructor(w: World, t: TicketId) {
+    this.w = w;
+    this.api = new RunnerApi(w.factory);
+    this.t = t;
+    this.pr = 50 + t;
+  }
+
+  // Runners 1 to `runners`; runner 1 builds only when `buildOnly`. Runner 1's build is pushed, CI passes, and with
+  // `reviewer` its review is leased to that runner.
+  static async start(runners = 3, reviewer: number | null = 2, buildOnly = false): Promise<Story> {
+    const w = new World();
+    await w.factory.start();
+    for (let i = 1; i <= runners; i++) {
+      await w.send("RunnerRegistered", { name: `r${i}`, token_hash: credentialHash(i), ...(i === 1 && buildOnly ? { can: ["build:factory"] } : {}) });
+    }
+    await w.send("MainObserved", w.github.main, "github");
+    const s = new Story(w, await w.create());
+    await w.approve(s.t);
+    const b = await s.lease(1);
+    w.github.prs.set(s.pr, { ...w.sync(s.t), pr_number: s.pr, head_ref: w.ticket(s.t).branch!, head_sha: sha("h1"), diff_fp: fp("h1"), behind_by: 0 });
+    expect(await s.report(b.job, b.token, { pushed: sha("h1"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
+    await w.ciPass(s.t);
+    expect(w.ticket(s.t)).toMatchObject({ phase: "review", head_sha: sha("h1"), built_by: 1 });
+    if (reviewer !== null) await s.lease(reviewer);
+    return s;
+  }
+
+  async lease(runner: number) {
+    const r = await post(this.api, "/runner/lease", { limited: false, config_hash: this.w.factory.config_hash, protocol: RUNNER_PROTOCOL }, runner);
+    expect(r.status).toBe(200);
+    return parseLeaseGrant(r.body, ENV.config);
+  }
+
+  // A lease request answered 204 once its wait is over.
+  async refused(runner: number): Promise<void> {
+    const { w } = this;
+    const until = w.clock.now() + LEASE_WAIT_MS;
+    const alarms = w.alarms.length;
+    const reply = post(this.api, "/runner/lease", { limited: false, config_hash: w.factory.config_hash, protocol: RUNNER_PROTOCOL }, runner);
+    await vi.waitFor(() => expect(w.alarms.length).toBeGreaterThan(alarms));
+    w.clock.t = until;
+    await w.alarm();
+    expect((await reply).status).toBe(204);
+  }
+
+  async report(job: number, token: number, result: unknown, runner: number) {
+    const r = await post(this.api, "/runner/report", { job, token, result }, runner);
+    expect(r.status).toBe(200);
+    return parseReportReply(r.body);
+  }
+
+  // The review's live job and its lease.
+  get job() {
+    return this.w.state.jobs[this.w.ticket(this.t).job_id!]!;
+  }
+
+  // Somebody pushes `head` to the PR: GitHub shows it; the factory has not read it.
+  push(head = sha("h2")): Observation {
+    const o = { ...this.w.github.pr(this.pr), head_sha: head, diff_fp: fp(head), ci: { sha: head, state: "pending" as const, runs: [] } };
+    this.w.github.prs.set(this.pr, o);
+    return o;
+  }
+
+  // A sweep's reading of the PR.
+  async sweep(): Promise<void> {
+    this.w.factory.readNow([this.t]);
+    await this.w.alarm();
+  }
+
+  // The reviewer's result, of the head its lease named.
+  result(kind: "failed" | "approve" | "changes"): ReviewResult {
+    const j = this.job;
+    if (kind === "changes") this.w.github.diffs.set(`${this.w.state.factory.main_sha}..${j.head_at_lease}`, [{ path: "src/a.ts", lines: [1] }]);
+    return {
+      sha: j.head_at_lease!, verdict: kind === "failed" ? null : kind, findings: kind === "changes" ? [{ path: "src/a.ts", line: 1, text: "x" }] : [],
+      failed_step: kind === "failed" ? "model" : null, note: null, usage: null, leak: false,
+    };
+  }
+
+  async reviewed(kind: "failed" | "approve" | "changes", runner = 2) {
+    const j = this.job;
+    expect(j).toMatchObject({ kind: "review", state: "leased", runner_id: runner });
+    return this.report(j.id, j.token!, this.result(kind), runner);
+  }
+
+  readings(head: string) {
+    return this.w.events("PrObserved").filter((e) => e.payload.head_sha === head);
+  }
+
+  // The tables the log rebuilds to.
+  async rebuilt(): Promise<string> {
+    const fresh = memory();
+    await new Factory(fresh, { schema: SCHEMA, env: ENV, github: this.w.github, alerts: this.w.alerts, clock: this.w.clock, config_hash: this.w.factory.config_hash }, () => Promise.resolve()).start();
+    rebuild(this.w.db, fresh, ENV);
+    return dump(fresh);
+  }
+}
+
+// The new head is runner 2's: it is refused the review of it, and runner 3 takes it.
+async function givenToThree(s: Story): Promise<void> {
+  expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 2, rev_yes: [] });
+  await s.w.ciPass(s.t);
+  expect(s.w.ticket(s.t)).toMatchObject({ phase: "review", rev_yes: [] });
+  await s.refused(2);
+  const g = await s.lease(3);
+  expect(g).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+}
+
+const KINDS = ["failed", "approve", "changes"] as const;
+
+describe("the head moved while runner 2 reviewed (T300)", () => {
+  test.each(KINDS)("nobody has read it; runner 2's report (%s) reads it first, naming runner 2", async (kind) => {
+    const s = await Story.start();
+    s.push();
+    expect(await s.reviewed(kind)).toEqual({ accepted: true });
+    const [reading, report] = s.w.events().slice(-2);
+    expect(reading).toMatchObject({ kind: "PrObserved", actor: "github", ticket_id: s.t, payload: { head_sha: sha("h2"), reviewer: 2 } });
+    expect(reading!.actions).toContain("OtherPush");
+    expect(report).toMatchObject({ kind: "JobReported", actor: "runner:2" });
+    expect(s.w.ticket(s.t).slot).toBe(false);
+    await givenToThree(s);
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test.each(KINDS)("a sweep read it first, then runner 2's report (%s): the same end, and no second reading", async (kind) => {
+    const s = await Story.start();
+    s.push();
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    expect(await s.reviewed(kind)).toEqual({ accepted: true });
+    expect(s.w.events().at(-1)!.kind).toBe("JobReported");
+    expect(s.readings(sha("h2"))).toHaveLength(1);
+    await givenToThree(s);
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test("the head did not move: the report is the only new event, and runner 2 may review again", async () => {
+    const s = await Story.start();
+    const events = s.w.events().length;
+    const reads = s.w.github.count("observePr");
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    expect(s.w.github.count("observePr")).toBe(reads + 1);
+    expect(s.w.events().slice(events).map((e) => e.kind)).toEqual(["JobReported"]);
+    expect(s.w.ticket(s.t)).toMatchObject({ phase: "build", head_sha: sha("h1"), built_by: 1 });
+    const b = await s.lease(1);
+    s.w.github.prs.set(s.pr, { ...s.w.github.pr(s.pr), head_sha: sha("h3"), diff_fp: fp("h3"), ci: { sha: sha("h3"), state: "pending", runs: [] } });
+    expect(await s.report(b.job, b.token, { pushed: sha("h3"), pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
+    await s.w.ciPass(s.t);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h3") });
+  });
+
+  test("GitHub cannot be read: the report is taken", async () => {
+    const s = await Story.start();
+    s.push();
+    s.w.github.failures.observePr = 1;
+    const events = s.w.events().length;
+    expect(await s.reviewed("approve")).toEqual({ accepted: true });
+    expect(s.w.events().slice(events).map((e) => [e.kind, e.actions])).toEqual([["JobReported", ["Deliver", "ReviewApprove", "SlotGrant"]]]);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h1"), rev_yes: ["claude"] });
+  });
+
+  test("a reading overtaken by a newer one while it was out is dropped: the head does not go back", async () => {
+    const s = await Story.start();
+    s.push(); // GitHub's answer to the report's reading, once it comes
+    const held = gate();
+    s.w.github.gates.observePr = held.promise;
+    const reads = s.w.github.count("observePr");
+    const answer = s.reviewed("approve");
+    await vi.waitFor(() => expect(s.w.github.count("observePr")).toBe(reads + 1));
+    // Meanwhile a newer push is read (a webhook's reading, say).
+    const h3 = sha("h3");
+    await s.w.send("PrObserved", { ...s.w.github.pr(s.pr), head_sha: h3, diff_fp: fp(h3), ci: { sha: h3, state: "pending", runs: [] } }, "github");
+    expect(s.w.ticket(s.t).head_sha).toBe(h3);
+    held.open();
+    expect(await answer).toEqual({ accepted: true });
+    expect(s.readings(sha("h2"))).toEqual([]);
+    expect(s.w.events().at(-1)!.kind).toBe("JobReported");
+    expect(s.w.ticket(s.t).head_sha).toBe(h3);
+  });
+
+  test("prObserved: the ticket's own head names nobody, another head the runner reviewing", async () => {
+    const s = await Story.start();
+    const own = s.w.github.pr(s.pr);
+    expect(prObserved(s.w.db, s.w.ticket(s.t), own)).toBe(own);
+    const other = s.push();
+    expect(prObserved(s.w.db, s.w.ticket(s.t), other)).toEqual({ ...other, reviewer: 2 });
+  });
+
+  test("a push with nobody reviewing names nobody, and runner 2 may take the review", async () => {
+    const s = await Story.start(3, null);
+    expect(s.job).toMatchObject({ kind: "review", state: "queued", runner_id: null });
+    s.push();
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([undefined]);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: null });
+    await s.w.ciPass(s.t);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+  });
+
+  test("runner 2 is the only reviewer: the review waits, and no-runner names builder 2", async () => {
+    const s = await Story.start(2, 2, true);
+    s.push();
+    expect(await s.reviewed("approve")).toEqual({ accepted: true });
+    expect(s.w.ticket(s.t).built_by).toBe(2);
+    await s.w.ciPass(s.t);
+    const job = s.job.id;
+    for (let m = 0; m < 30; m++) {
+      s.w.clock.advance(MIN);
+      s.w.factory.seen(2);
+      await s.w.alarm();
+    }
+    expect(s.w.state.jobs[job]).toMatchObject({ state: "queued", runner_id: null });
+    const raised = s.w.events("FaultRaised").filter((e) => e.payload.class === "no-runner");
+    expect(raised.map((e) => e.payload)).toEqual([{ class: "no-runner", subject: "review", detail: { job, needs: "review", builder: 2 } }]);
+    const f = Object.values(s.w.state.faults).find((x) => x.class === "no-runner" && x.resolved_seq === null)!;
+    expect(faultAction(f)).toBe(
+      `Runner R2 built the change that job J${job} reviews, or was reviewing it when somebody pushed, and a runner never reviews what may be its own: ` +
+      "it is the only reviewer seen, so the review waits. Start another runner that holds `review`.",
+    );
+  });
+
+  test("a log of the same story written before this change rebuilds to what it said: nobody's head, reviewed by runner 2", async () => {
+    const s = await Story.start();
+    const o = s.push();
+    // Then a reading named nobody, and a report read no PR.
+    await s.w.send("PrObserved", o, "github");
+    const j = s.job;
+    await s.w.send("JobReported", { job: j.id, token: j.token!, runner: 2, result: s.result("approve"), observation: null, diff: null }, "runner:2");
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: null });
+    await s.w.ciPass(s.t);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+    expect(s.w.events("PrObserved").every((e) => !("reviewer" in e.payload))).toBe(true);
+    const rebuilt = await s.rebuilt();
+    expect(rebuilt).toBe(dump(s.w.db));
+    expect(s.job).toMatchObject({ state: "leased", runner_id: 2 });
+  });
+});

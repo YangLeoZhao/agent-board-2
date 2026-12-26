@@ -98,6 +98,9 @@ describe("each command sends its request", () => {
     [["door", "close"], "POST", "/factory/door", { open: false }],
     [["seats", "claude,instinct"], "POST", "/factory/seats", { seats: ["claude", "instinct"] }],
     [["seats", " claude "], "POST", "/factory/seats", { seats: ["claude"] }],
+    [["pause", "devin"], "PUT", "/runners/devin", { paused: true }],
+    [["unpause", "2"], "PUT", "/runners/2", { paused: false }],
+    [["pause", "the mac/2"], "PUT", "/runners/the%20mac%2F2", { paused: true }],
     [["runner-disable", "2"], "DELETE", "/runners/2", undefined],
   ])("%j", async (args, method, path, body) => {
     const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
@@ -247,6 +250,13 @@ describe("the answer", () => {
     expect(await run(["stop", "3"])).toMatchObject({ code: 1, out: '{"seq":1}\n', err: "" });
   });
 
+  test.each(["pause", "unpause"])("a refused %s sends one request, prints the answer, and exits 1", async (command) => {
+    status = 409;
+    answer = JSON.stringify({ seq: 1, rejected: "not-enabled", why: "already" });
+    expect(await run([command, "devin"])).toMatchObject({ code: 1, out: `${answer}\n`, err: "" });
+    expect(seen).toHaveLength(1);
+  });
+
   test("a server failure exits 1 and says how to send it again", async () => {
     status = 503;
     const r = await run(["resume"], { FACTORY_KEY: "k-503" });
@@ -298,6 +308,9 @@ describe("the answer", () => {
     ["a door neither opened nor closed", ["door", "ajar"], {}],
     ["seats with no name", ["seats"], {}],
     ["seats with two arguments", ["seats", "claude", "instinct"], {}],
+    ["pause with no runner", ["pause"], {}],
+    ["pause with two arguments", ["pause", "devin", "2"], {}],
+    ["unpause with a time option", ["unpause", "devin", "--at", "10:00"], {}],
     ["no URL", ["resume"], { FACTORY_URL: undefined }],
     ["no token file", ["resume"], { FACTORY_TOKEN_FILE: undefined }],
   ] as [string, string[], Record<string, string | undefined>][])("%s prints the usage and exits 2", async (_, args, env) => {

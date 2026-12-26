@@ -8,21 +8,24 @@
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
+import { CAP } from "../core/door.ts";
 import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
-import type { Actor, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
+import type { Actor, Config, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
 import { accessOwner, bearer, sameText, sha256Hex, type AccessConfig } from "./auth.ts";
 import { dayJobs, dayRunners, mergesByHour, type DayEvent, type DayJob, type DayRunner } from "./day.ts";
 import { diagnoseTicket } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { doorNow } from "./door-api.ts";
 import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
-import { faultAction } from "./faults.ts";
+import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { pausedFor, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
+import { RECOVERY } from "./recovery.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -125,6 +128,11 @@ function answer(db: Sql, seq: Seq): Response {
   if (event.kind === "RunnerRegistered") {
     return json(200, { seq, runner: db.exec("SELECT id FROM runners WHERE name = ?", [event.payload.name])[0]!.id });
   }
+  // A pause, or an unpause, says what the pauses leave with no runner, as it is now (server/pause.ts, T301).
+  if (event.kind === "PauseSet") {
+    const consequences = pauseTells(readWaits(db), event.payload.runner);
+    return json(200, consequences.length === 0 ? { seq } : { seq, consequences });
+  }
   return json(200, { seq });
 }
 
@@ -182,11 +190,14 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 
 // ------------------------------------------------------------------ reads
 
-function seenRunners(db: Sql, now: Ts): RunnerRow[] {
-  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1 AND last_seen_at > ?", [now - ONLINE_MS]));
+// Every enabled runner.
+function enabledRunners(db: Sql): readonly RunnerRow[] {
+  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
 }
 
-function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly RunnerRow[]) {
+// A queued job that only paused runners may take waits on them, seen or not (T302); `waitingOn` is told of the
+// runners seen within ONLINE_MS only.
+function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: readonly RunnerRow[], now: Ts) {
   // `job_id` is the oldest live job: when it is an outside seat's and a seat of the factory's own is open too,
   // `waitingOn` is given that seat's job (T206).
   let job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
@@ -194,7 +205,10 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly Runner
   if (job !== null && job.seat !== null && OUTSIDE.includes(job.seat) && own !== undefined) {
     job = Object.values(byId<JobRow>(db, "jobs", "ticket_id = ? AND COALESCE(seat, 'build') = ? AND state IN ('queued', 'leased')", [t.id, own]))[0] ?? job;
   }
+  const seen = enabled.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
+  const paused = w.on.startsWith("runner:") ? pausedFor(job!, t, enabled) : [];
+  if (paused.length > 0) return { ...t, waiting: { on: "runner:paused", detail: paused.map((r) => r.name).join(", ") } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
   const unverified = t.phase === "owner" && db.exec(
     "SELECT 1 FROM faults WHERE class = 'wait-owner' AND subject = ? AND resolved_seq IS NULL AND json_extract(detail, '$.reason') = 'diff-unverified'",
@@ -288,11 +302,13 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
 // The same events give the merges in each of the window's 24 hours. And the open tickets (openTickets). The same
 // runners give the outside reviewers, every key with `check` or a `review:<seat>` by id; and the review jobs of the last
 // 24 hours with their answers (server/outside.ts dayReviews), through the index `review_jobs`, each job's event by key.
+// When some runner is paused, what the pauses leave (server/pause.ts) and the tickets that wait on each paused runner,
+// from the open faults and the queued jobs and their tickets; with none paused, nothing more is read.
 function dayNow(
   db: Sql, now: Ts, limits: { build: { wall_s: number }; review: { wall_s: number } },
 ): {
-  window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: DayRunner[]; merges_by_hour: number[]; tickets: OpenTicket[];
-  reviewers: Reviewer[]; reviews: DayReview[];
+  window: { from: Ts; to: Ts }; jobs: DayJob[]; runners: (DayRunner & { tickets_waiting?: number })[]; merges_by_hour: number[];
+  tickets: OpenTicket[]; reviewers: Reviewer[]; reviews: DayReview[]; pauses: Pauses | null;
 } {
   const from = now - WINDOW_MS;
   const { ids, first } = inWindow(db, from);
@@ -320,11 +336,15 @@ function dayNow(
   ).map((e) => [e.name as string, e.ts as Ts]));
   const runners = Object.values(byId<RunnerRow>(db, "runners"));
   const window = { from, to: now };
+  const waits = runners.some((r) => r.paused_since !== null) ? readWaits(db) : null;
+  const cards = dayRunners(runners, registered, jobs, window, ONLINE_MS)
+    .map((r) => (waits === null || r.paused_since === null ? r : { ...r, tickets_waiting: ticketsWaiting(waits, [r.id]) }));
   return {
-    window, jobs, runners: dayRunners(runners, registered, jobs, window, ONLINE_MS), merges_by_hour: mergesByHour(events, from),
+    window, jobs, runners: cards, merges_by_hour: mergesByHour(events, from),
     tickets: openTickets(db, now),
     reviewers: runners.filter((r) => r.can.some((c) => c === "check" || c.startsWith("review:"))).map(({ id, name, enabled, asked_at }) => ({ id, name, enabled, asked_at })),
     reviews: dayReviews(db, now),
+    pauses: waits === null ? null : pausesLeave(waits),
   };
 }
 
@@ -336,10 +356,10 @@ type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting
 // name, `waiting` as GET /tickets gives it, `pr` its pull request's number or null.
 function openTickets(db: Sql, now: Ts): OpenTicket[] {
   const fr = factoryRow(db);
-  const seen = seenRunners(db, now);
+  const enabled = enabledRunners(db);
   const open = "id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged')";
   return Object.values(byId<TicketRow>(db, "tickets", open)).map((t) => {
-    const { id, title, phase, waiting } = withWaiting(db, t, fr, seen);
+    const { id, title, phase, waiting } = withWaiting(db, t, fr, enabled, now);
     return { id, title, phase, waiting, pr: t.pr_number };
   });
 }
@@ -363,6 +383,23 @@ function faultsSince(db: Sql, first: Seq | null): MetricsFault[] {
   return faults.map((f) => ({ class: f.class, raised_at: at(f.raised_seq)!, acked_at: at(f.acked_seq), resolved_at: at(f.resolved_seq) }));
 }
 
+// The limits the factory runs with, for the settings page: the config's, and two of the code's, the wait before the
+// instinct alarm (server/faults.ts) and the doctor's proposals a day (core/door.ts). Times are in seconds.
+export function limitsOf(config: Config) {
+  return {
+    build_s: config.limits.build.wall_s,
+    review_s: config.limits.review.wall_s,
+    max_files: config.limits.diff.max_files,
+    max_bytes: config.limits.diff.max_bytes,
+    max_work: config.budgets.max_work,
+    max_env: config.budgets.max_env,
+    stuck_s: config.timers.stuck_s,
+    no_runner_s: config.timers.no_runner_s,
+    outside_s: OUTSIDE_WAIT_MS / 1000,
+    proposals_a_day: CAP,
+  };
+}
+
 function read(f: Factory, path: string, query: URLSearchParams): Response {
   const { db } = f.x;
   const now = f.x.clock.now();
@@ -370,12 +407,12 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   const id = idOf(idText);
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
-    const seen = seenRunners(db, now);
+    const enabled = enabledRunners(db);
     // An archived ticket is left out of the list, and so is a merged one but the latest few by merge order (`phase_seq`);
     // each is still read by its id. Both branches walk their partial covering indexes (`listed` and `recent_merged`).
     const listed = `id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged'
       UNION ALL SELECT id FROM (SELECT id FROM tickets WHERE archived = 0 AND phase = 'merged' ORDER BY phase_seq DESC LIMIT ${RECENT_MERGED}))`;
-    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
+    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, enabled, now)) });
   }
   if (top === "tickets" && id !== null && more === "diagnose" && extra === undefined) {
     const diag = diagnoseTicket(db, id, now);
@@ -386,13 +423,13 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     if (t === undefined) return json(404, { error: "no such ticket" });
     const page = query.get("events") ?? String(EVENTS_PAGE);
     if (!/^[1-9][0-9]*$/.test(page) || Number(page) > EVENTS_PAGE) return json(400, { error: `events: 1 to ${EVENTS_PAGE}` });
-    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), ...latestTicketEvents(db, id, Number(page)) });
+    return json(200, { ticket: withWaiting(db, t, factoryRow(db), enabledRunners(db), now), ...latestTicketEvents(db, id, Number(page)) });
   }
   if (top === "jobs" && id !== null && more === undefined) {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks.
+  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks; the limits.
   if (path === "/factory") {
     const exp = f.exportStatus();
     const runners = Object.values(byId<RunnerRow>(db, "runners")).map((r) => ({
@@ -413,6 +450,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       runners,
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
+      limits: limitsOf(f.x.env.config),
       ...(exp === null ? {} : { export: exp }),
     });
   }
@@ -432,6 +470,16 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     return json(200, { events: events(db, "seq > ?", [Number(after)]) });
   }
   return json(404, { error: "no such read" });
+}
+
+// ------------------------------------------------------------------ the way back
+
+// GET /factory/recovery ?seq=: what runs, the database's migration, and what stands against going back (server/recovery.ts).
+// The only path that answers on a database newer than the code: it reads only what it names.
+function recovery(f: Factory, query: URLSearchParams): Response {
+  const seq = query.get("seq");
+  if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
+  return json(200, f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
 }
 
 // ------------------------------------------------------------------ a fresh start
@@ -493,6 +541,7 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
+  if (req.method === "GET" && url.pathname === RECOVERY) return recovery(f, url.searchParams);
   if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
     const refused = keyAndJson(req);
     if (refused !== null) return refused;

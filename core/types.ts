@@ -75,10 +75,10 @@ export const FAULT_CLASSES = [
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
-// §3.2, the codes `waitingOn` returns.
+// §3.2, the codes `waitingOn` returns; `runner:paused` the reads give, not `waitingOn` (T302).
 export const WAITING_ON = [
   "nothing", "owner:approve", "owner:github-review", "owner:resume",
-  "runner:none-online", "runner:model-limit", "runner:busy", "job:running",
+  "runner:none-online", "runner:model-limit", "runner:busy", "runner:paused", "job:running",
   "ci", "baseline-probe", "merge-slot", "github:merge", "reviewer:outside",
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
@@ -226,7 +226,9 @@ export interface TicketRow {
   pinned: boolean;
   merge_sha: Sha | null;
   merge_rec: MergeRec | null;
-  built_by: RunnerId | null; // the runner whose build pushed the head; no review of the seat claude is leased to it (T280)
+  // The runner whose build pushed the head, or, for a push from outside, the runner a reading names as holding the
+  // review of the seat claude when it was seen (PrObserved's `reviewer`, T300); no review of the seat claude is leased to it (T280)
+  built_by: RunnerId | null;
 }
 
 // A checker's answer to a proposal: four questions, each yes or no. Any "no" is a veto.
@@ -490,7 +492,9 @@ export interface EventPayloads {
   FaultResolved: { fault: FaultId };
   FixStep: { proposal: ProposalId }; // the one step the door owes this proposal now
   // from GitHub, by observation (§3.8)
-  PrObserved: Observation;
+  // `reviewer`: there only with a head that is not the ticket's, the runner that held the review of the seat claude
+  // when it was read (server/observer.ts prObserved). The push may be its own, so the head is taken for that runner's (T300).
+  PrObserved: Observation & { reviewer?: RunnerId };
   MainObserved: { main_sha: Sha; ci: ObservedCiState };
   // answers to effects (server/effects.ts)
   BranchAnswered: { ticket: TicketId; outcome: BranchOutcome; sha: Sha | null; observation: Observation };
