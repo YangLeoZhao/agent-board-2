@@ -321,7 +321,11 @@ describe("PUT /runners/:id-or-name", () => {
       w.clock.advance(1_000);
       const result = await put(w, target, { body: { paused } });
       const e = lastEvent(w);
-      expect(result).toEqual({ status: 200, body: { seq: e.seq } });
+      const consequences = [
+        "The factory stands still. No reviewer is left: no change that still needs a review can merge until r1 is unpaused.",
+        "Nothing is built in the lane factory. No runner is left for it until r1 is unpaused.",
+      ];
+      expect(result).toEqual({ status: 200, body: paused ? { seq: e.seq, consequences } : { seq: e.seq } });
       expect(e).toMatchObject({ kind: "PauseSet", actor: "owner:cli", payload: { runner: 1, paused } });
       for (const path of ["/factory", "/day"]) {
         const read = await call(w, "GET", path);
@@ -382,7 +386,10 @@ describe("PUT /runners/:id-or-name", () => {
     expect((await register(w, "mac-2", "a")).status).toBe(200);
     const c = { key: "pause", body: { paused: true } };
     const first = await put(w, "1", c);
-    expect(first).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(first).toEqual({ status: 200, body: {
+      seq: lastEvent(w).seq,
+      consequences: ["Every change mac-2 builds will wait. mac-2 is now the only reviewer and cannot review its own builds."],
+    } });
     const events = w.events().length;
     expect(await put(w, "1", c)).toEqual(first);
     expect(await put(w, "r1", c)).toEqual(first);
@@ -391,6 +398,44 @@ describe("PUT /runners/:id-or-name", () => {
     expect(w.events()).toHaveLength(events);
     expect(w.state.runners[1]!.paused_since).toBe(lastEvent(w).ts);
     expect(w.state.runners[2]!.paused_since).toBeNull();
+  });
+
+  test("a pause and an unpause say what the pauses leave with no runner, and GET /day says it while it holds (T301)", async () => {
+    const w = await world();
+    expect((await register(w, "jessie", "a")).status).toBe(200);
+    expect((await register(w, "devin", "b", ["build:devin"])).status).toBe(200);
+    expect((await call(w, "POST", "/factory/door", { body: { open: true } })).status).toBe(200);
+    const t = await call(w, "POST", "/tickets", { body: { title: "A", body: "b", lane: "devin" } });
+    await w.approve(t.body.ticket);
+    const day = async () => {
+      const b = (await call(w, "GET", "/day")).body;
+      return { pauses: b.pauses, waiting: b.runners.map((r: { tickets_waiting?: number }) => r.tickets_waiting) };
+    };
+    expect(await day()).toEqual({ pauses: null, waiting: [undefined, undefined, undefined] });
+
+    const last = { what: "Every change r1 builds will wait.", why: "r1 is now the only reviewer and cannot review its own builds." };
+    const doctor = { what: "The doctor's fixes will be dropped.", why: "Each needs 2 runners to check it within 2 hours, and only 1 is left." };
+    const lane = { what: "Nothing is built in the lane devin.", why: "No runner is left for it until devin is unpaused." };
+    const said = (c: { what: string; why: string }) => `${c.what} ${c.why}`;
+    const jessie = { id: 2, name: "jessie" };
+    const devin = { id: 3, name: "devin" };
+
+    const seq = () => lastEvent(w).seq;
+    expect(await put(w, "jessie", { body: { paused: true } })).toEqual({ status: 200, body: { seq: seq(), consequences: [said(last), said(doctor)] } });
+    expect(await day()).toEqual({ pauses: { consequences: [last, doctor], runners: [jessie], waiting: null }, waiting: [undefined, 0, undefined] });
+
+    expect(await put(w, "devin", { body: { paused: true } })).toEqual({
+      status: 200, body: { seq: seq(), consequences: [said(last), said(lane), said(doctor), "1 ticket waits on devin."] },
+    });
+    expect(await day()).toEqual({
+      pauses: { consequences: [last, lane, doctor], runners: [jessie, devin], waiting: "1 ticket waits on devin." }, waiting: [undefined, 0, 1],
+    });
+
+    expect(await put(w, "jessie", { body: { paused: false } })).toEqual({ status: 200, body: { seq: seq(), consequences: [said(lane)] } });
+    expect(await day()).toEqual({ pauses: { consequences: [lane], runners: [devin], waiting: "1 ticket waits on devin." }, waiting: [undefined, undefined, 1] });
+
+    expect(await put(w, "devin", { body: { paused: false } })).toEqual({ status: 200, body: { seq: seq() } });
+    expect(await day()).toEqual({ pauses: null, waiting: [undefined, undefined, undefined] });
   });
 });
 

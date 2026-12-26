@@ -1,0 +1,207 @@
+// What the owner's pauses leave with no runner (T301), on hand-made rows: each sentence in and out of its case,
+// the runners that are not left, and the tickets that wait on a paused runner.
+import { describe, expect, test } from "vitest";
+import type { FaultRow, JobRow, RunnerRow, TicketRow } from "../core/types.ts";
+import { pausedFor, pausesLeave, pauseTells, ticketsWaiting, type Waits } from "./pause.ts";
+
+const runner = (id: number, name: string, x: Partial<RunnerRow> = {}): RunnerRow =>
+  ({ id, name, enabled: true, paused_since: null, can: ["build:factory", "review"], ...x }) as RunnerRow;
+const paused = (id: number, name: string, x: Partial<RunnerRow> = {}) => runner(id, name, { paused_since: 1000, ...x });
+const ticket = (id: number, x: Partial<TicketRow> = {}): TicketRow => ({ id, lane: "factory", built_by: null, ...x }) as TicketRow;
+const build = (id: number, ticket_id = id): JobRow => ({ id, ticket_id, kind: "build", seat: null, state: "queued" }) as JobRow;
+const review = (id: number, ticket_id = id): JobRow => ({ id, ticket_id, kind: "review", seat: "claude", state: "queued" }) as JobRow;
+const fault = (cls: "token-leak" | "builds-failing", runner: number, x: Partial<FaultRow> = {}): FaultRow =>
+  ({ id: runner, class: cls, subject: `R${runner}`, detail: { runner }, acked_seq: null, resolved_seq: null, ...x }) as FaultRow;
+
+interface Rows {
+  readonly runners: RunnerRow[];
+  readonly seats?: Waits["factory"]["seats"];
+  readonly door?: Waits["factory"]["door"];
+  readonly faults?: FaultRow[];
+  readonly jobs?: JobRow[];
+  readonly tickets?: TicketRow[];
+}
+const waits = (r: Rows): Waits => ({
+  factory: { seats: r.seats ?? ["claude"], door: r.door ?? "owner" }, runners: r.runners, faults: r.faults ?? [], jobs: r.jobs ?? [], tickets: r.tickets ?? [],
+});
+const whats = (r: Rows) => pausesLeave(waits(r))?.consequences.map((c) => c.what) ?? [];
+const tells = (r: Rows, id: number) => pauseTells(waits(r), id);
+
+const STILL = "The factory stands still.";
+const LAST = (name: string) => `Every change ${name} builds will wait.`;
+const LANE = (lane: string) => `Nothing is built in the lane ${lane}.`;
+const DOCTOR = "The doctor's fixes will be dropped.";
+const reviewer = { can: ["review"] };
+
+describe("no reviewer left", () => {
+  test("is told with the names of each paused reviewer, one, two and three", () => {
+    const why = (names: string) => `${STILL} No reviewer is left: no change that still needs a review can merge until ${names} is unpaused.`;
+    const one = [paused(1, "mac", reviewer), runner(2, "devin", { can: ["build:devin"] })];
+    expect(tells({ runners: one }, 1)).toEqual([why("mac")]);
+    expect(tells({ runners: [...one, paused(3, "jessie", reviewer)] }, 1)).toEqual([why("mac or jessie")]);
+    expect(tells({ runners: [...one, paused(3, "jessie", reviewer), paused(4, "kim", reviewer)] }, 1)).toEqual([why("mac, jessie or kim")]);
+  });
+
+  test("is not told while a reviewer is left, nor when the seat claude is not required", () => {
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)] })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer)], seats: ["instinct"] })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer)], seats: ["claude", "instinct"] })).toEqual([STILL]);
+  });
+
+  test("a disabled reviewer is not left, and one disabled is no paused reviewer to unpause", () => {
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", { ...reviewer, enabled: false })] })).toEqual([STILL]);
+    expect(whats({ runners: [paused(1, "mac", { ...reviewer, enabled: false })] })).toEqual([]);
+    expect(pausesLeave(waits({ runners: [paused(1, "mac", reviewer), paused(2, "jessie", { ...reviewer, enabled: false })] }))?.runners)
+      .toEqual([{ id: 1, name: "mac" }]);
+  });
+
+  test("a reviewer held by a token-leak or builds-failing fault is not left, nor helped by an unpause; one acknowledged is", () => {
+    const rows = (f: FaultRow): Rows => ({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)], faults: [f] });
+    expect(whats(rows(fault("token-leak", 2)))).toEqual([STILL]);
+    expect(whats(rows(fault("builds-failing", 2)))).toEqual([STILL]);
+    expect(whats(rows(fault("token-leak", 2, { acked_seq: 5 })))).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer)], faults: [fault("builds-failing", 1)] })).toEqual([]);
+  });
+});
+
+describe("the last reviewer", () => {
+  test("is told of while it builds, and the paused reviewers are the ones an unpause helps", () => {
+    const rows: Rows = { runners: [paused(1, "mac", reviewer), runner(2, "jessie")] };
+    expect(tells(rows, 1)).toEqual([`${LAST("jessie")} jessie is now the only reviewer and cannot review its own builds.`]);
+    expect(pausesLeave(waits(rows))).toEqual({
+      consequences: [{ what: LAST("jessie"), why: "jessie is now the only reviewer and cannot review its own builds." }],
+      runners: [{ id: 1, name: "mac" }], waiting: null,
+    });
+  });
+
+  test("is not told of when it builds nothing, when two are left, or with no paused reviewer, or the seat not required", () => {
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)] })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie"), runner(3, "kim")] })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", { can: ["build:factory"] }), runner(2, "jessie")] })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie")], seats: ["instinct"] })).toEqual([]);
+  });
+});
+
+describe("a lane with no runner left", () => {
+  test("is told with the names of each paused runner of the lane, one, two and three", () => {
+    const why = (names: string) => `${LANE("devin")} No runner is left for it until ${names} is unpaused.`;
+    const devin = { can: ["build:devin"] };
+    const base = [runner(1, "mac"), runner(2, "jessie")];
+    expect(tells({ runners: [...base, paused(3, "devin", devin)] }, 3)).toEqual([why("devin")]);
+    expect(tells({ runners: [...base, paused(3, "devin", devin), paused(4, "d2", devin)] }, 3)).toEqual([why("devin or d2")]);
+    expect(tells({ runners: [...base, paused(3, "devin", devin), paused(4, "d2", devin), paused(5, "d3", devin)] }, 3)).toEqual([why("devin, d2 or d3")]);
+  });
+
+  test("is not told while a runner of the lane is left, nor for a lane none paused may build", () => {
+    const devin = { can: ["build:devin"] };
+    expect(whats({ runners: [runner(1, "mac"), runner(2, "jessie"), paused(3, "devin", devin), runner(4, "d2", devin)] })).toEqual([]);
+    // No runner builds factory, and devin's only runner is disabled: neither lane is a pause's.
+    expect(whats({ runners: [runner(1, "mac", reviewer), runner(2, "jessie", reviewer), runner(3, "devin", { ...devin, enabled: false })] })).toEqual([]);
+    expect(whats({ runners: [runner(1, "mac", reviewer), runner(2, "jessie", reviewer), paused(3, "devin", { ...devin, enabled: false })] })).toEqual([]);
+  });
+
+  test("one held by a fault is not left; each lane is told in the order of its name", () => {
+    const runners = [runner(1, "mac", reviewer), runner(2, "jessie", reviewer), paused(3, "zed", { can: ["build:zed"] }), paused(4, "devin", { can: ["build:devin"] }), runner(5, "d2", { can: ["build:devin"] })];
+    expect(whats({ runners })).toEqual([LANE("zed")]);
+    expect(whats({ runners: runners.slice(0, 4) })).toEqual([LANE("devin"), LANE("zed")]);
+    expect(whats({ runners, faults: [fault("token-leak", 5)] })).toEqual([LANE("devin"), LANE("zed")]);
+  });
+});
+
+describe("the doctor's fixes", () => {
+  const why = (left: string) => `${DOCTOR} Each needs 2 runners to check it within 2 hours, and ${left} left.`;
+
+  test("are told of with an open door and two enabled reviewers, while fewer than two are left", () => {
+    expect(tells({ runners: [paused(1, "mac", reviewer), runner(2, "jessie")], door: "open" }, 1)).toEqual([
+      `${LAST("jessie")} jessie is now the only reviewer and cannot review its own builds.`, why("only 1 is"),
+    ]);
+    expect(tells({ runners: [paused(1, "mac", reviewer), paused(2, "jessie", reviewer)], door: "open" }, 1).at(-1)).toBe(why("none is"));
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)], door: "open", seats: ["instinct"] })).toEqual([DOCTOR]);
+  });
+
+  test("are not told of with the door shut, with one reviewer enabled, or one held by a fault, or with two left", () => {
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)], door: "owner" })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer)], door: "breaker" })).toEqual([]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", { ...reviewer, enabled: false })], door: "open" })).toEqual([STILL]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), paused(2, "jessie", reviewer)], door: "open", faults: [fault("token-leak", 2)] })).toEqual([STILL]);
+    expect(whats({ runners: [paused(1, "mac", reviewer), runner(2, "jessie", reviewer), runner(3, "kim", reviewer)], door: "open" })).toEqual([]);
+  });
+});
+
+describe("the tickets that wait on a paused runner", () => {
+  test("pausedFor: every enabled runner that may take the job, when each is paused; one free is enough for none", () => {
+    const mac = paused(1, "mac");
+    const jessie = paused(2, "jessie");
+    expect(pausedFor(build(1), ticket(1), [mac, jessie])).toEqual([mac, jessie]);
+    expect(pausedFor(build(1), ticket(1), [mac, runner(2, "jessie")])).toEqual([]);
+    expect(pausedFor(build(1), ticket(1), [mac, jessie, runner(3, "kim", { enabled: false })])).toEqual([mac, jessie]);
+    expect(pausedFor(build(1), ticket(1), [mac, runner(2, "devin", { can: ["build:devin"] })])).toEqual([mac]);
+    expect(pausedFor(build(1), ticket(1), [])).toEqual([]);
+    expect(pausedFor(build(1), ticket(1, { lane: "devin" }), [mac])).toEqual([]);
+  });
+
+  test("a review whose only free reviewer built it waits on the paused one; one a free runner may take does not", () => {
+    const runners = [paused(1, "mac", reviewer), runner(2, "jessie"), runner(3, "kim")];
+    const rows = (built_by: number): Rows => ({ runners, jobs: [review(1)], tickets: [ticket(1, { built_by })] });
+    expect(ticketsWaiting(waits(rows(2)), [1])).toBe(0); // kim may take it
+    const lone = { ...rows(2), runners: runners.slice(0, 2) };
+    expect(ticketsWaiting(waits(lone), [1])).toBe(1);
+    expect(ticketsWaiting(waits(lone), [2])).toBe(0);
+    expect(tells(lone, 1).at(-1)).toBe("1 ticket waits on mac.");
+    expect(tells(lone, 2).at(-1)).not.toMatch(/waits? on/);
+  });
+
+  test("are counted once each, for the runners asked, and told in /day with the paused runners waited on", () => {
+    const devin = paused(3, "devin", { can: ["build:devin"] });
+    const d2 = paused(4, "d2", { can: ["build:devin"] });
+    const lane = { lane: "devin" };
+    const rows: Rows = {
+      runners: [runner(1, "mac"), runner(2, "jessie"), devin, d2],
+      jobs: [build(1), build(2), build(3), build(4), review(5, 1)],
+      tickets: [ticket(1, lane), ticket(2, lane), ticket(3, lane), ticket(4)],
+    };
+    expect(ticketsWaiting(waits(rows), [3])).toBe(3);
+    expect(ticketsWaiting(waits(rows), [3, 4])).toBe(3);
+    expect(ticketsWaiting(waits(rows), [1])).toBe(0);
+    expect(tells(rows, 3)).toEqual([`${LANE("devin")} No runner is left for it until devin or d2 is unpaused.`, "3 tickets wait on devin."]);
+    expect(pausesLeave(waits(rows))).toMatchObject({ runners: [{ id: 3, name: "devin" }, { id: 4, name: "d2" }], waiting: "3 tickets wait on devin or d2." });
+  });
+
+  test("a ticket waited on with nothing else to say is still told; with nothing at all, null and no sentence", () => {
+    // The seat claude not required, so no reviewer is told of; jessie built the ticket, so its review waits on mac.
+    const rows: Rows = { runners: [paused(1, "mac", reviewer), runner(2, "jessie")], seats: ["instinct"], jobs: [review(1)], tickets: [ticket(1, { built_by: 2 })] };
+    expect(pausesLeave(waits(rows))).toEqual({ consequences: [], runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
+    expect(pausesLeave(waits({ runners: [runner(1, "mac"), runner(2, "jessie")] }))).toBeNull();
+    expect(tells({ runners: [runner(1, "mac"), runner(2, "jessie")] }, 1)).toEqual([]);
+  });
+
+  test("a job whose only runner is paused and held by a fault waits on no one: its unpause would not help", () => {
+    const rows = (f: FaultRow): Rows => ({
+      runners: [paused(1, "mac", { can: ["build:devin"] }), runner(2, "jessie")], faults: [f], jobs: [build(1)], tickets: [ticket(1, { lane: "devin" })],
+    });
+    for (const cls of ["token-leak", "builds-failing"] as const) {
+      expect(ticketsWaiting(waits(rows(fault(cls, 1))), [1])).toBe(0);
+      expect(pausesLeave(waits(rows(fault(cls, 1))))).toBeNull();
+      expect(tells(rows(fault(cls, 1)), 1)).toEqual([]);
+    }
+    // Acknowledged, the fault holds it no more: the ticket waits on mac, and the lane is told.
+    expect(ticketsWaiting(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))), [1])).toBe(1);
+    expect(pausesLeave(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))))).toMatchObject({ runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
+  });
+
+  test("a job two runners may take, one paused by the owner and one held by a fault only, waits on the paused one", () => {
+    const devin = { can: ["build:devin"] };
+    const runners = [paused(1, "mac", devin), runner(2, "d2", devin), runner(3, "jessie")];
+    const rows = (f: FaultRow): Rows => ({ runners, faults: [f], jobs: [build(1)], tickets: [ticket(1, { lane: "devin" })] });
+    for (const cls of ["token-leak", "builds-failing"] as const) {
+      expect(ticketsWaiting(waits(rows(fault(cls, 2))), [1])).toBe(1);
+      expect(ticketsWaiting(waits(rows(fault(cls, 2))), [2])).toBe(0);
+      expect(pausesLeave(waits(rows(fault(cls, 2))))).toMatchObject({ runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
+      expect(tells(rows(fault(cls, 2)), 1).at(-1)).toBe("1 ticket waits on mac.");
+    }
+    // The alarms' rule is unchanged: d2 is no owner's pause, so the job is not the owner's wait.
+    expect(pausedFor(build(1), ticket(1, { lane: "devin" }), runners)).toEqual([]);
+    // Acknowledged, d2 is free and may take the job: it waits on no one.
+    expect(ticketsWaiting(waits(rows(fault("token-leak", 2, { acked_seq: 5 }))), [1])).toBe(0);
+  });
+});
