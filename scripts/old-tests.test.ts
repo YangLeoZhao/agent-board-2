@@ -77,6 +77,40 @@ const DECLARE = "old-tests: only the ticket's author can declare";
 const SKIP_A = (t: string) => t.replace('"a is right", ', '"a is right", { skip: true }, ');
 const TRIVIAL = 'test("trivial", () => {});\n';
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// The directory a dead run left, with a worktree `old` of the repository in it and, if given, its
+// record of vitest.
+function deadRun(repo: string, vitest?: unknown): string {
+  const dir = join(realpathSync(tempDir("old-tests-tmp-")), `old-tests-${spawnSync("true").pid!}-abcdef`);
+  git(repo, "worktree", "add", "-q", "--detach", join(dir, "old"), "HEAD");
+  if (vitest !== undefined) writeFileSync(join(dir, "vitest.json"), JSON.stringify(vitest));
+  return dir;
+}
+
+// A process group whose member writes a growing number to a mark file for as long as it runs; its
+// leader waits for it, or has ended. Whether it still runs is seen in the mark, not in the pid: in
+// a container an ended process can stay listed.
+async function group(leader: "waits" | "ended") {
+  const mark = join(tempDir("old-tests-mark-"), "n");
+  const child = spawn("sh", ["-c", `(n=0; while :; do n=$((n+1)); echo $n > "$0"; sleep 0.05; done) & ${leader === "waits" ? "wait" : ""}`, mark], { detached: true, stdio: "ignore" });
+  let exited = false;
+  child.on("exit", () => { exited = true; });
+  for (let i = 0; i < 300 && !(existsSync(mark) && (leader === "waits" || exited)); i++) await sleep(100);
+  expect(existsSync(mark)).toBe(true);
+  if (leader === "ended") expect(exited).toBe(true);
+  const pid = child.pid!;
+  return {
+    pid,
+    changes: async () => {
+      const n = readFileSync(mark, "utf8");
+      await sleep(500);
+      return readFileSync(mark, "utf8") !== n;
+    },
+    end: () => { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } },
+  };
+}
+
 describe("scripts/old-tests.ts", () => {
   test("code broken and the assertion changed to match: exit 1, the file and its test are named", () => {
     const repo = makeScratchRepo();
@@ -629,6 +663,55 @@ rmSync(new URL("@own/pkg", modules), { recursive: true });
     } finally {
       other.kill("SIGKILL");
     }
+  }, 60_000);
+
+  test("a vitest a dead run recorded is ended with its whole process group", async () => {
+    const repo = makeScratchRepo();
+    const g = await group("waits");
+    try {
+      const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(g.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+      const start = ps.stdout.trim();
+      expect(start).not.toBe("");
+      const dir = deadRun(repo, { pid: g.pid, start });
+      const r = run(repo);
+      expect(r.status).toBe(0);
+      expect(existsSync(dir)).toBe(false);
+      expect(await g.changes()).toBe(false);
+    } finally {
+      g.end();
+    }
+  }, 60_000);
+
+  test("a vitest record with an empty start time ends nothing", async () => {
+    const repo = makeScratchRepo();
+    // The leader's pid has no process while its group lives on.
+    const g = await group("ended");
+    try {
+      const dir = deadRun(repo, { pid: g.pid, start: "" });
+      const r = run(repo);
+      expect(r.status).toBe(0);
+      expect(existsSync(dir)).toBe(false);
+      expect(await g.changes()).toBe(true);
+    } finally {
+      g.end();
+    }
+  }, 60_000);
+
+  test("a dead run's directory that cannot be removed is named, and its worktree kept for the next run", () => {
+    const repo = makeScratchRepo();
+    const dir = deadRun(repo);
+    const bin = tempDir("old-tests-bin-");
+    writeFileSync(join(bin, "rm"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, "rm"), 0o755);
+    const failed = spawnSync("node", ["scripts/old-tests.ts", "main"], {
+      cwd: repo, encoding: "utf8", env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tempDir("old-tests-tmp-") },
+    });
+    expect(failed.status).toBe(0);
+    expect(failed.stderr).toContain(`old-tests: could not remove ${dir}, left by an earlier run`);
+    expect(git(repo, "worktree", "list", "--porcelain")).toContain(`worktree ${join(dir, "old")}\n`);
+    const r = run(repo);
+    expect(r.status).toBe(0);
+    expect(existsSync(dir)).toBe(false);
   }, 60_000);
 
   test("a run killed by SIGKILL: the next one ends the vitest it left", async () => {
