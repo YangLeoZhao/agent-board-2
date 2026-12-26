@@ -40,6 +40,13 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .status .when { margin-left: auto; color: var(--faint); }
 .needs { margin-top: 12px; border: 1px dashed var(--line-2); border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .needs h2 { letter-spacing: 0.14em; color: var(--muted); }
+.needs.held { display: block; border: 1px solid var(--line); border-left: 4px solid var(--coral); background: var(--panel); padding: 12px 14px; font: 13px/1.45 var(--sans); color: var(--text); }
+.needs.held h2 { font-family: var(--mono); font-size: 10px; color: var(--coral); }
+.needs.held p { margin-top: 6px; } .needs.held .lead { font-weight: 600; }
+.needs.held .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.go { min-height: 44px; max-width: 100%; padding: 6px 14px; border: 0; border-radius: 8px; background: var(--text); color: var(--panel); font-family: var(--mono); font-size: 12px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.go:disabled { opacity: 0.55; cursor: default; }
+.go:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .label h2 { letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 12px; margin-bottom: 12px; }
@@ -198,8 +205,27 @@ function statusLine(day, factory, faults) {
     el("span", "when", clock(day.window.to)));
 }
 
-// The things that need the owner go here; this slot is reserved.
-const needsYou = () => el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "reserved — nothing here yet"));
+// Names in a list: `a`, `a and b`, `a, b and c`.
+const listed = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+// The things that need the owner: while the owner's pauses hold work back (`day.pauses`, server/pause.ts), a card
+// with whom they paused and what that holds back, in the server's words, and a button to unpause each; else that
+// nothing does. Each button is the runner card's own (pauseButton), its row taken from `day.runners` by id, and a
+// press not done says why under the buttons. It reads nothing else of the page, which the settings page shows too.
+function needsYou(day) {
+  const p = day.pauses ?? null;
+  if (p === null) return el("section", "needs", el("h2", "", "NEEDS YOU"), el("span", "", "nothing right now"));
+  const [first, ...rest] = p.consequences;
+  const rows = p.runners.map((x) => day.runners.find((r) => r.id === x.id)).filter((r) => r !== undefined);
+  return el("section", "needs held",
+    el("h2", "", "NEEDS YOU · YOUR PAUSE HOLDS WORK BACK"),
+    el("p", "lead", [`You paused ${listed(p.runners.map((r) => r.name))}.`, first?.what ?? null].filter((x) => x !== null).join(" ")),
+    first === undefined ? null : el("p", "", first.why),
+    ...rest.map((c) => el("p", "", `${c.what} ${c.why}`)),
+    p.waiting === null ? null : el("p", "", p.waiting),
+    el("div", "buttons", ...rows.map((r) => pauseButton(r, "go", `unpause ${r.name}`))),
+    ...rows.map(undone));
+}
 
 // The backlog runs low under LOW ready tickets: at about two merges an hour, five tickets are two to three
 // hours of work, enough time to write more. Of the ready tickets the SHOWN oldest are listed unless all are.
@@ -207,8 +233,9 @@ const LOW = 5, SHOWN = 5;
 // Whether all the ready tickets are shown. It outlives a redraw.
 let allReady = false;
 
-// The phases in words, and the reasons a ticket in progress or released may give. Any other `waiting.on`
-// adds nothing: the server gives `runner:busy` also when no runner it sees can take this kind of job.
+// The phases in words, and the reasons a ticket in progress or released may give; one that waits on `runner:paused`
+// names the paused runners. Any other `waiting.on` adds nothing: the server gives `runner:busy` also when no runner it
+// sees can take this kind of job.
 const DOING = { build: "building", review: "reviewing", ci: "in CI", queued: "in line to merge", merge: "merging", merging: "merging" };
 const REASON = { "owner:resume": "factory halted", "runner:none-online": "no runner online", "runner:model-limit": "runners at their usage limit" };
 const STOPPED = ["hold", "parked"], MOVING = ["ci", "queued", "merge", "merging"];
@@ -231,7 +258,7 @@ function doing(t, group, day) {
   if (group === "stopped") {
     return ["dot bad", t.phase === "owner" ? "waits for the owner's review on GitHub" : t.phase === "hold" ? `stopped${why(t.waiting)}` : `parked${why(t.waiting)}`];
   }
-  const reason = Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
+  const reason = t.waiting.on === "runner:paused" ? `paused: ${t.waiting.detail}` : Object.hasOwn(REASON, t.waiting.on) ? REASON[t.waiting.on] : null;
   if (group === "waiting") return ["dot dim", [`to ${t.phase}`, reason].filter((x) => x !== null).join(" · ")];
   if (t.waiting.on === "reviewer:outside") return ["dot blue pulse", `${DOING[t.phase]} · waits for ${t.waiting.detail}`];
   const job = day.jobs.find((j) => j.ticket === t.id && j.end === null);
@@ -341,16 +368,19 @@ const takesJobs = (r) => r.can.some((c) => c === "review" || c.startsWith("build
 
 // What a runner does now: its running job, else why it cannot work, else how long it has been idle. An outside
 // reviewer, which never heartbeats, says when it last asked for reviews and how many still wait for its answer.
-// One the owner paused says so: after its running job, in place of idle, or after when it was last seen.
+// One the owner paused says so: after its running job, in place of idle, or after when it was last seen; and how many
+// tickets wait on it (`tickets_waiting`), when any do.
 function now(r, day, repo) {
   const to = day.window.to;
-  const paused = typeof r.paused_since === "number" ? `paused for ${span(to - r.paused_since)}` : null;
+  const n = typeof r.tickets_waiting === "number" ? r.tickets_waiting : 0;
+  const waits = n > 0 ? ` · ${n} ${n === 1 ? "ticket waits" : "tickets wait"} on it` : "";
+  const paused = typeof r.paused_since === "number" ? `paused for ${span(to - r.paused_since)}${waits}` : null;
   const own = day.jobs.filter((j) => j.runner === r.id);
   const job = own.find((j) => j.end === null);
   if (job !== undefined) {
     const build = job.kind === "build";
     return [build ? "dot pulse" : "dot blue pulse",
-      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`, paused === null ? null : " · then paused")];
+      el("span", "", build ? "building " : "reviewing ", ticketId(repo, job.ticket, job.pr), ` · ${span(to - job.start)} in`, paused === null ? null : ` · then paused${waits}`)];
   }
   if (!r.enabled) return ["dot dim", "disabled"];
   const o = outsider(r, day);
@@ -386,11 +416,12 @@ async function setPaused(id, paused) {
   return typeof body?.why === "string" ? body.why : typeof body?.error === "string" ? body.error : String(res.status);
 }
 
-// A runner's button: `pause`, or `unpause` when the owner paused it. A press asks for that state; the button is
-// disabled until the answer, then the page is read again, and the new button has the focus if nothing else has.
-function pauseButton(r) {
+// A runner's button, of class `cls`: `pause`, or `unpause` when the owner paused it, or `words` if given. A press asks
+// for that state; every button of the runner is disabled until the answer, then the page is read again, and the new
+// button of the same class has the focus if nothing else has.
+function pauseButton(r, cls = "pause", words = null) {
   const paused = typeof r.paused_since === "number";
-  const b = el("button", "pause", paused ? "unpause" : "pause");
+  const b = el("button", cls, words ?? (paused ? "unpause" : "pause"));
   b.type = "button";
   b.setAttribute("data-runner", String(r.id));
   b.setAttribute("aria-label", `${paused ? "unpause" : "pause"} ${r.name}`);
@@ -398,12 +429,12 @@ function pauseButton(r) {
   b.addEventListener("click", async () => {
     if (presses.get(r.id)?.why === null) return;
     presses.set(r.id, { paused: !paused, why: null });
-    b.disabled = true;
+    for (const x of document.querySelectorAll(`button[data-runner="${r.id}"]`)) x.disabled = true;
     const why = await setPaused(r.id, !paused);
     if (why === null) presses.delete(r.id);
     else presses.set(r.id, { paused: !paused, why });
     await load();
-    const next = board.querySelector(`button.pause[data-runner="${r.id}"]`);
+    const next = board.querySelector(`button.${cls}[data-runner="${r.id}"]`);
     if (next !== null && (document.activeElement === null || document.activeElement === document.body)) next.focus();
   });
   return b;
@@ -695,7 +726,7 @@ async function load() {
   }
   if (n !== latest) return;
   const [day, factory, faults] = parts;
-  board.replaceChildren(statusLine(day, factory, faults), needsYou(),
+  board.replaceChildren(statusLine(day, factory, faults), needsYou(day),
     label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
     label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day, factory.repo)),
     label("Throughput", "merged per hour · last 24 h"), throughput(day),
