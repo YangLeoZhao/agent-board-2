@@ -33,6 +33,7 @@ export interface Tables {
   readonly effects: readonly EffectRow[];
   readonly ts: (seq: Seq) => Ts; // when an event happened
   readonly lastEvent: (ticket: TicketId) => { readonly seq: Seq; readonly ts: Ts }; // the ticket's last applied event
+  readonly resumed: (after: Seq) => Ts | null; // when the factory was last resumed after this event, if it was
   readonly invariant: () => EventPayloads["InvariantViolated"]; // the last InvariantViolated, applied or not
   readonly accountNote: (runner: RunnerId) => string | null; // the runner's latest `account` result note in this limit episode
   // Since when the ticket's readings in its current phase have had no fingerprint; null if the latest has one.
@@ -107,6 +108,13 @@ const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts
   const own = v.lastEvent(t.id);
   const seq = Math.max(t.phase_seq, ...v.jobs.filter((j) => j.ticket_id === t.id).map((j) => j.created_seq));
   return seq > own.seq ? { seq, ts: v.ts(seq) } : own;
+};
+
+// Whether the ticket has stood still for `ms` while the factory ran. A halted factory moves nothing, so the wait starts
+// again at the resume. The resume is looked for only when the last move is old enough.
+const stoodStill = (t: TicketRow, v: Tables, now: Ts, ms: number): boolean => {
+  const last = lastMove(t, v);
+  return now - last.ts >= ms && now - (v.resumed(last.seq) ?? last.ts) >= ms;
 };
 
 // Spec `Busy`: the phases the factory moves on its own.
@@ -278,7 +286,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.factory.halted
         ? []
         : v.tickets
-            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && now - lastMove(t, v).ts >= timers.stuck_s * 1000)
+            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && stoodStill(t, v, now, timers.stuck_s * 1000))
             .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
               v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
