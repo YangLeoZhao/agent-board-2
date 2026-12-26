@@ -1412,9 +1412,13 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
 
   ttyTest("password: the loop that keeps it fresh stops after step 7's install, saying nothing", async () => {
     await withRolloutFactory({ ...oneService(), onSudo: () => {} }, async (url, state, log) => {
-      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_RUNNER_WAIT_S: "2.5" } });
+      const r = await runRollout(url, { tty: true, extraEnv: { ROLLOUT_SUDO_EVERY_S: "1", ROLLOUT_RUNNER_WAIT_S: "4" } });
       expect(r.status).toBe(1);
-      expect(log.order.slice(-1)).toEqual([`sudo ${MAIN}`]);
+      expect(log.order).toContain(`sudo ${MAIN}`);
+      // A refresh that began before the install ended may be written down after it; a loop that goes on makes about four more.
+      const after = log.order.slice(log.order.indexOf(`sudo ${MAIN}`) + 1);
+      expect(after.length).toBeLessThanOrEqual(2);
+      expect(after.filter((o) => o !== "sudo -n -v")).toEqual([]);
       expect(r.stdout).not.toContain("no longer keeps");
       expect(state.halted).toBe(true);
     });
