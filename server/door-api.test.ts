@@ -1187,6 +1187,39 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     expect(t).toMatchObject({ id, park_reason: "budget-work", verdict: null, failure: [{ job: expect.any(Number), step: "review", reason: "a review asked for changes" }] });
   });
 
+  test("a review with no verdict: the runner's reason of its failed step in brackets, and nothing else", async () => {
+    const w = await ApiWorld.open();
+    let n = 0;
+    const noVerdict = async (failed_step: "model" | null, note: string) => {
+      const id = await w.create();
+      await w.approve(id);
+      await w.lease(id);
+      await w.push(id);
+      await w.ciPass(id);
+      const runner = BUILDERS[n++]!;
+      while (w.ticket(id).phase !== "parked") {
+        const token = await w.lease(id, runner);
+        const j = w.state.jobs[w.ticket(id).job_id!]!;
+        const result = { sha: j.head_at_lease!, verdict: null, findings: [], failed_step, note, usage: null, leak: false };
+        await w.send("JobReported", { job: j.id, token, runner, observation: null, diff: null, result }, `runner:${runner}`);
+      }
+      return id;
+    };
+    const ids = [
+      await noVerdict("model", `model: review.json is invalid: finding 2: its line is not one the change adds\n\n${WRITTEN}`),
+      await noVerdict("model", `model: review.json is invalid\n\n${WRITTEN}`),
+      await noVerdict("model", `${WRITTEN} review.json is invalid`),
+      await noVerdict(null, "model: review.json is invalid: not JSON"),
+    ];
+    const parked = await seen(w);
+    expect(ids.map((id) => parked.find((t: any) => t.id === id).failure)).toEqual([
+      "the review gave no verdict (model: review.json is invalid: finding 2: its line is not one the change adds)",
+      "the review gave no verdict (model: review.json is invalid)",
+      "the review gave no verdict",
+      "the review gave no verdict",
+    ].map((reason) => [{ job: expect.any(Number), step: "review", reason }]));
+  });
+
   test("CI that failed is a fixed line too, and so is a park no attempt explains", async () => {
     const w = await ApiWorld.open();
     const id = await w.create();

@@ -1,9 +1,9 @@
 // stepReason writes every reason of core/reasons.ts from an error as the code below throws it (T226): a reason
 // the runner can never write fails here, and one without a message does not compile.
 import { describe, expect, test } from "vitest";
-import { readStepLine, type StepReasonId } from "../core/reasons.ts";
+import { readStepLine, reason, type StepReasonId } from "../core/reasons.ts";
 import { BUILD_FAILED_STEPS } from "../core/types.ts";
-import { stepReason } from "./job.ts";
+import { ReviewInvalid, stepReason } from "./job.ts";
 
 const TOKEN = `sk-ant-oat01-${"Qx7".repeat(30)}`;
 const GITHUB = `ghs_${"a1B2c3".repeat(6)}`;
@@ -54,6 +54,17 @@ const MESSAGES: Record<StepReasonId, readonly [error: Error, text: string]> = {
   "markers": [new Error("the session left conflict markers"), "the session left conflict markers"],
   "unresolved": [new Error("the session left the merge unresolved"), "the session left the merge unresolved"],
   "review-invalid": [new Error("review.json is invalid"), "review.json is invalid"],
+  "review-file": [new ReviewInvalid(reason("review-file")), "review.json is invalid: the file is missing, not a regular file, too large, or could not be copied"],
+  "review-json": [new ReviewInvalid(reason("review-json")), "review.json is invalid: not JSON"],
+  "review-keys": [new ReviewInvalid(reason("review-keys")), "review.json is invalid: its keys are not exactly verdict and findings"],
+  "review-verdict": [new ReviewInvalid(reason("review-verdict")), "review.json is invalid: its verdict is not approve or changes"],
+  "review-findings": [new ReviewInvalid(reason("review-findings")), "review.json is invalid: its findings are not a list"],
+  "review-no-finding": [new ReviewInvalid(reason("review-no-finding")), "review.json is invalid: it asks for changes with no finding"],
+  "review-finding-keys": [new ReviewInvalid(reason("review-finding-keys", 1)), "review.json is invalid: finding 1: its keys are not exactly path, line and text"],
+  "review-finding-types": [new ReviewInvalid(reason("review-finding-types", 2)), "review.json is invalid: finding 2: its path, line or text is of the wrong type"],
+  "review-finding-text": [new ReviewInvalid(reason("review-finding-text", 3)), "review.json is invalid: finding 3: its text is empty or too long"],
+  "review-finding-path": [new ReviewInvalid(reason("review-finding-path", 4)), "review.json is invalid: finding 4: its path is not in the change"],
+  "review-finding-line": [new ReviewInvalid(reason("review-finding-line", 12)), "review.json is invalid: finding 12: its line is not one the change adds"],
   "too-big": [new Error("the change is 41 files and 2000000 bytes"), "the change is 41 files and 2000000 bytes"],
   "lease-field": [new Error("the lease has no head_at_lease"), "the lease has no head_at_lease"],
   "prompt-outside": [new Error("prompt ../../etc/passwd is outside the factory"), "prompt is outside the factory"],

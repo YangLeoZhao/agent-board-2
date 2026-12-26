@@ -1,0 +1,156 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import type { Config } from "../core/types.ts";
+import { DevinApi, type DevinJobDeps, runDevinJob } from "./devin.ts";
+import { LeaseLost } from "./job.ts";
+import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
+import { BRANCH } from "./test/helpers.ts";
+import { world } from "./test/world.ts";
+
+const TIMES = { startMs: 1_000, endMs: 3_000, teardownMs: 1_000 };
+const SLACK = 2_000;
+const T = 10_000;
+const NOTE = "Added src/b.ts.";
+const WORKING: Step[] = [{ detail: "working" }];
+const FINISHED: Step[] = [{ detail: "finished", push: { "src/b.ts": "new\n" }, output: { outcome: "pushed", note: NOTE } }];
+
+const never = () => new Promise<never>(() => {});
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function stand(plan: Step[], wall_s: number, over: Partial<DevinJobDeps> = {}) {
+  const w = await world();
+  const fake = new FakeDevin(w);
+  await fake.serve();
+  fake.plan = plan;
+  const devin = new DevinApi(fake.url, ORG, KEY);
+  const grant = w.grant("build", {}, { wall_s });
+  const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
+  const d: DevinJobDeps = {
+    grant, config, devin, apiKey: KEY, maxAcu: 7, mode: "fusion", modeHard: "ultra", name: "devin",
+    workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${grant.inputs.repo}.git`,
+    githubToken: () => w.githubToken, githubTokens: () => [w.githubToken],
+    pulls: { findOrOpen: () => Promise.resolve(57) }, signal: new AbortController().signal,
+    log: (line) => void w.log.push(line), pollMs: 20, ...TIMES, ...over,
+  };
+  return { w, fake, devin, d };
+}
+
+async function timedJob(d: DevinJobDeps) {
+  const t0 = performance.now();
+  const r = await runDevinJob(d);
+  return { r, ms: performance.now() - t0 };
+}
+
+const bound = (d: DevinJobDeps) =>
+  d.grant.inputs.limits.wall_s * 1000 + (d.endMs ?? TIMES.endMs) + (d.teardownMs ?? TIMES.teardownMs) + SLACK;
+
+describe("the Devin job's own limit", () => {
+  test("a session read that never answers reports a model failure in time", async () => {
+    const { devin, d } = await stand(WORKING, 1);
+    devin.get = never;
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
+  }, T);
+
+  test("a session read that answers after the job's limit still lets the session end", async () => {
+    const { fake, devin, d } = await stand(WORKING, 1, { endMs: 2_000, teardownMs: 4_000 });
+    const get = devin.get.bind(devin);
+    devin.get = async (id) => {
+      await wait(3_500);
+      return get(id);
+    };
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(r).toMatchObject({ failed_step: "model", note: "model: step error (JOB_TIME_OVER)" });
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("a pull request call that never answers reports a push failure with Devin's note", async () => {
+    const { w, d } = await stand(FINISHED, 1, { pulls: { findOrOpen: never } });
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(w.head(BRANCH)).not.toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "push", note: `push: step error (JOB_TIME_OVER)\n\n${NOTE}` });
+  }, T);
+
+  test("cleanup that never answers does not keep a ready push from being reported", async () => {
+    const { w, devin, d } = await stand(FINISHED, 1);
+    devin.end = never;
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    const head = w.head(BRANCH);
+    expect(head).not.toBeNull();
+    expect(r).toMatchObject({ pushed: head, pr_number: 57, failed_step: null });
+  }, T);
+
+  test("a pull request answered after the limit, inside the teardown, is reported", async () => {
+    const { w, d } = await stand(FINISHED, 1, { teardownMs: 4_000, pulls: { findOrOpen: () => wait(4_500).then(() => 57) } });
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
+  }, T);
+
+  test("a lease lost during the pull request call gives no result", async () => {
+    const lost = new AbortController();
+    const findOrOpen = () => {
+      lost.abort();
+      return Promise.resolve(57);
+    };
+    const { fake, d } = await stand(FINISHED, 1, { signal: lost.signal, pulls: { findOrOpen } });
+    await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("a lease lost during the cleanup does not replace the result", async () => {
+    const lost = new AbortController();
+    const { w, fake, devin, d } = await stand(FINISHED, 1, { signal: lost.signal });
+    const end = devin.end.bind(devin);
+    devin.end = (id) => {
+      lost.abort();
+      return end(id);
+    };
+    const r = await runDevinJob(d);
+    expect(r).toMatchObject({ pushed: w.head(BRANCH), pr_number: 57, failed_step: null });
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("what a slow setup takes beyond startMs comes off the session", async () => {
+    const { fake, devin, d } = await stand(WORKING, 6, { startMs: 0 });
+    const list = devin.list.bind(devin);
+    devin.list = async (...args) => {
+      await wait(2_000);
+      return list(...args);
+    };
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(7_500);
+    expect(r).toMatchObject({ failed_step: "model", note: `model: timed out\n\n${fake.lastMessage}` });
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("a setup that leaves less than half of wall_s fails in clone without making a session", async () => {
+    const { fake, devin, d } = await stand(WORKING, 2, { startMs: 0 });
+    const list = devin.list.bind(devin);
+    devin.list = async (...args) => {
+      await wait(1_500);
+      return list(...args);
+    };
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(r).toMatchObject({ failed_step: "clone", note: "clone: step error (JOB_TIME_OVER)" });
+    expect(fake.creates).toBe(0);
+  }, T);
+
+  test("a lease lost on the first session read gives no result and ends the session", async () => {
+    const lost = new AbortController();
+    const { fake, devin, d } = await stand(WORKING, 60, { signal: lost.signal });
+    const get = devin.get.bind(devin);
+    devin.get = (id) => {
+      lost.abort();
+      return get(id);
+    };
+    await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+});
