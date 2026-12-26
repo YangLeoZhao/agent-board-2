@@ -23,6 +23,7 @@ import {
   missingTicketActions, RebuildChecker, REST_PHASES, SnapshotChecker, unalerted, type TicketAction,
 } from "./check.ts";
 import { SimDoor } from "./door.ts";
+import { SimReviewer } from "./reviewer.ts";
 import { injected, SimFailure, SimGitHub, type SimPr } from "./github.ts";
 import { Rng } from "./rng.ts";
 import { SimRunner } from "./runner.ts";
@@ -133,6 +134,9 @@ export interface SimOptions {
   // run as the factory ships, with no such key, and their random sequence is the one they had before the door, which
   // some rare actions need (CiAgain fires in one seed of 1,000).
   door?: boolean | undefined;
+  // T322: a reviewer outside, the key of the seat `instinct`, answers at /checker/reviews, and the owner turns its seat on
+  // and off. Only when asked: its draws are its own, and a seed without it runs as it did.
+  outside?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
 }
 
@@ -230,6 +234,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const brokenBuilds = opts.brokenBuilds ?? false;
   const conflictAtOpen = opts.conflictAtOpen ?? false;
   const withDoor = opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2);
+  const withReviewer = opts.outside ?? false;
   const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
@@ -385,6 +390,27 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     await switchDoor(true);
     for (const r of runners) r.doomed = 1; // the first ticket: a real reason to call the doctor
   }
+  // The reviewer outside (reviewer.ts): an approval taken is a review the factory accepted, of the diff at its head.
+  let outside: SimReviewer | null = null;
+  if (withReviewer) {
+    const credential = `cred-${seed}-instinct`;
+    const r = await ownerCmd("POST", "/runners", { name: "instinct", token_hash: createHash("sha256").update(credential).digest("hex"), can: ["review:instinct"] });
+    outside = new SimReviewer(seed, { id: r.data.runner as RunnerId, credential }, () => clock.now(), (job, head) => {
+      const diff_fp = github.fpOfHead.get(head);
+      if (diff_fp !== undefined) github.acceptedApprovals.push({ job, diff_fp });
+    });
+    await ownerCmd("POST", "/factory/seats", { seats: ["claude", "instinct"] });
+  }
+  // The owner's switch of the seats: on with the factory's own seat, now and then alone, and off again.
+  const switchSeats = async (r: SimReviewer): Promise<void> => {
+    const on = factoryRow(rawDb).seats.includes("instinct");
+    if (!r.chance(on ? 0.03 : 0.15)) return;
+    const seats = !on ? ["claude", "instinct"] : r.chance(0.3) ? ["instinct"] : ["claude"];
+    await ownerCmd("POST", "/factory/seats", { seats });
+  };
+  const checkOutside = (step: number): void => {
+    if (outside !== null && outside.violations.length > 0) fail(seed, step, "SeatAnswer", outside.violations[0]!);
+  };
   const checkDoor = (step: number): void => {
     if (door === null) return;
     if (door.violations.length > 0) fail(seed, step, "DoorAnswer", door.violations[0]!);
@@ -441,8 +467,9 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
     if (left.length > 0) fail(seed, at.step, "WebhookRead", `the alarm did not read PR ${left.join(", ")}, which a webhook asked for`);
   };
 
+  // A job of the seat outside is the reviewer's: no runner may take it.
   const hasQueuedJob = (): boolean =>
-    rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1").length > 0;
+    rawDb.exec("SELECT 1 FROM jobs WHERE state = 'queued' AND COALESCE(seat, '') <> 'instinct' LIMIT 1").length > 0;
   const hasMainSha = (): boolean => factoryRow(rawDb).main_sha !== null;
   const runnerEnabled = (id: RunnerId): boolean =>
     rawDb.exec("SELECT enabled FROM runners WHERE id = ?", [id])[0]?.enabled === 1;
@@ -739,10 +766,10 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       }
     }
     // A halt while a review is out, which then reports: its ticket waits for the slot (design §6.7).
-    const reviewer = runners.find((r) => r.active?.kind === "review");
-    if (rng.bool(0.3) && !factoryRow(rawDb).halted && reviewer !== undefined) {
+    const reviewing = runners.find((r) => r.active?.kind === "review");
+    if (rng.bool(0.3) && !factoryRow(rawDb).halted && reviewing !== undefined) {
       await ownerCmd("POST", "/factory/halt", { note: "sim halt while a review is out" });
-      await reviewer.finish(runnerApi);
+      await reviewing.finish(runnerApi);
     }
     // If a MergePr effect is pending/backed-off while not halted, occasionally halt before its retry runs.
     if (!factoryRow(rawDb).halted && rng.bool(0.35)) {
@@ -756,9 +783,18 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       const open = factoryRow(rawDb).door === "open";
       if (await door.act(doorApi, open)) await switchDoor(!open);
     }
+    // The owner's switch, somebody's push to a pull request the reviewer was shown before it answers, and the reviewer.
+    if (outside !== null) {
+      await switchSeats(outside);
+      const n = outside.shownPr();
+      const pr = n === null ? undefined : github.prs.get(n);
+      if (pr !== undefined && github.otherPush(pr)) await webhook(pr);
+      await outside.act(doorApi);
+    }
 
     for (const r of runners) if (r.violations.length > 0) fail(seed, step, "NoStaleAccept", r.violations[0]!);
     checkDoor(step);
+    checkOutside(step);
     checkStep(seed, step, rawDb, github, tracker, alerts.sent, door);
     if (opts.onStep !== undefined) {
       await opts.onStep(step, { ownerFetch: (req) => owner(factory, OWNER_AUTH, req), ownerToken: OWNER_TOKEN });
@@ -849,6 +885,11 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
       if (pr.owner_lane && waiting) github.ownerApprove(pr);
     }
 
+    if (outside !== null) {
+      await outside.drain(doorApi);
+      checkOutside(at.step);
+    }
+
     for (const sr of runners) {
       if (!runnerEnabled(sr.id)) continue;
       if (sr.active !== null) {
@@ -900,6 +941,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
 
   const actions = emptyActionCounts();
   countTicketActions(rawDb, actions);
+  if (outside !== null) for (const [k, v] of Object.entries(outside.counts)) (actions as Record<string, number>)[`Outside.${k}`] = v;
   const events = rawDb.exec("SELECT COUNT(*) AS n FROM events")[0]!.n as number;
   const mergedByFactory = github.mergedTrees.filter((m) => m.by === "factory").length;
 
