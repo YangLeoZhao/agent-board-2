@@ -126,6 +126,48 @@ test.each([[320, "dark"], [390, "dark"], [390, "light"], [1280, "dark"]] as cons
   expect(errors.filter((e) => !e.includes("status of 409"))).toEqual([]);
 });
 
+// T303: the card at the top while the owner's pauses hold work back, with two runners of 59-letter names.
+test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: the card of pauses holding work back, with two names of 59 letters: nothing overflows, each button at least 44 px high", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  const day = READS["/day"] as { runners: Record<string, unknown>[] };
+  const names = ["l".repeat(59), "d".repeat(59)];
+  const runners = day.runners.map((r, i) => (i < 2 ? { ...r, name: names[i], paused_since: TO - HOUR, tickets_waiting: 2 } : r));
+  const pauses = {
+    consequences: [
+      { what: "The factory stands still.", why: `No reviewer is left: no change that still needs a review can merge until ${names[0]} or ${names[1]} is unpaused.` },
+      { what: "Nothing is built in the lane factory.", why: `No runner is left for it until ${names[0]} or ${names[1]} is unpaused.` },
+    ],
+    runners: [{ id: 1, name: names[0] }, { id: 2, name: names[1] }],
+    waiting: `3 tickets wait on ${names[0]} or ${names[1]}.`,
+  };
+  const reads = { ...READS, "/day": { ...day, runners, pauses } };
+  for (const [path, body] of Object.entries(reads)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/`);
+  await page.locator(".health").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  const go = page.locator("section.needs.held button.go");
+  expect(await go.allTextContents()).toEqual(names.map((n) => `unpause ${n}`));
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => !e.closest(".timeline") && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  // Each button is tall enough to tap and stays inside the card.
+  const card = (await page.locator("section.needs.held").boundingBox())!;
+  for (const b of await go.all()) {
+    const box = (await b.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+  }
+  expect(errors).toEqual([]);
+});
+
 // T219: a ticket's number with a pull request is a link where the plain number was, and the policy lets it be.
 test("a number's link stands where a plain number would: the same left edge, baseline, size and colour; the policy refuses nothing", async () => {
   if (typeof browser === "string") return;

@@ -50,7 +50,7 @@ test("a healthy factory: running, main deployed, CI passing, the live runners, a
   expect(b.document.querySelector("header.status > span:last-child")!.className).toBe("when");
   expect(b.document.querySelectorAll("header.status .bad").length).toBe(0);
   const needs = b.document.querySelector("section.needs")!;
-  expect([needs.querySelector("h2")!.textContent, needs.querySelector("span")!.textContent]).toEqual(["NEEDS YOU", "reserved — nothing here yet"]);
+  expect([needs.querySelector("h2")!.textContent, needs.querySelector("span")!.textContent]).toEqual(["NEEDS YOU", "nothing right now"]);
 });
 
 test("a halted factory says why, in coral with a steady dot", async () => {
@@ -635,6 +635,117 @@ test("a runner already in the state asked for is no failure: no line, and the pa
   await expect.poll(() => b.paths.length).toBe(n + 3);
   await expect.poll(() => disabled(pauseOf(cards(b)[0]!))).toBe(false);
   expect(cards(b)[0]!.querySelector(".undone")).toBeNull();
+});
+
+// T303: the card at the top while the owner's pauses hold work back (`pauses` of /day, server/pause.ts).
+const STILL = { what: "The factory stands still.", why: "No reviewer is left: no change that still needs a review can merge until leo-mac or devin is unpaused." };
+const LANE = { what: "Nothing is built in the lane factory.", why: "No runner is left for it until leo-mac or devin is unpaused." };
+function held(pauses: unknown, runners: Record<string, unknown>[] = [{ name: "leo-mac", paused_since: NOW - MIN }, { name: "devin", paused_since: NOW - MIN }, {}]) {
+  const r = day(runners);
+  return { ...r, "/day": { ...r["/day"], pauses } as (typeof r)["/day"] & { pauses: unknown } };
+}
+const needs = (b: Board) => b.document.querySelector("section.needs")!;
+// The card's lines, as [class, text], and its buttons as [class, text, runner].
+const lines = (b: Board) => [...needs(b).children].filter((e) => !e.classList.contains("buttons")).map((e) => [e.tagName === "H2" ? "h2" : e.className, e.textContent]);
+const gos = (b: Board) => [...needs(b).querySelectorAll("button")] as HTMLElement[];
+const goWords = (b: Board) => gos(b).map((x) => [x.className, x.textContent, x.getAttribute("data-runner")]);
+const heldDrawn = (b: Board) => expect.poll(() => b.document.querySelector("section.needs.held") !== null).toBe(true);
+
+test("the card says whom the owner paused, the first consequence in bold, its why, the others and the tickets, and a button for each runner", async () => {
+  const b = openBoard(held({ consequences: [STILL, LANE], runners: [{ id: 1, name: "leo-mac" }, { id: 2, name: "devin" }], waiting: "3 tickets wait on leo-mac or devin." }));
+  await heldDrawn(b);
+  expect(needs(b).className).toBe("needs held");
+  expect(lines(b)).toEqual([
+    ["h2", "NEEDS YOU · YOUR PAUSE HOLDS WORK BACK"],
+    ["lead", "You paused leo-mac and devin. The factory stands still."],
+    ["", STILL.why],
+    ["", `${LANE.what} ${LANE.why}`],
+    ["", "3 tickets wait on leo-mac or devin."],
+  ]);
+  expect(goWords(b)).toEqual([["go", "unpause leo-mac", "1"], ["go", "unpause devin", "2"]]);
+  expect(gos(b).map((x) => [x.getAttribute("type"), disabled(x)])).toEqual([["button", false], ["button", false]]);
+  expect(needs(b).querySelectorAll(".bad").length).toBe(0);
+  expect(BOARD_STYLE).toContain(".needs.held p { margin-top: 6px; } .needs.held .lead { font-weight: 600; }");
+  expect(BOARD_STYLE).toMatch(/\.needs\.held \{[^}]*border-left: 4px solid var\(--coral\);/);
+  expect(BOARD_STYLE).toMatch(/\.go \{ min-height: 44px; max-width: 100%;[^}]* background: var\(--text\);/);
+});
+
+test("with one runner and one consequence the card says just those; with none but a ticket that waits, the ticket alone", async () => {
+  const one = openBoard(held({ consequences: [STILL], runners: [{ id: 2, name: "devin" }], waiting: null }));
+  await heldDrawn(one);
+  expect(lines(one)).toEqual([["h2", "NEEDS YOU · YOUR PAUSE HOLDS WORK BACK"], ["lead", "You paused devin. The factory stands still."], ["", STILL.why]]);
+  expect(goWords(one)).toEqual([["go", "unpause devin", "2"]]);
+  const waits = openBoard(held({ consequences: [], runners: [{ id: 1, name: "leo-mac" }], waiting: "1 ticket waits on leo-mac." }));
+  await heldDrawn(waits);
+  expect(lines(waits)).toEqual([["h2", "NEEDS YOU · YOUR PAUSE HOLDS WORK BACK"], ["lead", "You paused leo-mac."], ["", "1 ticket waits on leo-mac."]]);
+  expect(goWords(waits)).toEqual([["go", "unpause leo-mac", "1"]]);
+});
+
+test("three names are listed with commas, and markup in a name is text", async () => {
+  const b = openBoard(held({ consequences: [], runners: [{ id: 1, name: "<b>x</b>" }, { id: 2, name: "devin" }, { id: 3, name: "jessie" }], waiting: "2 tickets wait on <b>x</b>." },
+    [{ name: "<b>x</b>", paused_since: NOW - MIN }, { name: "devin", paused_since: NOW - MIN }, { name: "jessie", paused_since: NOW - MIN }]));
+  await heldDrawn(b);
+  expect(lines(b).slice(1)).toEqual([["lead", "You paused <b>x</b>, devin and jessie."], ["", "2 tickets wait on <b>x</b>."]]);
+  expect(goWords(b)[0]).toEqual(["go", "unpause <b>x</b>", "1"]);
+  expect(needs(b).querySelector("b")).toBeNull();
+});
+
+test("with pauses null, or none in the read, the block says nothing right now, and is no alarm", async () => {
+  for (const r of [held(null), reads()]) {
+    const b = openBoard(r);
+    await cardsDrawn(b);
+    expect([needs(b).className, needs(b).textContent, gos(b).length]).toEqual(["needs", "NEEDS YOUnothing right now", 0]);
+  }
+});
+
+test("two presses on the card and one on the runner's own card send one PUT, all disabled; a refusal stands on the card and the focus stays; then the card goes", async () => {
+  const r = held({ consequences: [STILL], runners: [{ id: 1, name: "leo-mac" }, { id: 2, name: "devin" }], waiting: null });
+  const w = writes();
+  const b = openBoard(r, w.write);
+  await heldDrawn(b);
+  gos(b)[0]!.click();
+  await expect.poll(() => w.sent.length).toBe(1);
+  expect([w.sent[0]!.path, w.sent[0]!.init.method, w.sent[0]!.init.body]).toEqual(["/runners/1", "PUT", '{"paused":false}']);
+  expect([disabled(gos(b)[0]!), disabled(pauseOf(cards(b)[0]!)), disabled(gos(b)[1]!), disabled(pauseOf(cards(b)[1]!))]).toEqual([true, true, false, false]);
+  gos(b)[0]!.click();
+  pauseOf(cards(b)[0]!)!.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(w.sent.length).toBe(1);
+  w.answer(409, { seq: 3, rejected: "invalid", why: "no-jobs" });
+  await expect.poll(() => needs(b).querySelector(".undone")?.textContent).toBe("Not unpaused: no-jobs");
+  expect(needs(b).querySelector(".undone")!.previousElementSibling!.className).toBe("buttons");
+  expect(cards(b)[0]!.querySelector(".undone")!.textContent).toBe("Not unpaused: no-jobs");
+  await expect.poll(() => b.document.activeElement).toBe(gos(b)[0]);
+  expect([disabled(gos(b)[0]!), disabled(pauseOf(cards(b)[0]!))]).toEqual([false, false]);
+  // A read with the runner unpaused and nothing held back: the card and the line go.
+  r["/day"].runners = r["/day"].runners.map((x) => ({ ...x, paused_since: null }));
+  r["/day"].pauses = null;
+  b.refresh();
+  await expect.poll(() => needs(b).className).toBe("needs");
+  expect(needs(b).textContent).toBe("NEEDS YOUnothing right now");
+  expect(b.document.querySelectorAll(".undone").length).toBe(0);
+});
+
+test("a paused runner's card says how many tickets wait on it; with none, nothing of it", async () => {
+  const paused = { paused_since: NOW - 185 * MIN };
+  const b = openBoard(day([{ ...paused, tickets_waiting: 2 }, { ...paused, tickets_waiting: 1 }, { ...paused, tickets_waiting: 0 }, { ...paused },
+    { ...paused, tickets_waiting: 3, online: false, last_seen_at: NOW - 60 * MIN }, { ...paused, tickets_waiting: 1 }], [job(6, "build", 160, NOW - 6 * MIN, null, "running")]));
+  await cardsDrawn(b);
+  expect(cards(b).map((c) => head(c)[2])).toEqual([
+    "paused for 3h 5m · 2 tickets wait on it · no job in 24 h", "paused for 3h 5m · 1 ticket waits on it · no job in 24 h",
+    "paused for 3h 5m · no job in 24 h", "paused for 3h 5m · no job in 24 h",
+    "not seen since 13:05 · paused for 3h 5m · 3 tickets wait on it", "building T160 · 6m in · then paused · 1 ticket waits on it",
+  ]);
+});
+
+test("a ticket that waits on paused runners names them", async () => {
+  const b = openBoard(backlog([ticket(1, "review", "runner:paused", "leo-mac"), ticket(2, "build", "runner:paused", "leo-mac, devin")]));
+  await workDrawn(b);
+  expect(rows(b)).toEqual([
+    ["Released, waiting for a runner", ""],
+    ["T1", "ticket 1", ["doing", "dot dim", "to review · paused: leo-mac"]],
+    ["T2", "ticket 2", ["doing", "dot dim", "to build · paused: leo-mac, devin"]],
+  ]);
 });
 
 test("a runner added today: its shares are of the time since it was added", async () => {
