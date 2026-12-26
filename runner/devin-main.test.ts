@@ -1,8 +1,14 @@
 // parseSettings decides whether the Devin adapter starts: exactly
 // {"org_id": "org-...", "max_acu_limit": n} and an optional "devin_mode" and "devin_mode_hard", and every problem named.
+// A start removes the job folders a killed adapter left in its work_dir, a day old, before its first lease (T308).
 
+import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { DEVIN_MODES, parseSettings } from "./devin-main.ts";
+import { DEVIN_MODES, parseSettings, start } from "./devin-main.ts";
+import { LEFT_MS } from "./main.ts";
+import { FakeDevin, KEY, ORG } from "./test/fake-devin.ts";
+import { World } from "./test/world.ts";
 
 const ORG_ID = "settings_file: org_id: must be the organization id, org-...";
 const LIMIT = "settings_file: max_acu_limit: must be a positive integer";
@@ -98,4 +104,28 @@ describe("parseSettings", () => {
     expect(refusal({ org_id: "bad", max_acu_limit: 0, devin_mode: "agent", devin_mode_hard: "", extra: 1 }))
       .toBe(`${BOTH}; ${MODE.slice("settings_file: ".length)}; ${MODE_HARD.slice("settings_file: ".length)}; extra: unknown key`);
   });
+});
+
+test("a start removes the job folders a day old in its work_dir, before its first lease", async () => {
+  const w = new World();
+  await w.serve();
+  const devin = new FakeDevin(w);
+  await devin.serve();
+  const { token_file: _, ...r } = JSON.parse(readFileSync(w.runnerConfig(), "utf8")) as Record<string, string>;
+  writeFileSync(join(w.dir, "devin-api-key"), `${KEY}\n`, { mode: 0o600 });
+  writeFileSync(join(w.dir, "devin-settings.json"), JSON.stringify({ org_id: ORG, max_acu_limit: 7 }));
+  const config = join(w.dir, "devin.json");
+  writeFileSync(config, JSON.stringify({
+    ...r, name: "devin", devin_api: devin.url, key_file: join(w.dir, "devin-api-key"), settings_file: join(w.dir, "devin-settings.json"),
+  }));
+  const now = Date.now();
+  for (const [name, ms] of [["job-1-1", now - LEFT_MS - 60_000], ["job-2-2", now - LEFT_MS + 60_000]] as const) {
+    mkdirSync(join(w.work, name, "repo"), { recursive: true });
+    utimesSync(join(w.work, name), ms / 1000, ms / 1000);
+  }
+  const log: string[] = [];
+  // start leases nothing: what is gone when it returns went before the first lease.
+  await start([config], (l) => log.push(l));
+  expect(readdirSync(w.work)).toEqual(["job-2-2"]);
+  expect(log).toContain("runner: removed job-1-1, left by a runner that was killed");
 });
