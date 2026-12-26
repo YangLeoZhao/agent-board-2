@@ -99,6 +99,10 @@ function basePrRoutes(overrides: Record<string, FakeRoute> = {}): Record<string,
   };
 }
 
+const prChecksPath = "/repos/o/r/commits/head111/check-runs?filter=latest&per_page=100";
+const annotationsPath = (id: number) => `/repos/o/r/check-runs/${id}/annotations?per_page=50`;
+const failedCheck = { id: 101, name: "ci", status: "completed", conclusion: "failure" };
+
 describe("server/github/observe", () => {
   test("observePr returns a complete Observation and reads CODEOWNERS from main_sha", async () => {
     const { auth, calls } = makeServer(basePrRoutes());
@@ -122,6 +126,8 @@ describe("server/github/observe", () => {
     });
     expect(reading.diff_fp).toMatch(/^[0-9a-f]{64}$/);
     expect(reading.ci).not.toHaveProperty("failed");
+    expect(reading.ci).not.toHaveProperty("failed_in");
+    expect(calls.some((c) => c.path.includes("/annotations"))).toBe(false);
     expect(calls.some((c) => c.path === "/repos/o/r/contents/.github/CODEOWNERS?ref=main000")).toBe(true);
     expect(calls.some((c) => c.path.includes("CODEOWNERS") && c.path.includes("head111"))).toBe(false);
     expect(calls.some((c) => c.path.includes("/reviews"))).toBe(false); // off the owner lane, reviews are not read (#212 S4)
@@ -135,11 +141,76 @@ describe("server/github/observe", () => {
           { id: 102, name: "test-shard (14)", status: "completed", conclusion: "failure", check_suite: { id: 10 } },
         ] },
       },
+      [`GET ${annotationsPath(101)}`]: { body: [] },
     }));
     const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["test"] });
     expect((await obs.observePr(42)).ci).toEqual({
       sha: "head111", state: "fail", runs: [101], failed: ["test", "test-shard (14)"],
     });
+  });
+
+  test("observePr keeps at most three distinct sorted failure paths from required runs, on main or in the change", async () => {
+    const failure = (path: string) => ({ path, annotation_level: "failure", title: "annotation title", message: "annotation message" });
+    const { auth, calls } = makeServer(basePrRoutes({
+      [`GET ${prChecksPath}`]: { body: { check_runs: [failedCheck, { ...failedCheck, id: 102, name: "lint" }] } },
+      "GET /repos/o/r/compare/main000...head111": {
+        body: { behind_by: 2, files: ["src/added.ts", ".github/workflows/ci.ts", "src/a space.ts", "src/a..b.ts", "src/warning.ts"].map(
+          (filename) => ({ status: "added", filename, patch: "@@ -0,0 +1 @@\n+line" }),
+        ) },
+      },
+      [`GET ${annotationsPath(101)}`]: {
+        body: [
+          failure("src/z.ts"), failure("src/main.ts"), failure("src/added.ts"),
+          failure("src/absent.ts"), failure(".github/workflows/ci.ts"), failure("src/a space.ts"), failure("src/a..b.ts"),
+          { path: "src/warning.ts", annotation_level: "warning" },
+        ],
+      },
+      [`GET ${annotationsPath(102)}`]: { body: [failure("src/main.ts"), failure("src/other.ts")] },
+      "GET /repos/o/r/contents/src/absent.ts?ref=main000": { status: 404 },
+      "GET /repos/o/r/contents/src/main.ts?ref=main000": { body: {} },
+      "GET /repos/o/r/contents/src/other.ts?ref=main000": { body: {} },
+      "GET /repos/o/r/contents/src/z.ts?ref=main000": { body: {} },
+    }));
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci", "lint"] });
+    const reading = await obs.observePr(42);
+    expect(reading.ci).toEqual({
+      sha: "head111", state: "fail", runs: [101, 102], failed: ["ci", "lint"],
+      failed_in: ["src/added.ts", "src/main.ts", "src/other.ts"],
+    });
+    expect(JSON.stringify(reading)).not.toContain("annotation title");
+    expect(JSON.stringify(reading)).not.toContain("annotation message");
+    expect(calls.map((c) => c.path)).toContain("/repos/o/r/contents/src/absent.ts?ref=main000");
+    expect(calls.map((c) => c.path)).toContain("/repos/o/r/contents/src/main.ts?ref=main000");
+    expect(calls.map((c) => c.path)).not.toContain("/repos/o/r/contents/src/added.ts?ref=main000");
+    expect((await obs.observePr(42)).ci).toEqual(reading.ci);
+    expect(calls.filter((c) => c.path.includes("/annotations")).map((c) => c.path)).toEqual([
+      annotationsPath(101), annotationsPath(102),
+    ]);
+  });
+
+  test.each(["annotations", "contents"])("observePr retries a failed %s lookup without losing the reading", async (lookup) => {
+    let attempts = 0;
+    const { auth, calls } = makeServer({
+      ...basePrRoutes({
+        [`GET ${prChecksPath}`]: { body: { check_runs: [failedCheck] } },
+      }),
+      [`GET ${annotationsPath(101)}`]: () => ({
+        status: lookup === "annotations" && ++attempts === 1 ? 500 : 200,
+        body: [{ path: "src/main.ts", annotation_level: "failure" }],
+      }),
+      "GET /repos/o/r/contents/src/main.ts?ref=main000": () => ({
+        status: lookup === "contents" && ++attempts === 1 ? 500 : 200,
+        body: {},
+      }),
+    });
+    const obs = new GitHubObserver(auth, { owner: "o", repo: "r", requiredChecks: ["ci"] });
+    const reading = await obs.observePr(42);
+    expect(reading).toMatchObject({
+      pr_number: 42, head_sha: "head111", main_sha: "main000", files: ["src/app.ts"], owner_review: null,
+    });
+    expect(reading.ci).toEqual({ sha: "head111", state: "fail", runs: [101], failed: ["ci"] });
+    expect((await obs.observePr(42)).ci.failed_in).toEqual(["src/main.ts"]);
+    expect(calls.filter((c) => c.path === annotationsPath(101))).toHaveLength(2);
   });
 
   test("observePr evaluates owner_lane and owner_review semantics", async () => {

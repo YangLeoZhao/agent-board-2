@@ -8,7 +8,7 @@
 // first line is never read. Full notes stay behind `scripts/factory get jobs/<id>`.
 import { LEAK_NOTE, type BuildResult, type Json, type ReviewResult, type RunnerId, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
 import { DURATION_UNIT, readSessionLine, readStepLine, REASON_MAX, SENTENCES, sessionLine, type StepReasonId } from "../core/reasons.ts";
-import { CHECK_NAME, FAILED_MAX } from "./github/ci.ts";
+import { CHECK_NAME, FAILED_IN_MAX, FAILED_MAX, SOURCE_FILE } from "./github/ci.ts";
 import { scrubText } from "./log.ts";
 import type { Sql } from "./sql.ts";
 import { row } from "./store.ts";
@@ -211,7 +211,11 @@ function ciLines(db: Sql, t: TicketRow): FailureLine[] {
   const [step, reason] = PARK_LINES.CiBlame!;
   return [...heads].slice(-MAX_ATTEMPTS).map((sha) => {
     const reading = db.exec(
-      `SELECT CASE WHEN json_type(payload, '$.ci.failed') = 'array' THEN json_extract(payload, '$.ci.failed') END AS failed FROM events
+      `SELECT CASE WHEN json_type(payload, '$.ci.failed') = 'array' THEN json_extract(payload, '$.ci.failed') END AS failed,
+              CASE WHEN json_type(payload, '$.ci.failed_in') = 'array' THEN json_extract(payload, '$.ci.failed_in') END AS failed_in,
+              CASE WHEN json_type(payload, '$.files') = 'array' THEN json_extract(payload, '$.files') END AS files,
+              json_extract(payload, '$.diff_fp') AS diff_fp
+       FROM events
        WHERE ticket_id = ? AND kind = 'PrObserved' AND seq > ? AND rejected IS NULL
          AND json_extract(payload, '$.ci.sha') = ? AND json_extract(payload, '$.ci.state') = 'fail'
        ORDER BY seq DESC LIMIT 1`,
@@ -219,7 +223,15 @@ function ciLines(db: Sql, t: TicketRow): FailureLine[] {
     )[0];
     const names: unknown = typeof reading?.failed === "string" ? JSON.parse(reading.failed) : null;
     const failed = Array.isArray(names) ? names.filter((name) => typeof name === "string" && CHECK_NAME.test(name)).slice(0, FAILED_MAX) : [];
-    return { job: null, step, reason: failed.length > 0 ? `${reason}: ${failed.join(", ")}` : reason };
+    const paths: unknown = typeof reading?.failed_in === "string" ? JSON.parse(reading.failed_in) : null;
+    const failedIn = Array.isArray(paths) ? paths.filter((file) => typeof file === "string" && SOURCE_FILE.test(file)).slice(0, FAILED_IN_MAX) : [];
+    const files: unknown = typeof reading?.files === "string" ? JSON.parse(reading.files) : null;
+    const locations = failedIn.map((file) => reading?.diff_fp == null || !Array.isArray(files)
+      ? file
+      : `${file} (${files.includes(file) ? "changed by it" : "not changed by it"})`);
+    return { job: null, step, reason: reason
+      + (failed.length > 0 ? `: ${failed.join(", ")}` : "")
+      + (locations.length > 0 ? `; in ${locations.join(", ")}` : "") };
   });
 }
 
