@@ -32,7 +32,7 @@ export interface AccessConfig {
   readonly issuer: string; // https://<team>.cloudflareaccess.com
   readonly audience: string; // the application's AUD tag
   readonly email: string; // the owner's
-  keys(): Promise<JsonWebKey[]>; // <issuer>/cdn-cgi/access/certs. A failure to read them throws
+  keys(kid: string): Promise<JsonWebKey[]>; // <issuer>/cdn-cgi/access/certs, for a token naming `kid`. A failure to read them throws
 }
 
 const RS256 = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
@@ -73,7 +73,7 @@ export async function accessOwner(jwt: string, cfg: AccessConfig, now: Ts): Prom
   if (c.iss !== cfg.issuer || !aud.includes(cfg.audience)) return false;
   if (typeof c.exp !== "number" || c.exp <= sec || (c.nbf !== undefined && !(typeof c.nbf === "number" && c.nbf <= sec))) return false;
   if (typeof c.email !== "string" || c.email.toLowerCase() !== cfg.email.toLowerCase()) return false;
-  const jwk = (await cfg.keys()).find((k) => (k as { kid?: unknown }).kid === header.kid && k.kty === "RSA");
+  const jwk = (await cfg.keys(header.kid)).find((k) => (k as { kid?: unknown }).kid === header.kid && k.kty === "RSA");
   if (jwk === undefined) return false;
   try {
     const key = await crypto.subtle.importKey("jwk", jwk, RS256, false, ["verify"]);
@@ -83,12 +83,36 @@ export async function accessOwner(jwt: string, cfg: AccessConfig, now: Ts): Prom
   }
 }
 
-// Access's signing keys, read from the team's certificate endpoint. It rotates them, so
-// they are read for every sign-in check, which is one owner's browser.
+// Access's signing keys, read from the team's certificate endpoint. It rotates them rarely,
+// so `keptKeys` keeps one read for the sign-in checks.
 export async function accessKeys(issuer: string, get: typeof fetch): Promise<JsonWebKey[]> {
   const res = await get(`${issuer}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`Access keys: ${res.status}`);
   const body = (await res.json()) as { keys?: unknown };
   if (!Array.isArray(body.keys)) throw new Error("Access keys: no keys");
   return body.keys as JsonWebKey[];
+}
+
+export const KEYS_KEPT_MS = 5 * 60_000;
+export const KEYS_AGAIN_MS = 30_000; // a key the kept read lacks is looked for at most this often
+
+// One good read of the keys, kept for KEYS_KEPT_MS and shared by the checks made meanwhile. A
+// token naming a key the kept read lacks reads again, but at most once in KEYS_AGAIN_MS. A
+// failed read is not kept: the next check reads again.
+export function keptKeys(read: () => Promise<JsonWebKey[]>, now: () => Ts): AccessConfig["keys"] {
+  let kept: { readonly at: Ts; readonly keys: Promise<JsonWebKey[]> } | null = null;
+  const fresh = () => {
+    const mine = { at: now(), keys: read() };
+    kept = mine;
+    mine.keys.catch(() => {
+      if (kept === mine) kept = null;
+    });
+    return mine.keys;
+  };
+  return async (kid) => {
+    if (kept === null || now() - kept.at >= KEYS_KEPT_MS) return fresh();
+    const keys = await kept.keys;
+    if (keys.some((k) => (k as { kid?: unknown }).kid === kid) || now() - kept.at < KEYS_AGAIN_MS) return keys;
+    return fresh();
+  };
 }

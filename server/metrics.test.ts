@@ -2,7 +2,7 @@
 // For every merged ticket the times per state add up exactly to its cycle time.
 import { expect, test } from "vitest";
 import type { Usage } from "../core/types.ts";
-import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
+import { STATES, WINDOW_MS, metrics as metricsAt, type Action, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 
 const M = 60_000;
 const H = 60 * M;
@@ -27,7 +27,7 @@ const metrics = (events: readonly MetricsEvent[], to: number, table: PriceTable 
   metricsAt(events, faults, to, table);
 
 // [minutes after t0, kind, actions, phase after (null: unchanged), park_reason, a report's usage]
-type Step = readonly [number, string, readonly string[], string | null, (string | undefined)?, Usage?];
+type Step = readonly [number, string, readonly Action[], string | null, (string | undefined)?, Usage?];
 // Each lease is of a job of its own, and the report or expiry after it is of that job.
 let seq = 0;
 let jobs = 0;
@@ -384,7 +384,7 @@ test("alerts: an acknowledgement stamped before its fault was raised counts as z
 // T207: a review for both seats. The factory's own job (claude) is leased by a runner; the seat outside (instinct)
 // answers in one event that leases and delivers its job. [minutes, kind, actions, phase, the open seats after
 // (null: unchanged), the job, the job's settling minute for a lease].
-type SeatStep = readonly [number, string, readonly string[], string | null, readonly ("claude" | "instinct")[] | null, number | null, number?];
+type SeatStep = readonly [number, string, readonly Action[], string | null, readonly ("claude" | "instinct")[] | null, number | null, number?];
 function seated(id: number, t0: number, steps: readonly SeatStep[]): MetricsEvent[] {
   const base = seq;
   const seqAt = (minute: number) => base + 1 + steps.findIndex((s) => s[0] === minute);
@@ -456,7 +456,7 @@ test("review times use verdicts, and approval gaps and disagreements are per dif
     outcome: MetricsReview["outcome"] = "approve", sha: MetricsReview["sha"] = "head"): MetricsReview => ({
     ticket_id, seat, created_seq, settled_seq: settled, created_at: T + created_seq, settled_at: T + settled, approval_no: 1, outcome, sha,
   });
-  const event = (ticket_id: number, seq: number, action: string): MetricsEvent => ({
+  const event = (ticket_id: number, seq: number, action: Action): MetricsEvent => ({
     seq, ts: T + seq, ticket_id, kind: "JobReported", actor: "runner:1", actions: ["Deliver", action], phase: "ci",
     park_reason: null, rev_open: null, title: null, job: null, settled: null, job_kind: "build", usage: null,
   });

@@ -4,7 +4,7 @@
 // tickets with an event in the window in, one entry per lease out; then each runner's sums of them.
 import { LEAK_NOTE, type JobId, type JobKind, type RunnerId, type RunnerRow, type Seq, type TicketId, type Ts } from "../core/types.ts";
 import { normalizeReason, parseNote } from "./diagnose.ts";
-import { WINDOW_MS } from "./metrics.ts";
+import { type Action, WINDOW_MS } from "./metrics.ts";
 
 // One event of a ticket's timeline, as the route reads it: an accepted one (its actions are not empty).
 export interface DayEvent {
@@ -12,7 +12,7 @@ export interface DayEvent {
   readonly ts: Ts;
   readonly ticket_id: TicketId;
   readonly kind: string;
-  readonly actions: readonly string[];
+  readonly actions: readonly Action[];
   readonly job: JobId | null; // the job the event is about: `events.job_id`, else its payload's `job`
   // A LeaseGranted's runner, from its payload, and its job's kind, from `jobs`; else null.
   readonly runner: RunnerId | null;
@@ -43,18 +43,18 @@ export interface DayJob {
 }
 
 // The ticket actions of a report the job's work did not survive.
-const FAILURES = ["BuildFail", "BuildEnvFail", "BuildWorkflow", "BuildLeak", "ReviewEnvFail", "ReviewLeak"];
+const FAILURES: readonly Action[] = ["BuildFail", "BuildEnvFail", "BuildWorkflow", "BuildLeak", "ReviewEnvFail", "ReviewLeak"];
 
 // The outcome of a lease ended by its own report or expiry, with these actions, after `ms` (design: the note is
 // never parsed, so a failure that lasted the wall limit of its kind is the honest sign of a timeout). A `Cancel`
 // beside its report is another job's.
-function outcome(actions: readonly string[], ms: number, wall_ms: number): DayOutcome {
+function outcome(actions: readonly Action[], ms: number, wall_ms: number): DayOutcome {
   if (actions.includes("Expire")) return "lost";
   if (!actions.some((a) => FAILURES.includes(a))) return "ok";
   return ms >= wall_ms ? "timeout" : "failed";
 }
 
-const ENDS = ["Deliver", "Expire"];
+const ENDS: readonly Action[] = ["Deliver", "Expire"];
 
 // A reason of parseNote, without its duration and turns (normalizeReason), in plain words: a sandbox that
 // could not be made or started is `VM did not start`; any other loses its leading `<step>: ` or

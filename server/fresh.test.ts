@@ -224,7 +224,7 @@ describe("a fresh start", () => {
       payload: {
         archive: r.body.archive, export_prefix: r.body.export_prefix, previous: { last_seq: last, tickets: 2 },
         next: { ticket: 3, job: old.next.job, effect: old.next.effect, fault: old.next.fault, token: factory.next_token, proposal: old.next.proposal },
-        runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, can: ["build:factory", "review"] }],
+        runners: [{ id: 1, name: "r1", token_hash: credentialHash(1), enabled: true, limited: false, limited_since: null, paused_since: null, can: ["build:factory", "review"] }],
         seats: ["claude"],
       },
     })]);
@@ -310,6 +310,34 @@ describe("a fresh start", () => {
     expect(dump(into)).toBe(dump(w.db));
   });
 
+  test("keeps the pause the owner set on a runner, and its log rebuilds it (T282)", async () => {
+    const [w] = await history();
+    expect(await w.send("RunnerRegistered", { name: "r2", token_hash: credentialHash(2) })).toMatchObject({ rejected: null });
+    expect(await w.send("PauseSet", { runner: 1, paused: true })).toMatchObject({ actions: [], rejected: null });
+    const since = w.state.runners[1]!.paused_since;
+    expect(since).not.toBeNull();
+    await fresh(w);
+    expect(w.events()[0]).toMatchObject({
+      kind: "HistoryStarted", rejected: null, payload: { runners: [{ id: 1, paused_since: since }, { id: 2, paused_since: null }] },
+    });
+    expect(w.db.exec("SELECT id, paused_since FROM runners ORDER BY id")).toEqual([{ id: 1, paused_since: since }, { id: 2, paused_since: null }]);
+
+    // A replay of the new log, into a factory as a new one is made, gives the same rows.
+    const into = memory();
+    init(into, SCHEMA, { ...w.state.factory, halted: false, halt_reason: null, halt_seq: null, next_token: 1, seats: ["claude"] });
+    rebuild(w.db, into, ENV);
+    expect(into.exec("SELECT id, paused_since FROM runners ORDER BY id")).toEqual([{ id: 1, paused_since: since }, { id: 2, paused_since: null }]);
+    expect(dump(into)).toBe(dump(w.db));
+
+    // Still paused: it is refused a job, and the runner beside it takes one.
+    await w.send("Resumed", {});
+    const t = await w.create();
+    await w.approve(t);
+    const grant = (runner: number) => w.send("LeaseGranted", { job: w.ticket(t).job_id!, runner, token: w.state.factory.next_token, head_at_lease: null, main_sha: w.state.factory.main_sha }, `runner:${runner}`);
+    expect(await grant(1)).toMatchObject({ rejected: "not-enabled" });
+    expect(await grant(2)).toMatchObject({ rejected: null });
+  });
+
   test("a second fresh start archives the first one's history from its own place", async () => {
     const [w, b] = await history();
     await fresh(w);
@@ -330,9 +358,10 @@ describe("a fresh start", () => {
   });
 
   test("stamp writes a time as the ISO date, for keys", () => {
-    for (const t of [0, 951_782_400_000, 1_797_216_184_000, 4_102_444_799_000]) {
-      expect(stamp(t)).toBe(new Date(t).toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-"));
-    }
+    expect(stamp(0)).toBe("1970-01-01T00-00-00Z");
+    expect(stamp(951_782_400_000)).toBe("2000-02-29T00-00-00Z");
+    expect(stamp(1_797_216_184_567)).toBe("2026-12-14T02-43-04Z");
+    expect(stamp(4_102_444_799_999)).toBe("2099-12-31T23-59-59Z");
   });
 });
 

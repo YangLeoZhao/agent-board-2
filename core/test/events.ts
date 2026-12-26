@@ -118,6 +118,8 @@ export function events(run: Run, g: Rng, effectKinds: Map<number, EffectKind>, f
   out.push([0.05, () => run.send("FaultResolved", { fault: 1 + g.int(3) })]);
   out.push([0.05, () => run.send("FaultAcked", { fault: 1 + g.int(3) })]);
   if (seats) out.push([0.4, () => run.send("SeatsSet", { seats: [...g.pick(NEEDS)] })]);
+  // The owner pauses a runner, or unpauses it, more often (T282); now and then it is so already, or a key that takes no job.
+  if (seats) out.push([0.3, () => run.send("PauseSet", { runner: 1 + g.int(g.chance(0.9) ? 3 : 6), paused: g.chance(0.4) })]);
   // The seat outside answers its queued jobs, now and then wrongly; and a job of another seat or state, rarely.
   const seat = keys("review:instinct")[0];
   if (seats && seat !== undefined) {

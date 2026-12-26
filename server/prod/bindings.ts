@@ -3,9 +3,10 @@
 // BindingError that names it, and never quotes its value. A Secrets Store binding is an
 // object whose `get()` resolves to the secret: reading it as a string is an error here.
 import { createPrivateKey, sign } from "node:crypto";
-import { accessKeys } from "../auth.ts";
+import { accessKeys, keptKeys } from "../auth.ts";
 import type { R2Like } from "../export.ts";
 import type { OwnerAuth } from "../owner.ts";
+import { wallClock } from "./clock.ts";
 
 export interface StoreSecret {
   get(): Promise<string>;
@@ -121,7 +122,7 @@ export function access(env: Readonly<Record<string, unknown>>): OwnerAuth["acces
     issuer,
     audience: text(env, "ACCESS_AUD", /^\S+$/, "the Access application's AUD tag"),
     email: text(env, "OWNER_EMAIL", /^[^@\s]+@[^@\s]+$/, "an email address"),
-    keys: () => accessKeys(issuer, fetch),
+    keys: keptKeys(() => accessKeys(issuer, fetch), wallClock.now),
   };
 }
 

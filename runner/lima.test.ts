@@ -381,6 +381,38 @@ describe.runIf(process.platform === "linux")("exec through ssh, with a fake ssh"
     expect(() => lstatSync(made)).toThrow(/ENOENT/);
   });
 
+  test("copyOut of one file that is a link to a directory, in a directory whose name needs quoting, is refused, with a slash after it too, and makes nothing", async () => {
+    const { dir, sandbox } = fakeSsh(undefined, defaultRun);
+    mkdirSync(join(dir, "outside"));
+    writeFileSync(join(dir, "outside", "secret"), "outside\n");
+    const parent = join(dir, "it's a directory");
+    mkdirSync(parent);
+    const from = join(parent, "from");
+    symlinkSync(join(dir, "outside"), from);
+    const made = join(dir, "made");
+    await expect(sandbox.copyOut(from, made, () => true, 1000)).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(() => lstatSync(made)).toThrow(/ENOENT/);
+    await expect(sandbox.copyOut(`${from}/`, made, () => true, 1000)).rejects.toThrow("copy: the root ends in a slash");
+    expect(() => lstatSync(made)).toThrow(/ENOENT/);
+  });
+
+  test("copyOut of one file takes the archive's first entry alone, and refuses it if it is a link, whatever its name", async () => {
+    const link: TarEntry = { path: "other", type: "link", mode: 0o777, linkname: "/etc" };
+    const file: TarEntry = { path: "first", type: "file", mode: 0o644, data: Buffer.from("text\n") };
+    let entries: TarEntry[] = [];
+    const run: RunCmd = (argv) => Promise.resolve({ code: 0, stdout: argv.at(-1)!.startsWith("test -d") ? Buffer.from("file\n") : packTar(entries) });
+    const { dir, sandbox } = fakeSsh(undefined, run);
+    const out = join(dir, "out");
+    mkdirSync(out);
+    entries = [link];
+    await expect(sandbox.copyOut("/home/agent/job/from", join(out, "made"), () => true, 1000)).rejects.toMatchObject({ code: "ENOTDIR" });
+    expect(readdirSync(out)).toEqual([]);
+    entries = [file, link];
+    await sandbox.copyOut("/home/agent/job/from", join(out, "made"), () => true, 1000);
+    expect(readdirSync(out)).toEqual(["made"]);
+    expect(readFileSync(join(out, "made"), "utf8")).toBe("text\n");
+  });
+
   test("copyOut of one regular file gives its text", async () => {
     const { dir, sandbox } = fakeSsh(undefined, defaultRun);
     writeFileSync(join(dir, "from"), "text\n");

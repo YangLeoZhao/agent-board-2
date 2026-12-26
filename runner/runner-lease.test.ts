@@ -649,9 +649,9 @@ describe("runner report 4xx finality (#203)", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    // The build has a base: sent once more without it, and that 400 is final.
-    expect(reportCalls).toBe(2);
-    expect(logs.filter((l) => l.includes("report refused with its base; sending it once more without"))).toHaveLength(1);
+    // The build has a base, and that 400 is final: sent once.
+    expect(reportCalls).toBe(1);
+    expect(logs.some((l) => l.includes("its base"))).toBe(false);
     expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
   }, T);
 
@@ -707,19 +707,6 @@ describe("runner report 4xx finality (#203)", () => {
     return { reports, logs };
   };
 
-  test("a server from before base refuses a report with it and accepts it without: sent twice, accepted, logged once [local]", async () => {
-    const w = await world();
-    const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
-    const { reports, logs } = await reportTo(w, g, (r) => ("base" in r ? 400 : 200));
-    expect(reports).toHaveLength(2);
-    const [first, second] = reports as [Record<string, unknown>, Record<string, unknown>];
-    expect(first).toMatchObject({ failed_step: null, base: w.main_sha });
-    const { base: _base, ...rest } = first;
-    expect(second).toStrictEqual(rest);
-    expect(logs.filter((l) => l === `runner: J${g.job}: report refused with its base; sending it once more without`)).toHaveLength(1);
-    expect(logs).toContain(`runner: J${g.job}: report accepted`);
-  }, T);
-
   test("a failed build has no base: its report is sent once and a 400 is final [local]", async () => {
     const w = await world();
     const g = w.grant("build", { write: { "x.txt": "hello\n" }, result: "ok" });
@@ -728,7 +715,6 @@ describe("runner report 4xx finality (#203)", () => {
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ failed_step: "clone" });
     expect(reports[0]).not.toHaveProperty("base");
-    expect(logs.some((l) => l.includes("report refused with its base"))).toBe(false);
     expect(logs.some((l) => l.includes("report rejected (400: body does not have this call's fields); not retrying"))).toBe(true);
   }, T);
 

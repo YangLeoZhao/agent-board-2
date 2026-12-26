@@ -74,7 +74,13 @@ esac`,
     const log = existsSync(join(world, "launchctl.log")) ? readFileSync(join(world, "launchctl.log"), "utf8").trim().split("\n") : [];
     return { ...r, launchctl: log.filter((l) => !l.startsWith("print ")) };
   };
-  return { world, checkout, git, run };
+  // Changes a stub command, which must hold `from`.
+  const edit = (command: string, from: string, to: string) => {
+    const text = readFileSync(join(bin, command), "utf8");
+    expect(text).toContain(from);
+    writeFileSync(join(bin, command), text.replaceAll(from, to));
+  };
+  return { world, checkout, git, run, edit };
 }
 
 test("install.sh installs, reinstalls and uninstall.sh removes each of the three services, touching no other's files", () => {
@@ -133,4 +139,27 @@ test("install.sh installs, reinstalls and uninstall.sh removes each of the three
     expect(changed(before, files(world))).toEqual([plistOf(s.label), `loaded/${s.label}`]);
     expect(r.launchctl).toEqual([`bootout system/${s.label}`]);
   }
-});
+}, 30_000);
+
+// Each check install.sh makes before it replaces a running runner stops it, and nothing under home, Library or loaded changes.
+const OUT = ["bootout system/com.agentboard2.runner"];
+const IN = [...OUT, "enable system/com.agentboard2.runner", expect.stringMatching(/^bootstrap system /)];
+test.each<{ name: string; spoil: (w: ReturnType<typeof makeWorld>) => void; error: string; launchctl: unknown[] }>([
+  { name: "the checkout has changes", spoil: (w) => writeFileSync(join(w.checkout, "old.txt"), "edited\n"), error: "has changes: ", launchctl: [] },
+  { name: "a secret's mode is not 600", spoil: (w) => w.edit("stat", "600", "644"), error: "/runner-credential must be owned by", launchctl: [] },
+  { name: "a secret is not its user's", spoil: (w) => w.edit("stat", "fafactoryctory", "staff"), error: "/runner-credential must be owned by", launchctl: [] },
+  { name: "a secret is missing", spoil: (w) => rmSync(join(w.world, "home/.factory/model-token")), error: "/model-token is missing (runner.json's token_file)", launchctl: [] },
+  { name: "the runner's user can replace node", spoil: (w) => w.edit("stat", "echo root", "echo fafactoryctory"), error: " belongs to fafactoryctory: ", launchctl: [] },
+  { name: "the old job is still loaded", spoil: (w) => w.edit("launchctl", "bootout) rm", "bootout) : rm"), error: "is still loaded 10 s after bootout", launchctl: OUT },
+  { name: "the new job is loaded but does not run", spoil: (w) => w.edit("launchctl", "pid = 42", "state = waiting"), error: "is loaded but not running", launchctl: IN },
+])("install.sh stops when $name, before it changes anything", ({ spoil, error, launchctl }) => {
+  const w = makeWorld();
+  expect(w.run("install.sh", ["--server", "https://factory.example"]).status).toBe(0);
+  spoil(w);
+  const before = files(w.world);
+  const r = w.run("install.sh", []);
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain(error);
+  expect(r.launchctl).toEqual(launchctl);
+  expect(changed(before, files(w.world))).toEqual([]);
+}, 20_000);

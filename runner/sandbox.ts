@@ -117,10 +117,16 @@ export class StdoutTail {
 
 export const rootIsLink = () => Object.assign(new Error("copy: the root is a link"), { code: "ENOTDIR" });
 
+// A path that ends in `/`, `/.` or `/..` names what a link points at, so no look at it sees the link.
+export function refuseTrailingSlash(from: string): void {
+  if (/\/\.{0,2}$/.test(from)) throw new Error("copy: the root ends in a slash");
+}
+
 // Copies `from` to `to` without following a symlink on either side: a link is
 // copied as a link (refused at the root), a FIFO or device is skipped, and a
 // write into an existing link fails. Existing directories under `to` are merged into.
 export async function copyTree(from: string, to: string, keep: Keep, rel = ""): Promise<void> {
+  if (rel === "") refuseTrailingSlash(from);
   const st = await lstat(from);
   if (st.isSymbolicLink()) {
     if (rel === "") throw rootIsLink();

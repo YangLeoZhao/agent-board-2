@@ -1,10 +1,11 @@
 // All time comes from the Clock, and nothing is random: no file the server runs
-// reads the wall clock, sets a real timer, or draws a random number.
+// reads the wall clock, sets a real timer, or draws a random number. `new Date` with a time
+// in its brackets only holds that time.
 import { readFileSync, readdirSync } from "node:fs";
 import { expect, test } from "vitest";
 
 const DIR = new URL(".", import.meta.url);
-const FORBIDDEN = /\bDate\.now\b|\bnew Date\b|\bperformance\.now\b|\bsetTimeout\b|\bsetInterval\b|\bMath\.random\b/;
+const FORBIDDEN = /\bDate\.now\b|\bnew Date\b(?!\(\s*[^\s)])|(?<!\bnew )\bDate\(|\bperformance\.now\b|\bsetTimeout\b|\bsetInterval\b|\bMath\.random\b/;
 
 test("the server's files take time only from the Clock", () => {
   const files = readdirSync(DIR).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
@@ -17,6 +18,8 @@ test("the search finds what it looks for", () => {
   for (const line of ["Date.now()", "new Date()", "performance.now()", "setTimeout(f, 1)", "setInterval(f)", "Math.random()"]) {
     expect(FORBIDDEN.test(line)).toBe(true);
   }
+  for (const line of ["new Date( )", "new Date", "new Date(", "Date()"]) expect(FORBIDDEN.test(line)).toBe(true);
+  expect(FORBIDDEN.test("new Date(ts).toISOString()")).toBe(false);
 });
 
 // The production Clock is the one reader of the wall clock in everything the server and the

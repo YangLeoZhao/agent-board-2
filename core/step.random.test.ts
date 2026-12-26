@@ -9,7 +9,8 @@
 // - a job parks with budget-env at exactly the event its ticket does, with one seat or two.
 // - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
-// - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events.
+// - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events; so is the
+//   owner's pause of a runner (T282), and no runner paused is granted a job.
 // - an outside reviewer's answer (T196), tried every tenth event and thrown away: taken, and it moves nothing
 //   but its job's `outside`. Not one of the events: that would change every sequence.
 // It also checks the single-row invariants the schema enforces, that a ticket neither in build nor in review has no
@@ -291,11 +292,12 @@ interface Tally {
   merged: number;
   outside: number;
   readonly seat: Map<string, number>; // SeatReported: each verdict taken, and the refusals
+  paused: number; // grants refused to a runner the owner paused (T282)
 }
 
 // `seeds` runs of `count` events each from `start`, every check on every event.
 function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
-  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map() };
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0 };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
     const g = prng(seed);
@@ -314,6 +316,10 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         if (e.kind === "SeatReported") {
           const k = r.rejected ?? e.payload.verdict;
           tally.seat.set(k, (tally.seat.get(k) ?? 0) + 1);
+        }
+        if (e.kind === "LeaseGranted" && (before.runners[e.payload.runner]?.paused_since ?? null) !== null) {
+          if (r.rejected === null) fail(`a runner the owner paused was granted J${e.payload.job}`, before.runners[e.payload.runner]);
+          tally.paused++;
         }
         if (r.rejected !== null) {
           tally.rejected++;
@@ -335,7 +341,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
     }
     tally.merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
   }
-  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}, seat reports: ${JSON.stringify(Object.fromEntries(tally.seat))}`);
+  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}, grants refused to a paused runner: ${tally.paused}, seat reports: ${JSON.stringify(Object.fromEntries(tally.seat))}`);
   return tally;
 }
 
@@ -360,8 +366,9 @@ describe("step on random events", () => {
     }
   }, 120_000);
 
-  test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204) and SeatReported: the same checks`, () => {
-    const { seen, merged, seat } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+  test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204), SeatReported and PauseSet (T282): the same checks`, () => {
+    const { seen, merged, seat, paused } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+    expect(paused).toBeGreaterThan(100);
     // The seat's verdicts, both taken, and refused for each of its reasons.
     expect(["approve", "changes", "invalid", "not-enabled"].filter((k) => !seat.has(k))).toEqual([]);
     // What the seats move: a setting, a review alone or beside another, its job cancelled, and merges past it.
