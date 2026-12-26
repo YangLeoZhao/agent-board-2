@@ -38,6 +38,11 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .status > span:not(.run, .when) { position: relative; }
 .status > span:not(.run, .when)::before { content: "·"; position: absolute; right: 100%; margin-right: 10px; color: var(--faint); }
 .status .when { margin-left: auto; color: var(--faint); }
+.bar { display: flex; align-items: center; gap: 6px 27px; }
+.bar .status { flex: 1 1 0; min-width: 0; }
+.bar a { flex: none; display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.bar a:focus-visible { outline: 2px solid var(--text); }
+.title { margin-top: 22px; font-size: 22px; font-weight: 600; line-height: 1.2; }
 .needs { margin-top: 12px; border: 1px dashed var(--line-2); border-radius: 12px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .needs h2 { letter-spacing: 0.14em; color: var(--muted); }
 .needs.held { display: block; border: 1px solid var(--line); border-left: 4px solid var(--coral); background: var(--panel); padding: 12px 14px; font: 13px/1.45 var(--sans); color: var(--text); }
@@ -48,7 +53,7 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .go:disabled { opacity: 0.55; cursor: default; }
 .go:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 10px; font-family: var(--mono); font-size: 10px; color: var(--faint); }
-.label h2 { letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.label h2 { flex: none; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 12px; margin-bottom: 12px; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
 .head h3 { font-size: 15px; font-weight: 600; }
@@ -128,6 +133,12 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .row a { color: inherit; } .ok { color: var(--green); font-weight: 600; } .row .bad { font-weight: 600; }
 .more { margin-top: 18px; text-align: center; font-family: var(--mono); font-size: 11px; }
 .more a { color: var(--muted); }
+.limits { padding: 6px 16px; }
+.limit { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 11px 0; border-top: 1px solid var(--line); }
+.limit:first-child { border-top: 0; }
+.limit b { flex: none; min-width: 8em; font-size: 15px; font-weight: 600; }
+.limit div { flex: 1 1 16em; min-width: 0; }
+.limit h3 { font-weight: 600; } .limit p { font-size: 12px; color: var(--muted); }
 .sha { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11.5px; }
 @media (min-width: 900px) {
   body { padding: 24px 28px 26px; font-size: 14px; }
@@ -141,8 +152,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 <body>
 <main id="board">Reading…</main>
 <script>
-// The owner's page (server/page.ts): it reads the factory's last 24 hours through the owner's
-// door (server/owner.ts) and draws them. Its one command pauses or unpauses a runner (PUT /runners/<id>); the
+// The owner's pages (server/page.ts): at `/` it reads the factory's last 24 hours through the owner's
+// door (server/owner.ts) and draws them; at `/settings` the same reads, status line and "Needs you", then the limits. Its one command pauses or unpauses a runner (PUT /runners/<id>); the
 // others are on /work. It holds no credential, and no state but the job chosen on each runner's timeline, whether
 // all the ready tickets are shown, and each runner's press of pause or unpause. Every text from the server is put
 // in the page as text, never as markup.
@@ -165,6 +176,8 @@ const share = (part, whole) => `${whole > 0 ? Math.round((part / whole) * 100) :
 const label = (title, note) => el("div", "label", el("h2", "", title), el("span", "", note));
 
 const board = document.getElementById("board");
+const SETTINGS = document.location.pathname === "/settings";
+if (SETTINGS) document.title = "Settings";
 
 async function read(path) {
   const res = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
@@ -706,6 +719,36 @@ function health(factory, faults, day) {
       })));
 }
 
+// The status line with the way to the other page beside it: `settings` at its right on the homepage, `factory` back to
+// the homepage before it on the settings page.
+function bar(status) {
+  const a = el("a", "", SETTINGS ? "factory" : "settings");
+  a.href = SETTINGS ? "/" : "/settings";
+  return SETTINGS ? el("div", "bar", a, status) : el("div", "bar", status, a);
+}
+
+// The limits the factory runs with (`limits` of /factory, server/owner.ts), read only. A time is in minutes, with one
+// decimal at most.
+const minutes = (s) => `${Math.round(s / 6) / 10} min`;
+function limits(l) {
+  const limit = (figure, name, what) => el("div", "limit", el("b", "", figure), el("div", "", el("h3", "", name), el("p", "", what)));
+  return el("section", "panel limits",
+    limit(minutes(l.build_s), "Build time", "a build is stopped after this"),
+    limit(minutes(l.review_s), "Review time", "a review is stopped after this"),
+    limit(`${l.max_files.toLocaleString("en-US")} files · ${l.max_bytes.toLocaleString("en-US")} bytes`, "Change size", "a bigger change is refused"),
+    limit(`${l.max_work} + ${l.max_env}`, "Retries per ticket", "for the work, and for the environment"),
+    limit(minutes(l.stuck_s), "Stuck alarm", "a ticket nobody picks up"),
+    limit(minutes(l.no_runner_s), "No-runner alarm", "work no runner can take"),
+    limit(minutes(l.outside_s), "Instinct alarm", "a review left unanswered"),
+    limit(`${l.proposals_a_day} a day`, "Doctor's proposals", "fixes it may propose for parked tickets"));
+}
+
+// The settings page under the status line and "Needs you": its title, then the limits.
+function settingsPage(factory) {
+  return [el("h1", "title", "Settings"),
+    label("Limits", "set in the repository · changed by a reviewed change and a rollout"), limits(factory.limits)];
+}
+
 // The way to the old page (server/page.ts), which still has the tickets and the owner's commands.
 function more() {
   const a = el("a", "", "Tickets and commands");
@@ -713,7 +756,16 @@ function more() {
   return el("p", "more", a);
 }
 
-// Reads the three parts together and draws them, then the way to the old page, unless a newer read began meanwhile.
+// The homepage under the status line and "Needs you": the backlog, the runners, the throughput, the health, and the
+// way to the old page.
+function homePage(day, factory, faults) {
+  return [label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
+    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day, factory.repo)),
+    label("Throughput", "merged per hour · last 24 h"), throughput(day),
+    label("Health", ""), health(factory, faults, day), more()];
+}
+
+// Reads the three parts together and draws the status line, "Needs you" and the page, unless a newer read began meanwhile.
 let latest = 0;
 async function load() {
   const n = ++latest;
@@ -726,11 +778,8 @@ async function load() {
   }
   if (n !== latest) return;
   const [day, factory, faults] = parts;
-  board.replaceChildren(statusLine(day, factory, faults), needsYou(day),
-    label("Backlog", `low under ${LOW} ready`), backlog(day, faults, factory.repo),
-    label("Runners · 24 h", "builds above · reviews below"), ...day.runners.map((r) => runnerCard(r, day, factory.repo)),
-    label("Throughput", "merged per hour · last 24 h"), throughput(day),
-    label("Health", ""), health(factory, faults, day), more());
+  board.replaceChildren(bar(statusLine(day, factory, faults)), needsYou(day),
+    ...(SETTINGS ? settingsPage(factory) : homePage(day, factory, faults)));
 }
 
 const visible = () => document.visibilityState === "visible";

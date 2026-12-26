@@ -1379,7 +1379,7 @@ test("after the health panel, last, one small link to the old page with the tick
   const last = b.board.lastElementChild!;
   expect([last.tagName, last.className, last.previousElementSibling]).toEqual(["P", "more", b.document.querySelector("section.health")]);
   expect(more(b)).toEqual(["Tickets and commands", "/work"]);
-  expect(b.board.querySelectorAll("a").length).toBe(1);
+  expect([...b.board.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/settings", "/work"]);
   expect(BOARD_STYLE).toContain(".more { margin-top: 18px; text-align: center; font-family: var(--mono); font-size: 11px; }");
   expect(BOARD_STYLE).toContain(".more a { color: var(--muted); }");
 });
