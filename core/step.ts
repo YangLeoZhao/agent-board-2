@@ -18,7 +18,7 @@ import type {
   Actor, BuildResult, ChangedFile, Config, Effect, EffectId, EffectKind, EffectPayloads, Event, EventPayloads, EventRejection, FactoryRow,
   FaultClass, FaultId, FaultRow, Finding, Hash, HaltReason, JobCause, JobContext, JobId, JobKind, JobRow, Json, Observation,
   ProposalId, ProposalReason, ProposalRow,
-  Capability, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, WaitingOn,
+  Capability, Lane, ReviewResult, RunnerId, RunnerRow, Seq, Sha, TicketId, TicketParkReason, TicketRow, Ts, Verdict, WaitingOn,
 } from "./types.ts";
 
 // ---------------------------------------------------------------- shapes
@@ -1066,6 +1066,14 @@ function outcomeOf(job: JobRow, t: TicketRow, r: BuildResult | ReviewResult, dif
   return { out: "fail", action: "ReviewEnvFail", outcome: null } as const; // a review that gave no verdict is the environment's
 }
 
+// What follows a review's verdict, reported by a runner or by a seat outside: the seat's Ticket action, with the
+// findings as the context of the rework it may start, and posted with the status.
+function verdictFollows(c: Ctx, t: TicketId, j: JobRow, verdict: Verdict, findings: readonly Finding[]): void {
+  const action = verdict === "approve" ? "ReviewApprove" : "ReviewChanges";
+  need(c.ticketAction(t, action, [j.seat!], action === "ReviewChanges" ? { review: { job: j.id, findings } } : {}));
+  if (findings.length > 0) c.posts.set(t, j.id);
+}
+
 // A ticket as it is first written.
 function newTicket(id: TicketId, title: string, body: string, lane: Lane, hard: boolean, seq: Seq): TicketRow {
   return {
@@ -1316,6 +1324,29 @@ function apply(c: Ctx): void {
       };
       return;
     }
+    // A verdict from the key of a seat outside, which never holds a lease: in one event, what a lease and a report do.
+    // A halted factory takes it, as it takes a report. A refused one changes nothing, and costs no environment retry.
+    case "SeatReported": {
+      const { runner, job: jid, head, verdict, findings, diff } = e.payload;
+      need(e.actor === `runner:${runner}` && typeof runner === "number", "invalid");
+      const r = c.runners[runner];
+      need(r !== undefined, "invalid");
+      const j = c.job(jid);
+      // Bounded as a `check` key's answer is, and each finding on this diff: its text may reach a build.
+      need(reviewOk(verdict, findings) && findings.every((f) => f.path !== null && inDiff(diff)(f)), "invalid");
+      const t = c.ticket(j.ticket_id);
+      need(r.enabled && j.kind === "review" && r.can.includes(`review:${j.seat}`));
+      need(j.state === "queued" && t.rev_fresh.includes(j.seat!) && head === t.head_sha && head === j.listed_head);
+      need(c.leaseAction(j.id, "Lease", runner));
+      need(c.leaseAction(j.id, "Deliver", null, { job: jobName(j.id), tok: c.job(j.id).token!, out: "ok" }));
+      const result: ReviewResult = {
+        sha: head, verdict, findings: findings.map(({ path, line, text }) => ({ path, line, text })), failed_step: null, note: null, usage: null, leak: false,
+      };
+      c.jobs[j.id] = { ...c.job(j.id), result, usage: null, outcome: verdict };
+      verdictFollows(c, t.id, j, verdict, result.findings);
+      settled.push(t.id);
+      break;
+    }
     // ------------------------------------------------ runners and timers
     case "LeaseGranted": {
       const { job: jid, runner: rid, token, head_at_lease, main_sha } = e.payload;
@@ -1378,17 +1409,13 @@ function apply(c: Ctx): void {
               diff_fp: matched ? o!.diff_fp : null,
               main_sha: o!.main_sha,
             }
-          : m.action === "ReviewChanges"
-            ? { review: { job: j.id, findings: (result as ReviewResult).findings } }
-            : {};
+          : {};
       const head: T.Head[] =
         m.action === "BuildPush"
           ? [matched ? { upToDate: o!.behind_by === 0, ownerLane: o!.owner_lane } : { upToDate: true, ownerLane: t.owner_lane }]
           : [];
-      need(c.ticketAction(t.id, m.action, j.kind === "review" ? [j.seat!] : head, x));
-      if (m.outcome === "approve" || m.outcome === "changes") {
-        if ((result as ReviewResult).findings.length > 0) c.posts.set(t.id, j.id);
-      }
+      if (m.outcome === "approve" || m.outcome === "changes") verdictFollows(c, t.id, j, m.outcome, (result as ReviewResult).findings);
+      else need(c.ticketAction(t.id, m.action, j.kind === "review" ? [j.seat!] : head, x));
       if (o !== null && c.ticket(t.id).pr === "open") {
         if (lagging) {
           // Whether the pushed head is behind main is unknown until GitHub catches up. ci_red only

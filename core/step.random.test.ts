@@ -6,9 +6,12 @@
 //   outside an action, so the abstraction of the end state is the composition.
 // - determinism: settle never finds two factory actions enabled (it throws).
 // - queue refinement: each Ticket action is a Queue action or changes nothing in Queue.
-// - a job parks with budget-env at exactly the event its ticket does.
+// - a job parks with budget-env at exactly the event its ticket does. With two seats, two jobs draw on one budget, so a
+//   ticket can park while the job that failed had runs of its own left: there, a job that parks with budget-env parks
+//   its ticket in that event, and a ticket parked with budget-env has no live job.
 // - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
+// - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events.
 // - an outside reviewer's answer (T196), tried every tenth event and thrown away: taken, and it moves nothing
 //   but its job's `outside`. Not one of the events: that would change every sequence.
 // It also checks the single-row invariants the schema enforces, and that every action is reached.
@@ -147,10 +150,22 @@ function checkQueue(before: State, r: StepResult): void {
 // The env-retry pair: a job parks with budget-env exactly when its ticket's
 // BuildEnvFail or ReviewEnvFail parks the ticket. (A ticket can also park on
 // CiEnv in the event its job succeeded: that job is not parked.)
-function checkBudgetEnv(before: State, r: StepResult): void {
+function checkBudgetEnv(before: State, r: StepResult, seats: boolean): void {
   const jobsParked = Object.values(r.state.jobs)
     .filter((j) => j.park_reason === "budget-env" && before.jobs[j.id]?.state !== "parked")
     .map((j) => j.id);
+  if (seats) {
+    for (const id of jobsParked) {
+      const t = r.state.tickets[r.state.jobs[id]!.ticket_id]!;
+      if (before.tickets[t.id]!.phase === "parked" || t.phase !== "parked" || t.park_reason !== "budget-env") fail(`J${id} parked with budget-env, and its ticket did not`, { t, actions: r.actions });
+    }
+    for (const t of Object.values(r.state.tickets)) {
+      if (t.phase !== "parked" || t.park_reason !== "budget-env") continue;
+      const live = Object.values(r.state.jobs).filter((j) => j.ticket_id === t.id && (j.state === "queued" || j.state === "leased"));
+      if (live.length > 0) fail(`T${t.id} parked with budget-env and has a live job`, live);
+    }
+    return;
+  }
   const byTicket = r.trace
     .flatMap((a) => (a.spec === "Ticket" && (a.action === "BuildEnvFail" || a.action === "ReviewEnvFail") && a.after.ticket!.phase === "parked" ? [a.before.ticket!.job_id!] : []));
   if (!isDeepStrictEqual(jobsParked.sort(), byTicket.sort())) fail("a job and its ticket parked with budget-env at different events", { jobsParked, byTicket, actions: r.actions });
@@ -285,11 +300,12 @@ interface Tally {
   rejected: number;
   merged: number;
   outside: number;
+  readonly seat: Map<string, number>; // SeatReported: each verdict taken, and the refusals
 }
 
 // `seeds` runs of `count` events each from `start`, every check on every event.
 function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
-  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0 };
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map() };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
     const g = prng(seed);
@@ -304,6 +320,11 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         for (const send of events(run, g, effectKinds, fresh, seats)) send();
         if (i % 10 === 9 && checkOutside(run)) tally.outside++;
         const r = run.last!;
+        const e = run.sent!;
+        if (e.kind === "SeatReported") {
+          const k = r.rejected ?? e.payload.verdict;
+          tally.seat.set(k, (tally.seat.get(k) ?? 0) + 1);
+        }
         if (r.rejected !== null) {
           tally.rejected++;
           if (run.state !== before) fail("a rejected event changed the state", r.rejected);
@@ -314,7 +335,7 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         for (const a of r.actions) seen.set(a, (seen.get(a) ?? 0) + 1);
         checkCommuting(before, r);
         checkQueue(before, r);
-        checkBudgetEnv(before, r);
+        checkBudgetEnv(before, r, seats);
         checkDoor(before, r, was, run.ts);
         for (const x of r.rows.proposals) ends.add(`${x.after_merge} ${x.state} ${x.reason}`);
         checkRows(r);
@@ -324,12 +345,12 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
     }
     tally.merged += Object.values(run.state.tickets).filter((t) => t.phase === "merged").length;
   }
-  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}`);
+  console.log(`actions: ${JSON.stringify(Object.fromEntries([...seen].sort()))}\nrejected events: ${tally.rejected}, tickets merged: ${tally.merged}, outside answers: ${tally.outside}, seat reports: ${JSON.stringify(Object.fromEntries(tally.seat))}`);
   return tally;
 }
 
 // Both seats required, and a key for the seat outside, so that SeatsSet may turn it on again. That key is never
-// leased a job, and no outside answer exists yet: only the setting lets a ticket that waits for it go on.
+// leased a job: it answers with SeatReported, and so does the setting let a ticket that waits for it go on.
 function withBothSeats(): State {
   const s = withDoctor(initial(3));
   const id = s.next.runner;
@@ -349,8 +370,10 @@ describe("step on random events", () => {
     }
   }, 120_000);
 
-  test(`${SEEDS_2 * EVENTS} events with both seats and SeatsSet (T204): the same checks`, () => {
-    const { seen, merged } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+  test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204) and SeatReported: the same checks`, () => {
+    const { seen, merged, seat } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+    // The seat's verdicts, both taken, and refused for each of its reasons.
+    expect(["approve", "changes", "invalid", "not-enabled"].filter((k) => !seat.has(k))).toEqual([]);
     // What the seats move: a setting, a review alone or beside another, its job cancelled, and merges past it.
     const missing = ["SetSeats", "ReviewMoved", "NeedReview", "ReviewApprove", "ReviewChanges", "ReviewEnvFail", "Cancel", "SlotGrant", "MergeOk"].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
