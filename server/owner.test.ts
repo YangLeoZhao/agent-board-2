@@ -1221,3 +1221,77 @@ describe("reads", () => {
     expect(plans.some((d) => /^SEARCH events USING (?:COVERING )?INDEX ticket_events\b/.test(d))).toBe(true);
   });
 });
+
+// T305: when the owner last set each switch, for the settings page, found by the keys of his commands.
+describe("GET /factory says when each switch was last set (T305)", () => {
+  const switched = async (w: World) => (await call(w, "GET", "/factory")).body.switched;
+  const at = async (w: World, t: number, method: string, path: string, body: unknown = {}) => {
+    w.clock.t = t;
+    return call(w, method, path, { body });
+  };
+  const keyed = async (w: World) => {
+    expect((await call(w, "POST", "/runners", { body: { name: "instinct", token_hash: "b".repeat(64), can: ["review:instinct"] } })).status).toBe(200);
+  };
+
+  test("none set in a new factory; then each command taken gives its own time, and a halt its own until a resume", async () => {
+    const w = await world();
+    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: null });
+    await keyed(w);
+    expect((await at(w, NOW + 1000, "POST", "/factory/seats", { seats: ["claude", "instinct"] })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: null, resumed: null, halted: null });
+    expect((await at(w, NOW + 2000, "POST", "/factory/door", { open: true })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: null, halted: null });
+    expect((await at(w, NOW + 3000, "POST", "/factory/halt")).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: null, halted: NOW + 3000 });
+    expect((await at(w, NOW + 4000, "POST", "/factory/resume")).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: NOW + 4000, halted: null });
+    // The latest of each kind.
+    expect((await at(w, NOW + 5000, "POST", "/factory/seats", { seats: ["claude"] })).status).toBe(200);
+    expect((await at(w, NOW + 6000, "POST", "/factory/door", { open: false })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: NOW + 5000, door: NOW + 6000, resumed: NOW + 4000, halted: null });
+  });
+
+  test("a refused command, and a halt of a halted factory, change nothing", async () => {
+    const w = await world();
+    // Each refused: the door is shut already, the factory is not halted, the seats are so already, and no key for instinct.
+    expect((await at(w, NOW + 1000, "POST", "/factory/door", { open: false })).status).toBe(409);
+    expect(w.events().at(-1)).toMatchObject({ kind: "DoorSet", rejected: expect.any(String) });
+    expect((await at(w, NOW + 2000, "POST", "/factory/resume")).status).toBe(409);
+    expect(w.events().at(-1)).toMatchObject({ kind: "Resumed", rejected: expect.any(String) });
+    expect((await at(w, NOW + 3000, "POST", "/factory/seats", { seats: ["claude"] })).status).toBe(409);
+    expect((await at(w, NOW + 4000, "POST", "/factory/seats", { seats: ["claude", "instinct"] })).status).toBe(409);
+    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: null });
+    expect((await at(w, NOW + 5000, "POST", "/factory/door", { open: true })).status).toBe(200);
+    expect((await at(w, NOW + 6000, "POST", "/factory/door", { open: true })).status).toBe(409);
+    expect((await at(w, NOW + 7000, "POST", "/factory/halt")).status).toBe(200);
+    expect((await at(w, NOW + 8000, "POST", "/factory/halt")).body.already).toBeDefined();
+    expect(await switched(w)).toEqual({ seats: null, door: NOW + 5000, resumed: null, halted: NOW + 7000 });
+  });
+
+  test("the factory's own halt has its time, and the owner's halt of it changes nothing", async () => {
+    const w = await world();
+    w.clock.t = NOW;
+    await w.send("Halted", { reason: "baseline", note: null }, "github");
+    expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
+    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: NOW + 1000 });
+    expect((await at(w, NOW + 5000, "POST", "/factory/halt")).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: NOW + 1000 });
+  });
+
+  test("his commands are found through the index of `dedup`: the query is a SEARCH, never a SCAN of events", async () => {
+    const inner = memory();
+    const seen: [string, readonly SqlValue[]][] = [];
+    let log = false;
+    const w = await new World({ ...inner, exec: (q, p = []) => (log && seen.push([q, p]), inner.exec(q, p)) } satisfies Sql).start(1);
+    w.clock.t = NOW;
+    expect((await call(w, "POST", "/factory/door", { body: { open: true } })).status).toBe(200);
+    log = true;
+    expect((await call(w, "GET", "/factory")).body.switched.door).toBe(NOW);
+    log = false;
+    const query = seen.filter(([q]) => /dedup >= 'owner:'/.test(q));
+    expect(query).toHaveLength(1);
+    const plan = w.db.exec(`EXPLAIN QUERY PLAN ${query[0]![0]}`, query[0]![1]).map((d) => d.detail as string);
+    expect(plan.filter((d) => /^SCAN events\b/.test(d))).toEqual([]);
+    expect(plan.some((d) => /^SEARCH events USING INDEX \S+ \(dedup>\? AND dedup<\?\)/.test(d))).toBe(true);
+  });
+});
