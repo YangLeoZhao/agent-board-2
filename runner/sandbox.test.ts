@@ -127,6 +127,18 @@ test.each(["a directory", "a file", "nothing"])("a copy whose root is a link to 
   }
 });
 
+test.each(["/", "//", "/.", "/.."])("a copy whose root is a link with %s after it is refused, and makes nothing", async (tail) => {
+  const s = await sandbox();
+  const { dir, dst, outside } = tree();
+  const from = join(dir, "from");
+  symlinkSync(outside, from);
+  const made = join(dst, "made");
+  for (const copy of [() => s.copyOut(`${from}${tail}`, made, all), () => copyTree(`${from}${tail}`, made, all)]) {
+    await expect(copy()).rejects.toThrow("copy: the root ends in a slash");
+    expect(() => lstatSync(made)).toThrow(/ENOENT/);
+  }
+});
+
 test("a link inside a copied tree is copied as a link", async () => {
   const { src, dst, outside } = tree();
   symlinkSync(outside, join(src, "link"));
