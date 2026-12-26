@@ -241,10 +241,11 @@ export function callTicket(action: TicketAction, s: T.TicketState, args: readonl
 const jobName = (id: JobId): L.Job => `J${id}`;
 const runnerName = (id: RunnerId): L.Runner => `R${id}`;
 
-// A runner that reported a token leak, or tripped the tripwire (#259, spec Lease `Trip`),
-// receives no further leases until the owner acknowledges the fault.
-export function isRunnerPaused(faults: Readonly<Record<FaultId, FaultRow>>, runner: RunnerId): boolean {
-  return Object.values(faults).some(
+// A runner the owner paused (PauseSet), or one that reported a token leak or tripped the tripwire (#259), receives no
+// further leases until each cause is ended: spec Lease `Lease` requires `~paused[r]`. A pause and its end are the spec's
+// `Trip(r)` and `Ack(r)`; while another cause holds, neither changes the spec's state.
+export function isRunnerPaused({ runners, faults }: Pick<State, "runners" | "faults">, runner: RunnerId): boolean {
+  return (runners[runner]?.paused_since ?? null) !== null || Object.values(faults).some(
     (f) => f.class === "token-leak" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner,
   ) || Object.values(faults).some(
     (f) => f.class === "builds-failing" && f.acked_seq === null && f.resolved_seq === null && f.detail.runner === runner,
@@ -629,7 +630,7 @@ class Ctx {
   leaseAction(id: JobId, action: LeaseAction, runner: RunnerId | null = null, msg: L.Msg | null = null): boolean {
     const j0 = this.job(id);
     const busy = runner !== null && Object.values(this.jobs).some((j) => j.state === "leased" && j.runner_id === runner && j.id !== id);
-    const paused = runner !== null && isRunnerPaused(this.faults, runner);
+    const paused = runner !== null && isRunnerPaused(this, runner);
     const can = runner === null || mayTake(this.runners[runner]!, j0, this.ticket(j0.ticket_id));
     const { k, s, j: name } = leaseAbstract(j0, this.factory, runner, busy, paused, can);
     const s1 = callLease(action, k, s, name, runner, msg);
@@ -1206,7 +1207,7 @@ function apply(c: Ctx): void {
       need(HASH.test(token_hash) && !Object.values(c.runners).some((r) => r.name === name || r.token_hash === token_hash), "invalid");
       need(validCan(can), "invalid");
       const id = c.next.runner++;
-      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, version: null, can, asked_at: null };
+      c.runners[id] = { id, name, token_hash, enabled: true, last_seen_at: null, limited: false, limited_since: null, paused_since: null, version: null, can, asked_at: null };
       return;
     }
     case "HistoryStarted": {
@@ -1220,7 +1221,7 @@ function apply(c: Ctx): void {
       // The seats the old history required: a fresh start switches no required reviewer off.
       const seats = e.payload.seats === undefined ? T.NEEDS[0]! : seatSet(e.payload.seats);
       need(seats !== undefined, "invalid");
-      for (const r of runners) c.runners[r.id] = { ...r, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN], asked_at: null };
+      for (const r of runners) c.runners[r.id] = { ...r, paused_since: r.paused_since ?? null, last_seen_at: null, version: null, can: r.can ?? [...DEFAULT_CAN], asked_at: null };
       c.factory = { ...c.factory, next_token: Math.max(c.factory.next_token, next.token), seats };
       // It starts halted: the owner resumes it once the new code is deployed.
       if (!c.factory.halted) need(c.factoryAction("Halt", "owner"));
@@ -1242,6 +1243,17 @@ function apply(c: Ctx): void {
           : e.kind === "RunnerLimited"
             ? { ...r, limited: true, limited_since: r.limited_since ?? e.ts }
             : { ...r, limited: false, limited_since: null };
+      return;
+    }
+    // The owner's switch for one runner (T282): paused, it is leased no job. The job it holds goes on.
+    case "PauseSet": {
+      const { runner, paused } = e.payload;
+      need(e.actor.startsWith("owner:"), "invalid");
+      need(typeof paused === "boolean", "invalid");
+      const r = c.runners[runner];
+      need(r !== undefined && takesJobs(r), "invalid");
+      need((r.paused_since !== null) !== paused);
+      c.runners[r.id] = { ...r, paused_since: paused ? e.ts : null };
       return;
     }
     // ------------------------------------------------ the doctor's door (#406)
