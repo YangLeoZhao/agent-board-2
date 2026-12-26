@@ -21,10 +21,11 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V14_SCHEMA = SCHEMA.replace(", 'SeatsSet', 'SeatReported')", ", 'SeatsSet')");
+const V15_SCHEMA = SCHEMA.replaceAll("'slow-query', 'doctor', 'no-review')", "'slow-query', 'doctor')");
+const V14_SCHEMA = V15_SCHEMA.replace(", 'SeatsSet', 'SeatReported')", ", 'SeatsSet')");
 const V13_SCHEMA = V14_SCHEMA.replace(", 'OutsideReviewed', 'SeatsSet')", ", 'OutsideReviewed')");
 const V12_SCHEMA = V13_SCHEMA
   .replace("  seats         TEXT NOT NULL DEFAULT '[\"claude\"]',\n", "")
@@ -805,12 +806,34 @@ describe("schema migrations (#136, #165, #166)", () => {
     expect(() => db.exec(answer, ["a".repeat(64)])).toThrow(ConstraintError);
     const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
 
-    await makeFactory(db).start();
+    await makeFactory(db, V15_SCHEMA, MIGRATIONS.filter((m) => m.version <= 15)).start();
     expect(currentVersion(db)).toBe(15);
-    expect(LATEST_MIGRATION).toBe(15);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V15_SCHEMA);
     for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
     expect(() => db.exec(answer, ["a".repeat(64)])).not.toThrow();
     expect(() => db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1001, 'BogusKind', 'runner:1', '{}', ?)", ["a".repeat(64)])).toThrow(ConstraintError);
+  });
+
+  test("migration 16 upgrades a v15 database: its rows stay as they are, and faults.class takes no-review (T206)", async () => {
+    expect(V15_SCHEMA).not.toBe(SCHEMA);
+    expect(V15_SCHEMA).not.toContain("no-review");
+    const db = memory();
+    await makeFactory(db, V15_SCHEMA, MIGRATIONS.filter((m) => m.version <= 15)).start();
+    expect(currentVersion(db)).toBe(15);
+    verifySchema(db, V15_SCHEMA);
+    db.exec("INSERT INTO events (ts, kind, actor, payload, config_hash) VALUES (1000, 'TicketCreated', 'owner:leo', '{}', ?)", ["a".repeat(64)]);
+    db.exec("INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('stuck', 'T1', '{}', 1)");
+    const fault = "INSERT INTO faults (class, subject, detail, raised_seq) VALUES ('no-review', 'review:instinct', '{}', 1)";
+    expect(() => db.exec(fault)).toThrow(ConstraintError);
+    expect(() => db.exec("UPDATE faults SET class = 'no-review'")).toThrow(ConstraintError);
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(16);
+    expect(LATEST_MIGRATION).toBe(16);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(was[t]);
+    expect(() => db.exec(fault)).not.toThrow();
+    expect(() => db.exec("UPDATE faults SET class = 'bogus'")).toThrow(ConstraintError);
   });
 });

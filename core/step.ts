@@ -1609,6 +1609,11 @@ export function waitingOn(t: TicketRow, f: FactoryRow, job: JobRow | null, seen:
     default:
       break;
   }
+  // A review whose open seats are all outside waits for that reviewer, whom no runner and no halt gates (SeatReported).
+  // With a seat of the factory's own open beside it, `job` is that seat's, and the wait is told of it.
+  if (t.phase === "review" && t.rev_open.length > 0 && t.rev_open.every((s) => T.OUTSIDE.includes(s))) {
+    return w("reviewer:outside", t.rev_open.join(","));
+  }
   const queuedJob = (t.phase === "build" || t.phase === "review") && job?.state === "queued";
   const gated =
     queuedJob ||

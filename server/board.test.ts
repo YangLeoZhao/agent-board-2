@@ -225,6 +225,16 @@ test("every phase in its group, in the order of the groups and then of the ids, 
   ]);
 });
 
+test("a review waiting for the reviewer outside alone is in progress, and says whom it waits for (T206)", async () => {
+  const b = openBoard(backlog([ticket(1, "review", "reviewer:outside", "instinct"), ticket(2, "review", "runner:busy")]));
+  await workDrawn(b);
+  expect(counts(b)).toEqual(["big low", "0", "1", "1", "ready", "in progress", "waiting"]);
+  expect(rows(b)).toEqual([
+    ["In progress", ""], ["T1", "ticket 1", ["doing", "dot blue pulse", "reviewing · waits for instinct"]],
+    ["Released, waiting for a runner", ""], ["T2", "ticket 2", ["doing", "dot dim", "to review"]],
+  ]);
+});
+
 test("five ready is not low; four is, in coral; none says the backlog is empty, after the work below or not", async () => {
   const ready = (n: number) => Array.from({ length: n }, (_, i) => ticket(i + 1, "idle", "owner:approve"));
   const five = openBoard(backlog(ready(5)));

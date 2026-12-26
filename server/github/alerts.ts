@@ -57,6 +57,7 @@ const STRUCTURED_KEYS: readonly string[] = [
   "ms",
   "rows_read",
   "statement",
+  "waiting",
 ];
 
 export function alertTitle(fault: Pick<FaultRow, "class" | "subject">): string {

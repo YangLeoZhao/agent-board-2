@@ -343,10 +343,10 @@ CREATE TABLE faults (
 CREATE UNIQUE INDEX open_fault ON faults (class, subject) WHERE resolved_seq IS NULL;
 CREATE INDEX fault_subjects ON faults (class, subject, raised_seq);
 CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults
-  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor')
+  WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review')
   BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END;
 
 -- The doctor's proposals (#406): core/types.ts ProposalRow, spec Door. Its text is never changed.

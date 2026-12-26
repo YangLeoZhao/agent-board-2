@@ -6,6 +6,7 @@ import type {
   TicketRow, Ts,
 } from "../core/types.ts";
 import { mayTake, needs } from "../core/step.ts";
+import { OUTSIDE, type Seat } from "../core/ticket.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
@@ -82,6 +83,17 @@ interface Condition {
   // "ack": resolved when the owner acknowledges it. Otherwise, whether the condition has ended.
   readonly ended: "ack" | ((f: FaultRow, v: Tables, now: Ts, timers: Config["timers"]) => boolean);
 }
+
+// An outside reviewer's queued job this old raises `no-review` (T206): two rounds of the reviewer's 10-minute timer,
+// so that one round missed is not an alarm. A constant, not a timer of the config, whose hash every runner must match.
+export const OUTSIDE_WAIT_MS = 20 * 60_000;
+// A job of a seat outside, which no runner of the factory takes: `no-review` speaks for it, not `no-runner` or `stuck`.
+const outsideJob = (j: Pick<JobRow, "seat">): boolean => j.seat !== null && OUTSIDE.includes(j.seat);
+const onlyOutside = (t: TicketRow): boolean => t.phase === "review" && t.rev_open.length > 0 && t.rev_open.every((s) => OUTSIDE.includes(s));
+// The queued jobs of `seat` that have waited OUTSIDE_WAIT_MS or longer, oldest first.
+const unanswered = (v: Tables, now: Ts, seat: Seat): JobRow[] =>
+  v.jobs.filter((j) => j.state === "queued" && j.seat === seat && now - v.ts(j.created_seq) >= OUTSIDE_WAIT_MS)
+    .sort((a, b) => a.created_seq - b.created_seq);
 
 // Spec `Busy`: the phases the factory moves on its own.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
@@ -184,7 +196,7 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const seen = v.runners.filter((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at > now - window);
       const blocked = v.jobs.flatMap((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        if (j.state !== "queued" || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) return [];
+        if (j.state !== "queued" || outsideJob(j) || now - v.ts(j.created_seq) < window || t === undefined || seen.some((r) => mayTake(r, j, t))) return [];
         return [{ job: j.id, needs: needs(j, t) }];
       });
       if (seen.length === 0) return blocked.slice(0, 1).flatMap((d) => factory(d));
@@ -196,10 +208,22 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       const cap = f.subject === "factory" ? null : f.subject;
       const needed = cap === null || v.jobs.some((j) => {
         const t = v.tickets.find((x) => x.id === j.ticket_id);
-        return j.state === "queued" && t !== undefined && needs(j, t) === cap;
+        return j.state === "queued" && !outsideJob(j) && t !== undefined && needs(j, t) === cap;
       });
       return !needed || v.runners.some((r) => r.enabled && r.last_seen_at !== null && r.last_seen_at >= v.ts(f.raised_seq) && (cap === null || r.can.includes(cap)));
     },
+  },
+  // A seat outside's job queued OUTSIDE_WAIT_MS or longer (T206): one alarm for the seat, with its oldest job, that
+  // job's ticket and how many wait. Nothing parks and nothing else is tried; it ends when none of the seat's jobs has
+  // waited that long: answered, called off (the ticket stopped, or pushed to), or the seat turned off.
+  "no-review": {
+    raise: (v, now) =>
+      OUTSIDE.flatMap((seat) => {
+        const waiting = unanswered(v, now, seat);
+        const oldest = waiting[0];
+        return oldest === undefined ? [] : [{ subject: `review:${seat}`, detail: { seat, job: oldest.id, ticket: oldest.ticket_id, waiting: waiting.length } }];
+      }),
+    ended: (f, v, now) => !OUTSIDE.some((seat) => f.subject === `review:${seat}` && unanswered(v, now, seat).length > 0),
   },
   "model-account": {
     raise: (v) =>
@@ -232,13 +256,14 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
     ended: "ack",
   },
   // A ticket whose job waits in line while a runner that may take it holds another lease is not stuck:
-  // its queue is moving (T86). A runner of another lane does not count (#337).
+  // its queue is moving (T86). A runner of another lane does not count (#337). Nor is one in review for
+  // seats outside alone: it waits for their reviewer, of whom `no-review` speaks (T206).
   stuck: {
     raise: (v, now, timers) =>
       v.factory.halted
         ? []
         : v.tickets
-            .filter((t) => BUSY.has(t.phase) && now - v.lastEvent(t.id).ts >= timers.stuck_s * 1000)
+            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && now - v.lastEvent(t.id).ts >= timers.stuck_s * 1000)
             .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
               v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
@@ -346,6 +371,13 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
   if (f.class === "doctor") {
     return `The doctor's fix ${t("fix")} merged, and closed ${t("ticket")} in its place. That it merged does not show that it does all ${t("ticket")} asked: ` +
       `compare them, and create a ticket for what is missing. \`scripts/factory ack ${f.id !== undefined ? f.id : "<fault>"}\` stops the reminders.`;
+  }
+  if (f.class === "no-review") {
+    const seat = typeof f.detail.seat === "string" ? f.detail.seat : "?";
+    const n = Number.isSafeInteger(f.detail.waiting) ? f.detail.waiting as number : 0;
+    return `The reviewer outside for the seat ${seat} has not answered for 20 minutes: ${n === 1 ? "1 review waits" : `${n} reviews wait`}, ` +
+      `the oldest job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} for ${t("ticket")}. Nothing parks and nothing else is tried: the tickets wait. ` +
+      `Wait, for this ends by itself once the reviewer answers; ask the reviewer; or stop requiring the seat ${seat}, which lets the waiting tickets go on at once.`;
   }
   if (f.class === "slow-query") {
     const cost = typeof f.detail.ms === "number" ? `took ${f.detail.ms} ms` : `read ${Number.isSafeInteger(f.detail.rows_read) ? f.detail.rows_read : "?"} rows`;

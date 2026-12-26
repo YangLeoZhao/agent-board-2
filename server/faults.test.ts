@@ -4,8 +4,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { fp, sha } from "../core/test/fixture.ts";
-import { FAULT_CLASSES, type FaultClass, type FaultRow, type RunnerRow, type TicketRow, type Ts } from "../core/types.ts";
-import { MODEL_ACCOUNT_NOTE_MAX, alertDue, boundAccountNote, faultAction, faultEvents, type Tables } from "./faults.ts";
+import { FAULT_CLASSES, type FaultClass, type FaultRow, type RunnerRow, type TicketId, type TicketRow, type Ts } from "../core/types.ts";
+import { MODEL_ACCOUNT_NOTE_MAX, OUTSIDE_WAIT_MS, alertDue, boundAccountNote, faultAction, faultEvents, type Tables } from "./faults.ts";
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
@@ -885,10 +885,138 @@ describe("faultEvents", () => {
     });
     // The document gains nothing since the owner's rule of 2026-12-24 (#406): a class added after it is named here, and
     // its meaning is the comment beside its condition in server/faults.ts.
-    const since = ["doctor"];
+    const since = ["doctor", "no-review"];
     expect([...docClasses, ...since]).toEqual([...FAULT_CLASSES]);
   });
 
+});
+
+// T206: a seat outside's job is the reviewer's to answer, not a runner's. No runner takes it, so `no-runner` and `stuck`
+// pass over it; `no-review` alone speaks for it once it has waited OUTSIDE_WAIT_MS.
+describe("no-review", () => {
+  // `n` tickets in review, each for `seats`, the seat outside keyed; the jobs of the seat outside made a minute apart.
+  async function waiting(n: number, seats: ("claude" | "instinct")[] = ["instinct"]): Promise<{ w: World; at: Ts[] }> {
+    const w = await new World().start();
+    expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
+    expect((await w.send("SeatsSet", { seats })).rejected).toBeNull();
+    const at: Ts[] = [];
+    for (let i = 0; i < n; i++) {
+      const t = await w.create();
+      await w.approve(t);
+      await w.lease(t);
+      await w.push(t);
+      await w.ciPass(t);
+      expect(w.ticket(t)).toMatchObject({ phase: "review", rev_open: seats });
+      at.push(w.clock.now());
+      w.clock.advance(MIN);
+    }
+    return { w, at };
+  }
+  const key = (w: World) => Object.values(w.state.runners).find((r) => r.name === "instinct")!.id;
+  const outsideJobs = (w: World) => Object.values(w.state.jobs).filter((j) => j.seat === "instinct" && j.state === "queued");
+  const open = (w: World, cls: FaultClass) => Object.values(w.state.faults).filter((f) => f.class === cls && f.resolved_seq === null);
+  const raised = (w: World, cls: FaultClass) => w.events("FaultRaised").filter((e) => e.payload.class === cls);
+  async function answer(w: World, ticket: TicketId): Promise<void> {
+    const j = outsideJobs(w).find((x) => x.ticket_id === ticket)!;
+    const r = await w.send("SeatReported", { runner: key(w), job: j.id, head: w.ticket(ticket).head_sha!, verdict: "approve", findings: [], diff: null }, `runner:${key(w)}`);
+    expect(r.rejected).toBeNull();
+  }
+
+  test("at 19:59 nothing, at 20 minutes one alarm for the seat, however many tickets wait", async () => {
+    expect(OUTSIDE_WAIT_MS).toBe(20 * MIN);
+    const { w, at } = await waiting(3);
+    const [first] = outsideJobs(w);
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS - 1;
+    await w.alarm();
+    expect(raised(w, "no-review")).toEqual([]);
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(raised(w, "no-review").map((e) => e.payload)).toEqual([
+      { class: "no-review", subject: "review:instinct", detail: { seat: "instinct", job: first!.id, ticket: 1, waiting: 1 } },
+    ]);
+    // The others come to wait as long: the same alarm, still one.
+    w.clock.t = at[2]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(raised(w, "no-review")).toHaveLength(1);
+    expect(open(w, "no-review")).toHaveLength(1);
+    // Nothing parks and nothing is tried again: the tickets wait in review.
+    expect([1, 2, 3].map((t) => w.ticket(t).phase)).toEqual(["review", "review", "review"]);
+    expect(outsideJobs(w)).toHaveLength(3);
+  });
+
+  test("three tickets waiting at once: one alarm, with the oldest job's ticket and the three", async () => {
+    const { w, at } = await waiting(3);
+    const [first] = outsideJobs(w);
+    w.clock.t = at[2]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(raised(w, "no-review").map((e) => e.payload)).toEqual([
+      { class: "no-review", subject: "review:instinct", detail: { seat: "instinct", job: first!.id, ticket: 1, waiting: 3 } },
+    ]);
+  });
+
+  test("it ends when every job that waited so long is answered", async () => {
+    const { w, at } = await waiting(2);
+    w.clock.t = at[1]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    const [f] = open(w, "no-review");
+    expect(f!.detail).toMatchObject({ ticket: 1, waiting: 2 });
+    await answer(w, 1);
+    await w.alarm();
+    expect(w.state.faults[f!.id]!.resolved_seq).toBeNull(); // T2's job still waits
+    await answer(w, 2);
+    await w.alarm();
+    expect(w.state.faults[f!.id]!.resolved_seq).not.toBeNull();
+    expect(raised(w, "no-review")).toHaveLength(1);
+  });
+
+  test("it ends when the seat is turned off, which calls the jobs off", async () => {
+    const { w, at } = await waiting(2);
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    const [f] = open(w, "no-review");
+    expect((await w.send("SeatsSet", { seats: ["claude"] })).rejected).toBeNull();
+    expect(outsideJobs(w)).toEqual([]);
+    await w.alarm();
+    expect(w.state.faults[f!.id]!.resolved_seq).not.toBeNull();
+  });
+
+  test("it is not raised for a ticket that was stopped", async () => {
+    const { w, at } = await waiting(1);
+    expect((await w.send("Stopped", { ticket: 1 })).rejected).toBeNull();
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(raised(w, "no-review")).toEqual([]);
+  });
+
+  test("neither no-runner nor stuck beside it, after two hours too", async () => {
+    const { w, at } = await waiting(2);
+    for (const after of [timers.no_runner_s * 1000, OUTSIDE_WAIT_MS, timers.stuck_s * 1000, 2 * 60 * MIN]) {
+      w.clock.t = at[1]! + after;
+      await w.alarm();
+    }
+    expect(raised(w, "no-review")).toHaveLength(1);
+    expect(raised(w, "no-runner")).toEqual([]);
+    expect(raised(w, "stuck")).toEqual([]);
+  });
+
+  test("beside the seat outside's job, Claude's that no runner takes still raises no-runner, and it names that job", async () => {
+    const { w, at } = await waiting(1, ["claude", "instinct"]);
+    const claude = Object.values(w.state.jobs).find((j) => j.seat === "claude" && j.state === "queued")!;
+    w.clock.t = at[0]! + timers.no_runner_s * 1000;
+    await w.alarm();
+    expect(raised(w, "no-runner").map((e) => e.payload)).toEqual([
+      { class: "no-runner", subject: "factory", detail: { job: claude.id, needs: "review" } },
+    ]);
+    w.clock.t = at[0]! + OUTSIDE_WAIT_MS;
+    await w.alarm();
+    expect(open(w, "no-review").map((f) => f.subject)).toEqual(["review:instinct"]);
+  });
+
+  test("its advice: wait, ask the reviewer, or stop requiring the seat", () => {
+    const action = faultAction({ class: "no-review", detail: { seat: "instinct", job: 4, ticket: 2, waiting: 1 } })!;
+    expect(action).toContain("1 review waits, the oldest job J4 for T2");
+    for (const words of ["Wait", "ask the reviewer", "stop requiring the seat instinct, which lets the waiting tickets go on at once"]) expect(action).toContain(words);
+  });
 });
 
 // #201: a ticket at the owner whose diff no reading could vouch for. Its readings are unverified (no fingerprint,

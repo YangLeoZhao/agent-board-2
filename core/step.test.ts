@@ -1852,6 +1852,56 @@ describe("the owner sets the seats required (T204)", () => {
     expect(run.review(t, "approve").actions).toEqual(["Deliver", "ReviewApprove", "SlotGrant"]);
   });
 
+  test("waitingOn (T206): the seat outside alone is reviewer:outside; beside Claude's job, whichever is older, it is that job's", () => {
+    const seen = [initial().runners[1]!];
+    // Claude's job made first, the seat outside turned on later.
+    const first = new Run();
+    keyed(first);
+    const a = first.create();
+    first.toReview(a);
+    const claude = first.jobOf(a);
+    set(first, both);
+    expect(jobsOf(first, a, "instinct")[0]!.created_seq).toBeGreaterThan(claude.created_seq);
+    expect(first.ticket(a)).toMatchObject({ phase: "review", rev_open: both, job_id: claude.id });
+    expect(waitingOn(first.ticket(a), first.state.factory, claude, [])).toEqual({ on: "runner:none-online", detail: null });
+    expect(waitingOn(first.ticket(a), first.state.factory, claude, seen)).toEqual({ on: "runner:busy", detail: null });
+    first.lease(a);
+    expect(waitingOn(first.ticket(a), first.state.factory, first.job(claude.id), seen)).toEqual({ on: "job:running", detail: null });
+    // Claude approves: the seat outside is alone.
+    first.review(a, "approve");
+    const [outside] = jobsOf(first, a, "instinct");
+    expect(first.ticket(a)).toMatchObject({ phase: "review", rev_open: ["instinct"], job_id: outside!.id });
+    expect(waitingOn(first.ticket(a), first.state.factory, outside!, seen)).toEqual({ on: "reviewer:outside", detail: "instinct" });
+    // No halt gates the reviewer outside: SeatReported is taken by a halted factory.
+    expect(first.send("Halted", { reason: "owner", note: null }).rejected).toBeNull();
+    expect(waitingOn(first.ticket(a), first.state.factory, outside!, seen)).toEqual({ on: "reviewer:outside", detail: "instinct" });
+
+    // The seat outside's job made first, Claude turned on later.
+    const run = new Run();
+    keyed(run);
+    expect(set(run, ["instinct"]).rejected).toBeNull();
+    const b = run.create();
+    run.approve(b);
+    run.lease(b);
+    run.push(b, sha("b"));
+    run.ci(b, "pass", [1]);
+    const [early] = jobsOf(run, b, "instinct");
+    expect(run.ticket(b)).toMatchObject({ phase: "review", rev_open: ["instinct"], job_id: early!.id });
+    expect(waitingOn(run.ticket(b), run.state.factory, early!, seen)).toEqual({ on: "reviewer:outside", detail: "instinct" });
+    set(run, both);
+    const [late] = jobsOf(run, b, "claude");
+    expect(late!.created_seq).toBeGreaterThan(early!.created_seq);
+    expect(run.ticket(b)).toMatchObject({ phase: "review", rev_open: both, job_id: early!.id });
+    expect(waitingOn(run.ticket(b), run.state.factory, late!, [])).toEqual({ on: "runner:none-online", detail: null });
+    expect(waitingOn(run.ticket(b), run.state.factory, late!, seen)).toEqual({ on: "runner:busy", detail: null });
+
+    // Claude's job alone, as before the seats.
+    const one = new Run();
+    const c = one.create();
+    one.toReview(c);
+    expect(waitingOn(one.ticket(c), one.state.factory, one.jobOf(c), seen)).toEqual({ on: "runner:busy", detail: null });
+  });
+
   test("instinct alone: Claude's job is cancelled, the seat outside is asked, and its approval is enough", () => {
     const run = new Run();
     const key = keyed(run);

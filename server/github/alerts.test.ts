@@ -167,6 +167,15 @@ describe("GitHubAlerts (issue #24)", () => {
     expect(body).not.toContain("UNLISTED");
   });
 
+  test("a no-review alert names the seat, the oldest job's ticket and how many wait, and what the owner can do (T206)", () => {
+    const f = sampleFault({ class: "no-review", subject: "review:instinct", detail: { seat: "instinct", job: 12, ticket: 7, waiting: 3 } });
+    const body = formatFaultBody(f, "");
+    expect(alertTitle(f)).toBe("ALERT: no-review review:instinct");
+    for (const line of ["- subject: `review:instinct`", "- ticket: `7`", "- job: `12`", "- waiting: `3`"]) expect(body).toContain(line);
+    expect(body).toContain("the seat instinct has not answered for 20 minutes: 3 reviews wait, the oldest job J12 for T7");
+    expect(body).toContain("stop requiring the seat instinct, which lets the waiting tickets go on at once");
+  });
+
   test("only model-account faults include fenced code-block note; mentions, links, HTML, and backticks stay inert (M1)", () => {
     const parkedBody = formatFaultBody(
       sampleFault({ detail: { ticket: 1, reason: "budget-work", note: "SECRET MODEL OUTPUT" } }),
