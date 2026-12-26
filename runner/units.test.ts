@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { FINDINGS_MAX } from "../core/outside.ts";
 import { RUNNER_PROTOCOL } from "../core/types.ts";
 import { CONFIG } from "../core/test/fixture.ts";
 import { tempDir } from "../core/test/temp.ts";
@@ -165,6 +166,14 @@ describe("parseReview", () => {
   test("a finding is counted from 1", () => {
     bad(finding({ path: "src/a.ts", line: 3, text: "x" }, { path: "src/a.ts", line: 1, text: "y" }), reason("review-finding-line", 2));
     bad(finding({ path: "src/a.ts", line: 3, text: "x" }, { path: "src/a.ts", line: 3, text: "y" }, { path: 3 }), reason("review-finding-keys", 3));
+  });
+
+  test("takes at most FINDINGS_MAX findings for either verdict", () => {
+    const findings = Array.from({ length: FINDINGS_MAX + 1 }, (_, i) => ({ path: "src/a.ts", line: 3, text: `finding ${i + 1}` }));
+    for (const verdict of ["changes", "approve"] as const) {
+      ok({ verdict, findings: findings.slice(0, FINDINGS_MAX) });
+      bad(JSON.stringify({ verdict, findings }), reason("review-invalid"));
+    }
   });
 
   test("the line names the rule only: a path or text worded like a rule never shows", () => {

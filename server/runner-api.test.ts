@@ -2,6 +2,7 @@
 // with fake ports. Every answer is read back through the runner's own parsers
 // (runner/replies.ts): the server must say exactly what the runner takes.
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { FINDINGS_MAX } from "../core/outside.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type ReviewResult, type TicketId } from "../core/types.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
@@ -746,6 +747,21 @@ describe("report", () => {
       expect(w.events().at(-1)!.actions).toEqual(["Deliver", "ReviewChanges"]);
       expect(w.state.jobs[g.job]!.result).toMatchObject({ verdict: "changes", findings: [finding] });
       expect(w.ticket(t).phase).toBe("build");
+    });
+
+    test("with too many findings is refused before any event; at the limit all findings reach the next build", async () => {
+      const { w, t, g } = await reviewing();
+      const findings = Array.from({ length: FINDINGS_MAX + 1 }, (_, i) => ({ path: "src/a.ts", line: 3, text: `finding ${i + 1}` }));
+      const events = w.events().length;
+      for (const verdict of ["changes", "approve"] as const) {
+        const result = reviewed(g.head_at_lease!, verdict, findings);
+        expect((await post("/runner/report", { job: g.job, token: g.token, result }, as(2))).status, verdict).toBe(400);
+        expect(w.events()).toHaveLength(events);
+        expect(w.state.jobs[g.job]!.state).toBe("leased");
+      }
+      const atLimit = findings.slice(0, FINDINGS_MAX);
+      expect(await report(g.job, g.token, reviewed(g.head_at_lease!, "changes", atLimit), 2)).toEqual({ accepted: true });
+      expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "build", state: "queued", inputs: { context: { findings: atLimit } } });
     });
 
     test("whose sha is empty, as the runner sends when the lease had no head, is a failed session", async () => {
