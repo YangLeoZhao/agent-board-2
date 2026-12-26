@@ -119,6 +119,7 @@ as_user mkdir "$REPO.new"
 as_you git -C "$SRC" archive "$commit" | as_user tar -x -C "$REPO.new"
 printf '%s\n' "$commit" | as_user tee "$REPO.new/.commit" >/dev/null
 tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
 as_you "$NODE" "$SRC/runner/launchd.ts" --user "$RUNNER_USER" --home "$HOME_DIR" --node "$NODE" --repo "$REPO" \
   --runner-json "$RUNNER_JSON" --log "$LOG_DIR/runner.log" --worker "$WORKER" ${name:+--name "$name"} >"$tmp" || die "could not render the plist (node 22.18 or later runs .ts files)"
 plutil -lint "$tmp" >/dev/null || die "the rendered plist does not lint"
@@ -144,7 +145,6 @@ as_user rm -rf "$REPO"
 as_user mv "$REPO.new" "$REPO"
 echo "install.sh: $REPO is commit $commit"
 install -o root -g wheel -m 644 "$tmp" "$PLIST"
-rm -f "$tmp"
 launchctl enable "system/$LABEL"
 launchctl bootstrap system "$PLIST" || die "launchctl bootstrap failed"
 sleep 5
