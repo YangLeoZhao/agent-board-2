@@ -917,6 +917,48 @@ describe("reads", () => {
     expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
   });
 
+  test.each(["token-leak", "builds-failing"] as const)("a runner held by an open %s fault is not one the job waits on; acknowledged, it is again (T302)", async (cls) => {
+    const w = await new World().start(0);
+    w.clock.t = NOW;
+    for (const [name, digit] of [["mac", "a"], ["devin", "b"]] as const) {
+      expect((await call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64) } })).status).toBe(200);
+    }
+    const [mac, devin] = [1, 2];
+    const t = await w.create();
+    await w.approve(t);
+    const pause = async (name: string, paused: boolean) => expect((await call(w, "PUT", `/runners/${name}`, { body: { paused } })).status).toBe(200);
+    const waiting = async () => {
+      const one = (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+      const listed = (await call(w, "GET", "/tickets")).body.tickets.find((x: any) => x.id === t).waiting;
+      const day = (await call(w, "GET", "/day")).body.tickets.find((x: any) => x.id === t).waiting;
+      expect([listed, day]).toEqual([one, one]);
+      return one;
+    };
+    const told = async () => (await call(w, "GET", "/day")).body.pauses?.waiting ?? null;
+    w.factory.seen(mac);
+    w.factory.seen(devin);
+    await pause("mac", true);
+    expect((await w.send("FaultRaised", { class: cls, subject: `R${devin}`, detail: { runner: devin } }, "timer")).rejected).toBeNull();
+    const fault = Object.values(w.state.faults).find((f) => f.class === cls)!;
+    // Held by its fault, devin is left out as the pause summary leaves it out: the job waits on mac alone.
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac" });
+    expect(await told()).toBe("1 ticket waits on mac.");
+    // Paused by the owner too, devin is still held: its unpause would not help.
+    await pause("devin", true);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac" });
+    await pause("devin", false);
+
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(await waiting()).toEqual({ on: "owner:resume", detail: w.state.factory.halt_reason });
+    expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
+    expect(w.state.faults[fault.id]).toMatchObject({ acked_seq: null, resolved_seq: null });
+
+    // Acknowledged, the fault holds devin no more: it may take the job.
+    expect((await call(w, "POST", `/faults/${fault.id}/ack`)).status).toBe(200);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+    expect(await told()).toBeNull();
+  });
+
   test("a review waits for the reviewer outside alone; with Claude's job made after it, for that job (T206)", async () => {
     const w = await world();
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
