@@ -49,13 +49,17 @@ test("an agent holding until a minute ahead ends with status 1 once its tree is 
   }
 }, 20_000);
 
-test("an agent whose tree is deleted before it writes a nested file ends with status 1", async () => {
+test.each([
+  ["writes a nested file", { write: { "a/b/c.txt": "x\n" } }],
+  ["sets its CI rule", { ci: "fail" }],
+  ["counts its attempt", {}],
+])("an agent whose tree is deleted before it %s ends with status 1", async (_, build) => {
   const { work, job } = tree();
   const fifo = join(job, "ticket.md");
   execFileSync("mkfifo", [fifo]);
   const child = spawn(process.execPath, [AGENT], { cwd: work, stdio: "ignore" });
   // Opening the pipe for writing waits for the agent to open it for reading: its tree is deleted after.
-  const writer = spawn("sh", ["-c", 'exec 3>"$0"; rm -rf "$1"; printf %s "$2" >&3', fifo, work, ticket({ build: [{ write: { "a/b/c.txt": "x\n" } }] })], { stdio: "ignore" });
+  const writer = spawn("sh", ["-c", 'exec 3>"$0"; rm -rf "$1"; printf %s "$2" >&3', fifo, work, ticket({ build: [build] })], { stdio: "ignore" });
   try {
     expect(await exited(child)).toBe(1);
   } finally {

@@ -62,7 +62,8 @@ if (!existsSync(ticketFile)) {
   done("ok");
   process.exit(0);
 }
-const block = /```e2e\n([\s\S]*?)```/.exec(readFileSync(ticketFile, "utf8"));
+const ticket = readFileSync(ticketFile, "utf8");
+const block = /```e2e\n([\s\S]*?)```/.exec(ticket);
 const plan: Plan = block === null ? {} : JSON.parse(block[1]!);
 const counter = `.e2e/attempts/${(plan.key ?? "none").replace(/[^\w-]/g, "")}`;
 const attempt = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
@@ -96,7 +97,7 @@ if (existsSync(join(job, "diff.patch"))) {
   }
   for (const path of step.remove ?? []) rmSync(path, { force: true, recursive: true });
   if (step.ci !== undefined) {
-    const rule = `.e2e/ci/T${/^# T(\d+):/.exec(readFileSync(ticketFile, "utf8"))![1]}`;
+    const rule = `.e2e/ci/T${/^# T(\d+):/.exec(ticket)![1]}`;
     if (step.ci === null) rmSync(rule, { force: true });
     else {
       mkdirIn(".e2e/ci");
