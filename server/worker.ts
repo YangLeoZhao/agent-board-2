@@ -11,6 +11,7 @@ import { json } from "./http.ts";
 import { logError, logged } from "./log.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { page } from "./page.ts";
+import { onlyRecovery } from "./recovery.ts";
 import { BindingError, bindings, forget, readSecrets } from "./prod/bindings.ts";
 import { webhook } from "./prod/webhook.ts";
 import { bundled, wiring } from "./prod/wiring.ts";
@@ -54,7 +55,10 @@ export function worker<E extends { FACTORY: Namespace }>(
       return logged(`${req.method} ${path}`, () => this.route(req, path).catch(importing));
     }
 
+    // A database newer than the code answers GET /factory/recovery alone: everything else, /healthz too, is a 503.
     private route(req: Request, path: string): Promise<Response> {
+      const refused = onlyRecovery(this.factory.tooNew, path);
+      if (refused !== null) return Promise.resolve(refused);
       if (path === "/github/webhook") return this.webhook(req);
       if (path.startsWith("/doctor/") || path.startsWith("/checker/")) return this.door.handle(req);
       return path.startsWith("/runner/") ? this.runners.handle(req) : owner(this.factory, this.owner, req);

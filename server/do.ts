@@ -20,8 +20,9 @@ import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables 
 import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { logError, logged } from "./log.ts";
-import { MIGRATIONS, migrate, type Migration } from "./migrations.ts";
+import { MIGRATIONS, currentVersion, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
+import { recoveryStatus, tooNewText, type RecoveryStatus } from "./recovery.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
 
@@ -69,6 +70,9 @@ export class Factory {
   private readonly recovery: RecoveryReads | null;
   readonly config_hash: Hash;
   readonly commit: string | null;
+  // Why the database is newer than the code, or null: then the object writes nothing, sets no alarm, and the Worker
+  // answers only GET /factory/recovery (server/recovery.ts).
+  tooNew: string | null = null;
   private readonly setAlarm: (at: Ts) => Promise<void>;
   private observer: Observer;
   private readonly out = new Set<Promise<void>>(); // work in the background
@@ -104,12 +108,23 @@ export class Factory {
     return this.x.clock.now();
   }
 
-  // On every start: a new database gets the schema and is stamped at the latest
-  // migration; an existing database runs any pending migrations and verifies its
-  // schema against schema.sql; an effect that was running when the server stopped
-  // is carried out again.
+  private codeMigration(): number {
+    return this.migrations.length === 0 ? 0 : this.migrations[this.migrations.length - 1]!.version;
+  }
+
+  // On every start: a database newer than the code is left as it is, and only read (`tooNew`); a new database gets
+  // the schema and is stamped at the latest migration; an existing database runs any pending migrations and verifies
+  // its schema against schema.sql; an effect that was running when the server stopped is carried out again.
   async start(): Promise<void> {
     const { db } = this.x;
+    const database = currentVersion(db);
+    if (database > this.codeMigration()) {
+      this.tooNew = tooNewText(database, this.codeMigration());
+      const err = new Error(this.tooNew);
+      err.stack = `${err.name}: ${err.message}`; // one line: where it was found adds nothing
+      logError("start", err);
+      return;
+    }
     dropCopies(db); // an import cut short (server/import.ts)
     if (db.exec("SELECT name FROM sqlite_master WHERE name = 'factory'").length === 0) {
       init(db, this.schema, {
@@ -135,6 +150,11 @@ export class Factory {
       busy: () => (out.size === 0 ? [] : [`${out.size} calls to GitHub or the alert channel are out: run it again in a minute`]),
       ...(fail === undefined ? {} : { fail }),
     };
+  }
+
+  // GET /factory/recovery (server/recovery.ts): with `seq`, what came after that event.
+  recoveryStatus(seq?: Seq): RecoveryStatus {
+    return recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq);
   }
 
   // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
@@ -514,6 +534,7 @@ export class Factory {
   // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
   async alarm(): Promise<void> {
+    if (this.tooNew !== null) return; // nothing runs, and no alarm is set again
     if (this.importing) return this.schedule();
     const now = this.now();
     const steps = [
