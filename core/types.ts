@@ -436,7 +436,7 @@ export interface Observation {
   owner_review: { state: "approved" | "partial"; id: string; present: string; on_head: boolean } | null;
   // `unclosed`: the required check runs that ended (a `conclusion` and a `completed_at` 5 minutes old) that GitHub
   // still holds open, when CI waits for nothing else (server/github/ci.ts isUnclosed); absent when there is none.
-  ci: { sha: Sha; state: ObservedCiState; runs: number[]; unclosed?: number[]; failed?: string[] };
+  ci: { sha: Sha; state: ObservedCiState; runs: number[]; unclosed?: number[]; failed?: string[]; failed_in?: string[] };
 }
 
 // A file a diff touches, and the new-side lines it adds (runner/job.ts changedLines).

@@ -1,10 +1,10 @@
 // GitHub read adapter: complete PR and main observations (issue #18).
-// Every call uses AppAuth (fetch + 60s AbortSignal.timeout). Any failed call
+// Every call uses AppAuth (fetch + 60s AbortSignal.timeout). A failed required read
 // rejects the entire reading so the observer discards it and retries next tick.
 
 import type { EventPayloads, Observation, Sha } from "../../core/types.ts";
 import { AppAuth, GitHubApiError } from "./auth.ts";
-import { evaluateCi, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
+import { evaluateCi, FAILED_IN_MAX, SOURCE_FILE, type GitHubCheckRun, type GitHubCommitStatus } from "./ci.ts";
 import {
   CODEOWNERS_PATHS,
   isOwnerLane,
@@ -80,6 +80,7 @@ export class GitHubObserver {
   private readonly defaultBranch: string;
   private readonly requiredChecks: readonly string[];
   private readonly codeownersCache = new Map<Sha, readonly CodeownersRule[]>();
+  private readonly failedInCache = new Map<string, string[]>();
   // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
   private readonly mainRerunTriggered = new Set<string>();
   private readonly empties = new EmptyCompares();
@@ -194,6 +195,43 @@ export class GitHubObserver {
     });
   }
 
+  private async failedIn(runs: readonly number[], files: readonly string[], main_sha: Sha): Promise<string[]> {
+    if (runs.length === 0) return [];
+    const key = runs.join(",");
+    const cached = this.failedInCache.get(key);
+    if (cached !== undefined) return cached;
+
+    const kept: string[] = [];
+    try {
+      const paths = new Set<string>();
+      for (const id of runs) {
+        const path = this.repoPath(`/check-runs/${id}/annotations?per_page=50`);
+        const body = await this.auth.call<unknown>("GET", path);
+        if (!Array.isArray(body)) throw new GitHubApiError("GET", path, 200, "missing annotations array");
+        for (const annotation of body) {
+          if (annotation?.annotation_level === "failure" && typeof annotation.path === "string" && SOURCE_FILE.test(annotation.path)) {
+            paths.add(annotation.path);
+          }
+        }
+      }
+      for (const file of [...paths].sort()) {
+        if (!files.includes(file)) {
+          const path = this.repoPath(`/contents/${file}?ref=${encodeURIComponent(main_sha)}`);
+          const res = await this.auth.request("GET", path);
+          if (res.status === 404) continue;
+          if (res.status !== 200) throw new GitHubApiError("GET", path, res.status);
+        }
+        kept.push(file);
+        if (kept.length === FAILED_IN_MAX) break;
+      }
+    } catch {
+      return [];
+    }
+    if (this.failedInCache.size >= CACHE_CAP) this.failedInCache.delete(this.failedInCache.keys().next().value!);
+    this.failedInCache.set(key, kept);
+    return kept;
+  }
+
   async observePr(pr_number: number): Promise<Observation> {
     const prPath = this.repoPath(`/pulls/${pr_number}`);
     const [pr, main_sha] = await Promise.all([
@@ -257,6 +295,7 @@ export class GitHubObserver {
         on_head: owners.counted.every((r) => r.commit_id === head_sha), // the head this reading's compare is of
       };
 
+    const failed_in = ciEval.state === "fail" ? await this.failedIn(ciEval.failedRuns, files, main_sha) : [];
     return {
       pr_number,
       state,
@@ -276,6 +315,7 @@ export class GitHubObserver {
         state: ciEval.state,
         runs: ciEval.runs,
         ...(ciEval.failed.length > 0 ? { failed: ciEval.failed } : {}),
+        ...(failed_in.length > 0 ? { failed_in } : {}),
         ...(ciEval.unclosed !== undefined ? { unclosed: ciEval.unclosed } : {}),
       },
     };

@@ -1321,6 +1321,33 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     await park("first");
     await park("second");
   });
+
+  test("CI names failure files and says whether the same reading saw them change", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    const file = "server/sim/sim.test.ts";
+    await w.approve(id);
+    for (const i of [1, 2, 3]) {
+      const head = sha(`failure-file-${i}`);
+      await w.lease(id);
+      await w.push(id, head);
+      for (const run of [1, 2]) {
+        const observation = w.sync(id, {
+          files: i === 1 || run === 1 ? ["src/app.ts"] : [file],
+          diff_fp: i === 3 && run === 2 ? null : fp(head),
+          ci: { sha: head, state: "fail", runs: [i * 10 + run], failed: ["test", "test-shard (14)"],
+            failed_in: [file, `${WRITTEN} is not a source file.ts`] },
+        });
+        expect((await w.send("PrObserved", observation, "github")).rejected).toBeNull();
+      }
+      await w.send("MainObserved", { main_sha: w.github.main.main_sha, ci: "pass" }, "github");
+    }
+    expect(w.ticket(id).phase).toBe("parked");
+    const [t] = await seen(w);
+    expect(t.failure).toEqual([" (not changed by it)", " (changed by it)", ""].map((suffix) => ({
+      job: null, step: "ci", reason: `CI failed on the change: test, test-shard (14); in ${file}${suffix}`,
+    })));
+  });
 });
 
 test("a red main that turned green is noticed with every ticket at rest: what it held goes on, and the doctor may propose again", async () => {
