@@ -50,8 +50,8 @@ export const PASS_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 export const CHECK_NAME = /^[A-Za-z0-9-]{1,40}(?: \(\d{1,3}\))?$/;
 export const FAILED_MAX = 6;
 
-// One word, no `..`.
-export const SOURCE_FILE = /^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]{0,116}\.ts$/;
+// One word, no `..`, and no empty or `.` segment: a file has one spelling.
+export const SOURCE_FILE = /^(?!.*(?:\.\.|\/\.?\/))[A-Za-z0-9_][A-Za-z0-9_./-]{0,116}\.ts$/;
 export const FAILED_IN_MAX = 3;
 
 // How long after its `completed_at` a check run GitHub still holds open counts as unclosed.

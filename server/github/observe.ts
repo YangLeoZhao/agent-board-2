@@ -72,6 +72,8 @@ interface GitHubWorkflowRuns {
 
 const REVIEW_STATE_EVENTS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 const CACHE_CAP = 1000;
+// How many failure paths one reading may look up on main.
+const MAIN_LOOKUPS = 6;
 
 export class GitHubObserver {
   private readonly auth: AppAuth;
@@ -80,7 +82,7 @@ export class GitHubObserver {
   private readonly defaultBranch: string;
   private readonly requiredChecks: readonly string[];
   private readonly codeownersCache = new Map<Sha, readonly CodeownersRule[]>();
-  private readonly failedInCache = new Map<string, string[]>();
+  private readonly failurePathsCache = new Map<string, string[]>();
   // Tracks `(main_sha:suite_id)` pairs for which we already triggered a rerun.
   private readonly mainRerunTriggered = new Set<string>();
   private readonly empties = new EmptyCompares();
@@ -195,27 +197,36 @@ export class GitHubObserver {
     });
   }
 
-  private async failedIn(runs: readonly number[], files: readonly string[], main_sha: Sha): Promise<string[]> {
+  private async failurePaths(runs: readonly number[]): Promise<string[]> {
     if (runs.length === 0) return [];
     const key = runs.join(",");
-    const cached = this.failedInCache.get(key);
+    const cached = this.failurePathsCache.get(key);
     if (cached !== undefined) return cached;
 
-    const kept: string[] = [];
-    try {
-      const paths = new Set<string>();
-      for (const id of runs) {
-        const path = this.repoPath(`/check-runs/${id}/annotations?per_page=50`);
-        const body = await this.auth.call<unknown>("GET", path);
-        if (!Array.isArray(body)) throw new GitHubApiError("GET", path, 200, "missing annotations array");
-        for (const annotation of body) {
-          if (annotation?.annotation_level === "failure" && typeof annotation.path === "string" && SOURCE_FILE.test(annotation.path)) {
-            paths.add(annotation.path);
-          }
+    const paths = new Set<string>();
+    for (const id of runs) {
+      const path = this.repoPath(`/check-runs/${id}/annotations?per_page=50`);
+      const body = await this.auth.call<unknown>("GET", path);
+      if (!Array.isArray(body)) throw new GitHubApiError("GET", path, 200, "missing annotations array");
+      for (const annotation of body) {
+        if (annotation?.annotation_level === "failure" && typeof annotation.path === "string" && SOURCE_FILE.test(annotation.path)) {
+          paths.add(annotation.path);
         }
       }
-      for (const file of [...paths].sort()) {
+    }
+    const sorted = [...paths].sort();
+    if (this.failurePathsCache.size >= CACHE_CAP) this.failurePathsCache.delete(this.failurePathsCache.keys().next().value!);
+    this.failurePathsCache.set(key, sorted);
+    return sorted;
+  }
+
+  private async failedIn(runs: readonly number[], files: readonly string[], main_sha: Sha): Promise<string[]> {
+    const kept: string[] = [];
+    let lookups = 0;
+    try {
+      for (const file of await this.failurePaths(runs)) {
         if (!files.includes(file)) {
+          if (++lookups > MAIN_LOOKUPS) continue;
           const path = this.repoPath(`/contents/${file}?ref=${encodeURIComponent(main_sha)}`);
           const res = await this.auth.request("GET", path);
           if (res.status === 404) continue;
@@ -227,8 +238,6 @@ export class GitHubObserver {
     } catch {
       return [];
     }
-    if (this.failedInCache.size >= CACHE_CAP) this.failedInCache.delete(this.failedInCache.keys().next().value!);
-    this.failedInCache.set(key, kept);
     return kept;
   }
 
