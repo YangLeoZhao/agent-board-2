@@ -549,7 +549,7 @@ describe("a copy-out archive from the Lima sandbox", () => {
     const head = w.commit(BRANCH, { "src/a.ts": "changed\n" });
     w.grant("review", { job: { "review.json": "{}" }, result: "reviewed" }, { head_at_lease: head, pr_number: 57 });
     const { result, bounds } = await limaJob(w, cut);
-    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid\n\nreviewed" });
+    expect(result).toMatchObject({ verdict: null, failed_step: "model", note: "model: review.json is invalid: the file is missing, not a regular file, too large, or could not be copied\n\nreviewed" });
     // review.json is fetched under a bound near its own limit, not the whole-archive one.
     expect(bounds).toEqual([fileArchiveBound(REVIEW_MAX)]);
   }, T);
