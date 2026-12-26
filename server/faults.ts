@@ -101,6 +101,14 @@ const unanswered = (v: Tables, now: Ts, seat: Seat): JobRow[] =>
       now - v.ts(j.created_seq) >= OUTSIDE_WAIT_MS;
   }).sort((a, b) => a.created_seq - b.created_seq);
 
+// When the ticket last moved: its last event, or a later one filed under another ticket that changed its phase or
+// made its queued job (SeatsSet, Resumed, the merge slot let go).
+const lastMove = (t: TicketRow, v: Tables): { readonly seq: Seq; readonly ts: Ts } => {
+  const own = v.lastEvent(t.id);
+  const seq = Math.max(t.phase_seq, ...v.jobs.filter((j) => j.ticket_id === t.id).map((j) => j.created_seq));
+  return seq > own.seq ? { seq, ts: v.ts(seq) } : own;
+};
+
 // Spec `Busy`: the phases the factory moves on its own.
 const BUSY: ReadonlySet<string> = new Set(["build", "ci", "review", "queued", "merge", "merging"]);
 const T = (id: TicketId) => `T${id}`;
@@ -270,13 +278,13 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       v.factory.halted
         ? []
         : v.tickets
-            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && now - v.lastEvent(t.id).ts >= timers.stuck_s * 1000)
+            .filter((t) => BUSY.has(t.phase) && !onlyOutside(t) && now - lastMove(t, v).ts >= timers.stuck_s * 1000)
             .filter((t) => !v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
               v.runners.some((r) => v.holders.includes(r.id) && mayTake(r, j, t))))
             .map((t) => ({ subject: T(t.id), detail: { ticket: t.id, phase: t.phase } })),
     ended: (f, v) => {
       const t = ticketOf(f, v)!;
-      return v.lastEvent(t.id).seq > f.raised_seq;
+      return lastMove(t, v).seq > f.raised_seq;
     },
   },
   // Raised on demand by RunnerApi when a runner's config_hash differs from the server's
@@ -382,7 +390,7 @@ export function faultAction(f: Pick<FaultRow, "class" | "detail"> & { readonly i
   if (f.class === "no-review") {
     const seat = typeof f.detail.seat === "string" ? f.detail.seat : "?";
     const n = Number.isSafeInteger(f.detail.waiting) ? f.detail.waiting as number : 0;
-    return `The reviewer outside for the seat ${seat} has not answered for 20 minutes: ${n === 1 ? "1 review waits" : `${n} reviews wait`}, ` +
+    return `The reviewer outside for the seat ${seat} has not answered for 20 minutes. When this alarm was raised, ${n === 1 ? "1 review" : `${n} reviews`} waited, ` +
       `the oldest job J${Number.isSafeInteger(f.detail.job) ? f.detail.job : "?"} for ${t("ticket")}. Nothing parks and nothing else is tried: the tickets wait. ` +
       `Wait, for this ends by itself once the reviewer answers; ask the reviewer; or stop requiring the seat ${seat}, which lets the waiting tickets go on at once.`;
   }

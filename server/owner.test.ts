@@ -382,6 +382,23 @@ describe("the required review seats (T209)", () => {
     expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
   });
 
+  test("409 systemic when an invariant refuses the setting: the seats are unchanged and the factory halts", async () => {
+    const w = await world();
+    await keyed(w);
+    w.db.exec(`CREATE TRIGGER refuse_seats BEFORE UPDATE ON factory WHEN NEW.seats != OLD.seats
+      BEGIN SELECT RAISE(ABORT, 'refused seats change'); END`);
+    expect(await seats(w, { seats: ["claude", "instinct"] })).toEqual({ status: 409, body: { why: "systemic" } });
+    expect(w.state.factory).toMatchObject({ seats: ["claude"], halted: true, halt_reason: "invariant" });
+  });
+
+  test("200 and the setting is taken while the factory is halted", async () => {
+    const w = await world();
+    await keyed(w);
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(await seats(w, { seats: ["claude", "instinct"] })).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(w.state.factory).toMatchObject({ seats: ["claude", "instinct"], halted: true, halt_reason: "owner" });
+  });
+
   test("the same request with the same key gets its first answer; the key with other seats, or used by another command, a 409 that does nothing", async () => {
     const w = await world();
     await keyed(w);
