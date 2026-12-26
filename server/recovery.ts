@@ -1,6 +1,7 @@
 // The way back from a rollout that changed the database (T312): `GET /factory/recovery`, the owner's read of
 // what runs and what stands against going back. An older Worker on a newer database answers it, and nothing
 // else (`onlyRecovery`): so it reads only the columns it names, on a schema that may be later than its own.
+// `POST /factory/recovery` (T313) puts the database back to a bookmark of the platform's history (`Past`).
 import type { RunnerId, Seq, TicketId, Ts } from "../core/types.ts";
 import { HARD_LIMIT_GRACE_MS } from "./do.ts";
 import { json } from "./http.ts";
@@ -21,17 +22,31 @@ export interface RecoveryStatus {
   readonly after: { readonly seq: Seq; readonly ts: Ts | null; readonly next_ts: Ts | null; readonly events: number; readonly tickets: TicketId[] };
   readonly runners: { readonly id: RunnerId; readonly name: string; readonly enabled: boolean }[];
   readonly refusals: string[]; // what stands against going back
+  readonly bookmark: string | null; // the platform's name for this moment, or null: no history to go back to
+  readonly confirm: string; // the phrase the owner types to go back to `after.seq`
 }
 
+// The platform's history of the database (server/do.ts `pastOf`): it keeps 30 days, and a bookmark names one moment.
+export interface Past {
+  now(): Promise<string>; // the bookmark of this moment
+  backAtNextStart(bookmark: string): Promise<string>; // the database is put back at the next start: the bookmark that undoes it
+  restart(): void; // the object restarts a moment later (do.ts RESTART_MS)
+}
+
+export const recoveryPhrase = (seq: Seq): string => `go back to seq ${seq}`;
+
+// From the moment the platform has the bookmark until the restart: what it would write would be forgotten.
+export const RESTORING = "the database is being put back: wait for the object to restart";
+
 export const tooNewText = (database: number, code: number): string =>
-  `the database is at migration ${database}, newer than this code's ${code}: only GET ${RECOVERY} answers`;
+  `the database is at migration ${database}, newer than this code's ${code}: only ${RECOVERY} answers`;
 
-// The 503 for any request but the recovery read, GET alone, while the database is too new, or null.
+// The 503 for any request but the recovery read and the way back while the database is too new, or null.
 export const onlyRecovery = (tooNew: string | null, method: string, path: string): Response | null =>
-  tooNew === null || (method === "GET" && path === RECOVERY) ? null : json(503, { error: tooNew });
+  tooNew === null || ((method === "GET" || method === "POST") && path === RECOVERY) ? null : json(503, { error: tooNew });
 
-// `migration`: the code's last. With no `seq`, of the log's end.
-export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq): RecoveryStatus {
+// `migration`: the code's last. With no `seq`, of the log's end. `bookmark`: of this moment, read just before.
+export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq, bookmark: string | null = null): RecoveryStatus {
   const migration = currentVersion(db);
   const too_new = migration > code.migration;
   const halted = db.exec("SELECT halted FROM factory WHERE id = 1")[0]!.halted === 1;
@@ -66,6 +81,6 @@ export function recoveryStatus(db: Sql, code: { commit: string | null; migration
 
   return {
     commit: code.commit, code_migration: code.migration, migration, too_new, halted, now, last_seq,
-    after: { seq: at, ts, next_ts, events, tickets }, runners, refusals,
+    after: { seq: at, ts, next_ts, events, tickets }, runners, refusals, bookmark, confirm: recoveryPhrase(at),
   };
 }

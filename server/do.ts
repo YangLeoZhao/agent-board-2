@@ -22,12 +22,14 @@ import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone,
 import { logError, logged } from "./log.ts";
 import { MIGRATIONS, currentVersion, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
-import { recoveryStatus, tooNewText, type RecoveryStatus } from "./recovery.ts";
+import { RESTORING, recoveryPhrase, recoveryStatus, tooNewText, type Past, type RecoveryStatus } from "./recovery.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
 
 const RUNNING = "a fresh start is running: wait for it to end";
 const IMPORTING = "an import is running: wait for it to end";
+const EXPORTING = "an export is running: run it again in a minute";
+const NO_PAST = "the platform keeps no history of this database: there is nothing to go back to";
 
 // The alarm runs at least this often.
 export const ALARM_MS = 15_000;
@@ -40,6 +42,8 @@ export const EXPORT_INTERVAL_MS = 3_600_000;
 // How often an export reads back every chunk it names, not only those it wrote (export.ts): also
 // at the first export after a start.
 export const EXPORT_VERIFY_MS = 86_400_000;
+// The object restarts this long after the answer to POST /factory/recovery, so that the answer reaches the owner.
+export const RESTART_MS = 1000;
 
 // What a slow call of the owner's read-only query is shown as, in place of its text (#292).
 export const OWNER_QUERY = "the owner's read-only query (POST /factory/sql)";
@@ -85,13 +89,18 @@ export class Factory {
   private exporting = false; // an export, or a fresh start, is running
   private resetting = false; // a fresh start is running
   private importing = false; // an import is running: no event is taken, the alarm does nothing
+  // The platform has a bookmark to put the database back to at the next start: no event is taken, the alarm and the
+  // effects do nothing, for what they wrote would be forgotten (POST /factory/recovery).
+  private restoring = false;
+  private readonly past: Past | null;
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
   private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
   private readonly waiting = new Map<() => void, Ts>(); // what `changed` waits on, and until when
   private readonly calls: TimedSql; // every database call, timed (#292)
 
-  constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>) {
+  constructor(db: Sql, w: Wiring, setAlarm: (at: Ts) => Promise<void>, past: Past | null = null) {
+    this.past = past;
     this.calls = timedSql(db, () => w.clock.now());
     this.x = { db: this.calls, env: w.env, github: w.github, alerts: w.alerts, clock: w.clock };
     this.schema = w.schema;
@@ -152,9 +161,53 @@ export class Factory {
     };
   }
 
-  // GET /factory/recovery (server/recovery.ts): with `seq`, what came after that event.
-  recoveryStatus(seq?: Seq): RecoveryStatus {
-    return recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq);
+  // GET /factory/recovery (server/recovery.ts): with `seq`, what came after that event; the bookmark of this moment,
+  // null if the platform keeps no history or cannot be reached; and the object's own work that stands against going back.
+  async recoveryStatus(seq?: Seq): Promise<RecoveryStatus> {
+    let bookmark: string | null = null;
+    try {
+      bookmark = this.past === null ? null : await this.past.now();
+    } catch (err) {
+      logError("bookmark", err);
+    }
+    return this.status(seq, bookmark);
+  }
+
+  private status(seq: Seq | undefined, bookmark: string | null): RecoveryStatus {
+    const s = recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq, bookmark);
+    const busy = this.busy();
+    return busy.length === 0 ? s : { ...s, refusals: [...busy, ...s.refusals] };
+  }
+
+  // The object's own work that stands against going back.
+  private busy(): string[] {
+    return this.restoring ? [RESTORING] : this.resetting ? [RUNNING] : this.importing ? [IMPORTING] : this.exporting ? [EXPORTING] : [];
+  }
+
+  // POST /factory/recovery: the database put back to `bookmark` at the next start, which comes RESTART_MS after the
+  // answer, and the bookmark that undoes it. It refuses, and leaves the factory as it was, unless the owner typed the
+  // phrase for `seq`, nothing stands against going back, and the platform takes the bookmark.
+  async goBack(seq: Seq, bookmark: string, confirm: unknown): Promise<{ readonly undo: string }> {
+    const refusals = [
+      ...(confirm === recoveryPhrase(seq) ? [] : [`type the confirmation exactly: ${recoveryPhrase(seq)}`]),
+      ...(this.past === null ? [NO_PAST] : []),
+      ...this.busy(),
+      // A call that is out would write after the platform has the bookmark: its answer would be forgotten.
+      ...(this.out.size === 0 ? [] : [`${this.out.size} calls to GitHub or the alert channel are out: run it again in a minute`]),
+      ...recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq).refusals,
+    ];
+    if (refusals.length > 0 || this.past === null) throw new Refused(refusals);
+    this.restoring = this.exporting = true;
+    let undo: string;
+    try {
+      undo = await this.past.backAtNextStart(bookmark);
+    } catch (err) {
+      this.restoring = this.exporting = false;
+      if (this.tooNew === null) await this.schedule(); // an alarm while it waited set none
+      throw new Refused([`the platform does not take bookmark ${bookmark}: ${err instanceof Error ? err.message : String(err)}`]);
+    }
+    this.past.restart();
+    return { undo };
   }
 
   // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
@@ -220,6 +273,7 @@ export class Factory {
   async submit(e: Incoming): Promise<Answer>;
   async submit(make: () => Incoming | null): Promise<Answer | null>;
   async submit(given: Incoming | (() => Incoming | null)): Promise<Answer | null> {
+    if (this.restoring) throw new Refused([RESTORING]);
     if (this.importing) throw new Refused([IMPORTING]);
     this.expireLeases(); // a report that arrives after its lease ended, before the alarm, is stale
     this.trip(); // an expiry may have parked a second ticket in a row: pause before this event leases (#259)
@@ -305,6 +359,7 @@ export class Factory {
   // what it left (a backoff, a new effect). A failure is kept, and thrown by the next
   // alarm once its own work is done.
   private spawn(work: () => Promise<unknown>): void {
+    if (this.restoring) return; // what it wrote would be forgotten (POST /factory/recovery)
     const p: Promise<void> = work()
       .then(() => undefined, (err: unknown) => void this.failures.push(err))
       .then(() => this.after(p));
@@ -333,6 +388,7 @@ export class Factory {
 
   // Starts every due effect. Each is claimed (`running`) before its first await, so none is started twice.
   private kick(): void {
+    if (this.restoring) return;
     for (const e of dueEffects(this.x.db, this.now()).filter((x) => this.startable(x))) {
       this.spawn(() => carryOut(this.x, e));
     }
@@ -534,7 +590,7 @@ export class Factory {
   // timeouts' readings, the due readings, alerts and effects, then faults, tick_at and the
   // next alarm. Each step runs even if one before it threw; the first failure is thrown last.
   async alarm(): Promise<void> {
-    if (this.tooNew !== null) return; // nothing runs, and no alarm is set again
+    if (this.tooNew !== null || this.restoring) return; // nothing runs, and no alarm is set again
     if (this.importing) return this.schedule();
     const now = this.now();
     const steps = [
@@ -600,7 +656,7 @@ export class Factory {
   // runs after every event, whatever applied it, and in every alarm, so that no fault that ends, no door that
   // opens and no time that passes goes unseen: a fault that comes and goes could starve a rarer look for ever.
   private door(): void {
-    if (this.importing) return;
+    if (this.importing || this.restoring) return;
     const { db, env } = this.x;
     for (const e of this.steps()) this.guard(() => applyIf(db, env, e, (x) => x.rejected === null)); // one that fails keeps no other waiting
   }
@@ -707,11 +763,30 @@ export class Factory {
   }
 }
 
-// The part of a Durable Object's `ctx` this uses.
+// The part of a Durable Object's `ctx` this uses. The history's methods are the platform's, by their names: absent, it keeps none.
 export interface DurableState {
-  readonly storage: DurableStorage & { setAlarm(at: number): Promise<void> };
+  readonly storage: DurableStorage & {
+    setAlarm(at: number): Promise<void>;
+    getCurrentBookmark?(): Promise<string>;
+    onNextSessionRestoreBookmark?(bookmark: string): Promise<string>;
+  };
   blockConcurrencyWhile<R>(fn: () => Promise<R>): Promise<R>;
   waitUntil(work: Promise<unknown>): void;
+  abort?(reason?: string): void;
+}
+
+// The platform's history of the object's database (server/recovery.ts), or null. The restart is the object's abort,
+// RESTART_MS later, while the object stays up for it; the platform starts it again at the next request.
+export function pastOf(ctx: DurableState): Past | null {
+  const { storage } = ctx;
+  if (storage.getCurrentBookmark === undefined || storage.onNextSessionRestoreBookmark === undefined || ctx.abort === undefined) return null;
+  return {
+    now: () => storage.getCurrentBookmark!(),
+    backAtNextStart: (bookmark) => storage.onNextSessionRestoreBookmark!(bookmark),
+    restart: () => ctx.waitUntil(new Promise((resolve) => setTimeout(resolve, RESTART_MS))
+      .then(() => ctx.abort!("the database is put back at this start (POST /factory/recovery)"))
+      .catch((err: unknown) => logError("restart", err))),
+  };
 }
 
 // The Durable Object class, given how to reach GitHub, the alert channel and the
@@ -730,7 +805,7 @@ export function factoryObject<E>(wire: (env: E, db: Sql) => Wiring) {
         iterate: (q, p) => this.factory.x.db.iterate(q, p),
         transaction: (fn) => this.factory.x.db.transaction(fn),
       };
-      this.factory = new Factory(db, wire(env, timed), (at) => ctx.storage.setAlarm(at));
+      this.factory = new Factory(db, wire(env, timed), (at) => ctx.storage.setAlarm(at), pastOf(ctx));
       void ctx.blockConcurrencyWhile(() => logged("start", () => this.factory.start()));
     }
 

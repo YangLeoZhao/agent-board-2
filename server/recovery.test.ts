@@ -79,6 +79,8 @@ describe("GET /factory/recovery", () => {
       after: { seq: 2, ts: e[1]!.ts, next_ts: e[2]!.ts, events: last - 2, tickets: [1, 2] },
       runners: [{ id: 1, name: "r1", enabled: true }],
       refusals: [],
+      bookmark: null, // no platform keeps this database's history
+      confirm: "go back to seq 2",
     });
   });
 
@@ -86,7 +88,7 @@ describe("GET /factory/recovery", () => {
     const w = await new World().start(1);
     await w.create();
     const end = w.events().at(-1)!;
-    expect((await get(w)).body.after).toEqual({ seq: end.seq, ts: end.ts, next_ts: null, events: 0, tickets: [] });
+    expect((await get(w)).body).toMatchObject({ after: { seq: end.seq, ts: end.ts, next_ts: null, events: 0, tickets: [] }, confirm: `go back to seq ${end.seq}` });
     expect((await get(w, `?seq=${end.seq + 10}`)).body.after).toEqual({ seq: end.seq + 10, ts: null, next_ts: null, events: 0, tickets: [] });
   });
 
@@ -176,14 +178,16 @@ describe("in workerd", () => {
         ["POST", "/runner/lease", { authorization: "Bearer runner-1-test-credential", "content-type": "application/json" }],
         ["GET", "/doctor/parked", { authorization: "Bearer runner-1-test-credential" }],
         ["POST", "/github/webhook", { "x-github-event": "ping", "content-type": "application/json" }],
-        ["POST", RECOVERY, { ...BEARER, "content-type": "application/json" }],
       ] as const;
       for (const [method, path, headers] of refused) {
         expect([path, await send(method, path, headers, method === "POST" ? "{}" : undefined)]).toEqual([path, { status: 503, body: { error: TOO_NEW } }]);
       }
+      // The way back answers too (server/recovery-back.test.ts): here, that it needs a key.
+      expect((await send("POST", RECOVERY, { ...BEARER, "content-type": "application/json" }, "{}")).status).toBe(400);
       const r = await send("GET", RECOVERY);
       expect(r.status).toBe(200);
-      expect(r.body).toMatchObject({ commit: COMMIT, too_new: true, halted: true, migration: NEWER, code_migration: LATEST_MIGRATION, refusals: [] });
+      expect(r.body).toMatchObject({ commit: COMMIT, too_new: true, halted: true, migration: NEWER, code_migration: LATEST_MIGRATION, refusals: [], confirm: `go back to seq ${r.body.last_seq}` });
+      expect(r.body.bookmark).toEqual(expect.any(String));
       await expect.poll(() => printed).toContain(TOO_NEW);
       expect(printed.split(TOO_NEW)).toHaveLength(2);
       await mf.dispose();

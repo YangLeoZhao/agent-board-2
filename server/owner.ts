@@ -5,7 +5,7 @@
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
-// that does nothing if not: another kind, target or body. The SQL, fresh-start and import
+// that does nothing if not: another kind, target or body. The SQL, fresh-start, import and recovery
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
 import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
@@ -455,12 +455,27 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 
 // ------------------------------------------------------------------ the way back
 
-// GET /factory/recovery ?seq=: what runs, the database's migration, and what stands against going back (server/recovery.ts).
-// The only path that answers on a database newer than the code: it reads only what it names.
-function recovery(f: Factory, query: URLSearchParams): Response {
-  const seq = query.get("seq");
-  if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
-  return json(200, f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
+// GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the bookmark of
+// this moment and the phrase to type (server/recovery.ts).
+// POST {seq, bookmark, confirm}: the database put back to the bookmark at the restart that follows (Factory.goBack),
+// and the bookmark that undoes it. A refusal is a 409 that lists every reason.
+// The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
+async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
+  if (req.method === "GET") {
+    const seq = query.get("seq");
+    if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
+    return json(200, await f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
+  }
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  if (!Number.isSafeInteger(body.seq) || (body.seq as number) < 0) return json(400, { error: "seq: a seq" });
+  if (typeof body.bookmark !== "string" || body.bookmark === "") return json(400, { error: "bookmark: a bookmark" });
+  try {
+    return json(200, await f.goBack(body.seq as Seq, body.bookmark, body.confirm));
+  } catch (err) {
+    if (err instanceof Refused) return json(409, { refused: err.refusals });
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ a fresh start
@@ -522,11 +537,11 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
-  if (req.method === "GET" && url.pathname === RECOVERY) return recovery(f, url.searchParams);
-  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
+  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import", RECOVERY].includes(url.pathname)) {
     const refused = keyAndJson(req);
     if (refused !== null) return refused;
   }
+  if (url.pathname === RECOVERY && (req.method === "GET" || req.method === "POST")) return recovery(f, req, url.searchParams);
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
