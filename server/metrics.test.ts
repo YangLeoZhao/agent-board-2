@@ -2,7 +2,7 @@
 // For every merged ticket the times per state add up exactly to its cycle time.
 import { expect, test } from "vitest";
 import type { Usage } from "../core/types.ts";
-import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
+import { STATES, WINDOW_MS, metrics as metricsAt, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 
 const M = 60_000;
 const H = 60 * M;
@@ -269,6 +269,7 @@ test("an empty window", () => {
     },
     totals: { reworks: NO_REWORKS, env_failures: NO_ENV, ci_runs: { total: 0, per_merge: null }, unattended_merges: 0, ...NO_COST },
     tickets: [],
+    reviews: { seats: {}, both: 0, apart: { median_ms: null, max_ms: null, n: 0 }, disagreed: 0 },
     alerts: NO_ALERTS,
   });
 });
@@ -448,4 +449,35 @@ test("two seats: an outside answer neither starts nor ends the running time; wai
     [23, 75 * M, { waiting_runner: 6 * M, waiting_review: 0, job_running: 34 * M, ci: 30 * M, owner: 0, slot: 5 * M, other: 0 }],
   ]);
   expect(m.merged.time.waiting_review).toEqual({ median_ms: 0, max_ms: 8 * M, n: 3 });
+});
+
+test("review times use verdicts, and approval gaps and disagreements are per diff", () => {
+  const job = (ticket_id: number, seat: MetricsReview["seat"], created_seq: number, settled: number,
+    outcome: MetricsReview["outcome"] = "approve", sha: MetricsReview["sha"] = "head"): MetricsReview => ({
+    ticket_id, seat, created_seq, settled_seq: settled, created_at: T + created_seq, settled_at: T + settled, approval_no: 1, outcome, sha,
+  });
+  const event = (ticket_id: number, seq: number, action: string): MetricsEvent => ({
+    seq, ts: T + seq, ticket_id, kind: "JobReported", actor: "runner:1", actions: ["Deliver", action], phase: "ci",
+    park_reason: null, rev_open: null, title: null, job: null, settled: null, job_kind: "build", usage: null,
+  });
+  const jobs = [
+    job(1, "claude", 100, 112), job(1, "instinct", 100, 107, "approve", "another-head"),
+    job(2, "claude", 200, 208), job(2, "instinct", 200, 224),
+    job(3, "claude", 300, 307, "changes"), job(3, "instinct", 300, 307, null, null),
+    job(4, "claude", 400, 411), job(4, "instinct", 420, 429), // even the same SHA across a push is not one diff
+    job(5, "claude", 500, 504), job(5, "instinct", 500, 510, "changes"),
+    job(5, "instinct", 520, 533), // the rework pushed nothing; Claude's approval stands
+    job(6, "claude", 600, 605, "token-leak"),
+    { ...job(7, "claude", 700, 720), settled_at: TO - WINDOW_MS - 1 },
+    { ...job(7, "instinct", 700, 721), settled_at: TO + 1 },
+  ];
+  expect(metricsAt([event(4, 415, "BuildPush"), event(5, 515, "BuildNoChange")], [], TO, TABLE, jobs).reviews).toEqual({
+    seats: {
+      claude: { answered: 5, changes: 1, time: { median_ms: 8, max_ms: 12, n: 5 } },
+      instinct: { answered: 5, changes: 1, time: { median_ms: 10, max_ms: 24, n: 5 } },
+    },
+    both: 3,
+    apart: { median_ms: 16, max_ms: 29, n: 3 }, // gaps of 5, 16, and 29
+    disagreed: 1,
+  });
 });

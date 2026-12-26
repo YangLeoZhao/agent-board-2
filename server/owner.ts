@@ -21,8 +21,8 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
-import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type PriceTable } from "./metrics.ts";
-import { dayReviews, type DayReview } from "./outside.ts";
+import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
+import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -232,8 +232,13 @@ const SETTLED = "CASE kind WHEN 'LeaseGranted' THEN (SELECT j.settled_seq FROM j
 // raised before the window's first event, and the timestamps of their events by key, the seqs as one JSON parameter.
 function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
   const { ids, first } = inWindow(db, now - WINDOW_MS);
+  // Read the bounded review jobs and their event times alongside the ticket timelines.
   const rows = db.exec(
-    `SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
+    `WITH recent_reviews AS (
+       SELECT ticket_id, approval_no, seat, created_seq, settled_seq, outcome, json_extract(result, '$.sha') AS sha
+       FROM jobs WHERE kind = 'review' ORDER BY created_seq DESC LIMIT ${RECENT_REVIEWS}
+     )
+     SELECT seq, ts, kind, actor, ticket_id, actions, json_extract(ticket_after, '$.phase') AS phase,
       json_extract(ticket_after, '$.park_reason') AS park_reason,
       CASE WHEN ticket_after IS NOT NULL THEN COALESCE(json_extract(ticket_after, '$.rev_open'), '[]') END AS rev_open,
       ${JOB_OF} AS job, ${SETTLED} AS settled,
@@ -241,15 +246,21 @@ function metricsNow(db: Sql, now: Ts, table: PriceTable): Metrics {
       CASE WHEN kind = 'JobReported' THEN CASE
         WHEN json_type(payload, '$.result.pushed') IS NOT NULL THEN 'build'
         WHEN json_type(payload, '$.result.verdict') IS NOT NULL THEN 'review' END END AS job_kind,
-      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.usage') END AS usage
-     FROM events WHERE ticket_id IN (SELECT value FROM json_each(?)) ORDER BY ticket_id, seq`,
+      CASE kind WHEN 'JobReported' THEN json_extract(payload, '$.result.usage') END AS usage, NULL AS review_jobs
+     FROM events WHERE ticket_id IN (SELECT value FROM json_each(?))
+     UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+       json_group_array(json_object('ticket_id', j.ticket_id, 'approval_no', j.approval_no, 'seat', j.seat,
+         'created_seq', j.created_seq, 'settled_seq', j.settled_seq, 'created_at', c.ts, 'settled_at', s.ts, 'outcome', j.outcome, 'sha', j.sha))
+     FROM recent_reviews j JOIN events c ON c.seq = j.created_seq JOIN events s ON s.seq = j.settled_seq
+     WHERE j.seat IS NOT NULL`,
     [JSON.stringify([...ids])],
   );
-  const timeline = rows.map((e) => ({
+  const reviews = JSON.parse(rows.find((e) => e.review_jobs !== null)!.review_jobs as string) as MetricsReview[];
+  const timeline = rows.filter((e) => e.review_jobs === null).map((e) => ({
     ...e, actions: JSON.parse(e.actions as string), usage: e.usage === null ? null : JSON.parse(e.usage as string),
     rev_open: e.rev_open === null ? null : JSON.parse(e.rev_open as string),
   }) as unknown as MetricsEvent);
-  return metrics(timeline, faultsSince(db, first), now, table);
+  return metrics(timeline, faultsSince(db, first), now, table, reviews);
 }
 
 // The jobs of the last 24 hours (server/day.ts): the tickets with an event in the window, as for the metrics;
