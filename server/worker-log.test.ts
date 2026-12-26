@@ -136,7 +136,7 @@ const fake = worker(
     alerts: { notify: unused }, clock: { now: () => ${NOW} }, env: { config: env.CONFIG, prompts: env.PROMPTS }, schema: env.SCHEMA,
     config_hash: ${JSON.stringify(WORKERD_CONFIG_HASH)}, commit: null,
   }),
-  () => ({ access: null, token_hash: "0".repeat(64) }),
+  () => ({ access: null, token_hash: ${JSON.stringify(createHash("sha256").update(OWNER_TOKEN).digest("hex"))} }),
   () => () => Promise.resolve("fake-webhook-secret"),
 );
 export class BackgroundObject extends fake.FactoryObject {
@@ -144,6 +144,16 @@ export class BackgroundObject extends fake.FactoryObject {
     this.factory.settled = () => Promise.reject(new Error(${JSON.stringify(BACKGROUND_MARK)}));
     await this.alarm().catch(() => {});
     return new Response("alarm run");
+  }
+}
+// A halt sent while an import runs: Factory.submit refuses its event.
+export class ImportingObject extends fake.FactoryObject {
+  fetch() {
+    this.factory.importing = true;
+    return super.fetch(new Request("http://factory/factory/halt", {
+      method: "POST", body: "{}",
+      headers: { authorization: "Bearer " + ${JSON.stringify(OWNER_TOKEN)}, "idempotency-key": "halt-while-importing", "content-type": "application/json" },
+    }));
   }
 }
 export default {
@@ -178,7 +188,7 @@ describe("the deployed object's own entries", () => {
         modulesRoot: ROOT,
         compatibilityDate: toml("compatibility_date") as string,
         compatibilityFlags: toml("compatibility_flags") as string[],
-        durableObjects: Object.fromEntries(["SecretsObject", "BrokenObject", "BackgroundObject", "StartObject", "ThrowingObject"].map((c) => [c, { className: c, useSQLite: true }])),
+        durableObjects: Object.fromEntries(["SecretsObject", "BrokenObject", "BackgroundObject", "ImportingObject", "StartObject", "ThrowingObject"].map((c) => [c, { className: c, useSQLite: true }])),
         bindings: { VARS, PEM, CONFIG: ENV.config, PROMPTS: ENV.prompts, SCHEMA },
         outboundService: () => new Response("no network here", { status: 599 }),
       });
@@ -217,6 +227,17 @@ describe("the deployed object's own entries", () => {
     expect((await deployed.dispatchFetch("http://factory/StartObject")).status).toBe(500);
     await expect.poll(() => entriesOf("start").length, { timeout: 10_000 }).toBeGreaterThan(0);
     expect(entriesOf("start")).toHaveLength(1);
+  });
+
+  test("a command refused while an import runs is a 503 with the reason, and prints nothing", { timeout: 30_000 }, async () => {
+    const before = entriesOf("background").length;
+    const res = await deployed.dispatchFetch("http://factory/ImportingObject");
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "an import is running: wait for it to end" });
+    // The alarm's entry comes after any the halt would have printed, on the one stream.
+    expect(await (await deployed.dispatchFetch("http://factory/BackgroundObject")).text()).toBe("alarm run");
+    await expect.poll(() => entriesOf("background").length, { timeout: 10_000 }).toBe(before + 1);
+    expect(entriesOf("POST /factory/halt")).toEqual([]);
   });
 
   test("the deployed Worker throws again an error from the object it does not know", { timeout: 30_000 }, async () => {
