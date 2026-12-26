@@ -168,10 +168,24 @@ describe("the tickets that wait on a paused runner", () => {
   });
 
   test("a ticket waited on with nothing else to say is still told; with nothing at all, null and no sentence", () => {
-    // mac paused and held by a fault: nothing an unpause would help, but its ticket waits on it.
-    const rows: Rows = { runners: [paused(1, "mac", { can: ["build:devin"] }), runner(2, "jessie")], faults: [fault("token-leak", 1)], jobs: [build(1)], tickets: [ticket(1, { lane: "devin" })] };
+    // The seat claude not required, so no reviewer is told of; jessie built the ticket, so its review waits on mac.
+    const rows: Rows = { runners: [paused(1, "mac", reviewer), runner(2, "jessie")], seats: ["instinct"], jobs: [review(1)], tickets: [ticket(1, { built_by: 2 })] };
     expect(pausesLeave(waits(rows))).toEqual({ consequences: [], runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
     expect(pausesLeave(waits({ runners: [runner(1, "mac"), runner(2, "jessie")] }))).toBeNull();
     expect(tells({ runners: [runner(1, "mac"), runner(2, "jessie")] }, 1)).toEqual([]);
+  });
+
+  test("a job whose only runner is paused and held by a fault waits on no one: its unpause would not help", () => {
+    const rows = (f: FaultRow): Rows => ({
+      runners: [paused(1, "mac", { can: ["build:devin"] }), runner(2, "jessie")], faults: [f], jobs: [build(1)], tickets: [ticket(1, { lane: "devin" })],
+    });
+    for (const cls of ["token-leak", "builds-failing"] as const) {
+      expect(ticketsWaiting(waits(rows(fault(cls, 1))), [1])).toBe(0);
+      expect(pausesLeave(waits(rows(fault(cls, 1))))).toBeNull();
+      expect(tells(rows(fault(cls, 1)), 1)).toEqual([]);
+    }
+    // Acknowledged, the fault holds it no more: the ticket waits on mac, and the lane is told.
+    expect(ticketsWaiting(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))), [1])).toBe(1);
+    expect(pausesLeave(waits(rows(fault("token-leak", 1, { acked_seq: 5 }))))).toMatchObject({ runners: [{ id: 1, name: "mac" }], waiting: "1 ticket waits on mac." });
   });
 });

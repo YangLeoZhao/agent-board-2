@@ -46,10 +46,19 @@ export function readWaits(db: Sql): Waits {
   };
 }
 
-// The tickets with a queued job that waits on one of these runners.
+// Whether a pausing fault holds the runner, the owner's pause aside. Such a runner is no more left than a disabled one,
+// and its unpause helps nothing.
+function heldBy(v: Waits): (r: RunnerRow) => boolean {
+  const faults = Object.fromEntries(v.faults.map((f) => [f.id, f]));
+  return (r) => isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults }, r.id);
+}
+
+// The tickets with a queued job that waits on one of these runners, not held by a fault: unpausing a held one would
+// not let it take the job. The alarms (faults.ts) still count it as the owner's wait.
 export function ticketsWaiting(v: Waits, ids: readonly RunnerId[]): number {
+  const held = heldBy(v);
   return v.tickets.filter((t) => v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
-    pausedFor(j, t, v.runners).some((r) => ids.includes(r.id)))).length;
+    pausedFor(j, t, v.runners).some((r) => ids.includes(r.id) && !held(r)))).length;
 }
 
 const names = (rs: readonly Pick<RunnerRow, "name">[]): string =>
@@ -63,9 +72,7 @@ interface Told extends Consequence {
 
 // Each kind of work the pauses leave with no runner, while an unpause would help it, with the runners that would.
 function told(v: Waits): Told[] {
-  const faults = Object.fromEntries(v.faults.map((f) => [f.id, f]));
-  // A runner held by a pausing fault is no more left than a disabled one, and its unpause helps nothing.
-  const held = (r: RunnerRow) => isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults }, r.id);
+  const held = heldBy(v);
   const left = v.runners.filter((r) => r.enabled && r.paused_since === null && !held(r));
   const freeable = v.runners.filter((r) => r.enabled && r.paused_since !== null && !held(r));
   const reviews = (r: RunnerRow) => r.can.includes("review");
