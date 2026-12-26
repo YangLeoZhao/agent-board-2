@@ -60,7 +60,7 @@ describe("who may send a command or read", () => {
     ["GET", "/tickets"], ["GET", "/tickets/1"], ["GET", "/jobs/1"], ["GET", "/factory"], ["GET", "/faults"], ["GET", "/events"], ["GET", "/metrics"], ["GET", "/day"], ["GET", "/proposals"], ["POST", "/factory/door"],
     ["POST", "/tickets"], ["PUT", "/tickets/1"], ["POST", "/tickets/1/approve"], ["POST", "/tickets/1/stop"],
     ["POST", "/tickets/1/archive"], ["POST", "/factory/halt"], ["POST", "/factory/resume"], ["POST", "/faults/1/ack"],
-    ["POST", "/runners"], ["DELETE", "/runners/1"], ["GET", "/nowhere"], ["POST", "/nowhere"],
+    ["POST", "/runners"], ["DELETE", "/runners/1"], ["POST", "/factory/seats"], ["GET", "/nowhere"], ["POST", "/nowhere"],
   ];
   const strangers: [string, Record<string, string>][] = [
     ["no credential", {}],
@@ -271,8 +271,11 @@ describe("commands that are taken", () => {
     const w = await world();
     const events = w.events().length;
     const register = (name: string, digit: string, can: string[]) => call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64), can } });
-    for (const can of [["propose", "check"], ["propose", "review"], ["propose", "build:devin"], ["check", "review"], ["build:factory", "check"], ["review", "build:factory", "propose"]]) {
-      expect(await register("doctor", "a", can)).toEqual({ status: 400, body: { error: "can: propose and check each stand alone in a key: register one key for each" } });
+    for (const can of [
+      ["propose", "check"], ["propose", "review"], ["propose", "build:devin"], ["check", "review"], ["build:factory", "check"], ["review", "build:factory", "propose"],
+      ["review:instinct", "review"], ["review:instinct", "check"],
+    ]) {
+      expect(await register("doctor", "a", can)).toEqual({ status: 400, body: { error: "can: propose, check and review:instinct each stand alone in a key: register one key for each" } });
     }
     expect(w.events()).toHaveLength(events);
     expect((await register("doctor", "a", ["propose"])).status).toBe(200);
@@ -304,6 +307,112 @@ describe("commands that are taken", () => {
       expect((await call(w, "POST", "/runners", { body })).body).toMatchObject({ rejected: "invalid", why: null });
     }
     expect(Object.keys(w.state.runners)).toEqual(["1"]);
+  });
+});
+
+describe("the required review seats (T209)", () => {
+  const seats = (w: World, body: unknown, key?: string) => call(w, "POST", "/factory/seats", { body, ...(key === undefined ? {} : { key }) });
+  const keyed = async (w: World) => {
+    expect((await call(w, "POST", "/runners", { body: { name: "instinct", token_hash: "b".repeat(64), can: ["review:instinct"] } })).status).toBe(200);
+  };
+  // Refused 409 with why, and nothing written: no event, no row changed.
+  async function refused(w: World, body: unknown, key: string, why: string) {
+    const before = w.state;
+    const events = w.events().length;
+    expect(await seats(w, body, key)).toEqual({ status: 409, body: { why } });
+    expect(w.events()).toHaveLength(events);
+    expect(w.state).toEqual(before);
+  }
+
+  test("taken in either order: the event has the seats in the order of SEATS, and GET /factory shows the setting", async () => {
+    const w = await world();
+    expect((await call(w, "GET", "/factory")).body.factory.seats).toEqual(["claude"]);
+    await keyed(w);
+    for (const [body, now] of [[["instinct", "claude"], ["claude", "instinct"]], [["claude"], ["claude"]], [["claude", "instinct"], ["claude", "instinct"]], [["instinct"], ["instinct"]]]) {
+      const r = await seats(w, { seats: body });
+      expect(r).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+      expect(lastEvent(w)).toMatchObject({ kind: "SeatsSet", actor: "owner:cli", ticket_id: null, dedup: expect.stringMatching(/^owner:/), payload: { seats: now }, rejected: null });
+      expect(w.state.factory.seats).toEqual(now);
+      expect((await call(w, "GET", "/factory")).body.factory.seats).toEqual(now);
+    }
+  });
+
+  test("400 for a list that is empty, has a name twice or a seat that is not one, or a body that is not the command's; nothing is written", async () => {
+    const w = await world();
+    await keyed(w);
+    const events = w.events().length;
+    for (const body of [{ seats: [] }, { seats: ["claude", "claude"] }, { seats: ["instinct", "claude", "instinct"] }, { seats: ["claude", "devin"] }, { seats: ["Claude"] },
+      { seats: "claude" }, { seats: [1] }, { seats: null }, {}, { seats: ["claude"], more: 1 }]) {
+      expect([body, (await seats(w, body)).status]).toEqual([body, 400]);
+    }
+    expect((await call(w, "POST", "/factory/seats", { body: { seats: ["claude", "instinct"] }, key: null })).status).toBe(400);
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.factory.seats).toEqual(["claude"]);
+  });
+
+  test("409 already: the setting it is now; written nothing, and the same request is decided afresh once the setting moves", async () => {
+    const w = await world();
+    await keyed(w);
+    await refused(w, { seats: ["claude"] }, "s-1", "already");
+    expect((await seats(w, { seats: ["claude", "instinct"] })).status).toBe(200);
+    expect(await seats(w, { seats: ["claude"] }, "s-1")).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(w.state.factory.seats).toEqual(["claude"]);
+  });
+
+  test("409 no-key: a seat outside with no enabled key to answer for it; taken once a key is registered", async () => {
+    const w = await world();
+    await refused(w, { seats: ["claude", "instinct"] }, "s-1", "no-key");
+    await refused(w, { seats: ["instinct"] }, "s-2", "no-key");
+    await keyed(w);
+    expect(await seats(w, { seats: ["instinct", "claude"] }, "s-1")).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+  });
+
+  test("409 merging while a merge call is out; once merged, the same request is decided afresh and taken", async () => {
+    const w = await world();
+    const t = await w.create();
+    await w.toMerging(t);
+    expect(w.ticket(t).phase).toBe("merging");
+    await refused(w, { seats: ["claude", "instinct"] }, "s-1", "merging");
+    await w.alarm(); // the merge call
+    expect(w.ticket(t).phase).toBe("merged");
+    await refused(w, { seats: ["claude", "instinct"] }, "s-1", "no-key");
+    await keyed(w);
+    expect(await seats(w, { seats: ["claude", "instinct"] }, "s-1")).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+  });
+
+  test("409 systemic when an invariant refuses the setting: the seats are unchanged and the factory halts", async () => {
+    const w = await world();
+    await keyed(w);
+    w.db.exec(`CREATE TRIGGER refuse_seats BEFORE UPDATE ON factory WHEN NEW.seats != OLD.seats
+      BEGIN SELECT RAISE(ABORT, 'refused seats change'); END`);
+    expect(await seats(w, { seats: ["claude", "instinct"] })).toEqual({ status: 409, body: { why: "systemic" } });
+    expect(w.state.factory).toMatchObject({ seats: ["claude"], halted: true, halt_reason: "invariant" });
+  });
+
+  test("200 and the setting is taken while the factory is halted", async () => {
+    const w = await world();
+    await keyed(w);
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(await seats(w, { seats: ["claude", "instinct"] })).toEqual({ status: 200, body: { seq: lastEvent(w).seq } });
+    expect(w.state.factory).toMatchObject({ seats: ["claude", "instinct"], halted: true, halt_reason: "owner" });
+  });
+
+  test("the same request with the same key gets its first answer; the key with other seats, or used by another command, a 409 that does nothing", async () => {
+    const w = await world();
+    await keyed(w);
+    const first = await seats(w, { seats: ["claude", "instinct"] }, "s-1");
+    expect(first.status).toBe(200);
+    const events = w.events().length;
+    expect(await seats(w, { seats: ["instinct", "claude"] }, "s-1")).toEqual(first);
+    expect(await seats(w, { seats: ["claude"] }, "s-1")).toEqual(KEY_USED);
+    expect(await seats(w, { seats: ["instinct"] }, "s-1")).toEqual(KEY_USED);
+    expect(w.events()).toHaveLength(events);
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
+    expect((await call(w, "POST", "/factory/halt", { key: "h-1" })).status).toBe(200);
+    expect(await seats(w, { seats: ["claude"] }, "h-1")).toEqual(KEY_USED);
+    expect(w.state.factory.seats).toEqual(["claude", "instinct"]);
   });
 });
 

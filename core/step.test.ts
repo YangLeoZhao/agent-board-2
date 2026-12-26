@@ -1719,6 +1719,22 @@ describe("two seats", () => {
     expect(of("instinct")).toEqual(instinct);
     expect(run.ticket(t)).toMatchObject({ env_used: 1, rev_open: both });
   });
+  test("an expired lease asks the outside seat again after Claude approves", () => {
+    const { run, t, of } = atReview();
+    run.lease(t);
+    run.review(t, "approve");
+    expect(run.send("RunnerRegistered", { name: "instinct", token_hash: "7".repeat(64), can: ["review:instinct"] }).rejected).toBeNull();
+    const runner = run.state.next.runner - 1;
+    const job = of("instinct");
+    const token = run.lease(t, runner);
+    expect(run.job(job.id)).toMatchObject({ state: "leased", runner_id: runner });
+
+    expect(run.send("LeaseExpired", { job: job.id, token }).actions).toEqual(["Expire", "ReviewEnvFail"]);
+    expect(run.ticket(t)).toMatchObject({
+      phase: "review", rev_yes: ["claude"], rev_open: ["instinct"], rev_fresh: ["instinct"], env_used: 1, job_id: job.id,
+    });
+    expect(of("instinct")).toMatchObject({ id: job.id, state: "queued", created_seq: job.created_seq });
+  });
   test("a push voids an approval; the seat outside, alone and stale, is called off and CI asked", () => {
     const { run, t, of } = atReview();
     run.lease(t);
@@ -1791,6 +1807,7 @@ describe("the owner sets the seats required (T204)", () => {
     const res = set(run, both);
     expect(res.rejected).toBeNull();
     expect(res.actions).toEqual(["SetSeats", "SetSeats", "SetSeats", "SetSeats", "SetSeats", "SetSeats", "NeedReview", "NeedReview"]);
+    expect(res.trace.flatMap((s) => s.spec === "Ticket" && s.action === "SetSeats" ? [s.ticket] : [])).toEqual([b, c, r, o, q, m]);
     expect(run.state.factory.seats).toEqual(both);
     expect(kinds(res)).not.toContain("MergePr");
     // The one in review is asked again at once, for the new seat; its own job goes on.
