@@ -213,9 +213,11 @@ function ciLines(db: Sql, t: TicketRow): FailureLine[] {
      WHERE ticket_id = ? AND seq <= ? AND ticket_after IS NOT NULL ORDER BY seq DESC LIMIT 1`,
     [t.id, t.phase_seq],
   )[0]?.sha;
-  const heads = new Set([...jobs.map((j) => j.sha), parkedHead].filter((sha): sha is string => typeof sha === "string"));
+  // The parked head last, even if the ticket failed on it before: a Set keeps a head where it was first.
+  const heads = [...new Set(jobs.map((j) => j.sha))].filter((sha): sha is string => typeof sha === "string" && sha !== parkedHead);
+  if (typeof parkedHead === "string") heads.push(parkedHead);
   const [step, reason] = PARK_LINES.CiBlame!;
-  return [...heads].slice(-MAX_ATTEMPTS).map((sha) => {
+  return heads.slice(-MAX_ATTEMPTS).map((sha) => {
     const reading = db.exec(
       `SELECT CASE WHEN json_type(payload, '$.ci.failed') = 'array' THEN json_extract(payload, '$.ci.failed') END AS failed,
               CASE WHEN json_type(payload, '$.ci.failed_in') = 'array' THEN json_extract(payload, '$.ci.failed_in') END AS failed_in,

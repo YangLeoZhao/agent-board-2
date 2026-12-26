@@ -1375,6 +1375,24 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     expect(w.ticket(id)).toMatchObject({ phase: "parked", head_sha: sha("pushed") });
   });
 
+  test("CI's last line is of the head that parked the ticket, even one that failed before", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    expect((await w.approve(id)).rejected).toBeNull();
+    for (const [i, label] of ["a", "b", "a"].entries()) {
+      const head = sha(`returned-${label}`);
+      await w.lease(id);
+      await w.push(id, head);
+      for (const run of [1, 2]) {
+        const ci = { sha: head, state: "fail" as const, runs: [i * 10 + run], failed: [`${label}-${i}`] };
+        expect((await w.send("PrObserved", w.sync(id, { ci }), "github")).rejected).toBeNull();
+      }
+      await w.send("MainObserved", { main_sha: w.github.main.main_sha, ci: "pass" }, "github");
+    }
+    expect(w.ticket(id)).toMatchObject({ phase: "parked", head_sha: sha("returned-a") });
+    expect(await lines(w)).toEqual([ci(": b-1"), ci(": a-2")]);
+  });
+
   test("CI keeps a head's names through a pending reading behind main and a refused reading", async () => {
     const w = await ApiWorld.open();
     const id = await w.create();
