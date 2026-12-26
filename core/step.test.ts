@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { abstract, mixedCan, needs, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
-import { Run, fp, initial, sha } from "./test/fixture.ts";
+import { Run, fp, initial, sha, withDoctor } from "./test/fixture.ts";
 import type { Actor, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
 
 const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
@@ -1513,6 +1513,100 @@ describe("token-leak sealing and runner pause in step (#204)", () => {
     expect(run.send("FaultAcked", { fault: fault.id }).rejected).toBeNull();
     expect(run.send("LeaseGranted", { job: j2, runner: 1, token: nextTok, head_at_lease: null, main_sha: run.state.factory.main_sha }).rejected).toBeNull();
     expect(run.job(j2)).toMatchObject({ state: "leased", runner_id: 1, token: nextTok });
+  });
+});
+
+describe("the owner pauses a runner (T282)", () => {
+  // A new ticket's build, offered to `runner`: the refusal, or null when it is granted.
+  const offer = (run: Run, runner: number) => {
+    const t = run.create(`t${run.seq}`);
+    run.approve(t);
+    run.lease(t, runner);
+    return run.last!.rejected;
+  };
+  const pause = (run: Run, runner: number, paused: boolean) => run.send("PauseSet", { runner, paused });
+
+  test("a paused runner is refused a lease, another runner gets it; unpaused, it gets one", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    const before = run.state;
+    const r = pause(run, 1, true);
+    expect(r).toMatchObject({ rejected: null, actions: [], effects: [] });
+    expect(run.state.runners[1]!.paused_since).toBe(run.ts);
+    expect(run.state.runners[2]!.paused_since).toBeNull();
+    // No ticket or job changes.
+    expect(run.state.tickets).toEqual(before.tickets);
+    expect(run.state.jobs).toEqual(before.jobs);
+
+    run.lease(t, 1);
+    expect(run.last!.rejected).toBe("not-enabled");
+    expect(run.jobOf(t)).toMatchObject({ state: "queued", token: null });
+    run.lease(t, 2);
+    expect(run.last!.rejected).toBeNull();
+    expect(run.jobOf(t)).toMatchObject({ state: "leased", runner_id: 2 });
+
+    expect(pause(run, 1, false)).toMatchObject({ rejected: null, actions: [], effects: [] });
+    expect(run.state.runners[1]!.paused_since).toBeNull();
+    expect(offer(run, 1)).toBeNull();
+  });
+
+  test("the job a paused runner holds goes on and its report is taken; its next lease is refused", () => {
+    const run = new Run();
+    const t = run.create();
+    run.approve(t);
+    run.lease(t, 1);
+    const held = run.jobOf(t);
+    pause(run, 1, true);
+    expect(run.jobOf(t)).toEqual(held);
+    expect(run.push(t, sha("paused")).actions).toEqual(["Deliver", "BuildPush"]);
+    expect(run.job(held.id)).toMatchObject({ state: "succeeded", outcome: "pushed" });
+    run.ci(t, "pass", [1]);
+    expect(run.jobOf(t).kind).toBe("review");
+    run.lease(t, 1);
+    expect(run.last!.rejected).toBe("not-enabled");
+    run.lease(t, 2);
+    expect(run.last!.rejected).toBeNull();
+  });
+
+  // The pause and an unacknowledged pausing fault each pause the runner; ending one leaves the other.
+  test.each([
+    ["token-leak", "the pause ends first"], ["token-leak", "the fault ends first"],
+    ["builds-failing", "the pause ends first"], ["builds-failing", "the fault ends first"],
+  ] as const)("a pause and a %s fault hold alone: %s", (cls, order) => {
+    const run = new Run();
+    expect(pause(run, 1, true).rejected).toBeNull();
+    expect(run.send("FaultRaised", { class: cls, subject: "r1", detail: { runner: 1 } }).rejected).toBeNull();
+    const fault = Object.values(run.state.faults).find((f) => f.class === cls)!.id;
+    expect(offer(run, 1)).toBe("not-enabled");
+    const ends = [() => pause(run, 1, false), () => run.send("FaultAcked", { fault })];
+    if (order === "the fault ends first") ends.reverse();
+    expect(ends[0]!().rejected).toBeNull();
+    expect(offer(run, 1)).toBe("not-enabled");
+    expect(ends[1]!().rejected).toBeNull();
+    expect(offer(run, 1)).toBeNull();
+  });
+
+  test("refused, and nothing changed: not the owner, not a boolean, no such runner, a key that takes no job, and what is so already", () => {
+    const run = new Run(withDoctor(initial()));
+    const keys = Object.values(run.state.runners).filter((r) => !r.can.includes("review")).map((r) => r.id);
+    expect(keys).toHaveLength(2); // propose, check
+    const refused = (want: string, payload: { runner: number; paused: boolean }, actor?: Actor) => {
+      const before = run.state;
+      expect(run.send("PauseSet", payload, null, actor).rejected).toBe(want);
+      expect(run.state).toBe(before);
+    };
+    refused("invalid", { runner: 1, paused: true }, "runner:1");
+    refused("invalid", { runner: 1, paused: true }, "timer");
+    refused("invalid", { runner: 1, paused: "yes" as never });
+    refused("invalid", { runner: 1, paused: null as never });
+    refused("invalid", { runner: 99, paused: true });
+    for (const k of keys) refused("invalid", { runner: k, paused: true });
+    refused("not-enabled", { runner: 1, paused: false });
+    expect(pause(run, 1, true).rejected).toBeNull();
+    const since = run.state.runners[1]!.paused_since;
+    refused("not-enabled", { runner: 1, paused: true });
+    expect(run.state.runners[1]!.paused_since).toBe(since);
   });
 });
 
