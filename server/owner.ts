@@ -8,7 +8,7 @@
 // that does nothing if not: another kind, target or body. The SQL, fresh-start and import
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
-import { isRunnerPaused, mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
+import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
 import type { Actor, Event, EventPayloads, FactoryRow, FaultRow, Hash, JobId, JobRow, ProposalRow, RunnerRow, Seq, TicketRow, Ts } from "../core/types.ts";
@@ -188,25 +188,14 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 
 // ------------------------------------------------------------------ reads
 
-interface Enabled {
-  readonly all: readonly RunnerRow[];
-  readonly unheld: readonly RunnerRow[]; // those no open pausing fault holds, the owner's pause aside
-}
-
-// Every enabled runner, and those of them no open pausing fault holds. A runner held by a fault is left out of
-// `pausedFor` as `ticketsWaiting` leaves it out (pause.ts): its unpause would not help. With no runner paused by the
-// owner, `pausedFor` names none either way, and the faults are not read.
-function enabledRunners(db: Sql): Enabled {
-  const all = Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
-  if (all.every((r) => r.paused_since === null)) return { all, unheld: all };
-  const faults = byId<FaultRow>(db, "faults", "resolved_seq IS NULL");
-  const unheld = all.filter((r) => !isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults }, r.id));
-  return { all, unheld };
+// Every enabled runner.
+function enabledRunners(db: Sql): readonly RunnerRow[] {
+  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
 }
 
 // A queued job that only paused runners may take waits on them, seen or not (T302); `waitingOn` is told of the
 // runners seen within ONLINE_MS only.
-function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now: Ts) {
+function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: readonly RunnerRow[], now: Ts) {
   // `job_id` is the oldest live job: when it is an outside seat's and a seat of the factory's own is open too,
   // `waitingOn` is given that seat's job (T206).
   let job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
@@ -214,9 +203,9 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now
   if (job !== null && job.seat !== null && OUTSIDE.includes(job.seat) && own !== undefined) {
     job = Object.values(byId<JobRow>(db, "jobs", "ticket_id = ? AND COALESCE(seat, 'build') = ? AND state IN ('queued', 'leased')", [t.id, own]))[0] ?? job;
   }
-  const seen = enabled.all.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
+  const seen = enabled.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
-  const paused = w.on.startsWith("runner:") ? pausedFor(job!, t, enabled.unheld) : [];
+  const paused = w.on.startsWith("runner:") ? pausedFor(job!, t, enabled) : [];
   if (paused.length > 0) return { ...t, waiting: { on: "runner:paused", detail: paused.map((r) => r.name).join(", ") } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
   const unverified = t.phase === "owner" && db.exec(
