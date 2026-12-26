@@ -13,7 +13,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { restoreSnapshot, type Manifest } from "../server/export.ts";
+import { loadSnapshot, readSnapshot, type Manifest, type Snapshot } from "../server/export.ts";
 import { nodeSql, type Sql } from "../server/sql.ts";
 
 const SCHEMA = readFileSync(new URL("../server/schema.sql", import.meta.url), "utf8");
@@ -66,12 +66,22 @@ export async function main(argv: readonly string[]): Promise<number> {
   const [from, given] = argv as [string, string];
   const file = resolve(given); // a path, never a name SQLite reads as a URI ("file:…") or as ":memory:"
   if (existsSync(file)) return (console.error(`${file} exists: name a new file; nothing is overwritten`), 1);
+  // Read in full before the file is made: from a bucket this takes most of the time, and a command stopped during it leaves nothing.
+  const src = source(from);
+  let n = 0;
+  let s: Snapshot;
+  try {
+    s = await readSnapshot({ get: async (key) => (console.error(`restore: reading object ${++n}: ${key}`), src.get(key)) });
+  } catch (err) {
+    console.error(`restore refused, nothing written: ${(err as Error).message}`);
+    return 1;
+  }
   writeFileSync(file, "", { flag: "wx", mode: 0o600 }); // the factory's whole history: readable by the owner only
   const raw = new DatabaseSync(file);
   try {
     const db = nodeSql(raw);
-    const m = await restoreSnapshot(source(from), db, SCHEMA);
-    for (const line of summary(db, m)) console.log(line);
+    loadSnapshot(db, SCHEMA, s);
+    for (const line of summary(db, s.manifest)) console.log(line);
     console.log(NEXT);
     return 0;
   } catch (err) {
