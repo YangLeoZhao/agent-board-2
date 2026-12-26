@@ -1,7 +1,8 @@
 // The doctor's door over HTTP (#406): the doctor proposes a fix for a parked ticket, and checkers answer whether it
 // may go ahead. An outside reviewer lists the reviews that wait for its answer, and answers them (T197): recorded and
-// timed, they hold up nothing. Each key opens one door: `propose` this file's /doctor/ calls, `review` or `check` its
-// /checker/proposals ones, and `check` alone its /checker/reviews ones.
+// timed, they hold up nothing. The key of a seat outside (`review:<seat>`, T208) lists its seat's jobs at the same
+// calls, and its answer counts. Each key opens one door: `propose` this file's /doctor/ calls, `review` or `check` its
+// /checker/proposals ones, and `check` or `review:<seat>` alone its /checker/reviews ones.
 // No call here approves anything, opens the door or acts on a ticket: the machine does (core/step.ts), on its clock.
 //
 // Who proposes and who answers is the key's own runner, never anything the request says. A body has exactly its
@@ -9,16 +10,18 @@
 // review's finding, outside reviewer's finding, checker's note or runner's free text is passed on at all
 // (diagnose.ts `failureLines`).
 import { CAP, LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
-import { reviewOk } from "../core/outside.ts";
+import { reviewOk, seatReviewOk } from "../core/outside.ts";
 import { doorAbstract, fixRefusal } from "../core/step.ts";
 import {
-  QUESTIONS, type Answers, type EventPayloads, type JobId, type JobRow, type ProposalId, type ProposalRow, type RunnerRow, type TicketRow, type Ts,
+  QUESTIONS, type Answers, type ChangedFile, type EventPayloads, type Finding, type JobId, type JobRow, type OutsideFinding, type ProposalId,
+  type ProposalRow, type RunnerRow, type Seat, type Seq, type TicketRow, type Ts,
 } from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
 import { flag, idOf, idempotencyKey, json, jsonType, keyUsed, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
-import { iso, recentReviews, reviewsFor } from "./outside.ts";
+import { iso, recentReviews, reviewsFor, seatReviews } from "./outside.ts";
 import { keyRunner } from "./runner-api.ts";
+import type { Sql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 
 export const LATEST_PROPOSALS = 20;
@@ -60,7 +63,7 @@ const CALLS: readonly (readonly [method: string, path: RegExp, call: Call])[] = 
 // The factory's own runners, which hold `review`, keep to the proposals: an outside review is an outside reviewer's.
 const may = (r: RunnerRow, call: Call): boolean =>
   call === "parked" || call === "propose" ? r.can.includes("propose")
-  : call === "reviews" || call === "reviewed" ? r.can.includes("check")
+  : call === "reviews" || call === "reviewed" ? r.can.includes("check") || seatOf(r) !== null
   : passes(r) || r.can.includes("check");
 
 export class DoorApi {
@@ -84,7 +87,8 @@ export class DoorApi {
     if (call === "waiting") return json(200, { proposals: this.waiting(key) });
     if (call === "reviews") {
       this.f.asked(key.id);
-      return json(200, reviewsFor(recentReviews(this.f.x.db, this.now()), key.id));
+      const seat = seatOf(key);
+      return json(200, reviewsFor(seat === null ? recentReviews(this.f.x.db, this.now()) : seatReviews(this.f.x.db, seat), key.id));
     }
 
     const idempotency = idempotencyKey(req);
@@ -101,7 +105,11 @@ export class DoorApi {
     if (r === undefined || !r.enabled) return json(401, { error: "not a key of this factory" });
     if (call === "propose") return this.propose(r, idempotency, body as unknown as Proposed);
     const id = idOf(at.exec(path)![1]);
-    if (call === "reviewed") return id === null ? json(404, { error: "no such review" }) : this.reviewed(r, id, idempotency, body as unknown as Reviewed);
+    if (call === "reviewed") {
+      if (id === null) return json(404, { error: "no such review" });
+      const seat = seatOf(r);
+      return seat === null ? this.reviewed(r, id, idempotency, body as unknown as Reviewed) : this.seatReported(r, seat, id, idempotency, body as unknown as Reviewed);
+    }
     return id === null ? json(404, { error: "no such proposal" }) : this.answer(r, id, idempotency, body as unknown as Answers);
   }
 
@@ -224,17 +232,102 @@ export class DoorApi {
     const a = row<JobRow>(db, "jobs", id)!.outside.find((x) => x.runner === r.id)!;
     return json(200, { recorded: true, late: a.late, moved: a.moved });
   }
+
+  // The key of a seat outside answers its seat's job, and the answer counts (SeatReported): as a lease and a report do.
+  // One refused is none, and is refused here on the state `step` would see. GitHub is read for the lines the findings
+  // name last of all, and the key and the job are checked again on the state the event meets. The payload holds that
+  // diff, of main as it was: a repeat is known by its key and its job, head, verdict and findings, before GitHub is
+  // read and again after.
+  private async seatReported(r: RunnerRow, seat: Seat, id: JobId, key: string, b: Reviewed): Promise<Response> {
+    const { db, github } = this.f.x;
+    const findings = b.findings.map(({ path, line, text }) => ({ path, line, text }));
+    const bad = findings.findIndex((f) => unfit(f) !== null);
+    if (bad >= 0) return json(400, { error: `finding ${bad}: ${unfit(findings[bad]!)}` });
+    if (!seatReviewOk(b.verdict, findings)) return json(400, { error: "body does not have this call's fields, or one is too long or holds a control character" });
+    const dedup = `seat:${r.id}:${key}`;
+    const asked = { job: id, head: b.head, verdict: b.verdict, findings };
+    const first = db.exec("SELECT seq, rejected FROM events WHERE dedup = ?", [dedup])[0];
+    if (first !== undefined) return seatAnswer(db, first.seq as Seq, first.rejected, asked);
+    const no = refusedSeat(seat, db, id, b.head);
+    if (no !== null) return json(no[0], { error: no[1] });
+    let diff: ChangedFile[] | null = null;
+    if (findings.length > 0) {
+      const main = factoryRow(db).main_sha;
+      try {
+        if (main === null) throw new Error("main is not read yet");
+        diff = await github.changedLines(main, b.head);
+      } catch {
+        return json(503, { error: "GitHub could not be read for this change's diff: nothing was recorded; send this request again" });
+      }
+      const at = findings.findIndex((f) => offDiff(diff!, f) !== null);
+      if (at >= 0) return json(400, { error: `finding ${at}: ${offDiff(diff, findings[at]!)}` });
+    }
+    let refused: readonly [status: number, error: string] | null = null;
+    const payload: EventPayloads["SeatReported"] = { runner: r.id, ...asked, diff };
+    const taken = await this.f.submit((): Incoming | null => {
+      const e: Incoming = { ts: this.now(), actor: `runner:${r.id}`, ticket_id: null, dedup, kind: "SeatReported", payload };
+      if (db.exec("SELECT 1 FROM events WHERE dedup = ?", [dedup]).length > 0) return e; // answered with the first
+      const now = row<RunnerRow>(db, "runners", r.id);
+      refused = now === undefined || !now.enabled ? [401, "not a key of this factory"] : refusedSeat(seat, db, id, b.head);
+      return refused === null ? e : null;
+    });
+    if (taken === null) return json(refused![0], { error: refused![1] });
+    return seatAnswer(db, taken.seq, taken.rejected, asked);
+  }
 }
 
 type Proposed = Pick<EventPayloads["FixProposed"], "parent" | "park" | "title" | "body" | "then">;
 type Reviewed = Pick<EventPayloads["OutsideReviewed"], "head" | "verdict" | "findings">;
 
+// The seat whose jobs this key of the reviews' doors answers, so that its answers count; null for a `check` key, whose
+// answers are recorded. A key holding `review:<seat>` holds nothing else (step.ts `mixedCan`).
+function seatOf(r: RunnerRow): Seat | null {
+  const can = r.can.find((c) => c.startsWith("review:"));
+  return can === undefined ? null : (can.slice("review:".length) as Seat);
+}
+
 // Why this outside reviewer may not answer this job with this head, or null. A job made before `listed_head` was there
-// has none, and is no review an outside reviewer was ever given.
+// has none, and is no review an outside reviewer was ever given. A `check` key reviews the seat `claude`'s jobs only.
 function refusedReview(r: RunnerRow, j: JobRow | undefined, b: Reviewed): readonly [status: number, error: string] | null {
-  if (j === undefined || j.kind !== "review" || j.listed_head === null) return [404, "no such review"];
+  if (j === undefined || j.kind !== "review" || j.seat !== "claude" || j.listed_head === null) return [404, "no such review"];
   if (j.outside.some((a) => a.runner === r.id)) return [409, "this key has answered this review"];
   return b.head === j.listed_head ? null : [410, "this is not the head the review was listed with"];
+}
+
+// Why the key of this seat may not answer this job with this head, or null: `step`'s own conditions for SeatReported.
+function refusedSeat(seat: Seat, db: Sql, id: JobId, head: string): readonly [status: number, error: string] | null {
+  const j = row<JobRow>(db, "jobs", id);
+  if (j === undefined || j.kind !== "review" || j.seat !== seat || j.listed_head === null) return [404, "no such review"];
+  if (j.state === "succeeded") return [409, "this review is answered"];
+  const t = row<TicketRow>(db, "tickets", j.ticket_id)!;
+  const current = j.state === "queued" && t.rev_fresh.includes(seat) && head === t.head_sha && head === j.listed_head;
+  return current ? null : [410, "this review was called off, or its diff has moved"];
+}
+
+// What is wrong with a seat's finding that a `check` key's would be taken with (core/outside.ts `seatReviewOk`), or
+// null. Which of its fields holds a hidden character is said, never the character.
+function unfit(f: OutsideFinding): string | null {
+  if (f.path === null) return "no path";
+  if (!seatReviewOk("approve", [{ ...f, text: "-" }])) return "a hidden character in its path";
+  if (!seatReviewOk("approve", [{ ...f, path: "-" }])) return "a hidden character in its text";
+  return null;
+}
+
+// Why a finding is not on this diff, or null: a file it changes, and a line it adds unless the finding is of the file.
+function offDiff(diff: readonly ChangedFile[], f: Finding): string | null {
+  const file = diff.find((d) => d.path === f.path);
+  if (file === undefined) return "not a file this change changes";
+  return f.line === null || file.lines.includes(f.line) ? null : "not a line this change adds";
+}
+
+// The answer to a seat's request whose key named the event at `seq`: the first answer if it is the same request,
+// else a 409 that does nothing.
+function seatAnswer(db: Sql, seq: Seq, rejected: unknown, asked: Pick<EventPayloads["SeatReported"], "job" | "head" | "verdict" | "findings">): Response {
+  const p = JSON.parse(db.exec("SELECT payload FROM events WHERE seq = ?", [seq])[0]!.payload as string) as EventPayloads["SeatReported"];
+  const was = { job: p.job, head: p.head, verdict: p.verdict, findings: p.findings };
+  if (JSON.stringify(was) !== JSON.stringify(asked)) return keyUsed();
+  if (rejected !== null) return json(409, { why: "systemic" }); // an invariant broke: the factory has halted
+  return json(200, { recorded: true, counted: true });
 }
 
 // Why this checker may not answer this proposal, or null.
