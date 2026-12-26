@@ -21,7 +21,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
-import { pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
+import { pausedFor, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
@@ -188,11 +188,14 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 
 // ------------------------------------------------------------------ reads
 
-function seenRunners(db: Sql, now: Ts): RunnerRow[] {
-  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1 AND last_seen_at > ?", [now - ONLINE_MS]));
+// Every enabled runner.
+function enabledRunners(db: Sql): readonly RunnerRow[] {
+  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
 }
 
-function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly RunnerRow[]) {
+// A queued job that only paused runners may take waits on them, seen or not (T302); `waitingOn` is told of the
+// runners seen within ONLINE_MS only.
+function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: readonly RunnerRow[], now: Ts) {
   // `job_id` is the oldest live job: when it is an outside seat's and a seat of the factory's own is open too,
   // `waitingOn` is given that seat's job (T206).
   let job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
@@ -200,7 +203,10 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, seen: readonly Runner
   if (job !== null && job.seat !== null && OUTSIDE.includes(job.seat) && own !== undefined) {
     job = Object.values(byId<JobRow>(db, "jobs", "ticket_id = ? AND COALESCE(seat, 'build') = ? AND state IN ('queued', 'leased')", [t.id, own]))[0] ?? job;
   }
+  const seen = enabled.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
+  const paused = w.on.startsWith("runner:") ? pausedFor(job!, t, enabled) : [];
+  if (paused.length > 0) return { ...t, waiting: { on: "runner:paused", detail: paused.map((r) => r.name).join(", ") } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
   const unverified = t.phase === "owner" && db.exec(
     "SELECT 1 FROM faults WHERE class = 'wait-owner' AND subject = ? AND resolved_seq IS NULL AND json_extract(detail, '$.reason') = 'diff-unverified'",
@@ -348,10 +354,10 @@ type OpenTicket = Pick<TicketRow, "id" | "title" | "phase"> & { waiting: Waiting
 // name, `waiting` as GET /tickets gives it, `pr` its pull request's number or null.
 function openTickets(db: Sql, now: Ts): OpenTicket[] {
   const fr = factoryRow(db);
-  const seen = seenRunners(db, now);
+  const enabled = enabledRunners(db);
   const open = "id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged')";
   return Object.values(byId<TicketRow>(db, "tickets", open)).map((t) => {
-    const { id, title, phase, waiting } = withWaiting(db, t, fr, seen);
+    const { id, title, phase, waiting } = withWaiting(db, t, fr, enabled, now);
     return { id, title, phase, waiting, pr: t.pr_number };
   });
 }
@@ -382,12 +388,12 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
   const id = idOf(idText);
   if (top === "tickets" && idText === undefined) {
     const fr = factoryRow(db);
-    const seen = seenRunners(db, now);
+    const enabled = enabledRunners(db);
     // An archived ticket is left out of the list, and so is a merged one but the latest few by merge order (`phase_seq`);
     // each is still read by its id. Both branches walk their partial covering indexes (`listed` and `recent_merged`).
     const listed = `id IN (SELECT id FROM tickets WHERE archived = 0 AND phase != 'merged'
       UNION ALL SELECT id FROM (SELECT id FROM tickets WHERE archived = 0 AND phase = 'merged' ORDER BY phase_seq DESC LIMIT ${RECENT_MERGED}))`;
-    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, seen)) });
+    return json(200, { tickets: Object.values(byId<TicketRow>(db, "tickets", listed)).map((t) => withWaiting(db, t, fr, enabled, now)) });
   }
   if (top === "tickets" && id !== null && more === "diagnose" && extra === undefined) {
     const diag = diagnoseTicket(db, id, now);
@@ -398,7 +404,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     if (t === undefined) return json(404, { error: "no such ticket" });
     const page = query.get("events") ?? String(EVENTS_PAGE);
     if (!/^[1-9][0-9]*$/.test(page) || Number(page) > EVENTS_PAGE) return json(400, { error: `events: 1 to ${EVENTS_PAGE}` });
-    return json(200, { ticket: withWaiting(db, t, factoryRow(db), seenRunners(db, now)), ...latestTicketEvents(db, id, Number(page)) });
+    return json(200, { ticket: withWaiting(db, t, factoryRow(db), enabledRunners(db), now), ...latestTicketEvents(db, id, Number(page)) });
   }
   if (top === "jobs" && id !== null && more === undefined) {
     const j = row<JobRow>(db, "jobs", id);

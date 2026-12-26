@@ -872,6 +872,51 @@ describe("reads", () => {
     expect(await on()).toBe("runner:none-online");
   });
 
+  test("a job that only paused runners may take waits on runner:paused, naming them, seen or not; halted, on owner:resume (T302)", async () => {
+    const w = await new World().start(0);
+    w.clock.t = NOW;
+    for (const [name, digit] of [["mac", "a"], ["devin", "b"]] as const) {
+      expect((await call(w, "POST", "/runners", { body: { name, token_hash: digit.repeat(64) } })).status).toBe(200);
+    }
+    const [mac, devin] = [1, 2];
+    const t = await w.create();
+    await w.approve(t);
+    const pause = async (name: string, paused: boolean) => expect((await call(w, "PUT", `/runners/${name}`, { body: { paused } })).status).toBe(200);
+    const waiting = async () => {
+      const one = (await call(w, "GET", `/tickets/${t}`)).body.ticket.waiting;
+      const listed = (await call(w, "GET", "/tickets")).body.tickets.find((x: any) => x.id === t).waiting;
+      const day = (await call(w, "GET", "/day")).body.tickets.find((x: any) => x.id === t).waiting;
+      expect([listed, day]).toEqual([one, one]);
+      return one;
+    };
+    w.factory.seen(mac);
+    w.factory.seen(devin);
+    await pause("mac", true);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+    await pause("devin", true);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac, devin" });
+    w.clock.advance(120_000);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "mac, devin" });
+
+    expect((await call(w, "POST", "/factory/halt")).status).toBe(200);
+    expect(await waiting()).toEqual({ on: "owner:resume", detail: w.state.factory.halt_reason });
+    expect((await call(w, "POST", "/factory/resume")).status).toBe(200);
+
+    await pause("mac", false);
+    expect(await waiting()).toEqual({ on: "runner:none-online", detail: null });
+
+    // mac builds, then is paused again: it may not review its own change, so the review waits on devin alone.
+    await w.lease(t, mac);
+    await w.push(t);
+    await w.ciPass(t);
+    expect(w.state.jobs[w.ticket(t).job_id!]).toMatchObject({ kind: "review", state: "queued" });
+    w.factory.seen(mac);
+    await pause("mac", true);
+    expect(await waiting()).toEqual({ on: "runner:paused", detail: "devin" });
+    await pause("devin", false);
+    expect(await waiting()).toEqual({ on: "runner:busy", detail: null });
+  });
+
   test("a review waits for the reviewer outside alone; with Claude's job made after it, for that job (T206)", async () => {
     const w = await world();
     expect((await w.send("RunnerRegistered", { name: "instinct", token_hash: "e".repeat(64), can: ["review:instinct"] })).rejected).toBeNull();
