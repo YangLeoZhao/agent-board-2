@@ -3,8 +3,8 @@
 // (server/owner.ts), which signs the owner in. Its fonts (server/page/fonts.ts) are served here too,
 // since a page loads nothing from another site.
 // - `/` is the front page (server/page/board.html): what each runner did in the last 24 hours, the
-//   merges per hour, and the factory's health. Its script is inline: its policy names the hashes of
-//   its one script and one style.
+//   merges per hour, and the factory's health. Its one command pauses or unpauses a runner
+//   (PUT /runners/<id>). Its script is inline: its policy names the hashes of its one script and one style.
 // - `/work` is the old page (server/page/index.html, with /page.js): the tickets, and the only buttons
 //   to approve, stop, halt, resume and acknowledge, until the front page's "Needs you" holds them.
 //   Its policy lets it run its own script and style, talk to its own origin, and nothing else.

@@ -9,7 +9,7 @@ import { MODEL_ACCOUNT_NOTE_MAX, OUTSIDE_WAIT_MS, alertDue, boundAccountNote, fa
 import { ALERT_RETRY_MS, Factory } from "./do.ts";
 import { rebuild } from "./store.ts";
 import { SCHEMA, dump, memory } from "./test/harness.ts";
-import { ENV, World, gate } from "./test/world.ts";
+import { ENV, World, credentialHash, gate } from "./test/world.ts";
 
 const MIN = 60_000;
 const timers = ENV.config.timers;
@@ -774,6 +774,63 @@ describe("faultEvents", () => {
     w.clock.t = at + timers.stuck_s * 1000;
     await w.alarm();
     expect(raised("stuck").map((e) => e.payload.subject)).toEqual(["T1"]);
+  });
+
+  test("stuck: an open alarm ends at its runner's pause and comes back stuck_s after the unpause (T298)", async () => {
+    const w = await w0();
+    await w.approve(1); // its build job waits for the only runner, which takes nothing
+    const stuck = () => Object.values(w.state.faults).filter((f) => f.class === "stuck");
+    w.clock.advance(timers.stuck_s * 1000);
+    await w.alarm();
+    expect(stuck().map((f) => [f.subject, f.resolved_seq])).toEqual([["T1", null]]);
+    await w.send("PauseSet", { runner: 1, paused: true });
+    await w.alarm();
+    expect(stuck().map((f) => f.resolved_seq)).toEqual([expect.any(Number)]);
+    w.clock.advance(5 * 60 * MIN);
+    await w.send("PauseSet", { runner: 1, paused: false });
+    const at = w.events("PauseSet").at(-1)!.ts;
+    w.clock.t = at + timers.stuck_s * 1000 - 1;
+    await w.alarm();
+    expect(stuck().filter((f) => f.resolved_seq === null)).toEqual([]);
+    w.clock.t = at + timers.stuck_s * 1000;
+    await w.alarm();
+    expect(stuck().filter((f) => f.resolved_seq === null).map((f) => f.subject)).toEqual(["T1"]);
+  });
+
+  test("stuck: only an unpause of a runner that may take the job starts the hour again, and no pause does (T298)", async () => {
+    const w = await new World().start(2); // two runners for the ticket's lane
+    await w.send("RunnerRegistered", { name: "devin", token_hash: credentialHash(3), can: ["build:devin"] });
+    const devin = Object.values(w.state.runners).find((r) => r.name === "devin")!.id;
+    await w.send("PauseSet", { runner: devin, paused: true });
+    await w.create();
+    await w.approve(1); // its build job waits
+    const since = w.clock.now();
+    const open = () => Object.values(w.state.faults).filter((f) => f.class === "stuck" && f.resolved_seq === null).map((f) => f.subject);
+    w.clock.advance(50 * MIN);
+    await w.send("PauseSet", { runner: devin, paused: false });
+    await w.send("PauseSet", { runner: 2, paused: true });
+    w.clock.t = since + timers.stuck_s * 1000 - 1;
+    await w.alarm();
+    expect(open()).toEqual([]);
+    w.clock.t = since + timers.stuck_s * 1000;
+    await w.alarm();
+    expect(open()).toEqual(["T1"]);
+    w.clock.advance(MIN);
+    await w.alarm();
+    expect(open()).toEqual(["T1"]);
+  });
+
+  test("stuck: a paused runner that holds a job is no moving queue (T298)", async () => {
+    const w = await w0();
+    const late = timers.stuck_s * 1000 + 2000;
+    const busy = ticket(w, { phase: "build" });
+    const job = { id: 1, ticket_id: 1, kind: "build", state: "queued", created_seq: 1 } as never;
+    const holder = { ...w.state.runners[1]! };
+    const free = { ...w.state.runners[1]!, id: 2, name: "r2" };
+    const raised = (runners: RunnerRow[]) => faultEvents(tables(w, { tickets: [busy], jobs: [job], runners, holders: [1] }), late, timers)
+      .filter((e) => e.kind === "FaultRaised" && e.payload.class === "stuck").length;
+    expect(raised([holder, free])).toBe(0);
+    expect(raised([{ ...holder, paused_since: 1000 }, free])).toBe(1);
   });
 
   test("model-account ends when that runner is no longer limited", async () => {
