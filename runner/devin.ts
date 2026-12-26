@@ -361,6 +361,8 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     const main = !review && inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
     await git.clone();
     const lines = review ? changedLines(await reviewDiff(git, g.main_sha, start)) : null;
+    // The prompt says only "where that branch left main": that must be the base its findings are placed against.
+    if (review && !(await leftMainAt(git, g.main_sha, start))) throw new Failed("clone", reason("review-base"));
     if (!review) {
       await git.need(start);
       if (main !== null) await git.need(main);
@@ -764,6 +766,15 @@ async function isAncestor(git: Git, a: string, b: string): Promise<boolean> {
     if (/^git merge-base: exit 1$/.test(reasonOf(e))) return false;
     throw e;
   }
+}
+
+// Whether the branch left GitHub's main where it left the lease's main_sha: the diff the prompt names is the one checked.
+async function leftMainAt(git: Git, main_sha: string, head: string): Promise<boolean> {
+  const main = (await git.run(["ls-remote", "origin", "refs/heads/main"])).split("\t")[0]!.trim();
+  if (main === "") return false;
+  await git.need(main);
+  const base = (sha: string) => git.run(["merge-base", sha, head]).then((b) => b.trim(), () => "");
+  return (await base(main)) === (await base(main_sha));
 }
 
 function need(sha: string | null, what: string): string {

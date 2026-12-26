@@ -859,6 +859,20 @@ test("review past its time, out of credits, and a lease with no head: the reason
   expect(t3.devin.created).toEqual([]);
 });
 
+test("review of a branch that left another integration branch than main: fails before any session", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", output: { verdict: "approve", findings: [], note: "Approved." } }]);
+  const trunk = s.w.commit("trunk", { "README.md": "trunk\n" }, "trunk");
+  const head = reviewBranch(s.w);
+  s.w.grant("review", {}, { head_at_lease: head, main_sha: trunk });
+  await run(s);
+  expect(reviewResult(s)).toEqual({
+    sha: head, verdict: null, findings: [], failed_step: "clone",
+    note: "clone: the branch did not leave main at the commit the review is checked against",
+    usage: null, leak: false,
+  });
+  expect(s.devin.created).toEqual([]);
+});
+
 test("the whole review prompt, sharing paragraphs 2 and 3 with prompts/review.md", () => {
   const paragraphs = readFileSync(new URL("../prompts/review.md", import.meta.url), "utf8").trim().split(/\n\n+/).map((p) => p.replace(/\n/g, " "));
   const inputs = {
