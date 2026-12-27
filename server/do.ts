@@ -14,10 +14,10 @@ import type {
 } from "../core/types.ts";
 import { stepHeld } from "../core/step.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportErrorCode, exportSnapshot, historyBucket, type ObjectBucket } from "./export.ts";
+import { exportErrorCode, exportSnapshot, historyBucket, historyPrefix, setAside, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
-import { Refused, freshStart, plan, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
+import { Refused, freshStart, plan, stamp, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
 import { dropCopies, importHistory, importPlan, type ImportCtx, type ImportDone, type ImportPlan, type RecoveryReads } from "./import.ts";
 import { logError, logged } from "./log.ts";
 import { MIGRATIONS, currentVersion, migrate, type Migration } from "./migrations.ts";
@@ -188,7 +188,10 @@ export class Factory {
   // POST /factory/recovery: the database put back to `bookmark` at the next start, which comes RESTART_MS after the
   // answer, and the bookmark that undoes it. It refuses, and leaves the factory as it was, unless the owner typed the
   // phrase for `seq`, nothing stands against going back, and the platform takes the bookmark.
-  async goBack(seq: Seq, bookmark: string, confirm: unknown): Promise<{ readonly undo: string }> {
+  // Before the platform has it, the backup, which the database will no longer hold all of, is moved whole to
+  // `before-rollback/<time>/` (export.ts setAside), so that the next export starts afresh: `backup` names the place, or
+  // is null when there was none. A move cut short leaves the backup where it was, and nothing goes back.
+  async goBack(seq: Seq, bookmark: string, confirm: unknown): Promise<{ readonly undo: string; readonly backup: string | null }> {
     const refusals = [
       ...(confirm === recoveryPhrase(seq) ? [] : [`type the confirmation exactly: ${recoveryPhrase(seq)}`]),
       ...(this.past === null ? [NO_PAST] : []),
@@ -199,16 +202,27 @@ export class Factory {
     ];
     if (refusals.length > 0 || this.past === null) throw new Refused(refusals);
     this.restoring = this.exporting = true;
+    const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+    let backup: string | null = null;
+    try {
+      const to = `before-rollback/${stamp(this.now())}/`;
+      if (this.exportCfg !== null && (await setAside(this.exportCfg.bucket, historyPrefix(this.x.db), to))) backup = to;
+    } catch (err) {
+      this.restoring = this.exporting = false;
+      if (this.tooNew === null) await this.schedule();
+      throw new Refused([`the backup could not be moved aside, so nothing goes back; it is where it was: ${message(err)}`]);
+    }
     let undo: string;
     try {
       undo = await this.past.backAtNextStart(bookmark);
     } catch (err) {
       this.restoring = this.exporting = false;
+      this.exportAt = -Infinity; // the backup may have been moved aside: the next alarm writes a new one
       if (this.tooNew === null) await this.schedule(); // an alarm while it waited set none
-      throw new Refused([`the platform does not take bookmark ${bookmark}: ${err instanceof Error ? err.message : String(err)}`]);
+      throw new Refused([`the platform does not take bookmark ${bookmark}: ${message(err)}`]);
     }
     this.past.restart();
-    return { undo };
+    return { undo, backup };
   }
 
   // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
