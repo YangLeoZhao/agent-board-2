@@ -21,7 +21,7 @@ import type {
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
-import { isWork } from "../core/work.ts";
+import { WORK_DROPPED, isWork, workOr } from "../core/work.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -31,6 +31,7 @@ import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
 // A lease request waits this long for work before it is answered 204.
 export const LEASE_WAIT_MS = 25_000;
+export const LEASE_ANSWER_MS = 35_000;
 // A heartbeat hands over a fresh GitHub token when the runner's is this close to expiring.
 export const REFRESH_MS = 600_000;
 
@@ -55,19 +56,29 @@ const findings = (v: unknown) => list(finding)(v) && (v as unknown[]).length <= 
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 // `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner,
-// and either's `work` by an older runner, the Devin adapter and a leak (T359).
+// and either's `work` by an older runner, the Devin adapter and a leak (T359). A `work` is one that passes, or the word
+// `settledWork` put in place of one that did not (T367).
+const work = (v: unknown) => v === WORK_DROPPED || isWork(v);
 const result = (v: unknown) =>
   (shaped(
     {
       pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag,
-      base: maybe(sha40), work: isWork,
+      base: maybe(sha40), work,
     },
     ["base", "work"],
   )(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings,
-      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag, work: isWork,
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag, work,
     }, ["work"])(v)) && isSealedLeak(v as BuildResult | ReviewResult);
+// A report's `work` that does not pass is dropped, and the word marks where it was (T367): `work` only tells of the job,
+// and must never cost the result it came with, as when the runner knows a word for a command the server does not yet.
+// What did not pass is never stored, printed or answered. A result without `work` is left as it is.
+function settledWork(body: Record<string, unknown>): Record<string, unknown> {
+  const r = body.result;
+  if (typeof r !== "object" || r === null || Array.isArray(r) || !Object.hasOwn(r, "work")) return body;
+  return { ...body, result: { ...r, work: workOr((r as Record<string, unknown>).work) } };
+}
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped(
@@ -113,6 +124,7 @@ export class RunnerApi {
   }
 
   async handle(req: Request): Promise<Response> {
+    const by = this.now() + LEASE_ANSWER_MS;
     const path = new URL(req.url).pathname;
     if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
     const r = await keyRunner(this.f.x.db, req);
@@ -120,8 +132,9 @@ export class RunnerApi {
     // Before any effect: a key that takes no job (#406) leaves no trace here.
     if (!takesJobs(r)) return json(403, { error: "this key may not review or build" });
     this.forgetEnded();
-    const body = await objectBody(req);
-    if (body instanceof Response) return body;
+    const sent = await objectBody(req);
+    if (sent instanceof Response) return sent;
+    const body = path === "/runner/report" ? settledWork(sent) : sent;
     if (!BODIES[path as keyof typeof BODIES](body)) return json(400, { error: "body does not have this call's fields" });
     if (path === "/runner/lease") {
       return this.lease(
@@ -130,6 +143,7 @@ export class RunnerApi {
         body.config_hash as Hash,
         body.version as string | null | undefined,
         body.protocol as number | undefined,
+        by,
       );
     }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
@@ -185,6 +199,7 @@ export class RunnerApi {
     configHash: Hash,
     version: string | null | undefined,
     protocol: number | undefined,
+    by: Ts,
   ): Promise<Response> {
     this.f.seen(r.id, version);
     // Only a change of the flag is an event (`step` refuses the same flag twice): an idle poll writes and loads nothing.
@@ -212,7 +227,7 @@ export class RunnerApi {
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
     for (;;) {
-      const grant = await this.grant(r.id, configHash);
+      const grant = await this.grant(r.id, configHash, by);
       if (grant !== null) return json(200, grant);
       if (this.now() >= until) return noContent();
       await this.f.changed(until);
@@ -231,7 +246,7 @@ export class RunnerApi {
   // anyway (the preview below), so this filter only saves the preview and states the order. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease. A job another runner's unseen push may stand behind waits for a reading of its PR (T348).
-  private async grant(runner: RunnerId, configHash: Hash): Promise<LeaseGrant | null> {
+  private async grant(runner: RunnerId, configHash: Hash, by: Ts): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
     const me = row<RunnerRow>(db, "runners", runner)!;
@@ -249,6 +264,7 @@ export class RunnerApi {
       }
       if (this.f.owesReading(j.ticket_id, runner)) {
         await this.f.readPr(j.ticket_id);
+        if (this.now() > by) return null;
         if (this.f.owesReading(j.ticket_id, runner)) continue;
       }
       job = j;
@@ -258,7 +274,7 @@ export class RunnerApi {
     const grant = await github.mintToken(job.kind);
     // The token, the head and main as they are now: the job may have gone while the token was made.
     const e = this.leaseEvent(job, runner);
-    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash);
+    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash, by);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
     return {
@@ -298,7 +314,7 @@ export class RunnerApi {
         ? { ...req.result, pr_number: job?.inputs.pr_number ?? null }
         : { ...req.result, sha: job?.head_at_lease ?? "0".repeat(40) })
       : req.result;
-    const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
+    const event = (observation: EventPayloads["JobReported"]["observation"], diff: ChangedFile[] | null) => this.event(r.id, dedup, {
       kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
     });
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
@@ -307,8 +323,11 @@ export class RunnerApi {
     if (job?.kind === "review" && "verdict" in res) await this.headMoved(job);
     // A build's push comes with a reading of its PR: the ticket's own once it has one, never the one the runner names.
     const own = job?.kind === "build" ? row<TicketRow>(db, "tickets", job.ticket_id) : undefined;
-    const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;
-    const observation: Observation | null = pr !== null ? await github.observePr(pr) : null;
+    let observation: EventPayloads["JobReported"]["observation"] = null;
+    if (own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null) {
+      const read = await github.observePr(own.pr === "open" ? own.pr_number! : res.pr_number);
+      observation = read.head_sha !== res.pushed && read.head_sha !== own.head_sha ? { ...read, reviewer: r.id } : read;
+    }
     // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
     const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, job!.ticket_id, req.job, req.token) : null;
     const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;

@@ -337,6 +337,20 @@ describe("a fresh start", () => {
     expect(await grant(2)).toMatchObject({ rejected: null });
   });
 
+  test("puts the doctor's proposals a day back to 3, as in a new factory (T328)", async () => {
+    const [w] = await history();
+    expect(w.state.factory.proposals_a_day).toBe(3); // a new factory's number
+    const res = await owner(w.factory, auth, new Request("http://factory/factory/door", {
+      method: "POST", headers: { authorization: `Bearer ${OWNER_TOKEN}`, "idempotency-key": "cap", "content-type": "application/json" }, body: JSON.stringify({ proposals_a_day: 6 }),
+    }));
+    expect(res.status).toBe(200);
+    expect(w.state.factory.proposals_a_day).toBe(6);
+    await fresh(w);
+    expect(w.events()[0]).toMatchObject({ kind: "HistoryStarted", rejected: null });
+    expect(w.state.factory.proposals_a_day).toBe(3);
+    expect(w.db.exec("SELECT proposals_a_day FROM factory")).toEqual([{ proposals_a_day: 3 }]);
+  });
+
   test("a second fresh start archives the first one's history from its own place", async () => {
     const [w, b] = await history();
     await fresh(w);

@@ -162,12 +162,13 @@ export interface FactoryRow {
   door_streak: number; // the doctor's fixes that parked in a row
   seats: readonly Seat[]; // the review seats the owner requires, never none (spec `need`)
   main_red: boolean; // main failed CI, and has not passed since: it holds the door (#406)
+  proposals_a_day: number; // the doctor's proposals in any 24 hours, one of CAPS (core/door.ts)
 }
 
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
 import type { Then } from "./door.ts";
 import type { MergeRec, Seat } from "./ticket.ts";
-import type { Work } from "./work.ts";
+import type { Work, WORK_DROPPED } from "./work.ts";
 export type { MergeRec, Seat };
 
 export interface TicketRow {
@@ -227,8 +228,8 @@ export interface TicketRow {
   pinned: boolean;
   merge_sha: Sha | null;
   merge_rec: MergeRec | null;
-  // The runner whose build pushed the head, or, for a push from outside, the runner a reading names as holding the
-  // review of the seat claude when it was seen (PrObserved's `reviewer`, T300); no review of the seat claude is leased to it (T280)
+  // The runner whose build pushed the head, or, for a push from outside, the runner of the ticket's last lease
+  // as named by a reading's `reviewer`; no review of the seat claude is leased to it (T280).
   built_by: RunnerId | null;
 }
 
@@ -391,7 +392,7 @@ export interface BuildResult {
   // The main a first build started from, or a conflict build merged; null when the build kept the ticket's own head;
   // left out by an older runner, a failed build and a leak. A fact for the log: nothing depends on it.
   base?: Sha | null;
-  work?: Work; // what the job's time went to (core/work.ts); left out by an older runner. A fact for the log
+  work?: Work | typeof WORK_DROPPED; // what the job's time went to (core/work.ts), or the word for one that did not pass (T367); left out by an older runner. A fact for the log
 }
 
 export interface ReviewResult {
@@ -402,7 +403,7 @@ export interface ReviewResult {
   note: string | null;
   usage: Usage | null;
   leak: boolean;
-  work?: Work; // as a build's
+  work?: Work | typeof WORK_DROPPED; // as a build's
 }
 
 // An owner's approval as a ticket accepted it: the reviews (Observation.owner_review.id) and the diff's fingerprint.
@@ -465,7 +466,7 @@ export interface EventPayloads {
   FaultAcked: { fault: FaultId };
   RunnerRegistered: { name: string; token_hash: Hash; can?: Capability[] }; // absent can: DEFAULT_CAN. The hash of a credential the owner's client made (scripts/factory)
   RunnerDisabled: { runner: RunnerId };
-  DoorSet: { open: boolean };
+  DoorSet: { open: boolean } | { proposals_a_day: number }; // the switch, or the number of proposals a day: never both
   SeatsSet: { seats: Seat[] }; // one of NEEDS (core/ticket.ts), in its order
   PauseSet: { runner: RunnerId; paused: boolean }; // paused, the runner is leased no job
   // from the doctor and the checkers of its proposals (#406): `park` is the parent's phase_seq
@@ -486,7 +487,7 @@ export interface EventPayloads {
   // pushed to, and `diff` the lines the review's head changes (GitHubPort.changedLines), when its findings need them.
   JobReported: {
     job: JobId; token: number; runner: RunnerId; result: BuildResult | ReviewResult;
-    observation: Observation | null; diff: ChangedFile[] | null;
+    observation: (Observation & { reviewer?: RunnerId }) | null; diff: ChangedFile[] | null;
   };
   // from timers (server/do.ts)
   LeaseExpired: { job: JobId; token: number };
@@ -495,8 +496,8 @@ export interface EventPayloads {
   FaultResolved: { fault: FaultId };
   FixStep: { proposal: ProposalId }; // the one step the door owes this proposal now
   // from GitHub, by observation (§3.8)
-  // `reviewer`: there only with a head that is not the ticket's, the runner that held the review of the seat claude
-  // when it was read (server/observer.ts prObserved). The push may be its own, so the head is taken for that runner's (T300).
+  // `reviewer`: there only with a head that is not the ticket's, the runner of the ticket's last lease
+  // (server/observer.ts prObserved). The push may be its own, so the head is taken for that runner's (T300).
   PrObserved: Observation & { reviewer?: RunnerId };
   MainObserved: { main_sha: Sha; ci: ObservedCiState };
   // answers to effects (server/effects.ts)

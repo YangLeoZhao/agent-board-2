@@ -6,13 +6,14 @@ import { sha } from "../core/test/fixture.ts";
 import type { FaultRow, TicketId } from "../core/types.ts";
 import { failedBuildAttempts } from "./diagnose.ts";
 import { ALARM_MS } from "./do.ts";
+import { DoorApi } from "./door-api.ts";
 import { faultAction } from "./faults.ts";
 import { formatFaultBody } from "./github/alerts.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { apply } from "./store.ts";
 import { OWNER_TOKEN, ownerAuth } from "./test/access.ts";
 import { YES, fixOf } from "./test/door.ts";
-import { ENV, World } from "./test/world.ts";
+import { ENV, World, credential, credentialHash } from "./test/world.ts";
 
 let auth: OwnerAuth;
 beforeAll(async () => {
@@ -307,6 +308,48 @@ describe("the owner's switch and reads", () => {
     expect((await w.http("POST", "/factory/door", { open: false })).status).toBe(200);
     for (const body of [{}, { open: "yes" }, { open: true, more: 1 }]) expect((await w.http("POST", "/factory/door", body)).status).toBe(400);
     expect(w.events("DoorSet").at(-1)!.actor).toBe("owner:cli");
+  });
+
+  // T328: the same command sets how many proposals the doctor may make in 24 hours, and both reads count from it.
+  test("POST /factory/door sets the proposals a day: the reads count from it, never below 0, and a bad number is a 400 not logged", async () => {
+    const w = await DoorWorld.open();
+    await w.propose(await w.parked());
+    await w.propose(await w.parked());
+    await w.send("RunnerRegistered", { name: "doctor2", token_hash: credentialHash(6), can: ["propose"] });
+    const reads = async () => {
+      const f = (await w.http("GET", "/factory")).body;
+      const doctor = await new DoorApi(w.factory).handle(new Request("http://factory/doctor/parked", { headers: { authorization: `Bearer ${credential(6)}` } }));
+      expect(doctor.status).toBe(200);
+      return { door: f.door, limits: f.limits.proposals_a_day, doctor: ((await doctor.json()) as { door: object }).door };
+    };
+    const left = async () => {
+      const r = await reads();
+      expect(r.doctor).toEqual(r.door);
+      return [r.door.proposals_a_day, r.door.proposals_left, r.limits];
+    };
+    expect(await left()).toEqual([3, 1, 3]);
+    expect((await w.http("POST", "/factory/door", { proposals_a_day: 6 })).status).toBe(200);
+    const e = w.events("DoorSet").at(-1)!;
+    expect([e.actor, e.actions, e.payload]).toEqual(["owner:cli", ["Door.SetCap"], { proposals_a_day: 6 }]);
+    expect(w.state.factory.proposals_a_day).toBe(6);
+    expect(await left()).toEqual([6, 4, 6]);
+    expect((await w.http("POST", "/factory/door", { proposals_a_day: 1 })).status).toBe(200);
+    expect(await left()).toEqual([1, 0, 1]);
+    expect(await w.http("POST", "/factory/door", { proposals_a_day: 1 })).toMatchObject({ status: 409, body: { rejected: "not-enabled", why: "already" } });
+    const logged = w.events().length;
+    for (const n of [0, 13]) {
+      expect(await w.http("POST", "/factory/door", { proposals_a_day: n })).toEqual({ status: 400, body: { error: "proposals_a_day: a whole number from 1 to 12" } });
+    }
+    for (const body of [{ proposals_a_day: 1.5 }, { proposals_a_day: "6" }, { proposals_a_day: null }, { open: true, proposals_a_day: 6 }]) {
+      expect(await w.http("POST", "/factory/door", body), JSON.stringify(body)).toEqual({ status: 400, body: { error: "body does not have this command's fields" } });
+    }
+    expect(w.events()).toHaveLength(logged);
+    expect([w.state.factory.proposals_a_day, w.state.factory.door]).toEqual([1, "open"]);
+    // The door shut, the number is still the owner's to set, and the switch stays as it was.
+    expect((await w.http("POST", "/factory/door", { open: false })).status).toBe(200);
+    expect((await w.http("POST", "/factory/door", { proposals_a_day: 12 })).status).toBe(200);
+    expect([w.state.factory.proposals_a_day, w.state.factory.door]).toEqual([12, "owner"]);
+    expect((await reads()).door).toMatchObject({ open: false, why: "door-closed", proposals_a_day: 12, proposals_left: 10 });
   });
 
   test("GET /proposals gives the latest, newest first, with every answer", async () => {

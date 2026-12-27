@@ -309,7 +309,7 @@ describe("each key opens one door", () => {
 describe("GET /doctor/parked", () => {
   test("the parked tickets, why each parked, and what may be proposed for it", async () => {
     const w = await ApiWorld.open();
-    expect(await w.doctor()).toEqual({ door: { open: true, why: null, proposals_left: CAP, checking: 0, building: 0 }, parked: [], proposals: [] });
+    expect(await w.doctor()).toEqual({ door: { open: true, why: null, proposals_a_day: CAP, proposals_left: CAP, checking: 0, building: 0 }, parked: [], proposals: [] });
     const a = await w.parked("session failed: timed out after 2700 s; duration 2700s; turns 41");
     const b = await w.parked("push: git push failed");
     const stopped = await w.parked();
@@ -318,7 +318,7 @@ describe("GET /doctor/parked", () => {
     await w.send("TicketArchived", { ticket: put });
     const id = await w.proposed(b);
     const d = await w.doctor();
-    expect(d.door).toEqual({ open: true, why: null, proposals_left: CAP - 1, checking: 1, building: 0 });
+    expect(d.door).toEqual({ open: true, why: null, proposals_a_day: CAP, proposals_left: CAP - 1, checking: 1, building: 0 });
     expect(d.parked.map((t: { id: number }) => t.id)).not.toContain(put);
     const line = { step: "model", reason: "session failed: timed out after 2700 s" };
     const build = { kind: "build", at: expect.any(String), job: expect.any(Number), runner: expect.any(Number), step: "model", outcome: "failed", head: null, note: "session failed: timed out after 2700 s; duration 2700s; turns 41" };
@@ -355,18 +355,18 @@ describe("GET /doctor/parked", () => {
       expect([f.body.door, (await w.doctor()).door]).toEqual([door, door]);
     };
     const none = { checking: 0, building: 0 };
-    await same({ open: true, why: null, proposals_left: CAP, ...none });
+    await same({ open: true, why: null, proposals_a_day: CAP, proposals_left: CAP, ...none });
     await w.send("DoorSet", { open: false });
-    await same({ open: false, why: "door-closed", proposals_left: CAP, ...none });
+    await same({ open: false, why: "door-closed", proposals_a_day: CAP, proposals_left: CAP, ...none });
     await w.send("DoorSet", { open: true });
     await w.send("Halted", { reason: "owner", note: null });
     expect(w.state.factory.door).toBe("open");
-    await same({ open: false, why: "systemic", proposals_left: CAP, ...none });
+    await same({ open: false, why: "systemic", proposals_a_day: CAP, proposals_left: CAP, ...none });
     await w.send("Resumed", {});
     await w.proposed();
-    await same({ open: true, why: null, proposals_left: CAP - 1, checking: 1, building: 0 });
+    await same({ open: true, why: null, proposals_a_day: CAP, proposals_left: CAP - 1, checking: 1, building: 0 });
     w.db.exec("UPDATE factory SET door = 'breaker', door_streak = 2");
-    await same({ open: false, why: "breaker", proposals_left: CAP - 1, checking: 1, building: 0 });
+    await same({ open: false, why: "breaker", proposals_a_day: CAP, proposals_left: CAP - 1, checking: 1, building: 0 });
   });
 
   test("both reads say what the doctor has in hand: proposals being checked, and fixes being built", async () => {
