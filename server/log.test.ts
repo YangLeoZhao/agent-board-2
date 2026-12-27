@@ -435,6 +435,39 @@ test.each(SPLIT_AFTER_CUT)("%s by an unseen character right after a colour cut s
   }
 });
 
+// After a colour cut short, a credential a whole sequence splits: the sequence goes with it, and the colour stays.
+const WHOLE = ["\x1b[0m", "\x1b[1;31m", "\x1b[2K"];
+const SPLIT_BY_WHOLE: readonly (readonly [kind: string, text: (w: string) => string, cleaned: string])[] = [
+  ["a token split in its rest", (w) => `ghp_${"a".repeat(10)}${w}${"a".repeat(14)}`, "[redacted]"],
+  ["a token split in its beginning", (w) => `gh${w}p_${"a".repeat(20)}`, "[redacted]"],
+  ["an installation token split", (w) => `${INSTALLATION.slice(0, 20)}${w}${INSTALLATION.slice(20)}`, "[redacted]"],
+  ["a bearer value split", (w) => `Bearer ${BEARER_VALUE.slice(0, 8)}${w}${BEARER_VALUE.slice(8)}`, "Bearer [redacted]"],
+];
+
+test.each(SPLIT_BY_WHOLE)("%s by a whole colour right after a colour cut short goes, and with none cut short too", (_, text, cleaned) => {
+  for (const colour of ["", ...CUT_SHORT, "\x1b[31 "]) for (const whole of WHOLE) {
+    expect(scrubText(`log ${colour}${text(whole)} ok`), `${JSON.stringify(colour)} ${JSON.stringify(whole)}`).toBe(`log ${colour}${cleaned} ok`);
+  }
+});
+
+// With the unseen character gone (the second reading), a JWT's pattern takes the digits before it: for one, the
+// parameters end in `;`.
+test.each(AFTER_CUT)("%s right after a colour cut short with an unseen character among its parameters goes", (_, text, cleaned) => {
+  for (const [name, u] of UNSEEN) {
+    if (u.startsWith("\x1b")) continue;
+    for (const colour of [`\x1b[${u}`, `\x1b[1;${u}31;`, ...(text.includes("eyJ") ? [] : [`\x1b[3${u}1`, `\x1b[1;${u}31`])]) {
+      expect(scrubText(`log ${colour}${text} ok`), `${JSON.stringify(colour)} ${name}`).toBe(`log ${colour}${cleaned} ok`);
+    }
+  }
+});
+
+test.each([
+  ["a whole colour inside a word", "made\x1b[1mUp\x1b[0mWords and ghs_\x1b[0mtoken"],
+  ["a colour cut short and whole ones", "\x1b[31 green\x1b[0m and \x1b[3\u{200B}1plain\x1b[0mtext"],
+])("a text with %s comes back the same", (_, text) => {
+  expect(scrubText(text)).toBe(text);
+});
+
 test.each([
   ["before Bearer", `\x1b[31mBearer ${BEARER_VALUE}`, "\x1b[31mBearer [redacted]"],
   ["after Bearer", `Bearer \x1b[33m${BEARER_VALUE}\x1b[0m`, "Bearer \x1b[33m[redacted]\x1b[0m"],
@@ -461,7 +494,7 @@ test("the reading of a terminal's sequences takes time in proportion to the leng
   };
   const units = ["\x1b[", "\x1b[1", "\x1b[1;31m", `\x1b[${TOKEN} `, `\x1b[1Bearer ${BEARER_VALUE} `, `\x1b[1Basic ${BASIC_VALUE} `,
     "\x1b[-----BEGIN PRIVATE KEY-----", "\x1b[eyJ.", "\x1b[eyJ-", "\x1b[1x-access-token:", "\x1b[1x-access-token:a ", "\x1b[ghp_", "\x1b[ghp_.",
-    "\x1b[1Bearer ", "\x1b[1mBearer ", `\x1b[${JWT_ALONE} `];
+    "\x1b[1Bearer ", "\x1b[1mBearer ", `\x1b[${JWT_ALONE} `, "a\x1b[0m", "ghp_a\x1b[0m", "\x1b[3\u{200B}", "\x1b[3\u{200B}1ghp_a"];
   for (const unit of units) {
     const small = best(filled(unit, 4_000));
     expect(best(filled(unit, 1_024_000)), JSON.stringify(unit)).toBeLessThanOrEqual(10_000 * small);

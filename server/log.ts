@@ -66,6 +66,9 @@ const FIXED_PATTERNS: readonly RegExp[] = [
 const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}])+/gu;
 // A terminal's sequence up to its parameters: what is left of one cut short before its letter.
 const SEQUENCE_START = /\x1b\[[0-?]*/g;
+// The same, with what is unseen among the parameters too; but a whole sequence right after a character a credential
+// holds, which is inside one, in the group.
+const IN_WORD = /(?<=[A-Za-z0-9._~+=\/-])(\x1b\[[0-?]*[ -\/]*[@-~])|\x1b\[(?:[0-?\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}]|[^\P{Cc}\t\n\r\x1b]|\r(?!\n))*/gu;
 const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
@@ -136,16 +139,21 @@ const asSpaces = (run: string): string => (LINE_BREAK.test(run) ? `\n${" ".repea
 // inside it; every other character stays. A text with nothing unseen is read once.
 // A text with a terminal's sequence is read again, for a credential right after one cut short, whose letter would else
 // be the credential's first: each sequence's `ESC [` and parameters as as many `]`, its letter kept, and that text read
-// both ways, every other run as spaces and gone, so that a credential an unseen character also splits is found. A `]`,
-// not a space, so that after `Bearer` a whole sequence's letter begins no value. That reading looks only for what has a
-// fixed beginning (FIXED_PATTERNS).
+// both ways, every other run as spaces and gone, so that a credential an unseen character also splits is found; and
+// once more with every run gone, but a whole sequence inside a word kept whole, so that it goes too, and the unseen
+// characters among a cut-short sequence's parameters masked with them (IN_WORD). A `]`, not a space, so that after
+// `Bearer` a whole sequence's letter begins no value. That reading looks only for what has a fixed beginning
+// (FIXED_PATTERNS).
 export function scrubText(s: string): string {
   const spaced = s.replace(UNSEEN, asSpaces);
   if (spaced === s) return cut(s, credentials(s));
   const places = [...credentials(spaced), ...joined(s, SECRET_PATTERNS)];
   if (s.includes("\x1b[")) {
-    const opened = s.replace(SEQUENCE_START, (start: string) => "]".repeat(start.length));
-    places.push(...credentials(opened.replace(UNSEEN, asSpaces), FIXED_PATTERNS), ...joined(opened, FIXED_PATTERNS));
+    const mask = (start: string): string => "]".repeat(start.length);
+    const opened = s.replace(SEQUENCE_START, mask);
+    const inWord = s.replace(IN_WORD, (m: string, whole: string | undefined) => (whole === undefined ? mask(m) : m));
+    const more = [credentials(opened.replace(UNSEEN, asSpaces), FIXED_PATTERNS), joined(opened, FIXED_PATTERNS), joined(inWord, FIXED_PATTERNS)];
+    return cut(s, places.concat(...more));
   }
   return cut(s, places);
 }
