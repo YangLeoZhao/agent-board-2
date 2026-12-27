@@ -71,7 +71,7 @@ export type EffectState = (typeof EFFECT_STATES)[number];
 export const FAULT_CLASSES = [
   "parked", "halted", "invariant", "wait-owner", "wait-approve",
   "no-runner", "model-account", "effect-failed", "merged-outside", "stuck", "config-mismatch", "export-failed", "token-leak",
-  "builds-failing", "slow-query", "doctor", "no-review",
+  "builds-failing", "slow-query", "doctor", "no-review", "after",
 ] as const;
 export type FaultClass = (typeof FAULT_CLASSES)[number];
 
@@ -79,7 +79,7 @@ export type FaultClass = (typeof FAULT_CLASSES)[number];
 export const WAITING_ON = [
   "nothing", "owner:approve", "owner:github-review", "owner:resume",
   "runner:none-online", "runner:model-limit", "runner:busy", "runner:paused", "job:running",
-  "ci", "baseline-probe", "merge-slot", "github:merge", "reviewer:outside",
+  "ci", "baseline-probe", "merge-slot", "github:merge", "reviewer:outside", "ticket:after", "ticket:blocked",
 ] as const;
 export type WaitingOn = (typeof WAITING_ON)[number];
 
@@ -181,6 +181,7 @@ export interface TicketRow {
   archived: boolean;
   lane: Lane; // who builds it (#337)
   hard: boolean; // its author's mark, for a worker to choose a stronger mode (#368)
+  after: readonly TicketId[];
 
   phase: Phase;
   phase_seq: Seq;
@@ -227,6 +228,7 @@ export interface TicketRow {
   rev_at: number;
   pinned: boolean;
   merge_sha: Sha | null;
+  merged_over: Sha | null;
   merge_rec: MergeRec | null;
   // The runner whose build pushed the head, or, for a push from outside, the runner of the ticket's last lease
   // as named by a reading's `reviewer`; no review of the seat claude is leased to it (T280).
@@ -456,8 +458,8 @@ export interface ChangedFile {
 
 export interface EventPayloads {
   // from the owner (server/owner.ts)
-  TicketCreated: { title: string; body: string; lane?: Lane; hard?: boolean }; // absent: factory, false
-  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane; hard?: boolean }; // absent: the ticket's
+  TicketCreated: { title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[] }; // absent: factory, false, []
+  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[] }; // absent: the ticket's
   Approved: { ticket: TicketId; spec_hash: Hash };
   Stopped: { ticket: TicketId };
   Halted: { reason: HaltReason; note: string | null };

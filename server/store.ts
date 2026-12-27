@@ -6,7 +6,8 @@
 // second transaction then records the event as rejected and feeds
 // InvariantViolated through `step`, which halts the factory.
 import { CAP, DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
-import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
+import { ready } from "../core/order.ts";
+import { MAX_AFTER, orderOf, step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type { Seat } from "../core/ticket.ts";
 import type {
   Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, Finding, JobId, JobRow, ProposalRow, ReviewResult, RunnerRow, Seq,
@@ -49,7 +50,7 @@ const BOOL: Record<Table, readonly string[]> = {
 };
 const JSON_COLS: Record<Table, readonly string[]> = {
   factory: ["seats"],
-  tickets: ["ci_seen", "merge_rec", "owner_reviews", "rev_open", "rev_fresh", "rev_yes"],
+  tickets: ["ci_seen", "merge_rec", "owner_reviews", "rev_open", "rev_fresh", "rev_yes", "after"],
   jobs: ["inputs", "result", "usage", "outside"],
   runners: ["can"],
   events: ["payload", "actions", "ticket_after"],
@@ -191,6 +192,14 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     UNION ALL SELECT jobs.id FROM events JOIN jobs ON jobs.id = events.job_id
       WHERE events.ticket_id IN (SELECT value FROM json_each(?)) AND jobs.kind = 'build' AND jobs.outcome = 'pushed')`,
   [JSON.stringify(referenced), JSON.stringify(lagging)]);
+  // Names suffice for validation and readiness; their old jobs and proposals are not needed.
+  const leasing = e.kind === "LeaseGranted" ? jobs[e.payload.job] : undefined;
+  const after = leasing?.kind === "build" ? tickets[leasing.ticket_id]?.after
+    : e.kind === "TicketCreated" || e.kind === "TicketEdited" ? e.payload.after : undefined;
+  if (Array.isArray(after) && after.length <= MAX_AFTER) {
+    const missing = after.filter((id) => Number.isInteger(id) && tickets[id] === undefined);
+    if (missing.length > 0) Object.assign(tickets, byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", [JSON.stringify(missing)]));
+  }
   const faults = byId<FaultRow>(db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL UNION ALL SELECT ?)", [num(p.fault)]);
   return {
     config: env.config,
@@ -271,6 +280,8 @@ export const INVARIANTS: readonly Invariant[] = [
         seats.length !== t.rev_open.length || t.rev_open.some((r) => !seats.includes(r) || !x.after.factory.seats.includes(r));
     }, (t) => t.id);
   }],
+  ["Ordered", (x) => find(x.jobs, (j) => j.kind === "build" && j.state === "leased" && x.before.jobs[j.id]?.state !== "leased" &&
+    !ready(orderOf(x.after.tickets, x.after.factory.main_sha), j.ticket_id), (j) => j.ticket_id)],
   ["WorkNeedsApproval", (x) => find(x.tickets, (t) => BUSY.has(t.phase) && !(t.approved && t.approved_hash === t.spec_hash), (t) => t.id)],
   ["SlotShape", (x) => {
     const holders = Object.values(x.after.tickets).filter((t) => t.slot).length;
@@ -488,9 +499,10 @@ export interface LoggedEventRow {
 export type UnloggedSnapshot = Readonly<Partial<Record<Table, readonly SqlRow[]>>>;
 
 // Replay a sequence of logged event rows into `into`, verifying every event
-// reproduces the logged answer. Before `builtFrom`, when migration 18 was applied, no
-// head had a builder (T280): each event from then is replayed as the live factory took it.
-export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0): void {
+// reproduces the logged answer. Before `builtFrom` (migration 18), no head had a builder (T280).
+// Before `mergedFrom` (migration 20), no ticket kept the main it merged over (T341);
+// without that time (a database that was never upgraded), nothing changes.
+export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0, mergedFrom: Ts = 0): void {
   for (const row of rows) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
@@ -513,6 +525,7 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
         throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);
       }
       if (row.ts < builtFrom) into.exec("UPDATE tickets SET built_by = NULL WHERE built_by IS NOT NULL");
+      if (row.ts < mergedFrom) into.exec("UPDATE tickets SET merged_over = NULL WHERE merged_over IS NOT NULL");
     });
   }
 }
@@ -552,7 +565,8 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
     "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
   ) as unknown as LoggedEventRow[];
   const builtFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")[0]?.applied_at;
-  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0);
+  const mergedFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 20")[0]?.applied_at;
+  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0, typeof mergedFrom === "number" ? mergedFrom : 0);
   applyUnlogged(into, readUnlogged(from));
 }
 

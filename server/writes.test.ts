@@ -21,6 +21,8 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
     "UPDATE ${table} SET ${cols", // applyUnlogged: UNLOGGED columns, copied
     // replayLoggedEvents (T280): an event logged before migration 18 left every head without a builder, as the migration did
     "UPDATE tickets SET built_by = NULL",
+    // replayLoggedEvents (T341): an event logged before migration 20 left every merged ticket without the main it merged over, as the migration did
+    "UPDATE tickets SET merged_over = NULL",
   ],
   // migration 3 (#180): the renamed column held commits, not reviews; cleared once at upgrade, before any step runs
   // migration 11 (#406): the new column takes what the log already says; set once at upgrade
