@@ -62,7 +62,7 @@ Init ==
 
 \* The owner files the next ticket, naming earlier ones.
 File(t) ==
-    /\ st[t] = "none" /\ (t = 1 \/ st[t - 1] # "none")
+    /\ st[t] = "none" /\ \A d \in Tickets: d < t => st[d] # "none"
     /\ st' = [st EXCEPT ![t] = "idle"]
     /\ \E A \in SUBSET Nameable(t): after' = [after EXCEPT ![t] = A]
     /\ UNCHANGED told
