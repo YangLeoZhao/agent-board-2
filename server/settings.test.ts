@@ -208,7 +208,7 @@ test("the switches stand above the limits, under their heading", async () => {
   const label = section.previousElementSibling!;
   expect([label.querySelector("h2")!.textContent, label.querySelector("span")!.textContent]).toEqual(["Switches", "takes effect at once · no deploy"]);
   expect(section.nextElementSibling!.querySelector("h2")!.textContent).toBe("Limits");
-  expect([...section.querySelectorAll(".switch h3")].map((h) => h.textContent)).toEqual(["Reviews a change needs", "The doctor's door"]);
+  expect([...section.querySelectorAll(".switch h3")].map((h) => h.textContent)).toEqual(["Reviews a change needs", "The doctor's door", "The factory"]);
 });
 
 test("the reviews a change needs: one, two, or a setting that is neither, with the present one pressed", async () => {
@@ -414,4 +414,135 @@ test("`already` is no refusal: the page reads again and says nothing", async () 
 test("the states and the line's buttons are 44 px high", () => {
   expect(BOARD_STYLE).toMatch(/\.choice, \.cancel \{[^}]*min-height: 44px;/);
   expect(BOARD_STYLE).toMatch(/\.go \{[^}]*min-height: 44px;/);
+});
+
+// T306: the factory's row, halted after a question and resumed at once.
+const factoryRow = (b: Board) => {
+  const s = switchOf(b, "factory");
+  return {
+    title: s.querySelector("h3")!.textContent,
+    when: s.querySelector(".when")?.textContent ?? null,
+    says: [...s.querySelectorAll(".says")].map((p) => p.textContent),
+    buttons: [...s.querySelector(".choices")!.querySelectorAll("button")].map((x) => [x.textContent, x.className, x.getAttribute("data-key")]),
+  };
+};
+const HALT = ["Halt…", "halt", "factory:halted"], RESUME = ["Resume", "go", "factory:running"];
+
+test("the factory: running since it was resumed or not resumed in this log; halted by the owner, or by the factory with its reason", async () => {
+  const running = ["Running. New work starts as runners are free."], halted = ["Halted. Running jobs finish; nothing new starts."];
+  const cases: [Reads, string, string[], string[]][] = [
+    [with_({}, {}, { resumed: NOW - 2 * 60 * MIN - 38 * MIN }), "running since 11:27 today", running, HALT],
+    [with_({}, {}, { resumed: Date.UTC(2026, 11, 21, 15) }), "running since 21 Dec", running, HALT],
+    [with_({}), "not resumed in this log", running, HALT],
+    [with_({ halted: true, halt_reason: "owner", halt_seq: 9 }, {}, { halted: NOW - 42 * MIN, resumed: NOW - 3 * 60 * MIN }), "halted 13:23 today by you", halted, RESUME],
+    [with_({ halted: true, halt_reason: "baseline", halt_seq: 9 }, {}, { halted: NOW - 2 * MIN }), "halted 14:03 today by the factory: baseline", halted, RESUME],
+    [with_({ halted: true, halt_reason: "invariant", halt_seq: 9 }, {}, { halted: Date.UTC(2026, 11, 22, 15) }), "halted 22 Dec by the factory: invariant", halted, RESUME],
+  ];
+  for (const [r, when, says, button] of cases) {
+    const b = openBoard(r, undefined, "/settings");
+    await drawn(b);
+    expect(factoryRow(b)).toEqual({ title: "The factory", when, says, buttons: [button] });
+    expect(switchOf(b, "factory").querySelector(".choice")).toBeNull();
+  }
+});
+
+test("Halt… asks first and Cancel sends nothing; the line's button halts once for two clicks, disabling both rows' buttons until the answer", async () => {
+  const w = writes();
+  const b = openBoard(with_({}), w.write, "/settings");
+  await drawn(b);
+  press(b, "factory:halted");
+  expect(line(b)).toEqual({ row: "The factory", question: "Halt the factory? Running jobs finish; nothing new starts until you resume.", buttons: ["Cancel", "Halt the factory"] });
+  await new Promise((done) => setTimeout(done, 10));
+  expect([w.sent.length, b.paths.length]).toEqual([0, 3]);
+  button(b, "factory:cancel")!.focus();
+  press(b, "factory:cancel");
+  expect(line(b)).toBeNull();
+  expect(b.document.activeElement).toBe(button(b, "factory:halted"));
+  await new Promise((done) => setTimeout(done, 10));
+  expect([w.sent.length, b.paths.length]).toEqual([0, 3]);
+  // Asked again, and sent.
+  w.hold();
+  press(b, "factory:halted");
+  press(b, "factory:go");
+  await expect.poll(() => w.sent.length).toBe(1);
+  expect([button(b, "factory:go")!.disabled, button(b, "factory:cancel")!.disabled, button(b, "factory:halted")!.disabled]).toEqual([true, true, true]);
+  button(b, "factory:go")!.disabled = false; // a click that reaches it anyway
+  press(b, "factory:go");
+  await new Promise((done) => setTimeout(done, 10));
+  expect([w.sent.length, b.paths.length]).toEqual([1, 3]);
+  w.release();
+  await reread(b, 6);
+  expect(w.sent.map((s) => [s.path, s.init.method, header(s, "content-type"), s.init.body])).toEqual([["/factory/halt", "POST", "application/json", "{}"]]);
+  expect(header(w.sent[0]!, "idempotency-key")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(line(b)).toBeNull();
+});
+
+test("the only coral buttons are Halt… and the line's Halt the factory; a halted factory has none", async () => {
+  const b = openBoard(with_({}), undefined, "/settings");
+  await drawn(b);
+  press(b, "seats:two");
+  expect(b.board.querySelectorAll(".halt")).toHaveLength(1);
+  press(b, "factory:halted");
+  expect([...b.board.querySelectorAll(".halt")].map((x) => [x.tagName, x.className, x.textContent]))
+    .toEqual([["BUTTON", "halt", "Halt…"], ["BUTTON", "go halt", "Halt the factory"]]);
+  expect(b.board.querySelectorAll(".bad button, button.bad")).toHaveLength(0);
+  const c = openBoard(with_({ halted: true, halt_reason: "owner" }), undefined, "/settings");
+  await drawn(c);
+  expect(c.board.querySelectorAll(".halt")).toHaveLength(0);
+});
+
+test("the coral buttons: a coral edge and words, a coral ground on the line's; both 44 px high", () => {
+  expect(BOARD_STYLE).toMatch(/\n\.halt \{[^}]*min-height: 44px;/);
+  expect(BOARD_STYLE).toMatch(/\n\.halt \{[^}]*border: 1px solid var\(--coral\);[^}]*color: var\(--coral\);/);
+  expect(BOARD_STYLE).toMatch(/\n\.go\.halt \{[^}]*min-height: 44px;[^}]*background: var\(--coral\);/);
+});
+
+test("Resume sends at once, once for two clicks, disabled until the answer; then the page reads again and the new button has the focus", async () => {
+  const w = writes();
+  w.hold();
+  const r = with_({ halted: true, halt_reason: "baseline" });
+  const b = openBoard(r, w.write, "/settings");
+  await drawn(b);
+  button(b, "factory:running")!.focus();
+  press(b, "factory:running");
+  expect(line(b)).toBeNull();
+  await expect.poll(() => w.sent.length).toBe(1);
+  expect(button(b, "factory:running")!.disabled).toBe(true);
+  button(b, "factory:running")!.disabled = false; // a click that reaches it anyway
+  press(b, "factory:running");
+  await new Promise((done) => setTimeout(done, 10));
+  expect([w.sent.length, b.paths.length]).toEqual([1, 3]);
+  r["/factory"].factory.halted = false;
+  (r["/factory"].factory as Over).halt_reason = null;
+  w.release();
+  await reread(b, 6);
+  expect(w.sent.map((s) => [s.path, s.init.method, header(s, "content-type"), s.init.body])).toEqual([["/factory/resume", "POST", "application/json", "{}"]]);
+  expect(factoryRow(b).buttons).toEqual([HALT]);
+  expect(button(b, "factory:halted")!.disabled).toBe(false);
+  await expect.poll(() => b.document.activeElement === button(b, "factory:halted")).toBe(true);
+});
+
+test("a refused resume says why under its row; the next press forgets it, and a read that shows the factory running ends it", async () => {
+  let answer = new Response(JSON.stringify({ why: "merging" }), { status: 409 });
+  const w = writes(() => answer);
+  const r = with_({ halted: true, halt_reason: "owner" });
+  const b = openBoard(r, w.write, "/settings");
+  await drawn(b);
+  press(b, "factory:running");
+  await reread(b, 6);
+  expect(refusalOf(b, "factory")).toEqual(["undone bad", "Not changed: a change is being merged; try again in a minute", 0]);
+  expect([refusalOf(b, "seats"), refusalOf(b, "door")]).toEqual([null, null]);
+  // Pressed again, it goes while the command is out, and comes back with a new refusal.
+  answer = new Response(JSON.stringify({ why: "<b>no</b>" }), { status: 409 });
+  w.hold();
+  press(b, "factory:running");
+  await expect.poll(() => w.sent.length).toBe(2);
+  expect(refusalOf(b, "factory")).toBeNull();
+  w.release();
+  await reread(b, 9);
+  expect(refusalOf(b, "factory")).toEqual(["undone bad", "Not changed: <b>no</b>", 0]);
+  r["/factory"].factory.halted = false;
+  b.refresh();
+  await reread(b, 12);
+  expect(refusalOf(b, "factory")).toBeNull();
 });

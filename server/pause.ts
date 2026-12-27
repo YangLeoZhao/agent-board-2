@@ -28,8 +28,47 @@ export interface Pauses {
 
 type Taker = Pick<RunnerRow, "id" | "can" | "enabled" | "paused_since">;
 
-// The runners a queued job waits on: every enabled runner that may take it, when there is one and each is paused by
-// the owner (T283). Otherwise none.
+// What holds a runner back from a lease: the owner's pause, a pausing fault (core/step.ts isRunnerPaused), both, or
+// nothing. A new way to hold a runner belongs here, or every reading below is wrong.
+export type Hold = "paused" | "fault";
+export type Holds = (r: RunnerRow) => readonly Hold[];
+
+// The holds of each runner under these open faults: the fault is asked of the runner with its pause set aside.
+export function holdsBy(faults: readonly FaultRow[]): Holds {
+  const byFault = Object.fromEntries(faults.map((f) => [f.id, f]));
+  return (r) => {
+    const out: Hold[] = r.paused_since === null ? [] : ["paused"];
+    if (isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults: byFault }, r.id)) out.push("fault");
+    return out;
+  };
+}
+
+// Whether the owner's unpause frees the runner: a fault's hold outlasts it.
+const freeable = (by: readonly Hold[]): boolean => by.includes("paused") && !by.includes("fault");
+
+// The enabled runners that may take the job: none disabled, none without the capability, none that built the change.
+const takers = (job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly RunnerRow[]): RunnerRow[] =>
+  runners.filter((r) => r.enabled && mayTake(r, job, t));
+
+// The runners a queued job waits on, those whose unpause would free it: none while a taker is held by nothing (a busy
+// one comes back by itself), else each taker the owner paused and no fault holds.
+export function waitsOn(holds: Holds, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly RunnerRow[]): RunnerRow[] {
+  const able = takers(job, t, runners);
+  return able.some((r) => holds(r).length === 0) ? [] : able.filter((r) => freeable(holds(r)));
+}
+
+// The detail of a ticket's `runner:paused` wait: the runners it waits on, or, when faults hold every taker, those with
+// "by an open alarm". Null when it waits on neither.
+export function pausedDetail(holds: Holds, job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly RunnerRow[]): string | null {
+  const on = waitsOn(holds, job, t, runners);
+  if (on.length > 0) return on.map((r) => r.name).join(", ");
+  const able = takers(job, t, runners);
+  return able.length > 0 && able.every((r) => holds(r).includes("fault")) ? `${able.map((r) => r.name).join(", ")}, by an open alarm` : null;
+}
+
+// The alarms' rule (server/faults.ts) alone: a queued job is the owner's wait, and no alarm is raised for it, when every
+// enabled runner that may take it is paused by the owner (T283). It asks whether to stay silent, not what an unpause
+// frees: a runner held by a fault is no reason to stay silent, so faults are not looked at. Otherwise none.
 export function pausedFor<R extends Taker>(job: Pick<JobRow, "kind" | "seat">, t: Pick<TicketRow, "lane" | "built_by">, runners: readonly R[]): R[] {
   const able = runners.filter((r) => r.enabled && mayTake(r, job, t));
   return able.every((r) => r.paused_since !== null) ? able : [];
@@ -46,21 +85,11 @@ export function readWaits(db: Sql): Waits {
   };
 }
 
-// Whether a pausing fault holds the runner, the owner's pause aside. Such a runner is no more left than a disabled one,
-// and its unpause helps nothing.
-function heldBy(v: Waits): (r: RunnerRow) => boolean {
-  const faults = Object.fromEntries(v.faults.map((f) => [f.id, f]));
-  return (r) => isRunnerPaused({ runners: { [r.id]: { ...r, paused_since: null } }, faults }, r.id);
-}
-
-// The tickets with a queued job that waits on one of these runners. A runner held by a fault is left out before the
-// wait is decided: unpausing it would not let it take the job, and its fault is no owner's pause that frees the job
-// from waiting on the others. The alarms (faults.ts) still count all runners.
+// The tickets with a queued job that waits on one of these runners (waitsOn).
 export function ticketsWaiting(v: Waits, ids: readonly RunnerId[]): number {
-  const held = heldBy(v);
-  const unheld = v.runners.filter((r) => !held(r));
+  const holds = holdsBy(v.faults);
   return v.tickets.filter((t) => v.jobs.some((j) => j.ticket_id === t.id && j.state === "queued" &&
-    pausedFor(j, t, unheld).some((r) => ids.includes(r.id)))).length;
+    waitsOn(holds, j, t, v.runners).some((r) => ids.includes(r.id)))).length;
 }
 
 const names = (rs: readonly Pick<RunnerRow, "name">[]): string =>
@@ -72,17 +101,19 @@ interface Told extends Consequence {
   readonly helps: readonly RunnerRow[];
 }
 
-// Each kind of work the pauses leave with no runner, while an unpause would help it, with the runners that would.
+// Each kind of work the pauses leave with no runner, while an unpause would help it, with the runners that would. With
+// no job to ask about, a whole kind of work: the runners held by nothing are left, and the freeable ones would help.
 function told(v: Waits): Told[] {
-  const held = heldBy(v);
-  const left = v.runners.filter((r) => r.enabled && r.paused_since === null && !held(r));
-  const freeable = v.runners.filter((r) => r.enabled && r.paused_since !== null && !held(r));
+  const holds = holdsBy(v.faults);
+  const enabled = v.runners.filter((r) => r.enabled);
+  const left = enabled.filter((r) => holds(r).length === 0);
+  const unpausable = enabled.filter((r) => freeable(holds(r)));
   const reviews = (r: RunnerRow) => r.can.includes("review");
   const builds = (lane?: Lane) => (r: RunnerRow) => r.can.some((c) => (lane === undefined ? c.startsWith("build:") : c === `build:${lane}`));
   const out: Told[] = [];
 
   const reviewers = left.filter(reviews);
-  const pausedReviewers = freeable.filter(reviews);
+  const pausedReviewers = unpausable.filter(reviews);
   if (v.factory.seats.includes("claude") && pausedReviewers.length > 0) {
     if (reviewers.length === 0) {
       out.push({
@@ -100,10 +131,10 @@ function told(v: Waits): Told[] {
     }
   }
 
-  const lanes = [...new Set(freeable.flatMap((r) => r.can.filter((c) => c.startsWith("build:")).map((c) => c.slice(6))))].sort();
+  const lanes = [...new Set(unpausable.flatMap((r) => r.can.filter((c) => c.startsWith("build:")).map((c) => c.slice(6))))].sort();
   for (const lane of lanes) {
     if (left.some(builds(lane))) continue;
-    const helps = freeable.filter(builds(lane));
+    const helps = unpausable.filter(builds(lane));
     out.push({ what: `Nothing is built in the lane ${lane}.`, why: `No runner is left for it until ${names(helps)} is unpaused.`, helps });
   }
 
