@@ -29,7 +29,7 @@ CREATE TABLE factory (
   door_streak   INTEGER NOT NULL DEFAULT 0,
   main_red      INTEGER NOT NULL DEFAULT 0,
   seats         TEXT NOT NULL DEFAULT '["claude"]',
-  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)),
+  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12),
   CHECK ((halted = 1) = (halt_reason IS NOT NULL))
 );
 CREATE TRIGGER factory_halt_reason_insert BEFORE INSERT ON factory

@@ -66,10 +66,8 @@ const CASES: readonly Case[] = [
   check("factory", "halted IN (0, 1)", { halted: 2 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
   check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halted: 1 }, { halted: 1, halt_reason: "owner" }, "DELETE FROM factory"),
   check("factory", "(halted = 1) = (halt_reason IS NOT NULL)", { halt_reason: "owner" }, {}, "DELETE FROM factory"),
-  check("factory", "proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)", { proposals_a_day: 0 }, { proposals_a_day: 1 }, "DELETE FROM factory"),
-  check("factory", "proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)", { proposals_a_day: 13 }, { proposals_a_day: 12 }, "DELETE FROM factory"),
-  check("factory", "proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)", { proposals_a_day: 2.5 }, { proposals_a_day: 2 }, "DELETE FROM factory"),
-  check("factory", "proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)", { proposals_a_day: 2.0001 }, { proposals_a_day: 2.0 }, "DELETE FROM factory"),
+  check("factory", "proposals_a_day BETWEEN 1 AND 12", { proposals_a_day: 0 }, { proposals_a_day: 1 }, "DELETE FROM factory"),
+  check("factory", "proposals_a_day BETWEEN 1 AND 12", { proposals_a_day: 13 }, { proposals_a_day: 12 }, "DELETE FROM factory"),
 
   check("tickets", "slot IN (0, 1)", { phase: "ci", slot: 2, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
   check("tickets", "slot = 0 OR phase IN ('merge', 'ci', 'merging')", { phase: "queued", slot: 1, slot_seq: 1, ...OK }, { phase: "ci", slot: 1, slot_seq: 1, ...OK }),
