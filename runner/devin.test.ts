@@ -1170,3 +1170,29 @@ test("askQuota, a finished session read after the wait: null, the session ended"
   expect(s.devin.created).toEqual([QUOTA_BODY]);
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
+
+test.each([402, 403])("a job's session refused at its create (%i): limited until a quota session has run, though the sessions are listed", { timeout: T }, async (status) => {
+  const s = await stand([finished()]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.createFails = [status, status];
+  s.w.grant("build", {});
+  await run(s, () => backAtWork(s), QUOTA_MS);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: `account: Devin POST sessions: ${status}` });
+  expect(s.devin.creates).toBe(3);
+  expect(asked(s)).toEqual([QUOTA_BODY]);
+  expect(count(s, LIMITED)).toBe(1);
+  expect(count(s, PASSED)).toBe(1);
+  expect(s.w.log).toContain(`runner: Devin: the quota session create refused (${status}): still limited`);
+});
+
+test("a job's session refused for the key (401): no quota session, and the list of sessions passes as before", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.createFails = [401];
+  s.w.grant("build", {});
+  await run(s, () => s.w.log.includes(PASSED), QUOTA_MS);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: "account: Devin POST sessions: 401" });
+  expect(s.devin.creates).toBe(1);
+  expect(asked(s)).toEqual([]);
+  expect(count(s, LIMITED)).toBe(1);
+});

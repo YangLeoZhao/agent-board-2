@@ -598,7 +598,11 @@ async function createSession(d: DevinJobDeps, tag: string, job: string, say: (l:
     } catch (e) {
       failure = e;
     }
-    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) throw new Failed("account", { caught: failure });
+    if (failure instanceof DevinApiError && REFUSED.has(failure.status)) {
+      // 401 is the key's. Any other refusal can come while the list of sessions is still answered: only a session that runs says it is over.
+      if (failure.status !== 401) d.quota.gone();
+      throw new Failed("account", { caught: failure });
+    }
     const answered = failure instanceof DevinApiError ? failure.status : "nothing";
     const found = await jobSession(d, tag, job);
     if (found !== null) {
