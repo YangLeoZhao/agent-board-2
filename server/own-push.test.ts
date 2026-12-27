@@ -262,3 +262,149 @@ describe("the head moved while runner 2 reviewed (T300)", () => {
     expect(s.job).toMatchObject({ state: "leased", runner_id: 2 });
   });
 });
+
+// The lease runs out, and nothing is read.
+async function silent(s: Story): Promise<void> {
+  s.w.clock.advance(3 * MIN);
+  await s.w.factory.submit(() => null);
+}
+
+describe("a new head is the last lease's runner's until a good reading after the lease ended (T347)", () => {
+  test.each(["failed", "approve"] as const)("runner 2's report (%s) could not read the push: the next reading names runner 2", async (kind) => {
+    const s = await Story.start();
+    s.push();
+    s.w.github.failures.observePr = 1;
+    expect(await s.reviewed(kind)).toEqual({ accepted: true });
+    expect(s.readings(sha("h2"))).toEqual([]);
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    await givenToThree(s);
+  });
+
+  test("runner 2's lease ran out, then a sweep: the reading names runner 2, and the log rebuilds to the same tables", async () => {
+    const s = await Story.start();
+    s.push();
+    await silent(s);
+    expect(s.w.events("LeaseExpired")).toHaveLength(1);
+    expect(s.readings(sha("h2"))).toEqual([]);
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    await givenToThree(s);
+    expect(await s.rebuilt()).toBe(dump(s.w.db));
+  });
+
+  test("a sweep during the review, before the push, clears nobody: the lease ran out, and the next reading names runner 2", async () => {
+    const s = await Story.start();
+    const reads = s.w.github.count("observePr");
+    await s.sweep();
+    expect(s.w.github.count("observePr")).toBe(reads + 1);
+    s.push();
+    await silent(s);
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    await givenToThree(s);
+  });
+
+  test("a push while runner 1 builds the rework names runner 1", async () => {
+    const s = await Story.start();
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    expect(await s.lease(1)).toMatchObject({ kind: "build" });
+    s.push();
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([1]);
+  });
+
+  test("runner 3 reviews another ticket since: the push is still runner 2's", async () => {
+    const s = await Story.start();
+    const { w } = s;
+    const u = await w.create();
+    await w.approve(u);
+    const b = await s.lease(1);
+    expect(b).toMatchObject({ kind: "build" });
+    w.github.prs.set(50 + u, { ...w.sync(s.t), pr_number: 50 + u, head_ref: w.ticket(u).branch!, head_sha: sha("u1"), diff_fp: fp("u1"), behind_by: 0 });
+    expect(await s.report(b.job, b.token, { pushed: sha("u1"), pr_number: 50 + u, failed_step: null, note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
+    await w.ciPass(u);
+    expect(await s.lease(3)).toMatchObject({ kind: "review", head_at_lease: sha("u1") });
+    s.push();
+    await silent(s);
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+  });
+
+  test("a report with a wrong token, or from another runner, reads nothing from GitHub", async () => {
+    const s = await Story.start();
+    s.push();
+    const j = s.job;
+    const reads = s.w.github.count("observePr");
+    expect(await s.report(j.id, j.token! + 1, s.result("approve"), 2)).toMatchObject({ accepted: false });
+    expect(await s.report(j.id, j.token!, s.result("approve"), 3)).toMatchObject({ accepted: false });
+    expect(s.w.github.count("observePr")).toBe(reads);
+    expect(s.readings(sha("h2"))).toEqual([]);
+  });
+
+  test("a sweep after the review, then a push: nobody's", async () => {
+    const s = await Story.start();
+    expect(await s.reviewed("failed")).toEqual({ accepted: true });
+    const reads = s.w.github.count("observePr");
+    const events = s.w.events().length;
+    await s.sweep();
+    expect(s.w.github.count("observePr")).toBe(reads + 1);
+    expect(s.w.events()).toHaveLength(events); // a reading that changed nothing
+    s.push();
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([undefined]);
+  });
+
+  test("a reading begun during the review and answered after it, with the old head: the next one names runner 2", async () => {
+    const s = await Story.start();
+    const { w } = s;
+    const held = gate();
+    w.github.gates.observePr = held.promise;
+    const reads = w.github.count("observePr");
+    w.factory.readNow([s.t]);
+    const alarm = w.alarm();
+    await vi.waitFor(() => expect(w.github.count("observePr")).toBe(reads + 1));
+    // GitHub answers with the old head; runner 2 pushes, and its lease runs out while the reading is out.
+    const old = w.github.pr(s.pr);
+    s.push();
+    w.github.prs.set(s.pr, old);
+    await silent(s);
+    held.open();
+    await alarm;
+    delete w.github.gates.observePr;
+    expect(w.github.count("observePr")).toBe(reads + 1);
+    s.push();
+    await w.alarm(); // no sweep: it is read again at once
+    expect(w.github.count("observePr")).toBe(reads + 2);
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+  });
+
+  test("the lease ran out, and a new Observer reads the push: runner 2's", async () => {
+    const s = await Story.start();
+    await silent(s);
+    await s.sweep(); // the old Observer's reading, which changed nothing, is lost with it
+    s.push();
+    s.w.restart();
+    await s.w.factory.start();
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+  });
+
+  test("runner 1 pushed its rework and died, and its next build changes nothing: it is refused the review", async () => {
+    const s = await Story.start();
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    expect(await s.lease(1)).toMatchObject({ kind: "build" });
+    s.push();
+    await silent(s);
+    const b = await s.lease(1);
+    expect(b).toMatchObject({ kind: "build" });
+    expect(await s.report(b.job, b.token, { pushed: null, pr_number: s.pr, failed_step: null, note: null, usage: null, leak: false }, 1)).toEqual({ accepted: true });
+    await s.sweep();
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([1]);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 1 });
+    await s.w.ciPass(s.t);
+    expect(s.w.ticket(s.t).phase).toBe("review");
+    await s.refused(1);
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+  });
+});

@@ -32,6 +32,7 @@ import { BUILD_BASH, commandWords, LONG_COMMAND_MS, NOTE_MAX, REVIEW_BASH, runAg
 import { CI_LOG_DEFAULT_TIMEOUT_MS, Git, GIT_TIMEOUT_MS, JobLogError, scrubSecrets, tailUtf8, type PullRequests } from "./git.ts";
 import { copyTree, type Keep, type Sandbox, type Sandboxes } from "./sandbox.ts";
 import { within } from "./timers.ts";
+import { scrubText } from "../server/log.ts";
 
 // The server takes a lease back at `leased_at + wall_s + 300 s` (HARD_LIMIT_GRACE_MS), whatever the heartbeats say,
 // and a job that is taken back reports nothing. So the whole job has one limit, which covers every step, a slow
@@ -755,9 +756,10 @@ export function firstLine(s: string): string {
 
 // The factory's commit message: the ticket's title, number and the job, then
 // each whole line of the ticket's body that is `Changes test: <path>`, for CI.
+// It is public, so it is scrubbed by the server's rule.
 export function commitMessage(ticket: JobInputs["ticket"], job: number): string {
   const tests = ticket.body.match(/^Changes test: \S+$/gm) ?? [];
-  return `T${ticket.id}: ${firstLine(ticket.title)}\n\nTicket: T${ticket.id}\nJob: J${job}\n${tests.map((l) => `${l}\n`).join("")}`;
+  return scrubText(`T${ticket.id}: ${firstLine(ticket.title)}\n\nTicket: T${ticket.id}\nJob: J${job}\n${tests.map((l) => `${l}\n`).join("")}`);
 }
 
 function buildResult(inputs: JobInputs, pushed: string | null, pr: number | null, o: Outcome | null): BuildResult {

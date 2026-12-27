@@ -10,6 +10,8 @@
 // "devin_mode_hard"?: one of DEVIN_MODES, for a hard ticket, default ultra}.
 // After a job fails as `account` the adapter is limited, as the runner is; its
 // probe is one sweep of its sessions (endStray), which passes once the API takes the key.
+// A session suspended because the account has nothing left needs more: the probe
+// passes only once a tiny session has run (Quota, askQuota), asked once an hour.
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -17,7 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseConfig } from "../core/config.ts";
 import { holdsToken, readToken } from "./account.ts";
-import { ADAPTER_NAME, adapterTag, DevinApi, DevinApiError, endStray, runDevinJob } from "./devin.ts";
+import { ADAPTER_NAME, adapterTag, askQuota, DevinApi, DevinApiError, endStray, Quota, runDevinJob } from "./devin.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { boundedLog } from "./log-file.ts";
 import { clearLeft, leaseOnce, readCommit, type LeaseDeps, type Os, type Worker } from "./main.ts";
@@ -39,10 +41,11 @@ export async function main(
   stop: AbortSignal,
   log: (line: string) => void = (l) => console.log(l),
   pollMs?: number,
+  quotaMs?: number,
 ): Promise<number> {
   let a: Adapter;
   try {
-    a = await start(args, log, pollMs);
+    a = await start(args, log, pollMs, quotaMs);
   } catch (e) {
     log(`devin: refusing to start: ${e instanceof Error ? e.message : String(e)}`);
     return 1;
@@ -56,7 +59,7 @@ export async function main(
   return 0;
 }
 
-export async function start(args: readonly string[], rawLog: (l: string) => void, pollMs?: number): Promise<Adapter> {
+export async function start(args: readonly string[], rawLog: (l: string) => void, pollMs?: number, quotaMs?: number): Promise<Adapter> {
   if (args.length !== 1) throw new Error("usage: devin-main.ts <devin.json>");
   const c = adapterConfig(JSON.parse(await readFile(args[0]!, "utf8")));
   if (!ADAPTER_NAME.test(c.name)) throw new Error("devin config: name: lowercase letters, digits and hyphens, at most 32");
@@ -78,6 +81,7 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
     if (e instanceof DevinApiError && (e.status === 401 || e.status === 403)) throw new Error(`the Devin API refused the key (${e.status})`);
     log(`devin: could not look for stray sessions: ${e instanceof Error ? e.message : String(e)}`);
   });
+  const quota = new Quota(quotaMs);
   const version = await readCommit(fileURLToPath(new URL("..", import.meta.url)));
   const deps: LeaseDeps = {
     server: new HttpServer(c.server, credential, config),
@@ -92,12 +96,21 @@ export async function start(args: readonly string[], rawLog: (l: string) => void
       modeHard: settings.devin_mode_hard ?? DEFAULT_DEVIN_MODE_HARD, name: c.name,
       workDir: join(c.work_dir, `job-${grant.job}-${grant.token}`),
       gitUrl: c.git_url.replace("{repo}", grant.inputs.repo),
-      githubToken, githubTokens,
+      githubToken, githubTokens, quota,
       pulls: new GitHubPulls(c.github_api, grant.inputs.repo, config.repo.main, githubToken, signal, GITHUB_TIMEOUT_MS),
       signal, log, ...(pollMs === undefined ? {} : { pollMs }),
     }),
     // The probe's read is also a sweep: a limited adapter still ends a stray session.
-    probe: () => endStray(devin, log, tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null)),
+    // It runs before any quota session is made, so it never ends that one.
+    probe: async (_model, stop) => {
+      const swept = await endStray(devin, log, tag).then(() => true, (e: unknown) => (e instanceof DevinApiError && (e.status === 401 || e.status === 403) ? false : null));
+      if (swept !== true || !quota.out) return swept;
+      if (Date.now() < quota.askAt) return false;
+      quota.gone();
+      const back = await askQuota({ devin, log, tag, ...(pollMs === undefined ? {} : { pollMs }) }, stop);
+      if (back === true) quota.out = false;
+      return back;
+    },
   };
   log(`devin: started, org ${settings.org_id}, max_acu_limit ${settings.max_acu_limit}, mode ${settings.devin_mode ?? DEFAULT_DEVIN_MODE}, hard mode ${settings.devin_mode_hard ?? DEFAULT_DEVIN_MODE_HARD}`);
   return { deps, worker };

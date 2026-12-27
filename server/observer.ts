@@ -31,15 +31,27 @@ export function unverifiedSince(db: Sql, ticket: TicketId, since: Seq): Ts | nul
   return first;
 }
 
-// A reading as its event's payload. A head that is not the ticket's, seen while a runner holds the ticket's review of
-// the seat claude, names that runner: the push may be its own, and it is refused the review of that head (T300).
-export function prObserved(db: Sql, t: TicketRow, o: Observation): EventPayloads["PrObserved"] {
-  if (o.head_sha === t.head_sha) return o;
-  const held = db.exec(
-    "SELECT runner_id FROM jobs WHERE ticket_id = ? AND state IN ('queued', 'leased') AND seat = 'claude' AND runner_id IS NOT NULL",
-    [t.id],
+// The ticket's last lease, of a build or a review (a seat outside holds none): whose it was, whether it still runs,
+// and whether a reading logged since its job was settled shows what it left on the branch.
+interface LastLease { readonly seq: Seq; readonly runner: RunnerId; readonly live: boolean; readonly read: boolean }
+function lastLease(db: Sql, ticket: TicketId): LastLease | null {
+  const r = db.exec(
+    `SELECT e.seq, json_extract(e.payload, '$.runner') AS runner, j.state = 'leased' AS live,
+       EXISTS (SELECT 1 FROM events o WHERE o.ticket_id = e.ticket_id AND o.kind = 'PrObserved' AND o.rejected IS NULL AND o.seq > j.settled_seq) AS read
+     FROM events e JOIN jobs j ON j.id = e.job_id
+     WHERE e.ticket_id = ? AND e.kind = 'LeaseGranted' AND e.rejected IS NULL ORDER BY e.seq DESC LIMIT 1`,
+    [ticket],
   )[0];
-  return held === undefined ? o : { ...o, reviewer: held.runner_id as RunnerId };
+  return r === undefined ? null : { seq: r.seq as Seq, runner: r.runner as RunnerId, live: r.live === 1, read: r.read === 1 };
+}
+
+// A reading as its event's payload. A head that is not the ticket's names the runner of the ticket's last lease: the
+// push may be its own, and it is refused the review of that head (T300). However the lease ended, that holds until a
+// good reading after its end: one that is logged, or that of the lease `cleared`, which changed nothing (Observer).
+export function prObserved(db: Sql, t: TicketRow, o: Observation, cleared?: Seq): EventPayloads["PrObserved"] {
+  if (o.head_sha === t.head_sha) return o;
+  const last = lastLease(db, t.id);
+  return last === null || last.read || last.seq === cleared ? o : { ...o, reviewer: last.runner };
 }
 
 // Spec `Busy`: main is read on its own only while one of these is moving.
@@ -65,6 +77,9 @@ export class Observer {
   private readonly out = new Set<TicketId>(); // readings whose call is out
   private readonly asked = new Map<TicketId, Ts>(); // PRs a webhook asked to read, and since when
   private readonly started = new Map<TicketId, Sha>(); // the ticket's head on which a reading last showed a CI run
+  // The ticket's last lease, ended, whose PR a reading has read since: a push from then on is nobody's (prObserved).
+  // A reading that changes nothing is not logged, so it is kept here; after a restart a push is the last runner's.
+  private readonly cleared = new Map<TicketId, Seq>();
   private mainAt: Ts = -Infinity; // main is read again at this time, or never while its reading is out
   private pushed: Ts | null = null; // when main was last pushed to, until a reading shows its CI at an end
   private readonly x: Ctx;
@@ -144,6 +159,7 @@ export class Observer {
     const quiet = (failed: boolean) => this.quiet.set(t.id, { due: t.observe_due!, until: now + sweepSeconds(this.x.env.config, t) * 1000, failed });
     this.out.add(t.id);
     this.asked.delete(t.id); // a webhook during the call asks again
+    const last = lastLease(this.x.db, t.id);
     let o;
     try {
       o = await this.x.github.observePr(t.pr_number!);
@@ -153,11 +169,20 @@ export class Observer {
     } finally {
       this.out.delete(t.id);
     }
+    // The lease ended while the call was out: the reading may be older than its runner's last push. Read again now.
+    if (last?.live === true) {
+      const after = lastLease(this.x.db, t.id);
+      if (after?.seq !== last.seq || !after.live) {
+        this.asked.set(t.id, now);
+        return false;
+      }
+    }
     // A reading that was applied gave the ticket a new observe_due, which the quiet entry does not hold back.
     quiet(false);
     if (o.ci.runs.length > 0) this.started.set(t.id, o.ci.sha);
     const before = row<TicketRow>(this.x.db, "tickets", t.id) ?? undefined;
-    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: prObserved(this.x.db, before ?? t, o) }, before);
+    this.offer({ ts: this.x.clock.now(), actor: "github", ticket_id: t.id, dedup: null, kind: "PrObserved", payload: prObserved(this.x.db, before ?? t, o, this.cleared.get(t.id)) }, before);
+    if (last !== null && !last.live) this.cleared.set(t.id, last.seq);
     return true;
   }
 
