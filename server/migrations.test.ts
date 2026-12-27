@@ -21,10 +21,12 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V17_SCHEMA = SCHEMA.replace("  built_by      INTEGER,\n", "");
+const CAP_COLUMN = "  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)),\n";
+const V18_SCHEMA = SCHEMA.replace(CAP_COLUMN, "");
+const V17_SCHEMA = V18_SCHEMA.replace("  built_by      INTEGER,\n", "");
 const V16_SCHEMA = V17_SCHEMA
   .replace("  asked_at      INTEGER,\n  paused_since  INTEGER\n);", "  asked_at      INTEGER\n);")
   .replace(", 'SeatReported', 'PauseSet')", ", 'SeatReported')");
@@ -81,9 +83,19 @@ const V2_SCHEMA = V3_SCHEMA.replace("  owner_reviews TEXT,", "  owner_review_sha
 
 function makeFactory(db: ReturnType<typeof memory>, schema = SCHEMA, migrations: readonly Migration[] = MIGRATIONS) {
   const clock = new VirtualClock();
-  // The code of a schema before migration 10 wrote no door into the factory row, before 11 no main_red, and before 13 no seats.
-  if (!schema.includes("  seats ") && currentVersion(db) === 0 && db.exec("SELECT 1 FROM sqlite_master").length === 0) {
-    const { seats: _s, ...twelve } = initial().factory;
+  // The code of a schema before migration 10 wrote no door into the factory row, before 11 no main_red, before 13 no
+  // seats, and before 19 no proposals_a_day.
+  const empty = currentVersion(db) === 0 && db.exec("SELECT 1 FROM sqlite_master").length === 0;
+  if (!schema.includes("  proposals_a_day ") && schema.includes("  seats ") && empty) {
+    const eighteen: Omit<FactoryRow, "proposals_a_day"> = {
+      id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
+      baseline: "unknown", next_token: 1, config_hash: "a".repeat(64), tick_at: clock.now(),
+      door: "owner", door_streak: 0, seats: ["claude"], main_red: false,
+    };
+    init(db, schema, eighteen as FactoryRow, migrations);
+  }
+  if (!schema.includes("  seats ") && empty) {
+    const { seats: _s, proposals_a_day: _p, ...twelve } = initial().factory;
     const { main_red: _, ...ten } = twelve;
     const { door: __, door_streak: ___, ...nine } = ten;
     init(db, schema, (schema.includes("main_red") ? twelve : schema.includes("door_streak") ? ten : nine) as FactoryRow, migrations);
@@ -689,7 +701,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
     db.exec("DELETE FROM factory");
     for (const table of TABLES) {
-      for (const { main_red: _, seats: _s, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+      for (const { main_red: _, seats: _s, proposals_a_day: _p, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
         db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
       }
     }
@@ -771,7 +783,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, proposals_a_day: ______, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           const row = table === "tickets" ? { ...now, rev_ok: rev_yes === "[]" ? 0 : 1, job_fresh: rev_fresh === "[]" ? now.job_fresh! : 1 } : now;
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
@@ -780,7 +792,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     migrate(db, V13_SCHEMA, 2_000, MIGRATIONS.filter((m) => m.version <= 13));
     expect(currentVersion(db)).toBe(13);
     for (const table of ["factory", "tickets", "jobs"]) {
-      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, ...row }) => row));
+      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, proposals_a_day: __, ...row }) => row));
     }
   });
 
@@ -880,13 +892,51 @@ describe("schema migrations (#136, #165, #166)", () => {
     const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
     expect(was.tickets).toHaveLength(2);
 
-    await makeFactory(db).start();
+    await makeFactory(db, V18_SCHEMA, MIGRATIONS.filter((m) => m.version <= 18)).start();
     expect(currentVersion(db)).toBe(18);
-    expect(LATEST_MIGRATION).toBe(18);
-    verifySchema(db, SCHEMA);
+    verifySchema(db, V18_SCHEMA);
     for (const t of TABLES) {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "tickets" ? was[t]!.map((r) => ({ ...r, built_by: null })) : was[t]);
     }
+  });
+
+  test("migration 19 upgrades a v18 database: its rows stay as they are, the doctor has 3 proposals a day, and only a whole number from 1 to 12 is taken (T366)", async () => {
+    expect(V18_SCHEMA).not.toBe(SCHEMA);
+    expect(V18_SCHEMA).not.toMatch(/proposals_a_day/);
+    const db = memory();
+    await makeFactory(db, V18_SCHEMA, MIGRATIONS.filter((m) => m.version <= 18)).start();
+    expect(currentVersion(db)).toBe(18);
+    verifySchema(db, V18_SCHEMA);
+    db.exec("INSERT INTO runners (name, token_hash) VALUES ('r1', ?)", ["h".repeat(64)]);
+    db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('a', 'b', 'h', 1, 1)");
+    db.exec("UPDATE factory SET door = 'open', door_streak = 1");
+    const was = Object.fromEntries(TABLES.map((t) => [t, db.exec(`SELECT * FROM ${t} ORDER BY rowid`)]));
+
+    await makeFactory(db).start();
+    expect(currentVersion(db)).toBe(19);
+    expect(LATEST_MIGRATION).toBe(19);
+    verifySchema(db, SCHEMA);
+    for (const t of TABLES) {
+      expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "factory" ? was[t]!.map((r) => ({ ...r, proposals_a_day: 3 })) : was[t]);
+    }
+    for (const bad of [0, 13, 2.5, null]) expect(() => db.exec("UPDATE factory SET proposals_a_day = ?", [bad]), String(bad)).toThrow(ConstraintError);
+    for (const good of [1, 12]) db.exec("UPDATE factory SET proposals_a_day = ?", [good]);
+    expect(db.exec("SELECT proposals_a_day FROM factory")).toEqual([{ proposals_a_day: 12 }]);
+  });
+
+  test("a v18 log replays with 3 proposals a day, and after migration 19 the owner sets the number (T366)", async () => {
+    const db = memory();
+    await makeFactory(db, V18_SCHEMA, MIGRATIONS.filter((m) => m.version <= 18)).start();
+    const f = makeFactory(db);
+    await f.start();
+    const e = { ts: 5, actor: "owner:leo", ticket_id: null, dedup: null } as const;
+    expect(await f.submit({ ...e, kind: "DoorSet", payload: { proposals_a_day: 3 } })).toMatchObject({ actions: [], rejected: "not-enabled" });
+    expect(await f.submit({ ...e, kind: "DoorSet", payload: { proposals_a_day: 5 } })).toMatchObject({ actions: ["Door.SetCap"], rejected: null });
+    expect(db.exec("SELECT proposals_a_day FROM factory")).toEqual([{ proposals_a_day: 5 }]);
+    const fresh = memory();
+    init(fresh, SCHEMA, { ...(db.exec("SELECT * FROM factory")[0] as unknown as FactoryRow), halted: false, main_red: false, seats: ["claude"], proposals_a_day: 3 });
+    rebuild(db, fresh, ENV);
+    expect(dump(fresh)).toBe(dump(db));
   });
 
   test("a v17 log in which a runner reviewed its own build rebuilds after migration 18, and from then the builder is refused its review (T280)", async () => {
@@ -909,7 +959,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { built_by: _, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { built_by: _, proposals_a_day: __, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
       }
