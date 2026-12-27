@@ -11,6 +11,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { scrubJson } from "../server/log.ts";
 
 export const AUTHOR = { name: "agent-board factory", email: "factory@agent-board.invalid" };
 
@@ -406,7 +407,7 @@ export class GitHubPulls implements PullRequests {
         "x-github-api-version": "2022-11-28",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: JSON.stringify(scrubJson(body)) }), // public: every string scrubbed as the server's are
       signal: AbortSignal.any([this.signal, AbortSignal.timeout(this.timeoutMs)]),
     });
     if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status}`);
