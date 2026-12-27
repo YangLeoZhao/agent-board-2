@@ -3,7 +3,9 @@
 #   ~/.factory/lima/factory-base.qcow2   the disk (stock Ubuntu + the
 #                                        toolchain + pinned Claude Code,
 #                                        provisioned by provision-image.sh)
-#   ~/.factory/lima/factory-base.json    what is in it, and when it was built
+#   ~/.factory/lima/factory-base.json    what is in it, when it was built,
+#                                        and the mark of what it was built
+#                                        from (runner/image.ts)
 #
 # Run on the Mac, as the user the runner runs as (in production
 # fafactoryctory), from this repository's checkout. Needs network: this is
@@ -26,7 +28,15 @@ for p in /usr/local/bin/qemu-img /opt/homebrew/bin/qemu-img; do
   [ -z "$QEMU_IMG" ] && [ -x "$p" ] && QEMU_IMG="$p"
 done
 [ -n "$QEMU_IMG" ] || { echo "build-image: qemu-img not found (it comes with Lima's qemu)" >&2; exit 1; }
+NODE="$(command -v node || true)"
+for p in /usr/local/bin/node /opt/homebrew/bin/node; do
+  [ -z "$NODE" ] && [ -x "$p" ] && NODE="$p"
+done
+[ -n "$NODE" ] || { echo "build-image: node not found" >&2; exit 1; }
 [ -f "$HOME/.lima/_config/user.pub" ] || { echo "build-image: $HOME/.lima/_config/user.pub is missing; run limactl once first" >&2; exit 1; }
+
+# Before the build: a file changed during it may not be in the image.
+MARK="$("$NODE" "$HERE/../image.ts" mark)"
 
 mkdir -p "$LIMA_DIR"
 cleanup() { limactl delete --force "$NAME" >/dev/null 2>&1 || true; }
@@ -51,8 +61,8 @@ limactl stop "$NAME"
 # the base every job instance is created from.
 "$QEMU_IMG" convert -O qcow2 "$HOME/.lima/$NAME/disk" "$IMG.tmp"
 mv "$IMG.tmp" "$IMG"
-printf '{"claude_code": "%s", "image": "factory-base.qcow2", "built_at": "%s"}\n' \
-  "$PIN" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LIMA_DIR/factory-base.json"
+printf '{"claude_code": "%s", "image": "factory-base.qcow2", "built_at": "%s", "mark": "%s"}\n' \
+  "$PIN" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MARK" > "$LIMA_DIR/factory-base.json"
 
 cleanup
 trap - EXIT
