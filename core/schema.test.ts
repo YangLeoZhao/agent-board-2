@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { CAP, CAPS } from "./door.ts";
 import { SEATS } from "./ticket.ts";
 import * as T from "./types.ts";
 
@@ -109,7 +110,7 @@ type OneOf<R> = Pick<Distribute<R>, keyof Distribute<R>>;
 const rowTypes = {
   factory: columns<T.FactoryRow>()(
     ["id", "halted", "halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha", "baseline",
-      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red", "seats"],
+      "next_token", "config_hash", "tick_at", "door", "door_streak", "main_red", "seats", "proposals_a_day"],
     ["halt_reason", "halt_seq", "main_sha", "main_seen_at", "baseline_sha"],
   ),
   tickets: columns<T.TicketRow>()(
@@ -186,6 +187,13 @@ describe("schema", () => {
     if (t !== "events") {
       expect(table.updateTriggers.get(c)).toEqual({ values: [...values], nullableGuard: nullable });
     }
+  });
+
+  // The bounds are CAPS' (core/door.ts), and a column declared INTEGER keeps a fraction as it is: the CAST refuses one.
+  test("factory.proposals_a_day starts at CAP and holds only a whole number of CAPS (T366)", () => {
+    const line = schemaSql().split("\n").find((l) => /^ {2}proposals_a_day /.test(l));
+    expect(CAPS).toEqual(Array.from({ length: CAPS.length }, (_, i) => CAPS[0]! + i));
+    expect(line).toBe(`  proposals_a_day INTEGER NOT NULL DEFAULT ${CAP} CHECK (proposals_a_day BETWEEN ${CAPS[0]} AND ${CAPS.at(-1)} AND proposals_a_day = CAST(proposals_a_day AS INTEGER)),`);
   });
 
   test.each(Object.entries(rowTypes))("%s columns and nullability match the row type", (t, row) => {

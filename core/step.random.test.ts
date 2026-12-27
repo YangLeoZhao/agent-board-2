@@ -9,6 +9,7 @@
 // - a job parks with budget-env at exactly the event its ticket does, with one seat or two.
 // - the door (#406): the Door state after is the one before, changed by exactly the recorded Door actions,
 //   each replayed through core/door.ts; and time alone does what Ripen and Expire do, and no more.
+//   The owner's number of proposals a day (T366) is invalid out of 1 to 12, and not enabled when it is the one there is.
 // - with two seats, the seat outside's verdict (SeatReported), right and wrong ones, is one of the events; so is the
 //   owner's pause of a runner (T282), and no runner paused is granted a job.
 // - no review of the seat claude is leased to the runner whose report pushed the head it reviews (T280).
@@ -170,7 +171,7 @@ function doorProj(s: D.DoorState, st: State): unknown[] {
     return over ? [t, "over", s.phase[t] === "superseded", s.fixes[t]] : [
       t, s.phase[t], s.origin[t], s.parent[t], s.after[t], s.phase[t] === "parked" && s.healable[t], s.fixes[t], s.proposer[t], s.passes[t], s.failed[t], s.ripe[t], s.retries[t], s.by[t],
     ];
-  }).concat([[s.used, s.systemic, s.door, s.streak], Object.values(s.phase).includes("proposed") ? s.off : []]);
+  }).concat([[s.used, s.systemic, s.door, s.streak, s.cap], Object.values(s.phase).includes("proposed") ? s.off : []]);
 }
 
 function checkDoor(before: State, r: StepResult, was: Ts, ts: Ts): void {
@@ -296,7 +297,7 @@ const TICKET_ACTIONS = [
 const LEASE_ACTIONS = ["Lease", "Expire", "Cancel", "Deliver"];
 const DOOR_ACTIONS = [
   "OwnerApprove", "OwnerArchive", "OwnerEdit", "OwnerHold", "Close", "Reopen", "Disable", "Park", "Merge", "CheckPass", "CheckFail",
-  "Propose", "ApproveFix", "Drop", "AfterFix",
+  "Propose", "ApproveFix", "Drop", "AfterFix", "SetCap",
 ].map((a) => `Door.${a}`);
 
 interface Tally {
@@ -308,13 +309,14 @@ interface Tally {
   readonly seat: Map<string, number>; // SeatReported: each verdict taken, and the refusals
   paused: number; // grants refused to a runner the owner paused (T282)
   own: number; // grants of a review refused to the runner that pushed its head (T280)
+  readonly caps: Set<string>; // DoorSet with a number (T366): the number, and how it was taken
   orderRefused: number;
   orderGranted: number;
 }
 
 // `seeds` runs of `count` events each from `start`, every check on every event.
 function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
-  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0, orderRefused: 0, orderGranted: 0 };
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0, caps: new Set(), orderRefused: 0, orderGranted: 0 };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
     const g = prng(seed + 100);
@@ -334,6 +336,12 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
         if (e.kind === "SeatReported") {
           const k = r.rejected ?? e.payload.verdict;
           tally.seat.set(k, (tally.seat.get(k) ?? 0) + 1);
+        }
+        if (e.kind === "DoorSet" && "proposals_a_day" in e.payload) {
+          const n = e.payload.proposals_a_day;
+          const want = !D.CAPS.includes(n) ? "invalid" : n === before.factory.proposals_a_day ? "not-enabled" : null;
+          if (r.rejected !== want) fail(`DoorSet ${n} on ${before.factory.proposals_a_day}: ${r.rejected}, not ${want}`, r.actions);
+          tally.caps.add(`${n} ${r.rejected}`);
         }
         if (e.kind === "LeaseGranted" && (before.runners[e.payload.runner]?.paused_since ?? null) !== null) {
           if (r.rejected === null) fail(`a runner the owner paused was granted J${e.payload.job}`, before.runners[e.payload.runner]);
@@ -398,8 +406,10 @@ function withBothSeats(): State {
 
 describe("step on random events", () => {
   test(`${SEEDS * EVENTS} events: commuting, determinism, queue refinement, budget-env, the door, no review its builder's`, () => {
-    const { seen, ends, outside, own } = runs(SEEDS, EVENTS, () => withDoctor(initial(3)), false);
+    const { seen, ends, outside, own, caps } = runs(SEEDS, EVENTS, () => withDoctor(initial(3)), false);
     expect(own).toBeGreaterThan(1_000);
+    // The number of proposals a day (T366): set, out of bounds, and the one there is.
+    expect(["0 invalid", "13 invalid", "1 null", "12 null", "3 not-enabled"].filter((x) => !caps.has(x))).toEqual([]);
     const missing = [...TICKET_ACTIONS, ...LEASE_ACTIONS, ...DOOR_ACTIONS].filter((a) => !seen.has(a));
     expect(missing).toEqual([]);
     expect(outside).toBeGreaterThan(1_000);

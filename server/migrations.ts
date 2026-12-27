@@ -221,6 +221,12 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: ["ALTER TABLE tickets ADD COLUMN built_by INTEGER"],
   },
   {
+    version: 19,
+    // An old log holds no DoorSet with a number: it replays with 3.
+    description: "factory.proposals_a_day: the doctor's proposals a day, which the owner may set from 1 to 12 (T366)",
+    statements: ["ALTER TABLE factory ADD COLUMN proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER))"],
+  },
+  {
     version: 20,
     description: "tickets.after and merged_over: a build waits for earlier tickets to merge, and faults.class gains after (T341)",
     statements: [

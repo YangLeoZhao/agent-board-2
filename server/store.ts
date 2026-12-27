@@ -5,7 +5,7 @@
 // A transition that breaks an invariant or a constraint is rolled back. A
 // second transaction then records the event as rejected and feeds
 // InvariantViolated through `step`, which halts the factory.
-import { DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
+import { CAP, DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
 import { ready } from "../core/order.ts";
 import { MAX_AFTER, orderOf, step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type { Seat } from "../core/ticket.ts";
@@ -501,9 +501,9 @@ export type UnloggedSnapshot = Readonly<Partial<Record<Table, readonly SqlRow[]>
 
 // Replay a sequence of logged event rows into `into`, verifying every event
 // reproduces the logged answer. Before `builtFrom` (migration 18), no head had a builder (T280).
-// Before `mergedFrom` (migration 20), no ticket kept the main it merged over (T341).
-// Without a migration time for it, the merge marker replays unchanged.
-export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0, mergedFrom?: Ts): void {
+// Before `mergedFrom` (migration 20), no ticket kept the main it merged over (T341);
+// without that time (a database that was never upgraded), nothing changes.
+export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0, mergedFrom: Ts = 0): void {
   for (const row of rows) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
@@ -521,8 +521,7 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
     const logged = answerOf(row as unknown as SqlRow);
     into.transaction(() => {
       into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
-      const beforeMergeMarker = mergedFrom !== undefined && row.ts < mergedFrom;
-      const replayed = commit(into, env, e, seq, undefined, beforeMergeMarker);
+      const replayed = commit(into, env, e, seq, undefined, row.ts < mergedFrom);
       if (JSON.stringify(replayed) !== JSON.stringify(logged)) {
         throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);
       }
@@ -567,7 +566,7 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
   ) as unknown as LoggedEventRow[];
   const builtFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")[0]?.applied_at;
   const mergedFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 20")[0]?.applied_at;
-  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0, typeof mergedFrom === "number" ? mergedFrom : undefined);
+  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0, typeof mergedFrom === "number" ? mergedFrom : 0);
   applyUnlogged(into, readUnlogged(from));
 }
 
@@ -612,7 +611,7 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
-      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, // shut until the owner opens it
+      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, proposals_a_day: CAP, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {

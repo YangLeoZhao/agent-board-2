@@ -1,6 +1,6 @@
 // What a job's time went to (T359): only fixed words and bounded numbers pass.
 import { describe, expect, test } from "vitest";
-import { WORK_COMMANDS_MAX, WORK_LABELS, isWork, type Work, type WorkCommand } from "./work.ts";
+import { WORK_COMMANDS_MAX, WORK_DROPPED, WORK_LABELS, isWork, workOr, type Work, type WorkCommand } from "./work.ts";
 
 const COMMAND: WorkCommand = { what: "check", s: 812, exit: null, ended: false };
 const WORK: Work = { clone_s: 9, vm_s: 41, session_s: 2700, load: [3.1, 11.4], more: 0, commands: [COMMAND] };
@@ -12,6 +12,13 @@ const command = (over: Record<string, unknown>) => ({ ...WORK, commands: [{ ...C
 const drop = (k: keyof Work) => Object.fromEntries(Object.entries(WORK).filter(([key]) => key !== k));
 
 describe("isWork", () => {
+  // Written out: a word or a command more is a change made on purpose, here too, and a runner that sends it to an
+  // older server has its `work` dropped (T367).
+  test("the nine words and the twenty commands", () => {
+    expect(WORK_LABELS).toEqual(["install", "check", "suite", "test-file", "types", "model-check", "conformance", "simulation", "other"]);
+    expect(WORK_COMMANDS_MAX).toBe(20);
+  });
+
   test.each<[string, Work]>([
     ["the ticket's example", WORK],
     ["nothing begun", { clone_s: null, vm_s: null, session_s: null, load: [0, 0], more: 0, commands: [] }],
@@ -49,6 +56,10 @@ describe("isWork", () => {
     ["a file for what", command({ what: "core/work.test.ts" })],
     ["a label in capitals", command({ what: "CHECK" })],
     ["a null what", command({ what: null })],
+    ["a good command and then a bad one", { ...WORK, commands: [COMMAND, { ...COMMAND, what: "npm test" }] }],
+    ["a bad twentieth command", {
+      ...WORK, commands: [...Array.from({ length: WORK_COMMANDS_MAX - 1 }, () => COMMAND), { ...COMMAND, exit: 256 }],
+    }],
     [`${WORK_COMMANDS_MAX + 1} commands`, { ...WORK, commands: Array.from({ length: WORK_COMMANDS_MAX + 1 }, () => COMMAND) }],
     ["commands that are not a list", { ...WORK, commands: { 0: COMMAND } }],
     ["a command that is not an object", { ...WORK, commands: ["check"] }],
@@ -79,5 +90,24 @@ describe("isWork", () => {
     ["a load that is NaN", { ...WORK, load: [NaN, 11.4] }],
   ])("%s does not pass", (_, v) => {
     expect(isWork(v)).toBe(false);
+  });
+});
+
+describe("workOr", () => {
+  test("a work that passes is itself, as it was sent", () => {
+    const sent = JSON.parse(JSON.stringify(WORK));
+    expect(workOr(sent)).toBe(sent);
+    expect(workOr(sent)).toEqual(WORK);
+  });
+
+  test.each<[string, unknown]>([
+    ["a word more", command({ what: "lint" })],
+    ["a field more", { ...WORK, host: "a" }],
+    ["a command's own text", command({ what: "npm run check" })],
+    ["null", null],
+    ["a text", "npm test"],
+  ])("%s is the word", (_, v) => {
+    expect(WORK_DROPPED).toBe("dropped");
+    expect(workOr(v)).toBe("dropped");
   });
 });
