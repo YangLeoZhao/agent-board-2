@@ -25,7 +25,7 @@ import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag
 import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
-import { RECOVERY } from "./recovery.ts";
+import { RECOVERY, type RecoveryPoint } from "./recovery.ts";
 import { byId, factoryRow, loadForEvent, madeFrom, row, type Incoming } from "./store.ts";
 import type { Sql, SqlValue } from "./sql.ts";
 
@@ -501,11 +501,13 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 
 // ------------------------------------------------------------------ the way back
 
-// GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the bookmark of
-// this moment and the phrase to type (server/recovery.ts).
-// POST {seq, bookmark, confirm}: the database put back to the bookmark at the restart that follows (Factory.goBack),
-// and the bookmark that undoes it, with where the backup was moved aside (or null). A refusal is a 409 that lists every reason.
+// GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the point of the
+// log's end and the phrase to type (server/recovery.ts).
+// POST {point, confirm}: the database put back to the point's bookmark at the restart that follows (Factory.goBack),
+// and the point that undoes it, with where the backup was moved aside (or null). A refusal is a 409 that lists every
+// reason, a point the server did not give among them.
 // The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
+const backBody = shaped({ point: shaped({ seq: count, bookmark: text, proof: maybe(text) }), confirm: text });
 async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
   if (req.method === "GET") {
     const seq = query.get("seq");
@@ -514,10 +516,9 @@ async function recovery(f: Factory, req: Request, query: URLSearchParams): Promi
   }
   const body = await objectBody(req);
   if (body instanceof Response) return body;
-  if (!Number.isSafeInteger(body.seq) || (body.seq as number) < 0) return json(400, { error: "seq: a seq" });
-  if (typeof body.bookmark !== "string" || body.bookmark === "") return json(400, { error: "bookmark: a bookmark" });
+  if (!backBody(body)) return json(400, { error: "body does not have this command's fields" });
   try {
-    const { undo, backup } = await f.goBack(body.seq as Seq, body.bookmark, body.confirm);
+    const { undo, backup } = await f.goBack(body.point as RecoveryPoint, body.confirm);
     return json(200, { undo, backup });
   } catch (err) {
     if (err instanceof Refused) return json(409, { refused: err.refusals });

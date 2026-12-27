@@ -3,7 +3,9 @@
 // a bookmark is a copy of the file. A bookmark taken for the next start is put back when the object starts again,
 // at the next request after it aborted or a build was deployed; the bookmark that undoes it is the file just before.
 // Switches: `down`, the history cannot be reached; `refuseBookmarks`, the platform takes no bookmark to go back to.
-import { createHash } from "node:crypto";
+// `secret` proves the points to go back to (server/recovery.ts), each platform's its own; `naming`, if set, is called
+// while the platform names a moment, before it answers its bookmark.
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +49,8 @@ export class Platform {
   readonly alerts = new FakeAlerts(this.clock);
   down = false;
   refuseBookmarks = false;
+  secret = randomBytes(32).toString("hex");
+  naming: (() => Promise<unknown> | void) | null = null;
   alarmAt: Ts | null = null; // the alarm the object set last
   readonly aborts: string[] = []; // each abort's reason
   private build: Build;
@@ -129,6 +133,7 @@ export class Platform {
     const bucket = this.bucket;
     const Base = factoryObject<null>(() => ({
       github: this.github, alerts: this.alerts, clock: this.clock, env: ENV, config_hash: "c".repeat(64), commit: build.commit,
+      secret: async () => this.secret,
       schema: build.newer === true ? NEWER_SCHEMA : SCHEMA, migrations: build.newer === true ? [...MIGRATIONS, NEWER_MIGRATION] : MIGRATIONS,
       ...(bucket === undefined ? {} : { export: { bucket } }),
     }));
@@ -188,6 +193,7 @@ export class Platform {
         },
         getCurrentBookmark: async () => {
           history();
+          await this.naming?.();
           return this.take();
         },
         onNextSessionRestoreBookmark: async (bookmark: string) => {
