@@ -408,3 +408,66 @@ describe("a new head is the last lease's runner's until a good reading after the
     expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
   });
 });
+
+describe("a job goes to another runner than the ticket's last lease's only after a reading of its PR (T348)", () => {
+  test("runner 2's report (changes) could not read its push: six minutes later runner 1 gets the build of the new head, runner 2's", async () => {
+    const s = await Story.start();
+    s.push();
+    s.w.github.failures.observePr = 1;
+    expect(await s.reviewed("changes")).toEqual({ accepted: true });
+    expect(s.readings(sha("h2"))).toEqual([]);
+    s.w.clock.advance(6 * MIN);
+    expect(await s.lease(1)).toMatchObject({ kind: "build", head_at_lease: sha("h2") });
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 2 });
+  });
+
+  test("runner 2 pushed and fell silent: runner 3 gets the review of the new head, runner 2's", async () => {
+    const s = await Story.start();
+    s.push();
+    await silent(s);
+    expect(s.readings(sha("h2"))).toEqual([]);
+    const g = s.lease(3);
+    await vi.waitFor(() => expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]));
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 2 });
+    await s.w.ciPass(s.t);
+    expect(await g).toMatchObject({ kind: "review", head_at_lease: sha("h2") });
+  });
+
+  test("four runners; runner 2 fell silent and the PR cannot be read: runner 3 gets another ticket's build, runner 4 nothing, after one reading", async () => {
+    const s = await Story.start(4);
+    const { w } = s;
+    const u = await w.create();
+    await w.approve(u);
+    s.push();
+    await silent(s);
+    w.github.failures.observePr = 100;
+    const reads = w.github.count("observePr");
+    expect(await s.lease(3)).toMatchObject({ kind: "build", inputs: { ticket: { id: u } } });
+    expect(w.github.count("observePr")).toBe(reads + 1);
+    await s.refused(4);
+    expect(w.github.count("observePr")).toBe(reads + 1);
+    expect(s.job).toMatchObject({ kind: "review", state: "queued" });
+    expect(await s.lease(2)).toMatchObject({ kind: "review", head_at_lease: sha("h1") });
+  });
+
+  test("runner 2 fell silent and pushed nothing: runner 3 gets the review, and LeaseGranted is the only new event", async () => {
+    const s = await Story.start();
+    await silent(s);
+    const events = s.w.events().length;
+    expect(await s.lease(3)).toMatchObject({ kind: "review", head_at_lease: sha("h1") });
+    expect(s.w.events().slice(events).map((e) => e.kind)).toEqual(["LeaseGranted"]);
+  });
+
+  test("the owner stopped the ticket during runner 2's review, after its push, and approved it again: runner 1 gets the build of the new head, runner 2's", async () => {
+    const s = await Story.start();
+    s.push();
+    await s.w.send("Stopped", { ticket: s.t });
+    await s.w.approve(s.t);
+    expect(s.readings(sha("h2"))).toEqual([]);
+    s.w.clock.advance(6 * MIN);
+    expect(await s.lease(1)).toMatchObject({ kind: "build", head_at_lease: sha("h2") });
+    expect(s.readings(sha("h2")).map((e) => e.payload.reviewer)).toEqual([2]);
+    expect(s.w.ticket(s.t)).toMatchObject({ head_sha: sha("h2"), built_by: 2 });
+  });
+});
