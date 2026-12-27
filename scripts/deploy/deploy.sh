@@ -580,7 +580,7 @@ EOF
         echo "deploy.sh: rollout step 6/9: no recovery point saved (--without-recovery-point): this rollout cannot be undone with rollback"
       else
         FACTORY_URL=$FACTORY_URL FACTORY_TOKEN_FILE=$FACTORY_TOKEN_FILE node --experimental-strip-types --no-warnings scripts/deploy/point.ts save "$head" ||
-          stop_halted 5 "the recovery point could not be saved, and nothing was deployed. Run \`${rerun}\` again, or, to deploy without a point to go back to, \`${rerun} --without-recovery-point\`"
+          stop_halted 6 "the recovery point could not be saved, and nothing was deployed. Run \`${rerun}\` again, or, to deploy without a point to go back to, \`${rerun} --without-recovery-point\`"
       fi
       echo "deploy.sh: rollout step 6/9: deploying Worker commit ${head}"
       deploy_status=0

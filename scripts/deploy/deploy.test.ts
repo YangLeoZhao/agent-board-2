@@ -1742,7 +1742,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         const first = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
         expect(first.status).toBe(1);
         expect(first.stderr).toContain("recovery point not saved: the server gave no point");
-        expect(first.stderr).toContain("rollout stopped at step 5/9: the recovery point could not be saved, and nothing was deployed");
+        expect(first.stderr).toContain("rollout stopped at step 6/9: the recovery point could not be saved, and nothing was deployed");
         expect(first.stderr).toContain("Run `scripts/deploy/deploy.sh rollout --by tester` again");
         expect(first.stderr).toContain("`scripts/deploy/deploy.sh rollout --by tester --without-recovery-point`");
         expect(first.stderr).toContain("the factory remains halted");
@@ -1793,7 +1793,7 @@ Disabling cannot be undone: to bring the runner alpha back, register it under a 
         const r = await runRollout(url, { extraEnv: { FACTORY_RECOVERY_DIR: dir } });
         expect(r.status).toBe(1);
         expect(r.stderr).toContain("recovery point not saved: what the server gave is no point: no bookmark");
-        expect(r.stderr).toContain("rollout stopped at step 5/9");
+        expect(r.stderr).toContain("rollout stopped at step 6/9");
         expect(r.stdout).not.toContain("recovery point saved");
         expect(log.deploys).toBe(0);
         expect(state.halted).toBe(true);
