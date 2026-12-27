@@ -224,7 +224,7 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 19,
     // Every log so far was taken with 3: it replays so.
     description: "factory.proposals_a_day: how many proposals the doctor may make in any 24 hours, the owner's to set (T327)",
-    statements: ["ALTER TABLE factory ADD COLUMN proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12)"],
+    statements: ["ALTER TABLE factory ADD COLUMN proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER))"],
   },
 ];
 

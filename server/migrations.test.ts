@@ -24,7 +24,7 @@ import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.t
 // The schemas as migrations 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V18_SCHEMA = SCHEMA.replace("  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12),\n", "");
+const V18_SCHEMA = SCHEMA.replace("  proposals_a_day INTEGER NOT NULL DEFAULT 3 CHECK (proposals_a_day BETWEEN 1 AND 12 AND proposals_a_day = CAST(proposals_a_day AS INTEGER)),\n", "");
 const V17_SCHEMA = V18_SCHEMA.replace("  built_by      INTEGER,\n", "");
 const V16_SCHEMA = V17_SCHEMA
   .replace("  asked_at      INTEGER,\n  paused_since  INTEGER\n);", "  asked_at      INTEGER\n);")
@@ -911,7 +911,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     for (const t of TABLES) {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY rowid`)).toEqual(t === "factory" ? was[t]!.map((r) => ({ ...r, proposals_a_day: 3 })) : was[t]);
     }
-    for (const n of [0, 13, -1]) expect(() => db.exec("UPDATE factory SET proposals_a_day = ?", [n]), String(n)).toThrow(ConstraintError);
+    for (const n of [0, 13, -1, 2.5, 12.5]) expect(() => db.exec("UPDATE factory SET proposals_a_day = ?", [n]), String(n)).toThrow(ConstraintError);
     expect(db.exec("SELECT proposals_a_day FROM factory")).toEqual([{ proposals_a_day: 3 }]);
     const e = { ts: 5, actor: "owner:leo", ticket_id: null, dedup: null } as const;
     expect(await f.submit({ ...e, kind: "DoorSet", payload: { proposals_a_day: 12 } })).toMatchObject({ actions: ["Door.SetCap"], rejected: null });
