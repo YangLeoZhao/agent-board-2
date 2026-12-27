@@ -364,7 +364,7 @@ AfterFix(c) ==
 
 Owner   == \/ \E t \in Tickets : OwnerCreate(t) \/ OwnerApprove(t) \/ OwnerArchive(t)
                                  \/ OwnerEdit(t) \/ OwnerHold(t)
-           \/ Close \/ Reopen \/ \E k \in Checkers : Disable(k) \/ \E n \in Caps : SetCap(n)
+           \/ Close \/ Reopen \/ (\E k \in Checkers : Disable(k)) \/ (\E n \in Caps : SetCap(n))
 Settle  == \E t \in Tickets : (\E h \in BOOLEAN : Park(t, h)) \/ Merge(t)
 Checks  == \E c \in Tickets, k \in Checkers : CheckPass(c, k) \/ CheckFail(c, k)
 Clock   == \E c \in Tickets : Ripen(c) \/ Expire(c)
