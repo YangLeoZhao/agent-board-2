@@ -4,6 +4,7 @@
 // newlines (in a path, spaces, so a path is one line). A text cut is `{ text, cut }`: `cut` characters were left out.
 // A failed session's raw output, after `last stdout:` (runner/agent.ts), is no note: it is left out.
 import type { RunnerId, Seat, Sha, TicketId, Verdict } from "../core/types.ts";
+import { type Work, type WORK_DROPPED, workOr } from "../core/work.ts";
 import { attemptStart } from "./diagnose.ts";
 import { shown } from "./log.ts";
 import { iso } from "./outside.ts";
@@ -23,6 +24,9 @@ interface Entry {
   readonly job: number;
   readonly runner: RunnerId;
   readonly step: string | null; // the step that failed
+  // What the job's time went to, as a build's or a factory review's report gave it, or the word for one the server
+  // dropped (T361). Not in `untrusted`: numbers and words of a fixed list only, checked again here (`workOr`).
+  readonly work?: Work | typeof WORK_DROPPED;
 }
 export interface BuildEntry extends Entry {
   readonly kind: "build";
@@ -51,6 +55,7 @@ const NEWEST = `SELECT e.ts, e.kind, j.kind AS job_kind, j.seat,
     json_extract(e.payload, '$.result.failed_step') AS step,
     json_extract(e.payload, '$.result.pushed') AS pushed,
     json_extract(e.payload, '$.result.note') AS note,
+    e.payload -> '$.result.work' AS work,
     CASE e.kind WHEN 'SeatReported' THEN json_extract(e.payload, '$.head') ELSE json_extract(e.payload, '$.result.sha') END AS head,
     CASE e.kind WHEN 'SeatReported' THEN json_extract(e.payload, '$.verdict') ELSE json_extract(e.payload, '$.result.verdict') END AS verdict,
     CASE e.kind WHEN 'SeatReported' THEN json_extract(e.payload, '$.findings') ELSE json_extract(e.payload, '$.result.findings') END AS findings
@@ -74,7 +79,10 @@ export function ticketHistory(db: Sql, ticket: TicketId): History {
 }
 
 function entryOf(r: SqlRow): BuildEntry | ReviewEntry {
-  const base = { at: iso(r.ts as number), job: r.job as number, runner: r.runner as RunnerId, step: str(r.step) };
+  const base = {
+    at: iso(r.ts as number), job: r.job as number, runner: r.runner as RunnerId, step: str(r.step),
+    ...(typeof r.work === "string" ? { work: workOr(JSON.parse(r.work)) } : {}), // JSON text: `->`, not json_extract
+  };
   if (r.job_kind === "build") {
     const outcome = base.step !== null ? "failed" : r.pushed !== null ? "pushed" : "no-change";
     return { kind: "build", ...base, outcome, head: str(r.pushed), note: noteOf(str(r.note)) };

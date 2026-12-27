@@ -3,7 +3,7 @@
 // Halted event comes with the rows; and the export afterwards never writes over a newer backup.
 import { beforeAll, describe, expect, test } from "vitest";
 import { ALARM_MS, type Factory } from "./do.ts";
-import { MANIFEST_KEY, dumpAll, exportSnapshot, restoreSnapshot, under, type Manifest } from "./export.ts";
+import { EXPORT_REFUSALS, MANIFEST_KEY, PLACE_KEY, dumpAll, exportSnapshot, moveOn, readManifest, restoreSnapshot, under, type Manifest } from "./export.ts";
 import { importPlan, restoredNote } from "./import.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
 import { apply, init, factoryRow } from "./store.ts";
@@ -335,9 +335,11 @@ describe("the export afterwards", () => {
     await w.alarm();
     expect(w.factory.exportStatus()).toMatchObject({ last_error: null });
     const back = memory();
-    expect((await restoreSnapshot(bucket, back, SCHEMA)).seq).toBe(seq);
-    // The alarm's effects ran beside the export, so the rows moved on: its events are the factory's to its seq.
-    expect(back.exec("SELECT * FROM events ORDER BY seq")).toEqual(w.db.exec("SELECT * FROM events WHERE seq <= ? ORDER BY seq", [seq]));
+    const m = await restoreSnapshot(bucket, back, SCHEMA);
+    expect(m.seq).toBeGreaterThanOrEqual(seq);
+    // The export reads the place first, and the alarm's effects ran beside it, so the rows moved on: an event of the
+    // same alarm may be in it, and its events are the factory's to its own seq.
+    expect(back.exec("SELECT * FROM events ORDER BY seq")).toEqual(w.db.exec("SELECT * FROM events WHERE seq <= ? ORDER BY seq", [m.seq]));
   });
 
   test("from an older backup: it refuses, and the newer backup is neither written over nor deleted", async () => {
@@ -359,6 +361,52 @@ describe("the export afterwards", () => {
     const back = memory();
     await restoreSnapshot(bucket, back, SCHEMA);
     expect(dumpAll(back)).toBe(dumpAll(src.db));
+  });
+
+  // The database put back (server/do.ts goBack): the backups since go under the place place.json names, the older ones stay.
+  test("after a way back: an import from the root, a history or an older place is refused; from the new place it goes on there, and from the old one once place.json is gone", async () => {
+    const [src, bucket] = await lost();
+    const at = "after-rollback/2026-12-20T10-00-00Z/";
+    await moveOn(bucket, at);
+    await src.send("Halted", { reason: "owner", note: null });
+    await exportSnapshot(src.db, under(bucket, at), src.clock.now(), 3); // the first backup since
+    const w = await empty(bucket);
+    const why = (prefix: string, right: string) =>
+      `${PLACE_KEY} names ${at}: the backups since the database was last put back are there, and ${prefix} holds older ones, ` +
+      `which would load the state from before it. Import from ${right}. To load the older backup all the same, delete ${PLACE_KEY} first: ` +
+      "the backups then go on where they went before the database was put back";
+    const h = "history/2026-12-01T00-00-00Z/";
+    for (const [prefix, right] of [
+      ["", at], [h, `${at}${h}`], ["after-rollback/2026-12-01T00-00-00Z/", at], [`after-rollback/2026-12-01T00-00-00Z/${h}`, `${at}${h}`],
+      ["before-rollback/2026-12-01T00-00-00Z/", at], ["after-rollback/", at],
+    ] as const) {
+      expect((await w.factory.importPlan(prefix)).refusals).toContain(why(prefix === "" ? "the bucket's root" : prefix, right));
+      expect(await refusals(() => load(w, prefix))).toContain(why(prefix === "" ? "the bucket's root" : prefix, right));
+    }
+    bucket.objects.set(PLACE_KEY, "{");
+    expect((await w.factory.importPlan(at)).refusals).toEqual([
+      `the place of the backups cannot be read: ${PLACE_KEY} is not JSON. ${EXPORT_REFUSALS.BadPlace}`,
+    ]);
+    await moveOn(bucket, at);
+    expect(copies(w)).toEqual([]);
+    expect(factoryRow(w.db).halted).toBe(false);
+
+    const done = await load(w, at);
+    expect(done.exports_to).toBe(at);
+    w.clock.advance(1000);
+    await w.alarm();
+    expect(w.factory.exportStatus()).toMatchObject({ last_error: null });
+    expect(await readManifest(under(bucket, at))).toMatchObject({ exported_at: w.clock.now() });
+
+    const older = (await readManifest(bucket))!;
+    bucket.objects.delete(PLACE_KEY);
+    const v = await empty(bucket);
+    expect((await load(v, "")).exports_to).toBe("");
+    v.clock.advance(1000);
+    await v.alarm();
+    expect(v.factory.exportStatus()).toMatchObject({ last_error: null });
+    expect(await readManifest(bucket)).toMatchObject({ exported_at: v.clock.now() });
+    expect((await readManifest(bucket))!.seq).toBeGreaterThan(older.seq);
   });
 
   test("an empty factory writes no export, and a database with events never extends a manifest that holds none", async () => {

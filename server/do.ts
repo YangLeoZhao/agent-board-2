@@ -14,7 +14,7 @@ import type {
 } from "../core/types.ts";
 import { stepHeld } from "../core/step.ts";
 import { carryOut, dueEffects, notify, type Ctx } from "./effects.ts";
-import { exportErrorCode, exportSnapshot, historyBucket, historyPrefix, setAside, type ObjectBucket } from "./export.ts";
+import { PLACE, exportErrorCode, exportSnapshot, historyPrefix, moveOn, place, under, type ObjectBucket } from "./export.ts";
 import { failedParks, parkedBuildAttempts, type FailedPark } from "./diagnose.ts";
 import { alertDue, BUILDS_FAILING_TICKETS, faultEvents, tripEvents, type Tables } from "./faults.ts";
 import { Refused, freshStart, plan, stamp, type FreshCtx, type FreshDone, type FreshPlan } from "./fresh.ts";
@@ -209,10 +209,11 @@ export class Factory {
   // on a database newer than the code. It refuses, and leaves the factory as it was, unless `to` is a point this server
   // gave (`point`), the owner typed the phrase for its `seq`, nothing stands against going back, and the platform takes
   // the bookmark. The secret is read first: nothing is awaited between the checks and `restoring`.
-  // Before the platform has it, the backup, which the database will no longer hold all of, is moved whole to
-  // `before-rollback/<time>/` (export.ts setAside), so that the next export starts afresh: `backup` names the place, or
-  // is null when there was none. A move cut short leaves the backup where it was, and nothing goes back.
-  async goBack(to: RecoveryPoint, confirm: unknown): Promise<{ readonly undo: RecoveryPoint; readonly backup: string | null }> {
+  // Before the platform has it, the backups, which the database will no longer hold all of, are left where they are, and
+  // `place.json` names a new place for the next ones, `after-rollback/<time>/` (export.ts moveOn): one write, however
+  // long the log, so that the next export starts afresh. `backups_to` names the place, or is null with no bucket. A write
+  // that fails sends nothing back; it may have been taken and only its answer lost: either way the next alarm exports.
+  async goBack(to: RecoveryPoint, confirm: unknown): Promise<{ readonly undo: RecoveryPoint; readonly backups_to: string | null }> {
     const secret = this.secret === null ? null : await this.secret();
     const { seq, bookmark } = to;
     const refusals = [
@@ -229,27 +230,31 @@ export class Factory {
     const halted = this.halted();
     this.restoring = this.exporting = true;
     const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-    let backup: string | null = null;
+    const backups_to = this.exportCfg === null ? null : `${PLACE}${stamp(this.now())}/`;
     try {
-      const to = `before-rollback/${stamp(this.now())}/`;
-      if (this.exportCfg !== null && (await setAside(this.exportCfg.bucket, historyPrefix(this.x.db), to))) backup = to;
+      if (this.exportCfg !== null && backups_to !== null) await moveOn(this.exportCfg.bucket, backups_to);
     } catch (err) {
       this.restoring = this.exporting = false;
+      this.exportAt = -Infinity; // the place may have been written: the next alarm writes a backup, wherever it is
       if (this.tooNew === null) await this.schedule();
-      throw new Refused([`the backup could not be moved aside, so nothing goes back; it is where it was: ${message(err)}`]);
+      throw new Refused([
+        `the new place of the backups, ${backups_to}, could not be written, so nothing goes back; the backups so far are untouched. ` +
+          `It may have been written and only its answer lost: either is right, and the next alarm writes a backup: ${message(err)}`,
+      ]);
     }
     let undo: string;
     try {
       undo = await this.past.backAtNextStart(bookmark);
     } catch (err) {
       this.restoring = this.exporting = false;
-      this.exportAt = -Infinity; // the backup may have been moved aside: the next alarm writes a new one
+      this.exportAt = -Infinity; // the backups go to a new place: the next alarm writes one there
       if (this.tooNew === null) await this.schedule(); // an alarm while it waited set none
-      throw new Refused([`the platform does not take bookmark ${bookmark}: ${message(err)}`]);
+      const next = backups_to === null ? "" : `; the next backups go to ${backups_to}, and the next alarm writes one there`;
+      throw new Refused([`the platform does not take bookmark ${bookmark}: ${message(err)}${next}`]);
     }
     this.past.restart();
     // Not halted, the undo would start the factory: it is given, but cannot be gone back to.
-    return { undo: halted ? pointOf(secret, end, undo) : { seq: end, bookmark: undo, proof: null }, backup };
+    return { undo: halted ? pointOf(secret, end, undo) : { seq: end, bookmark: undo, proof: null }, backups_to };
   }
 
   // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.
@@ -587,7 +592,7 @@ export class Factory {
     }
   }
 
-  // The scheduled export (export.ts): the first alarm after a start, then hourly.
+  // The scheduled export (export.ts), under the place of the backups and the history's prefix: the first alarm after a start, then hourly.
   private scheduledExport(now: Ts): void {
     if (this.exportCfg === null || this.exporting || now < this.exportAt) return;
     if (this.x.db.exec("SELECT 1 FROM events LIMIT 1").length === 0) {
@@ -600,7 +605,9 @@ export class Factory {
     this.spawn(async () => {
       try {
         const all = this.verifiedAt === null || now - this.verifiedAt >= EXPORT_VERIFY_MS;
-        const done = await exportSnapshot(this.x.db, historyBucket(cfg.bucket, this.x.db), this.now(), undefined, all, this.commit, this.calls.exempt(EXPORT_SCAN));
+        // The place first (export.ts place): one that cannot be read stops the export, never falls back to the root.
+        const at = await place(cfg.bucket);
+        const done = await exportSnapshot(this.x.db, under(cfg.bucket, at + historyPrefix(this.x.db)), this.now(), undefined, all, this.commit, this.calls.exempt(EXPORT_SCAN));
         if (done.verified) this.verifiedAt = this.now();
         this.lastExportOkAt = this.now();
         this.lastExportError = null;
