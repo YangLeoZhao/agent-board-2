@@ -515,6 +515,19 @@ export class Factory {
     await this.schedule();
   }
 
+  // Whether a job of the ticket may go to `runner` only after a reading of its PR (Observer.owesReading).
+  owesReading(id: TicketId, runner: RunnerId): boolean {
+    return this.observer.owesReading(id, runner);
+  }
+
+  // Reads the ticket's PR now, if it may be read out of turn: a failure leaves it to its next sweep.
+  async readPr(id: TicketId): Promise<void> {
+    const t = row<TicketRow>(this.x.db, "tickets", id);
+    const now = this.now();
+    if (t === undefined || t.observe_due === null || t.effect_id !== null || !this.observer.mayRead(t, now)) return;
+    await this.observer.readPr(t, now);
+  }
+
   // A webhook named these tickets: their PRs are read at the next alarm (observer.ts).
   readNow(ids: readonly TicketId[]): void {
     this.observer.readNow(ids, this.now());
