@@ -167,7 +167,7 @@ export interface FactoryRow {
 // §3.2: four booleans computed at `MergeOk` as the spec computes `mrec`.
 import type { Then } from "./door.ts";
 import type { MergeRec, Seat } from "./ticket.ts";
-import type { Work } from "./work.ts";
+import type { Work, WORK_DROPPED } from "./work.ts";
 export type { MergeRec, Seat };
 
 export interface TicketRow {
@@ -391,7 +391,7 @@ export interface BuildResult {
   // The main a first build started from, or a conflict build merged; null when the build kept the ticket's own head;
   // left out by an older runner, a failed build and a leak. A fact for the log: nothing depends on it.
   base?: Sha | null;
-  work?: Work; // what the job's time went to (core/work.ts); left out by an older runner. A fact for the log
+  work?: Work | typeof WORK_DROPPED; // what the job's time went to (core/work.ts), or the word for one that did not pass (T367); left out by an older runner. A fact for the log
 }
 
 export interface ReviewResult {
@@ -402,7 +402,7 @@ export interface ReviewResult {
   note: string | null;
   usage: Usage | null;
   leak: boolean;
-  work?: Work; // as a build's
+  work?: Work | typeof WORK_DROPPED; // as a build's
 }
 
 // An owner's approval as a ticket accepted it: the reviews (Observation.owner_review.id) and the diff's fingerprint.
