@@ -40,15 +40,75 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@(?!\d+x\.(?:png|jpe?g|gif|webp|svg)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
 ];
 
-export function scrubText(s: string): string {
-  let out = s;
+// What is not seen: a terminal's colour or cursor sequence, whole; a carriage return not before a newline; every other
+// control, format (zero-width, bidirectional) and lone surrogate character; a line or paragraph separator. A tab, a
+// newline and CR LF are seen. A run of them is one match.
+const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\u{2028}\u{2029}])+/gu;
+const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
+
+type Place = [start: number, end: number];
+
+// The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
+// places of each rising. Each match is masked by as many `]`, so that the next pattern sees places of the same text.
+function credentials(s: string): Place[] {
+  const found: Place[] = [];
+  let text = s;
   for (const pat of SECRET_PATTERNS) {
-    out = out.replace(pat, (...args) => {
-      const prefix = typeof args[1] === "string" ? args[1] : "";
-      return `${prefix}[redacted]`;
-    });
+    let masked = "";
+    let done = 0;
+    for (const m of text.matchAll(pat)) {
+      const start = m.index + (m[1]?.length ?? 0);
+      const end = m.index + m[0].length;
+      found.push([start, end]);
+      masked += `${text.slice(done, start)}${"]".repeat(end - start)}`;
+      done = end;
+    }
+    text = masked + text.slice(done);
   }
-  return out;
+  return found;
+}
+
+// The text with each place replaced by `[redacted]`; places that overlap are one.
+function cut(s: string, places: Place[]): string {
+  places.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+  let out = "";
+  let done = 0;
+  for (let i = 0; i < places.length; ) {
+    const start = places[i]![0];
+    let end = places[i]![1];
+    for (i++; i < places.length && places[i]![0] < end; i++) end = Math.max(end, places[i]![1]);
+    out += `${s.slice(done, start)}[redacted]`;
+    done = end;
+  }
+  return out + s.slice(done);
+}
+
+// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
+// each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
+// `Bearer` or a word joined by them, and with each run gone, which finds one they split. Only the credential is cut,
+// with what is unseen inside it; every other character stays. A text with nothing unseen is read once.
+export function scrubText(s: string): string {
+  const at: number[] = []; // where in the text with no run each run was
+  const shift: number[] = []; // the length of the runs up to it, that one too
+  let removed = 0;
+  const spaced = s.replace(UNSEEN, (run: string, index: number) => {
+    at.push(index - removed);
+    removed += run.length;
+    shift.push(removed);
+    return LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length);
+  });
+  if (at.length === 0) return cut(s, credentials(s));
+  const gone = s.replace(UNSEEN, "");
+  // The place in `s` of the character at `p` in `gone`. A pattern's places rise, so the map walks along with them,
+  // and goes back to the start only for the next pattern's.
+  let k = 0;
+  const back = (p: number): number => {
+    if (k > 0 && at[k - 1]! > p) k = 0;
+    while (k < at.length && at[k]! <= p) k++;
+    return p + (k === 0 ? 0 : shift[k - 1]!);
+  };
+  const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
+  return cut(s, [...credentials(spaced), ...mapped]);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.
