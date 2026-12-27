@@ -31,6 +31,7 @@ import { byId, factoryRow, preview, row, type Incoming } from "./store.ts";
 
 // A lease request waits this long for work before it is answered 204.
 export const LEASE_WAIT_MS = 25_000;
+export const LEASE_ANSWER_MS = 35_000;
 // A heartbeat hands over a fresh GitHub token when the runner's is this close to expiring.
 export const REFRESH_MS = 600_000;
 
@@ -113,6 +114,7 @@ export class RunnerApi {
   }
 
   async handle(req: Request): Promise<Response> {
+    const by = this.now() + LEASE_ANSWER_MS;
     const path = new URL(req.url).pathname;
     if (req.method !== "POST" || !Object.hasOwn(BODIES, path)) return json(404, { error: "no such runner call" });
     const r = await keyRunner(this.f.x.db, req);
@@ -130,6 +132,7 @@ export class RunnerApi {
         body.config_hash as Hash,
         body.version as string | null | undefined,
         body.protocol as number | undefined,
+        by,
       );
     }
     if (path === "/runner/heartbeat") return json(200, await this.heartbeat(r, body.job as JobId, body.token as number));
@@ -185,6 +188,7 @@ export class RunnerApi {
     configHash: Hash,
     version: string | null | undefined,
     protocol: number | undefined,
+    by: Ts,
   ): Promise<Response> {
     this.f.seen(r.id, version);
     // Only a change of the flag is an event (`step` refuses the same flag twice): an idle poll writes and loads nothing.
@@ -212,7 +216,7 @@ export class RunnerApi {
     if (limited) return noContent();
     const until = this.now() + LEASE_WAIT_MS;
     for (;;) {
-      const grant = await this.grant(r.id, configHash);
+      const grant = await this.grant(r.id, configHash, by);
       if (grant !== null) return json(200, grant);
       if (this.now() >= until) return noContent();
       await this.f.changed(until);
@@ -231,7 +235,7 @@ export class RunnerApi {
   // anyway (the preview below), so this filter only saves the preview and states the order. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
   // make one spends no lease. A job another runner's unseen push may stand behind waits for a reading of its PR (T348).
-  private async grant(runner: RunnerId, configHash: Hash): Promise<LeaseGrant | null> {
+  private async grant(runner: RunnerId, configHash: Hash, by: Ts): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
     const me = row<RunnerRow>(db, "runners", runner)!;
@@ -249,6 +253,7 @@ export class RunnerApi {
       }
       if (this.f.owesReading(j.ticket_id, runner)) {
         await this.f.readPr(j.ticket_id);
+        if (this.now() > by) return null;
         if (this.f.owesReading(j.ticket_id, runner)) continue;
       }
       job = j;
@@ -258,7 +263,7 @@ export class RunnerApi {
     const grant = await github.mintToken(job.kind);
     // The token, the head and main as they are now: the job may have gone while the token was made.
     const e = this.leaseEvent(job, runner);
-    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash);
+    if ((await this.f.submit(e)).rejected !== null) return this.grant(runner, configHash, by);
     const j = row<JobRow>(db, "jobs", job.id)!;
     this.expires.set(j.token!, grant.expires);
     return {
@@ -298,7 +303,7 @@ export class RunnerApi {
         ? { ...req.result, pr_number: job?.inputs.pr_number ?? null }
         : { ...req.result, sha: job?.head_at_lease ?? "0".repeat(40) })
       : req.result;
-    const event = (observation: Observation | null, diff: ChangedFile[] | null) => this.event(r.id, dedup, {
+    const event = (observation: EventPayloads["JobReported"]["observation"], diff: ChangedFile[] | null) => this.event(r.id, dedup, {
       kind: "JobReported", payload: { job: req.job, token: req.token, runner: r.id, result: res, observation, diff },
     });
     // A report `step` refuses for its token whatever GitHub says reads nothing from GitHub.
@@ -307,8 +312,11 @@ export class RunnerApi {
     if (job?.kind === "review" && "verdict" in res) await this.headMoved(job);
     // A build's push comes with a reading of its PR: the ticket's own once it has one, never the one the runner names.
     const own = job?.kind === "build" ? row<TicketRow>(db, "tickets", job.ticket_id) : undefined;
-    const pr = own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null ? (own.pr === "open" ? own.pr_number! : res.pr_number) : null;
-    const observation: Observation | null = pr !== null ? await github.observePr(pr) : null;
+    let observation: EventPayloads["JobReported"]["observation"] = null;
+    if (own !== undefined && "pushed" in res && res.pushed !== null && res.pr_number !== null) {
+      const read = await github.observePr(own.pr === "open" ? own.pr_number! : res.pr_number);
+      observation = read.head_sha !== res.pushed && read.head_sha !== own.head_sha ? { ...read, reviewer: r.id } : read;
+    }
     // A review's findings come with the lines of the diff they name: its head against main as the lease named it, not as it is now.
     const main = job?.kind === "review" && "verdict" in res && res.findings.length > 0 ? leasedMain(db, job!.ticket_id, req.job, req.token) : null;
     const diff: ChangedFile[] | null = main !== null && job!.head_at_lease !== null ? await github.changedLines(main, job!.head_at_lease) : null;
