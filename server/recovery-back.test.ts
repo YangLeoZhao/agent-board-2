@@ -6,13 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import type { JsonWebKey } from "./auth.ts";
-import { ALARM_MS, RESTART_MS } from "./do.ts";
-import { Refused } from "./fresh.ts";
+import { ALARM_MS, EXPORT_INTERVAL_MS, RESTART_MS } from "./do.ts";
+import { MANIFEST_KEY, restoreSnapshot, under } from "./export.ts";
+import { Refused, stamp } from "./fresh.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 import type { OwnerAuth } from "./owner.ts";
 import { RECOVERY, RESTORING, recoveryPhrase } from "./recovery.ts";
 import { OWNER_TOKEN, keyPair, ownerAuth } from "./test/access.ts";
 import { MemoryBucket } from "./test/bucket.ts";
+import { SCHEMA, memory } from "./test/harness.ts";
 import { NEWER_MIGRATION, Platform } from "./test/platform.ts";
 import { startWorker } from "./test/workerd.ts";
 import { World, gate } from "./test/world.ts";
@@ -81,7 +83,7 @@ describe("POST /factory/recovery", () => {
     expect(newer).toMatchObject({ too_new: true, halted: false, migration: NEWER_MIGRATION.version, refusals: [] });
     expect((await get(p, "/factory")).status).toBe(503);
     const r = await back(p, before); // the phrase names the seq the bookmark is of
-    expect(r).toEqual({ status: 200, body: { undo: expect.any(String) } });
+    expect(r).toEqual({ status: 200, body: { undo: expect.any(String), backup: null } });
     expect(r.body.undo).not.toBe(before.bookmark);
     await restarted(p);
     expect((await get(p)).body).toMatchObject({ commit: OLD, too_new: false, halted: true, migration: LATEST_MIGRATION, last_seq: before.last_seq, refusals: [] });
@@ -189,6 +191,117 @@ describe("POST /factory/recovery", () => {
     expect(p.aborts).toEqual([]);
   });
 
+});
+
+// The backup (server/export.ts) knows the events the database forgets when it goes back: it is moved aside first.
+describe("POST /factory/recovery and the backup", () => {
+  const objects = (b: MemoryBucket, prefix: string) => [...b.objects].filter(([k]) => k.startsWith(prefix)).sort();
+  const exportFailed = (p: Platform) => p.rows("SELECT id FROM faults WHERE class = 'export-failed'");
+  const lastSeq = (p: Platform) => p.rows("SELECT MAX(seq) AS n FROM events")[0]!.n;
+  const exported = async (p: Platform) => {
+    await p.alarm();
+    await p.running()!.settled();
+  };
+
+  // A bookmark, then a ticket recorded and halted again, and a backup of it: the backup is ahead of the bookmark.
+  async function ahead(p: Platform, bucket: MemoryBucket, prefix: string): Promise<{ s: any; manifest: string }> {
+    const s = await halted(p);
+    expect((await post(p, "/factory/resume")).status).toBe(200);
+    expect((await post(p, "/tickets", { title: "forgotten", body: "b" })).status).toBe(200);
+    expect((await post(p, "/factory/halt")).status).toBe(200);
+    await exported(p);
+    const manifest = bucket.objects.get(`${prefix}${MANIFEST_KEY}`)!;
+    expect(JSON.parse(manifest).seq).toBeGreaterThan(s.last_seq);
+    return { s, manifest };
+  }
+
+  test.each([
+    ["at the bucket's root", false],
+    ["under a fresh start's prefix", true],
+  ])("moved aside whole, %s: the next backups start afresh and the copy restores the ticket that was forgotten", { timeout: 20_000 }, async (_, fresh) => {
+    const bucket = new MemoryBucket();
+    const p = platform({ commit: OLD }, bucket);
+    let prefix = "";
+    if (fresh) {
+      expect((await post(p, "/factory/halt")).status).toBe(200);
+      const done = await post(p, "/factory/fresh-start", { confirm: (await get(p, "/factory/fresh-start")).body.confirm });
+      expect(done.status).toBe(200);
+      prefix = done.body.export_prefix;
+      expect(prefix).not.toBe("");
+    }
+    const { s, manifest } = await ahead(p, bucket, prefix);
+
+    const r = await back(p, s);
+    const backup = `before-rollback/${stamp(p.clock.now())}/`;
+    expect(r).toEqual({ status: 200, body: { undo: expect.any(String), backup } });
+    expect(bucket.objects.has(`${prefix}${MANIFEST_KEY}`)).toBe(false);
+    expect(bucket.objects.get(`${backup}${MANIFEST_KEY}`)).toBe(manifest);
+    const copy = objects(bucket, backup);
+    await restarted(p);
+    expect((await get(p)).body).toMatchObject({ last_seq: s.last_seq, refusals: [] }); // the next start puts it back
+
+    await exported(p);
+    p.clock.advance(EXPORT_INTERVAL_MS);
+    await exported(p);
+    expect(bucket.puts.filter((k) => k === `${prefix}${MANIFEST_KEY}`)).toHaveLength(3);
+    expect(JSON.parse(bucket.objects.get(`${prefix}${MANIFEST_KEY}`)!).seq).toBe(lastSeq(p));
+    expect(exportFailed(p)).toEqual([]);
+    expect(objects(bucket, backup)).toEqual(copy);
+
+    const into = memory();
+    await restoreSnapshot(under(bucket, backup), into, SCHEMA);
+    expect(into.exec("SELECT title FROM tickets")).toEqual([{ title: "forgotten" }]);
+    expect(count(p, "tickets")).toBe(0);
+  });
+
+  test("a copy cut short: the backup is where it was, nothing goes back, the 409 says so, and the backups go on", async () => {
+    const bucket = new MemoryBucket();
+    const p = platform({ commit: OLD }, bucket);
+    const { s, manifest } = await ahead(p, bucket, "");
+    const before = objects(bucket, "chunks/");
+    const f = p.running()!;
+    bucket.failAfter = bucket.puts.length + bucket.deletes.length + 1;
+    const r = await back(p, s);
+    expect(r.status).toBe(409);
+    expect(r.body.refused).toHaveLength(1);
+    expect(r.body.refused[0]).toMatch(/^the backup could not be moved aside, so nothing goes back; it is where it was: write of .* cut short$/);
+    expect(bucket.objects.get(MANIFEST_KEY)).toBe(manifest);
+    expect(objects(bucket, "chunks/")).toEqual(before);
+    bucket.failAfter = Infinity;
+
+    await new Promise((res) => setTimeout(res, RESTART_MS * 1.5));
+    expect(p.running()).toBe(f);
+    expect(p.aborts).toEqual([]);
+    expect(lastSeq(p)).toBeGreaterThan(s.last_seq);
+    p.clock.advance(EXPORT_INTERVAL_MS);
+    await exported(p);
+    expect(exportFailed(p)).toEqual([]);
+    expect(JSON.parse(bucket.objects.get(MANIFEST_KEY)!).exported_at).toBe(p.clock.now());
+  });
+
+  test("a bookmark refused after the backup was moved: the next alarm writes a new backup at once", async () => {
+    const bucket = new MemoryBucket();
+    const p = platform({ commit: OLD }, bucket);
+    const { s, manifest } = await ahead(p, bucket, "");
+    p.refuseBookmarks = true;
+    expect(await back(p, s)).toEqual({ status: 409, body: { refused: [`the platform does not take bookmark ${s.bookmark}: no such bookmark: ${s.bookmark}`] } });
+    expect(bucket.objects.has(MANIFEST_KEY)).toBe(false);
+    expect(bucket.objects.get(`before-rollback/${stamp(p.clock.now())}/${MANIFEST_KEY}`)).toBe(manifest);
+
+    p.clock.advance(ALARM_MS);
+    await exported(p);
+    expect(JSON.parse(bucket.objects.get(MANIFEST_KEY)!)).toMatchObject({ seq: lastSeq(p), exported_at: p.clock.now() });
+    expect(exportFailed(p)).toEqual([]);
+  });
+
+  test("no backup yet: nothing is moved, and the answer says so", async () => {
+    const bucket = new MemoryBucket();
+    const p = platform({ commit: OLD }, bucket);
+    const s = await halted(p);
+    expect(await back(p, s)).toEqual({ status: 200, body: { undo: expect.any(String), backup: null } });
+    expect(bucket.puts).toEqual([]);
+    expect(bucket.deletes).toEqual([]);
+  });
 });
 
 test("where the platform keeps no history, there is no bookmark and nothing to go back to", async () => {

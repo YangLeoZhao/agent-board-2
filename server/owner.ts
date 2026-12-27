@@ -493,7 +493,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 // GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the bookmark of
 // this moment and the phrase to type (server/recovery.ts).
 // POST {seq, bookmark, confirm}: the database put back to the bookmark at the restart that follows (Factory.goBack),
-// and the bookmark that undoes it. A refusal is a 409 that lists every reason.
+// and the bookmark that undoes it, with where the backup was moved aside (or null). A refusal is a 409 that lists every reason.
 // The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
 async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
   if (req.method === "GET") {
@@ -506,7 +506,8 @@ async function recovery(f: Factory, req: Request, query: URLSearchParams): Promi
   if (!Number.isSafeInteger(body.seq) || (body.seq as number) < 0) return json(400, { error: "seq: a seq" });
   if (typeof body.bookmark !== "string" || body.bookmark === "") return json(400, { error: "bookmark: a bookmark" });
   try {
-    return json(200, await f.goBack(body.seq as Seq, body.bookmark, body.confirm));
+    const { undo, backup } = await f.goBack(body.seq as Seq, body.bookmark, body.confirm);
+    return json(200, { undo, backup });
   } catch (err) {
     if (err instanceof Refused) return json(409, { refused: err.refusals });
     throw err;
