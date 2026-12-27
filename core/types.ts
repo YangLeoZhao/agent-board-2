@@ -171,6 +171,12 @@ import type { MergeRec, Seat } from "./ticket.ts";
 import type { Work, WORK_DROPPED } from "./work.ts";
 export type { MergeRec, Seat };
 
+// A file a ticket rests on: there at `path`, and holding the line `text` (null: being there is enough).
+export interface Expect {
+  path: string;
+  text: string | null;
+}
+
 export interface TicketRow {
   id: TicketId;
   title: string;
@@ -182,6 +188,7 @@ export interface TicketRow {
   lane: Lane; // who builds it (#337)
   hard: boolean; // its author's mark, for a worker to choose a stronger mode (#368)
   after: readonly TicketId[];
+  expects: readonly Expect[]; // what it rests on in main
 
   phase: Phase;
   phase_seq: Seq;
@@ -458,10 +465,10 @@ export interface ChangedFile {
 
 export interface EventPayloads {
   // from the owner (server/owner.ts)
-  TicketCreated: { title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[] }; // absent: factory, false, []
-  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[] }; // absent: the ticket's
+  TicketCreated: { title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[]; expects?: readonly Expect[] }; // absent: factory, false, [], []
+  TicketEdited: { ticket: TicketId; version: number; title: string; body: string; lane?: Lane; hard?: boolean; after?: readonly TicketId[]; expects?: readonly Expect[] }; // absent: the ticket's
   Approved: { ticket: TicketId; spec_hash: Hash };
-  Stopped: { ticket: TicketId };
+  Stopped: { ticket: TicketId; missing?: readonly Expect[] }; // missing: the expects main does not meet
   Halted: { reason: HaltReason; note: string | null };
   Resumed: Record<string, never>;
   TicketArchived: { ticket: TicketId };

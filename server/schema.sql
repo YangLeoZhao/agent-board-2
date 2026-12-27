@@ -111,6 +111,7 @@ CREATE TABLE tickets (
   built_by      INTEGER,
   after         TEXT NOT NULL DEFAULT '[]',
   merged_over   TEXT,
+  expects       TEXT NOT NULL DEFAULT '[]',
 
   -- SlotShape
   CHECK (slot = 0 OR phase IN ('merge', 'ci', 'merging')),

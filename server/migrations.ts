@@ -238,6 +238,12 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
     ],
   },
+  {
+    version: 21,
+    // A log from before holds no expects: it replays with none.
+    description: "tickets.expects: the files a ticket rests on in main, each there and holding its line (T352)",
+    statements: ["ALTER TABLE tickets ADD COLUMN expects TEXT NOT NULL DEFAULT '[]'"],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;
