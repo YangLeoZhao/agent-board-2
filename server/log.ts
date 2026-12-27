@@ -25,35 +25,58 @@ const PRIVATE_KEY = new RegExp(
   "g",
 );
 
+// A token that begins with a fixed prefix: GitHub's (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), the model
+// account's (`sk-ant-`) and the Devin service's key (`cog_`), at least 20 characters after it. What follows the prefix is
+// not described, for its form changes (an installation token is now `ghs_<app id>_` and a JWT, its parts joined by
+// dots): the token goes to its end, the first character that is not a letter, a digit or one of `. _ ~ + = -`. A full
+// stop at the very end stays, for it is the sentence's; a slash ends a token.
+export const PREFIXED_TOKEN = /\b(?:gh[pousr]_|github_pat_|sk-ant-|cog_)[A-Za-z0-9._~+=-]{19,}[A-Za-z0-9_~+=-]/g;
+const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
+// A value all in small letters after "Basic" is a word ("basic validation"); an encoded credential almost never is.
+const BASIC = /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[a-z]*[A-Z0-9+=])[A-Za-z0-9+/=]{8,}/g;
+const ACCESS_TOKEN = /(x-access-token:)[^\s@]+/gi;
+
 const SECRET_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY,
-  /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
-  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
-  // A value all in small letters after "Basic" is a word ("basic validation"); an encoded credential almost never is.
-  /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[a-z]*[A-Z0-9+=])[A-Za-z0-9+/=]{8,}/g,
+  PREFIXED_TOKEN,
+  BEARER,
+  BASIC,
   // A JWT standing alone or after a hyphen or underscore: tried once per run of characters, so linear.
   /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-  /(x-access-token:)[^\s@]+/gi,
+  ACCESS_TOKEN,
   // An email address (the lookbehind keeps it linear), not `git@host` nor an image's `@2x.png`.
   /(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@(?!\d+x\.(?:png|jpe?g|gif|webp|svg)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
 ];
 
+// For the reading of a terminal's sequences as `]` (scrubText): only what has a fixed beginning, which the letter of a
+// whole sequence cannot be taken into. An address has none; a JWT here begins with `eyJ`; a value after
+// `x-access-token:` does not begin with a `]`.
+const FIXED_PATTERNS: readonly RegExp[] = [
+  PRIVATE_KEY,
+  PREFIXED_TOKEN,
+  BEARER,
+  BASIC,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /(x-access-token:)(?!\])[^\s@]+/gi,
+];
+
 // What is not seen: a terminal's colour or cursor sequence, whole; a carriage return not before a newline; every other
-// control, format (zero-width, bidirectional) and lone surrogate character; a line or paragraph separator. A tab, a
-// newline and CR LF are seen. A run of them is one match.
-const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\u{2028}\u{2029}])+/gu;
+// control, format (zero-width, bidirectional), default-ignorable (a variation selector, a Hangul filler) and lone
+// surrogate character; a line or paragraph separator. A tab, a newline and CR LF are seen. A run of them is one match.
+const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\p{DI}\u{2028}\u{2029}])+/gu;
+// A terminal's sequence up to its parameters: what is left of one cut short before its letter.
+const SEQUENCE_START = /\x1b\[[0-?]*/g;
 const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
 
 type Place = [start: number, end: number];
 
 // The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
-// places of each rising. Each match is masked by as many `]`, so that the next pattern sees places of the same text.
-function credentials(s: string): Place[] {
+// places of each rising (or `patterns` in their place). Each match is masked by as many `]`, so that the next pattern
+// sees places of the same text.
+function credentials(s: string, patterns: readonly RegExp[] = SECRET_PATTERNS): Place[] {
   const found: Place[] = [];
   let text = s;
-  for (const pat of SECRET_PATTERNS) {
+  for (const pat of patterns) {
     let masked = "";
     let done = 0;
     for (const m of text.matchAll(pat)) {
@@ -87,15 +110,20 @@ function cut(s: string, places: Place[]): string {
 // each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
 // `Bearer` or a word joined by them, and with each run gone, which finds one they split. Only the credential is cut,
 // with what is unseen inside it; every other character stays. A text with nothing unseen is read once.
+// A text with a terminal's sequence is read a third time, for a credential right after one cut short, whose letter
+// would else be the credential's first: each sequence's `ESC [` and parameters as as many `]`, its letter kept, and
+// every other run as spaces. A `]`, not a space, so that after `Bearer` a whole sequence's letter begins no value. That
+// reading looks only for what has a fixed beginning (FIXED_PATTERNS).
 export function scrubText(s: string): string {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
   let removed = 0;
+  const asSpaces = (run: string): string => (LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length));
   const spaced = s.replace(UNSEEN, (run: string, index: number) => {
     at.push(index - removed);
     removed += run.length;
     shift.push(removed);
-    return LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length);
+    return asSpaces(run);
   });
   if (at.length === 0) return cut(s, credentials(s));
   const gone = s.replace(UNSEEN, "");
@@ -108,7 +136,12 @@ export function scrubText(s: string): string {
     return p + (k === 0 ? 0 : shift[k - 1]!);
   };
   const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
-  return cut(s, [...credentials(spaced), ...mapped]);
+  const places = [...credentials(spaced), ...mapped];
+  if (s.includes("\x1b[")) {
+    const opened = s.replace(SEQUENCE_START, (start: string) => "]".repeat(start.length)).replace(UNSEEN, asSpaces);
+    places.push(...credentials(opened, FIXED_PATTERNS));
+  }
+  return cut(s, places);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.
@@ -122,8 +155,8 @@ export function scrubJson(v: unknown): unknown {
 }
 
 // A line break of any kind (CR LF one), a tab, and what is not seen, each one match: a terminal's colour or cursor
-// sequence, whole; every other control, format and lone surrogate character.
-const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}]/gu;
+// sequence, whole; every other control, format, default-ignorable and lone surrogate character.
+const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}\p{DI}]/gu;
 
 // What an agent wrote, wherever it is shown, in this order: scrubbed (scrubText); with `lineBreak`, each line break
 // becomes it, a tab a space, and what is not seen goes; then cut to `max` characters, never between an emoji's halves.

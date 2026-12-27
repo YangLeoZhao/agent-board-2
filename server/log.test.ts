@@ -2,7 +2,7 @@
 // never a query, a credential or the text a parser quoted.
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import { logError, logged, scrubText } from "./log.ts";
-import { ADDRESS, BASIC_VALUE, BEARER_VALUE, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
+import { ADDRESS, BASIC_VALUE, BEARER_VALUE, INSTALLATION, KEY_LINES, TOKEN, UNSEEN } from "./test/disguised.ts";
 
 let spy: MockInstance<typeof console.error>;
 beforeEach(() => {
@@ -247,7 +247,8 @@ test("cleaning takes time in proportion to the length", () => {
     "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----",
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\nA'`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}${" ".repeat(1000)}`,
     `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\\n${" ".repeat(1000)}`, `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64)}\n${" ".repeat(1000)}`,
-    "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r"];
+    "\u{200B}", "a\u{200B}", "\x1b[31m", "\x1b[0", "Bearer\u{200B}", "ghp_a\u{200B}", "x@a.co\u{AD}", "-----BEGIN PRIVATE KEY-----\rA\r",
+    "cog_", "ghp_.", "ghs_1_eyJ.", "\u{FE0F}", "\x1b[ghp_"];
   for (const n of [128_000, 1_000_000]) {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);
@@ -357,3 +358,95 @@ test.each([
 ])("a text with no credential, with %s, comes back the same", (_, text) => {
   expect(scrubText(text)).toBe(text);
 });
+
+// A token known by how it begins (PREFIXED_TOKEN): to its end, whatever its form.
+const PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "cog_"];
+const HELD = [".", "_", "~", "+", "=", "-"];
+const PARTS = ["MadeUp0", "Rest1", "In2", "Parts3"];
+const ENDS = ["", " then", ".", ". Then", "/path", ",", ":", ";", ")", "]", '"', "'", "`", "\n", "\t", "!", "?", "@", "#", "*", "\u{A0}"];
+
+test.each(PREFIXES)("a token beginning %s, its parts joined by each character it may hold, goes to its end; a last full stop stays", (prefix) => {
+  for (const held of HELD) for (const end of ENDS) {
+    expect(scrubText(`key ${prefix}${PARTS.join(held)}${end}`), `${JSON.stringify(held)}, ${JSON.stringify(end)}`).toBe(`key [redacted]${end}`);
+  }
+});
+
+test.each(PREFIXES)("a token beginning %s goes with 20 characters after it, and stays with 19", (prefix) => {
+  expect(scrubText(`key ${prefix}${"a".repeat(20)} ok`)).toBe("key [redacted] ok");
+  expect(scrubText(`key ${prefix}${"a".repeat(19)} ok`)).toBe(`key ${prefix}${"a".repeat(19)} ok`);
+});
+
+test("an installation token of the new form goes whole, after its words and before a sentence's full stop", () => {
+  expect(scrubText(`token ${INSTALLATION}. Then`)).toBe("token [redacted]. Then");
+  expect(scrubText(`https://x-access-token:${INSTALLATION}@github.com/o/r`)).toBe("https://x-access-token:[redacted]@github.com/o/r");
+});
+
+test.each(UNSEEN)("%s at every place inside an installation token of the new form: all of it goes, the character too", (_, c) => {
+  for (let i = 1; i < INSTALLATION.length; i++) {
+    expect(scrubText(`token ${INSTALLATION.slice(0, i)}${c}${INSTALLATION.slice(i)} ok`), `at ${i}`).toBe("token [redacted] ok");
+  }
+});
+
+test.each([
+  ["a name with dots", "document.documentElement.scrollWidth"],
+  ["a prefix with too little after it", "ghs_token, github_pat_ and sk-ant-api"],
+  ["a prefix inside a word", "mask-ant-colony-simulation-parameters and precog_model_with_a_long_enough_suffix"],
+  ["emoji", "\u{2764}\u{FE0F} \u{1F44D}\u{1F3FD} \u{1F469}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308} \u{3164}"],
+  ["colours", "\x1b[1;31mred\x1b[0m \x1b[mplain\x1b[38;5;196m done\x1b[0m"],
+  ["a colour after x-access-token:", "x-access-token:\x1b[0m done"],
+])("a text with %s comes back the same", (_, text) => {
+  expect(scrubText(text)).toBe(text);
+});
+
+// A terminal's sequence cut short before its letter: the credential's first character would else end it.
+const CUT_SHORT = ["\x1b[", "\x1b[1", "\x1b[1;31", "\x1b[38;5;196"];
+const JWT_ALONE = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvd25lciJ9.c2lnbmF0dXJlLXBhcnQ";
+const AFTER_CUT: readonly (readonly [kind: string, text: string, cleaned: string])[] = [
+  ["a private key", KEY_LINES.join("\n"), "[redacted]"],
+  ...PREFIXES.map((p) => [`a token beginning ${p}`, `${p}${PARTS.join(".")}`, "[redacted]"] as const),
+  ["an installation token", INSTALLATION, "[redacted]"],
+  ["a bearer value", `Bearer ${BEARER_VALUE}`, "Bearer [redacted]"],
+  ["a basic value", `Basic ${BASIC_VALUE}`, "Basic [redacted]"],
+  ["an access token", "x-access-token:madeUpAccess0Value", "x-access-token:[redacted]"],
+  ["a JWT", JWT_ALONE, "[redacted]"],
+];
+
+test.each(AFTER_CUT)("%s right after a colour cut short goes, and the colour stays", (_, text, cleaned) => {
+  for (const colour of CUT_SHORT) {
+    expect(scrubText(`log ${colour}${text}`), JSON.stringify(colour)).toBe(`log ${colour}${cleaned}`);
+    expect(scrubText(`log ${colour}${text} ok`), JSON.stringify(colour)).toBe(`log ${colour}${cleaned} ok`);
+  }
+});
+
+test.each([
+  ["before Bearer", `\x1b[31mBearer ${BEARER_VALUE}`, "\x1b[31mBearer [redacted]"],
+  ["after Bearer", `Bearer \x1b[33m${BEARER_VALUE}\x1b[0m`, "Bearer \x1b[33m[redacted]\x1b[0m"],
+  ["before Basic", `\x1b[32mBasic ${BASIC_VALUE}`, "\x1b[32mBasic [redacted]"],
+  ["before a token", `\x1b[1m${TOKEN}\x1b[0m`, "\x1b[1m[redacted]\x1b[0m"],
+  ["before a JWT", `\x1b[1m${JWT_ALONE}`, "\x1b[1m[redacted]"],
+  ["before an address", `\x1b[1m${ADDRESS}`, "\x1b[1m[redacted]"],
+  ["before a private key", `\x1b[1m${KEY_LINES.join("\n")}`, "\x1b[1m[redacted]"],
+])("a whole colour %s keeps its letter", (_, text, cleaned) => {
+  expect(scrubText(`log ${text}`)).toBe(`log ${cleaned}`);
+});
+
+// Both sizes run on the same machine at the same moment. In proportion the ratio is about 550, by the square 65,536.
+test("the reading of a terminal's sequences takes time in proportion to the length", () => {
+  const filled = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const best = (s: string) => {
+    let min = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now();
+      scrubText(s);
+      min = Math.min(min, performance.now() - start);
+    }
+    return min;
+  };
+  const units = ["\x1b[", "\x1b[1", "\x1b[1;31m", `\x1b[${TOKEN} `, `\x1b[1Bearer ${BEARER_VALUE} `, `\x1b[1Basic ${BASIC_VALUE} `,
+    "\x1b[-----BEGIN PRIVATE KEY-----", "\x1b[eyJ.", "\x1b[eyJ-", "\x1b[1x-access-token:", "\x1b[1x-access-token:a ", "\x1b[ghp_", "\x1b[ghp_.",
+    "\x1b[1Bearer ", "\x1b[1mBearer ", `\x1b[${JWT_ALONE} `];
+  for (const unit of units) {
+    const small = best(filled(unit, 4_000));
+    expect(best(filled(unit, 1_024_000)), JSON.stringify(unit)).toBeLessThanOrEqual(10_000 * small);
+  }
+}, 60_000);

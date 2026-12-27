@@ -17,8 +17,9 @@ import { logError, shown } from "./log.ts";
 import { DISGUISED, TOKEN, UNSEEN, type Disguised } from "./test/disguised.ts";
 import { World } from "./test/world.ts";
 
-// What nobody sees, dropped: a terminal's sequence whole, every control, format, surrogate and separator character.
-const seen = (s: string): string => s.replace(/\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, "");
+// What nobody sees, dropped: a terminal's sequence whole, every control, format, default-ignorable, surrogate and
+// separator character.
+const seen = (s: string): string => s.replace(/\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}\p{DI}\u2028\u2029]/gu, "");
 
 // Planted between words no credential pattern takes in: no space, so it also fits a reason's `<path>`.
 const planted = (d: Disguised): string => `before/${d.text}/after`;
@@ -164,24 +165,28 @@ describe("shown", () => {
 
 // The files of server/ that touch a note or a finding, not its tests, the simulation or the test helpers, and what each
 // does with them. A new file that does fails here, and gets a row once what it shows of them goes through `shown`. The
-// guard sees `.note`, `.findings` and `$.result.note` read in code; it cannot see one read under another name
-// (`{ note }`, `r[key]`), nor a new use in a file that is listed: that is for its review.
+// guard sees `.note`, `.findings`, `$.result.note` and `{ note }` in code; it cannot see one read under another name
+// (`r[key]`), nor a new use in a file that is listed: that is for its review.
 const TOUCHES: Readonly<Record<string, string>> = {
   "day.ts": "reads a failed job's note through parseNote (diagnose.ts), which shows its reason",
   "diagnose.ts": "a failed attempt's reason and duration: shown, one line",
   "do.ts": "reads a runner's account note for faults.ts, which bounds it with boundAccountNote",
   "door-api.ts": "takes an outside seat's findings and records them; shows none",
+  "faults.ts": "bounds a runner's account note with boundAccountNote for its fault's detail",
   "github/alerts.ts": "an account's note through boundAccountNote, the attempts through diagnose.ts; posted through scrubJson",
   "github/calls.ts": "posts a review's findings on GitHub through scrubJson (github/auth.ts)",
   "history.ts": "the doctor's history: notes, findings and paths shown",
+  "import.ts": "a restored factory's own halt note, made here from the import; none of an agent's",
+  "outside.ts": "copies outside seats' findings, path, line and text, into the owner's page (GET /day)",
   "owner.ts": "the owner's own halt note, and a failed job's note handed to day.ts",
   "runner-api.ts": "counts a review's findings; shows none",
   "store.ts": "hands a seat's findings to github/calls.ts",
 };
 const SERVER = new URL("./", import.meta.url);
-const TOUCH = /[.$]\s*(?:note|findings)\b|\[\s*["'](?:note|findings)["']\s*\]/;
-// A pattern that names a control character other than a tab, a newline or a carriage return, or a class of them.
-const CONTROL = /\\x[01][0-9a-f]|\\x7f|\\x85|\\u00[01][0-9a-f]|\\u\{0*[01]?[0-9a-f]\}|\\[pP]\{C[cfs]?\}/i;
+const TOUCH = /[.$]\s*(?:note|findings)\b|\[\s*["'](?:note|findings)["']\s*\]|[{,]\s*(?:note|findings)\s*[,}]/;
+// A pattern that names a control character other than a tab, a newline or a carriage return, or a class of them, or a
+// zero-width character by its number.
+const CONTROL = /\\x[01][0-9a-f]|\\x7f|\\x85|\\u00[01][0-9a-f]|\\u\{0*[01]?[0-9a-f]\}|\\[pP]\{C[cfs]?\}|\\u\{?0*(?:200[b-f]|206[0-9a-f]|feff)\}?/i;
 const code = (line: string): string => (/^\s*(?:\/\/|\*|\/\*)/.test(line) ? "" : line.replace(/(?:^|\s)\/\/.*$/, ""));
 
 function serverFiles(): string[] {
@@ -201,4 +206,9 @@ test("only log.ts has a pattern for control characters", () => {
   expect(serverFiles().filter((f) => lines(f).some((l) => CONTROL.test(l)))).toEqual(["log.ts"]);
   expect(CONTROL.test(String.raw`s.replace(/[\x00-\x1f]/g, "")`)).toBe(true);
   expect(TOUCH.test("const n = r.note;")).toBe(true);
+  expect(TOUCH.test("const { note } = r;")).toBe(true);
+  expect(TOUCH.test("const { verdict, findings } = r;")).toBe(true);
+  expect(TOUCH.test("return { seq, note };")).toBe(true);
+  expect(CONTROL.test(String.raw`s.replace(/[\u200b-\u200f]/g, "")`)).toBe(true);
+  expect(CONTROL.test(String.raw`s.replace(/\u{FEFF}/gu, "")`)).toBe(true);
 });

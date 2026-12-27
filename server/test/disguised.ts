@@ -2,6 +2,8 @@
 // credentials disguised by them, for what server/log.ts scrubText must still find. Nothing here is made at run time.
 
 export const TOKEN = "ghs_MadeUp0Token1For2Tests3Only4Abcdef";
+// An installation token of GitHub's new form: `ghs_`, the app's id, `_`, and a JWT of three parts joined by dots.
+export const INSTALLATION = "ghs_123456_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTYiLCJleHAiOjF9.MadeUp-Sig_0For1Tests";
 export const BEARER_VALUE = "madeUpBearer0Value1234";
 export const BASIC_VALUE = "dXNlcjpwYXNzd29yZA==";
 export const ADDRESS = "owner.person@example.org";
@@ -33,6 +35,9 @@ export const UNSEEN: readonly (readonly [name: string, char: string])[] = [
   ["a line separator", "\u{2028}"],
   ["a paragraph separator", "\u{2029}"],
   ["a lone surrogate", "\u{D83D}"],
+  ["an emoji's variation selector", "\u{FE0F}"],
+  ["a combining grapheme joiner", "\u{34F}"],
+  ["a Hangul filler", "\u{3164}"],
 ];
 
 export interface Disguised {
@@ -60,5 +65,17 @@ export const DISGUISED: readonly Disguised[] = [
     text: "owner.per\u{AD}son@exam\u{AD}ple.org",
     secrets: ["owner.per", "son@exam", "ple.org"],
     cleaned: "[redacted]",
+  },
+  {
+    kind: "installation token of the new form",
+    text: INSTALLATION,
+    secrets: ["ghs_123456_eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiIxMjM0NTYiLCJleHAiOjF9", "MadeUp-Sig_0For1Tests"],
+    cleaned: "[redacted]",
+  },
+  {
+    kind: "token after a colour cut short",
+    text: "\x1b[31ghs_MadeUp0Token1For2Tests3Only4Abcdef",
+    secrets: ["hs_MadeUp0Token1For2Tests3Only4Abcdef"],
+    cleaned: "\x1b[31[redacted]",
   },
 ];
