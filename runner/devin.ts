@@ -12,7 +12,7 @@
 //
 // failed_step: `clone` is anything before the session, `account` a session
 // Devin's account cannot run (the API refuses the key, or the session errs or
-// is suspended for usage or credits), `model` the session and what it pushed,
+// is suspended for usage or credits) or a build's session it cannot end, `model` the session and what it pushed,
 // `workflow` a change under .github/workflows/, `push` the hand-in.
 
 import { execFile } from "node:child_process";
@@ -358,7 +358,18 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
   let sessionId: string | null = null;
   let createTried = false;
   let ended = false;
+  let endTried = false;
   let scratchMade = false;
+  // A build's session is ended before what he pushed is looked at, or the build is
+  // the account's failure: nothing is handed in while he can still push.
+  const endBuild = async (): Promise<void> => {
+    if (review || sessionId === null || ended || endTried) return;
+    endTried = true;
+    at.step = "account"; // if the job's limit comes first
+    const e = await endSession(d, sessionId, say, true);
+    if (e !== null) throw new Failed("account", { caught: e });
+    ended = true;
+  };
   try {
     await mkdir(d.workDir, { recursive: true });
     const start = review || inputs.pr_number !== null ? need(g.head_at_lease, "head_at_lease") : g.main_sha;
@@ -412,7 +423,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     at.note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
     if (lines !== null) {
       // A session still alive could push after the look at the branch: it ends first.
-      if (!ended) ended = await endSession(d, sessionId, say);
+      if (!ended) ended = (await endSession(d, sessionId, say)) === null;
       if (!ended) throw new Failed("model", reason("devin-not-ended"));
       // git matches the end of a name: `x/refs/heads/<branch>` is listed too.
       const ref = `refs/heads/${inputs.branch}`;
@@ -426,6 +437,10 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
       return at.result = { sha: start, ...v, failed_step: null, note: at.note, usage: null, leak: false };
     }
 
+    await endBuild();
+    // The time went to Devin's API, not to his work.
+    if (d.signal.aborted) throw new Failed("clone", { caught: timeOver() });
+    at.step = "model";
     // What he pushed, from GitHub; his answer decides nothing.
     await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
     const head = (await git.run(["rev-parse", `refs/remotes/origin/${scratch}^{commit}`])).trim();
@@ -491,10 +506,19 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
       at.note = await noteOf(d, sessionId, null).catch((n: unknown) => (n instanceof Failed ? ((f = n), null) : null));
       if (lost.aborted) throw new LeaseLost();
     }
+    if (!f.leak) {
+      try {
+        await endBuild();
+      } catch (n) {
+        say(`the build had failed: ${stepReason(f.step, f.why, [d.apiKey, ...d.githubTokens()], d.apiKey)}`);
+        f = n as Failed;
+      }
+      if (lost.aborted) throw new LeaseLost();
+    }
     return at.result = failed(d, f, at.note, say);
   } finally {
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
-    if (sessionId !== null && !ended) await endSession(d, sessionId, say);
+    if (sessionId !== null && !ended && !endTried) await endSession(d, sessionId, say);
     // A create whose outcome is unknown may have made a session: one best-effort
     // sweep of this job's sessions (the adapter's tag and J<id>).
     if (sessionId === null && createTried) {
@@ -581,6 +605,9 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
 
 const CREATE_TRIES = 3;
 const END_TRIES = 5;
+// A build is handed in only once its session is ended: about 4 minutes of tries.
+const BUILD_END_TRIES = 8;
+const BUILD_END_PAUSES_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
 
 // A busy API (429, 5xx) or an answer lost may have created the session. So
 // after any failed create, nothing is created again until a SUCCESSFUL read of
@@ -640,27 +667,31 @@ async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<De
   }
 }
 
-// DELETE until the session is ended. A 409 is tried again; one still not
-// ended is ended by the sweep at the next job or start (endStray). True once ended.
-async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string, say: (l: string) => void): Promise<boolean> {
-  for (let i = 1; i <= END_TRIES; i++) {
+// DELETE until the session is ended. A 409 is tried again; for a build, every
+// error but a refused key (BUILD_END_TRIES, longer pauses). After a failed
+// DELETE, a session that reads as ended is over. One still not ended is ended
+// by the sweep at the next job, start or probe (endStray). Null once ended, else the error.
+async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string, say: (l: string) => void, build = false): Promise<unknown> {
+  const tries = build ? BUILD_END_TRIES : END_TRIES;
+  for (let i = 1; ; i++) {
     try {
       await d.devin.end(id);
       say(`ended Devin session ${id}`);
-      return true;
+      return null;
     } catch (e) {
-      if (!(e instanceof DevinApiError && e.status === 409) || i === END_TRIES) {
-        say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
-        return false;
-      }
-      if ((await d.devin.get(id).catch(() => null))?.status === "exit") {
+      if (ENDED.has((await d.devin.get(id).catch(() => null))?.status ?? "")) {
         say(`ended Devin session ${id}`);
-        return true;
+        return null;
       }
-      await sleep(Math.min(d.pollMs ?? POLL_MS, 5_000), new AbortController().signal);
+      const again = build ? !(e instanceof DevinApiError && REFUSED.has(e.status)) : e instanceof DevinApiError && e.status === 409;
+      if (!again || i >= tries) {
+        say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
+        return e;
+      }
+      const pause = build ? BUILD_END_PAUSES_MS[Math.min(i, BUILD_END_PAUSES_MS.length) - 1]! : 5_000;
+      await sleep(Math.min(pause, d.pollMs ?? (build ? pause : POLL_MS)), new AbortController().signal);
     }
   }
-  return false;
 }
 
 // ---------------------------------------------------------------- the account's quota
