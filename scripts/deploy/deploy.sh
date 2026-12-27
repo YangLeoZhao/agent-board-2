@@ -11,6 +11,7 @@
 #   scripts/deploy/deploy.sh webhook-secret  makes the webhook secret and stores it (free)
 #   scripts/deploy/deploy.sh deploy          deploys the factory Worker
 #   scripts/deploy/deploy.sh rollout         full paired rollout (preflight, halt, drain, deploy, runner, verify, resume)
+#   scripts/deploy/deploy.sh rollback [--point <file>] [--install-by-hand]
 #   scripts/deploy/deploy.sh worker-secrets  sets the owner's token hash (the command line's sign-in)
 #   scripts/deploy/deploy.sh access-secrets  sets the three Access settings, once step 1 is done
 #   scripts/deploy/deploy.sh deploy-health   deploys the health Worker, once the factory answers
@@ -807,6 +808,10 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
     elapsed=$(($(date +%s) - rollout_start))
     echo "deploy.sh: rollout complete — commit ${head} (${head:0:7}), migration ${db_migration}, runners: ${runner_summary}, elapsed ${elapsed}s"
     ;;
+  rollback)
+    shift
+    exec node --experimental-strip-types --no-warnings scripts/deploy/rollback.ts "$@"
+    ;;
   deploy-health)
     # You should see "Deployed agent-board-2-health" and its schedule "*/5 * * * *". It needs the
     # factory deployed (its service binding) and answering, or its first run opens "ALERT: factory down".
@@ -861,5 +866,5 @@ Disabling cannot be undone: to bring ${it} back, register it under a new name wi
     echo
     echo "deploy.sh: now $(date +%s)000 ms; open the Access hostname in a private window: Access asks you to sign in, then the status page loads"
     ;;
-  *) sed -n '2,19p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

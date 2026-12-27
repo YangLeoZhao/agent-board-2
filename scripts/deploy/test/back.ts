@@ -1,0 +1,191 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RunnerId } from "../../../core/types.ts";
+import { RECOVERY, type RecoveryStatus } from "../../../server/recovery.ts";
+import { OWNER_TOKEN } from "../../../server/test/access.ts";
+import { Platform } from "../../../server/test/platform.ts";
+import { pointOf, writePoint } from "../point.ts";
+import { serve, type Served } from "./serve.ts";
+
+export const OLD = "a".repeat(40);
+export const NEW = "b".repeat(40);
+export const PHRASE = "go back to commit aaaaaaa";
+export const INSTALL = "scripts/runner-service/install.sh";
+export const WRANGLER = ["--yes", "wrangler@4.116.0", "deploy", "--var", `BUILD_COMMIT:${OLD}`];
+const DEPLOY = new URL("../deploy.sh", import.meta.url).pathname;
+const headers = { authorization: `Bearer ${OWNER_TOKEN}`, "content-type": "application/json" };
+
+interface Command {
+  tool: string;
+  args: string[];
+  cwd: string;
+  failed?: true; // an install that `noInstall` failed
+}
+
+export class Back {
+  readonly dir = mkdtempSync(join(tmpdir(), "rollback-test-"));
+  readonly points = join(this.dir, "points");
+  readonly file = join(this.points, "2026-07-20T00-00-00Z-aaaaaaa.json");
+  readonly platform = new Platform({ commit: OLD });
+  readonly requests: string[] = [];
+  readonly arrivals: Command[][] = [];
+  readonly launchd = join(this.dir, "LaunchDaemons");
+  private readonly log = join(this.dir, "commands");
+  private readonly token = join(this.dir, "owner-token");
+  private readonly stub = join(this.dir, "stub");
+  served?: Served;
+  private key = 0;
+  private seenDeploys = 0;
+  private pendingReads = 0;
+  private commit = OLD;
+  private readonly installed = new Map<string, string>();
+  arrive = true;
+  arrivalDelay = 0;
+  fail = false;
+  missing = false;
+  keep = false; // `git worktree remove` fails
+  noInstall: string | undefined; // the installer's arguments, joined by spaces, that fail
+  after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
+
+  async start(newer = false): Promise<void> {
+    writeFileSync(this.token, OWNER_TOKEN, { mode: 0o600 });
+    mkdirSync(this.launchd);
+    writeFileSync(this.stub, `#!/usr/bin/env node
+const { appendFileSync, mkdirSync, rmSync } = require("node:fs");
+const { basename } = require("node:path");
+const tool = basename(process.argv[1]);
+const args = process.argv.slice(2);
+const failed = tool === "sudo" && args.join(" ") === process.env.BACK_NO_INSTALL;
+appendFileSync(process.env.BACK_LOG, JSON.stringify({ tool, args, cwd: process.cwd(), ...(failed ? { failed } : {}) }) + "\\n");
+if (failed) process.exit(1);
+if (tool === "git" && args[0] === "cat-file") process.exit(Number(process.env.BACK_MISSING));
+if (tool === "git" && args[0] === "worktree" && args[1] === "add") mkdirSync(args[3]);
+if (tool === "git" && args[0] === "worktree" && args[1] === "remove") {
+  if (process.env.BACK_KEEP === "1") process.exit(1);
+  rmSync(args.at(-1), { recursive: true });
+}
+if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
+`, { mode: 0o700 });
+    for (const name of ["git", "npx", "sudo"]) symlinkSync(this.stub, join(this.dir, name));
+    await this.post("/factory/halt");
+    const point = pointOf(await this.status(), NEW);
+    if (typeof point === "string") throw new Error(point);
+    writePoint(this.file, point);
+    this.deploy(NEW, newer);
+    await this.status();
+    this.served = await serve(this.platform, async (request, answer) => {
+      if (this.commit === OLD && new URL(request.url).pathname === "/factory" && answer.ok) {
+        for (const cmd of this.commands.filter((c) => c.tool === "sudo" && !c.failed)) {
+          const name = this.installed.get(cmd.args.join(" "));
+          if (name !== undefined) this.report(name);
+        }
+      }
+      await this.after?.(request, answer);
+    }, (request) => {
+      this.platform.clock.advance(1);
+      const path = new URL(request.url).pathname;
+      this.requests.push(`${request.method} ${path}`);
+      const commands = this.commands;
+      const deploys = commands.filter((c) => c.tool === "npx").length;
+      if (deploys > this.seenDeploys) {
+        this.seenDeploys = deploys;
+        this.pendingReads = this.arrive && !this.fail ? this.arrivalDelay + 1 : 0;
+      }
+      if ((path === RECOVERY || this.arrivalDelay === 0) && this.pendingReads > 0 && --this.pendingReads === 0) {
+        this.arrivals.push(commands);
+        this.deploy(OLD);
+      }
+    });
+  }
+
+  private deploy(commit: string, newer = false): void {
+    this.commit = commit;
+    this.platform.deploy({ commit, newer });
+  }
+
+  get commands(): Command[] {
+    return existsSync(this.log) ? readFileSync(this.log, "utf8").trimEnd().split("\n").map((s) => JSON.parse(s) as Command) : [];
+  }
+
+  async close(): Promise<void> {
+    await this.served?.close();
+    this.platform.close();
+    rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  async post(path: string, body: unknown = {}, method = "POST"): Promise<void> {
+    const r = await this.platform.fetch(new Request(`http://factory${path}`, {
+      method, headers: { ...headers, "idempotency-key": `back-${++this.key}` }, body: JSON.stringify(body),
+    }));
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+  }
+
+  async status(): Promise<RecoveryStatus> {
+    const response = await this.platform.fetch(new Request(`http://factory${RECOVERY}`, { headers }));
+    if (!response.ok) throw new Error(`GET ${RECOVERY}: ${response.status}`);
+    return await response.json() as RecoveryStatus;
+  }
+
+  report(name: string, commit = OLD): void {
+    const id = this.platform.rows("SELECT id FROM runners WHERE name = ?", name)[0]?.id as RunnerId | undefined;
+    if (id === undefined) throw new Error(`no runner ${name}`);
+    this.platform.clock.advance(1);
+    this.platform.running()!.seen(id, commit);
+  }
+
+  async runner(name: string, options: { flags?: string[]; can?: string[]; disabled?: boolean } = {}): Promise<void> {
+    await this.post("/runners", { name, token_hash: String(this.key + 1).padStart(64, "0"), ...(options.can ? { can: options.can } : {}) });
+    if (options.flags !== undefined) {
+      const [flag, arg] = options.flags;
+      if (flag === undefined) writeFileSync(join(this.launchd, "com.agentboard2.runner.plist"), "");
+      if (flag === "--devin") writeFileSync(join(this.launchd, "com.agentboard2.devin.plist"), "");
+      if (flag === "--name") writeFileSync(join(this.launchd, `com.agentboard2.runner-${arg}.plist`), "");
+      this.installed.set([INSTALL, ...options.flags].join(" "), name);
+    }
+    this.report(name, NEW);
+    if (options.disabled) {
+      const id = this.platform.rows("SELECT id FROM runners WHERE name = ?", name)[0]!.id;
+      await this.post(`/runners/${id}`, {}, "DELETE");
+    }
+  }
+
+  async run({ args = [], terminal = false, input = PHRASE }: {
+    args?: string[]; terminal?: boolean; input?: string | null;
+  } = {}): Promise<{ status: number | null; out: string; err: string }> {
+    const argv = ["bash", DEPLOY, "rollback", ...args];
+    const [command, commandArgs] = terminal
+      ? ["script", ["-qefc", `exec ${argv.map((s) => "'" + s.replaceAll("'", "'\\''") + "'").join(" ")}`, "/dev/null"]] as const
+      : [argv[0]!, argv.slice(1)] as const;
+    const child = spawn(command, commandArgs, {
+      env: {
+        ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
+        BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
+        FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
+        DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
+        ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,
+      },
+      timeout: 5_000,
+    });
+    let out = "", err = "", sent = false;
+    child.stdout.on("data", (d) => {
+      out += String(d);
+      if (terminal && !sent && out.includes("to confirm:")) {
+        sent = true;
+        child.stdin.write(`${input ?? ""}\n`);
+      }
+    });
+    child.stderr.on("data", (d) => { err += String(d); });
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    });
+    if (!terminal) child.stdin.end(input === null ? undefined : `${input}\n`);
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    return { status, out: out.replaceAll("\r\n", "\n"), err };
+  }
+}
