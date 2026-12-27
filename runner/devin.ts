@@ -279,6 +279,8 @@ export interface DevinJobDeps {
   quota: Quota;
   signal: AbortSignal;
   log: (line: string) => void;
+  // A build's leak whose session may still be alive: the adapter is limited, and the probe's sweep ends it.
+  unended: () => void;
   pollMs?: number;
   startMs?: number;
   endMs?: number;
@@ -324,18 +326,30 @@ export async function runDevinJob(d: DevinJobDeps): Promise<BuildResult | Review
   const { grant: g } = d;
   const secrets = () => [d.apiKey, ...d.githubTokens()];
   const say = (l: string) => d.log(scrubSecrets(`runner: J${g.job}: ${l}`, secrets()));
-  const at: At = { step: "clone", note: null, result: null };
+  const at: At = { step: "clone", note: null, result: null, ended: false, search: null };
   const limit = g.inputs.limits.wall_s * 1000 + (d.endMs ?? END_MS);
-  const r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (signal) => steps({ ...d, signal, lost: d.signal, startedAt, at }, say));
-  if (r !== null) return r;
-  if (d.signal.aborted) throw new LeaseLost();
-  return at.result ?? failed(d, new Failed(at.step, { caught: timeOver() }), at.note, say);
+  let r = await within(limit, d.teardownMs ?? JOB_TEARDOWN_MS, d.signal, say, (signal) => steps({ ...d, signal, lost: d.signal, startedAt, at }, say));
+  if (r === null) {
+    if (d.signal.aborted) throw new LeaseLost();
+    r = at.result;
+  }
+  if (r === null) {
+    // What he pushed was not looked at in time: it is searched before the job is given up.
+    const search = at.search;
+    at.search = null;
+    r = failed(d, search !== null && (await search()) ? leaked() : new Failed(at.step, { caught: timeOver() }), at.note, say);
+  }
+  if (g.kind === "build" && r.leak && !at.ended) d.unended();
+  return r;
 }
 
 interface At {
   step: BuildFailedStep;
   note: string | null;
   result: BuildResult | ReviewResult | null;
+  ended: boolean; // the session is known to be ended
+  // The search of what a build pushed, for a build given up before it was looked at: set in endBuild, run once at most.
+  search: (() => Promise<boolean>) | null;
 }
 
 interface Run extends DevinJobDeps {
@@ -361,22 +375,24 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
   const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: d.signal, timeoutMs: GIT_TIMEOUT_MS });
   let sessionId: string | null = null;
   let createTried = false;
-  let ended = false;
   let endTried = false;
   let scratchMade = false;
   // A build's session is ended before what he pushed is looked at, or the build is
   // the account's failure: nothing is handed in while he can still push.
   const endBuild = async (): Promise<void> => {
-    if (review || sessionId === null || ended || endTried) return;
+    if (review || sessionId === null || endTried) return;
     endTried = true;
+    at.search = () => holdsKey(d, clone, scratch, start, say);
+    if (at.ended) return;
     at.step = "account"; // if the job's limit comes first
-    const e = await endSession(d, sessionId, say, true);
+    const e = await endSession(d, sessionId, say, d.signal);
     if (e !== null) throw new Failed("account", { caught: e });
-    ended = true;
+    at.ended = true;
   };
+  let start = "";
   try {
     await mkdir(d.workDir, { recursive: true });
-    const start = review || inputs.pr_number !== null ? need(g.head_at_lease, "head_at_lease") : g.main_sha;
+    start = review || inputs.pr_number !== null ? need(g.head_at_lease, "head_at_lease") : g.main_sha;
     const main = !review && inputs.context.cause === "conflict" ? inputs.context.main_sha : null;
     await git.clone();
     const change = review ? await reviewDiff(git, g.main_sha, start) : null;
@@ -422,13 +438,13 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
           throw new Failed("push", { caught: e });
         })).split("\t")[0]!.trim() !== start;
     const done = await wait(d, sessionId, say, pushed, review ? "verdict" : "outcome", limit);
-    ended = done.status === "exit";
+    at.ended = done.status === "exit";
     const said = done.structured_output?.["note"];
     at.note = await noteOf(d, sessionId, typeof said === "string" ? said : null);
     if (lines !== null) {
       // A session still alive could push after the look at the branch: it ends first.
-      if (!ended) ended = (await endSession(d, sessionId, say)) === null;
-      if (!ended) throw new Failed("model", reason("devin-not-ended"));
+      if (!at.ended) at.ended = (await endSession(d, sessionId, say)) === null;
+      if (!at.ended) throw new Failed("model", reason("devin-not-ended"));
       // git matches the end of a name: `x/refs/heads/<branch>` is listed too.
       const ref = `refs/heads/${inputs.branch}`;
       const now = (await git.run(["ls-remote", "origin", ref])).split("\n").find((l) => l.split("\t")[1] === ref)?.split("\t")[0];
@@ -448,6 +464,7 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     // What he pushed, from GitHub; his answer decides nothing.
     await git.run(["fetch", "-q", "origin", `+refs/heads/${scratch}:refs/remotes/origin/${scratch}`]);
     const head = (await git.run(["rev-parse", `refs/remotes/origin/${scratch}^{commit}`])).trim();
+    at.search = null; // what he pushed is looked at here
     if (head === start) return at.result = result(inputs, null, null, at.note);
     if (!(await isAncestor(git, start, head))) throw new Failed("model", reason("history-rewritten"));
     if (main !== null && !(await isAncestor(git, main, head))) throw new Failed("model", reason("main-not-merged"));
@@ -458,7 +475,6 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
     // in a commit made here: none of his commits, blobs or parents is pushed.
     const base = await baseTree(git, start, main);
     const entries = await diffRaw(git, base.tree, head);
-    const leaked = () => new Failed("model", reason("token"), null, true);
     if (entries.some((e) => holdsToken(e.path, d.apiKey))) throw leaked();
     // A key inside a file about to be refused is still a leak, and said so.
     for (const e of entries) {
@@ -518,11 +534,16 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
         f = n as Failed;
       }
       if (lost.aborted) throw new LeaseLost();
+      // Given up before what he pushed was looked at: a key in it is still a leak.
+      const search = at.search;
+      at.search = null;
+      if (search !== null && (await search())) f = leaked();
+      if (lost.aborted) throw new LeaseLost();
     }
     return at.result = failed(d, f, at.note, say);
   } finally {
     // Not on the job's signal: a lost lease or a stop is exactly when these must run.
-    if (sessionId !== null && !ended && !endTried) await endSession(d, sessionId, say);
+    if (sessionId !== null && !at.ended && !endTried) at.ended = (await endSession(d, sessionId, say)) === null;
     // A create whose outcome is unknown may have made a session: one best-effort
     // sweep of this job's sessions (the adapter's tag and J<id>).
     if (sessionId === null && createTried) {
@@ -535,6 +556,38 @@ async function steps(d: Run, say: (l: string) => void): Promise<BuildResult | Re
       await cleanup.run(["push", "-q", "origin", `:refs/heads/${scratch}`]).catch((e: unknown) => say(`could not delete ${scratch}: ${reasonOf(e)}`));
     }
     await rm(d.workDir, { recursive: true, force: true });
+  }
+}
+
+const leaked = () => new Failed("model", reason("token"), null, true);
+
+// The search for the key in what a build pushed, made when the build is given up
+// before it was looked at: each path and each file that differs from the start,
+// submodules aside. On its own limit, not the job's signal, which may have fired.
+// What cannot be searched is said in the log, and is no leak.
+const SEARCH_MS = 20_000;
+const SEARCH_MAX_BYTES = 16 << 20;
+
+async function holdsKey(d: Run, clone: string, scratch: string, start: string, say: (l: string) => void): Promise<boolean> {
+  const git = new Git(clone, { url: d.gitUrl, token: d.githubToken, signal: AbortSignal.timeout(SEARCH_MS), timeoutMs: SEARCH_MS });
+  try {
+    const ref = `refs/factory-search/${scratch}`;
+    await git.run(["fetch", "-q", "--no-write-fetch-head", "origin", `+refs/heads/${scratch}:${ref}`]);
+    const head = (await git.run(["rev-parse", `${ref}^{commit}`])).trim();
+    const entries = await diffRaw(git, start, head);
+    if (entries.some((e) => holdsToken(e.path, d.apiKey))) return true;
+    const files = entries.filter((e) => e.status !== "D" && e.newMode !== GITLINK);
+    const sizes = await blobSizes(git, files);
+    let big = 0;
+    for (const e of files) {
+      if (sizes.get(e.newSha)! > SEARCH_MAX_BYTES) big++;
+      else if (holdsToken(await git.run(["cat-file", "blob", e.newSha]), d.apiKey)) return true;
+    }
+    if (big > 0) say(`${big} files above 16 MB in what the build pushed were not searched for the API key`);
+    return false;
+  } catch (e) {
+    say(`what the build pushed could not be searched for the API key: ${reasonOf(e)}`);
+    return false;
   }
 }
 
@@ -673,11 +726,13 @@ async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<De
 
 // DELETE until the session is ended. A 409 is tried again; for a build, every
 // error but a refused key (BUILD_END_TRIES, longer pauses). After a failed
-// DELETE, a session that reads as ended is over. One still not ended is ended
-// by the sweep at the next job, start or probe (endStray). Null once ended, else the error.
-async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string, say: (l: string) => void, build = false): Promise<unknown> {
+// DELETE, a session that reads as ended is over. `build` is the build's signal:
+// once it has fired, the pause ends and the try after it is the last. One still
+// not ended is ended by the sweep at the next job, start or probe (endStray). Null once ended, else the error.
+async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string, say: (l: string) => void, build: AbortSignal | null = null): Promise<unknown> {
   const tries = build ? BUILD_END_TRIES : END_TRIES;
   for (let i = 1; ; i++) {
+    const last = i >= tries || build?.aborted === true;
     try {
       await d.devin.end(id);
       say(`ended Devin session ${id}`);
@@ -688,12 +743,12 @@ async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string,
         return null;
       }
       const again = build ? !(e instanceof DevinApiError && REFUSED.has(e.status)) : e instanceof DevinApiError && e.status === 409;
-      if (!again || i >= tries) {
+      if (!again || last) {
         say(`could not end Devin session ${id}: ${reasonOf(e)}; the sweep at the next job or start ends it`);
         return e;
       }
       const pause = build ? BUILD_END_PAUSES_MS[Math.min(i, BUILD_END_PAUSES_MS.length) - 1]! : 5_000;
-      await sleep(Math.min(pause, d.pollMs ?? (build ? pause : POLL_MS)), new AbortController().signal);
+      await sleep(Math.min(pause, d.pollMs ?? (build ? pause : POLL_MS)), build ?? new AbortController().signal);
     }
   }
 }

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { Config } from "../core/types.ts";
 import { DevinApi, type DevinJobDeps, Quota, runDevinJob } from "./devin.ts";
+import { LEAK_NOTE } from "./account.ts";
 import { LeaseLost } from "./job.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { BRANCH } from "./test/helpers.ts";
@@ -14,6 +15,7 @@ const T = 10_000;
 const NOTE = "Added src/b.ts.";
 const WORKING: Step[] = [{ detail: "working" }];
 const FINISHED: Step[] = [{ detail: "finished", push: { "src/b.ts": "new\n" }, output: { outcome: "pushed", note: NOTE } }];
+const KEYED = (): Step[] => [{ detail: "finished", push: { "src/b.ts": `const k = "${KEY}";\n` }, output: { outcome: "pushed", note: NOTE } }];
 
 const never = () => new Promise<never>(() => {});
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -24,6 +26,7 @@ async function stand(plan: Step[], wall_s: number, over: Partial<DevinJobDeps> =
   await fake.serve();
   fake.plan = plan;
   const devin = new DevinApi(fake.url, ORG, KEY);
+  const unended: true[] = [];
   const grant = w.grant("build", {}, { wall_s });
   const config = JSON.parse(readFileSync(join(w.factory, "factory.config.json"), "utf8")) as Config;
   const d: DevinJobDeps = {
@@ -31,9 +34,9 @@ async function stand(plan: Step[], wall_s: number, over: Partial<DevinJobDeps> =
     workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${grant.inputs.repo}.git`,
     githubToken: () => w.githubToken, githubTokens: () => [w.githubToken],
     pulls: { findOrOpen: () => Promise.resolve(57) }, quota: new Quota(), signal: new AbortController().signal,
-    log: (line) => void w.log.push(line), pollMs: 20, ...TIMES, ...over,
+    log: (line) => void w.log.push(line), unended: () => void unended.push(true), pollMs: 20, ...TIMES, ...over,
   };
-  return { w, fake, devin, d };
+  return { w, fake, devin, d, unended };
 }
 
 async function timedJob(d: DevinJobDeps) {
@@ -168,5 +171,70 @@ describe("the Devin job's own limit", () => {
     };
     await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
     expect(fake.deleted).toEqual(["devin-1"]);
+  }, T);
+
+  test("the key in what he pushed, the session ended never: a leak, in time, the adapter limited", async () => {
+    const { w, devin, d, unended } = await stand(KEYED(), 1);
+    devin.end = never;
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(w.head(BRANCH)).toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(unended).toEqual([true]);
+  }, T);
+
+  test("the key in what he pushed, the session ended only after the job's limit: a leak, in time, not limited", async () => {
+    const { w, fake, devin, d, unended } = await stand(KEYED(), 1, { teardownMs: 2_000 });
+    const limit = d.grant.inputs.limits.wall_s * 1000 + d.endMs!;
+    const end = devin.end.bind(devin);
+    let t0 = 0;
+    devin.end = async (id) => {
+      await wait(t0 + limit + 300 - performance.now());
+      return end(id);
+    };
+    t0 = performance.now();
+    const { r, ms } = await timedJob(d);
+    expect(ms).toBeLessThan(bound(d));
+    expect(w.head(BRANCH)).toBeNull();
+    expect(r).toMatchObject({ pushed: null, failed_step: "model", note: LEAK_NOTE, leak: true });
+    expect(fake.deleted).toEqual(["devin-1"]);
+    expect(unended).toEqual([]);
+  }, T);
+
+  test("a stop in the first pause between a build's DELETEs: the end is asked once more, and the job is over long before that pause would have been", async () => {
+    const stop = new AbortController();
+    const { w, fake, devin, d } = await stand(FINISHED, 60, { signal: stop.signal });
+    delete d.pollMs;
+    fake.deleteFails = Array.from({ length: 9 }, () => 500);
+    const end = devin.end.bind(devin);
+    devin.end = (id) => end(id).finally(() => void setTimeout(() => stop.abort(), 100));
+    const t0 = performance.now();
+    await expect(runDevinJob(d)).rejects.toBeInstanceOf(LeaseLost);
+    expect(performance.now() - t0).toBeLessThan(3_000);
+    expect(fake.deleteFails).toHaveLength(7); // two DELETEs
+    expect(w.head(BRANCH)).toBeNull();
+  }, T);
+
+  test("the session's end is asked eight times, with pauses of 5, 10, 20, 40, 60, 60 and 60 s", async () => {
+    const { w, fake, d } = await stand(FINISHED, 60);
+    delete d.pollMs;
+    fake.deleteFails = Array.from({ length: 9 }, () => 500);
+    const PAUSES = new Set([5_000, 10_000, 20_000, 40_000, 60_000]);
+    const pauses: number[] = [];
+    const real = globalThis.setTimeout;
+    // The pauses fire at once: no test waits for minutes.
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms !== undefined && PAUSES.has(ms) && fake.deleteFails.length > 1) {
+        pauses.push(ms);
+        return real(fn, 0);
+      }
+      return real(fn, ms);
+    }) as typeof setTimeout);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const r = await runDevinJob(d);
+    expect(r).toMatchObject({ pushed: null, failed_step: "account", note: `account: Devin DELETE sessions/{id}: 500\n\n${NOTE}` });
+    expect(fake.deleteFails).toHaveLength(1); // eight DELETEs
+    expect(pauses).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+    expect(w.head(BRANCH)).toBeNull();
   }, T);
 });
