@@ -2,6 +2,8 @@
 // of Devin's API (test/fake-devin.ts). Devin's pushes are made by the fake.
 import type { ExecFileOptions } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -12,6 +14,7 @@ import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
 import { adapterTag, askQuota, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, QUOTA_ASK_MS, QUOTA_PROMPT, QUOTA_WAIT_MS, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
+import { stalling } from "./test/stalling.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 import { parseNote } from "../server/diagnose.ts";
 import { WORKFLOW_NOTE_DEVIN } from "./devin.ts";
@@ -384,6 +387,25 @@ test("the sweep says so when the session list is cut short at the page limit, an
   s.devin.listPages = 11;
   await endStray(api, push, TAG);
   expect(log).toEqual(["runner: Devin: the session list is cut short after 10 pages; later sessions were not looked at"]);
+});
+
+// On Node 22, redirect "error" lost the limit's signal to the collector, and a half answer hung for ever (T374).
+test.each(["never", "half"] as const)("a read and an end of a session end at its time limit, against a server whose answer stalls: %s", async (how) => {
+  const api = new DevinApi(await stalling(how), ORG, KEY, 1_000);
+  await expect(api.get("devin-1")).rejects.toThrow(/timeout/);
+  await expect(api.end("devin-1")).rejects.toThrow(/timeout/);
+});
+
+test("a call to Devin follows no redirect: an end answered 307 is refused, and the key goes nowhere else", async () => {
+  const reached: string[] = [];
+  const elsewhere = createServer((req, res) => (reached.push(req.url!), res.writeHead(200).end("{}")));
+  await new Promise<void>((r) => elsewhere.listen(0, "127.0.0.1", r));
+  const http = createServer((req, res) => res.writeHead(307, { location: `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}${req.url}` }).end());
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void [http, elsewhere].map((s) => (s.closeAllConnections(), s.close())));
+  const api = new DevinApi(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, ORG, KEY);
+  await expect(api.end("devin-1")).rejects.toMatchObject({ message: "Devin DELETE sessions/{id}: 307", status: 307 });
+  expect(reached).toEqual([]);
 });
 
 const withheld: [string, Step, RegExp][] = [
