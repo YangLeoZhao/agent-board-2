@@ -268,6 +268,50 @@ describe("deploy.sh rollback", () => {
     expect(await c.status()).toMatchObject({ commit: NEW, halted: true });
   });
 
+  test.skipIf(process.platform !== "linux")("only the services this Mac has; none, by hand", async () => {
+    const b = await rollout();
+    await b.runner("devin", { flags: ["--devin"] });
+    await b.runner("beta", { flags: ["--name", "beta"] });
+    const r = await b.run({ terminal: true });
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(installs(b)).toEqual([[INSTALL, "--devin"], [INSTALL, "--name", "beta"]]);
+
+    const c = await rollout();
+    await c.runner("mac");
+    const none = await c.run({ terminal: true });
+    expect(none.status, none.out + none.err).toBe(1);
+    expect(none.out).toContain("No runner service is installed on this host.");
+    expect(none.out).toContain(`  sudo ${INSTALL} [--devin | --name N]\n)`);
+    expect(none.out).toContain("timed out");
+    expect(installs(c)).toEqual([]);
+  });
+
+  test("a runner whose config the server refuses does not count", async () => {
+    const b = await rollout();
+    await b.runner("devin", { flags: ["--devin"] });
+    const id = b.platform.rows("SELECT id FROM runners WHERE name = 'devin'")[0]!.id as number;
+    await b.platform.running()!.submit({
+      ts: b.platform.clock.now(), actor: `runner:${id}`, ticket_id: null, dedup: null, kind: "FaultRaised",
+      payload: { class: "config-mismatch", subject: `R${id}`, detail: { runner: id, runner_config_hash: "d".repeat(64), server_config_hash: "e".repeat(64) } },
+    } as never);
+    b.after = (req) => {
+      if (new URL(req.url).pathname === "/factory") b.report("devin");
+    };
+    const refused = await b.run();
+    expect(refused.status, refused.out + refused.err).toBe(1);
+    expect(refused.err).toContain("timed out");
+    expect(refused.err).toContain("devin(config mismatch");
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+
+    const fault = b.platform.rows("SELECT id FROM faults WHERE class = 'config-mismatch' AND resolved_seq IS NULL")[0]!.id as number;
+    await b.platform.running()!.submit({
+      ts: b.platform.clock.now(), actor: `runner:${id}`, ticket_id: null, dedup: null, kind: "FaultResolved", payload: { fault },
+    } as never);
+    const again = await b.run();
+    expect(again.status, again.out + again.err).toBe(0);
+    expect(deploys(b)).toHaveLength(1);
+  });
+
   test("a stranded job", async () => {
     const b = await rollout();
     await b.post("/factory/resume");

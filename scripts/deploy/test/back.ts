@@ -139,6 +139,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     await this.post("/runners", { name, token_hash: String(this.key + 1).padStart(64, "0"), ...(options.can ? { can: options.can } : {}) });
     if (options.flags !== undefined) {
       const [flag, arg] = options.flags;
+      if (flag === undefined) writeFileSync(join(this.launchd, "com.agentboard2.runner.plist"), "");
       if (flag === "--devin") writeFileSync(join(this.launchd, "com.agentboard2.devin.plist"), "");
       if (flag === "--name") writeFileSync(join(this.launchd, `com.agentboard2.runner-${arg}.plist`), "");
       this.installed.set([INSTALL, ...options.flags].join(" "), name);

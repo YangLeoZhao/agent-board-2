@@ -80,7 +80,7 @@ async function request(method: string, path: string, body?: unknown): Promise<un
   return r.body;
 }
 
-type Runner = Pick<RunnerRow, "name" | "enabled" | "version" | "last_seen_at"> & { can?: RunnerRow["can"] };
+type Runner = Pick<RunnerRow, "id" | "name" | "enabled" | "version" | "last_seen_at"> & { can?: RunnerRow["can"] };
 interface Factory {
   commit: string | null;
   factory: Pick<FactoryRow, "config_hash">;
@@ -90,7 +90,7 @@ interface Factory {
 async function factory(): Promise<Factory> {
   const f = await request("GET", "/factory") as Factory | null;
   if (typeof f?.factory?.config_hash !== "string" || !Array.isArray(f.runners)
-    || f.runners.some((r) => typeof r?.enabled !== "boolean" || typeof r.name !== "string")) {
+    || f.runners.some((r) => typeof r?.enabled !== "boolean" || typeof r.name !== "string" || typeof r.id !== "number")) {
     throw new Stop("GET /factory did not say what config and runners it has");
   }
   return f;
@@ -98,6 +98,14 @@ async function factory(): Promise<Factory> {
 
 const takesJobs = (r: Runner): boolean => r.enabled && (r.can ?? ["review"]).some((c) => c === "review" || c.startsWith("build:"));
 const names = (runners: readonly Runner[]): string[] => runners.map((r) => `${r.name}(${r.version ?? "no version"})`);
+
+// The runners whose last poll the server refused (a config or protocol mismatch): their version and time are recorded
+// before the refusal, so only the open `config-mismatch` fault (server/runner-api.ts) says they lease nothing.
+async function refused(): Promise<Set<string>> {
+  const r = await request("GET", "/faults?open=1") as { faults: { class: string; subject: string }[] } | null;
+  if (!Array.isArray(r?.faults)) throw new Stop("GET /faults did not give the open faults");
+  return new Set(r.faults.filter((f) => f.class === "config-mismatch").map((f) => f.subject));
+}
 
 async function stillHalted(): Promise<RecoveryStatus> {
   let s = await status();
@@ -176,7 +184,17 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
       const missing = current.runners.filter((r) => takesJobs(r) &&
         (r.version !== commit || typeof r.last_seen_at !== "number" || r.last_seen_at <= since));
       waiting = names(missing).join(", ");
-      return current.commit === commit && !missing.length ? current : null;
+      if (current.commit !== commit || missing.length) return null;
+      let mismatched: Runner[];
+      try {
+        const subjects = await refused();
+        mismatched = current.runners.filter((r) => takesJobs(r) && subjects.has(`R${r.id}`));
+      } catch (err) {
+        waiting = (err as Error).message;
+        return null;
+      }
+      waiting = mismatched.map((r) => `${r.name}(config mismatch: its runner.json names another config)`).join(", ");
+      return mismatched.length ? null : current;
     });
     if (verified === null) throw new Stop(`timed out waiting for the Worker and fresh runner reports at ${commit} (${waiting || "Worker changed"}); check the Worker and the named runner services`);
     await stranded(verified.factory.config_hash);
@@ -202,7 +220,8 @@ const INSTALL = "scripts/runner-service/install.sh";
 function services(): string[][] {
   const dir = process.env.ROLLOUT_LAUNCHD_DIR || "/Library/LaunchDaemons";
   const devin = process.env.ROLLOUT_DEVIN_PLIST || "/Library/LaunchDaemons/com.agentboard2.devin.plist";
-  const installed: string[][] = [[]];
+  const installed: string[][] = [];
+  if (existsSync(join(dir, "com.agentboard2.runner.plist"))) installed.push([]);
   if (existsSync(devin)) installed.push(["--devin"]);
   if (existsSync(dir)) {
     for (const file of readdirSync(dir).sort()) {
@@ -261,19 +280,19 @@ async function main(args: readonly string[]): Promise<void> {
       },
       async runners(older, behind) {
         const commands = services().map((flags) => ["sudo", INSTALL, ...flags]);
-        if (!manual) {
+        if (!manual && commands.length) {
           for (const [, ...args] of commands) run("sudo", args, worktree(older));
           return;
         }
         console.log([
-          `Runners behind: ${behind.join(", ")}. From a checkout of this repository on the runner Mac, run:`,
+          `Runners behind: ${behind.join(", ")}. ${commands.length ? "" : "No runner service is installed on this host. "}From a checkout of this repository on the runner Mac, run:`,
           '( from=$PWD; dir=$(mktemp -d) &&',
           `  git worktree add --detach "$dir/checkout" ${older} &&`,
           `  trap 'git -C "$from" worktree remove "$dir/checkout" && rmdir "$dir"' EXIT &&`,
           '  cd "$dir/checkout" &&',
-          commands.map((c) => `  ${c.join(" ")}`).join(" &&\n"),
+          (commands.length ? commands : [["sudo", INSTALL, "[--devin | --name N]"]]).map((c) => `  ${c.join(" ")}`).join(" &&\n"),
           ')',
-          "On other runner Macs, use the same older commit and include the install commands for the services there (--devin or --name as applicable).",
+          "On other runner Macs, use the same older commit and include the install commands for the services there: none where com.agentboard2.runner.plist is installed, --devin where com.agentboard2.devin.plist is, --name N where com.agentboard2.runner-N.plist is.",
         ].join("\n"));
       },
     });
