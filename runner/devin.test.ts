@@ -10,7 +10,7 @@ import { LEAK_NOTE } from "./account.ts";
 import { main } from "./devin-main.ts";
 import { Git } from "./git.ts";
 import { DEVIN_LABEL, parseArgs, plist } from "./launchd.ts";
-import { adapterTag, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
+import { adapterTag, askQuota, DevinApi, DevinApiError, endStray, NUDGE, OUTPUT_SCHEMA, promptText, QUOTA_ASK_MS, QUOTA_PROMPT, QUOTA_WAIT_MS, REVIEW_SCHEMA, reviewPromptText } from "./devin.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { FakeOs, git, world, type World } from "./test/world.ts";
 import { parseNote } from "../server/diagnose.ts";
@@ -65,11 +65,11 @@ async function stand(plan: Step[], name = "devin", shared?: World): Promise<Stan
 }
 
 // Runs the adapter until `done` holds (by default, a report), then stops it.
-async function run(s: Stand, done: () => boolean = () => s.w.reports.length > 0): Promise<number> {
+async function run(s: Stand, done: () => boolean = () => s.w.reports.length > 0, quotaMs?: number): Promise<number> {
   const stop = new AbortController();
   onTestFinished(() => stop.abort());
   void until(done, T).finally(() => stop.abort());
-  return main([s.config], new FakeOs(), stop.signal, (l) => s.w.log.push(l), 20);
+  return main([s.config], new FakeOs(), stop.signal, (l) => s.w.log.push(l), 20, quotaMs);
 }
 
 const result = (s: Stand) => s.w.reports.at(-1) as BuildResult;
@@ -1007,4 +1007,192 @@ test("every end the adapter names itself is a reason the server reads: the note'
     expect(reason, name).toBe(note!.split("\n")[0]);
     expect(reason, name).toBe(first);
   }
+});
+
+// ---------------------------------------------------------------- an account with nothing left
+
+const QUOTA_MS = 2_500;
+const PASSED = "runner: the model account passed its probe: no longer limited";
+const LIMITED = "runner: the model account failed its probe: limited";
+const OUT: Step = { status: "suspended", detail: "out_of_credits" };
+const NOTHING_LEFT = ["usage_limit_exceeded", "out_of_credits", "out_of_quota", "no_quota_allocation", "payment_declined", "org_usage_limit_exceeded", "user_usage_limit_exceeded", "total_session_limit_exceeded", "contract_expired"];
+const QUOTA_BODY = {
+  prompt: "Reply with the single word ok. Do nothing else.", title: expect.any(String), tags: ["factory", TAG],
+  devin_mode: "lite", max_acu_limit: 1, memory_enabled: false, structured_output_required: false, resumable: false,
+};
+const asked = (s: Stand) => s.devin.created.filter((c) => c.prompt === QUOTA_PROMPT);
+const count = (s: Stand, line: string) => s.w.log.filter((l) => l === line).length;
+// Limited once, and asking for work again since.
+const backAtWork = (s: Stand) => s.w.limitedFlags.includes(true) && s.w.limitedFlags.at(-1) === false;
+
+test("the quota session: once an hour, its prompt and limits", () => {
+  expect(QUOTA_PROMPT).toBe("Reply with the single word ok. Do nothing else.");
+  expect(QUOTA_ASK_MS).toBe(3_600_000);
+  expect(QUOTA_WAIT_MS).toBe(300_000);
+});
+
+test("out of quota: a session an hour until one finishes, each ended, then no longer limited once and back at work", { timeout: T }, async () => {
+  const s = await stand([OUT]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.asks = [OUT, { status: "suspended", detail: "error" }, { detail: "finished" }];
+  s.w.grant("build", {});
+  await run(s, () => backAtWork(s), QUOTA_MS);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account" });
+  expect(s.devin.created).toHaveLength(4);
+  expect(asked(s)).toEqual([QUOTA_BODY, QUOTA_BODY, QUOTA_BODY]);
+  expect(s.devin.deleted).toEqual(["devin-1", "devin-2", "devin-3", "devin-4"]);
+  expect(s.devin.scratchAtCreate.slice(1)).toEqual([null, null, null]);
+  expect(count(s, LIMITED)).toBe(1);
+  expect(count(s, PASSED)).toBe(1);
+  expect(s.w.log).toContain("runner: Devin: the quota session devin-2 suspended: out_of_credits: still limited");
+  expect(s.w.log).toContain("runner: Devin: the quota session devin-3 suspended: error: still limited");
+  expect(s.w.log).toContain("runner: Devin: the quota session devin-4 came to its end: the account runs sessions again");
+  expect(s.w.log.indexOf("runner: Devin: ended Devin session devin-4")).toBeLessThan(s.w.log.indexOf(PASSED));
+  keyKept(s);
+});
+
+test("out of quota: within the hour no session is made, over four looks at the account", { timeout: T }, async () => {
+  const s = await stand([OUT]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  let listsAtReport = -1;
+  s.w.grant("build", {});
+  await run(s, () => {
+    if (listsAtReport < 0 && s.w.reports.length > 0) listsAtReport = s.devin.lists;
+    return listsAtReport >= 0 && s.devin.lists >= listsAtReport + 4;
+  }, 60_000);
+  expect(result(s)).toMatchObject({ failed_step: "account" });
+  expect(asked(s)).toEqual([]);
+  expect(s.devin.creates).toBe(1);
+  expect(s.w.log).not.toContain(PASSED);
+  expect(s.w.limitedFlags.at(-1)).toBe(true);
+});
+
+test("out of quota, suspended again: the time between two sessions is the whole wait", { timeout: T }, async () => {
+  const s = await stand([OUT]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.asks = [{ status: "suspended", detail: "out_of_quota" }, { detail: "finished" }];
+  s.w.grant("build", {});
+  await run(s, () => s.w.log.includes(PASSED), QUOTA_MS);
+  expect(s.devin.askedAt).toHaveLength(2);
+  expect(s.devin.askedAt[1]! - s.devin.askedAt[0]!).toBeGreaterThanOrEqual(QUOTA_MS - 100);
+  expect(s.devin.deleted).toEqual(["devin-1", "devin-2", "devin-3"]);
+});
+
+test("a suspension error: no quota session, and the list of sessions passes as before; the same after a session ran", { timeout: T }, async () => {
+  const s = await stand([{ status: "suspended", detail: "error" }]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.w.grant("build", {});
+  await run(s, () => s.w.log.includes(PASSED), QUOTA_MS);
+  expect(result(s)).toMatchObject({ failed_step: "account", note: expect.stringMatching(/^account: Devin suspended the session: error/) });
+  expect(asked(s)).toEqual([]);
+
+  const t = await stand([OUT, { status: "suspended", detail: "error" }]);
+  t.w.config((c) => void (c.agent.probe_s = 1));
+  t.w.grant("build", {});
+  let again = false;
+  await run(t, () => {
+    if (!again && t.w.log.includes(PASSED)) {
+      again = true;
+      t.w.grant("build", {});
+    }
+    return count(t, PASSED) === 2;
+  }, QUOTA_MS);
+  expect(t.w.reports.map((r) => r.failed_step)).toEqual(["account", "account"]);
+  expect(asked(t)).toHaveLength(1);
+  expect(t.devin.created).toHaveLength(3);
+  expect(count(t, LIMITED)).toBe(2);
+});
+
+async function quotaStand(step: Step) {
+  const s = await stand([]);
+  s.devin.asks = [step];
+  const log: string[] = [];
+  const d = { devin: new DevinApi(s.devin.url, ORG, KEY), log: (l: string) => void log.push(l), tag: TAG, pollMs: 20, waitMs: 500 };
+  return { s, d, log };
+}
+
+test.each([
+  ["finished", { detail: "finished" }, true],
+  ["waiting_for_user", { detail: "waiting_for_user" }, true],
+  ["waiting_for_approval", { detail: "waiting_for_approval" }, true],
+  ["suspended for inactivity", { status: "suspended", detail: "inactivity" }, true],
+  ["exit", { status: "exit" }, true],
+  ...NOTHING_LEFT.map((detail) => [`suspended for ${detail}`, { status: "suspended", detail }, false] as const),
+  ["suspended for error", { status: "suspended", detail: "error" }, null],
+  ["suspended for user_request", { status: "suspended", detail: "user_request" }, null],
+  ["ended in error", { status: "error", detail: "error" }, null],
+  ["working past the wait", { detail: "working" }, null],
+] as const)("askQuota, %s: %s", { timeout: T }, async (_name, step, answer) => {
+  const { s, d, log } = await quotaStand(step);
+  expect(await askQuota(d, new AbortController().signal)).toBe(answer);
+  expect(s.devin.created).toEqual([QUOTA_BODY]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(log.filter((l) => l.startsWith("runner: Devin: the quota session devin-1 "))).toHaveLength(1);
+});
+
+test.each([
+  ["a create refused (402)", (s: Stand): void => void (s.devin.createFails = [402]), false],
+  ["a create lost (503)", (s: Stand): void => void (s.devin.createFails = [503]), null],
+  ["a session read refused (403)", (s: Stand): void => void (s.devin.glitches = [{ status: 403, body: "{}" }]), false],
+  ["a session gone (404)", (s: Stand): void => void (s.devin.glitches = [{ status: 404, body: "{}" }]), null],
+] as const)("askQuota, %s", { timeout: T }, async (_name, setUp, answer) => {
+  const { s, d, log } = await quotaStand({ detail: "finished" });
+  setUp(s);
+  expect(await askQuota(d, new AbortController().signal)).toBe(answer);
+  expect(s.devin.deleted).toEqual([...s.devin.sessions.keys()]);
+  expect(log.filter((l) => l.startsWith("runner: Devin: the quota session"))).toHaveLength(1);
+});
+
+test("askQuota stopped: null at once, the session ended", { timeout: T }, async () => {
+  const { s, d } = await quotaStand({ detail: "working" });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 200);
+  const t0 = performance.now();
+  expect(await askQuota({ ...d, waitMs: 60_000 }, stop.signal)).toBeNull();
+  expect(performance.now() - t0).toBeLessThan(5_000);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("askQuota stopped before it starts: no session made", { timeout: T }, async () => {
+  const { s, d, log } = await quotaStand({ detail: "finished" });
+  const stop = new AbortController();
+  stop.abort();
+  expect(await askQuota(d, stop.signal)).toBeNull();
+  expect(s.devin.creates).toBe(0);
+  expect(s.devin.deleted).toEqual([]);
+  expect(log.filter((l) => l.startsWith("runner: Devin: the quota session"))).toEqual(["runner: Devin: the quota session stopped: still limited"]);
+});
+
+test("askQuota, a finished session read after the wait: null, the session ended", { timeout: T }, async () => {
+  const { s, d } = await quotaStand({ detail: "finished" });
+  s.devin.slowReads = [800];
+  expect(await askQuota(d, new AbortController().signal)).toBeNull();
+  expect(s.devin.created).toEqual([QUOTA_BODY]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test.each([402, 403])("a job's session refused at its create (%i): limited until a quota session has run, though the sessions are listed", { timeout: T }, async (status) => {
+  const s = await stand([finished()]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.createFails = [status, status];
+  s.w.grant("build", {});
+  await run(s, () => backAtWork(s), QUOTA_MS);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: `account: Devin POST sessions: ${status}` });
+  expect(s.devin.creates).toBe(3);
+  expect(asked(s)).toEqual([QUOTA_BODY]);
+  expect(count(s, LIMITED)).toBe(1);
+  expect(count(s, PASSED)).toBe(1);
+  expect(s.w.log).toContain(`runner: Devin: the quota session create refused (${status}): still limited`);
+});
+
+test("a job's session refused for the key (401): no quota session, and the list of sessions passes as before", { timeout: T }, async () => {
+  const s = await stand([finished()]);
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.createFails = [401];
+  s.w.grant("build", {});
+  await run(s, () => s.w.log.includes(PASSED), QUOTA_MS);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: "account: Devin POST sessions: 401" });
+  expect(s.devin.creates).toBe(1);
+  expect(asked(s)).toEqual([]);
+  expect(count(s, LIMITED)).toBe(1);
 });

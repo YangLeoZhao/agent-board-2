@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import type { Config } from "../core/types.ts";
-import { DevinApi, type DevinJobDeps, runDevinJob } from "./devin.ts";
+import { DevinApi, type DevinJobDeps, Quota, runDevinJob } from "./devin.ts";
 import { LeaseLost } from "./job.ts";
 import { FakeDevin, KEY, ORG, type Step } from "./test/fake-devin.ts";
 import { BRANCH } from "./test/helpers.ts";
@@ -30,7 +30,7 @@ async function stand(plan: Step[], wall_s: number, over: Partial<DevinJobDeps> =
     grant, config, devin, apiKey: KEY, maxAcu: 7, mode: "fusion", modeHard: "ultra", name: "devin",
     workDir: join(w.work, "job"), gitUrl: `${w.gitHttp.url}/${grant.inputs.repo}.git`,
     githubToken: () => w.githubToken, githubTokens: () => [w.githubToken],
-    pulls: { findOrOpen: () => Promise.resolve(57) }, signal: new AbortController().signal,
+    pulls: { findOrOpen: () => Promise.resolve(57) }, quota: new Quota(), signal: new AbortController().signal,
     log: (line) => void w.log.push(line), pollMs: 20, ...TIMES, ...over,
   };
   return { w, fake, devin, d };
