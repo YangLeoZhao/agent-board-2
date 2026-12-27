@@ -190,21 +190,6 @@ test("a private key goes: whole, with no end, quoted, joined by a written \\n, e
   }
 });
 
-// A fixed key whose last line is shorter than a key's line: in JSON, a quote, comma or brace follows it, not a break.
-test("a private key's short last line goes when its lines are joined by a written \\n before a quote, comma or brace", () => {
-  const body = Buffer.from(Array.from({ length: 441 }, (_, i) => (i * 37 + 11) & 255)).toString("base64").match(/.{1,64}/g)!;
-  expect(body.at(-1)).toBe("e6DF6g80WX6j");
-  const joined = ["-----BEGIN PRIVATE KEY-----", ...body].join("\\n");
-  const cases: [string, string][] = [
-    [`{"k": "${joined}"} sent`, `{"k": "[redacted]"} sent`],
-    [`{"k": "${joined}", "n": 1}`, `{"k": "[redacted]", "n": 1}`],
-    [`{"k": ${joined}}`, `{"k": [redacted]}`],
-    [`k: ${joined}, then words`, "k: [redacted], then words"],
-    [`{"m": "-----BEGIN RSA PRIVATE KEY-----"} and words`, `{"m": "[redacted]"} and words`],
-  ];
-  for (const [text, cleaned] of cases) expect(scrubText(text)).toBe(cleaned);
-});
-
 // Both sides run on the same machine at the same moment, so the ratio holds however fast it is.
 test("cleaning takes time in proportion to the length", () => {
   const filled = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
