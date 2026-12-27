@@ -173,6 +173,10 @@ export const EXPORT_REFUSALS = {
     "the old snapshot's chunks, so from then on the copy is the only backup of the old history.",
   CorruptChunk:
     "A chunk in the bucket did not match its name: it was deleted, and the next export, a minute later, writes it again from the database.",
+  BadPlace:
+    "place.json, at the bucket's root, names where the backups go since the database was last put back, and it cannot be read, so no export runs: " +
+    "the root holds the backups from before. Nothing was written or deleted. Write it again as {\"prefix\":\"after-rollback/<time>/\"}, " +
+    "naming the latest place under after-rollback/; delete it only if the database was never put back.",
 } as const;
 
 class ExportRefused extends Error {
@@ -233,27 +237,35 @@ function manifestFault(m: Manifest): string | null {
 // Where `db`'s history exports in the bucket.
 export const historyBucket = (root: ObjectBucket, db: Sql): ObjectBucket => under(root, historyPrefix(db));
 
-// The backup under `prefix` moved to `to` whole, so that the next export starts afresh (server/do.ts goBack: a
-// database put back holds fewer events than its backup, which no export could then extend). Every chunk, 8 at a time,
-// then the manifest as it stands; only then is the old manifest deleted, so a copy cut short, or a listed chunk that
-// cannot be read, leaves the backup where it was. The chunks are not checked: the copy is what the backup was, and a
-// restore checks every hash, so a damaged backup cannot block the way back. False when there is no manifest.
-export async function setAside(bucket: ObjectBucket, prefix: string, to: string): Promise<boolean> {
-  const from = under(bucket, prefix);
-  const manifest = await from.get(MANIFEST_KEY);
-  if (manifest === null) return false;
-  const into = under(bucket, to);
-  const chunks = await from.list(CHUNKS);
-  for (let i = 0; i < chunks.length; i += 8) {
-    await Promise.all(chunks.slice(i, i + 8).map(async (k) => {
-      const body = await from.get(k);
-      if (body === null) throw new Error(`chunk ${k} is listed but could not be read`);
-      await into.put(k, body);
-    }));
+// Where the backups go since the database was last put back (server/do.ts goBack): `place.json`, at the bucket's root,
+// names a place, `{"prefix":"after-rollback/<time>/"}`, and every history exports under it, then under its own prefix.
+// With none, they go to the root, as before there was a way back. The backups from before stay where they are, unread,
+// unmoved and undeleted: going back writes this one object and nothing else, however long the log. Other versions of
+// the code read the object, so its shape must not change.
+export const PLACE_KEY = "place.json";
+export const PLACE = "after-rollback/";
+const PLACED = /^after-rollback\/[A-Za-z0-9._-]+\/$/;
+
+// The place `place.json` names, or "" (the root) only when there is none. One that is there and names no place stops
+// the exports (`BadPlace`): taken for the root, they would go back to the backups from before the way back.
+export async function place(root: Pick<ObjectBucket, "get">): Promise<string> {
+  const raw = await root.get(PLACE_KEY);
+  if (raw === null) return "";
+  let p: unknown;
+  try {
+    p = JSON.parse(raw);
+  } catch {
+    throw new ExportRefused("BadPlace", `${PLACE_KEY} is not JSON`);
   }
-  await into.put(MANIFEST_KEY, manifest);
-  await from.delete(MANIFEST_KEY);
-  return true;
+  const prefix = typeof p === "object" && p !== null && !Array.isArray(p) ? (p as { prefix?: unknown }).prefix : undefined;
+  if (typeof prefix !== "string" || !PLACED.test(prefix)) throw new ExportRefused("BadPlace", `${PLACE_KEY} does not name a place ${PLACE}<time>/`);
+  return prefix;
+}
+
+// The backups from now on go to `prefix`: one write, of `place.json`.
+export async function moveOn(root: Pick<ObjectBucket, "put">, prefix: string): Promise<void> {
+  if (!PLACED.test(prefix)) throw new Error(`${JSON.stringify(prefix)} is not a place ${PLACE}<time>/`);
+  await root.put(PLACE_KEY, JSON.stringify({ prefix }));
 }
 
 // Export `db` into `bucket`. Full chunks of events never change: those the last manifest names

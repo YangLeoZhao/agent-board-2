@@ -25,12 +25,13 @@
 // request: runner/git.ts), and an open alert issue no fault of the snapshot holds (`notify` adopts an
 // open issue by its title). Each refusal names the command that clears it; it is checked again just
 // before the rows go in. A branch or pull request of a ticket the snapshot holds is no collision: the
-// readings after the resume take it as it is now. The export then goes on where the restored history exported (export.ts `historyPrefix`):
-// under the same prefix it extends that manifest; a newer backup there refuses it (ForeignHistory)
-// and is never written over or deleted.
+// readings after the resume take it as it is now. The export then goes on where the restored history exported (export.ts `historyPrefix`),
+// under the place of the backups (export.ts `place`): under the same prefix it extends that manifest; a newer backup there refuses
+// it (ForeignHistory) and is never written over or deleted. While `place.json` names a place, an import from the root, a history
+// or another place is refused: those hold the backups from before the database was last put back.
 import type { Actor, Seq, Ts } from "../core/types.ts";
 import {
-  MANIFEST_KEY, columnsOf, historyPrefix, insertRows, readChunk, readManifest, referencing, settleRows, tablesOf, under,
+  MANIFEST_KEY, PLACE_KEY, columnsOf, historyPrefix, insertRows, place, readChunk, readManifest, referencing, settleRows, tablesOf, under,
   type Manifest, type ObjectBucket,
 } from "./export.ts";
 import { Refused, stamp } from "./fresh.ts";
@@ -56,7 +57,7 @@ export interface ImportDone {
   readonly seq: Seq; // the Halted event's
   readonly restored: Seq;
   readonly note: string;
-  readonly exports_to: string; // where the restored history exports from now on
+  readonly exports_to: string; // where the restored history exports from now on: the whole path, the place's, then the history's
 }
 
 // What a recovery reads from GitHub: server/github/calls.ts and alerts.ts.
@@ -140,13 +141,31 @@ async function unknownOnGitHub(c: ImportCtx, bucket: Pick<ObjectBucket, "get">, 
   return out;
 }
 
-async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; manifest: Manifest | null }> {
+// Where backups went before the place `placed` was named: the root, a history's prefix, or another place (an earlier
+// code's `before-rollback/<time>/` among them). The rest of such a prefix, after its place, is where it goes on.
+const OLDER = /^(after|before)-rollback\/([^/]+\/)?/;
+const before = (prefix: string, placed: string): boolean =>
+  placed !== "" && !prefix.startsWith(placed) && (prefix === "" || prefix.startsWith("history/") || OLDER.test(prefix));
+
+async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; manifest: Manifest | null; placed: string }> {
   const factory = c.env.config.repo.name;
   const refusals = emptyRefusals(c.db);
   let m: Manifest | null = null;
+  let placed = "";
   if (c.bucket === null) refusals.push("no export bucket is bound");
   else if (!PREFIX.test(prefix)) refusals.push(`${JSON.stringify(prefix)} is not a prefix: "" (the bucket's root) or names ending in /, e.g. history/2026-12-15T21-47-23Z/`);
   else {
+    try {
+      placed = await place(c.bucket);
+    } catch (err) {
+      refusals.push(`the place of the backups cannot be read: ${(err as Error).message}`);
+    }
+    if (before(prefix, placed)) {
+      const right = placed + prefix.replace(OLDER, "");
+      refusals.push(`${PLACE_KEY} names ${placed}: the backups since the database was last put back are there, and ${where(prefix)} holds older ones, ` +
+        `which would load the state from before it. Import from ${right}. To load the older backup all the same, delete ${PLACE_KEY} first: ` +
+        "the backups then go on where they went before the database was put back");
+    }
     try {
       m = await readManifest(under(c.bucket, prefix));
       if (m === null) refusals.push(`there is no ${MANIFEST_KEY} under ${where(prefix)}: name a history's prefix (its first event's export_prefix) or an archive's`);
@@ -172,14 +191,14 @@ async function read(c: ImportCtx, prefix: string): Promise<{ plan: ImportPlan; m
     events: m?.rows.events ?? null, tickets: m?.rows.tickets ?? null, confirm: m === null ? null : importPhrase(factory, prefix, m),
     note: m === null ? null : restoredNote(prefix, m), refusals, running: false,
   };
-  return { plan, manifest: m };
+  return { plan, manifest: m, placed };
 }
 
 export const importPlan = async (c: ImportCtx, prefix: string): Promise<ImportPlan> => (await read(c, prefix)).plan;
 
 export async function importHistory(c: ImportCtx, actor: Actor, prefix: unknown, confirm: unknown, now: Ts): Promise<ImportDone> {
   if (typeof prefix !== "string") throw new Refused(["prefix: a string"]);
-  const { plan: p, manifest: m } = await read(c, prefix);
+  const { plan: p, manifest: m, placed } = await read(c, prefix);
   if (m === null || p.refusals.length > 0) throw new Refused(p.refusals);
   if (confirm !== p.confirm) throw new Refused([`type the confirmation exactly: ${p.confirm}`]);
   const { db } = c;
@@ -220,7 +239,7 @@ export async function importHistory(c: ImportCtx, actor: Actor, prefix: unknown,
       const a = applyInside(db, c.env, { ts: now, actor, ticket_id: null, dedup: null, kind: "Halted", payload: { reason: "owner", note } });
       if (a.rejected !== null || !factoryRow(db).halted) throw new Error(`the restored factory's Halted was not taken (${String(a.rejected)})`);
       c.fail?.(-1);
-      return { seq: a.seq, restored: m.seq, note, exports_to: historyPrefix(db) };
+      return { seq: a.seq, restored: m.seq, note, exports_to: placed + historyPrefix(db) };
     });
   } catch (err) {
     dropCopies(db); // a restart instead leaves them to the object's start

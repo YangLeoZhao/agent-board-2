@@ -504,8 +504,8 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 // GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the point of the
 // log's end and the phrase to type (server/recovery.ts).
 // POST {point, confirm}: the database put back to the point's bookmark at the restart that follows (Factory.goBack),
-// and the point that undoes it, with where the backup was moved aside (or null). A refusal is a 409 that lists every
-// reason, a point the server did not give among them.
+// and the point that undoes it, with where the next backups go (`backups_to`, or null with no bucket): the backups so far
+// stay where they are. A refusal is a 409 that lists every reason, a point the server did not give among them.
 // The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
 const backBody = shaped({ point: shaped({ seq: count, bookmark: text, proof: maybe(text) }), confirm: text });
 async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
@@ -518,8 +518,8 @@ async function recovery(f: Factory, req: Request, query: URLSearchParams): Promi
   if (body instanceof Response) return body;
   if (!backBody(body)) return json(400, { error: "body does not have this command's fields" });
   try {
-    const { undo, backup } = await f.goBack(body.point as RecoveryPoint, body.confirm);
-    return json(200, { undo, backup });
+    const { undo, backups_to } = await f.goBack(body.point as RecoveryPoint, body.confirm);
+    return json(200, { undo, backups_to });
   } catch (err) {
     if (err instanceof Refused) return json(409, { refused: err.refusals });
     throw err;
