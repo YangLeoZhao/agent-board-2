@@ -12,6 +12,7 @@ import type { Usage } from "../core/types.ts";
 import { holdsToken } from "./account.ts";
 import { scrubSecrets } from "./git.ts";
 import type { ExecResult, Sandbox } from "./sandbox.ts";
+import { exitOf } from "./work.ts";
 
 export const PLACEHOLDERS = ["{prompt}", "{model}", "{effort}", "{max_turns}"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
@@ -69,7 +70,7 @@ export async function runAgent(
   token: string,
   wallMs: number,
   timing?: (name: string, ms: number) => void,
-  long?: (command: string, ms: number, ended: boolean) => void,
+  long?: LongCommand,
   bash: BashLimits = BUILD_BASH,
 ): Promise<Outcome> {
   const startedAt = Date.now();
@@ -103,14 +104,21 @@ export async function runAgent(
 export const TIMING_LINE_MAX = 64 * 1024;
 export const TIMING_PENDING_MAX = 128;
 
+// Each Bash command as it ends: its exit code, or null when it is not known (core/work.ts). `ended` is false for
+// one still running when the session ended.
+export type LongCommand = (command: string, ms: number, ended: boolean, exit: number | null) => void;
+
+// A command ends at its answer. One whose answer is not read (longer than TIMING_LINE_MAX) ends when the model's next
+// message comes: an assistant line with another message `id`, of the same agent (`parent_tool_use_id`: a subagent's
+// lines carry the Task call's, and two subagents may run at once). Two commands of one message are both open.
 class CommandTimings {
   private text = "";
   private dropping = false;
-  private readonly started = new Map<string, { at: number; name: string; command: string }>();
+  private readonly started = new Map<string, { at: number; name: string; command: string; message: unknown; agent: unknown }>();
   private readonly emit: (name: string, ms: number) => void;
-  private readonly long: (command: string, ms: number, ended: boolean) => void;
+  private readonly long: LongCommand;
 
-  constructor(emit: (name: string, ms: number) => void, long: (command: string, ms: number, ended: boolean) => void) {
+  constructor(emit: (name: string, ms: number) => void, long: LongCommand) {
     this.emit = emit;
     this.long = long;
   }
@@ -149,8 +157,17 @@ class CommandTimings {
     this.text = "";
     this.dropping = false;
     const now = performance.now();
-    for (const start of this.started.values()) this.long(start.command, Math.round(Math.max(0, now - start.at)), false);
+    for (const start of this.started.values()) this.long(start.command, Math.round(Math.max(0, now - start.at)), false, null);
     this.started.clear();
+  }
+
+  private end(id: string, exit: number | null): void {
+    const start = this.started.get(id);
+    if (start === undefined) return;
+    this.started.delete(id);
+    const ms = Math.round(Math.max(0, performance.now() - start.at));
+    this.emit(start.name, ms);
+    this.long(start.command, ms, true, exit);
   }
 
   private line(line: string): void {
@@ -163,7 +180,15 @@ class CommandTimings {
       return;
     }
     const message = event["message"];
-    if (!isRecord(message) || !Array.isArray(message["content"])) return;
+    if (!isRecord(message)) return;
+    const messageId = message["id"];
+    const agent = event["parent_tool_use_id"] ?? null;
+    if (event["type"] === "assistant" && typeof messageId === "string") {
+      for (const [id, start] of [...this.started]) {
+        if (typeof start.message === "string" && start.message !== messageId && start.agent === agent) this.end(id, null);
+      }
+    }
+    if (!Array.isArray(message["content"])) return;
     for (const item of message["content"]) {
       if (!isRecord(item)) continue;
       if (event["type"] === "assistant" && item["type"] === "tool_use" && item["name"] === "Bash") {
@@ -174,16 +199,11 @@ class CommandTimings {
             const oldest = this.started.keys().next().value;
             if (oldest !== undefined) this.started.delete(oldest);
           }
-          this.started.set(id, { at: performance.now(), name: bashName(input["command"]), command: input["command"] });
+          this.started.set(id, { at: performance.now(), name: bashName(input["command"]), command: input["command"], message: messageId, agent });
         }
       }
       if (event["type"] === "user" && item["type"] === "tool_result" && typeof item["tool_use_id"] === "string") {
-        const start = this.started.get(item["tool_use_id"]);
-        if (start === undefined) continue;
-        this.started.delete(item["tool_use_id"]);
-        const ms = Math.round(Math.max(0, performance.now() - start.at));
-        this.emit(start.name, ms);
-        this.long(start.command, ms, true);
+        this.end(item["tool_use_id"], exitOf(item["is_error"], item["content"]));
       }
     }
   }

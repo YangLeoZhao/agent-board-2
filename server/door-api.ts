@@ -6,9 +6,10 @@
 // No call here approves anything, opens the door or acts on a ticket: the machine does (core/step.ts), on its clock.
 //
 // Who proposes and who answers is the key's own runner, never anything the request says. A body has exactly its
-// call's fields: another is refused. What a ticket or a proposal says is material to judge, passed on as it is; no
-// review's finding, outside reviewer's finding, checker's note or runner's free text is passed on at all
-// (diagnose.ts `failureLines`).
+// call's fields: another is refused. What a ticket or a proposal says is material to judge, passed on as it is. A
+// checker is given no review's finding, outside reviewer's finding, checker's note or runner's free text at all
+// (diagnose.ts `failureLines`). The doctor is given the same, and in each parked ticket's `history` alone, the notes of
+// its builds and the findings of its reviews that count, cleaned, bounded and named untrusted (history.ts, T333).
 import { CAP, LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
 import { reviewOk, seatReviewOk } from "../core/outside.ts";
 import { doorAbstract, fixRefusal } from "../core/step.ts";
@@ -18,6 +19,7 @@ import {
 } from "../core/types.ts";
 import { diagnoseTicket, failureLines } from "./diagnose.ts";
 import type { Factory } from "./do.ts";
+import { ticketHistory } from "./history.ts";
 import { flag, idOf, idempotencyKey, json, jsonType, keyUsed, objectBody, oneOf, positive, shaped, type Check } from "./http.ts";
 import { iso, recentReviews, reviewsFor, seatReviews } from "./outside.ts";
 import { keyRunner } from "./runner-api.ts";
@@ -129,7 +131,8 @@ export class DoorApi {
 
   // ------------------------------------------------------------ the doctor
 
-  // Every parked ticket, why it parked, and whether a fix may be proposed for it now: null, or `step`'s own reason.
+  // Every parked ticket, why it parked, whether a fix may be proposed for it now (null, or `step`'s own reason), and
+  // what its builds and reviews reported since its approval.
   private parked() {
     const { db } = this.f.x;
     const now = this.now();
@@ -145,6 +148,7 @@ export class DoorApi {
           id: t.id, park: t.phase_seq, title: t.title, body: t.body, park_reason: t.park_reason, failure: failureLines(db, t.id),
           verdict: d !== null && (d.outcome === "ticket" || d.outcome === "outside") ? d.outcome : null, // of a park on failed builds only
           refused: { retry: refusal("retry"), supersede: refusal("supersede") },
+          history: ticketHistory(db, t.id),
         };
       }),
       // How each ended, and not what a checker wrote of it.

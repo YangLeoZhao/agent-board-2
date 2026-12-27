@@ -56,3 +56,9 @@ export function isWork(v: unknown): v is Work {
     whole(MORE_MAX)(v.more) &&
     Array.isArray(v.commands) && v.commands.length <= WORK_COMMANDS_MAX && v.commands.every(isWorkCommand);
 }
+
+// What a result holds in place of a `work` that does not pass (T367): it is dropped, never stored, and the report is
+// taken as it would be without it. A runner that knows a word the server does not yet must not lose its job's result.
+export const WORK_DROPPED = "dropped";
+
+export const workOr = (v: unknown): Work | typeof WORK_DROPPED => (isWork(v) ? v : WORK_DROPPED);
