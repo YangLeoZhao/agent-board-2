@@ -18,3 +18,4 @@ scripts/tlc-graph.sh Queue core/test/Queue.3t-noslot-strict.conf.cfg
 scripts/tlc-graph.sh Door core/test/Door.conf.cfg
 scripts/tlc-graph.sh Door core/test/Door.disable.conf.cfg
 scripts/tlc-graph.sh Door core/test/Door.setcap.conf.cfg
+scripts/tlc-graph.sh Order core/test/Order.conf.cfg
