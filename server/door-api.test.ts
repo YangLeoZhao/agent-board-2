@@ -1337,6 +1337,92 @@ describe("what a model wrote never reaches the doctor or a checker", () => {
     await park("second");
   });
 
+  // Three heads fail twice each, which parks the ticket; the second reading of each has `second`'s CI. `blamed` runs
+  // after a head is blamed, before the next build. The ticket's lines, as the doctor sees them.
+  const parkOn = async (w: ApiWorld, id: TicketId, second: (i: number) => object, blamed = async (_head: string) => {}) => {
+    expect((await w.approve(id)).rejected).toBeNull();
+    for (const i of [1, 2, 3]) {
+      const head = sha(`parked-${i}`);
+      await w.lease(id);
+      await w.push(id, head);
+      for (const run of [1, 2]) {
+        const ci = { sha: head, state: "fail", runs: [i * 10 + run], ...(run === 1 ? { failed: ["first-run"] } : second(i)) };
+        expect((await w.send("PrObserved", w.sync(id, { ci } as never), "github")).rejected).toBeNull();
+      }
+      await w.send("MainObserved", { main_sha: w.github.main.main_sha, ci: "pass" }, "github");
+      if (w.ticket(id).phase !== "parked") await blamed(head);
+    }
+    expect(w.ticket(id).phase).toBe("parked");
+  };
+  const lines = async (w: ApiWorld) => (await seen(w))[0].failure;
+  const ci = (reason: string) => ({ job: null, step: "ci", reason: `CI failed on the change${reason}` });
+
+  test("CI's lines are of the heads that parked the ticket: a reading or a push after the park changes none", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    await parkOn(w, id, (i) => ({ failed: [`head-${i}`] }));
+    const parked = [1, 2, 3].map((i) => ci(`: head-${i}`));
+    expect(await lines(w)).toEqual(parked);
+    const head = sha("parked-3");
+    const byHand = w.sync(id, { ci: { sha: head, state: "fail", runs: [99], failed: ["by-hand"] } });
+    expect((await w.send("PrObserved", byHand, "github")).rejected).toBeNull();
+    expect(await lines(w)).toEqual(parked);
+    await w.pushed(id, sha("pushed"));
+    expect(await lines(w)).toEqual(parked);
+    const after = w.sync(id, { ci: { sha: sha("pushed"), state: "fail", runs: [100], failed: ["pushed-after"] } });
+    expect((await w.send("PrObserved", after, "github")).rejected).toBeNull();
+    expect(await lines(w)).toEqual(parked);
+    expect(w.ticket(id)).toMatchObject({ phase: "parked", head_sha: sha("pushed") });
+  });
+
+  test("CI's last line is of the head that parked the ticket, even one that failed before", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    expect((await w.approve(id)).rejected).toBeNull();
+    for (const [i, label] of ["a", "b", "a"].entries()) {
+      const head = sha(`returned-${label}`);
+      await w.lease(id);
+      await w.push(id, head);
+      for (const run of [1, 2]) {
+        const ci = { sha: head, state: "fail" as const, runs: [i * 10 + run], failed: [`${label}-${i}`] };
+        expect((await w.send("PrObserved", w.sync(id, { ci }), "github")).rejected).toBeNull();
+      }
+      await w.send("MainObserved", { main_sha: w.github.main.main_sha, ci: "pass" }, "github");
+    }
+    expect(w.ticket(id)).toMatchObject({ phase: "parked", head_sha: sha("returned-a") });
+    expect(await lines(w)).toEqual([ci(": b-1"), ci(": a-2")]);
+  });
+
+  test("CI keeps a head's names through a pending reading behind main and a refused reading", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    await parkOn(w, id, (i) => ({ failed: [`head-${i}`] }), async (head) => {
+      const main = sha(`main-${head}`);
+      const pending = w.sync(id, { main_sha: main, behind_by: 1, ci: { sha: head, state: "pending", runs: [] } });
+      const a = await w.send("PrObserved", pending, "github");
+      expect([a.rejected, a.actions]).toEqual([null, ["MainAdvances"]]);
+      const refused = { ...w.sync(id), pr_number: 999, ci: { sha: head, state: "fail" as const, runs: [98], failed: ["refused"] } };
+      const r = await w.factory.submit({ ts: w.clock.now(), actor: "github", ticket_id: id, dedup: null, kind: "PrObserved", payload: refused });
+      expect(r.rejected).not.toBeNull();
+      expect(w.events().at(-1)).toMatchObject({ kind: "PrObserved", ticket_id: id });
+    });
+    expect(await lines(w)).toEqual([1, 2, 3].map((i) => ci(`: head-${i}`)));
+  });
+
+  test("CI shows at most six names and three files, and a `failed` or `failed_in` that is no list is as if absent", async () => {
+    const w = await ApiWorld.open();
+    const id = await w.create();
+    const names = Array.from({ length: 8 }, (_, n) => `check-${n}`);
+    const files = Array.from({ length: 8 }, (_, n) => `src/f${n}.ts`);
+    const second = [{ failed: names, failed_in: files }, { failed: "a", failed_in: "a.ts" }, { failed: { a: 1 }, failed_in: 5 }];
+    await parkOn(w, id, (i) => second[i - 1]!);
+    expect(await lines(w)).toEqual([
+      ci(`: ${names.slice(0, 6).join(", ")}; in ${files.slice(0, 3).map((f) => `${f} (not changed by it)`).join(", ")}`),
+      ci(""),
+      ci(""),
+    ]);
+  });
+
   test("CI names failure files and says whether the same reading saw them change", async () => {
     const w = await ApiWorld.open();
     const id = await w.create();

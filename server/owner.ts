@@ -400,6 +400,20 @@ export function limitsOf(config: Config) {
   };
 }
 
+// When the owner last set each switch, for the settings page: the seats, the doctor's door and a resume, each the time of
+// his latest such command taken. His commands are found by their keys (`owner:<key>`) through the index of `dedup`, so
+// the log is not walked; a refused one is left out. And `halted`, since when the factory is halted: the time of the
+// event `halt_seq`, whoever halted it. Each is a time or null.
+export function switchedAt(db: Sql): { seats: Ts | null; door: Ts | null; resumed: Ts | null; halted: Ts | null } {
+  const at = new Map(db.exec(
+    `SELECT kind, max(ts) AS ts FROM events WHERE dedup >= 'owner:' AND dedup < 'owner;' AND rejected IS NULL
+      AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') GROUP BY kind`,
+  ).map((e) => [e.kind as string, e.ts as Ts]));
+  const f = factoryRow(db);
+  const halted = f.halted && f.halt_seq !== null ? ((db.exec("SELECT ts FROM events WHERE seq = ?", [f.halt_seq])[0]?.ts ?? null) as Ts | null) : null;
+  return { seats: at.get("SeatsSet") ?? null, door: at.get("DoorSet") ?? null, resumed: at.get("Resumed") ?? null, halted };
+}
+
 function read(f: Factory, path: string, query: URLSearchParams): Response {
   const { db } = f.x;
   const now = f.x.clock.now();
@@ -429,7 +443,8 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
     const j = row<JobRow>(db, "jobs", id);
     return j === undefined ? json(404, { error: "no such job" }) : json(200, { job: j });
   }
-  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks; the limits.
+  // The repository, running commit, and runners (without credentials), for links and paired-upgrade checks; the limits,
+  // and when the owner last set each switch.
   if (path === "/factory") {
     const exp = f.exportStatus();
     const runners = Object.values(byId<RunnerRow>(db, "runners")).map((r) => ({
@@ -451,6 +466,7 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
       db: f.dbCalls(), // the costliest database calls since the last fault sweep (#292)
       door: doorNow(f, now), // the doctor's door as the doctor reads it (/doctor/parked)
       limits: limitsOf(f.x.env.config),
+      switched: switchedAt(db),
       ...(exp === null ? {} : { export: exp }),
     });
   }

@@ -63,9 +63,13 @@ const READS: Record<string, unknown> = {
     })),
   },
   "/factory": {
-    factory: { halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN },
+    factory: {
+      halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN,
+      seats: ["claude"], door: "breaker",
+    },
     repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 0, checking: 2, building: 1 },
     limits: { build_s: 2700, review_s: 1200, max_files: 60, max_bytes: 400000, max_work: 2, max_env: 2, stuck_s: 3600, no_runner_s: 630, outside_s: 1200, proposals_a_day: 3 },
+    switched: { seats: TO - 3 * HOUR, door: null, resumed: null, halted: null },
   },
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };
@@ -239,9 +243,38 @@ test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: a tap on set
   expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
-  // The heading of the limits stays on one line beside its note.
-  const h2 = (await page.locator(".label h2").boundingBox())!;
-  expect(h2.height).toBeLessThan(20);
+  // The headings of the switches and the limits each stay on one line beside its note.
+  expect(await page.locator(".label h2").count()).toBe(2);
+  for (const h of await page.locator(".label h2").all()) expect((await h.boundingBox())!.height).toBeLessThan(20);
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+// T305: the settings page's switches with a line open under the first, at the narrowest width and the widest.
+test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: with a switch's line open nothing overflows, and every button is at least 44 px high", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
+  for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/settings`);
+  await page.locator("section.switches").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  await page.locator('[data-key="seats:two"]').click();
+  await page.locator(".ask").waitFor();
+  expect(await page.locator(".ask button").allTextContents()).toEqual(["Cancel", "Switch to two"]);
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  const buttons = await page.locator("section.switches button").all();
+  expect(buttons).toHaveLength(6);
+  for (const b of buttons) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
 });
