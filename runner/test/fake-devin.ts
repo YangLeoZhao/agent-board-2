@@ -53,6 +53,8 @@ export class FakeDevin {
   hideCreatedReads = 0; // session-list reads after a create that do not yet show the created sessions
   listPages = 1; // pages the session list answers; the sessions are on the first
   deleteConflicts = 0; // DELETEs answered 409 first
+  deleteFails: number[] = []; // statuses for the next DELETEs
+  onDelete = () => {}; // called as a DELETE ends a session
   creates = 0; // create requests, failed ones included
   lists = 0; // session-list reads, failed ones included
   private step = 0;
@@ -124,11 +126,14 @@ export class FakeDevin {
     }
     const s = this.sessions.get(rest[0]!);
     if (s === undefined) return send(404);
+    const deleteFail = rest.length === 1 && req.method === "DELETE" ? this.deleteFails.shift() : undefined;
+    if (deleteFail !== undefined) return send(deleteFail, { title: "failed", status: deleteFail });
     if (rest.length === 1 && req.method === "DELETE" && this.deleteConflicts > 0) {
       this.deleteConflicts--;
       return send(409, { title: "Conflict", status: 409 });
     }
     if (rest.length === 1 && req.method === "DELETE") {
+      this.onDelete();
       this.deleted.push(s.session_id);
       s.status = "exit";
       return send(200, s);
