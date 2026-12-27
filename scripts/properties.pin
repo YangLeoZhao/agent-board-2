@@ -2,7 +2,7 @@ spec/Door.tla
 EXTENDS Naturals, FiniteSets, TLC
 tick == <<origin, parent, after>>
 check == <<proposer, passes, failed, ripe>>
-glob == <<systemic, door, streak, off>>
+glob == <<systemic, door, streak, off, cap>>
 ghost == <<stale, bad>>
 vars == <<phase, tick, healable, fixes, check, retries, by, chain, used, builds,
           glob, ghost>>
@@ -12,6 +12,8 @@ Unfinished == {"proposed", "working", "landed", "parked"}
 Checkers == Req \cup Opt
 Kids(p) == {c \in Tickets : parent[c] = p}
 Doctors == {t \in Tickets : origin[t] = "doctor"}
+Caps == {Cap}
+MaxCap == CHOOSE m \in Caps : \A n \in Caps : n <= m
 TypeOK ==
     /\ phase \in [Tickets -> Phases]
     /\ origin \in [Tickets -> {"none", "owner", "doctor"}]
@@ -25,15 +27,16 @@ TypeOK ==
     /\ by \in [Tickets -> {"none", "owner", "door", "retry"}]
     /\ used \in Nat /\ builds \in Nat /\ systemic \in BOOLEAN
     /\ door \in {"open", "breaker", "killed"} /\ streak \in 0..KBreak
-    /\ stale \in BOOLEAN /\ off \subseteq Checkers
-    /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe"}
+    /\ stale \in BOOLEAN /\ off \subseteq Checkers /\ cap \in Caps
+    /\ bad \subseteq {"breaker", "killed", "systemic", "unchecked", "vetoed", "unripe", "cap"}
+Allowed == cap
 MayFix(p) ==
     /\ phase[p] = "parked"
     /\ NeedHealable => healable[p]
     /\ OwnerOnly => origin[p] = "owner"
     /\ OnePerPark => fixes[p] = {}
     /\ \A k \in Kids(p) : phase[k] \notin Unfinished
-    /\ CapGuard => used < Cap
+    /\ CapGuard => used < Allowed
 SafeSpec == Init /\ [][Next]_vars
 Spec        == SafeSpec /\ WF_vars(Settle) /\ WF_vars(Clock) /\ SF_vars(Machine)
 SpecWeak    == SafeSpec /\ WF_vars(Settle) /\ WF_vars(Clock) /\ WF_vars(Machine)
@@ -51,7 +54,7 @@ BreakerTrips == streak = KBreak => door # "open"
 NoStaleAct == ~stale
 ClaimEnds == \A t \in Tickets : fixes[t] # {} => phase[t] = "parked" /\ healable[t]
 NoFixOfFix == \A c \in Doctors : parent[c] # None /\ origin[parent[c]] # "doctor"
-CapHolds == used <= Cap /\ (~Days => Cardinality(Doctors) <= Cap)
+CapHolds == "cap" \notin bad /\ used <= MaxCap /\ (~Days => Cardinality(Doctors) <= MaxCap)
 OneFixPerPark == \A p \in Tickets :
     /\ Cardinality(fixes[p]) <= 1
     /\ Cardinality({c \in Kids(p) : phase[c] \in {"proposed", "working"}}) <= 1
@@ -65,7 +68,7 @@ WorkIsApproved == \A t \in Tickets : phase[t] = "working" =>
        \/ /\ by[t] = "retry" /\ origin[t] = "owner" /\ retries[t] = 1
           /\ ~stale /\ bad = {}
           /\ \E c \in Kids(t) : phase[c] = "merged" /\ after[c] = "retry"
-BoundedMachineWork == builds <= 2 * Cap
+BoundedMachineWork == builds <= 2 * MaxCap
 PerApproval == \A t \in Tickets : chain[t] <= 3
 FailedFixStops == \A c \in Doctors :
     /\ phase[c] = "parked" => ~MayFix(c) /\ ~MayFix(parent[c])
@@ -84,6 +87,8 @@ CheckersOnlyVeto == [][Checks => UNCHANGED <<phase, tick, healable, fixes, propo
                                              retries, by, chain, used, builds, glob>>]_vars
 OnlyParksCount == [][streak' > streak \/ (door' = "breaker" /\ door # "breaker") =>
     \E t \in Tickets : phase[t] = "working" /\ by[t] = "door" /\ phase'[t] = "parked"]_vars
+CapSpares == [][cap' # cap => UNCHANGED <<phase, tick, healable, fixes, check, retries, by, chain,
+                                          used, builds, systemic, door, streak, off, ghost>>]_vars
 MachineStops == OwnerActsForever \/ <>[][~Works]_vars
 Quiesces     == OwnerActsForever \/ <>[](~ENABLED Works)
 Rests        == OwnerActsForever \/ <>[](\A t \in Tickets :
