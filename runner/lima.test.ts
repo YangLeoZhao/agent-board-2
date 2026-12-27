@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { agentEnv } from "./agent.ts";
-import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { allowedHosts, defaultRun, END_KILLS, END_SESSION, endSessionScript, ENV_READER, OUTLIVED, fileArchiveBound, hostLine, LimaSandbox, LimaSandboxes, limactlErrorLine, MAX_ARCHIVE, SSH_OUTPUT_MAX, quote, remoteCommand, renderTemplate, START_LIMIT_MS, START_WAIT_MS, StartFailed, tarOut, type CmdResult, type RunCmd } from "./sandbox-lima.ts";
+import { START_MS } from "./job.ts";
+import { readStepLine } from "../core/reasons.ts";
 import { listTree, packTar, unpackTar, writeTree, type TarEntry } from "./tar.ts";
 import { tempDir } from "../core/test/temp.ts";
 import { FAKE_AGENT } from "./test/world.ts";
@@ -1154,12 +1156,13 @@ describe("LimaSandboxes against a fake limactl", () => {
     const first = make("a").create();
     while (!state.events.includes("factory-a-1 start")) await delay(10);
     const second = make("b").create();
-    await expect(first).rejects.toThrow(/limactl start failed/);
-    const sandbox = await second;
+    const [a, b] = await Promise.all([first, second]); // a goes on with its second machine
     // Every command before b's create is a's: the reads of its failed line, then its delete, run whole, to the list that proves it.
     const before = state.events.slice(0, state.events.indexOf("factory-b-1 create"));
-    expect(before).toEqual(["factory-a-1 create", "factory-a-1 start", " list", " -Axo", " -n", "factory-a-1 stop", "factory-a-1 delete", " list"]);
-    await sandbox.destroy();
+    expect(before.slice(0, 8)).toEqual(["factory-a-1 create", "factory-a-1 start", " list", " -Axo", " -n", "factory-a-1 stop", "factory-a-1 delete", " list"]);
+    expect(state.events).toContain("factory-a-2 start");
+    expect(state.most).toBe(1); // a's second try has a turn of its own
+    await Promise.all([a.destroy(), b.destroy()]);
   }, 10_000);
 
   test("a failed limactl start logs limactl's own last error, cleaned; the error keeps its text, and no .err file is left", async () => {
@@ -1180,11 +1183,12 @@ describe("LimaSandboxes against a fake limactl", () => {
       }
       return Promise.resolve(ok());
     };
-    const sandboxes = new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => "factory-test-1", log: (l) => lines.push(l) });
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => `factory-test-${++n}`, log: (l) => lines.push(l) });
     const err = await sandboxes.create().then(() => null, (e: Error) => e);
     expect(err?.message).toBe("limactl start failed (exit 1)");
     expect(lines).toContain('lima: limactl start: time="2026-12-01T10:00:09Z" level=fatal msg="exiting, status={Running:false Degraded:false} (hint: see [url]"');
-    expect(files).toEqual([join(home, ".factory", "lima", "limactl-factory-test-1.err")]);
+    expect(files).toEqual([1, 2].map((i) => join(home, ".factory", "lima", `limactl-factory-test-${i}.err`)));
     expect(readdirSync(join(home, ".factory", "lima")).filter((f) => f.endsWith(".err"))).toEqual([]);
   });
 
@@ -1233,8 +1237,9 @@ describe("LimaSandboxes against a fake limactl", () => {
       if (cmd === "/usr/sbin/sysctl") return opts.silent ? never() : out("41\n");
       return ok();
     };
+    let n = 0;
     const sandboxes = new LimaSandboxes({
-      home, image: join(home, "image.qcow2"), run, name: () => "factory-test-1", log: (l) => lines.push(l),
+      home, image: join(home, "image.qcow2"), run, name: () => `factory-test-${++n}`, log: (l) => lines.push(l),
       ...(opts.slowStartMs === undefined ? {} : { slowStartMs: opts.slowStartMs }),
       ...(opts.readMs === undefined ? {} : { readMs: opts.readMs }),
     });
@@ -1271,8 +1276,9 @@ describe("LimaSandboxes against a fake limactl", () => {
     const { sandboxes, lines, index } = hostSetup({ startCode: 1 });
     await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
     const host = lines.filter(isHostLine);
-    expect(host).toHaveLength(1);
+    expect(host).toHaveLength(2); // and its second machine's
     expect(host[0]).toMatch(/^lima: limactl start of factory-test-1 failed after 0 s: instances .*; qemu processes 2; memory level 41%; .*; serial: \[ OK \] Reached target Network$/);
+    expect(host[1]).toMatch(/^lima: limactl start of factory-test-2 failed after 0 s: /);
     const stop = index((c) => c[1] === "stop");
     expect(stop).toBeGreaterThan(0);
     for (const read of [index((c) => c[0] === "/bin/ps"), index((c) => c[0] === "/usr/sbin/sysctl"), index((c) => c[1] === "list" && c[3] !== "{{.Name}}")]) {
@@ -1285,7 +1291,7 @@ describe("LimaSandboxes against a fake limactl", () => {
     const { sandboxes, lines, calls } = hostSetup({ startCode: 1, silent: true, readMs: 200 });
     await expect(sandboxes.create()).rejects.toThrow(/^limactl start failed \(exit 1\)$/);
     expect(calls.map((c) => c[1]).slice(-3)).toEqual(["stop", "delete", "list"]);
-    expect(lines.filter(isHostLine)).toHaveLength(1);
+    expect(lines.filter(isHostLine)).toHaveLength(2); // one per machine
   }, 5_000);
 
   test("a quick start that succeeds logs no host line and reads nothing", async () => {
@@ -1333,5 +1339,124 @@ describe("LimaSandboxes against a fake limactl", () => {
     const sandboxes = new LimaSandboxes({ home, image: join(home, "nope.qcow2"), run });
     await expect(sandboxes.create()).rejects.toThrow(/build-image/);
     expect(calls).toEqual([]);
+  });
+
+  // --- a start that fails is tried once more, on a fresh machine (T373) ---
+
+  // A fake limactl that keeps its instances, each with a directory under
+  // ~/.lima, and records "<instance> <sub>". `start` answers the nth start.
+  function keeping(opts: { start?: (n: number, runOpts?: Parameters<RunCmd>[1]) => Promise<CmdResult>; createCode?: number; fence?: string; undeletable?: boolean } = {}) {
+    const home = limaHome();
+    const instances = new Set<string>();
+    const events: string[] = [];
+    const lines: string[] = [];
+    const limits: (number | undefined)[] = [];
+    let starts = 0;
+    const run: RunCmd = async (argv, runOpts) => {
+      const [cmd, sub, , format] = argv as [string, string, string, string];
+      const name = argv.find((a) => a.startsWith("factory-")) ?? "";
+      events.push(`${name} ${cmd === "ssh" ? "ssh" : sub}`);
+      if (cmd === "ssh") return ok();
+      if (cmd !== "limactl") return { code: 1, stdout: Buffer.alloc(0) }; // the host line's reads
+      if (sub === "create") {
+        if (opts.createCode !== undefined) return { code: opts.createCode, stdout: Buffer.alloc(0) };
+        instances.add(name);
+        mkdirSync(join(home, ".lima", name), { recursive: true });
+        writeFileSync(join(home, ".lima", name, "serial.log"), "booting\n");
+        return ok();
+      }
+      if (sub === "start") {
+        limits.push(runOpts?.timeoutMs);
+        return opts.start === undefined ? ok() : opts.start(++starts, runOpts);
+      }
+      if (sub === "shell") return out(`${opts.fence ?? "-P OUTPUT DROP"}\n`);
+      if (sub === "delete" && !opts.undeletable) instances.delete(name); // its directory stays, as residue
+      if (sub === "list") return format === "{{.Name}}" ? out([...instances].join("\n")) : ok();
+      return ok();
+    };
+    let n = 0;
+    const sandboxes = new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => `factory-12-${++n}-01ab23`, log: (l) => lines.push(l), startLimitMs: 200 });
+    // What is left of a machine: its instance, its directory, any file that names it.
+    const left = (name: string) => [
+      ...(instances.has(name) ? ["instance"] : []),
+      ...(existsSync(join(home, ".lima", name)) ? ["directory"] : []),
+      ...readdirSync(join(home, ".factory", "lima")).filter((f) => f.includes(name)),
+    ];
+    return { home, instances, events, lines, limits, sandboxes, left, count: (sub: string) => events.filter((e) => e.endsWith(` ${sub}`)).length };
+  }
+  const hang = (_: number, runOpts?: Parameters<RunCmd>[1]) => defaultRun(["sleep", "60"], runOpts);
+  const exit1 = () => Promise.resolve({ code: 1, stdout: Buffer.alloc(0) });
+  const FIRST = "factory-12-1-01ab23";
+  const SECOND = "factory-12-2-01ab23";
+
+  test("a start that hangs is ended at its limit, its machine removed whole, and a second machine is started and handed out", async () => {
+    const { events, lines, limits, sandboxes, left } = keeping({ start: (n, o) => (n === 1 ? hang(n, o) : Promise.resolve(ok())) });
+    const sandbox = await sandboxes.create();
+    expect(limits).toEqual([200, 200]);
+    const firstGone = events.lastIndexOf(" list", events.indexOf(`${SECOND} create`));
+    expect(events.slice(0, events.indexOf(`${FIRST} stop`))).toEqual([`${FIRST} create`, `${FIRST} start`, " list", " -Axo", " -n"]); // its failed line's reads
+    expect(events.slice(events.indexOf(`${FIRST} stop`), firstGone + 1)).toEqual([`${FIRST} stop`, `${FIRST} delete`, " list"]);
+    expect(events.slice(firstGone + 1)).toEqual([`${SECOND} create`, `${SECOND} start`, `${SECOND} shell`, " ssh"]);
+    expect(left(FIRST)).toEqual([]);
+    const host = lines.findIndex((l) => l.startsWith(`lima: limactl start of ${FIRST} failed after 0 s: `));
+    expect(host).toBeGreaterThanOrEqual(0);
+    expect(lines[host + 1]).toBe(`lima: ${FIRST} did not start; second and last try: ${SECOND}`);
+    expect((sandbox as LimaSandbox).startupMs).toBeGreaterThanOrEqual(200); // both tries
+    await sandbox.destroy();
+    expect(events.slice(-3)).toEqual([`${SECOND} stop`, `${SECOND} delete`, " list"]);
+    expect(left(SECOND)).toEqual([]);
+  }, 10_000);
+
+  test.each([
+    ["by the limit", hang, "limactl start failed (exit 124)"],
+    ["by its exit code", exit1, "limactl start failed (exit 1)"],
+  ])("two starts that fail %s: no third, a reason the server reads, and nothing left", async (_, start, message) => {
+    const { instances, lines, sandboxes, left, count } = keeping({ start });
+    const err = await sandboxes.create().then(() => null, (e: Error) => e);
+    expect(err).toBeInstanceOf(StartFailed);
+    expect(err?.message).toBe(message);
+    expect(readStepLine(`clone: ${err?.message}`)).toEqual({ step: "clone", id: "limactl" });
+    expect(count("create")).toBe(2);
+    expect(count("start")).toBe(2);
+    expect(lines.filter((l) => l.includes("second and last try"))).toEqual([`lima: ${FIRST} did not start; second and last try: ${SECOND}`]);
+    expect(instances.size).toBe(0);
+    expect([...left(FIRST), ...left(SECOND)]).toEqual([]);
+  }, 10_000);
+
+  test("a failed start whose machine cannot be deleted is not tried again", async () => {
+    const { lines, sandboxes, count } = keeping({ start: exit1, undeletable: true });
+    const err = await sandboxes.create().then(() => null, (e: Error) => e);
+    expect(err).toMatchObject({ message: "limactl start failed (exit 1)", gone: false });
+    expect(count("create")).toBe(1);
+    expect(lines.filter((l) => l.includes("second and last try"))).toEqual([]);
+  }, 15_000);
+
+  test.each([
+    ["a failed create", { createCode: 1 }, /^limactl create failed \(exit 1\)$/],
+    ["a fence that is down", { fence: "-P OUTPUT ACCEPT" }, /network fence is not up/],
+    ["a signal during the start", { start: hang }, /^limactl start failed \(exit 124\)$/],
+  ])("%s is not tried again, and leaves nothing", async (what, opts, message) => {
+    const { sandboxes, left, count } = keeping(opts);
+    const stop = new AbortController();
+    if (what.startsWith("a signal")) setTimeout(() => stop.abort(), 50);
+    await expect(sandboxes.create(stop.signal)).rejects.toThrow(message);
+    expect(count("create")).toBe(1);
+    expect(left(FIRST)).toEqual([]);
+  }, 10_000);
+
+  test("each limactl start is given START_LIMIT_MS, and two starts with their waits leave a review over half of its time", async () => {
+    const home = limaHome();
+    const limits: (number | undefined)[] = [];
+    const run: RunCmd = (argv, opts) => {
+      if (argv[1] === "start") limits.push(opts?.timeoutMs);
+      return Promise.resolve(argv[1] === "shell" ? out("-P OUTPUT DROP\n") : ok());
+    };
+    const sandbox = await new LimaSandboxes({ home, image: join(home, "image.qcow2"), run, name: () => "factory-test-1" }).create();
+    expect(limits).toEqual([START_LIMIT_MS]);
+    await sandbox.destroy();
+    const config = JSON.parse(readFileSync(new URL("../factory.config.json", import.meta.url), "utf8")) as { limits: { review: { wall_s: number } } };
+    const wallMs = config.limits.review.wall_s * 1000;
+    // job.ts's session: what is left after two starts, each with its longest wait for the turn.
+    expect(wallMs + START_MS - 2 * (START_WAIT_MS + START_LIMIT_MS)).toBeGreaterThan(wallMs / 2);
   });
 });
