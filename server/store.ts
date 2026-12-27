@@ -369,7 +369,7 @@ export type Keep = (r: StepResult, before: State) => boolean;
 class Unkept extends Error {}
 
 // Step, check and write, or throw Violation. The caller's transaction rolls it back.
-function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
+function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep, beforeMergeMarker = false): Answer {
   const before = loadForEvent(db, env, e);
   const r = step(before, { ...e, seq } as StepEvent);
   if (keep !== undefined && !keep(r, before)) throw new Unkept();
@@ -389,10 +389,11 @@ function commit(db: Sql, env: Env, e: Incoming, seq: Seq, keep?: Keep): Answer {
     for (const f of r.effects) {
       insert(db, "effects", { ...f, state: "pending", attempts: 0, due: e.ts, error: null, created_seq: seq, result_seq: null });
     }
+    const tickets = beforeMergeMarker ? r.rows.tickets.map((t) => ({ ...t, merged_over: null })) : r.rows.tickets;
     // `one_slot` is checked at each statement: a ticket giving up the slot is written before one taking it.
-    for (const row of [...r.rows.tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
+    for (const row of [...tickets].sort((a, b) => Number(a.slot) - Number(b.slot))) upsert(db, "tickets", row);
     for (const row of r.rows.proposals) upsert(db, "proposals", row); // after the tickets it names
-    return record(db, e, seq, ticket, r, before.factory.config_hash);
+    return record(db, e, seq, ticket, beforeMergeMarker ? { ...r, rows: { ...r.rows, tickets } } : r, before.factory.config_hash);
   } catch (err) {
     if (err instanceof ConstraintError) throw new Violation("constraint", ticket);
     throw err;
@@ -499,9 +500,10 @@ export interface LoggedEventRow {
 export type UnloggedSnapshot = Readonly<Partial<Record<Table, readonly SqlRow[]>>>;
 
 // Replay a sequence of logged event rows into `into`, verifying every event
-// reproduces the logged answer. Before `builtFrom`, when migration 18 was applied, no
-// head had a builder (T280): each event from then is replayed as the live factory took it.
-export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0): void {
+// reproduces the logged answer. Before `builtFrom` (migration 18), no head had a builder (T280).
+// Before `mergedFrom` (migration 20), no ticket kept the main it merged over (T341).
+// Without a migration time for it, the merge marker replays unchanged.
+export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEventRow[], builtFrom: Ts = 0, mergedFrom?: Ts): void {
   for (const row of rows) {
     const e = {
       ts: row.ts, actor: row.actor, ticket_id: row.ticket_id, dedup: row.dedup,
@@ -519,7 +521,8 @@ export function replayLoggedEvents(into: Sql, env: Env, rows: readonly LoggedEve
     const logged = answerOf(row as unknown as SqlRow);
     into.transaction(() => {
       into.exec("UPDATE factory SET config_hash = ? WHERE id = 1", [cfgHash]);
-      const replayed = commit(into, env, e, seq);
+      const beforeMergeMarker = mergedFrom !== undefined && row.ts < mergedFrom;
+      const replayed = commit(into, env, e, seq, undefined, beforeMergeMarker);
       if (JSON.stringify(replayed) !== JSON.stringify(logged)) {
         throw new Error(`rebuild: event ${seq} was logged as ${JSON.stringify(logged)} and replays as ${JSON.stringify(replayed)}`);
       }
@@ -563,7 +566,8 @@ export function rebuild(from: Sql, into: Sql, env: Env): void {
     "SELECT seq, ts, kind, actor, ticket_id, dedup, payload, actions, rejected, config_hash FROM events ORDER BY seq",
   ) as unknown as LoggedEventRow[];
   const builtFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 18")[0]?.applied_at;
-  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0);
+  const mergedFrom = from.exec("SELECT applied_at FROM schema_migrations WHERE version = 20")[0]?.applied_at;
+  replayLoggedEvents(into, env, rows, typeof builtFrom === "number" ? builtFrom : 0, typeof mergedFrom === "number" ? mergedFrom : undefined);
   applyUnlogged(into, readUnlogged(from));
 }
 

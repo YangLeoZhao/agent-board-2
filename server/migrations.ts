@@ -221,7 +221,7 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: ["ALTER TABLE tickets ADD COLUMN built_by INTEGER"],
   },
   {
-    version: 19,
+    version: 20,
     description: "tickets.after and merged_over: a build waits for earlier tickets to merge, and faults.class gains after (T341)",
     statements: [
       "ALTER TABLE tickets ADD COLUMN after TEXT NOT NULL DEFAULT '[]'",

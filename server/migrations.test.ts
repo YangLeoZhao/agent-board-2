@@ -21,12 +21,18 @@ import { init, rebuild } from "./store.ts";
 import { SCHEMA, TABLES, dump, memory } from "./test/harness.ts";
 import { ENV, FakeAlerts, FakeGitHub, VirtualClock, World } from "./test/world.ts";
 
-// The schemas as migrations 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
+// The schemas as migrations 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, and 2 left them.
 const FAULT_CLASSES_7 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query')";
 const FAULT_CLASSES_6 = "'config-mismatch', 'export-failed', 'token-leak', 'builds-failing')";
-const V18_SCHEMA = SCHEMA
+const V19_SCHEMA = SCHEMA
   .replace("  after         TEXT NOT NULL DEFAULT '[]',\n  merged_over   TEXT,\n", "")
   .replaceAll("'no-review', 'after')", "'no-review')");
+const V18_SCHEMA = V19_SCHEMA.replace(/^  proposals_a_day .*\n/m, "");
+const V19_MIGRATIONS = MIGRATIONS.filter((m) => m.version <= 19);
+// This branch predates main's migration 19. Give the fixture its version and timestamp until it lands here.
+if (V19_MIGRATIONS.at(-1)?.version !== 19) {
+  V19_MIGRATIONS.push({ version: 19, description: "v19 fixture", statements: [] });
+}
 const V17_SCHEMA = V18_SCHEMA.replace("  built_by      INTEGER,\n", "");
 const V16_SCHEMA = V17_SCHEMA
   .replace("  asked_at      INTEGER,\n  paused_since  INTEGER\n);", "  asked_at      INTEGER\n);")
@@ -692,7 +698,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     await makeFactory(db, V10_SCHEMA, MIGRATIONS.filter((m) => m.version <= 10)).start();
     db.exec("DELETE FROM factory");
     for (const table of TABLES) {
-      for (const { main_red: _, seats: _s, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+      for (const { main_red: _, seats: _s, proposals_a_day: _cap, after: _after, merged_over: _over, ...row } of now.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
         db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
       }
     }
@@ -774,7 +780,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, after: _after, merged_over: _over, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { seats: _, seat: __, rev_open: ___, paused_since: ____, built_by: _____, proposals_a_day: _cap, after: _after, merged_over: _over, rev_fresh, rev_yes, ...now } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           const row = table === "tickets" ? { ...now, rev_ok: rev_yes === "[]" ? 0 : 1, job_fresh: rev_fresh === "[]" ? now.job_fresh! : 1 } : now;
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
@@ -783,7 +789,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     migrate(db, V13_SCHEMA, 2_000, MIGRATIONS.filter((m) => m.version <= 13));
     expect(currentVersion(db)).toBe(13);
     for (const table of ["factory", "tickets", "jobs"]) {
-      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, after: _after, merged_over: _over, ...row }) => row));
+      expect(db.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(w.db.exec(`SELECT * FROM ${table} ORDER BY id`).map(({ built_by: _, proposals_a_day: _cap, after: _after, merged_over: _over, ...row }) => row));
     }
   });
 
@@ -911,7 +917,7 @@ describe("schema migrations (#136, #165, #166)", () => {
     db.transaction(() => {
       db.exec("PRAGMA defer_foreign_keys = ON");
       for (const table of TABLES) {
-        for (const { built_by: _, after: _after, merged_over: _over, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+        for (const { built_by: _, proposals_a_day: _cap, after: _after, merged_over: _over, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
           db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
         }
       }
@@ -946,21 +952,62 @@ describe("schema migrations (#136, #165, #166)", () => {
     await rebuilt();
   });
 
-  test("migration 19 upgrades a v18 database: no ticket names an earlier one, and faults.class takes after (T341)", async () => {
+  test("migration 20 upgrades a v19 database: no ticket names an earlier one, and faults.class takes after (T341)", async () => {
     const db = memory();
-    await makeFactory(db, V18_SCHEMA, MIGRATIONS.filter((m) => m.version <= 18)).start();
-    expect(currentVersion(db)).toBe(18);
+    await makeFactory(db, V19_SCHEMA, V19_MIGRATIONS).start();
+    expect(currentVersion(db)).toBe(19);
     db.exec("INSERT INTO tickets (title, body, spec_hash, created_seq, phase_seq) VALUES ('a', 'b', 'h', 1, 1), ('c', 'd', 'i', 2, 2)");
     const was = db.exec("SELECT * FROM tickets ORDER BY id");
     const fault = "INSERT INTO faults (class, subject, raised_seq, detail) VALUES ('after', 'T2', 1, '{}')";
     expect(() => db.exec(fault)).toThrow(ConstraintError);
 
     await makeFactory(db).start();
-    expect(currentVersion(db)).toBe(19);
-    expect(LATEST_MIGRATION).toBe(19);
+    expect(currentVersion(db)).toBe(20);
+    expect(LATEST_MIGRATION).toBe(20);
     verifySchema(db, SCHEMA);
     expect(db.exec("SELECT * FROM tickets ORDER BY id")).toEqual(was.map((r) => ({ ...r, after: "[]", merged_over: null })));
     expect(() => db.exec(fault)).not.toThrow();
     expect(db.exec("SELECT class, subject FROM faults")).toEqual([{ class: "after", subject: "T2" }]);
+  });
+
+  test("a v19 merge rebuilds without merged_over, and a merge after migration 20 keeps it (T341)", async () => {
+    const merge = async (w: World) => {
+      const main = w.github.main;
+      await w.send("MainObserved", main, "github");
+      const t = await w.create();
+      await w.toMerging(t);
+      await w.alarm();
+      expect(w.ticket(t)).toMatchObject({ phase: "merged", merged_over: main.main_sha });
+      return t;
+    };
+
+    const w = await new World().start(2);
+    const t = await merge(w);
+    const db = memory();
+    await makeFactory(db, V19_SCHEMA, V19_MIGRATIONS).start();
+    db.exec("DELETE FROM factory");
+    db.transaction(() => {
+      db.exec("PRAGMA defer_foreign_keys = ON");
+      for (const table of TABLES) {
+        for (const { after: _after, merged_over: _over, ...row } of w.db.exec(`SELECT * FROM ${table} ORDER BY rowid`)) {
+          db.exec(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, Object.values(row));
+        }
+      }
+    });
+
+    const up = new World(db);
+    up.clock.t = w.clock.now() + 60_000;
+    await up.start(0);
+    expect(up.ticket(t)).toMatchObject({ phase: "merged", merged_over: null });
+    const rebuilt = async () => {
+      const fresh = memory();
+      await makeFactory(fresh).start();
+      rebuild(db, fresh, ENV);
+      for (const table of ["tickets", "jobs"]) expect(fresh.exec(`SELECT * FROM ${table} ORDER BY id`)).toEqual(db.exec(`SELECT * FROM ${table} ORDER BY id`));
+    };
+    await rebuilt();
+
+    await merge(up);
+    await rebuilt();
   });
 });
