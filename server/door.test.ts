@@ -504,6 +504,72 @@ test("three proposals in any 24 hours: the fourth waits for the first to be a da
   expect(r.refusal(e)).toBe("cap"); // b, c and d
 });
 
+describe("the owner's number of proposals a day (T366)", () => {
+  const set = (r: DoorRun, n: number) => r.send("DoorSet", { proposals_a_day: n });
+
+  test("set to 1 below three proposals made: the three stand and one goes on; a fourth waits until fewer than one is left", () => {
+    const r = new DoorRun();
+    const [a, b, c, d] = [1, 2, 3, 4].map(() => r.parked()) as [number, number, number, number];
+    const made = [a, b, c].map((p) => r.propose(p));
+    const last = r.proposal().proposed_at;
+    expect(set(r, 1)).toMatchObject({ rejected: null, actions: ["Door.SetCap"] });
+    expect(r.state.factory.proposals_a_day).toBe(1);
+    expect(made.map((x) => r.proposal(x).state)).toEqual(["open", "open", "open"]);
+    r.check(made[0]!, 1);
+    r.check(made[0]!, 2);
+    expect(r.sendAt(r.proposal(made[0]).proposed_at + WINDOW_MS, "FixStep", { proposal: made[0]! })).toMatchObject({ rejected: null, actions: ["Door.ApproveFix"] });
+    expect(made.map((x) => r.proposal(x).state)).toEqual(["approved", "open", "open"]);
+    const fourth = { runner: DOCTOR, parent: d, park: r.ticket(d).phase_seq, ...fixOf() };
+    expect(r.refusal(d, "retry", last + DAY_MS - 1)).toBe("cap");
+    expect(r.sendAt(last + DAY_MS - 1, "FixProposed", fourth)).toMatchObject(refused);
+    expect(r.sendAt(last + DAY_MS + 1, "FixProposed", fourth)).toMatchObject({ rejected: null, actions: ["Door.Propose"] });
+    expect(r.refusal(r.parked())).toBe("cap");
+  });
+
+  test("raised to 4 after three proposals: a fourth at once, and no fifth", () => {
+    const r = new DoorRun();
+    for (let i = 0; i < 3; i++) r.propose(r.parked());
+    const [d, e] = [r.parked(), r.parked()];
+    expect(r.refusal(d)).toBe("cap");
+    expect(set(r, 4)).toMatchObject({ rejected: null, actions: ["Door.SetCap"] });
+    expect(r.refusal(d)).toBeNull();
+    r.propose(d);
+    expect(r.refusal(e)).toBe("cap");
+    expect(r.send("FixProposed", { runner: DOCTOR, parent: e, park: r.ticket(e).phase_seq, ...fixOf() })).toMatchObject(refused);
+  });
+
+  test("the number it has is refused as already; a number out of 1 to 12, one with the switch, or another sender is invalid", () => {
+    const r = new DoorRun();
+    const invalid = { rejected: "invalid", actions: [] };
+    expect(set(r, 3)).toMatchObject(refused);
+    expect(ownerRefusal(r.sent!, null, new Set())).toBe("already");
+    for (const n of [0, 13, 2.5, -1, Number.NaN]) expect(set(r, n), String(n)).toMatchObject(invalid);
+    for (const n of ["4", null, true]) expect(r.send("DoorSet", { proposals_a_day: n as unknown as number }), String(n)).toMatchObject(invalid);
+    expect(r.send("DoorSet", { open: false, proposals_a_day: 4 } as { proposals_a_day: number })).toMatchObject(invalid);
+    for (const actor of ["runner:4", "github", "timer", "server"] as const) expect(r.send("DoorSet", { proposals_a_day: 4 }, null, actor), actor).toMatchObject(invalid);
+    expect(r.state.factory).toMatchObject({ proposals_a_day: 3, door: "open" });
+    expect(set(r, 12)).toMatchObject({ rejected: null, actions: ["Door.SetCap"] });
+    expect(set(r, 12)).toMatchObject(refused);
+    expect(set(r, 3).rejected).toBeNull();
+  });
+
+  test("it may be set while the door is shut, and while the breaker is tripped, which stays", () => {
+    const shut = new DoorRun(false);
+    expect(set(shut, 5)).toMatchObject({ rejected: null, actions: ["Door.SetCap"] });
+    expect(shut.state.factory).toMatchObject({ door: "owner", proposals_a_day: 5 });
+    expect(shut.refusal(shut.parked())).toBe("door-closed");
+
+    const r = new DoorRun();
+    trip(r);
+    const was = r.state.factory;
+    expect(was.door).toBe("breaker");
+    expect(set(r, 2)).toMatchObject({ rejected: null, actions: ["Door.SetCap"], effects: [] });
+    expect(r.state.factory).toEqual({ ...was, proposals_a_day: 2 });
+    expect(fault(r, "door")).toMatchObject({ resolved_seq: null });
+    expect(r.refusal(r.parked())).toBe("breaker");
+  });
+});
+
 // A fix that parks. The parent is another ticket each time.
 function failedFix(r: DoorRun): TicketId {
   const { fix } = r.approved(r.parked());

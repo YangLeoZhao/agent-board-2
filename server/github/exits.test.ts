@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { FAULT_CLASSES, type FaultRow, type Finding, type JobId, type Sha } from "../../core/types.ts";
 import { MODEL_ACCOUNT_NOTE_MAX, boundAccountNote } from "../faults.ts";
+import { DISGUISED } from "../test/disguised.ts";
 import { AppAuth } from "./auth.ts";
 import { GitHubAlerts, alertTitle } from "./alerts.ts";
 import { GitHubAdapter } from "./calls.ts";
@@ -25,7 +26,7 @@ interface Plant {
   readonly cleaned: string; // what is posted in its place
 }
 
-// One of each kind the rule knows.
+// One of each kind the rule knows, and three disguised by characters nobody sees.
 const PLANTS: readonly Plant[] = [
   { kind: "GitHub token", text: `ghs_${"A1b2".repeat(10)}`, secrets: [`ghs_${"A1b2".repeat(10)}`], cleaned: "[redacted]" },
   { kind: "fine-grained token", text: `github_pat_${"x9Y".repeat(10)}`, secrets: [`github_pat_${"x9Y".repeat(10)}`], cleaned: "[redacted]" },
@@ -42,6 +43,7 @@ const PLANTS: readonly Plant[] = [
   { kind: "email", text: "owner.person@example.org", secrets: ["owner.person", "example.org"], cleaned: "[redacted]" },
   { kind: "private key", text: PEM, secrets: ["PRIVATE KEY", ...PEM_BODY], cleaned: "[redacted]" },
   { kind: "private key with no end", text: CUT, secrets: ["PRIVATE KEY", ...PEM_BODY.filter((l) => l.length === 64)], cleaned: "[redacted]" },
+  ...DISGUISED,
 ];
 
 interface Sent {
