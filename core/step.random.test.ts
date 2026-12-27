@@ -19,8 +19,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test } from "vitest";
 import * as D from "./door.ts";
+import * as O from "./order.ts";
 import * as Q from "./queue.ts";
-import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, step, type Applied, type State, type StepResult } from "./step.ts";
+import { abstract, callDoor, callLease, callTicket, doorAbstract, factoryAbstract, leaseAbstract, orderOf, step, type Applied, type State, type StepResult } from "./step.ts";
 import * as T from "./ticket.ts";
 import { events, prng } from "./test/events.ts";
 import { Run, initial, withDoctor } from "./test/fixture.ts";
@@ -213,8 +214,11 @@ function checkRows(r: StepResult): void {
   if (ts.filter((t) => t.slot).length > 1) fail("two tickets hold the slot", ts.filter((t) => t.slot).map((t) => t.id));
   const open = ts.filter((t) => t.pr === "open").map((t) => t.pr_number);
   if (new Set(open).size !== open.length) fail("two open tickets share a PR", open);
+  const order = orderOf(s.tickets, f.main_sha);
   for (const t of ts) {
     const j = t.job_id === null ? null : s.jobs[t.job_id]!;
+    if ((["ci", "review", "owner", "queued", "merge", "merging", "merged"].includes(t.phase) || (t.phase === "build" && j?.state === "leased")) &&
+      !O.ready(order, t.id)) fail("a ticket works before all it names have merged", t);
     const bad =
       (t.slot && !["merge", "ci", "merging"].includes(t.phase)) ? "SlotShape" :
       (["merge", "merging"].includes(t.phase) && !t.slot) ? "SlotShape" :
@@ -304,11 +308,13 @@ interface Tally {
   readonly seat: Map<string, number>; // SeatReported: each verdict taken, and the refusals
   paused: number; // grants refused to a runner the owner paused (T282)
   own: number; // grants of a review refused to the runner that pushed its head (T280)
+  orderRefused: number;
+  orderGranted: number;
 }
 
 // `seeds` runs of `count` events each from `start`, every check on every event.
 function runs(seeds: number, count: number, start: () => State, seats: boolean): Tally {
-  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0 };
+  const tally: Tally = { seen: new Map(), ends: new Set(), rejected: 0, merged: 0, outside: 0, seat: new Map(), paused: 0, own: 0, orderRefused: 0, orderGranted: 0 };
   const { seen, ends } = tally;
   for (let seed = 1; seed <= seeds; seed++) {
     const g = prng(seed + 100);
@@ -334,6 +340,20 @@ function runs(seeds: number, count: number, start: () => State, seats: boolean):
           tally.paused++;
         }
         const offered = e.kind === "LeaseGranted" ? before.jobs[e.payload.job] : undefined;
+        if (offered?.kind === "build" && offered.state === "queued") {
+          const t = before.tickets[offered.ticket_id]!;
+          const order = orderOf(before.tickets, before.factory.main_sha);
+          const starts = O.Start({ n: before.next.ticket - 1 }, { ...order, told: {} }, t.id) !== null;
+          if (t.after.length > 0) {
+            const without = { ...before, tickets: { ...before.tickets, [t.id]: { ...t, after: [] } } };
+            if (step(without, e).rejected === null) {
+              if ((r.rejected === null) !== starts) fail("lease does not agree with Order.Start", { t, order, r });
+              if (starts) tally.orderGranted++;
+              else tally.orderRefused++;
+            }
+          }
+          if (r.rejected === null && !starts) fail("build leased without Order.Start", { t, order });
+        }
         if (e.kind === "LeaseGranted" && offered?.kind === "review" && offered.seat === "claude" &&
           pushedBy(pushers, { ...offered, head_at_lease: before.tickets[offered.ticket_id]!.head_sha }) === e.payload.runner) {
           if (r.rejected === null) fail(`J${offered.id} was granted to the runner that pushed its head`, offered);
@@ -390,9 +410,11 @@ describe("step on random events", () => {
   }, 120_000);
 
   test(`${SEEDS_2 * EVENTS} events with both seats, SeatsSet (T204), SeatReported and PauseSet (T282): the same checks`, () => {
-    const { seen, merged, seat, paused, own } = runs(SEEDS_2, EVENTS, withBothSeats, true);
+    const { seen, merged, seat, paused, own, orderRefused, orderGranted } = runs(SEEDS_2, EVENTS, withBothSeats, true);
     expect(paused).toBeGreaterThan(100);
     expect(own).toBeGreaterThan(100);
+    expect(orderRefused).toBeGreaterThan(0);
+    expect(orderGranted).toBeGreaterThan(0);
     // The seat's verdicts, both taken, and refused for each of its reasons.
     expect(["approve", "changes", "invalid", "not-enabled"].filter((k) => !seat.has(k))).toEqual([]);
     // What the seats move: a setting, a review alone or beside another, its job cancelled, and merges past it.

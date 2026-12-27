@@ -220,6 +220,18 @@ export const MIGRATIONS: readonly Migration[] = [
     description: "tickets.built_by: the runner that built the head, which is leased no review of it (T280)",
     statements: ["ALTER TABLE tickets ADD COLUMN built_by INTEGER"],
   },
+  {
+    version: 19,
+    description: "tickets.after and merged_over: a build waits for earlier tickets to merge, and faults.class gains after (T341)",
+    statements: [
+      "ALTER TABLE tickets ADD COLUMN after TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE tickets ADD COLUMN merged_over TEXT",
+      "DROP TRIGGER faults_class_insert",
+      "CREATE TRIGGER faults_class_insert BEFORE INSERT ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+      "DROP TRIGGER faults_class_update",
+      "CREATE TRIGGER faults_class_update BEFORE UPDATE OF class ON faults WHEN NEW.class NOT IN ('parked', 'halted', 'invariant', 'wait-owner', 'wait-approve', 'no-runner', 'model-account', 'effect-failed', 'merged-outside', 'stuck', 'config-mismatch', 'export-failed', 'token-leak', 'builds-failing', 'slow-query', 'doctor', 'no-review', 'after') BEGIN SELECT RAISE(ABORT, 'invalid faults.class'); END",
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION = MIGRATIONS.length === 0 ? 0 : MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -380,6 +380,10 @@ export const CONDITIONS: Readonly<Record<FaultClass, Condition>> = {
       return f.detail.reason === "breaker" ? v.factory.door !== "breaker" : f.acked_seq !== null;
     },
   },
+  after: {
+    raise: () => [],
+    ended: () => true,
+  },
 };
 
 // What the owner should do about a fault, for the alert and the page (`action` on `GET /faults`),

@@ -1073,10 +1073,27 @@ describe("faultEvents", () => {
     });
     // The document gains nothing since the owner's rule of 2026-12-24 (#406): a class added after it is named here, and
     // its meaning is the comment beside its condition in server/faults.ts.
-    const since = ["doctor", "no-review"];
+    const since = ["doctor", "no-review", "after"];
     expect([...docClasses, ...since]).toEqual([...FAULT_CLASSES]);
   });
 
+});
+
+test("the after alarm is not raised and ends at the next sweep", async () => {
+  const w = await new World().start(1);
+  const raised = () => w.events("FaultRaised").filter((e) => e.payload.class === "after");
+  const open = () => Object.values(w.state.faults).filter((f) => f.class === "after" && f.resolved_seq === null);
+  const first = await w.create();
+  const { rejected } = await w.send("TicketCreated", { title: "dependent", body: "b", after: [first] });
+  expect(rejected).toBeNull();
+  await w.approve(first + 1);
+  await w.alarm();
+  expect(raised()).toEqual([]);
+  await w.send("FaultRaised", { class: "after", subject: `T${first + 1}`, detail: {} });
+  expect(open()).toHaveLength(1);
+  await w.alarm();
+  expect(open()).toEqual([]);
+  expect(raised()).toHaveLength(1);
 });
 
 // T206: a seat outside's job is the reviewer's to answer, not a runner's. No runner takes it, so `no-runner` and `stuck`

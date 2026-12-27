@@ -2,12 +2,149 @@
 // the actions each event becomes, and the state it leaves.
 import { describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { abstract, mayTake, mixedCan, needs, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
+import { abstract, mayTake, mixedCan, needs, orderOf, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha, withDoctor } from "./test/fixture.ts";
-import type { Actor, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
+import { PHASES } from "./types.ts";
+import type { Actor, Event, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
 
 const kinds = (r: { effects: readonly { kind: string }[] }) => r.effects.map((e) => e.kind);
+
+describe("tickets that come after others", () => {
+  const ownerStep = (state: State, e: Event) => step(state, { seq: 100, ts: 1_100_000, actor: "owner:leo", ticket_id: null, ...e });
+
+  test("only a nonempty list changes the format of the spec hash", () => {
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    expect(specHash("t", "b", "factory", false, [])).toBe(hash("t\nb"));
+    expect(specHash("t", "b", "devin", false, [])).toBe(hash('["t","b","devin"]'));
+    expect(specHash("t", "b", "devin", true, [])).toBe(hash('["t","b","devin","hard"]'));
+    expect(specHash("t", "b", "devin", true, [1, 3])).toBe(hash('["t","b","devin",true,[1,3]]'));
+    expect(specHash("t", "b", "factory", false, [1])).toBe(hash('["t","b","factory",false,[1]]'));
+  });
+
+  test("create and edit may name up to eight earlier tickets the log holds", () => {
+    const run = new Run();
+    const lanes = openLanes(Object.values(run.state.runners));
+    for (let i = 0; i < 9; i++) run.create();
+    const id = run.state.next.ticket;
+    const eight = [1, 2, 3, 4, 5, 6, 7, 8];
+    const bad = [[0], [1.5], [2, 1], [1, 1], [id], [id + 1], [...eight, 9]];
+    for (const after of [...bad, null, "1"]) {
+      const payload = { title: "dependent", body: "b", after: after as readonly number[] };
+      const rejected = Array.isArray(after) ? "not-enabled" : "invalid";
+      expect(run.send("TicketCreated", payload).rejected, JSON.stringify(after)).toBe(rejected);
+      expect(ownerRefusal({ kind: "TicketCreated", payload }, null, lanes)).toBe("after");
+    }
+    const malformed = { title: "dependent", body: "b", lane: "closed", after: "1" as unknown as readonly number[] };
+    expect(run.send("TicketCreated", malformed).rejected).toBe("invalid");
+    expect(ownerRefusal({ kind: "TicketCreated", payload: malformed }, null, lanes)).toBe("lane");
+    expect(run.send("TicketCreated", { title: "dependent", body: "b", after: eight }).rejected).toBeNull();
+    expect(run.ticket(id).after).toEqual(eight);
+    const later = run.create();
+    for (const after of [...bad, [later], null, "1"]) {
+      const payload = { title: "dependent", body: "edit", ticket: id, version: 1, after: after as readonly number[] };
+      expect(run.send("TicketEdited", payload).rejected, JSON.stringify(after)).toBe(Array.isArray(after) ? "not-enabled" : "invalid");
+      const event = { kind: "TicketEdited", payload } as const;
+      expect(ownerRefusal(event, run.ticket(id), lanes)).toBe("after");
+      expect(ownerRefusal(event, { ...run.ticket(id), phase: "merging" }, lanes)).toBe("merging");
+      expect(ownerRefusal(event, { ...run.ticket(id), phase: "merged" }, lanes)).toBe("phase");
+    }
+    const partial = { ...run.state, tickets: { [id]: run.ticket(id) } };
+    expect(ownerStep(partial, { kind: "TicketCreated", payload: { title: "t", body: "b", after: [1] } }).rejected).toBe("not-enabled");
+    expect(ownerStep(partial, { kind: "TicketEdited", payload: { ticket: id, version: 1, title: "t", body: "b", after: [1] } }).rejected).toBe("not-enabled");
+    expect(run.send("TicketEdited", { ticket: id, version: 1, title: "dependent", body: "b", after: [2, 9] }).rejected).toBeNull();
+    expect(run.ticket(id).after).toEqual([2, 9]);
+  });
+
+  test("a list-only edit revokes approval; an omitted list is kept without loading its tickets", () => {
+    const run = new Run();
+    const first = run.create();
+    const second = run.create();
+    const id = run.create("dependent", "b");
+    const hash = run.ticket(id).spec_hash;
+    run.approve(id);
+    const job = run.jobOf(id);
+    expect(run.send("TicketEdited", { ticket: id, version: 1, title: "dependent", body: "b", after: [first, second] }).rejected).toBeNull();
+    expect(run.ticket(id)).toMatchObject({ after: [first, second], phase: "hold", approved_hash: null, version: 2 });
+    expect(run.job(job.id).state).toBe("parked");
+    expect(run.send("Approved", { ticket: id, spec_hash: hash }).rejected).toBe("not-enabled");
+
+    const partial = { ...run.state, tickets: { [id]: run.ticket(id) } };
+    const keep = { kind: "TicketEdited", payload: { ticket: id, version: 2, title: "dependent", body: "b" } } as const;
+    expect(ownerStep(partial, keep).rejected).toBe("not-enabled");
+    expect(ownerRefusal(keep, run.ticket(id), new Set(["factory"]))).toBe("unchanged");
+    const edited = ownerStep(partial, { ...keep, payload: { ...keep.payload, body: "new" } });
+    expect(edited.rejected).toBeNull();
+    expect(edited.state.tickets[id]).toMatchObject({ after: [first, second], spec_hash: specHash("dependent", "new", "factory", false, [first, second]) });
+    const cleared = ownerStep(edited.state, { ...keep, payload: { ...keep.payload, body: "new", version: 3, after: [] } });
+    expect(cleared.rejected).toBeNull();
+    expect(cleared.state.tickets[id]).toMatchObject({ after: [], spec_hash: specHash("dependent", "new") });
+  });
+
+  test("a queued build waits through two merges, stop and archive, and the last main reading", () => {
+    const run = new Run();
+    const main = sha("before");
+    run.send("MainObserved", { main_sha: main, ci: "pass" });
+    const first = run.create();
+    const second = run.create();
+    const id = run.state.next.ticket;
+    run.send("TicketCreated", { title: "dependent", body: "b", after: [first, second] });
+    expect(run.ticket(id).merged_over).toBeNull();
+    expect(run.approve(id).rejected).toBeNull();
+    expect(run.ticket(id)).toMatchObject({ phase: "build", work_used: 0, env_used: 0 });
+    const queued = run.jobOf(id);
+    const waits = () => {
+      const before = run.state;
+      run.lease(id);
+      expect(run.last!.rejected).toBe("not-enabled");
+      expect(run.state).toBe(before);
+      expect(run.jobOf(id)).toEqual(queued);
+    };
+    const merge = (ticket: number, base: string, tip: string) => {
+      run.toReview(ticket);
+      run.lease(ticket);
+      run.review(ticket, "approve");
+      expect(run.send("PrObserved", run.read(ticket)).actions).toEqual(["RequestMerge"]);
+      expect(run.ticket(ticket).merged_over).toBe(base);
+      waits();
+      expect(run.send("MergeAnswered", { ticket, outcome: "merged", merge_sha: tip, observation: null }).actions).toEqual(["MergeOk"]);
+      waits();
+    };
+    waits();
+    const m1 = sha("first");
+    merge(first, main, m1);
+    run.send("MainObserved", { main_sha: m1, ci: "pass" });
+    waits();
+    run.approve(second);
+    expect(run.send("Stopped", { ticket: second }).rejected).toBeNull();
+    waits();
+    expect(run.send("TicketArchived", { ticket: second }).rejected).toBeNull();
+    waits();
+    const m2 = sha("second");
+    merge(second, m1, m2);
+    expect(run.ticket(second).archived).toBe(true);
+    run.send("MainObserved", { main_sha: m1, ci: "pass" });
+    waits();
+    run.send("MainObserved", { main_sha: m2, ci: "pass" });
+    run.lease(id);
+    expect(run.last!.rejected).toBeNull();
+    expect(run.jobOf(id)).toMatchObject({ state: "leased", gen: 1 });
+  });
+
+  test("order rows reflect each phase before looking at whether a ticket is archived", () => {
+    const run = new Run();
+    const t = run.ticket(run.create());
+    const main = sha("main");
+    const expected = ["idle", "wait", "work", "work", "work", "work", "work", "work", "merged", "hold", "parked"];
+    for (const [i, phase] of PHASES.entries()) {
+      const row = { ...t, phase, after: [17] };
+      expect(orderOf({ [t.id]: row }, main)).toEqual({ st: { [t.id]: expected[i] }, after: { [t.id]: [17] } });
+      expect(orderOf({ [t.id]: { ...row, archived: true } }, main).st[t.id]).toBe(["idle", "hold", "parked"].includes(phase) ? "archived" : expected[i]);
+    }
+    expect(orderOf({ [t.id]: { ...t, phase: "merged", merged_over: main } }, main).st[t.id]).toBe("work");
+    expect(orderOf({}, main)).toEqual({ st: {}, after: {} });
+  });
+});
 
 describe("6.1 the straight path", () => {
   test("nine events, one CI run, two jobs", () => {

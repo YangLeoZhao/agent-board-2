@@ -6,7 +6,8 @@
 // second transaction then records the event as rejected and feeds
 // InvariantViolated through `step`, which halts the factory.
 import { DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
-import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
+import { ready } from "../core/order.ts";
+import { MAX_AFTER, orderOf, step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type { Seat } from "../core/ticket.ts";
 import type {
   Actor, Config, Event, EventKind, EventPayloads, EventRejection, FactoryRow, FaultRow, Finding, JobId, JobRow, ProposalRow, ReviewResult, RunnerRow, Seq,
@@ -49,7 +50,7 @@ const BOOL: Record<Table, readonly string[]> = {
 };
 const JSON_COLS: Record<Table, readonly string[]> = {
   factory: ["seats"],
-  tickets: ["ci_seen", "merge_rec", "owner_reviews", "rev_open", "rev_fresh", "rev_yes"],
+  tickets: ["ci_seen", "merge_rec", "owner_reviews", "rev_open", "rev_fresh", "rev_yes", "after"],
   jobs: ["inputs", "result", "usage", "outside"],
   runners: ["can"],
   events: ["payload", "actions", "ticket_after"],
@@ -191,6 +192,14 @@ export function loadForEvent(db: Sql, env: Env, e: Incoming): State {
     UNION ALL SELECT jobs.id FROM events JOIN jobs ON jobs.id = events.job_id
       WHERE events.ticket_id IN (SELECT value FROM json_each(?)) AND jobs.kind = 'build' AND jobs.outcome = 'pushed')`,
   [JSON.stringify(referenced), JSON.stringify(lagging)]);
+  // Names suffice for validation and readiness; their old jobs and proposals are not needed.
+  const leasing = e.kind === "LeaseGranted" ? jobs[e.payload.job] : undefined;
+  const after = leasing?.kind === "build" ? tickets[leasing.ticket_id]?.after
+    : e.kind === "TicketCreated" || e.kind === "TicketEdited" ? e.payload.after : undefined;
+  if (Array.isArray(after) && after.length <= MAX_AFTER) {
+    const missing = after.filter((id) => Number.isInteger(id) && tickets[id] === undefined);
+    if (missing.length > 0) Object.assign(tickets, byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", [JSON.stringify(missing)]));
+  }
   const faults = byId<FaultRow>(db, "faults", "id IN (SELECT id FROM faults WHERE resolved_seq IS NULL UNION ALL SELECT ?)", [num(p.fault)]);
   return {
     config: env.config,
@@ -271,6 +280,8 @@ export const INVARIANTS: readonly Invariant[] = [
         seats.length !== t.rev_open.length || t.rev_open.some((r) => !seats.includes(r) || !x.after.factory.seats.includes(r));
     }, (t) => t.id);
   }],
+  ["Ordered", (x) => find(x.jobs, (j) => j.kind === "build" && j.state === "leased" && x.before.jobs[j.id]?.state !== "leased" &&
+    !ready(orderOf(x.after.tickets, x.after.factory.main_sha), j.ticket_id), (j) => j.ticket_id)],
   ["WorkNeedsApproval", (x) => find(x.tickets, (t) => BUSY.has(t.phase) && !(t.approved && t.approved_hash === t.spec_hash), (t) => t.id)],
   ["SlotShape", (x) => {
     const holders = Object.values(x.after.tickets).filter((t) => t.slot).length;
