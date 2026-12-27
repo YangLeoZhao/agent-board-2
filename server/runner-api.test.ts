@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { FINDINGS_MAX } from "../core/outside.ts";
 import { fp, sha } from "../core/test/fixture.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type ReviewResult, type TicketId } from "../core/types.ts";
+import type { Work } from "../core/work.ts";
 import { holdsToken, LEAK_NOTE, LEAKED } from "../runner/account.ts";
 import { NOTE_MAX } from "../runner/agent.ts";
 import { parseHeartbeatReply, parseLeaseGrant, parseReportReply } from "../runner/replies.ts";
@@ -989,6 +990,43 @@ describe("report", () => {
       expect((await post("/runner/report", { job: g.job, token: g.token, result: r }, as(2))).status).toBe(400);
       expect(w.state.jobs[g.job]).toMatchObject({ state: "leased", token: g.token, outcome: null, result: null });
     });
+  });
+
+  test("what a job's time went to is taken and stored as sent, and a command's own text in it is a 400 (T359)", async () => {
+    const w = await world();
+    const stored = (job: number) => [(w.events("JobReported").at(-1)!.payload as any).result, w.state.jobs[job]!.result];
+    const work: Work = {
+      clone_s: 9, vm_s: 41, session_s: 2700, load: [3.1, 11.4], more: 2,
+      commands: [{ what: "install", s: 75, exit: 0, ended: true }, { what: "check", s: 812, exit: null, ended: false }],
+    };
+    const told = (what: string) => ({ ...work, commands: [{ ...work.commands[1]!, what }] });
+    const refused = async (job: number, token: number, result: unknown, runner: number) => {
+      const reported = w.events("JobReported").length;
+      expect((await post("/runner/report", { job, token, result }, as(runner))).status).toBe(400);
+      expect(w.events("JobReported")).toHaveLength(reported);
+      expect(w.state.jobs[job]).toMatchObject({ state: "leased", token, outcome: null, result: null });
+      expect(await heartbeat(job, token, runner)).toMatchObject({ live: true });
+    };
+
+    // A review.
+    const a = await w.create();
+    await toReview(w, a);
+    let g = await lease(2);
+    const review = { ...reviewed(g.head_at_lease!, "approve", []), work: { ...work, session_s: 300, more: 0, commands: [] } };
+    await refused(g.job, g.token, { ...review, work: told("npx vitest run core/work.test.ts") }, 2);
+    expect(await report(g.job, g.token, review, 2)).toEqual({ accepted: true });
+    expect(stored(g.job)).toEqual([review, review]);
+
+    // A build stopped at its time, with a command still running.
+    const b = await w.create();
+    await w.approve(b);
+    g = await lease(1);
+    expect([g.kind, g.job]).toEqual(["build", w.ticket(b).job_id]);
+    const stopped: BuildResult = { pushed: null, pr_number: null, failed_step: "model", note: "model: timed out", usage: null, leak: false };
+    await refused(g.job, g.token, { ...stopped, work: told("npm run check") }, 1);
+    const build = { ...stopped, work };
+    expect(await report(g.job, g.token, build)).toEqual({ accepted: true });
+    expect(stored(g.job)).toEqual([build, build]);
   });
 
   test("a first build naming another ticket's open PR is invalid, and attaches nothing", async () => {
