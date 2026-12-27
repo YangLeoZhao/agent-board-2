@@ -157,6 +157,10 @@ describe("ticketHistory", () => {
     expect(await w.noted(`token ${KEY.slice(0, 8)}\u200b${KEY.slice(8)} here`)).toBe("token [redacted] here");
     expect(await w.noted(`token ${KEY.slice(0, 8)}\u2060\u202e${KEY.slice(8)} here`)).toBe("token [redacted] here");
     expect(await w.noted(`-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----\nafter`)).toBe("[redacted]\nafter");
+    // A key with no end loses its short last line too, in a note and in a finding.
+    const noEnd = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\nAb=";
+    expect(await w.noted(`was:\n${noEnd}\nthe rest was cut`)).toBe("was:\n[redacted]\nthe rest was cut");
+    expect((await w.shown([{ path: "a.ts", line: 1, text: `was:\n${noEnd}` }]))[0]!.text).toBe("was:\n[redacted]");
     expect(await w.noted("red\x1b[31m text\r\n\ton two lines ")).toBe("red[31m text\non two lines");
     // The key ends past the cut: a part of it left would not look like a key.
     const filler = `${"a".repeat(NOTE_CHARS - 11)} `;
