@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { countProblems, readFloor, readReports } from "../../scripts/test-count.ts";
-import { DOOR_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 
 const STARTS = [1, 251, 501, 751] as const;
 const DEFAULT_CHUNK_SEEDS = 250;
@@ -127,7 +127,7 @@ export function checkAggregate(dir: string, expectedChunkSeeds: number = parseEx
   for (const a of TICKET_ACTIONS) {
     if (!((fired.get(a) ?? 0) > 0)) failures.push(`Ticket action ${a} fired 0 times`);
   }
-  for (const a of DOOR_ACTIONS) if (!((fired.get(a) ?? 0) > 0)) failures.push(`${a} fired 0 times`);
+  for (const a of [...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) if (!((fired.get(a) ?? 0) > 0)) failures.push(`${a} fired 0 times`);
   for (const k of COMPARE_KEYS) {
     if (!(compare[k] > 0)) failures.push(`compare ${k} counted 0 times`);
   }

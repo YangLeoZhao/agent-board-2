@@ -21,6 +21,7 @@ import type {
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
+import { isWork } from "../core/work.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -53,16 +54,20 @@ const finding = shaped({ path: within(FINDING_PATH_LIMIT), line: maybe(positive)
 const findings = (v: unknown) => list(finding)(v) && (v as unknown[]).length <= FINDINGS_MAX;
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
-// `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner.
+// `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner,
+// and either's `work` by an older runner, the Devin adapter and a leak (T359).
 const result = (v: unknown) =>
   (shaped(
-    { pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag, base: maybe(sha40) },
-    ["base"],
+    {
+      pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag,
+      base: maybe(sha40), work: isWork,
+    },
+    ["base", "work"],
   )(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings,
-      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag,
-    })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag, work: isWork,
+    }, ["work"])(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped(
@@ -225,7 +230,7 @@ export class RunnerApi {
   // to this runner now. A job it may not take (#337) is passed over first: `step` refuses it
   // anyway (the preview below), so this filter only saves the preview and states the order. Reviews first: a review is short, and its ticket is one step
   // from the queue. The GitHub token is made before the lease is, so a failure to
-  // make one spends no lease.
+  // make one spends no lease. A job another runner's unseen push may stand behind waits for a reading of its PR (T348).
   private async grant(runner: RunnerId, configHash: Hash): Promise<LeaseGrant | null> {
     const { db, env, github } = this.f.x;
     if (factoryRow(db).main_sha === null) return null; // a grant names main's head: none before main is first read
@@ -241,6 +246,10 @@ export class RunnerApi {
           job: j.id, runner, runner_config_hash: configHash, job_config_hash: j.inputs.config_hash,
         });
         continue;
+      }
+      if (this.f.owesReading(j.ticket_id, runner)) {
+        await this.f.readPr(j.ticket_id);
+        if (this.f.owesReading(j.ticket_id, runner)) continue;
       }
       job = j;
       break;
@@ -306,9 +315,10 @@ export class RunnerApi {
     return reply((await this.f.submit(event(observation, diff))).rejected);
   }
 
-  // Before a review's report: once the job is over nobody can tell who held it, so a push to its PR not yet seen is
-  // made an event first, naming its reviewer (prObserved, T300). A reading that fails is let go: the report is taken
-  // as it would have been. So is one overtaken while it was out by a change of the ticket's head.
+  // Before a review's report: a push to its PR not yet seen is made an event first, naming its reviewer (prObserved,
+  // T300); after the job, the next reading names its runner, and no job goes to another runner before one (T348).
+  // A reading that fails is let go: the report is taken as it would have been. So is one overtaken while it was out
+  // by a change of the ticket's head.
   private async headMoved(job: JobRow): Promise<void> {
     const { db, github } = this.f.x;
     const t0 = row<TicketRow>(db, "tickets", job.ticket_id);

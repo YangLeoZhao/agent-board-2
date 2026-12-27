@@ -5,17 +5,23 @@
 
 // A private key (PEM, OpenSSH, PGP): its block to its end; with no end, its lines, each a run of base64 or
 // one of an encrypted key's two headers, also when they are quoted (`>`, `"`, `'`, `+`, `,`) or joined by a
-// written `\n`. A run shorter than a key's line, or a header, counts only when a line break or the text's end
-// follows it: a text that only names the first line keeps the words after it. No group captures, so nothing
-// of it is kept as a prefix.
+// written `\n`. A run shorter than a key's line, or a header, counts only when a line break, a closing quote
+// (one no letter or digit follows, so not `don't`) or the text's end follows it: a text that only names the
+// first line keeps the words after it. After a full line (64 or more), the next line's first run goes whatever
+// follows it, so a key cut off there and words on the very next line lose the first word; a shorter last line
+// or an empty line ends the key. No group captures, so nothing of it is kept as a prefix.
 const KEY_BEGIN = String.raw`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----`;
 const KEY_END = String.raw`-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----`;
 const BREAK = String.raw`(?:\\r)?\\n|\r?\n`;
 const GAP = String.raw`(?:[ \t"'+,>]*(?:${BREAK}))+[ \t"'>]*`;
-const LINE_END = String.raw`(?=[ \t]*(?:["'][ \t]*[+,]?[ \t]*)?(?:${BREAK}|$))`;
+// To the next line with no empty one between: a written `\n`, a real one, or the first and then the second.
+// No two starred sets side by side, which would be slow on a long run of spaces.
+const NEXT = String.raw`[ \t"'+,>]*(?:(?:\\r)?\\n(?:[ \t"'+,]*\r?\n)?|\r?\n)[ \t"'>]*`;
+const FULL_LINE = String.raw`[A-Za-z0-9+/=]{64,}(?:${NEXT}[A-Za-z0-9+/=]{1,15}(?![A-Za-z0-9+/=]))?`;
+const LINE_END = String.raw`(?=[ \t]*(?:["'][ \t]*[+,]?[ \t]*)?(?:${BREAK}|$)|["'](?![A-Za-z0-9]))`;
 const KEY_LINE = String.raw`(?:[A-Za-z0-9+/=]{16,}|(?:(?:Proc-Type|DEK-Info):[ \t]*[A-Za-z0-9,-]+|[A-Za-z0-9+/=]+)${LINE_END})`;
 const PRIVATE_KEY = new RegExp(
-  String.raw`${KEY_BEGIN}(?:(?:(?!-----(?:BEGIN|END) )[\s\S])*?${KEY_END}|(?:${GAP}${KEY_LINE})*(?:${GAP}${KEY_END})?)`,
+  String.raw`${KEY_BEGIN}(?:(?:(?!-----(?:BEGIN|END) )[\s\S])*?${KEY_END}|(?:${GAP}(?:${FULL_LINE}|${KEY_LINE}))*(?:${GAP}${KEY_END})?)`,
   "g",
 );
 

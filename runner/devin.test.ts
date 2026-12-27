@@ -177,6 +177,25 @@ test("a turn that ends waiting with no answer and nothing pushed: one nudge, the
   expect(s.w.head(SCRATCH)).toBeNull();
 });
 
+test("a build's answer ends its turn while the session still says working: a later one is not waited for", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", output: { outcome: "no-change", note: "First." } }, finished("Later.")]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toEqual({ pushed: null, pr_number: null, failed_step: null, note: "First.", usage: null, leak: false });
+  expect(s.devin.messages).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
+test("a build whose session a person suspended is measured: its push is handed in", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, { status: "suspended", detail: "user_request" }]);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null });
+  expect(result(s).pushed).not.toBeNull();
+  expect(s.devin.messages).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});
+
 test("waiting with a structured answer is a finished turn: no nudge", { timeout: T }, async () => {
   const s = await stand([{ detail: "waiting_for_user", output: { outcome: "cannot", note: "The ticket contradicts itself." } }]);
   s.w.grant("build", {});

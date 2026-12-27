@@ -134,6 +134,25 @@ test("a PR GitHub answers with is used only if its number is a whole number of a
   expect(await pulls.findOrOpen("b", "t")).toBe(5);
 });
 
+test("a pull request's title is sent to GitHub scrubbed by the server's rule", async () => {
+  const key = `sk-ant-${"a".repeat(24)}`;
+  const posted: string[] = [];
+  const github = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (c: Buffer) => (body += c.toString("utf8")));
+    req.on("end", () => {
+      if (req.method === "POST") posted.push(body);
+      res.writeHead(req.method === "GET" ? 200 : 201, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.method === "GET" ? [] : { number: 5 }));
+    });
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  onTestFinished(() => void github.close());
+  const pulls = new GitHubPulls(`http://127.0.0.1:${(github.address() as AddressInfo).port}`, REPO, "main", () => "ghs_t", new AbortController().signal, 60_000);
+  expect(await pulls.findOrOpen("b", `T1: Use ${key} here`)).toBe(5);
+  expect(posted.map((b) => JSON.parse(b) as unknown)).toEqual([{ title: "T1: Use [redacted] here", head: "b", base: "main", body: "" }]);
+});
+
 // A server that accepts connections and never answers.
 async function stalled(): Promise<string> {
   const sockets: Socket[] = [];
