@@ -169,6 +169,11 @@ export const PLANTS: readonly Plant[] = [
   // A build on the lease's main, which can be older than the main the runner fetched (FreshBase).
   ["a build on the lease's main and not the one its runner fetched", "server/sim/runner.ts",
     [["const base = this.fetched.get(`${grant.job}:${grant.token}`)!;", "const base = grant.main_sha;"]], /^FreshBase/, 20, 1],
+  // T324: the seats required, which the record's own rule decides as the merge does; only SeatsMerge, by the log and the jobs, sees it.
+  ["a merge on one approval of two required", "core/ticket.ts",
+    [["const revOk = (s: TicketState): boolean => without(s.need, s.yes).length === 0;", "const revOk = (s: TicketState): boolean => s.yes.length > 0;"],
+      ["...(without(s.need, yes).length === 0 ? EndJob(\"queued\")", "...(yes.length > 0 ? EndJob(\"queued\")"]],
+    /^SeatsMerge/, 100, 24],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());
