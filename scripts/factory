@@ -17,7 +17,7 @@ const USAGE = `usage: scripts/factory <command>
   approve <id> <spec_hash>            stop <id>    archive <id>    ack <fault>
   diagnose <id>                       print a fix ticket body (or outside-fix line) for a parked ticket
   halt [note]                         resume      (a note may not start with --)
-  door <open|close>                   lets the doctor propose fixes for parked tickets, or not; get proposals
+  door <open|close|number>            lets the doctor propose fixes for parked tickets, or not, or so many in any 24 hours; get proposals
   seats <seat,...>                    the reviews every change needs: claude, claude,instinct or instinct
   runner-add <name> <credential-file> makes the runner's credential in the file, unless it is there,
                                       and registers only its SHA-256; [--can review,build:<lane>] (repeatable),
@@ -52,7 +52,10 @@ const COMMANDS = {
   ack: (id) => ["POST", `faults/${id}/ack`, {}],
   halt: (...note) => ["POST", "factory/halt", note.length === 0 ? {} : { note: note.join(" ") }],
   resume: () => ["POST", "factory/resume", {}],
-  door: (to) => (to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }] : usage(`door open, or door close, not "${to}"`)),
+  door: (to) =>
+    to === "open" || to === "close" ? ["POST", "factory/door", { open: to === "open" }]
+    : /^\d+$/.test(to) ? ["POST", "factory/door", { proposals_a_day: Number(to) }]
+    : usage(`door open, door close, or door <number>, not "${to}"`),
   seats: (names) => ["POST", "factory/seats", { seats: names.split(",").map((x) => x.trim()) }],
   "runner-add": (name, file) => ["POST", "runners", { name, token_hash: credential(file), ...(flags.can.length === 0 ? {} : { can: flags.can }) }],
   pause: (runner) => ["PUT", `runners/${encodeURIComponent(runner)}`, { paused: true }],

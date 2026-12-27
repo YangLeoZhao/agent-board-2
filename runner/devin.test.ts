@@ -694,6 +694,78 @@ test("a DELETE answered 409 is tried again until the session is ended", { timeou
   expect(t.w.log).toContain("runner: J40: could not end Devin session devin-1: Devin DELETE sessions/{id}: 409; the sweep at the next job or start ends it");
 });
 
+test("a build's DELETE that fails is asked again until the session is ended, and only then is the push handed in", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
+  s.devin.deleteFails = [503, 429, 409, 500];
+  const atEnd: (string | null)[] = [];
+  s.devin.onDelete = () => void atEnd.push(s.w.head(BRANCH));
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.deleteFails).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  expect(atEnd).toEqual([null]);
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null });
+  expect(result(s).pushed).not.toBeNull();
+  expect(s.w.log).not.toContain(LIMITED);
+});
+
+test.each([
+  ["with a push", [{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()], {}, null, "Done."],
+  ["with no change", [{ detail: "finished", output: { outcome: "no-change", note: "Already done." } }], {}, null, "Already done."],
+  ["past its time", [{ detail: "working", push: { "src/b.ts": "new\n" } }], { wall_s: 1 }, "model: timed out", "my last message"],
+] as const)("a build whose session cannot be ended (%s): nothing handed in, the account's failure, back at work once the sweep ended it", { timeout: T }, async (_name, plan, limits, first, note) => {
+  const s = await stand(plan.map((p) => ({ ...p })));
+  s.w.config((c) => void (c.agent.probe_s = 1));
+  s.devin.deleteFails = Array.from({ length: 9 }, () => 500); // the job's eight tries and the first probe's
+  s.w.grant("build", {}, limits);
+  await run(s, () => backAtWork(s));
+  const report = s.w.reports[0] as BuildResult;
+  expect(report).toMatchObject({ pushed: null, failed_step: "account", note: `account: Devin DELETE sessions/{id}: 500\n\n${note}`, leak: false });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.pulls).toEqual([]);
+  expect(s.devin.deleteFails).toEqual([]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+  if (first !== null) expect(s.w.log).toContain(`runner: J40: the build had failed: ${first}`);
+  else expect(s.w.log.some((l) => l.includes("the build had failed"))).toBe(false);
+  expect(s.w.log).toContain(LIMITED);
+  const ended = s.w.log.indexOf("runner: Devin: ended stray session devin-1 (T12 J40)");
+  expect(ended).toBeGreaterThan(s.w.log.indexOf(LIMITED));
+  expect(ended).toBeLessThan(s.w.log.indexOf(PASSED));
+  expect(s.w.limitedFlags.indexOf(false, s.w.limitedFlags.indexOf(true))).toBeGreaterThan(0);
+});
+
+test.each(["exit", "error"])("a build's DELETE answered 409 while the session reads %s: it is over, and handed in", { timeout: T }, async (status) => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished(), { status }]);
+  s.devin.deleteFails = Array.from({ length: 8 }, () => 409);
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.deleteFails).toHaveLength(7); // one DELETE
+  expect(result(s)).toMatchObject({ pushed: s.w.head(BRANCH), pr_number: 57, failed_step: null });
+  expect(result(s).pushed).not.toBeNull();
+});
+
+test("a build's DELETE refused (403) is not asked again: nothing handed in, the account's failure", { timeout: T }, async () => {
+  const s = await stand([{ detail: "working", push: { "src/b.ts": "new\n" } }, finished()]);
+  s.devin.deleteFails = [403, 403];
+  s.w.grant("build", {});
+  await run(s);
+  expect(s.devin.deleteFails).toEqual([403]);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "account", note: "account: Devin DELETE sessions/{id}: 403\n\nDone." });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.log).toContain(LIMITED);
+});
+
+test("a leak whose session cannot be ended is still a leak", { timeout: T }, async () => {
+  const s = await stand([{ detail: "finished", push: { "src/b.ts": "x\n" }, output: { outcome: "pushed", note: `my key is ${KEY}` } }]);
+  s.devin.deleteFails = Array.from({ length: 20 }, () => 500);
+  s.w.grant("build", {});
+  await run(s);
+  expect(result(s)).toMatchObject({ pushed: null, failed_step: "model", leak: true });
+  expect(s.w.head(BRANCH)).toBeNull();
+  expect(s.w.log).not.toContain(LIMITED);
+  keyKept(s);
+});
+
 test("a conflict job with main merged cleanly is handed in, main's change counted as the base's", { timeout: T }, async () => {
   const s = await stand([{ detail: "finished", push: "merge-main" }]);
   const { b, m } = rework(s.w);

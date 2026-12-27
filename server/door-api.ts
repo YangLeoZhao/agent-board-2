@@ -10,7 +10,7 @@
 // checker is given no review's finding, outside reviewer's finding, checker's note or runner's free text at all
 // (diagnose.ts `failureLines`). The doctor is given the same, and in each parked ticket's `history` alone, the notes of
 // its builds and the findings of its reviews that count, cleaned, bounded and named untrusted (history.ts, T333).
-import { CAP, LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
+import { LIMIT_MS, WINDOW_MS, bodyOk, noteOk, shut, titleOk, type Refusal } from "../core/door.ts";
 import { reviewOk, seatReviewOk } from "../core/outside.ts";
 import { doorAbstract, fixRefusal } from "../core/step.ts";
 import {
@@ -52,14 +52,16 @@ const closes = (r: RunnerRow, x: ProposalRow): Ts => x.proposed_at + (passes(r) 
 const view = (f: Factory, parent: number | null, now: Ts) =>
   loadForEvent(f.x.db, f.x.env, { ts: now, actor: "server", ticket_id: parent, dedup: null, kind: "FixStep", payload: { proposal: 0 } });
 
-// The doctor's door as it stands: open, else why not (`shut`), how many proposals may still be made in the limit's
-// 24 hours, and what the doctor has in hand: proposals being checked (`open`) and fixes being built (`approved`).
-// The doctor reads it at /doctor/parked, the owner at /factory.
-export function doorNow(f: Factory, now: Ts): { open: boolean; why: ReturnType<typeof shut>; proposals_left: number; checking: number; building: number } {
+// The doctor's door as it stands: open, else why not (`shut`), the owner's number of proposals a day (`cap`, T328), how
+// many may still be made in the limit's 24 hours, and what the doctor has in hand: proposals being checked (`open`) and
+// fixes being built (`approved`). The doctor reads it at /doctor/parked, the owner at /factory.
+export function doorNow(f: Factory, now: Ts): {
+  open: boolean; why: ReturnType<typeof shut>; proposals_a_day: number; proposals_left: number; checking: number; building: number;
+} {
   const { s } = doorAbstract(view(f, null, now), now);
   const why = shut(s);
   const n = Object.fromEntries(f.x.db.exec(`SELECT state, count(*) AS n FROM proposals WHERE ${LIVE_FIX} GROUP BY state`).map((r) => [r.state, r.n as number]));
-  return { open: why === null, why, proposals_left: Math.max(0, CAP - s.used), checking: n.open ?? 0, building: n.approved ?? 0 };
+  return { open: why === null, why, proposals_a_day: s.cap, proposals_left: Math.max(0, s.cap - s.used), checking: n.open ?? 0, building: n.approved ?? 0 };
 }
 
 type Call = "parked" | "propose" | "waiting" | "answer" | "reviews" | "reviewed";

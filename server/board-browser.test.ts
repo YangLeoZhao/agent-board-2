@@ -67,9 +67,9 @@ const READS: Record<string, unknown> = {
       halted: false, halt_reason: null, main_sha: "a".repeat(40), main_seen_at: TO - HOUR, baseline: "green", baseline_sha: "a".repeat(40), tick_at: TO - 10 * MIN,
       seats: ["claude"], door: "breaker",
     },
-    repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_left: 0, checking: 2, building: 1 },
-    limits: { build_s: 2700, review_s: 1200, max_files: 60, max_bytes: 400000, max_work: 2, max_env: 2, stuck_s: 3600, no_runner_s: 630, outside_s: 1200, proposals_a_day: 3 },
-    switched: { seats: TO - 3 * HOUR, door: null, resumed: null, halted: null },
+    repo: "owner/name", commit: "b".repeat(40), door: { open: false, why: "breaker", proposals_a_day: 3, proposals_left: 0, checking: 2, building: 1 },
+    limits: { build_s: 2700, review_s: 1200, max_files: 60, max_bytes: 400000, max_work: 2, max_env: 2, stuck_s: 3600, no_runner_s: 630, outside_s: 1200 },
+    switched: { seats: TO - 3 * HOUR, door: null, proposals: TO - 2 * HOUR, resumed: null, halted: null },
   },
   "/faults": { faults: [{ class: "stuck", subject: "T73" }] },
 };
@@ -237,7 +237,7 @@ test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: a tap on set
   await page.locator("section.limits").waitFor();
   await page.evaluate(`document.fonts.ready`);
   expect([new URL(page.url()).pathname, await page.title(), await page.locator("h1").textContent()]).toEqual(["/settings", "Settings", "Settings"]);
-  expect(await page.locator("section.limits .limit").count()).toBe(8);
+  expect(await page.locator("section.limits .limit").count()).toBe(7);
   const back = page.locator(".bar a");
   expect(await back.evaluate((a: any) => [a.textContent, a.getAttribute("href")])).toEqual(["factory", "/"]);
   expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -273,7 +273,7 @@ test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: with a switc
   const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
   const buttons = await page.locator("section.switches button").all();
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(9);
   for (const b of buttons) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
@@ -302,9 +302,49 @@ test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: with the fac
   const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
   expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
   const buttons = await page.locator("section.switches button").all();
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(9);
   for (const b of buttons) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.locator("section.switches .halt").allTextContents()).toEqual(["Halt…", "Halt the factory"]);
+  expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+// T372: the door's number, + pressed from the keyboard to its end and once more, at the narrowest width and the widest.
+test.each([[320, "light"], [1280, "dark"]] as const)("at %i px, %s: + pressed from the keyboard to 12 and once more keeps the focus; nothing overflows, every button at least 44 px high and wide", async (width, colorScheme) => {
+  if (typeof browser === "string") return;
+  const mf = startWorker({ now: TO, auth: await ownerAuth(async () => []), keys: [], tmp, listen: true });
+  onTestFinished(() => mf.dispose());
+  const { origin } = await mf.ready;
+  const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, timezoneId: "America/Toronto" });
+  onTestFinished(() => context.close());
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => void (m.type() === "error" && errors.push(m.text())));
+  await page.addInitScript(`document.addEventListener("securitypolicyviolation", (e) => (window.violations ??= []).push(e.violatedDirective))`);
+  const writes: string[] = [];
+  await page.route((u) => u.pathname === "/factory/door", (r) => (writes.push(r.request().postData() ?? ""), r.fulfill({ json: {} })));
+  for (const [path, body] of Object.entries(READS)) await page.route((u) => u.pathname === path, (r) => r.fulfill({ json: body }));
+  await page.goto(`${origin}/settings`);
+  await page.locator("section.switches").waitFor();
+  await page.evaluate(`document.fonts.ready`);
+  await page.locator('[data-key="proposals:more"]').focus();
+  for (let i = 0; i < 10; i++) await page.keyboard.press(i % 2 === 0 ? "Enter" : "Space");
+  const focused = `[document.activeElement.getAttribute("data-key"), document.activeElement.getAttribute("aria-disabled")]`;
+  expect(await page.evaluate(focused)).toEqual(["proposals:more", "true"]);
+  expect(await page.locator(".steps span").textContent()).toBe("12 a day");
+  expect(await page.locator(".ask p").allTextContents())
+    .toEqual(["Let the doctor make 12 proposals a day?", "Each runner that checks them spends about 40m a day on it, at worst 3h 24m."]);
+  expect(await page.locator(".ask button").allTextContents()).toEqual(["Cancel", "Make it 12"]);
+  const wide = `[...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.className)`;
+  expect(await page.evaluate(`[document.documentElement.scrollWidth, ${wide}]`)).toEqual([width, []]);
+  const buttons = await page.locator("section.switches button").all();
+  expect(buttons).toHaveLength(9);
+  for (const b of buttons) {
+    const box = (await b.boundingBox())!;
+    expect([box.height, box.width].every((x) => x >= 44)).toBe(true);
+  }
+  expect(writes).toEqual([]);
   expect(await page.evaluate(`window.violations ?? []`)).toEqual([]);
   expect(errors).toEqual([]);
 });

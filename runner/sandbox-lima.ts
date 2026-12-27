@@ -89,6 +89,7 @@ export interface LimaOptions {
   alive?: (pid: number) => boolean; // tests substitute a fake
   maxArchive?: number; // default MAX_ARCHIVE
   startWaitMs?: number; // default START_WAIT_MS
+  startLimitMs?: number; // default START_LIMIT_MS
   slowStartMs?: number; // default SLOW_START_MS
   readMs?: number; // default HOST_READ_MS
 }
@@ -102,6 +103,19 @@ export interface LimaOptions {
 // wait by their signal.
 export const START_WAIT_MS = 120_000;
 const START_RETRY_MS = 500;
+
+// The longest one `limactl start` runs; past it the start is ended and has
+// failed. A whole review, its start included, has taken 0.7 minutes, and a
+// hung start ran to limactl's own ten (T373): the next start cured it. So a
+// failed start is followed by one more machine (create), and two starts with
+// their waits for the turn still leave a review over half of its wall time.
+export const START_LIMIT_MS = 180_000;
+
+// A limactl start that failed by its exit code or ran past START_LIMIT_MS.
+// `gone`: its machine was removed after it, whole (delete).
+export class StartFailed extends Error {
+  gone = false;
+}
 
 // The account's home, from the passwd entry — never $HOME. os.homedir()
 // trusts the environment, and the runner's environment is not the
@@ -302,6 +316,7 @@ export class LimaSandboxes implements Sandboxes {
   private readonly alive: (pid: number) => boolean;
   private readonly maxArchive: number;
   private readonly startWaitMs: number;
+  private readonly startLimitMs: number;
   private readonly slowStartMs: number;
   private readonly readMs: number;
   private counter = 0;
@@ -320,6 +335,7 @@ export class LimaSandboxes implements Sandboxes {
     this.alive = opts.alive ?? pidAlive;
     this.maxArchive = opts.maxArchive ?? MAX_ARCHIVE;
     this.startWaitMs = opts.startWaitMs ?? START_WAIT_MS;
+    this.startLimitMs = opts.startLimitMs ?? START_LIMIT_MS;
     this.slowStartMs = opts.slowStartMs ?? SLOW_START_MS;
     this.readMs = opts.readMs ?? HOST_READ_MS;
   }
@@ -351,7 +367,7 @@ export class LimaSandboxes implements Sandboxes {
   }
 
   async create(signal?: AbortSignal): Promise<Sandbox> {
-    const name = this.nextName();
+    let name = this.nextName();
     try {
       await lstat(this.image);
     } catch {
@@ -361,23 +377,19 @@ export class LimaSandboxes implements Sandboxes {
     const yaml = renderTemplate(template, pathToFileURL(this.image).href);
     const dir = join(this.home, ".factory", "lima");
     await mkdir(dir, { recursive: true });
-    const started = Date.now(); // startupMs counts the wait for the turn
-    const endTurn = await this.startTurn(signal);
+    const started = Date.now(); // startupMs counts the wait for the turn, and both tries
     try {
-      const file = join(dir, `instance-${name}.yaml`);
-      await writeFile(file, yaml);
-      try {
-        await this.must(name, [this.limactl, "create", "--name", name, file], 600_000, "create", signal);
-        await this.start(name, signal);
-      } catch (e) {
-        // Inside the turn: a machine being removed is not left running beside the next start.
-        await this.delete(name);
-        throw e;
-      } finally {
-        await rm(file, { force: true });
-      }
-    } finally {
-      endTurn();
+      await this.startMachine(name, yaml, dir, signal);
+    } catch (e) {
+      // A start that failed of itself is tried once more, on a new machine,
+      // once the failed one is gone whole. Nothing else is: not a failed
+      // create, not a start the caller's signal ended, not beside a machine
+      // that is still there.
+      if (!(e instanceof StartFailed) || !e.gone || signal?.aborted) throw e;
+      const next = this.nextName();
+      this.log(`lima: ${name} did not start; second and last try: ${next}`);
+      name = next;
+      await this.startMachine(name, yaml, dir, signal);
     }
     const sandbox = new LimaSandbox(name, {
       limactl: this.limactl,
@@ -405,6 +417,29 @@ export class LimaSandboxes implements Sandboxes {
       signal?.removeEventListener("abort", kill);
     }
     return sandbox;
+  }
+
+  // One machine, from its turn to its start. On any failure it is removed
+  // inside the turn, so a machine being removed is not left running beside
+  // the next start, and a failed start's error says whether it is gone.
+  private async startMachine(name: string, yaml: string, dir: string, signal?: AbortSignal): Promise<void> {
+    const endTurn = await this.startTurn(signal);
+    try {
+      const file = join(dir, `instance-${name}.yaml`);
+      await writeFile(file, yaml);
+      try {
+        await this.must(name, [this.limactl, "create", "--name", name, file], 600_000, "create", signal);
+        await this.start(name, signal);
+      } catch (e) {
+        const gone = await this.delete(name);
+        if (e instanceof StartFailed) e.gone = gone;
+        throw e;
+      } finally {
+        await rm(file, { force: true });
+      }
+    } finally {
+      endTurn();
+    }
   }
 
   // One machine created and started at a time per account home: two runners
@@ -494,7 +529,7 @@ export class LimaSandboxes implements Sandboxes {
     return (await this.instances())?.includes(name) ?? true;
   }
 
-  // limactl start, unchanged, with one line about the host when it has run
+  // limactl start, within START_LIMIT_MS, with one line about the host when it has run
   // SLOW_START_MS (beside it, not awaited) and one when it fails. The failed
   // line is awaited, as the delete that comes next removes what it reads,
   // but not after the caller's signal: that removal must not wait.
@@ -502,7 +537,7 @@ export class LimaSandboxes implements Sandboxes {
     const started = Date.now();
     const timer = setTimeout(() => void this.logHost(name, `still running after ${Math.round(this.slowStartMs / 1000)} s`), this.slowStartMs);
     try {
-      await this.must(name, [this.limactl, "start", name], 900_000, "start", signal);
+      await this.must(name, [this.limactl, "start", name], this.startLimitMs, "start", signal, StartFailed);
     } catch (e) {
       clearTimeout(timer); // no slow line while the failed one is read
       if (!signal?.aborted) await this.logHost(name, `failed after ${Math.round((Date.now() - started) / 1000)} s`);
@@ -535,8 +570,10 @@ export class LimaSandboxes implements Sandboxes {
   }
 
   // limactl's own last error line goes to the log only: the thrown text is
-  // what the job's report and the server recognise.
-  private async must(name: string, argv: readonly string[], timeoutMs: number, what: string, signal?: AbortSignal): Promise<void> {
+  // what the job's report and the server recognise. A command that was
+  // killed (its time, the signal) has no exit code, and says 124, as
+  // `timeout` does: the reason's hole takes a number only (core/reasons.ts).
+  private async must(name: string, argv: readonly string[], timeoutMs: number, what: string, signal?: AbortSignal, failed: new (message: string) => Error = Error): Promise<void> {
     const stderrFile = join(this.home, ".factory", "lima", `limactl-${name}.err`);
     let r: CmdResult;
     try {
@@ -549,7 +586,7 @@ export class LimaSandboxes implements Sandboxes {
     } finally {
       await rm(stderrFile, { force: true }).catch(() => {});
     }
-    if (r.code !== 0) throw new Error(`limactl ${what} failed (exit ${r.code})`);
+    if (r.code !== 0) throw new failed(`limactl ${what} failed (exit ${r.code ?? 124})`);
   }
 }
 

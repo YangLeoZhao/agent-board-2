@@ -1059,21 +1059,21 @@ describe("reads", () => {
 
   test("a new factory's read has the doctor's door, shut by the owner's switch, with the whole day's proposals left", async () => {
     const w = await world();
-    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_left: CAP, checking: 0, building: 0 });
+    expect((await call(w, "GET", "/factory")).body.door).toEqual({ open: false, why: "door-closed", proposals_a_day: CAP, proposals_left: CAP, checking: 0, building: 0 });
   });
 
   // T304: what the settings page shows. Ten different numbers, so that no figure is read for another.
-  test("the factory's read has the limits it runs with: the config's eight, and the code's instinct wait and proposals a day", async () => {
+  test("the factory's read has the limits it runs with: the config's eight and the code's instinct wait; the proposals a day are the door's", async () => {
     const config = {
       ...ENV.config,
       limits: { build: { wall_s: 1001 }, review: { wall_s: 1002 }, diff: { max_files: 3, max_bytes: 4004 } },
       budgets: { max_work: 5, max_env: 6 },
       timers: { ...ENV.config.timers, stuck_s: 1007, no_runner_s: 1008 },
     };
-    expect([OUTSIDE_WAIT_MS, CAP]).toEqual([1_200_000, 3]);
+    expect(OUTSIDE_WAIT_MS).toBe(1_200_000);
     expect(limitsOf(config)).toEqual({
       build_s: 1001, review_s: 1002, max_files: 3, max_bytes: 4004, max_work: 5, max_env: 6,
-      stuck_s: 1007, no_runner_s: 1008, outside_s: 1200, proposals_a_day: 3,
+      stuck_s: 1007, no_runner_s: 1008, outside_s: 1200,
     });
     const w = await world();
     const { limits } = (await call(w, "GET", "/factory")).body;
@@ -1082,8 +1082,13 @@ describe("reads", () => {
     expect(limits).toEqual({
       build_s: c.limits.build.wall_s, review_s: c.limits.review.wall_s, max_files: c.limits.diff.max_files, max_bytes: c.limits.diff.max_bytes,
       max_work: c.budgets.max_work, max_env: c.budgets.max_env, stuck_s: c.timers.stuck_s, no_runner_s: c.timers.no_runner_s,
-      outside_s: OUTSIDE_WAIT_MS / 1000, proposals_a_day: CAP,
+      outside_s: OUTSIDE_WAIT_MS / 1000,
     });
+    expect(limits).not.toHaveProperty("proposals_a_day");
+    // The owner's number is the door's, and moves with it.
+    expect((await call(w, "POST", "/factory/door", { body: { proposals_a_day: 9 } })).status).toBe(200);
+    const after = (await call(w, "GET", "/factory")).body;
+    expect([after.door.proposals_a_day, after.limits]).toEqual([9, limits]);
   });
 
   test("GET /factory shows server commit and runner commits together in one read without credentials (#203)", async () => {
@@ -1280,20 +1285,20 @@ describe("GET /factory says when each switch was last set (T305)", () => {
 
   test("none set in a new factory; then each command taken gives its own time, and a halt its own until a resume", async () => {
     const w = await world();
-    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: null });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: null });
     await keyed(w);
     expect((await at(w, NOW + 1000, "POST", "/factory/seats", { seats: ["claude", "instinct"] })).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: null, resumed: null, halted: null });
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: null, proposals: null, resumed: null, halted: null });
     expect((await at(w, NOW + 2000, "POST", "/factory/door", { open: true })).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: null, halted: null });
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, proposals: null, resumed: null, halted: null });
     expect((await at(w, NOW + 3000, "POST", "/factory/halt")).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: null, halted: NOW + 3000 });
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, proposals: null, resumed: null, halted: NOW + 3000 });
     expect((await at(w, NOW + 4000, "POST", "/factory/resume")).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, resumed: NOW + 4000, halted: null });
+    expect(await switched(w)).toEqual({ seats: NOW + 1000, door: NOW + 2000, proposals: null, resumed: NOW + 4000, halted: null });
     // The latest of each kind.
     expect((await at(w, NOW + 5000, "POST", "/factory/seats", { seats: ["claude"] })).status).toBe(200);
     expect((await at(w, NOW + 6000, "POST", "/factory/door", { open: false })).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: NOW + 5000, door: NOW + 6000, resumed: NOW + 4000, halted: null });
+    expect(await switched(w)).toEqual({ seats: NOW + 5000, door: NOW + 6000, proposals: null, resumed: NOW + 4000, halted: null });
   });
 
   test("a refused command, and a halt of a halted factory, change nothing", async () => {
@@ -1305,12 +1310,26 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     expect(w.events().at(-1)).toMatchObject({ kind: "Resumed", rejected: expect.any(String) });
     expect((await at(w, NOW + 3000, "POST", "/factory/seats", { seats: ["claude"] })).status).toBe(409);
     expect((await at(w, NOW + 4000, "POST", "/factory/seats", { seats: ["claude", "instinct"] })).status).toBe(409);
-    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: null });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: null });
     expect((await at(w, NOW + 5000, "POST", "/factory/door", { open: true })).status).toBe(200);
     expect((await at(w, NOW + 6000, "POST", "/factory/door", { open: true })).status).toBe(409);
     expect((await at(w, NOW + 7000, "POST", "/factory/halt")).status).toBe(200);
     expect((await at(w, NOW + 8000, "POST", "/factory/halt")).body.already).toBeDefined();
-    expect(await switched(w)).toEqual({ seats: null, door: NOW + 5000, resumed: null, halted: NOW + 7000 });
+    expect(await switched(w)).toEqual({ seats: null, door: NOW + 5000, proposals: null, resumed: null, halted: NOW + 7000 });
+  });
+
+  test("the number of proposals a day has its own time: the switch's is the switch's alone, and a refused one moves neither (T328)", async () => {
+    const w = await world();
+    expect((await at(w, NOW + 1000, "POST", "/factory/door", { proposals_a_day: 6 })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: NOW + 1000, resumed: null, halted: null });
+    expect((await at(w, NOW + 2000, "POST", "/factory/door", { open: true })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: null, door: NOW + 2000, proposals: NOW + 1000, resumed: null, halted: null });
+    expect((await at(w, NOW + 3000, "POST", "/factory/door", { proposals_a_day: 2 })).status).toBe(200);
+    expect(await switched(w)).toEqual({ seats: null, door: NOW + 2000, proposals: NOW + 3000, resumed: null, halted: null });
+    expect((await at(w, NOW + 4000, "POST", "/factory/door", { proposals_a_day: 2 })).status).toBe(409);
+    expect(w.events().at(-1)).toMatchObject({ kind: "DoorSet", rejected: expect.any(String) });
+    expect((await at(w, NOW + 5000, "POST", "/factory/door", { open: true })).status).toBe(409);
+    expect(await switched(w)).toEqual({ seats: null, door: NOW + 2000, proposals: NOW + 3000, resumed: null, halted: null });
   });
 
   test("the factory's own halt has its time, and the owner's halt of it changes nothing", async () => {
@@ -1318,9 +1337,9 @@ describe("GET /factory says when each switch was last set (T305)", () => {
     w.clock.t = NOW;
     await w.send("Halted", { reason: "baseline", note: null }, "github");
     expect(w.state.factory).toMatchObject({ halted: true, halt_reason: "baseline" });
-    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: NOW + 1000 });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 1000 });
     expect((await at(w, NOW + 5000, "POST", "/factory/halt")).status).toBe(200);
-    expect(await switched(w)).toEqual({ seats: null, door: null, resumed: null, halted: NOW + 1000 });
+    expect(await switched(w)).toEqual({ seats: null, door: null, proposals: null, resumed: null, halted: NOW + 1000 });
   });
 
   test("his commands are found through the index of `dedup`: the query is a SEARCH, never a SCAN of events", async () => {

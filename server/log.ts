@@ -121,14 +121,31 @@ export function scrubJson(v: unknown): unknown {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrubText(k), scrubJson(x)]));
 }
 
+// A line break of any kind (CR LF one), a tab, and what is not seen, each one match: a terminal's colour or cursor
+// sequence, whole; every other control, format and lone surrogate character.
+const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+// What an agent wrote, wherever it is shown, in this order: scrubbed (scrubText); with `lineBreak`, each line break
+// becomes it, a tab a space, and what is not seen goes; then cut to `max` characters, never between an emoji's halves.
+// `cut` characters were left out. Scrubbed first, so a credential that unseen characters disguise, or that the cut
+// would cut short, is still found. With no `lineBreak` the text keeps its shape.
+export function shown(s: string, max: number, lineBreak?: string): { readonly text: string; readonly cut: number } {
+  let text = scrubText(s);
+  if (lineBreak !== undefined) {
+    text = text.replace(SHOWN_CHARS, (_: string, br: string | undefined, tab: string | undefined) => (br !== undefined ? lineBreak : tab !== undefined ? " " : ""));
+  }
+  if (text.length <= max) return { text, cut: 0 };
+  const high = text.charCodeAt(max - 1);
+  const end = high >= 0xd800 && high <= 0xdbff ? max - 1 : max;
+  return { text: text.slice(0, end), cut: text.length - end };
+}
+
 const LINE_MAX = 300;
 const FRAMES_MAX = 20;
 
-// A line as it may be printed: no address's query, no token, no control character or line
-// separator (each a space, so nothing looks like another line), at most LINE_MAX characters.
-// A `#` stays: a frame can name a private method (`Foo.#bar`).
-const clean = (line: string): string =>
-  scrubText(line.replace(/\?\S*/g, "")).replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").slice(0, LINE_MAX);
+// A line as it may be printed: no address's query, no token, one line (`shown`, each line break a space),
+// at most LINE_MAX characters. A `#` stays: a frame can name a private method (`Foo.#bar`).
+const clean = (line: string): string => shown(line.replace(/\?\S*/g, ""), LINE_MAX, " ").text;
 
 // A property that is a string, else empty: one that is not, or whose getter throws, counts as empty.
 function text(err: Error, key: "name" | "message" | "stack"): string {
