@@ -13,13 +13,18 @@ export interface Order {
 
 export const NO_ORDER: Order = { tickets: {}, names: { st: {}, after: {} } };
 
-// The live tickets that have a list, through the index `unsettled`, and, only if there are any, the tickets they name.
+// The live tickets that have a list, through the index `unsettled`, and, only if there are any, the tickets they name,
+// next and further back, one query a level: an idle or archived ticket in between has a list of its own, and `blockers`
+// follows it. Not behind a merged ticket: all it named merged before it, so nothing there blocks.
 export function readOrder(db: Sql): Order {
   const live = byId<TicketRow>(db, "tickets", `id IN (SELECT id FROM tickets WHERE ${UNSETTLED}) AND "after" != '[]'`);
   if (Object.keys(live).length === 0) return NO_ORDER;
-  const named = [...new Set(Object.values(live).flatMap((t) => t.after))].filter((id) => live[id] === undefined);
-  const more = named.length === 0 ? {} : byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", [JSON.stringify(named)]);
-  const tickets = { ...live, ...more };
+  const tickets: Record<TicketId, TicketRow> = { ...live };
+  for (let read = Object.values(live); read.length > 0;) {
+    const named = [...new Set(read.filter((t) => t.phase !== "merged").flatMap((t) => t.after))].filter((id) => tickets[id] === undefined);
+    read = named.length === 0 ? [] : Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT value FROM json_each(?))", [JSON.stringify(named)]));
+    for (const t of read) tickets[t.id] = t;
+  }
   return { tickets, names: orderOf(tickets, factoryRow(db).main_sha) };
 }
 

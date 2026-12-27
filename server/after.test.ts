@@ -108,6 +108,21 @@ describe("the row", () => {
     expect(await row(c.w, t4!)).toEqual({ on: "ticket:blocked", detail: `T${c.t1} parked, T${c.t2} on hold` });
   });
 
+  test("further back through a ticket in between that is idle or archived, on the row and in `blocks`", async () => {
+    const { w, t1, t2, t3 } = await chain();
+    await w.approve(t1);
+    await w.exhaust(t1);
+    await w.approve(t3);
+    expect(await row(w, t3)).toEqual({ on: "ticket:blocked", detail: `T${t1} parked, T${t2} not approved` });
+    await at(w, tsOf(w, w.ticket(t3).phase_seq) + BLOCKED_MS);
+    expect(after(w)).toEqual([
+      [`T${t1}`, { kind: "blocks", ticket: t1, stands: "parked", waiting: [t3] }],
+      [`T${t2}`, { kind: "blocks", ticket: t2, stands: "idle", waiting: [t3] }],
+    ]);
+    await w.send("TicketArchived", { ticket: t2 });
+    expect(await row(w, t3)).toEqual({ on: "ticket:blocked", detail: `T${t1} parked, T${t2} archived` });
+  });
+
   test("a halted factory is told of first; a paused runner only for the ticket that waits on it", async () => {
     const { w, t1, t2, t3 } = await chain();
     await w.approve(t1);
