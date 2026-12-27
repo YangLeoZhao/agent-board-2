@@ -8,7 +8,7 @@
 // that does nothing if not: another kind, target or body. The SQL, fresh-start, import and recovery
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
-import { CAP } from "../core/door.ts";
+import { CAPS } from "../core/door.ts";
 import { mixedCan, openLanes, ownerRefusal, seatsRefusal, waitingOn, type SeatsRefusal, type Waiting } from "../core/step.ts";
 import { OUTSIDE, SEATS } from "../core/ticket.ts";
 import { CAPABILITY, LANE } from "../core/types.ts";
@@ -83,9 +83,11 @@ const COMMANDS: readonly Command[] = [
     build: (_, b) => ({ kind: "Halted", payload: { reason: "owner", note: (b.note ?? null) as string | null } }) },
   { method: "POST", path: /^\/factory\/resume$/, ticket: false, body: none,
     build: () => ({ kind: "Resumed", payload: {} }) },
-  // The doctor's door (#406): the owner's switch, and the only way the breaker is reset.
-  { method: "POST", path: /^\/factory\/door$/, ticket: false, body: shaped({ open: flag }),
-    build: (_, b) => ({ kind: "DoorSet", payload: { open: b.open as boolean } }) },
+  // The doctor's door (#406): the owner's switch, and the only way the breaker is reset; or the number of proposals the
+  // doctor may make in any 24 hours (T328). One of the two, never both.
+  { method: "POST", path: /^\/factory\/door$/, ticket: false, body: (v) => shaped({ open: flag })(v) || shaped({ proposals_a_day: Number.isInteger })(v),
+    build: (_, b) => ({ kind: "DoorSet", payload: "proposals_a_day" in b ? { proposals_a_day: b.proposals_a_day as number } : { open: b.open as boolean } }),
+    refuse: (b) => ("proposals_a_day" in b && !CAPS.includes(b.proposals_a_day as number) ? `proposals_a_day: a whole number from ${CAPS[0]} to ${CAPS.at(-1)}` : null) },
   { method: "POST", path: /^\/faults\/([^/]+)\/ack$/, ticket: false, body: none,
     build: (id) => ({ kind: "FaultAcked", payload: { fault: id } }) },
   // The credential is made by the owner's client: only its hash ever reaches the server.
@@ -394,8 +396,8 @@ function faultsSince(db: Sql, first: Seq | null): MetricsFault[] {
   return faults.map((f) => ({ class: f.class, raised_at: at(f.raised_seq)!, acked_at: at(f.acked_seq), resolved_at: at(f.resolved_seq) }));
 }
 
-// The limits the factory runs with, for the settings page: the config's, and two of the code's, the wait before the
-// instinct alarm (server/faults.ts) and the doctor's proposals a day (core/door.ts). Times are in seconds.
+// The limits the factory runs with, for the settings page: the config's, and the code's wait before the instinct alarm
+// (server/faults.ts). Times are in seconds. The doctor's proposals a day, the owner's number, is the door's (`doorNow`).
 export function limitsOf(config: Config) {
   return {
     build_s: config.limits.build.wall_s,
@@ -407,22 +409,23 @@ export function limitsOf(config: Config) {
     stuck_s: config.timers.stuck_s,
     no_runner_s: config.timers.no_runner_s,
     outside_s: OUTSIDE_WAIT_MS / 1000,
-    proposals_a_day: CAP,
   };
 }
 
-// When the owner last set each switch, for the settings page: the seats, the doctor's door and a resume, each the time of
-// his latest such command taken. His commands are found by their keys (`owner:<key>`) through the index of `dedup`, so
-// the log is not walked; a refused one is left out. And `halted`, since when the factory is halted: the time of the
-// event `halt_seq`, whoever halted it. Each is a time or null.
-export function switchedAt(db: Sql): { seats: Ts | null; door: Ts | null; resumed: Ts | null; halted: Ts | null } {
+// When the owner last set each switch, for the settings page: the seats, the doctor's door, the doctor's proposals a day
+// (a `DoorSet` with `proposals_a_day`, T328) and a resume, each the time of his latest such command taken. His commands
+// are found by their keys (`owner:<key>`) through the index of `dedup`, so the log is not walked; a refused one is left
+// out. And `halted`, since when the factory is halted: the time of the event `halt_seq`, whoever halted it. Each is a
+// time or null.
+export function switchedAt(db: Sql): { seats: Ts | null; door: Ts | null; proposals: Ts | null; resumed: Ts | null; halted: Ts | null } {
   const at = new Map(db.exec(
-    `SELECT kind, max(ts) AS ts FROM events WHERE dedup >= 'owner:' AND dedup < 'owner;' AND rejected IS NULL
-      AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') GROUP BY kind`,
-  ).map((e) => [e.kind as string, e.ts as Ts]));
+    `SELECT CASE WHEN kind = 'DoorSet' AND json_type(payload, '$.proposals_a_day') IS NOT NULL THEN 'proposals' ELSE kind END AS k,
+      max(ts) AS ts FROM events WHERE dedup >= 'owner:' AND dedup < 'owner;' AND rejected IS NULL
+      AND kind IN ('SeatsSet', 'DoorSet', 'Resumed') GROUP BY k`,
+  ).map((e) => [e.k as string, e.ts as Ts]));
   const f = factoryRow(db);
   const halted = f.halted && f.halt_seq !== null ? ((db.exec("SELECT ts FROM events WHERE seq = ?", [f.halt_seq])[0]?.ts ?? null) as Ts | null) : null;
-  return { seats: at.get("SeatsSet") ?? null, door: at.get("DoorSet") ?? null, resumed: at.get("Resumed") ?? null, halted };
+  return { seats: at.get("SeatsSet") ?? null, door: at.get("DoorSet") ?? null, proposals: at.get("proposals") ?? null, resumed: at.get("Resumed") ?? null, halted };
 }
 
 function read(f: Factory, path: string, query: URLSearchParams): Response {
@@ -504,8 +507,8 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 // GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the point of the
 // log's end and the phrase to type (server/recovery.ts).
 // POST {point, confirm}: the database put back to the point's bookmark at the restart that follows (Factory.goBack),
-// and the point that undoes it, with where the backup was moved aside (or null). A refusal is a 409 that lists every
-// reason, a point the server did not give among them.
+// and the point that undoes it, with where the next backups go (`backups_to`, or null with no bucket): the backups so far
+// stay where they are. A refusal is a 409 that lists every reason, a point the server did not give among them.
 // The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
 const backBody = shaped({ point: shaped({ seq: count, bookmark: text, proof: maybe(text) }), confirm: text });
 async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
@@ -518,8 +521,8 @@ async function recovery(f: Factory, req: Request, query: URLSearchParams): Promi
   if (body instanceof Response) return body;
   if (!backBody(body)) return json(400, { error: "body does not have this command's fields" });
   try {
-    const { undo, backup } = await f.goBack(body.point as RecoveryPoint, body.confirm);
-    return json(200, { undo, backup });
+    const { undo, backups_to } = await f.goBack(body.point as RecoveryPoint, body.confirm);
+    return json(200, { undo, backups_to });
   } catch (err) {
     if (err instanceof Refused) return json(409, { refused: err.refusals });
     throw err;

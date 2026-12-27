@@ -5,7 +5,7 @@
 // A transition that breaks an invariant or a constraint is rolled back. A
 // second transaction then records the event as rejected and feeds
 // InvariantViolated through `step`, which halts the factory.
-import { DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
+import { CAP, DAY_MS, PASSES, WINDOW_MS } from "../core/door.ts";
 import { step, type NewEffect, type State, type StepEvent, type StepResult } from "../core/step.ts";
 import type { Seat } from "../core/ticket.ts";
 import type {
@@ -597,7 +597,7 @@ export function startAfresh(
     create(db, schema, {
       id: 1, halted: false, halt_reason: null, halt_seq: null, main_sha: null, main_seen_at: null, baseline_sha: null,
       baseline: "unknown", next_token: 1, config_hash: old.config_hash, tick_at: old.tick_at,
-      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, // shut until the owner opens it
+      door: "owner", door_streak: 0, seats: ["claude"], main_red: false, proposals_a_day: CAP, // shut until the owner opens it
     }, migrations);
     fail("created");
     const first: Incoming = {

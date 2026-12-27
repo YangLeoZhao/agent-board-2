@@ -40,15 +40,75 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@(?!\d+x\.(?:png|jpe?g|gif|webp|svg)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g,
 ];
 
-export function scrubText(s: string): string {
-  let out = s;
+// What is not seen: a terminal's colour or cursor sequence, whole; a carriage return not before a newline; every other
+// control, format (zero-width, bidirectional) and lone surrogate character; a line or paragraph separator. A tab, a
+// newline and CR LF are seen. A run of them is one match.
+const UNSEEN = /(?:\x1b\[[0-?]*[ -\/]*[@-~]|\r(?!\n)|[^\P{Cc}\t\n\r]|[\p{Cf}\p{Cs}\u{2028}\u{2029}])+/gu;
+const LINE_BREAK = /[\r\v\f\x85\u{2028}\u{2029}]/u;
+
+type Place = [start: number, end: number];
+
+// The places of what looks like a credential, a pattern's prefix group no part of one: SECRET_PATTERNS in turn, the
+// places of each rising. Each match is masked by as many `]`, so that the next pattern sees places of the same text.
+function credentials(s: string): Place[] {
+  const found: Place[] = [];
+  let text = s;
   for (const pat of SECRET_PATTERNS) {
-    out = out.replace(pat, (...args) => {
-      const prefix = typeof args[1] === "string" ? args[1] : "";
-      return `${prefix}[redacted]`;
-    });
+    let masked = "";
+    let done = 0;
+    for (const m of text.matchAll(pat)) {
+      const start = m.index + (m[1]?.length ?? 0);
+      const end = m.index + m[0].length;
+      found.push([start, end]);
+      masked += `${text.slice(done, start)}${"]".repeat(end - start)}`;
+      done = end;
+    }
+    text = masked + text.slice(done);
   }
-  return out;
+  return found;
+}
+
+// The text with each place replaced by `[redacted]`; places that overlap are one.
+function cut(s: string, places: Place[]): string {
+  places.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+  let out = "";
+  let done = 0;
+  for (let i = 0; i < places.length; ) {
+    const start = places[i]![0];
+    let end = places[i]![1];
+    for (i++; i < places.length && places[i]![0] < end; i++) end = Math.max(end, places[i]![1]);
+    out += `${s.slice(done, start)}[redacted]`;
+    done = end;
+  }
+  return out + s.slice(done);
+}
+
+// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
+// each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
+// `Bearer` or a word joined by them, and with each run gone, which finds one they split. Only the credential is cut,
+// with what is unseen inside it; every other character stays. A text with nothing unseen is read once.
+export function scrubText(s: string): string {
+  const at: number[] = []; // where in the text with no run each run was
+  const shift: number[] = []; // the length of the runs up to it, that one too
+  let removed = 0;
+  const spaced = s.replace(UNSEEN, (run: string, index: number) => {
+    at.push(index - removed);
+    removed += run.length;
+    shift.push(removed);
+    return LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length);
+  });
+  if (at.length === 0) return cut(s, credentials(s));
+  const gone = s.replace(UNSEEN, "");
+  // The place in `s` of the character at `p` in `gone`. A pattern's places rise, so the map walks along with them,
+  // and goes back to the start only for the next pattern's.
+  let k = 0;
+  const back = (p: number): number => {
+    if (k > 0 && at[k - 1]! > p) k = 0;
+    while (k < at.length && at[k]! <= p) k++;
+    return p + (k === 0 ? 0 : shift[k - 1]!);
+  };
+  const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
+  return cut(s, [...credentials(spaced), ...mapped]);
 }
 
 // The same JSON value with each string in it, a key or a value at any depth, scrubbed.
@@ -61,14 +121,31 @@ export function scrubJson(v: unknown): unknown {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrubText(k), scrubJson(x)]));
 }
 
+// A line break of any kind (CR LF one), a tab, and what is not seen, each one match: a terminal's colour or cursor
+// sequence, whole; every other control, format and lone surrogate character.
+const SHOWN_CHARS = /(\r\n|[\n\r\v\f\x85\u{2028}\u{2029}])|(\t)|\x1b\[[0-?]*[ -\/]*[@-~]|[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+// What an agent wrote, wherever it is shown, in this order: scrubbed (scrubText); with `lineBreak`, each line break
+// becomes it, a tab a space, and what is not seen goes; then cut to `max` characters, never between an emoji's halves.
+// `cut` characters were left out. Scrubbed first, so a credential that unseen characters disguise, or that the cut
+// would cut short, is still found. With no `lineBreak` the text keeps its shape.
+export function shown(s: string, max: number, lineBreak?: string): { readonly text: string; readonly cut: number } {
+  let text = scrubText(s);
+  if (lineBreak !== undefined) {
+    text = text.replace(SHOWN_CHARS, (_: string, br: string | undefined, tab: string | undefined) => (br !== undefined ? lineBreak : tab !== undefined ? " " : ""));
+  }
+  if (text.length <= max) return { text, cut: 0 };
+  const high = text.charCodeAt(max - 1);
+  const end = high >= 0xd800 && high <= 0xdbff ? max - 1 : max;
+  return { text: text.slice(0, end), cut: text.length - end };
+}
+
 const LINE_MAX = 300;
 const FRAMES_MAX = 20;
 
-// A line as it may be printed: no address's query, no token, no control character or line
-// separator (each a space, so nothing looks like another line), at most LINE_MAX characters.
-// A `#` stays: a frame can name a private method (`Foo.#bar`).
-const clean = (line: string): string =>
-  scrubText(line.replace(/\?\S*/g, "")).replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").slice(0, LINE_MAX);
+// A line as it may be printed: no address's query, no token, one line (`shown`, each line break a space),
+// at most LINE_MAX characters. A `#` stays: a frame can name a private method (`Foo.#bar`).
+const clean = (line: string): string => shown(line.replace(/\?\S*/g, ""), LINE_MAX, " ").text;
 
 // A property that is a string, else empty: one that is not, or whose getter throws, counts as empty.
 function text(err: Error, key: "name" | "message" | "stack"): string {
