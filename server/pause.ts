@@ -4,6 +4,7 @@
 import { LIMIT_MS, PASSES } from "../core/door.ts";
 import { isRunnerPaused, mayTake } from "../core/step.ts";
 import type { FactoryRow, FaultRow, JobRow, Lane, RunnerId, RunnerRow, TicketRow } from "../core/types.ts";
+import { readOrder, waiting } from "./after.ts";
 import type { Sql } from "./sql.ts";
 import { byId, factoryRow } from "./store.ts";
 
@@ -11,7 +12,7 @@ export interface Waits {
   readonly factory: Pick<FactoryRow, "seats" | "door">;
   readonly runners: readonly RunnerRow[];
   readonly faults: readonly FaultRow[]; // the open ones
-  readonly jobs: readonly JobRow[]; // the queued ones
+  readonly jobs: readonly JobRow[]; // the queued ones, but the builds that wait for tickets (server/after.ts)
   readonly tickets: readonly TicketRow[]; // those of the queued jobs
 }
 
@@ -79,14 +80,18 @@ export function pausedFor<R extends Taker>(job: Pick<JobRow, "kind" | "seat">, t
   return able.every((r) => r.paused_since !== null) ? able : [];
 }
 
-// The factory, the runners, the open faults and the queued jobs with their tickets.
+// The factory, the runners, the open faults and the queued jobs with their tickets. A build that waits for tickets
+// waits on no runner: neither it nor its ticket is counted.
 export function readWaits(db: Sql): Waits {
+  const after = new Set(waiting(readOrder(db)));
+  const jobs = Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")).filter((j) => !(j.kind === "build" && after.has(j.ticket_id)));
   return {
     factory: factoryRow(db),
     runners: Object.values(byId<RunnerRow>(db, "runners")),
     faults: Object.values(byId<FaultRow>(db, "faults", "resolved_seq IS NULL")),
-    jobs: Object.values(byId<JobRow>(db, "jobs", "state = 'queued'")),
-    tickets: Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT ticket_id FROM jobs WHERE state = 'queued')")),
+    jobs,
+    tickets: Object.values(byId<TicketRow>(db, "tickets", "id IN (SELECT ticket_id FROM jobs WHERE state = 'queued')"))
+      .filter((t) => jobs.some((j) => j.ticket_id === t.id)),
   };
 }
 
