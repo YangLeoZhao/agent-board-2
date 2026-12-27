@@ -21,6 +21,7 @@ interface Command {
   tool: string;
   args: string[];
   cwd: string;
+  failed?: true; // an install that `noInstall` failed
 }
 
 export class Back {
@@ -34,7 +35,7 @@ export class Back {
   private readonly log = join(this.dir, "commands");
   private readonly token = join(this.dir, "owner-token");
   private readonly stub = join(this.dir, "stub");
-  private served?: Served;
+  served?: Served;
   private key = 0;
   private seenDeploys = 0;
   private pendingReads = 0;
@@ -44,7 +45,9 @@ export class Back {
   arrivalDelay = 0;
   fail = false;
   missing = false;
-  after?: (request: Request, response: Response) => void | Promise<void>;
+  keep = false; // `git worktree remove` fails
+  noInstall: string | undefined; // the installer's arguments, joined by spaces, that fail
+  after?: ((request: Request, response: Response) => void | Promise<void>) | undefined;
 
   async start(newer = false): Promise<void> {
     writeFileSync(this.token, OWNER_TOKEN, { mode: 0o600 });
@@ -54,10 +57,15 @@ const { appendFileSync, mkdirSync, rmSync } = require("node:fs");
 const { basename } = require("node:path");
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
-appendFileSync(process.env.BACK_LOG, JSON.stringify({ tool, args, cwd: process.cwd() }) + "\\n");
+const failed = tool === "sudo" && args.join(" ") === process.env.BACK_NO_INSTALL;
+appendFileSync(process.env.BACK_LOG, JSON.stringify({ tool, args, cwd: process.cwd(), ...(failed ? { failed } : {}) }) + "\\n");
+if (failed) process.exit(1);
 if (tool === "git" && args[0] === "cat-file") process.exit(Number(process.env.BACK_MISSING));
 if (tool === "git" && args[0] === "worktree" && args[1] === "add") mkdirSync(args[3]);
-if (tool === "git" && args[0] === "worktree" && args[1] === "remove") rmSync(args.at(-1), { recursive: true });
+if (tool === "git" && args[0] === "worktree" && args[1] === "remove") {
+  if (process.env.BACK_KEEP === "1") process.exit(1);
+  rmSync(args.at(-1), { recursive: true });
+}
 if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
 `, { mode: 0o700 });
     for (const name of ["git", "npx", "sudo"]) symlinkSync(this.stub, join(this.dir, name));
@@ -69,7 +77,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
     await this.status();
     this.served = await serve(this.platform, async (request, answer) => {
       if (this.commit === OLD && new URL(request.url).pathname === "/factory" && answer.ok) {
-        for (const cmd of this.commands.filter((c) => c.tool === "sudo")) {
+        for (const cmd of this.commands.filter((c) => c.tool === "sudo" && !c.failed)) {
           const name = this.installed.get(cmd.args.join(" "));
           if (name !== undefined) this.report(name);
         }
@@ -153,6 +161,7 @@ if (tool === "npx") process.exit(Number(process.env.BACK_FAIL));
       env: {
         ...process.env, PATH: `${this.dir}:${process.env.PATH}`, HOME: this.dir, TMPDIR: this.dir,
         BACK_LOG: this.log, BACK_FAIL: String(Number(this.fail)), BACK_MISSING: String(Number(this.missing)),
+        BACK_KEEP: String(Number(this.keep)), BACK_NO_INSTALL: this.noInstall ?? "",
         FACTORY_URL: this.served!.url, FACTORY_TOKEN_FILE: this.token, FACTORY_RECOVERY_DIR: this.points,
         DEPLOY_WAIT_S: "0.35", ROLLOUT_POLL_S: "0.025", ROLLOUT_RUNNER_WAIT_S: "0.35",
         ROLLOUT_DEVIN_PLIST: join(this.launchd, "com.agentboard2.devin.plist"), ROLLOUT_LAUNCHD_DIR: this.launchd,

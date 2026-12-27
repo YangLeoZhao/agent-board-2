@@ -40,6 +40,20 @@ export async function until<T>(ms: number, want: () => Promise<T | null>): Promi
   }
 }
 
+// A read made again until it succeeds, for `ms`: what it read, or the last error's message.
+async function reread<T extends object>(ms: number, read: () => Promise<T>): Promise<T | string> {
+  let last = "no answer";
+  const value = await until(ms, async () => {
+    try {
+      return await read();
+    } catch (err) {
+      last = (err as Error).message;
+      return null;
+    }
+  });
+  return value ?? last;
+}
+
 async function status(): Promise<RecoveryStatus> {
   const s = await recovery();
   if (typeof s === "string") throw new Stop(`${s}; check FACTORY_URL, the owner token and that the Worker answers`);
@@ -115,6 +129,7 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
   if (commit === null || !COMMIT.test(commit)) throw new Stop("this point does not name the older commit; select another point with --point");
   const deployMs = time("DEPLOY_WAIT_S", 600);
   const runnerMs = time("ROLLOUT_RUNNER_WAIT_S", 600);
+  const readMs = Math.min(60_000, deployMs);
   const before = await status();
   ready(point, before);
   if (!await hands.confirm(`go back to commit ${commit.slice(0, 7)}`, before.commit, commit)) {
@@ -139,7 +154,12 @@ export async function goBack(point: Point, hands: Hands): Promise<void> {
     const migration = unchangedDatabase(point, live);
     if (migration.length) throw new Stop(migration.join("\n"));
 
-    const f = await factory();
+    // Someone may have resumed it while it deployed, and a runner taken a job that an install would end.
+    const halted = await reread(readMs, stillHalted);
+    if (typeof halted === "string") throw new Stop(`the older Worker does not say whether the factory is halted: nothing was installed (${halted})`);
+    ready(point, halted);
+    const f = await reread(readMs, factory);
+    if (typeof f === "string") throw new Stop(`${f}; no runner was installed`);
     const behind = f.runners.filter((r) => takesJobs(r) && r.version !== commit);
     if (behind.length) await hands.runners(commit, names(behind));
     // A new observation is also safe on a retry: it cannot count a heartbeat from before this Worker.
@@ -258,7 +278,11 @@ async function main(args: readonly string[]): Promise<void> {
       },
     });
   } finally {
-    if (checkout !== undefined) run("git", ["worktree", "remove", "--force", checkout]);
+    // A checkout left behind must not hide why the rollback stopped, or that it is complete.
+    if (checkout !== undefined && spawnSync("git", ["worktree", "remove", "--force", checkout], { stdio: "inherit" }).status !== 0) {
+      console.error(`deploy.sh: the temporary checkout is still there: git worktree remove --force ${quote(checkout)}`);
+      root = undefined;
+    }
     if (root !== undefined) rmSync(root, { recursive: true, force: true });
   }
   console.log(`Rollback complete: ${commit}; the factory is halted. Leave it halted until ready to resume.`);

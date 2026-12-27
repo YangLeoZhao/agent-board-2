@@ -1,9 +1,12 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
 import { LATEST_MIGRATION } from "../../server/migrations.ts";
+import { RECOVERY } from "../../server/recovery.ts";
 import { Back, INSTALL, NEW, OLD, PHRASE, WRANGLER } from "./test/back.ts";
 
+const OTHER = "c".repeat(40);
 const opened: Back[] = [];
 afterEach(async () => {
   for (const b of opened.splice(0)) await b.close();
@@ -145,6 +148,124 @@ describe("deploy.sh rollback", () => {
     expect(r.status, r.out + r.err).toBe(0);
     expect(b.requests.filter((r) => r === "POST /factory/halt")).toHaveLength(1);
     expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+  });
+
+  test("resumed, or another Worker, while the phrase is typed", async () => {
+    for (const meanwhile of ["resumed", "another Worker"]) {
+      const b = await rollout();
+      let reads = 0;
+      b.after = async (req) => {
+        if (new URL(req.url).pathname !== RECOVERY || ++reads !== 1) return;
+        if (meanwhile === "resumed") await b.post("/factory/resume");
+        else b.platform.deploy({ commit: OTHER });
+      };
+      const r = await b.run();
+      expect(r.status, r.out + r.err).toBe(1);
+      expect(r.out).toContain(`Type "${PHRASE}"`);
+      expect(r.err).toContain(meanwhile === "resumed" ? "the factory is not halted" : "the Worker changed during confirmation");
+      expect(effects(b)).toEqual([]);
+      expect(b.requests).toEqual([`GET ${RECOVERY}`, `GET ${RECOVERY}`]);
+      expect(await b.status()).toMatchObject(meanwhile === "resumed" ? { commit: NEW, halted: false } : { commit: OTHER, halted: true });
+    }
+  });
+
+  test("resumed while it deploys, and a runner has taken a job", async () => {
+    const b = await rollout();
+    await b.runner("mac", { flags: [] });
+    await b.post("/tickets", { title: "a ticket", body: "spec" });
+    const ticket = b.platform.rows("SELECT id, spec_hash, head_sha FROM tickets")[0]!;
+    let leased: number | undefined;
+    b.after = async (req) => {
+      if (leased !== undefined || !deploys(b).length || new URL(req.url).pathname !== RECOVERY) return;
+      await b.post("/factory/resume");
+      await b.post(`/tickets/${ticket.id}/approve`, { spec_hash: ticket.spec_hash });
+      const job = b.platform.rows("SELECT id FROM jobs WHERE state = 'queued'")[0]!.id as number;
+      const runner = b.platform.rows("SELECT id FROM runners WHERE name = 'mac'")[0]!.id as number;
+      const factory = b.platform.rows("SELECT next_token, main_sha FROM factory")[0]!;
+      await b.platform.running()!.submit({
+        ts: b.platform.clock.now(), actor: `runner:${runner}`, ticket_id: null, dedup: null, kind: "LeaseGranted",
+        payload: { job, runner, token: factory.next_token, head_at_lease: ticket.head_sha, main_sha: factory.main_sha },
+      } as never);
+      leased = job;
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(1);
+    expect(leased).toBeDefined();
+    expect(r.err).toContain(`job ${leased} of ticket ${ticket.id} is leased to runner`);
+    expect(installs(b)).toEqual([]);
+    expect(b.requests).not.toContain("GET /factory");
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+  });
+
+  test("resumed while a deploy fails", async () => {
+    const b = await rollout();
+    b.fail = true;
+    let reads = 0;
+    b.after = async (req) => {
+      if (new URL(req.url).pathname === RECOVERY && ++reads === 2) await b.post("/factory/resume");
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(1);
+    expect(r.err).toContain("failed (exit 1)");
+    expect(await b.status()).toMatchObject({ commit: NEW, halted: true });
+  });
+
+  test.skipIf(process.platform !== "linux")("an install that fails is named, and the next run goes on; a runner back on another commit does not count", async () => {
+    const b = await rollout();
+    await b.runner("mac", { flags: [] });
+    await b.runner("devin", { flags: ["--devin"] });
+    b.noInstall = `${INSTALL} --devin`;
+    const failed = await b.run({ terminal: true });
+    expect(failed.status, failed.out + failed.err).toBe(1);
+    expect(failed.out).toContain(`sudo ${INSTALL} --devin failed (exit 1)`);
+    expect(failed.out).toContain("rollback again");
+    expect(installs(b)).toEqual([[INSTALL], [INSTALL, "--devin"]]);
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+
+    b.noInstall = undefined;
+    b.after = (req) => {
+      if (new URL(req.url).pathname === "/factory") b.report("devin", NEW);
+    };
+    const newer = await b.run({ terminal: true });
+    expect(newer.status, newer.out + newer.err).toBe(1);
+    expect(newer.out).toContain("timed out");
+    expect(newer.out).toContain(`devin(${NEW})`);
+    expect(newer.out).not.toContain("mac(");
+
+    b.after = undefined;
+    const again = await b.run({ terminal: true });
+    expect(again.status, again.out + again.err).toBe(0);
+    expect(deploys(b)).toHaveLength(1);
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+  });
+
+  test("a read missed just after the older Worker came up is made again; a checkout that cannot be removed hides nothing", async () => {
+    const b = await rollout();
+    b.keep = true;
+    let missed = false;
+    b.after = () => {
+      if (missed || !deploys(b).length) return;
+      missed = true;
+      b.served!.dead = true;
+      void setTimeout(60).then(() => { b.served!.dead = false; });
+    };
+    const r = await b.run();
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(missed).toBe(true);
+    expect(r.out).toContain("Rollback complete");
+    const checkout = deploys(b)[0]!.cwd;
+    expect(r.err).toContain(`deploy.sh: the temporary checkout is still there: git worktree remove --force ${checkout}`);
+    expect(existsSync(checkout)).toBe(true);
+    expect(await b.status()).toMatchObject({ commit: OLD, halted: true });
+
+    const c = await rollout();
+    c.keep = true;
+    c.fail = true;
+    const failed = await c.run();
+    expect(failed.status, failed.out + failed.err).toBe(1);
+    expect(failed.err).toContain("failed (exit 1)");
+    expect(failed.err).toContain(`git worktree remove --force ${deploys(c)[0]!.cwd}`);
+    expect(await c.status()).toMatchObject({ commit: NEW, halted: true });
   });
 
   test("a stranded job", async () => {
