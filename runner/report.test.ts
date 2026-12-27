@@ -57,7 +57,7 @@ async function deliver(answers: (ReportReply | Error)[]) {
 describe("a job's report (T271)", () => {
   test("a 503 and a failed fetch are each logged and tried again with the same result, until accepted", async () => {
     const { done, sent, lines } = await deliver([new ServerHttpError("report", 503, ""), new TypeError("fetch failed"), { accepted: true }]);
-    expect(done).toBe(false);
+    expect(done).toBe(true);
     expect(sent).toStrictEqual([result, result, result]);
     expect(lines).toStrictEqual([
       "runner: J9: report: ServerHttpError: server report: 503",

@@ -21,6 +21,7 @@ import type {
 } from "../core/types.ts";
 import { BUILD_FAILED_STEPS, REVIEW_FAILED_STEPS, RUNNER_PROTOCOL, VERDICTS } from "../core/types.ts";
 import { isSealedLeak, mayTake, takesJobs } from "../core/step.ts";
+import { isWork } from "../core/work.ts";
 import { bearer, sameText, sha256Hex } from "./auth.ts";
 import type { Factory } from "./do.ts";
 import { count, flag, json, list, maybe, noContent, objectBody, oneOf, positive, shaped, text } from "./http.ts";
@@ -53,16 +54,20 @@ const finding = shaped({ path: within(FINDING_PATH_LIMIT), line: maybe(positive)
 const findings = (v: unknown) => list(finding)(v) && (v as unknown[]).length <= FINDINGS_MAX;
 const usage = maybe(shaped({ input: count, output: count, cache_read: count, cache_write: count, turns: count }));
 const sha40 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
-// `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner.
+// `leak` is required, and when `true` the result must be sealed (design §3.7). A build's `base` may be left out by an older runner,
+// and either's `work` by an older runner, the Devin adapter and a leak (T359).
 const result = (v: unknown) =>
   (shaped(
-    { pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag, base: maybe(sha40) },
-    ["base"],
+    {
+      pushed: maybe(text), pr_number: maybe(positive), failed_step: maybe(oneOf(BUILD_FAILED_STEPS)), note, usage, leak: flag,
+      base: maybe(sha40), work: isWork,
+    },
+    ["base", "work"],
   )(v) ||
     shaped({
       sha: text, verdict: maybe(oneOf(VERDICTS)), findings,
-      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag,
-    })(v)) && isSealedLeak(v as BuildResult | ReviewResult);
+      failed_step: maybe(oneOf(REVIEW_FAILED_STEPS)), note, usage, leak: flag, work: isWork,
+    }, ["work"])(v)) && isSealedLeak(v as BuildResult | ReviewResult);
 const nonEmpty = (v: unknown) => typeof v === "string" && v !== "";
 const BODIES = {
   "/runner/lease": shaped(
