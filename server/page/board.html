@@ -154,6 +154,11 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 .halt:disabled { opacity: 0.55; cursor: default; }
 .halt:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
 .go.halt { min-height: 44px; border: 0; background: var(--coral); color: var(--panel); }
+.steps { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.steps span { font-family: var(--mono); font-size: 12px; }
+.step { min-width: 44px; min-height: 44px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: none; color: var(--text); font-family: var(--mono); font-size: 16px; cursor: pointer; }
+.step[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.step:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .ask { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: 10px; }
 .ask .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .sha { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11.5px; }
@@ -172,8 +177,8 @@ h1, h2, h3, p { margin: 0; font: inherit; }
 // The owner's pages (server/page.ts): at `/` it reads the factory's last 24 hours through the owner's
 // door (server/owner.ts) and draws them; at `/settings` the same reads, status line and "Needs you", then the owner's
 // switches and the limits. Its commands pause or unpause a runner (PUT /runners/<id>), and set the reviews a change
-// needs (POST /factory/seats), the doctor's door (POST /factory/door), and halt or resume the factory (POST
-// /factory/halt, /factory/resume); the others are on /work. It holds no
+// needs (POST /factory/seats), the doctor's door and its proposals a day (POST /factory/door), and halt or resume
+// the factory (POST /factory/halt, /factory/resume); the others are on /work. It holds no
 // credential, and no state but the last read, the job chosen on each runner's timeline, whether all the ready tickets
 // are shown, each runner's press of pause or unpause, and the switches' line, command out and refusals. Every text from
 // the server is put in the page as text, never as markup.
@@ -760,8 +765,7 @@ function limits(l) {
     limit(`${l.max_work} + ${l.max_env}`, "Retries per ticket", "for the work, and for the environment"),
     limit(minutes(l.stuck_s), "Stuck alarm", "a ticket nobody picks up"),
     limit(minutes(l.no_runner_s), "No-runner alarm", "work no runner can take"),
-    limit(minutes(l.outside_s), "Instinct alarm", "a review left unanswered"),
-    limit(`${l.proposals_a_day} a day`, "Doctor's proposals", "fixes it may propose for parked tickets"));
+    limit(minutes(l.outside_s), "Instinct alarm", "a review left unanswered"));
 }
 
 // A time by the time of the read (`now`), both by the server's clock, in the viewer's own days: `15:27 today` or `21 Dec`.
@@ -776,12 +780,29 @@ const changed = (ts, now) => typeof ts !== "number" ? "not changed in this log" 
 // now, `since` when the owner last set it (`switched` of /factory, server/owner.ts; null: no time to give), and
 // `send(to)` the command that asks for `to`, as [method, path, body]. The door's state is its switch on the factory's
 // row: shut by its breaker it is closed, and gives no time, since the owner did not shut it. Its proposals left are
-// over the limit's 24 hours. A row of one button has `button` ({to, words, cls, now}) in place of a choice: `now`
-// sends at once, else it asks, and `options` hold only the state that asks. The factory, running since the owner last
+// over the limit's 24 hours. Its `number`, the proposals a day (`door.proposals_a_day`), is a second thing to ask for,
+// with a key, state, options and `send` of its own, and its own time (`switched.proposals`). A row of one button has
+// `button` ({to, words, cls, now}) in place of a choice: `now` sends at once, else it asks, and `options` hold only the
+// state that asks. The factory, running since the owner last
 // resumed it or halted since its halt, by the owner or by the factory with its reason, is halted only after a question.
 const SEATS_OF = { one: ["claude"], two: ["claude", "instinct"] };
+// The numbers the owner may set (CAPS, core/door.ts), and what one proposal costs each runner that checks it: as a rule
+// a check of 3 m 20 s, at worst TRIES sessions of UNSEEN_MAX_MS (runner/check.ts), 17 minutes.
+const CAPS = Array.from({ length: 12 }, (_, i) => i + 1);
+const CHECK_MS = 200000, CHECK_WORST_MS = 17 * 60000;
+function proposals(cap) {
+  return {
+    key: "proposals", state: cap,
+    options: CAPS.map((n) => ({
+      to: n, at: n > cap ? "proposals:more" : "proposals:less", question: `Let the doctor make ${plural(n, "proposal")} a day?`, go: `Make it ${n}`,
+      cost: n > cap ? `Each runner that checks them spends about ${span(n * CHECK_MS)} a day on it, at worst ${span(n * CHECK_WORST_MS)}.` : null,
+    })),
+    send: (n) => ["POST", "/factory/door", { proposals_a_day: n }],
+  };
+}
 function switches(day, factory) {
   const f = factory.factory, at = factory.switched ?? {}, door = factory.door ?? null, now = day.window.to;
+  const cap = typeof door?.proposals_a_day === "number" ? door.proposals_a_day : null;
   const seats = Object.keys(SEATS_OF).find((k) => SEATS_OF[k].join() === (f.seats ?? []).join()) ?? null;
   const open = f.door === "open", breaker = f.door === "breaker";
   return [{
@@ -798,13 +819,16 @@ function switches(day, factory) {
     key: "door", title: "The doctor's door", state: open ? "open" : "closed",
     says: [open ? "The doctor may propose fixes for parked tickets." : "The doctor proposes nothing.",
       breaker || (open && door?.why === "systemic") ? SHUT[breaker ? "breaker" : "systemic"] : null,
-      door === null ? null : `${door.proposals_left} of ${factory.limits.proposals_a_day} proposals left today`].filter((x) => x !== null),
+      cap === null ? null : [`${door.proposals_left} of ${cap} proposals left today`, typeof at.proposals === "number" ? `number changed ${dayOf(at.proposals, now)}` : null]
+        .filter((x) => x !== null).join(" · ")].filter((x) => x !== null),
     since: breaker ? null : changed(at.door, now),
     options: [
-      { to: "open", text: "Open", question: `Open the door? The doctor may propose up to ${factory.limits.proposals_a_day} fixes a day for parked tickets.`, go: "Open the door" },
+      { to: "open", text: "Open", go: "Open the door",
+        question: `Open the door? The doctor may propose ${cap === null ? "fixes" : `up to ${cap} fixes a day`} for parked tickets.` },
       { to: "closed", text: "Closed", question: "Close the door? The doctor will propose no fixes for parked tickets.", go: "Close the door" },
     ],
     send: (to) => ["POST", "/factory/door", { open: to === "open" }],
+    number: cap === null ? null : proposals(cap),
   }, {
     key: "factory", title: "The factory", state: f.halted ? "halted" : "running",
     says: [f.halted ? "Halted. Running jobs finish; nothing new starts." : "Running. New work starts as runners are free."],
@@ -841,31 +865,67 @@ function choice(row) {
   }));
 }
 
-// One switch: its title and when it last changed, what is so now, its two states or its one button (disabled while a
-// command is out), the line asked for under it, and its refusal in coral.
-function switchRow(row) {
+// What stands under a row's buttons, or its number's: the line asked for, with its cost if it has one and its buttons
+// disabled while a command is out, and the refusal in coral. A refusal goes once a read shows what was asked; the line,
+// once nothing is out and it asks for what is so. Cancel gives the focus to the option's `at`, else to the state asked for.
+function under(row) {
   const r = refused.get(row.key);
   if (r !== undefined && r.to === row.state) refused.delete(row.key);
   if (sending === null && asking?.key === row.key && asking.to === row.state) asking = null;
   const line = asking?.key === row.key ? row.options.find((o) => o.to === asking.to) : undefined;
-  const busy = sending !== null;
+  let ask = null;
+  if (line !== undefined) {
+    const cancel = keyed("cancel", "Cancel", `${row.key}:cancel`, () => {
+      if (sending !== null) return;
+      asking = null;
+      draw(line.at ?? `${row.key}:${line.to}`);
+    });
+    const go = keyed(line.cls ?? "go", line.go, `${row.key}:go`, () => void confirm(row, line.to));
+    cancel.disabled = go.disabled = sending !== null;
+    ask = el("div", "ask", el("p", "", line.question), line.cost ? el("p", "", line.cost) : null, el("div", "buttons", cancel, go));
+  }
+  return [ask, refused.has(row.key) ? el("p", "undone bad", `Not changed: ${Object.hasOwn(REFUSED, r.why) ? REFUSED[r.why] : r.why}`) : null];
+}
+
+// A row's number: − and + with the number shown between them, then what stands under it. A press sends nothing: it
+// goes on from the number shown and opens the line for the next one, or closes it back at the number that is so; while
+// a command is out it does nothing. At either end its button does nothing, says why to a screen reader, and keeps the
+// focus: it is marked disabled for one (aria-disabled), not disabled, which would take the focus away.
+function numberOf(n) {
+  const below = under(n);
+  const shown = asking?.key === n.key ? asking.to : n.state;
+  const i = n.options.findIndex((o) => o.to === shown);
+  const step = (by, sign, words, end) => {
+    const to = n.options[i + by]?.to;
+    const b = keyed("step", sign, `${n.key}:${by < 0 ? "less" : "more"}`, () => {
+      if (sending !== null || to === undefined) return;
+      asking = { key: n.key, to }; // closed by `under` back at the number that is so
+      draw();
+    });
+    b.setAttribute("aria-label", to === undefined ? `${words}: ${end}` : words);
+    if (to === undefined) b.setAttribute("aria-disabled", "true");
+    return b;
+  };
+  return [el("div", "steps",
+    step(-1, "−", "one proposal a day fewer", `${n.options[0].to} is the fewest`),
+    el("span", "", `${shown} a day`),
+    step(1, "+", "one proposal a day more", `${n.options.at(-1).to} is the most`)), ...below];
+}
+
+// One switch: its title and when it last changed, what is so now, its two states or its one button (disabled while a
+// command is out), what stands under them, and its number if it has one.
+function switchRow(row) {
+  const below = under(row);
   const one = row.button;
   const pressed = one === undefined ? null
     : keyed(one.cls, one.words, `${row.key}:${one.to}`, () => one.now ? void confirm(row, one.to) : ask(row, one.to));
-  if (pressed !== null) pressed.disabled = busy;
-  const cancel = line === undefined ? null : keyed("cancel", "Cancel", `${row.key}:cancel`, () => {
-    if (sending !== null) return;
-    asking = null;
-    draw(`${row.key}:${line.to}`);
-  });
-  const go = line === undefined ? null : keyed(line.cls ?? "go", line.go, `${row.key}:go`, () => void confirm(row, line.to));
-  if (line !== undefined) cancel.disabled = go.disabled = busy;
+  if (pressed !== null) pressed.disabled = sending !== null;
   return el("div", "switch",
     el("div", "head", el("h3", "", row.title), row.since === null ? null : el("span", "when", row.since)),
     ...row.says.map((s) => el("p", "says", s)),
     pressed === null ? choice(row) : el("div", "choices", pressed),
-    line === undefined ? null : el("div", "ask", el("p", "", line.question), el("div", "buttons", cancel, go)),
-    refused.has(row.key) ? el("p", "undone bad", `Not changed: ${Object.hasOwn(REFUSED, r.why) ? REFUSED[r.why] : r.why}`) : null);
+    ...below,
+    ...(row.number == null ? [] : numberOf(row.number)));
 }
 
 // A press of a state: opens the line under its row, the one line open, unless it is the present state or a command
@@ -878,8 +938,8 @@ function ask(row, to) {
 
 // The line's button, or a button that sends at once: forgets the row's last refusal and sends its command, once, with
 // a new key; until the answer the line's buttons and a row's one button are disabled and no row asks. Then the line
-// closes, a refusal is kept, and the page is read again, whatever the answer; the state pressed, else the row's
-// button, has the focus if nothing in the page has.
+// closes, a refusal is kept, and the page is read again, whatever the answer; the option's `at`, else the state
+// pressed, else the row's button, has the focus if nothing in the page has.
 async function confirm(row, to) {
   if (sending !== null) return;
   refused.delete(row.key);
@@ -891,7 +951,8 @@ async function confirm(row, to) {
   if (why === null) refused.delete(row.key);
   else refused.set(row.key, { to, why });
   await load();
-  const next = board.querySelector(`[data-key="${row.key}:${to}"]`) ?? board.querySelector(`[data-key^="${row.key}:"]`);
+  const at = row.options.find((o) => o.to === to)?.at ?? `${row.key}:${to}`;
+  const next = board.querySelector(`[data-key="${at}"]`) ?? board.querySelector(`[data-key^="${row.key}:"]`);
   if (next !== null && !board.contains(document.activeElement)) next.focus();
 }
 
