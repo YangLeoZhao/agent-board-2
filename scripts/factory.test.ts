@@ -97,6 +97,7 @@ describe("each command sends its request", () => {
     [["door", "open"], "POST", "/factory/door", { open: true }],
     [["door", "close"], "POST", "/factory/door", { open: false }],
     [["door", "6"], "POST", "/factory/door", { proposals_a_day: 6 }],
+    [["door", "12"], "POST", "/factory/door", { proposals_a_day: 12 }],
     [["seats", "claude,instinct"], "POST", "/factory/seats", { seats: ["claude", "instinct"] }],
     [["seats", " claude "], "POST", "/factory/seats", { seats: ["claude"] }],
     [["pause", "devin"], "PUT", "/runners/devin", { paused: true }],
@@ -106,7 +107,7 @@ describe("each command sends its request", () => {
   ])("%j", async (args, method, path, body) => {
     const r = await run(args.map((a) => (a === "BODY" ? join(dir, "body.md") : a)), {}, "from stdin");
     expect(r).toMatchObject({ code: 0, out: '{"seq":1}\n' });
-    expect(seen).toHaveLength(1);
+    expect(seen.map((s) => s.url)).toEqual(args[0] === "door" ? [path, "/factory"] : [path]); // a door command is followed by its read
     const s = seen[0]!;
     expect([s.method, s.url]).toEqual([method, path]);
     expect(s.body === "" ? undefined : JSON.parse(s.body)).toEqual(body);
@@ -320,6 +321,88 @@ describe("the answer", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("usage: scripts/factory");
     expect(seen).toEqual([]);
+  });
+});
+
+describe("door: what is so now, read back (T377)", () => {
+  const SEND = "POST /factory/door", READ = "GET /factory";
+  const UNREAD = "The change was made, but what is so now could not be read. To read it: scripts/factory get factory\n";
+  const now = (state: string, open: boolean, n: number) => ({ repo: "o/r", factory: { door: state, halted: false }, door: { open, why: open ? null : "x", proposals_a_day: n, proposals_left: n } });
+  const sent = () => seen.map((s) => `${s.method} ${s.url}`);
+
+  // The server says something else than was asked for, in its state and in its number: the line is the server's.
+  test.each([
+    [["door", "close"], now("open", true, 1), "The door is open; the doctor may make 1 proposal in any 24 hours."],
+    [["door", "5"], now("open", true, 3), "The door is open; the doctor may make 3 proposals in any 24 hours."],
+    [["door", "open"], now("owner", false, 1), "The door is shut; once it is open, the doctor may make 1 proposal in any 24 hours."],
+    [["door", "2"], now("owner", false, 6), "The door is shut; once it is open, the doctor may make 6 proposals in any 24 hours."],
+    [["door", "open"], now("breaker", false, 1), "The door is shut by its breaker; once it is open, the doctor may make 1 proposal in any 24 hours."],
+    [["door", "7"], now("breaker", false, 12), "The door is shut by its breaker; once it is open, the doctor may make 12 proposals in any 24 hours."],
+    [["door", "close"], now("open", false, 1), "The door is open, but held while the factory is halted, main is red or builds keep failing; the doctor may make 1 proposal in any 24 hours."],
+    [["door", "4"], now("open", false, 9), "The door is open, but held while the factory is halted, main is red or builds keep failing; the doctor may make 9 proposals in any 24 hours."],
+  ])("%j, and the server says %j", async (args, state, line) => {
+    routes = { [SEND]: [200, { seq: 5 }], [READ]: [200, state] };
+    expect(await run(args)).toEqual({ code: 0, out: '{"seq":5}\n', err: `${line}\n` });
+    expect(sent()).toEqual([SEND, READ]);
+    expect(seen.map((s) => s.headers.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+  });
+
+  test.each([
+    ["dropped", "drop"],
+    ["a 500", [500, { error: "boom" }]],
+    ["a state it does not know", [200, now("ajar", false, 3)]],
+    ["a shut door the server calls open", [200, now("owner", true, 3)]],
+    ["no number", [200, { factory: { door: "open" }, door: { open: true } }]],
+    ["a number that is not one", [200, now("open", true, 0)]],
+    ["no door at all", [200, { factory: { door: "open" } }]],
+    ["no factory at all", [200, { door: { open: true, proposals_a_day: 3 } }]],
+    ["null", [200, null]],
+  ] as [string, Canned][])("a read back that is %s: the change was made, and it says how to read it", async (_, read) => {
+    routes = { [SEND]: [200, { seq: 5 }], [READ]: read };
+    const r = await run(["door", "open"]);
+    expect(r).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD });
+    expect(r.err).not.toContain("ajar");
+    expect(sent()).toEqual([SEND, READ]);
+  });
+
+  test("a read back that is not JSON: the same", async () => {
+    routes = { [SEND]: [200, { seq: 5 }] };
+    answer = "<html>not json</html>";
+    expect(await run(["door", "3"])).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD });
+  });
+
+  test("a read back that never comes: it ends at FACTORY_TIMEOUT_MS, the same", async () => {
+    routes = { [SEND]: [200, { seq: 5 }], [READ]: [200, now("open", true, 3)] };
+    slow = { [READ]: [5000] };
+    const started = Date.now();
+    expect(await run(["door", "open"], { FACTORY_TIMEOUT_MS: "300" })).toEqual({ code: 0, out: '{"seq":5}\n', err: UNREAD });
+    expect(Date.now() - started).toBeLessThan(2500);
+  });
+
+  test.each([
+    ["a 409", [409, { seq: 5, rejected: "not-enabled", why: "already" }], 1],
+    ["a 400", [400, { error: "proposals_a_day: a whole number from 1 to 12" }], 1],
+    ["a lost answer", "drop", 1],
+  ] as [string, Canned, number][])("%s: one request, and no line", async (_, answered, code) => {
+    routes = { [SEND]: answered, [READ]: [200, now("open", true, 3)] };
+    const r = await run(["door", "open"]);
+    expect(r.code).toBe(code);
+    expect(sent()).toEqual([SEND]);
+    expect(r.out + r.err).not.toMatch(/The door|what is so now/);
+    if (answered !== "drop") expect(r).toMatchObject({ out: `${JSON.stringify(answered[1])}\n`, err: "" });
+  });
+
+  test("other commands read nothing back", async () => {
+    routes = { "POST /factory/resume": [200, { seq: 5 }], [READ]: [200, now("open", true, 3)] };
+    expect(await run(["resume"])).toEqual({ code: 0, out: '{"seq":5}\n', err: "" });
+    expect(sent()).toEqual(["POST /factory/resume"]);
+  });
+
+  test("the usage names the three forms of door and what the number does", async () => {
+    const { err } = await run(["door", "ajar"]);
+    expect(err).toContain("door open | door close | door <n>");
+    expect(err).toContain("<n>, 1 to 12, opens nothing");
+    expect(err).toContain("the most proposals the doctor may make in any 24 hours");
   });
 });
 
