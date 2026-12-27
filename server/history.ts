@@ -1,9 +1,11 @@
 // What the builds and reviews of a ticket reported since its approval, or the machine's retry of it (T333): for the
 // doctor's /doctor/parked only, never a checker's list. Its notes, paths and findings' texts are what agents wrote,
-// a seat's from outside the factory (`untrusted`): each loses its control and invisible characters but the newline (a
-// path, the newline too), then what looks like a credential (`scrubText`), then its end, in that order, so that a
-// key split by a hidden character or by the cut is still found. A text cut is `{ text, cut }`: `cut` characters were
-// left out. A failed session's raw output, after `last stdout:` (runner/agent.ts), is no note: it is left out.
+// a seat's from outside the factory (`untrusted`). Each is cleaned in this order (`plain`): a terminal's colour or
+// cursor sequence goes whole; a line break of any kind becomes a newline (in a path, a space, so a path is one line)
+// and a tab a space; every other control, format and lone surrogate character goes; then what looks like a credential
+// (`scrubText`); then its end. So a separator stays one, and a key split by a hidden character or by the cut is still
+// found. A text cut is `{ text, cut }`: `cut` characters were left out. A failed session's raw output, after
+// `last stdout:` (runner/agent.ts), is no note: it is left out.
 import type { RunnerId, Seat, Sha, TicketId, Verdict } from "../core/types.ts";
 import { attemptStart } from "./diagnose.ts";
 import { scrubText } from "./log.ts";
@@ -82,9 +84,9 @@ function entryOf(r: SqlRow): BuildEntry | ReviewEntry {
   }
   const found: unknown = typeof r.findings === "string" ? JSON.parse(r.findings) : [];
   const findings = (Array.isArray(found) ? found : []).map((f: Record<string, unknown>) => ({
-    path: plain(String(f.path ?? ""), PATH_CHARS, LINE_HIDDEN),
+    path: plain(String(f.path ?? ""), PATH_CHARS, " "),
     line: typeof f.line === "number" ? f.line : null,
-    text: plain(String(f.text ?? ""), FINDING_CHARS, HIDDEN),
+    text: plain(String(f.text ?? ""), FINDING_CHARS),
   }));
   return {
     kind: "review", ...base, by: r.kind === "SeatReported" ? (r.seat as Seat) : "factory",
@@ -97,16 +99,16 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 function noteOf(note: string | null): Text | null {
   if (note === null) return null;
   const raw = /(?:^|\n)last stdout:/.exec(note);
-  const own = plain(raw === null ? note : note.slice(0, raw.index).trimEnd(), NOTE_CHARS, HIDDEN);
+  const own = plain(raw === null ? note : note.slice(0, raw.index).trimEnd(), NOTE_CHARS);
   return own === "" ? null : own;
 }
 
-// Control, format (zero-width, bidirectional), lone surrogate and line or paragraph separator characters.
-const HIDDEN = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
-const LINE_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
+const COLOUR = /\x1b\[[0-?]*[ -/]*[@-~]/g; // a terminal's colour or cursor sequence
+const BREAK = /\r\n?|[\n\v\f\x85\u2028\u2029]/g; // a line break of any kind
+const HIDDEN = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu; // control, format (zero-width, bidirectional), lone surrogate
 
-function plain(s: string, max: number, hidden: RegExp): Text {
-  const text = scrubText(s.replace(hidden, ""));
+function plain(s: string, max: number, lineBreak = "\n"): Text {
+  const text = scrubText(s.replace(COLOUR, "").replace(BREAK, lineBreak).replace(/\t/g, " ").replace(HIDDEN, ""));
   if (text.length <= max) return text;
   const high = text.charCodeAt(max - 1);
   const end = high >= 0xd800 && high <= 0xdbff ? max - 1 : max; // not half an emoji

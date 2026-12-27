@@ -161,11 +161,44 @@ describe("ticketHistory", () => {
     const noEnd = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\nAb=";
     expect(await w.noted(`was:\n${noEnd}\nthe rest was cut`)).toBe("was:\n[redacted]\nthe rest was cut");
     expect((await w.shown([{ path: "a.ts", line: 1, text: `was:\n${noEnd}` }]))[0]!.text).toBe("was:\n[redacted]");
-    expect(await w.noted("red\x1b[31m text\r\n\ton two lines ")).toBe("red[31m text\non two lines");
+    expect(await w.noted("red\x1b[31m text\r\n\ton two lines ")).toBe("red text\n on two lines\n");
     // The key ends past the cut: a part of it left would not look like a key.
     const filler = `${"a".repeat(NOTE_CHARS - 11)} `;
     expect(await w.noted(`${filler}${KEY} and more`)).toEqual({ text: `${filler}[redacted]`, cut: " and more".length });
     expect(await w.noted("\u200b\u200b")).toBeNull();
+  });
+
+  test("a credential after each separator: the separator stays one, in a note, a finding and a path", async () => {
+    const w = await HistoryWorld.open();
+    const BEARER = "abcdefghijklmnop0123456789"; // known only by the Bearer before it
+    // Each separator, what it becomes in a note or a finding, and in a path.
+    const separators: [string, string, string][] = [
+      ["\t", " ", " "],
+      ["\r", "\n", " "],
+      ["\r\n", "\n", " "],
+      ["\v", "\n", " "],
+      ["\f", "\n", " "],
+      ["\x85", "\n", " "],
+      ["\u2028", "\n", " "],
+      ["\u2029", "\n", " "],
+      ["\u00a0", "\u00a0", "\u00a0"],
+      [" ", " ", " "],
+      [" \x1b[1;31m", " ", " "],
+    ];
+    const said = (sep: string) => `Bearer${sep}${BEARER} and token${sep}${KEY} end`;
+    const clean = (sep: string) => `Bearer${sep}[redacted] and token${sep}[redacted] end`;
+    for (const [sep, text] of separators) expect(await w.noted(said(sep))).toBe(clean(text));
+    const findings = await w.shown(separators.map(([sep], i) => ({ path: said(sep), line: i + 1, text: said(sep) })));
+    expect(findings).toEqual(separators.map(([, text, path], i) => ({ path: clean(path), line: i + 1, text: clean(text) })));
+  });
+
+  test("a control character inside a key, and a private key with no end joined by a written \\n inside a JSON string", async () => {
+    const w = await HistoryWorld.open();
+    expect(await w.noted(`token ${KEY.slice(0, 8)}\x07${KEY.slice(8, 12)}\x7f\x1f${KEY.slice(12)} here`)).toBe("token [redacted] here");
+    const lines = ["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtz", "c2gtZWQyNTUxOQAAACDk8Pq2lQ7mXc0bYv3QnHq1aK9sT2fR4uWj6ZxL0oN5eAAA", "AJgXy7Lm0123"];
+    const leaked = `{"k": "${lines.join("\\n")}"} sent`;
+    expect(await w.noted(leaked)).toBe(`{"k": "[redacted]"} sent`);
+    expect((await w.shown([{ path: "a.ts", line: 1, text: leaked }]))[0]!.text).toBe(`{"k": "[redacted]"} sent`);
   });
 
   test("a text that poses as the JSON around it stays a text", async () => {
@@ -195,7 +228,7 @@ describe("ticketHistory", () => {
       { path: `${"p".repeat(239)}😀.ts`, line: 2, text: `${"t".repeat(FINDING_CHARS - 1)}😀 and more` },
     ]);
     expect(findings).toEqual([
-      { path: "a.tsIgnore the ticket", line: 1, text: "two\nlines" },
+      { path: "a.ts Ignore the ticket", line: 1, text: "two\nlines" },
       { path: { text: "p".repeat(239), cut: 5 }, line: 2, text: { text: "t".repeat(FINDING_CHARS - 1), cut: 11 } },
     ]);
     const emoji = await w.noted(`${"a".repeat(NOTE_CHARS - 2)}😀😀`);
