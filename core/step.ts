@@ -89,8 +89,8 @@ export type LeaseAction = "Lease" | "Expire" | "Cancel" | "Deliver";
 // here: they are the clock's and the factory's, read off the rows and the event's time (doorAbstract).
 export type DoorAction =
   | "OwnerApprove" | "OwnerArchive" | "OwnerEdit" | "OwnerHold" | "Close" | "Reopen" | "Disable" | "Park" | "Merge"
-  | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix";
-export type DoorArg = string | boolean;
+  | "CheckPass" | "CheckFail" | "Propose" | "ApproveFix" | "Drop" | "AfterFix" | "SetCap";
+export type DoorArg = string | boolean | number;
 
 // ---------------------------------------------------------------- abstraction
 
@@ -131,7 +131,7 @@ export function openLanes(runners: Iterable<RunnerRow>): Set<Lane> {
 export type OwnerRefusal = "version" | "unchanged" | "lane" | "hash" | "merging" | "phase" | "archived" | "already";
 export function ownerRefusal(e: Event, t: TicketRow | null, lanes: ReadonlySet<Lane>): OwnerRefusal | null {
   if (e.kind === "TicketCreated") return "lane";
-  if (e.kind === "DoorSet") return "already"; // open, or shut by the owner
+  if (e.kind === "DoorSet") return "already"; // open, or shut by the owner, or the number of proposals it has
   if (t === null) return null;
   switch (e.kind) {
     case "TicketEdited": {
@@ -393,7 +393,7 @@ export function doorAbstract(
       door: DOOR[v.factory.door],
       streak: v.factory.door_streak,
       off,
-      cap: D.CAP,
+      cap: v.factory.proposals_a_day,
     },
   };
 }
@@ -1269,11 +1269,21 @@ function apply(c: Ctx): void {
     }
     // ------------------------------------------------ the doctor's door (#406)
     // Who sent each is `step`'s to check too, whatever route took it in: the actor is the one the server authenticated.
-    case "DoorSet":
+    // Either the switch or the number of proposals a day, never both: a refusal could not say which was meant.
+    case "DoorSet": {
       need(e.actor.startsWith("owner:"), "invalid");
-      need(typeof e.payload.open === "boolean", "invalid");
-      need(c.doorAction(e.payload.open ? "Reopen" : "Close", null, []) !== null);
+      const p: Record<string, unknown> = e.payload;
+      if ("proposals_a_day" in p) {
+        const n = p.proposals_a_day;
+        need(typeof n === "number" && D.CAPS.includes(n) && Object.keys(p).length === 1, "invalid");
+        need(c.doorAction("SetCap", null, [n]) !== null);
+        c.factory = { ...c.factory, proposals_a_day: n };
+        return;
+      }
+      need(typeof p.open === "boolean", "invalid");
+      need(c.doorAction(p.open ? "Reopen" : "Close", null, []) !== null);
       return;
+    }
     // The owner's setting of the seats required (T204): each working ticket takes it, in the order of ids. Its guard
     // compares with the one shared setting, so each sees the factory as it was; then the factory takes it once more,
     // for a factory with no such ticket.
