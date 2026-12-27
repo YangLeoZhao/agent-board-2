@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { GitHubResponse } from "./auth.ts";
 import { fileTexts } from "./files.ts";
 
-const SHA = "abc123";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 interface Answer {
   readonly status?: number;
@@ -25,6 +25,32 @@ function fake(routes: Record<string, Answer>) {
 
 const contents = (encodedPath: string) => `/repos/o/r/contents/${encodedPath}?ref=${SHA}`;
 const COMMIT = `/repos/o/r/git/commits/${SHA}`;
+const TREE = `/repos/o/r/git/trees/${SHA}`;
+const FILE = "100644";
+const LINK = "120000";
+
+// The commit's trees for entries given by full path and mode; each directory above an entry is a tree.
+function trees(entries: Record<string, string>): Record<string, Answer> {
+  const dirs = new Map<string, { sha: string; tree: { path: string; mode: string; sha: string }[] }>();
+  const dir = (path: string) => {
+    let d = dirs.get(path);
+    if (d === undefined) {
+      d = { sha: path === "" ? SHA : `t${dirs.size}`, tree: [] };
+      dirs.set(path, d);
+      if (path !== "") {
+        const cut = path.lastIndexOf("/");
+        dir(path.slice(0, Math.max(cut, 0))).tree.push({ path: path.slice(cut + 1), mode: "040000", sha: d.sha });
+      }
+    }
+    return d;
+  };
+  dir("");
+  for (const [path, mode] of Object.entries(entries)) {
+    const cut = path.lastIndexOf("/");
+    dir(path.slice(0, Math.max(cut, 0))).tree.push({ path: path.slice(cut + 1), mode, sha: "b" });
+  }
+  return Object.fromEntries([...dirs.values()].map((d) => [`/repos/o/r/git/trees/${d.sha}`, { body: { sha: d.sha, tree: d.tree, truncated: false } }]));
+}
 const file = (text: string, extra: Record<string, unknown> = {}): Answer => {
   const bytes = Buffer.from(text, "utf8");
   // GitHub wraps base64 at 60 characters.
@@ -38,6 +64,7 @@ describe("fileTexts", () => {
       [contents("docs/caf%C3%A9%20menu.md")]: file("crème brûlée — 日本語 🍮\n".repeat(10)),
       [contents("a%23b/c.txt")]: file("hash"),
       [contents("empty")]: file(""),
+      ...trees({ "docs/café menu.md": FILE, "a#b/c.txt": FILE, empty: "100755" }),
     });
     await expect(fileTexts(auth, "o/r", SHA, ["docs/café menu.md", "a#b/c.txt", "empty"])).resolves.toEqual([
       "crème brûlée — 日本語 🍮\n".repeat(10),
@@ -47,10 +74,33 @@ describe("fileTexts", () => {
     expect(calls).not.toContain(`GET ${COMMIT}`);
   });
 
-  test("encodes the owner, the repository and the commit", async () => {
-    const { auth, calls } = fake({ "/repos/o%20o/r%23r/contents/f?ref=a%2Fb": file("x") });
-    await expect(fileTexts(auth, "o o/r#r", "a/b", ["f"])).resolves.toEqual(["x"]);
-    expect(calls).toEqual(["GET /repos/o%20o/r%23r/contents/f?ref=a%2Fb"]);
+  test("encodes the owner and the repository", async () => {
+    const { auth, calls } = fake({
+      [`/repos/o%20o/r%23r/contents/f?ref=${SHA}`]: file("x"),
+      [`/repos/o%20o/r%23r/git/trees/${SHA}`]: { body: { tree: [{ path: "f", mode: FILE, sha: "b" }], truncated: false } },
+    });
+    await expect(fileTexts(auth, "o o/r#r", SHA, ["f"])).resolves.toEqual(["x"]);
+    expect(calls).toEqual([`GET /repos/o%20o/r%23r/contents/f?ref=${SHA}`, `GET /repos/o%20o/r%23r/git/trees/${SHA}`]);
+  });
+
+  test.each(["main", "v1.0", "a/b", SHA.slice(0, 7), `${SHA}0`, `${SHA.slice(0, 39)}g`])(
+    "rejects a ref that is no 40-hex commit, asking nothing: %s",
+    async (ref) => {
+      const { auth, calls } = fake({});
+      await expect(fileTexts(auth, "o/r", ref, ["f"])).rejects.toThrow("40-hex commit");
+      expect(calls).toEqual([]);
+    },
+  );
+
+  test("reads each tree once, however many paths lie below it", async () => {
+    const { auth, calls } = fake({
+      [contents("d/a")]: file("a"),
+      [contents("d/b")]: file("b"),
+      [contents("c")]: file("c"),
+      ...trees({ "d/a": FILE, "d/b": FILE, c: FILE }),
+    });
+    await expect(fileTexts(auth, "o/r", SHA, ["d/a", "d/b", "c"])).resolves.toEqual(["a", "b", "c"]);
+    expect(calls.filter((c) => c.includes("/git/trees/"))).toEqual([`GET ${TREE}`, "GET /repos/o/r/git/trees/t1"]);
   });
 
   test("asks nothing for no paths", async () => {
@@ -68,6 +118,7 @@ describe("fileTexts", () => {
       [contents("link")]: { body: { type: "symlink", target: "here" } },
       [contents("sub")]: { body: { type: "submodule", submodule_git_url: "https://x" } },
       [COMMIT]: { body: { sha: SHA } },
+      ...trees({ here: FILE }),
     });
     await expect(fileTexts(auth, "o/r", SHA, ["here", "gone", "also-gone", "dir", "link", "sub"])).resolves.toEqual([
       "here",
@@ -88,6 +139,39 @@ describe("fileTexts", () => {
     });
     await expect(fileTexts(auth, "o/r", SHA, ["dir", "link", "sub"])).resolves.toEqual([null, null, null]);
     expect(calls).not.toContain(`GET ${COMMIT}`);
+  });
+
+  test("says missing for a link the contents route followed to its target, the tree's mode telling", async () => {
+    const target = file("the target's text");
+    const { auth } = fake({
+      [contents("link")]: target,
+      [contents("in/link/f")]: target,
+      [contents("sub")]: target,
+      [contents("dir")]: target,
+      [contents("unlisted")]: target,
+      [contents("real")]: file("real"),
+      ...trees({ link: LINK, "in/link": LINK, sub: "160000", "dir/x": FILE, real: FILE }),
+    });
+    await expect(fileTexts(auth, "o/r", SHA, ["link", "in/link/f", "sub", "dir", "unlisted", "real"])).resolves.toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      "real",
+    ]);
+  });
+
+  test.each<[string, Answer]>([
+    ["a tree that does not read", { status: 500, body: { tree: [{ path: "f", mode: FILE, sha: "b" }], truncated: false } }],
+    ["a truncated tree", { body: { tree: [{ path: "f", mode: FILE, sha: "b" }], truncated: true } }],
+    ["a tree without its truncated flag", { body: { tree: [{ path: "f", mode: FILE, sha: "b" }] } }],
+    ["a tree of no known shape", { body: { truncated: false } }],
+    ["an entry of no known shape", { body: { tree: [{ path: "f", sha: "b" }], truncated: false } }],
+    ["an unknown mode", { body: { tree: [{ path: "f", mode: "100664", sha: "b" }], truncated: false } }],
+  ])("rejects a file whose tree entry cannot be read: %s", async (_name, tree) => {
+    const { auth } = fake({ [contents("f")]: file("x"), [TREE]: tree });
+    await expect(fileTexts(auth, "o/r", SHA, ["f"])).rejects.toThrow();
   });
 
   test.each([404, 403, 422, 500])("rejects a 404 when the commit answers %i", async (status) => {
