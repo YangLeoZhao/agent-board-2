@@ -5,7 +5,7 @@
 // event in the log, answered 409 with the reason `step` gave and, for a ticket, why in
 // the words of the design (`ownerRefusal`). Every answer to a command is read back from
 // its event, so a repeated key gets the first answer if its command is the same, and a 409
-// that does nothing if not: another kind, target or body. The SQL, fresh-start and import
+// that does nothing if not: another kind, target or body. The SQL, fresh-start, import and recovery
 // POSTs take a key and a JSON body too, but are not logged under the key. The setting of
 // the required seats is logged when taken only (`setSeats`).
 import { CAP } from "../core/door.ts";
@@ -22,7 +22,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
-import { pausedFor, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Pauses } from "./pause.ts";
+import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
 import { RECOVERY } from "./recovery.ts";
@@ -190,14 +190,25 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 
 // ------------------------------------------------------------------ reads
 
-// Every enabled runner.
-function enabledRunners(db: Sql): readonly RunnerRow[] {
-  return Object.values(byId<RunnerRow>(db, "runners", "enabled = 1"));
+interface Enabled {
+  readonly runners: readonly RunnerRow[];
+  readonly holds: Holds;
 }
 
-// A queued job that only paused runners may take waits on them, seen or not (T302); `waitingOn` is told of the
-// runners seen within ONLINE_MS only.
-function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: readonly RunnerRow[], now: Ts) {
+// Every enabled runner, and what holds each back (server/pause.ts holdsBy). The open faults are read at the first use of
+// `holds`, so a read in which no ticket waits for a runner reads them not at all.
+function enabledRunners(db: Sql): Enabled {
+  let holds: Holds | null = null;
+  return {
+    runners: Object.values(byId<RunnerRow>(db, "runners", "enabled = 1")),
+    holds: (r) => (holds ??= holdsBy(Object.values(byId<FaultRow>(db, "faults", "resolved_seq IS NULL"))))(r),
+  };
+}
+
+// A queued job no free runner may take waits on runner:paused, seen or not (T302): on the paused runners whose unpause
+// would free it, or on those open alarms hold (server/pause.ts pausedDetail). `waitingOn` is told of the runners seen
+// within ONLINE_MS only.
+function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now: Ts) {
   // `job_id` is the oldest live job: when it is an outside seat's and a seat of the factory's own is open too,
   // `waitingOn` is given that seat's job (T206).
   let job = t.job_id === null ? null : row<JobRow>(db, "jobs", t.job_id)!;
@@ -205,10 +216,10 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: readonly Run
   if (job !== null && job.seat !== null && OUTSIDE.includes(job.seat) && own !== undefined) {
     job = Object.values(byId<JobRow>(db, "jobs", "ticket_id = ? AND COALESCE(seat, 'build') = ? AND state IN ('queued', 'leased')", [t.id, own]))[0] ?? job;
   }
-  const seen = enabled.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
+  const seen = enabled.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
-  const paused = w.on.startsWith("runner:") ? pausedFor(job!, t, enabled) : [];
-  if (paused.length > 0) return { ...t, waiting: { on: "runner:paused", detail: paused.map((r) => r.name).join(", ") } satisfies Waiting };
+  const paused = w.on.startsWith("runner:") ? pausedDetail(enabled.holds, job!, t, enabled.runners) : null;
+  if (paused !== null) return { ...t, waiting: { on: "runner:paused", detail: paused } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.
   const unverified = t.phase === "owner" && db.exec(
     "SELECT 1 FROM faults WHERE class = 'wait-owner' AND subject = ? AND resolved_seq IS NULL AND json_extract(detail, '$.reason') = 'diff-unverified'",
@@ -490,12 +501,27 @@ function read(f: Factory, path: string, query: URLSearchParams): Response {
 
 // ------------------------------------------------------------------ the way back
 
-// GET /factory/recovery ?seq=: what runs, the database's migration, and what stands against going back (server/recovery.ts).
-// The only path that answers on a database newer than the code: it reads only what it names.
-function recovery(f: Factory, query: URLSearchParams): Response {
-  const seq = query.get("seq");
-  if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
-  return json(200, f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
+// GET /factory/recovery ?seq=: what runs, the database's migration, what stands against going back, the bookmark of
+// this moment and the phrase to type (server/recovery.ts).
+// POST {seq, bookmark, confirm}: the database put back to the bookmark at the restart that follows (Factory.goBack),
+// and the bookmark that undoes it. A refusal is a 409 that lists every reason.
+// The only path that answers on a database newer than the code: it reads only what it names, and writes nothing.
+async function recovery(f: Factory, req: Request, query: URLSearchParams): Promise<Response> {
+  if (req.method === "GET") {
+    const seq = query.get("seq");
+    if (seq !== null && !/^(0|[1-9][0-9]{0,14})$/.test(seq)) return json(400, { error: "seq: a seq" });
+    return json(200, await f.recoveryStatus(seq === null ? undefined : (Number(seq) as Seq)));
+  }
+  const body = await objectBody(req);
+  if (body instanceof Response) return body;
+  if (!Number.isSafeInteger(body.seq) || (body.seq as number) < 0) return json(400, { error: "seq: a seq" });
+  if (typeof body.bookmark !== "string" || body.bookmark === "") return json(400, { error: "bookmark: a bookmark" });
+  try {
+    return json(200, await f.goBack(body.seq as Seq, body.bookmark, body.confirm));
+  } catch (err) {
+    if (err instanceof Refused) return json(409, { refused: err.refusals });
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ a fresh start
@@ -557,11 +583,11 @@ export async function owner(f: Factory, auth: OwnerAuth, req: Request): Promise<
   if (req.method === "GET" && url.pathname === "/healthz") return json(200, { tick_at: factoryRow(f.x.db).tick_at });
   const actor = await who(req, auth, f.x.clock.now());
   if (actor === null) return json(401, { error: "not signed in" });
-  if (req.method === "GET" && url.pathname === RECOVERY) return recovery(f, url.searchParams);
-  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import"].includes(url.pathname)) {
+  if (req.method === "POST" && ["/factory/sql", "/factory/fresh-start", "/factory/import", RECOVERY].includes(url.pathname)) {
     const refused = keyAndJson(req);
     if (refused !== null) return refused;
   }
+  if (url.pathname === RECOVERY && (req.method === "GET" || req.method === "POST")) return recovery(f, req, url.searchParams);
   if (url.pathname === "/factory/fresh-start" && (req.method === "GET" || req.method === "POST")) return fresh(f, actor, req);
   if (url.pathname === "/factory/import" && (req.method === "GET" || req.method === "POST")) return load(f, actor, req, url.searchParams.get("prefix"));
   if (req.method === "GET") return read(f, url.pathname, url.searchParams);
