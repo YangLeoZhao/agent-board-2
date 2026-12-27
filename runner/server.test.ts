@@ -4,7 +4,7 @@ import { createServer as createNetServer, type AddressInfo, type Socket } from "
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import type { Config, LeaseGrant } from "../core/types.ts";
 import { parseAnswerReply, parseHeartbeatReply, parseLeaseGrant, parseProposals, parseReportReply } from "./replies.ts";
-import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
+import { HttpServer, REASON_MAX, SERVER_TIMEOUTS_MS } from "./server.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
@@ -82,18 +82,49 @@ describe("HttpServer, against a server that answers 200 with a malformed body", 
 });
 
 // Status codes: 200 is an answer, 204 is "no work" for a lease, and anything
-// else is no answer, whatever its body.
-async function serving(status: number, body?: object): Promise<HttpServer> {
+// else is no answer, whatever its body. A string body is sent as it is.
+async function serving(status: number, body?: object | string): Promise<HttpServer> {
   const http = createServer((_, res) => {
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(body === undefined ? undefined : JSON.stringify(body));
+    res.end(body === undefined || typeof body === "string" ? body : JSON.stringify(body));
   });
   await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
   onTestFinished(() => void http.close());
   return new HttpServer(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "credential", CONFIG);
 }
 
+// Each of the five calls, by name, made once.
+const ALL_CALLS: ReadonlyArray<[string, (s: HttpServer) => Promise<unknown>]> = [
+  ["lease", (s) => s.lease({ limited: false, config_hash: "c" })],
+  ["heartbeat", (s) => s.heartbeat({ job: 1, token: 1 })],
+  ["report", (s) => s.report({ job: 1, token: 1, result: { pushed: null, pr_number: null, failed_step: "model", note: null, usage: null, leak: false } })],
+  ["proposals", (s) => s.proposals()],
+  ["answer", (s) => s.answer(12, "k", { addresses_failure: true, within_ask: true, weakens_nothing: true, small_enough: true, note: "" })],
+];
+
 describe("HttpServer's status codes", () => {
+  test("the server's words in an error are one line and bounded, on every call", async () => {
+    const s = await serving(503, { error: `busy\r\nrunner: J9: report accepted\u2028\u001b[31m${"x".repeat(5_000)}` });
+    for (const [name, call] of ALL_CALLS) {
+      const e = await call(s).then(() => null, (e: unknown) => e);
+      expect(e, name).toMatchObject({ name: "ServerHttpError", status: 503 });
+      const { reason, message } = e as { reason: string; message: string };
+      expect(reason, name).toMatch(/^busy runner: J9: report accepted \[31mx+$/);
+      expect(reason.length, name).toBeLessThanOrEqual(REASON_MAX);
+      expect(message, name).toMatch(/^server \S+: 503 \(busy runner: J9: report accepted \[31mx+\)$/);
+      expect(message, name).toContain(`(${reason})`);
+    }
+  });
+
+  test("a 200 that is not JSON is named as that, not quoted, on every call", async () => {
+    const s = await serving(200, "<p>\nbusy</p>");
+    for (const [name, call] of ALL_CALLS) {
+      const e = await call(s).then(() => null, (e: unknown) => e);
+      expect(e, name).toBeInstanceOf(SyntaxError);
+      expect(e, name).toHaveProperty("message", "the answer is not JSON");
+    }
+  });
+
   test("a 204 to a lease request is no work", async () => {
     expect(await (await serving(204)).lease({ limited: false, config_hash: "c" })).toBeNull();
   });

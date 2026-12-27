@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import * as D from "./door.ts";
 import type { DoorConst, DoorState, Refusal, Then } from "./door.ts";
 
-const K: DoorConst = { tickets: ["p", "c", "e", "q"], req: ["r1", "r2"], opt: ["o"], passes: D.PASSES, break: D.BREAK, cap: D.CAP };
+const K: DoorConst = { tickets: ["p", "c", "e", "q"], req: ["r1", "r2"], opt: ["o"], passes: D.PASSES, break: D.BREAK, cap: D.CAP, caps: D.CAPS };
 type Step = (s: DoorState) => DoorState | null;
 const run = (...steps: Step[]): DoorState =>
   steps.reduce((s, f, i) => {
@@ -141,6 +141,28 @@ test("the other actions act on the ticket named", () => {
   });
 });
 
+test("SetCap changes the number alone, also below the proposals made", () => {
+  const s = run(...parked, propose("c"), (x) => D.CheckFail(K, x, "c", "r1"), (x) => D.Drop(K, x, "c"), ...again, propose("e"));
+  expect(s.used).toBe(2);
+  for (const n of [1, 2, 12]) expect(changed(s, D.SetCap(K, s, n))).toEqual({ cap: n });
+  const closed = after(s, (x) => D.Close(K, x));
+  expect(changed(closed, D.SetCap(K, closed, 1))).toEqual({ cap: 1 });
+});
+
+test("SetCap refuses a number out of bounds, and the number there is", () => {
+  const s = run(...parked);
+  for (const n of [0, 13, D.CAP]) expect(D.SetCap(K, s, n)).toBeNull();
+  expect(D.SetCap(K, after(s, (x) => D.SetCap(K, x, 5)), 5)).toBeNull();
+});
+
+test("mayFix counts against the owner's number, not the one at the start", () => {
+  const s = run(...parked);
+  for (const [cap, used, want] of [[1, 0, null], [1, 1, "cap"], [5, 4, null], [5, 5, "cap"], [5, 6, "cap"]] as const)
+    expect(D.mayFix(K, { ...s, cap, used }, "p", "retry")).toBe(want);
+});
+
 test("the owner's numbers (#406)", () => {
   expect([D.WINDOW_MS / 60_000, D.LIMIT_MS / 3_600_000, D.CAP, D.BREAK, D.PASSES]).toEqual([15, 2, 3, 2, 2]);
+  expect(D.CAPS).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  expect(D.Init(K).cap).toBe(D.CAP);
 });
