@@ -174,11 +174,9 @@ describe("a pause alongside a usage limit", () => {
 
   test("the doctor's fixes may be dropped while reviewers are paused and at their usage limits", () => {
     expect(tells({ runners: [mac, jessie, runner(3, "kim", reviewer)], door: "open" }, 1)).toEqual([
-      "The doctor's fixes may be dropped. Each needs 2 runners to check it within 2 hours, and only 1 is left while mac is paused and jessie is at its usage limit.",
+      "The doctor's fixes may be dropped. Each needs 2 runners to check it within 2 hours, and only 1 is left while jessie is at its usage limit.",
     ]);
-    expect(tells({ runners: [mac, jessie], door: "open", seats: ["instinct"] }, 1)).toEqual([
-      "The doctor's fixes may be dropped. Each needs 2 runners to check it within 2 hours, and none is left while mac is paused and jessie is at its usage limit.",
-    ]);
+    expect(tells({ runners: [mac, jessie], door: "open", seats: ["instinct"] }, 1)).toEqual([]);
   });
 
   test("a limit alone is not a pause's consequence", () => {
@@ -187,18 +185,26 @@ describe("a pause alongside a usage limit", () => {
     expect(tells(rows, 1)).toEqual([]);
   });
 
-  test("a paused runner at its usage limit needs both holds to end", () => {
-    const macLimited = { ...mac, limited: true };
-    expect(tells({ runners: [macLimited] }, 1)).toEqual([
-      "The factory stands still. No reviewer is left: no change that still needs a review can merge until mac is unpaused and its usage limit ends.",
-    ]);
+  test("a limit on a paused runner does not change the words", () => {
     const kim = paused(3, "kim", reviewer);
-    expect(tells({ runners: [macLimited, jessie, kim] }, 1)).toEqual([
-      "The factory stands still for now. mac and kim are paused and jessie is at its usage limit: no change that still needs a review can merge until kim is unpaused or the usage limit of jessie ends or mac is unpaused and its usage limit ends.",
-    ]);
-    expect(tells({ runners: [{ ...devin, limited: true }] }, 5)).toEqual([
-      "Nothing is built in the lane devin. No runner is left for it until devin is unpaused and its usage limit ends.",
-    ]);
+    for (const { runners, id, sentence } of [
+      {
+        runners: [mac], id: mac.id,
+        sentence: "The factory stands still. No reviewer is left: no change that still needs a review can merge until mac is unpaused.",
+      },
+      {
+        runners: [mac, jessie, kim], id: mac.id,
+        sentence: "The factory stands still for now. mac and kim are paused and jessie is at its usage limit: no change that still needs a review can merge until mac or kim is unpaused or the usage limit of jessie ends.",
+      },
+      {
+        runners: [devin], id: devin.id,
+        sentence: "Nothing is built in the lane devin. No runner is left for it until devin is unpaused.",
+      },
+    ]) {
+      const limited = runners.map((r) => r.id === id ? { ...r, limited: true } : r);
+      expect(tells({ runners }, id)).toEqual([sentence]);
+      expect(tells({ runners: limited }, id)).toEqual(tells({ runners }, id));
+    }
   });
 
   test("a limit on a runner held by a fault does not change the words", () => {
