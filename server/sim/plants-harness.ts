@@ -38,7 +38,7 @@ export const PLANTS: readonly Plant[] = [
   ["a review kept across another person's push (only GitHub's record sees the diff unreviewed)", "core/ticket.ts",
     [["ownerOk: false, yes: [], pinned: false, jobFresh: false", "ownerOk: false, pinned: false, jobFresh: false"]], /^ReviewedMerge: PR #/, 20, 1],
   ["a reading applied to another ticket's PR", "core/step.ts",
-    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^OwnerMerge/, 20, 12],
+    [['x.pr === "open" && x.pr_number === pr);', 'x.pr === "open");']], /^(AtRest|OwnerMerge)/, 110, 37],
   ["status posts never started (the drain's bound)", "server/do.ts",
     [['return e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity;',
       'return e.kind !== "PostStatus" && (e.kind !== "Notify" || this.alerting.get(e.payload.fault) !== Infinity);']], /^AtRest: not settled/, 5, 1],
@@ -169,6 +169,11 @@ export const PLANTS: readonly Plant[] = [
   // A build on the lease's main, which can be older than the main the runner fetched (FreshBase).
   ["a build on the lease's main and not the one its runner fetched", "server/sim/runner.ts",
     [["const base = this.fetched.get(`${grant.job}:${grant.token}`)!;", "const base = grant.main_sha;"]], /^FreshBase/, 20, 1],
+  // T324: the seats required, which the record's own rule decides as the merge does; only SeatsMerge, by the log and the jobs, sees it.
+  ["a merge on one approval of two required", "core/ticket.ts",
+    [["const revOk = (s: TicketState): boolean => without(s.need, s.yes).length === 0;", "const revOk = (s: TicketState): boolean => s.yes.length > 0;"],
+      ["...(without(s.need, yes).length === 0 ? EndJob(\"queued\")", "...(yes.length > 0 ? EndJob(\"queued\")"]],
+    /^SeatsMerge/, 100, 24],
 ];
 
 const MAX_PROCS = Math.max(1, availableParallelism());
