@@ -23,7 +23,7 @@ import { logError, logged } from "./log.ts";
 import { MIGRATIONS, currentVersion, migrate, type Migration } from "./migrations.ts";
 import { Observer, unverifiedSince } from "./observer.ts";
 import { wallWait } from "./prod/clock.ts";
-import { RESTORING, recoveryPhrase, recoveryStatus, tooNewText, type Past, type RecoveryStatus } from "./recovery.ts";
+import { NOT_PROVEN, RESTORING, pointOf, proven, recoveryPhrase, recoveryStatus, tooNewText, type Past, type RecoveryPoint, type RecoveryStatus } from "./recovery.ts";
 import { durableSql, timedSql, type DbCalls, type DurableStorage, type Sql, type TimedSql } from "./sql.ts";
 import { LIVE_FIX, UNSETTLED, apply, applyIf, byId, factoryRow, init, loadForEvent, row, type Answer, type Env, type Incoming } from "./store.ts";
 
@@ -62,6 +62,7 @@ export interface Wiring {
   readonly export?: { readonly bucket: ObjectBucket; readonly interval_ms?: number };
   readonly migrations?: readonly Migration[];
   readonly recovery?: RecoveryReads; // what an import reads from GitHub (server/import.ts)
+  readonly secret?: () => Promise<string>; // what proves a point to go back to (server/recovery.ts); absent, none is given
 }
 
 // The lease's end: 120 seconds of silence, or the hard limit.
@@ -94,6 +95,7 @@ export class Factory {
   // effects do nothing, for what they wrote would be forgotten (POST /factory/recovery).
   private restoring = false;
   private readonly past: Past | null;
+  private readonly secret: (() => Promise<string>) | null;
   private lastExportOkAt: Ts | null = null;
   private lastExportError: string | null = null;
   private verifiedAt: Ts | null = null; // the last export whose every chunk was read back and matched
@@ -107,6 +109,7 @@ export class Factory {
     this.schema = w.schema;
     this.migrations = w.migrations ?? MIGRATIONS;
     this.recovery = w.recovery ?? null;
+    this.secret = w.secret ?? null;
     this.config_hash = w.config_hash;
     this.commit = w.commit ?? null;
     this.setAlarm = setAlarm;
@@ -162,20 +165,36 @@ export class Factory {
     };
   }
 
-  // GET /factory/recovery (server/recovery.ts): with `seq`, what came after that event; the bookmark of this moment,
-  // null if the platform keeps no history or cannot be reached; and the object's own work that stands against going back.
+  // GET /factory/recovery (server/recovery.ts): with `seq`, what came after that event; the point of the log's end; and
+  // the object's own work that stands against going back.
   async recoveryStatus(seq?: Seq): Promise<RecoveryStatus> {
-    let bookmark: string | null = null;
-    try {
-      bookmark = this.past === null ? null : await this.past.now();
-    } catch (err) {
-      logError("bookmark", err);
-    }
-    return this.status(seq, bookmark);
+    return this.status(seq, await this.point());
   }
 
-  private status(seq: Seq | undefined, bookmark: string | null): RecoveryStatus {
-    const s = recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq, bookmark);
+  // The log's end, the platform's bookmark of it, and their proof; null while the factory runs, when an event came while
+  // the platform named the moment, when it keeps no history or cannot be reached, and when there is no secret.
+  async point(): Promise<RecoveryPoint | null> {
+    if (this.past === null || this.secret === null) return null;
+    const secret = await this.secret();
+    if (!this.halted()) return null;
+    const seq = this.lastSeq();
+    let bookmark: string;
+    try {
+      bookmark = await this.past.now();
+    } catch (err) {
+      logError("bookmark", err);
+      return null;
+    }
+    return this.lastSeq() === seq ? pointOf(secret, seq, bookmark) : null;
+  }
+
+  // By its one column: on a database newer than the code, the factory row may have others.
+  private halted(): boolean {
+    return this.x.db.exec("SELECT halted FROM factory WHERE id = 1")[0]!.halted === 1;
+  }
+
+  private status(seq: Seq | undefined, point: RecoveryPoint | null): RecoveryStatus {
+    const s = recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq, point);
     const busy = this.busy();
     return busy.length === 0 ? s : { ...s, refusals: [...busy, ...s.refusals] };
   }
@@ -185,14 +204,19 @@ export class Factory {
     return this.restoring ? [RESTORING] : this.resetting ? [RUNNING] : this.importing ? [IMPORTING] : this.exporting ? [EXPORTING] : [];
   }
 
-  // POST /factory/recovery: the database put back to `bookmark` at the next start, which comes RESTART_MS after the
-  // answer, and the bookmark that undoes it. It refuses, and leaves the factory as it was, unless the owner typed the
-  // phrase for `seq`, nothing stands against going back, and the platform takes the bookmark.
+  // POST /factory/recovery: the database put back to `to`'s bookmark at the next start, which comes RESTART_MS after the
+  // answer, and the point that undoes it: its proof is null unless the factory is halted now, which it need not be only
+  // on a database newer than the code. It refuses, and leaves the factory as it was, unless `to` is a point this server
+  // gave (`point`), the owner typed the phrase for its `seq`, nothing stands against going back, and the platform takes
+  // the bookmark. The secret is read first: nothing is awaited between the checks and `restoring`.
   // Before the platform has it, the backup, which the database will no longer hold all of, is moved whole to
   // `before-rollback/<time>/` (export.ts setAside), so that the next export starts afresh: `backup` names the place, or
   // is null when there was none. A move cut short leaves the backup where it was, and nothing goes back.
-  async goBack(seq: Seq, bookmark: string, confirm: unknown): Promise<{ readonly undo: string; readonly backup: string | null }> {
+  async goBack(to: RecoveryPoint, confirm: unknown): Promise<{ readonly undo: RecoveryPoint; readonly backup: string | null }> {
+    const secret = this.secret === null ? null : await this.secret();
+    const { seq, bookmark } = to;
     const refusals = [
+      ...(secret !== null && proven(secret, to) ? [] : [NOT_PROVEN]),
       ...(confirm === recoveryPhrase(seq) ? [] : [`type the confirmation exactly: ${recoveryPhrase(seq)}`]),
       ...(this.past === null ? [NO_PAST] : []),
       ...this.busy(),
@@ -200,7 +224,9 @@ export class Factory {
       ...(this.out.size === 0 ? [] : [`${this.out.size} calls to GitHub or the alert channel are out: run it again in a minute`]),
       ...recoveryStatus(this.x.db, { commit: this.commit, migration: this.codeMigration() }, this.now(), seq).refusals,
     ];
-    if (refusals.length > 0 || this.past === null) throw new Refused(refusals);
+    if (refusals.length > 0 || this.past === null || secret === null) throw new Refused(refusals);
+    const end = this.lastSeq();
+    const halted = this.halted();
     this.restoring = this.exporting = true;
     const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
     let backup: string | null = null;
@@ -222,7 +248,8 @@ export class Factory {
       throw new Refused([`the platform does not take bookmark ${bookmark}: ${message(err)}`]);
     }
     this.past.restart();
-    return { undo, backup };
+    // Not halted, the undo would start the factory: it is given, but cannot be gone back to.
+    return { undo: halted ? pointOf(secret, end, undo) : { seq: end, bookmark: undo, proof: null }, backup };
   }
 
   // While a fresh start runs, its plan says so: an owner whose answer was lost waits for it to end.

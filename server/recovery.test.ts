@@ -9,11 +9,11 @@ import type { JsonWebKey } from "./auth.ts";
 import { ALARM_MS, HARD_LIMIT_GRACE_MS } from "./do.ts";
 import { LATEST_MIGRATION } from "./migrations.ts";
 import { owner, type OwnerAuth } from "./owner.ts";
-import { RECOVERY, tooNewText } from "./recovery.ts";
+import { RECOVERY, pointOf, tooNewText } from "./recovery.ts";
 import type { Sql } from "./sql.ts";
 import { OWNER_TOKEN, keyPair, ownerAuth } from "./test/access.ts";
 import { ENV, World, gate } from "./test/world.ts";
-import { startWorker } from "./test/workerd.ts";
+import { WORKERD_SECRET, startWorker } from "./test/workerd.ts";
 
 const COMMIT = "a".repeat(40);
 const BEARER = { authorization: `Bearer ${OWNER_TOKEN}` };
@@ -79,7 +79,7 @@ describe("GET /factory/recovery", () => {
       after: { seq: 2, ts: e[1]!.ts, next_ts: e[2]!.ts, events: last - 2, tickets: [1, 2] },
       runners: [{ id: 1, name: "r1", enabled: true }],
       refusals: [],
-      bookmark: null, // no platform keeps this database's history
+      point: null, // no platform keeps this database's history
       confirm: "go back to seq 2",
     });
   });
@@ -187,7 +187,8 @@ describe("in workerd", () => {
       const r = await send("GET", RECOVERY);
       expect(r.status).toBe(200);
       expect(r.body).toMatchObject({ commit: COMMIT, too_new: true, halted: true, migration: NEWER, code_migration: LATEST_MIGRATION, refusals: [], confirm: `go back to seq ${r.body.last_seq}` });
-      expect(r.body.bookmark).toEqual(expect.any(String));
+      expect(r.body.point).toEqual(pointOf(WORKERD_SECRET, r.body.last_seq, r.body.point.bookmark)); // halted, so a point is given
+      expect(r.body.point.bookmark).toEqual(expect.any(String));
       await expect.poll(() => printed).toContain(TOO_NEW);
       expect(printed.split(TOO_NEW)).toHaveLength(2);
       await mf.dispose();

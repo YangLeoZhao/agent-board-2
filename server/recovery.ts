@@ -1,7 +1,9 @@
 // The way back from a rollout that changed the database (T312): `GET /factory/recovery`, the owner's read of
 // what runs and what stands against going back. An older Worker on a newer database answers it, and nothing
 // else (`onlyRecovery`): so it reads only the columns it names, on a schema that may be later than its own.
-// `POST /factory/recovery` (T313) puts the database back to a bookmark of the platform's history (`Past`).
+// `POST /factory/recovery` (T313) puts the database back to a bookmark of the platform's history (`Past`), and only
+// to a point the server gave itself (T332): this event, this bookmark, and the factory halted then.
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { RunnerId, Seq, TicketId, Ts } from "../core/types.ts";
 import { HARD_LIMIT_GRACE_MS } from "./do.ts";
 import { json } from "./http.ts";
@@ -22,7 +24,7 @@ export interface RecoveryStatus {
   readonly after: { readonly seq: Seq; readonly ts: Ts | null; readonly next_ts: Ts | null; readonly events: number; readonly tickets: TicketId[] };
   readonly runners: { readonly id: RunnerId; readonly name: string; readonly enabled: boolean }[];
   readonly refusals: string[]; // what stands against going back
-  readonly bookmark: string | null; // the platform's name for this moment, or null: no history to go back to
+  readonly point: RecoveryPoint | null; // of the log's end (Factory.point), or null: none to go back to
   readonly confirm: string; // the phrase the owner types to go back to `after.seq`
 }
 
@@ -32,6 +34,31 @@ export interface Past {
   backAtNextStart(bookmark: string): Promise<string>; // the database is put back at the next start: the bookmark that undoes it
   restart(): void; // the object restarts a moment later (do.ts RESTART_MS)
 }
+
+// A moment to go back to: the log's end, the platform's bookmark of it, and the server's proof that it gave both
+// together while the factory was halted. An undo's proof is null when the factory was not halted: it cannot be gone back to.
+export interface RecoveryPoint {
+  readonly seq: Seq;
+  readonly bookmark: string;
+  readonly proof: string | null;
+}
+
+// The proof is an HMAC-SHA-256 of `[seq, bookmark]` under a key made from the secret, so that the secret itself signs
+// nothing here. An undo is proven by one version of the code and checked by another: what goes in, the key's label
+// and the JSON of the pair, must never change. Nothing is stored, so a new secret voids every point given before it.
+const pointKey = (secret: string): Buffer => createHmac("sha256", secret).update("factory recovery point 1: key").digest();
+const proofOf = (secret: string, seq: Seq, bookmark: string): string =>
+  createHmac("sha256", pointKey(secret)).update(JSON.stringify([seq, bookmark])).digest("hex");
+
+export const pointOf = (secret: string, seq: Seq, bookmark: string): RecoveryPoint => ({ seq, bookmark, proof: proofOf(secret, seq, bookmark) });
+
+// Whether the server gave this point: 64 hex digits, compared in constant time.
+export function proven(secret: string, point: RecoveryPoint): boolean {
+  if (typeof point.proof !== "string" || !/^[0-9a-f]{64}$/.test(point.proof)) return false;
+  return timingSafeEqual(Buffer.from(point.proof, "hex"), Buffer.from(proofOf(secret, point.seq, point.bookmark), "hex"));
+}
+
+export const NOT_PROVEN = `the point is not one this server gave (GET ${RECOVERY}, the factory halted): made up, or put together from others`;
 
 export const recoveryPhrase = (seq: Seq): string => `go back to seq ${seq}`;
 
@@ -45,8 +72,8 @@ export const tooNewText = (database: number, code: number): string =>
 export const onlyRecovery = (tooNew: string | null, method: string, path: string): Response | null =>
   tooNew === null || ((method === "GET" || method === "POST") && path === RECOVERY) ? null : json(503, { error: tooNew });
 
-// `migration`: the code's last. With no `seq`, of the log's end. `bookmark`: of this moment, read just before.
-export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq, bookmark: string | null = null): RecoveryStatus {
+// `migration`: the code's last. With no `seq`, of the log's end. `point`: of the log's end, read just before.
+export function recoveryStatus(db: Sql, code: { commit: string | null; migration: number }, now: Ts, seq?: Seq, point: RecoveryPoint | null = null): RecoveryStatus {
   const migration = currentVersion(db);
   const too_new = migration > code.migration;
   const halted = db.exec("SELECT halted FROM factory WHERE id = 1")[0]!.halted === 1;
@@ -81,6 +108,6 @@ export function recoveryStatus(db: Sql, code: { commit: string | null; migration
 
   return {
     commit: code.commit, code_migration: code.migration, migration, too_new, halted, now, last_seq,
-    after: { seq: at, ts, next_ts, events, tickets }, runners, refusals, bookmark, confirm: recoveryPhrase(at),
+    after: { seq: at, ts, next_ts, events, tickets }, runners, refusals, point, confirm: recoveryPhrase(at),
   };
 }
