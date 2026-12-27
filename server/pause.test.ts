@@ -2,7 +2,7 @@
 // the runners that are not left, and the tickets that wait on a paused runner.
 import { describe, expect, test } from "vitest";
 import type { FaultRow, JobRow, RunnerRow, TicketRow } from "../core/types.ts";
-import { pausedFor, pausesLeave, pauseTells, ticketsWaiting, type Waits } from "./pause.ts";
+import { holdsBy, pausedDetail, pausedFor, pausesLeave, pauseTells, ticketsWaiting, waitsOn, type Waits } from "./pause.ts";
 
 const runner = (id: number, name: string, x: Partial<RunnerRow> = {}): RunnerRow =>
   ({ id, name, enabled: true, paused_since: null, can: ["build:factory", "review"], ...x }) as RunnerRow;
@@ -203,5 +203,65 @@ describe("the tickets that wait on a paused runner", () => {
     expect(pausedFor(build(1), ticket(1, { lane: "devin" }), runners)).toEqual([]);
     // Acknowledged, d2 is free and may take the job: it waits on no one.
     expect(ticketsWaiting(waits(rows(fault("token-leak", 2, { acked_seq: 5 }))), [1])).toBe(0);
+  });
+});
+
+// T325: the row (pausedDetail) and the card (ticketsWaiting, pausesLeave) ask one function what holds a runner back.
+describe("what holds a runner back", () => {
+  const STATES = ["free", "paused", "fault", "both", "disabled"] as const;
+  type State = (typeof STATES)[number];
+  const mixes: State[][] = STATES.flatMap((a) => STATES.flatMap((b) => STATES.map((c) => [a, b, c])));
+
+  test("holdsBy: the owner's pause, an open token-leak or builds-failing fault, both, or nothing", () => {
+    const holds = holdsBy([fault("token-leak", 2), fault("builds-failing", 3), fault("token-leak", 4, { acked_seq: 5 }), fault("token-leak", 5, { resolved_seq: 5 })]);
+    expect([runner(1, "a"), paused(1, "a"), runner(2, "b"), paused(2, "b"), paused(3, "c"), runner(4, "d"), runner(5, "e")].map(holds))
+      .toEqual([[], ["paused"], ["fault"], ["paused", "fault"], ["paused", "fault"], [], []]);
+  });
+
+  test(`every mix of three runners free, paused, held by a fault, both, or disabled (${mixes.length}): the row and the card name the same runners`, () => {
+    expect(mixes).toHaveLength(125);
+    const names = ["mac", "jessie", "kim"];
+    for (const mix of mixes) {
+      const runners = mix.map((s, i) => (s === "paused" || s === "both" ? paused : runner)(i + 1, names[i]!, { enabled: s !== "disabled" }));
+      const faults = mix.flatMap((s, i) => (s === "fault" || s === "both" ? [fault(i % 2 === 0 ? "token-leak" : "builds-failing", i + 1)] : []));
+      const v = waits({ runners, faults, jobs: [build(1)], tickets: [ticket(1)] });
+      const holds = holdsBy(faults);
+      const enabled = runners.filter((_, i) => mix[i] !== "disabled");
+      const frees = runners.filter((_, i) => mix[i] === "paused");
+      const waited = mix.some((s) => s === "free") ? [] : frees;
+      const card = runners.filter((r) => ticketsWaiting(v, [r.id]) > 0);
+      const row = pausedDetail(holds, build(1), ticket(1), runners);
+      const alarm = enabled.length > 0 && mix.every((s) => s === "fault" || s === "both" || s === "disabled");
+      const why = mix.join(", ");
+      const said = waited.length < 2 ? waited.map((r) => r.name).join("") : `${waited.slice(0, -1).map((r) => r.name).join(", ")} or ${waited.at(-1)!.name}`;
+
+      expect(waitsOn(holds, build(1), ticket(1), runners), why).toEqual(waited);
+      expect(card, why).toEqual(waited);
+      expect(pausesLeave(v)?.waiting ?? null, why).toBe(waited.length === 0 ? null : `1 ticket waits on ${said}.`);
+      expect(row, why).toBe(waited.length > 0 ? waited.map((r) => r.name).join(", ") : alarm ? `${enabled.map((r) => r.name).join(", ")}, by an open alarm` : null);
+      // The alarms keep their own rule: every enabled taker paused by the owner, faults or not.
+      const alarmsSilent = enabled.length > 0 && mix.every((s) => s === "paused" || s === "both" || s === "disabled");
+      expect(pausedFor(build(1), ticket(1), runners), why).toEqual(alarmsSilent ? enabled : []);
+    }
+  });
+
+  test("the ticket's two cases: one paused and the other held; the only one paused and held", () => {
+    const one = [paused(1, "mac"), runner(2, "jessie")];
+    const rows: Rows = { runners: one, faults: [fault("token-leak", 2)], jobs: [build(1)], tickets: [ticket(1)] };
+    expect(pausedDetail(holdsBy(rows.faults!), build(1), ticket(1), one)).toBe("mac");
+    expect(pausesLeave(waits(rows))?.waiting).toBe("1 ticket waits on mac.");
+    const lone = [paused(1, "mac")];
+    const alone: Rows = { runners: lone, faults: [fault("builds-failing", 1)], jobs: [build(1)], tickets: [ticket(1)] };
+    expect(pausedDetail(holdsBy(alone.faults!), build(1), ticket(1), lone)).toBe("mac, by an open alarm");
+    expect(pausesLeave(waits(alone))).toBeNull();
+  });
+
+  test("a runner that built the change or lacks the capability is no taker", () => {
+    const runners = [paused(1, "mac", reviewer), runner(2, "jessie", reviewer), runner(3, "devin", { can: ["build:devin"] })];
+    const holds = holdsBy([fault("token-leak", 3)]);
+    expect(pausedDetail(holds, review(1), ticket(1, { built_by: 2 }), runners)).toBe("mac");
+    expect(pausedDetail(holds, review(1), ticket(1, { built_by: 1 }), runners)).toBeNull();
+    expect(pausedDetail(holds, build(1), ticket(1, { lane: "devin" }), runners)).toBe("devin, by an open alarm");
+    expect(pausedDetail(holds, build(1), ticket(1, { lane: "zed" }), runners)).toBeNull();
   });
 });
