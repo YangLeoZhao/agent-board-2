@@ -411,16 +411,18 @@ test("at a phone's width nothing overflows sideways, and every button can be pre
   expect(o.errors).toEqual([]);
 });
 
-vitest("which browser: the bundled one if it launches, else Chrome; none fails in CI and skips elsewhere", async () => {
+vitest("which browser: the bundled one if it is there and launches, else Chrome if it is there; none fails in CI and skips elsewhere", async () => {
   const fake = {} as Browser;
   let said: string[] = [];
   let tried: unknown[] = [];
-  // `bundled` and `chrome`: whether each launches; `has`: whether the bundled one is installed.
-  const finder = (ci: boolean, has: boolean, bundled: boolean, chrome: boolean) => {
+  // For each browser: true, it launches; false, it is there but will not start; null, it is not there.
+  // `pathless`: a system with no path for Chrome.
+  const finder = (ci: boolean, bundled: boolean | null, chrome: boolean | null, pathless = false) => {
     said = [];
     tried = [];
+    const at: Record<string, boolean | null> = { "/b/chrome": bundled, "/c/chrome": chrome };
     return {
-      ci, bundled: "/b/chrome", has: () => has, say: (l: string) => void said.push(l),
+      ci, bundled: "/b/chrome", chrome: pathless ? undefined : "/c/chrome", has: (p: string) => (at[p] ?? null) !== null, say: (l: string) => void said.push(l),
       launch: async (o: { channel?: string }) => {
         tried.push(o);
         if (o.channel === "chrome" ? chrome : bundled) return fake;
@@ -428,19 +430,32 @@ vitest("which browser: the bundled one if it launches, else Chrome; none fails i
       },
     };
   };
-  expect([await launchBrowser(finder(true, true, true, true)), tried]).toEqual([fake, [{}]]);
-  expect([await launchBrowser(finder(true, false, true, true)), tried]).toEqual([fake, [{ channel: "chrome" }]]);
-  // Installed but will not launch: Chrome is tried next.
-  expect([await launchBrowser(finder(true, true, false, true)), tried]).toEqual([fake, [{}, { channel: "chrome" }]]);
-  expect([await launchBrowser(finder(false, true, false, true)), said]).toEqual([fake, []]);
-  // Neither: each attempt is named. CI fails; elsewhere the reason is the skip.
-  const both = `no browser for the status page's test. playwright-core's Chromium at /b/chrome: bundled would not start; the installed Google Chrome (channel "chrome"): chrome would not start`;
-  await expect(launchBrowser(finder(true, true, false, false))).rejects.toThrow(both);
+  expect([await launchBrowser(finder(true, true, true)), tried]).toEqual([fake, [{}]]);
+  expect([await launchBrowser(finder(true, null, true)), tried]).toEqual([fake, [{ channel: "chrome" }]]);
+  // There but will not launch: Chrome is tried next.
+  expect([await launchBrowser(finder(true, false, true)), tried]).toEqual([fake, [{}, { channel: "chrome" }]]);
+  expect([await launchBrowser(finder(false, false, true)), said]).toEqual([fake, []]);
+  // Neither launches: each attempt is named. CI fails; elsewhere the reason is the skip.
+  const no = "no browser for the status page's test.";
+  const both = `${no} playwright-core's Chromium at /b/chrome: bundled would not start; the machine's Google Chrome at /c/chrome: chrome would not start`;
+  await expect(launchBrowser(finder(true, false, false))).rejects.toThrow(both);
   expect([tried, said]).toEqual([[{}, { channel: "chrome" }], []]);
-  await expect(launchBrowser(finder(true, false, false, false))).rejects.toThrow(
-    `no browser for the status page's test. playwright-core's Chromium at /b/chrome: not installed; the installed Google Chrome (channel "chrome"): chrome would not start`);
-  expect(await launchBrowser(finder(false, true, false, false))).toBe(both);
+  await expect(launchBrowser(finder(true, null, false))).rejects.toThrow(
+    `${no} playwright-core's Chromium at /b/chrome: not installed; the machine's Google Chrome at /c/chrome: chrome would not start`);
+  expect(await launchBrowser(finder(false, false, false))).toBe(both);
   expect(said).toEqual([`SKIPPED server/page.test.ts: ${both}`]);
+  // Neither there: nothing is launched, so playwright-core leaves no profile behind.
+  const none = `${no} playwright-core's Chromium at /b/chrome: not installed; the machine's Google Chrome at /c/chrome: not installed`;
+  await expect(launchBrowser(finder(true, null, null))).rejects.toThrow(none);
+  expect(tried).toEqual([]);
+  expect(await launchBrowser(finder(false, null, null))).toBe(none);
+  expect([tried, said]).toEqual([[], [`SKIPPED server/page.test.ts: ${none}`]]);
+  // A system with no path for Chrome: it is not looked for at another's, nor launched.
+  const nowhere = `${no} playwright-core's Chromium at /b/chrome: not installed; the machine's Google Chrome: not installed`;
+  await expect(launchBrowser(finder(true, null, true, true))).rejects.toThrow(nowhere);
+  expect(tried).toEqual([]);
+  expect(await launchBrowser(finder(false, null, true, true))).toBe(nowhere);
+  expect(tried).toEqual([]);
 });
 
 vitest("CI counts as set unless it is missing, empty, 0 or false", () => {

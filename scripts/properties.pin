@@ -141,6 +141,40 @@ NoLeaseWhilePaused == [][\A r \in Runners, j \in Jobs:
     (holder[j] # r /\ holder'[j] = r) => ~paused[r]]_vars
 AllSettle == \A j \in Jobs: <>Settled(j)
 SettledStays == [][\A j \in Jobs: Settled(j) => st'[j] = st[j]]_vars
+spec/Order.tla
+EXTENDS Naturals, FiniteSets
+Tickets == 1..N
+vars == <<st, after, told>>
+States == {"none", "idle", "wait", "work", "hold", "parked", "archived", "merged"}
+OwnerMoves == {"idle", "hold", "parked", "archived"}
+Ready(t) == \A d \in after[t]: st[d] = "merged"
+Closed(t, S) == after[t] \subseteq S /\ \A d \in S: after[d] \subseteq S
+Waits(t) == LET C == {S \in SUBSET Tickets: Closed(t, S)}
+            IN {d \in Tickets: \A S \in C: d \in S}
+Blockers(t) == {d \in Waits(t): st[d] \in OwnerMoves}
+Blocked(t) == st[t] = "wait" /\ Blockers(t) # {}
+TypeOK ==
+    /\ st \in [Tickets -> States]
+    /\ after \in [Tickets -> SUBSET Tickets]
+    /\ told \in [Tickets -> BOOLEAN]
+Spec == Init /\ [][Next]_vars /\ FactoryFair /\ \A t \in Tickets: WF_vars(Tell(t))
+SpecSilent == Init /\ [][Owner \/ Factory \/ Done]_vars /\ FactoryFair
+ChainSpec == /\ ChainInit /\ [][(\E t \in Tickets: Start(t) \/ Merge(t)) \/ Done]_vars
+             /\ \A t \in Tickets: WF_vars(Start(t)) /\ WF_vars(Merge(t))
+Ordered == \A t \in Tickets: st[t] \in {"work", "merged"} =>
+               \A d \in after[t]: st[d] = "merged"
+OnlyEarlier == \A t \in Tickets: \A d \in after[t]: d < t
+NoLoop == \A S \in SUBSET Tickets: S # {} => \E t \in S: after[t] \cap S = {}
+NeverForgotten ==
+    \A t \in Tickets: st[t] = "wait" =>
+        \/ Ready(t)
+        \/ Blockers(t) # {}
+        \/ \E d \in Waits(t): st[d] \in {"wait", "work"}
+OnlyApproved == [][\A t \in Tickets: st[t] # "work" /\ st'[t] = "work" => st[t] = "wait"]_vars
+Starts == \A t \in Tickets: (st[t] = "wait" /\ Ready(t)) ~> (st[t] # "wait")
+Tells == \A t \in Tickets: Blocked(t) ~> (told[t] \/ ~Blocked(t))
+Untells == \A t \in Tickets: (told[t] /\ ~Blocked(t)) ~> (~told[t] \/ Blocked(t))
+AllMerge == <>(\A t \in Tickets: st[t] = "merged")
 spec/Queue.tla
 EXTENDS Naturals, Sequences, FiniteSets
 MaxMain == Cardinality(Tickets) + MaxAdvance
