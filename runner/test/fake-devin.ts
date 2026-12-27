@@ -46,6 +46,7 @@ export class FakeDevin {
   auth = new Set<string>();
   lastMessage = "my last message";
   glitches: { status: number; body: string }[] = []; // answers to the next session reads, in place of the session
+  slowReads: number[] = []; // milliseconds the next session reads wait before they answer
   createFails: number[] = []; // statuses for the next creates
   createDrops = 0; // creates that make the session, then answer 502
   failListsAfterCreate: number[] = []; // statuses for the session-list reads that follow a create
@@ -138,6 +139,8 @@ export class FakeDevin {
       return void res.end(glitch.body);
     }
     if (rest.length === 1 && req.method === "GET") {
+      const slow = this.slowReads.shift();
+      if (slow !== undefined) await new Promise((r) => setTimeout(r, slow));
       if (s.status !== "exit") this.play(s);
       return send(200, s);
     }

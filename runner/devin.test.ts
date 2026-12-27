@@ -1152,3 +1152,21 @@ test("askQuota stopped: null at once, the session ended", { timeout: T }, async 
   expect(performance.now() - t0).toBeLessThan(5_000);
   expect(s.devin.deleted).toEqual(["devin-1"]);
 });
+
+test("askQuota stopped before it starts: no session made", { timeout: T }, async () => {
+  const { s, d, log } = await quotaStand({ detail: "finished" });
+  const stop = new AbortController();
+  stop.abort();
+  expect(await askQuota(d, stop.signal)).toBeNull();
+  expect(s.devin.creates).toBe(0);
+  expect(s.devin.deleted).toEqual([]);
+  expect(log.filter((l) => l.startsWith("runner: Devin: the quota session"))).toEqual(["runner: Devin: the quota session stopped: still limited"]);
+});
+
+test("askQuota, a finished session read after the wait: null, the session ended", { timeout: T }, async () => {
+  const { s, d } = await quotaStand({ detail: "finished" });
+  s.devin.slowReads = [800];
+  expect(await askQuota(d, new AbortController().signal)).toBeNull();
+  expect(s.devin.created).toEqual([QUOTA_BODY]);
+  expect(s.devin.deleted).toEqual(["devin-1"]);
+});

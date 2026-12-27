@@ -697,6 +697,7 @@ export async function askQuota(d: QuotaAsk, stop: AbortSignal): Promise<boolean 
   let back: boolean | null = null;
   const answer = (a: boolean | null, why: string) => ((back = a), (how = why), a);
   try {
+    if (stop.aborted) return answer(null, "stopped");
     const created = await d.devin.create({
       prompt: QUOTA_PROMPT,
       title: "factory: does the account run a session again?",
@@ -720,6 +721,7 @@ export async function askQuota(d: QuotaAsk, stop: AbortSignal): Promise<boolean 
         if (e instanceof DevinApiError && (e.status === 404 || e.status === 410)) return answer(null, "gone");
       }
       if (stop.aborted) return answer(null, "stopped");
+      if (performance.now() >= deadline) return answer(null, "not over in time"); // a late answer is not used
       if (s !== null) {
         const detail = s.status_detail ?? "";
         if (s.status === "exit" || (s.status === "suspended" && detail === "inactivity")) return answer(true, "came to its end");
