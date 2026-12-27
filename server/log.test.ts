@@ -1,5 +1,6 @@
 // What server/log.ts prints for an exception: one entry per error, its first line and its frames,
 // never a query, a credential or the text a parser quoted.
+import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import { logError, logged, scrubText } from "./log.ts";
 
@@ -160,6 +161,35 @@ test.each([
   expect(scrubText(line)).toBe(cleaned);
 });
 
+test("a private key goes: whole, with no end, quoted, joined by a written \\n, encrypted; only named, the words after it stay", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 1024 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString().trim();
+  const encrypted = privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-128-cbc", passphrase: "p" }).toString().trim();
+  const lines = pem.split("\n");
+  const body = lines.filter((l) => !l.startsWith("-----"));
+  expect(body.length).toBeGreaterThan(4);
+  expect(encrypted.split("\n").slice(1, 3).map((l) => l.split(":")[0])).toEqual(["Proc-Type", "DEK-Info"]);
+  const noEnd = lines.slice(0, -1); // its last line is the key's end
+  const cases: [string, string][] = [
+    [`key: ${pem} rotated`, "key: [redacted] rotated"],
+    [`key:\n${noEnd.join("\n")}`, "key:\n[redacted]"],
+    [`key:\n${noEnd.join("\n")}\nthe rest was cut`, "key:\n[redacted]\nthe rest was cut"],
+    [`key:\n${noEnd.slice(0, -1).join("\n")} and more words`, "key:\n[redacted] and more words"],
+    [`${noEnd.map((l) => `> ${l}`).join("\n")}\n>\n> please rotate it`, "> [redacted]\n>\n> please rotate it"],
+    [`const k = ${noEnd.map((l) => `"${l}\\n"`).join(" +\n  ")};`, `const k = "[redacted]\\n";`],
+    [`{"k": "${noEnd.join("\\n")}"} sent`, `{"k": "[redacted]"} sent`],
+    [`in ${pem.replaceAll("\n", "\\n")} out`, "in [redacted] out"],
+    [`was: ${encrypted.split("\n").slice(0, -1).join("\n")}`, "was: [redacted]"],
+    ["look for -----BEGIN RSA PRIVATE KEY----- in the file", "look for [redacted] in the file"],
+    ["-----BEGIN OPENSSH PRIVATE KEY-----\nwas found in the log", "[redacted]\nwas found in the log"],
+  ];
+  for (const [text, cleaned] of cases) {
+    const out = scrubText(text);
+    expect(out).toBe(cleaned);
+    for (const l of [...body, ...encrypted.split("\n").slice(1)]) if (l.length >= 8) expect(out).not.toContain(l);
+  }
+});
+
 // Both sides run on the same machine at the same moment, so the ratio holds however fast it is.
 test("cleaning takes time in proportion to the length", () => {
   const filled = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
@@ -172,7 +202,9 @@ test("cleaning takes time in proportion to the length", () => {
     }
     return min;
   };
-  const units = ["ghp_", "github_pat_", "sk-ant-", "Bearer ", "Basic ", "eyJ-", "eyJ.", "x-access-token:", "a@", "x@a.", "a"];
+  const units = ["ghp_", "github_pat_", "sk-ant-", "Bearer ", "Basic ", "eyJ-", "eyJ.", "x-access-token:", "a@", "x@a.", "a",
+    "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----\nA\n", "-----BEGIN PRIVATE KEY-----\\n> \"A\" +\\n",
+    "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,\n", "-----END PRIVATE KEY-----"];
   for (const n of [128_000, 1_000_000]) {
     const words = best(filled("word ", n));
     for (const unit of units) expect(best(filled(unit, n)), `${JSON.stringify(unit)} × ${n}`).toBeLessThanOrEqual(50 * words);

@@ -10,13 +10,16 @@ import { OUTSIDE, type Seat } from "../core/ticket.ts";
 import { attemptsToJson, type FailedPark, type FailedAttempt } from "./diagnose.ts";
 import { EXPORT_REFUSALS } from "./export.ts";
 import { nextRepeatAt } from "./github/alert-helpers.ts";
+import { scrubText } from "./log.ts";
 import { pausedFor } from "./pause.ts";
 import type { DbCalls } from "./sql.ts";
 
 export const MODEL_ACCOUNT_NOTE_MAX = 500;
 
-export function boundAccountNote(note: string | null | undefined): string | null {
-  if (note === null || note === undefined || note.length === 0) return null;
+// Scrubbed, then cut: a cut first could leave a part of a key that no longer looks like one.
+export function boundAccountNote(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined || raw.length === 0) return null;
+  const note = scrubText(raw);
   if (note.length <= MODEL_ACCOUNT_NOTE_MAX) return note;
   const end = note.charCodeAt(MODEL_ACCOUNT_NOTE_MAX - 1) >= 0xd800 && note.charCodeAt(MODEL_ACCOUNT_NOTE_MAX - 1) <= 0xdbff
     ? MODEL_ACCOUNT_NOTE_MAX - 1
