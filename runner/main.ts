@@ -10,8 +10,9 @@
 // says so on a lease request every LIMITED_PAUSE_MS, and probes the account
 // every `probe_s` seconds until a probe passes (account.ts). Each probe reads
 // the token file again, so a token replaced meanwhile is the one tried.
-// After a lease request that brought no work, a runner that is not limited
-// checks at most one open proposal of the doctor's (check.ts).
+// After a lease request that brought no work, and after a job whose report the
+// server took, a runner that is not limited checks at most one open proposal of
+// the doctor's (check.ts), then asks for work again.
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -194,9 +195,10 @@ export interface LeasedJob {
 // No Checker: what only leases (the Devin adapter) checks nothing.
 export type LeaseDeps = { server: Server } & Pick<Deps, "config" | "configHash" | "log" | "limited" | "version">;
 
-// One lease request, and the job it brings. If it brings none, one check at
-// most: the server has just seen this runner and its version, holds the same
-// config and protocol, and has no work for it.
+// One lease request, and the job it brings. Then one check at most, if the
+// server took the request and the report of any job it brought: it has just
+// seen this runner and its version and holds the same config and protocol.
+// The next lease request follows the check, so a full queue does not starve it.
 export async function runOnce(d: Deps, stop: AbortSignal): Promise<void> {
   if (!(await leaseOnce(d, runnerWorker(d), stop)) || stop.aborted) return;
   const { server, config, sandboxes, log } = d;
@@ -237,7 +239,7 @@ function limit(d: LeaseDeps, model: string): void {
   d.log("runner: the model account failed its probe: limited");
 }
 
-// True if the server took the request and has no work for this worker.
+// True if the server took the request, and the report of any job it brought, and the worker is not limited.
 export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal): Promise<boolean> {
   if (d.limited) return limitedOnce(d, d.limited, worker, stop).then(() => false);
   let grant: LeaseGrant | null;
@@ -278,7 +280,7 @@ export async function leaseOnce(d: LeaseDeps, worker: Worker, stop: AbortSignal)
       try {
         const reply = await d.server.report({ job: g.job, token: g.token, result });
         d.log(`runner: J${g.job}: report ${reply.accepted ? "accepted" : `refused: ${reply.reason}`}`);
-        return false;
+        return reply.accepted && !d.limited;
       } catch (err) {
         if (isFinal(err)) {
           d.log(`runner: J${g.job}: report rejected (${err.status}${err.reason === "" ? "" : `: ${err.reason}`}); not retrying`);

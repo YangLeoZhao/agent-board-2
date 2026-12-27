@@ -108,6 +108,13 @@ export class Observer {
     return !this.out.has(t.id) && (this.asked.has(t.id) || q === undefined || q.due !== t.observe_due || !q.failed || q.until <= now);
   }
 
+  // Whether a runner other than `runner` had the ticket's last lease, and no reading has yet shown what it left on the
+  // branch. Only one runner at a time may have made an unseen push: so no job goes to another before a reading.
+  owesReading(id: TicketId, runner: RunnerId): boolean {
+    const last = row<TicketRow>(this.x.db, "tickets", id)!.pr === "open" ? lastLease(this.x.db, id) : null;
+    return last !== null && last.runner !== runner && !last.read && last.seq !== this.cleared.get(id);
+  }
+
   // Whether a CI run has been seen on the ticket's head. A pending run is remembered here only: after a restart
   // the reading a CI timeout takes first (do.ts ciTimeouts) finds it again.
   ciStarted(t: TicketRow): boolean {

@@ -13,7 +13,7 @@ import {
 import { runOnce, type Deps } from "./main.ts";
 import type { OpenProposal } from "./replies.ts";
 import type { Sandbox } from "./sandbox.ts";
-import { HttpServer, SERVER_TIMEOUTS_MS } from "./server.ts";
+import { HttpServer, SERVER_TIMEOUTS_MS, ServerHttpError } from "./server.ts";
 import { local, nothingLeft, T, waitFor, watched, type Watch } from "./test/helpers.ts";
 import { FAKE_AGENT, world, type World } from "./test/world.ts";
 import { tempDir } from "../core/test/temp.ts";
@@ -309,6 +309,10 @@ describe("checkOnce", () => {
     for (const f of ["factory.config.json", "factory.deploy.json"]) {
       const { timers } = JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url), "utf8"));
       expect(UNSEEN_MAX_MS, f).toBeLessThanOrEqual(timers.no_runner_s * 1000 - 60_000);
+      // After a job: from its last heartbeat, through its report, to the check's end.
+      const afterJob = UNSEEN_MAX_MS - SERVER_TIMEOUTS_MS.lease + timers.heartbeat_s * 1000 + SERVER_TIMEOUTS_MS.report;
+      expect(afterJob, f).toBe(530_000);
+      expect(afterJob, f).toBeLessThanOrEqual(timers.no_runner_s * 1000 - 60_000);
     }
   });
 
@@ -527,14 +531,38 @@ describe("runOnce", () => {
     ]);
   }, T);
 
-  test("waiting work comes before a check, and the next lease request before one too [local]", async () => {
-    const s = await stand({ job: { "check.json": form() } });
-    s.w.grant("build", {}); // it changes nothing
+  // A full queue would otherwise leave every proposal to run out of time.
+  test("a job each time: one check follows each, and the next lease request comes before the next check [local]", async () => {
+    const s = await stand({ job: { "check.json": form() } }, [open(12), open(13)]);
+    for (let i = 0; i < 3; i++) s.w.grant("build", {}); // each changes nothing
     const stop = going();
-    await runOnce(s.runner, stop.signal);
+    for (let i = 0; i < 3; i++) await runOnce(s.runner, stop.signal);
+    expect(s.w.calls).toEqual([
+      "POST /runner/lease", "POST /runner/report", "GET /checker/proposals", "POST /checker/proposals/12/answer",
+      "POST /runner/lease", "POST /runner/report", "GET /checker/proposals", "POST /checker/proposals/13/answer",
+      "POST /runner/lease", "POST /runner/report", "GET /checker/proposals",
+    ]);
+  }, T);
+
+  test.each([
+    ["a reply that refuses it", () => Promise.resolve({ accepted: false, reason: "duplicate" })],
+    ["a final error", () => Promise.reject(new ServerHttpError("report", 409, "stale"))],
+  ] as const)("no check follows a job whose report was refused: %s [local]", async (_, report) => {
+    const s = await stand({ job: { "check.json": form() } });
+    s.w.grant("build", {});
+    s.runner.server = Object.assign(Object.create(s.runner.server), { report });
+    await runOnce(s.runner, going().signal);
+    expect(s.w.log.some((l) => /report (refused|rejected)/.test(l))).toBe(true);
+    expect(s.w.calls).toEqual(["POST /runner/lease"]);
+  }, T);
+
+  test("no check follows a job that failed for the account [local]", async () => {
+    const s = await stand({ exit: 1 }, [open()], {}, false);
+    s.w.grant("build", { exit: 1 });
+    await runOnce(s.runner, going().signal);
+    expect(s.w.reports.map((r) => r.failed_step)).toEqual(["account"]);
+    expect(s.runner.limited).toMatchObject({ model: s.runner.config.models.build });
     expect(s.w.calls).toEqual(["POST /runner/lease", "POST /runner/report"]);
-    await runOnce(s.runner, stop.signal);
-    expect(s.w.calls.slice(2)).toEqual(["POST /runner/lease", "GET /checker/proposals", "POST /checker/proposals/12/answer"]);
   }, T);
 
   // Its last word from the server was that it holds nothing: neither its config nor its version is known to be right.

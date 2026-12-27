@@ -16,7 +16,7 @@ CLAUDE_PIN="${1:?usage: provision-image.sh <pinned Claude Code version>}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git iptables openssh-server tar gzip default-jre-headless
+  ca-certificates curl git iptables openssh-server tar gzip openjdk-21-jre-headless
 
 # Node.js 22 from NodeSource (an installer host: reachable now, at build
 # time, and never from a job).
@@ -114,6 +114,17 @@ for want in "authorizedkeysfile /etc/ssh/authorized_keys/agent" "permituserrc no
 done
 if grep -q 'user_readenv=1' /etc/pam.d/sshd /etc/pam.d/common-*; then
   echo "provision-image: PAM still reads ~/.pam_environment for ssh logins" >&2
+  exit 1
+fi
+# TLC runs as a job runs it: the agent's user, the jar's own path, a model it checks to the end.
+probe="$(mktemp -d)"
+printf '%s\n' '---- MODULE Probe ----' 'EXTENDS Naturals' 'VARIABLE x' 'Init == x = 0' "Next == x' = (x + 1) % 3" 'Inv == x < 3' '====' > "$probe/Probe.tla"
+printf '%s\n' 'INIT Init' 'NEXT Next' 'INVARIANT Inv' > "$probe/Probe.cfg"
+chown -R agent "$probe"
+said="$(su -s /bin/sh agent -c "cd '$probe' && java -XX:+UseParallelGC -cp /opt/tla/tla2tools.jar tlc2.TLC Probe.tla" 2>&1 || true)"
+rm -rf "$probe"
+if ! grep -q 'No error has been found' <<<"$said"; then
+  echo "provision-image: TLC does not run for the agent: $said" >&2
   exit 1
 fi
 manager="/etc/systemd/system/user@$(id -u agent).service"
