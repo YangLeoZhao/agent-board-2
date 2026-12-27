@@ -22,6 +22,7 @@ import { ReadOnlySqlError, runReadOnlySql } from "./export.ts";
 import { OUTSIDE_WAIT_MS, faultAction } from "./faults.ts";
 import { Refused } from "./fresh.ts";
 import { idOf, idempotencyKey, json, jsonType, keyUsed, list, maybe, count, flag, objectBody, shaped, text, type Check } from "./http.ts";
+import { afterWait, readOrder, type Order } from "./after.ts";
 import { holdsBy, pausedDetail, pausesLeave, pauseTells, readWaits, ticketsWaiting, type Holds, type Pauses } from "./pause.ts";
 import { WINDOW_MS, metrics, type Metrics, type MetricsEvent, type MetricsFault, type MetricsReview, type PriceTable } from "./metrics.ts";
 import { RECENT_REVIEWS, dayReviews, type DayReview } from "./outside.ts";
@@ -195,18 +196,23 @@ async function setSeats(f: Factory, actor: Actor, req: Request): Promise<Respons
 interface Enabled {
   readonly runners: readonly RunnerRow[];
   readonly holds: Holds;
+  readonly order: () => Order;
 }
 
 // Every enabled runner, and what holds each back (server/pause.ts holdsBy). The open faults are read at the first use of
-// `holds`, so a read in which no ticket waits for a runner reads them not at all.
+// `holds`, so a read in which no ticket waits for a runner reads them not at all. So are the tickets that come after
+// others (server/after.ts readOrder), at the first ticket with a list whose build waits.
 function enabledRunners(db: Sql): Enabled {
   let holds: Holds | null = null;
+  let order: Order | null = null;
   return {
     runners: Object.values(byId<RunnerRow>(db, "runners", "enabled = 1")),
     holds: (r) => (holds ??= holdsBy(Object.values(byId<FaultRow>(db, "faults", "resolved_seq IS NULL"))))(r),
+    order: () => (order ??= readOrder(db)),
   };
 }
 
+// A queued build that waits for tickets says for whom (server/after.ts afterWait), after a halt and before any runner.
 // A queued job no free runner may take waits on runner:paused, seen or not (T302): on the paused runners whose unpause
 // would free it, or on those open alarms hold (server/pause.ts pausedDetail). `waitingOn` is told of the runners seen
 // within ONLINE_MS only.
@@ -220,6 +226,8 @@ function withWaiting(db: Sql, t: TicketRow, f: FactoryRow, enabled: Enabled, now
   }
   const seen = enabled.runners.filter((r) => r.last_seen_at !== null && r.last_seen_at > now - ONLINE_MS);
   const w = waitingOn(t, f, job, seen);
+  const after = w.on.startsWith("runner:") && t.phase === "build" && t.after.length > 0 ? afterWait(enabled.order(), t.id) : null;
+  if (after !== null) return { ...t, waiting: after };
   const paused = w.on.startsWith("runner:") ? pausedDetail(enabled.holds, job!, t, enabled.runners) : null;
   if (paused !== null) return { ...t, waiting: { on: "runner:paused", detail: paused } satisfies Waiting };
   // #201: an owner wait whose diff no reading could vouch for says so, as its open fault does.

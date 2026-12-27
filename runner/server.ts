@@ -96,7 +96,9 @@ export class HttpServer implements Server, Checker {
   private async call(method: string, path: string, timeoutMs: number, body?: object, headers: Record<string, string> = {}, name = path): Promise<Response> {
     const res = await fetch(`${this.url}/${path}`, {
       method,
-      redirect: path.startsWith("checker/") ? "error" : "follow", // an answer goes to this server or nowhere
+      // An answer goes to this server or nowhere: a redirect is a 3xx, refused below. Not "error": on
+      // Node 22 an answer that stalls after its headers then outlives the signal and hangs for ever (T374).
+      redirect: path.startsWith("checker/") ? "manual" : "follow",
       headers: { authorization: `Bearer ${this.credential}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(timeoutMs),
