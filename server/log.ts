@@ -106,40 +106,46 @@ function cut(s: string, places: Place[]): string {
   return out + s.slice(done);
 }
 
-// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
-// each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
-// `Bearer` or a word joined by them, and with each run gone, which finds one they split. Only the credential is cut,
-// with what is unseen inside it; every other character stays. A text with nothing unseen is read once.
-// A text with a terminal's sequence is read a third time, for a credential right after one cut short, whose letter
-// would else be the credential's first: each sequence's `ESC [` and parameters as as many `]`, its letter kept, and
-// every other run as spaces. A `]`, not a space, so that after `Bearer` a whole sequence's letter begins no value. That
-// reading looks only for what has a fixed beginning (FIXED_PATTERNS).
-export function scrubText(s: string): string {
+// The places in `s` of what `patterns` find in it read with each run of unseen characters gone, which finds a
+// credential they split. A pattern's places rise, so the map back walks along with them, and goes back to the start
+// only for the next pattern's.
+function joined(s: string, patterns: readonly RegExp[]): Place[] {
   const at: number[] = []; // where in the text with no run each run was
   const shift: number[] = []; // the length of the runs up to it, that one too
   let removed = 0;
-  const asSpaces = (run: string): string => (LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length));
-  const spaced = s.replace(UNSEEN, (run: string, index: number) => {
+  const gone = s.replace(UNSEEN, (run: string, index: number) => {
     at.push(index - removed);
     removed += run.length;
     shift.push(removed);
-    return asSpaces(run);
+    return "";
   });
-  if (at.length === 0) return cut(s, credentials(s));
-  const gone = s.replace(UNSEEN, "");
-  // The place in `s` of the character at `p` in `gone`. A pattern's places rise, so the map walks along with them,
-  // and goes back to the start only for the next pattern's.
   let k = 0;
   const back = (p: number): number => {
     if (k > 0 && at[k - 1]! > p) k = 0;
     while (k < at.length && at[k]! <= p) k++;
     return p + (k === 0 ? 0 : shift[k - 1]!);
   };
-  const mapped = credentials(gone).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
-  const places = [...credentials(spaced), ...mapped];
+  return credentials(gone, patterns).map(([start, end]): Place => [back(start), back(end - 1) + 1]);
+}
+
+const asSpaces = (run: string): string => (LINE_BREAK.test(run) ? `\n${" ".repeat(run.length - 1)}` : " ".repeat(run.length));
+
+// The text less what looks like a credential, also when unseen characters stand in it or before it: it is read with
+// each run of them as spaces of the same length (a newline first, if a line break is in it), which finds one after
+// `Bearer` or a word joined by them, and with each run gone (joined). Only the credential is cut, with what is unseen
+// inside it; every other character stays. A text with nothing unseen is read once.
+// A text with a terminal's sequence is read again, for a credential right after one cut short, whose letter would else
+// be the credential's first: each sequence's `ESC [` and parameters as as many `]`, its letter kept, and that text read
+// both ways, every other run as spaces and gone, so that a credential an unseen character also splits is found. A `]`,
+// not a space, so that after `Bearer` a whole sequence's letter begins no value. That reading looks only for what has a
+// fixed beginning (FIXED_PATTERNS).
+export function scrubText(s: string): string {
+  const spaced = s.replace(UNSEEN, asSpaces);
+  if (spaced === s) return cut(s, credentials(s));
+  const places = [...credentials(spaced), ...joined(s, SECRET_PATTERNS)];
   if (s.includes("\x1b[")) {
-    const opened = s.replace(SEQUENCE_START, (start: string) => "]".repeat(start.length)).replace(UNSEEN, asSpaces);
-    places.push(...credentials(opened, FIXED_PATTERNS));
+    const opened = s.replace(SEQUENCE_START, (start: string) => "]".repeat(start.length));
+    places.push(...credentials(opened.replace(UNSEEN, asSpaces), FIXED_PATTERNS), ...joined(opened, FIXED_PATTERNS));
   }
   return cut(s, places);
 }

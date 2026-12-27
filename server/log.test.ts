@@ -418,6 +418,23 @@ test.each(AFTER_CUT)("%s right after a colour cut short goes, and the colour sta
   }
 });
 
+// After a colour cut short, a credential an unseen character also splits: in its rest, in its beginning, after Bearer.
+const SPLIT_AFTER_CUT: readonly (readonly [kind: string, text: (u: string) => string, cleaned: string])[] = [
+  ["a token split in its rest", (u) => `ghp_${"a".repeat(10)}${u}${"a".repeat(10)}`, "[redacted]"],
+  ["a token split in its beginning", (u) => `gh${u}p_${"a".repeat(20)}`, "[redacted]"],
+  ["an installation token split", (u) => `${INSTALLATION.slice(0, 20)}${u}${INSTALLATION.slice(20)}`, "[redacted]"],
+  ["a bearer value split", (u) => `Bearer ${BEARER_VALUE.slice(0, 8)}${u}${BEARER_VALUE.slice(8)}`, "Bearer [redacted]"],
+];
+
+test.each(SPLIT_AFTER_CUT)("%s by an unseen character right after a colour cut short goes", (_, text, cleaned) => {
+  for (const colour of [...CUT_SHORT, "\x1b[31 "]) {
+    for (const [name, u] of UNSEEN) {
+      if (u.startsWith("\x1b")) continue;
+      expect(scrubText(`log ${colour}${text(u)} ok`), `${JSON.stringify(colour)} ${name}`).toBe(`log ${colour}${cleaned} ok`);
+    }
+  }
+});
+
 test.each([
   ["before Bearer", `\x1b[31mBearer ${BEARER_VALUE}`, "\x1b[31mBearer [redacted]"],
   ["after Bearer", `Bearer \x1b[33m${BEARER_VALUE}\x1b[0m`, "Bearer \x1b[33m[redacted]\x1b[0m"],
