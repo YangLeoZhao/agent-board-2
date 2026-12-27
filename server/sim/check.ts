@@ -67,6 +67,9 @@ export const TICKET_ACTIONS = [
 // The door's own steps (#406), counted as they are logged: the runs with a doctor must reach each.
 export const DOOR_ACTIONS = ["Propose", "CheckPass", "CheckFail", "ApproveFix", "Drop", "AfterFix", "Park", "Merge"].map((a) => `Door.${a}`);
 
+// The reviewer outside's answers (T322), in the seeds with it: each must be met. `gone` is rare, and its own test asks for it.
+export const OUTSIDE_ACTIONS = ["approve", "changes", "refused", "again"].map((a) => `Outside.${a}`);
+
 export type TicketAction = (typeof TICKET_ACTIONS)[number];
 
 export const REST_PHASES: ReadonlySet<Phase> = new Set([

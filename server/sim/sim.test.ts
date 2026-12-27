@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DOOR_ACTIONS, TICKET_ACTIONS } from "./check.ts";
+import { DOOR_ACTIONS, OUTSIDE_ACTIONS, TICKET_ACTIONS } from "./check.ts";
 import { checkAggregate, parseExpectedChunkSeeds } from "./check-aggregate.ts";
 import { parseArgs } from "./cli.ts";
 import { Rng } from "./rng.ts";
@@ -49,8 +49,11 @@ describe("simulation harness", () => {
     }
     expect(OUTSIDE.filter((k) => counts[k] === 0)).toEqual([]);
     expect(merged).toBeGreaterThan(0);
-    const plain = await runSeed(1);
-    expect(Object.keys(plain.actions).filter((k) => k.startsWith("Outside."))).toEqual([]);
+    // T323: a plain run has the reviewer in one seed of eight.
+    const outsideKeys = async (seed: number): Promise<string[]> => Object.keys((await runSeed(seed)).actions).filter((k) => k.startsWith("Outside."));
+    expect(await outsideKeys(1)).toEqual([]);
+    expect(await outsideKeys(2)).toEqual([]);
+    expect(await outsideKeys(8)).not.toEqual([]);
   }, 300_000);
 
   it("deterministic Rng uses no Math.random() or Date.now() in server/sim/", () => {
@@ -121,7 +124,7 @@ describe("checkAggregate", () => {
   };
   const validChunk = () => {
     const actions: Record<string, number> = {};
-    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS]) actions[a] = 1;
+    for (const a of [...TICKET_ACTIONS, ...DOOR_ACTIONS, ...OUTSIDE_ACTIONS]) actions[a] = 1;
     return {
       seeds: 250,
       webhookReads: 1,
@@ -199,6 +202,21 @@ describe("checkAggregate", () => {
       expect(res.failures.some((f) => f.includes("sim-251.json.reviews.moved"))).toBe(true);
       expect(res.failures.some((f) => f.includes("sim-251.json.webhookReads"))).toBe(true);
       expect(res.failures.some((f) => f.includes(`sim-251.json.actions.${TICKET_ACTIONS[0]}`))).toBe(true);
+    }
+  });
+
+  it("rejects chunks where the reviewer outside never asked for changes or was never refused", () => {
+    const dir = makeDir();
+    writeAll(dir, (_start, chunk) => {
+      const actions = chunk.actions as Record<string, unknown>;
+      actions["Outside.changes"] = 0;
+      delete actions["Outside.refused"];
+    });
+    const res = checkAggregate(dir, 250);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.failures).toContain("Outside.changes fired 0 times");
+      expect(res.failures).toContain("Outside.refused fired 0 times");
     }
   });
 

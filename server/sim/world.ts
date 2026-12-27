@@ -135,7 +135,8 @@ export interface SimOptions {
   // some rare actions need (CiAgain fires in one seed of 1,000).
   door?: boolean | undefined;
   // T322: a reviewer outside, the key of the seat `instinct`, answers at /checker/reviews, and the owner turns its seat on
-  // and off. Only when asked: its draws are its own, and a seed without it runs as it did.
+  // and off. By default in one seed of eight of a plain run (8, 16, 24, ...), none with the doctor: its draws are its
+  // own, and a seed without it runs as it did.
   outside?: boolean | undefined;
   onPausedPoll?: ((runner: RunnerId) => void) | undefined; // a paused runner's poll, refused
 }
@@ -234,7 +235,7 @@ async function run(seed: number, opts: SimOptions, at: { step: number }): Promis
   const brokenBuilds = opts.brokenBuilds ?? false;
   const conflictAtOpen = opts.conflictAtOpen ?? false;
   const withDoor = opts.door ?? (!brokenBuilds && !conflictAtOpen && seed % 4 === 2);
-  const withReviewer = opts.outside ?? false;
+  const withReviewer = opts.outside ?? (!brokenBuilds && !conflictAtOpen && seed % 8 === 0);
   const chaosSteps = opts.steps ?? (conflictAtOpen ? 0 : brokenBuilds ? 300 : 110);
   const maxDrainSteps = opts.drainSteps ?? 500;
   const rng = new Rng(seed);
