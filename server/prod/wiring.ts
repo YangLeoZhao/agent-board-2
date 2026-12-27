@@ -75,6 +75,7 @@ export function wiring(b: Bindings, db: Sql, t: Texts): Wiring {
     schema: t.schema,
     config_hash: sha256(t.config),
     commit: b.commit,
+    secret: b.webhookSecret, // read before the object starts (readSecrets): no new secret, no new binding
     export: { bucket: r2Bucket(b.exports) },
   };
 }

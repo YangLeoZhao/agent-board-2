@@ -47,6 +47,7 @@ export function modules(path: string, out = new Map<string, Module>()): Module[]
 }
 
 export const WORKERD_CONFIG_HASH = "c".repeat(64);
+export const WORKERD_SECRET = "fake-recovery-secret"; // what proves a point to go back to (server/recovery.ts)
 
 // The Worker as `main` builds it, wired to fakes, with one more path to feed the object an event.
 const entry = (now: number) => `
@@ -65,6 +66,7 @@ const w = worker(
     schema: env.SCHEMA,
     config_hash: ${JSON.stringify(WORKERD_CONFIG_HASH)},
     commit: env.COMMIT ?? null,
+    secret: () => Promise.resolve(${JSON.stringify(WORKERD_SECRET)}),
   }),
   (env) => ({ access: { issuer: env.ISSUER, audience: env.AUDIENCE, email: env.EMAIL, keys: async () => env.KEYS }, token_hash: env.OWNER_HASH }),
   () => () => Promise.resolve("fake-webhook-secret"),
