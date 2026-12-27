@@ -272,6 +272,7 @@ export interface DevinJobDeps {
   githubToken: () => string;
   githubTokens: () => string[];
   pulls: PullRequests;
+  quota: Quota;
   signal: AbortSignal;
   log: (line: string) => void;
   pollMs?: number;
@@ -289,6 +290,9 @@ const ACCOUNT_SUSPENSIONS = new Set([
 ]);
 const WAITING = new Set(["waiting_for_user", "waiting_for_approval"]);
 const REFUSED = new Set([401, 402, 403]);
+
+// A suspension that says the account has nothing left. `error` says only that the session failed.
+export const nothingLeft = (detail: string): boolean => ACCOUNT_SUSPENSIONS.has(detail) && detail !== "error";
 
 export const WORKFLOW_NOTE_DEVIN = SENTENCES.workflowDevin;
 
@@ -556,6 +560,7 @@ async function wait(d: DevinJobDeps, id: string, say: (l: string) => void, pushe
       if (s.status === "error") throw new Failed("account", reason("devin-error"));
       if (s.status === "suspended") {
         if (detail === "inactivity" || (detail === "user_request" && !review)) return s;
+        if (nothingLeft(detail)) d.quota.gone();
         throw new Failed(ACCOUNT_SUSPENSIONS.has(detail) ? "account" : "model", reason("devin-suspended", /^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"));
       }
       const answered = typeof s.structured_output?.[answerKey] === "string";
@@ -633,7 +638,7 @@ async function jobSession(d: DevinJobDeps, tag: string, job: string): Promise<De
 
 // DELETE until the session is ended. A 409 is tried again; one still not
 // ended is ended by the sweep at the next job or start (endStray). True once ended.
-async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void): Promise<boolean> {
+async function endSession(d: Pick<DevinJobDeps, "devin" | "pollMs">, id: string, say: (l: string) => void): Promise<boolean> {
   for (let i = 1; i <= END_TRIES; i++) {
     try {
       await d.devin.end(id);
@@ -652,6 +657,85 @@ async function endSession(d: DevinJobDeps, id: string, say: (l: string) => void)
     }
   }
   return false;
+}
+
+// ---------------------------------------------------------------- the account's quota
+
+// A session suspended because the account has nothing left keeps the adapter
+// limited until a session has run again: the probe's list of sessions is
+// answered with no quota too. Once every `everyMs`, the probe asks with one
+// tiny session (askQuota). Kept in memory: an adapter started again finds out with its next job.
+export const QUOTA_ASK_MS = 60 * 60_000;
+export const QUOTA_WAIT_MS = 5 * 60_000; // below no_runner_s: the adapter asks for no work meanwhile
+export const QUOTA_PROMPT = "Reply with the single word ok. Do nothing else.";
+
+export class Quota {
+  out = false;
+  askAt = 0;
+  readonly everyMs: number;
+  constructor(everyMs = QUOTA_ASK_MS) {
+    this.everyMs = everyMs;
+  }
+  gone(): void {
+    this.out = true;
+    this.askAt = Date.now() + this.everyMs;
+  }
+}
+
+export interface QuotaAsk extends Pick<DevinJobDeps, "devin" | "log" | "pollMs"> {
+  tag: string; // the adapter's own (adapterTag)
+  waitMs?: number;
+}
+
+// One session in the cheapest mode, with no repository: true if it came to its
+// end, false if the account still has nothing left, null for anything else.
+// It is ended whatever happened.
+export async function askQuota(d: QuotaAsk, stop: AbortSignal): Promise<boolean | null> {
+  const say = (l: string) => d.log(`runner: Devin: ${l}`);
+  let id: string | null = null;
+  let how = "";
+  let back: boolean | null = null;
+  const answer = (a: boolean | null, why: string) => ((back = a), (how = why), a);
+  try {
+    const created = await d.devin.create({
+      prompt: QUOTA_PROMPT,
+      title: "factory: does the account run a session again?",
+      tags: [FACTORY_TAG, d.tag],
+      devin_mode: "lite",
+      max_acu_limit: 1,
+      memory_enabled: false,
+      structured_output_required: false,
+      resumable: false,
+    });
+    id = created.session_id;
+    const deadline = performance.now() + (d.waitMs ?? QUOTA_WAIT_MS);
+    for (;;) {
+      if (stop.aborted) return answer(null, "stopped");
+      if (performance.now() >= deadline) return answer(null, "not over in time");
+      let s: DevinSession | null = null;
+      try {
+        s = await d.devin.get(id);
+      } catch (e) {
+        if (e instanceof DevinApiError && REFUSED.has(e.status)) return answer(false, `refused (${e.status})`);
+        if (e instanceof DevinApiError && (e.status === 404 || e.status === 410)) return answer(null, "gone");
+      }
+      if (stop.aborted) return answer(null, "stopped");
+      if (s !== null) {
+        const detail = s.status_detail ?? "";
+        if (s.status === "exit" || (s.status === "suspended" && detail === "inactivity")) return answer(true, "came to its end");
+        if (s.status === "suspended") return nothingLeft(detail) ? answer(false, `suspended: ${detail}`) : answer(null, `suspended: ${/^[a-z_]{1,40}$/.test(detail) ? detail : "unknown"}`);
+        if (s.status === "error") return answer(null, "ended in error");
+        if (detail === "finished" || WAITING.has(detail)) return answer(true, "came to its end");
+      }
+      await sleep(Math.max(0, Math.min(d.pollMs ?? POLL_MS, deadline - performance.now())), stop);
+    }
+  } catch (e) {
+    if (e instanceof DevinApiError && REFUSED.has(e.status)) return answer(false, `create refused (${e.status})`);
+    return answer(null, `create failed: ${reasonOf(e)}`);
+  } finally {
+    if (id !== null) await endSession(d, id, say);
+    say(`the quota session${id === null ? "" : ` ${id}`} ${how}: ${back === true ? "the account runs sessions again" : "still limited"}`);
+  }
 }
 
 const GITLINK = "160000";

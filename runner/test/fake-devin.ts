@@ -1,7 +1,9 @@
 // A fake of Devin's v3 sessions API for the adapter's tests (runner/devin.ts):
 // the calls the adapter makes, answered from a script. Each GET of the session
 // plays the next step of `plan` (the last one repeats); a step may first push
-// to the scratch branch as Devin would. No test reaches the real API.
+// to the scratch branch as Devin would. A session that names no branch (the
+// adapter's quota session) plays instead its own step of `asks`: the first such
+// session the first step, and so on (the last one repeats). No test reaches the real API.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -34,6 +36,8 @@ export interface Session {
 export class FakeDevin {
   url = "";
   plan: Step[] = [{ detail: "finished", output: { outcome: "no-change", note: "Nothing to do." } }];
+  asks: Step[] = [{ detail: "finished" }]; // how each session that names no branch ends
+  askedAt: number[] = []; // when each such session was created (Date.now)
   sessions = new Map<string, Session>();
   created: Record<string, unknown>[] = [];
   scratchAtCreate: (string | null)[] = [];
@@ -49,7 +53,10 @@ export class FakeDevin {
   listPages = 1; // pages the session list answers; the sessions are on the first
   deleteConflicts = 0; // DELETEs answered 409 first
   creates = 0; // create requests, failed ones included
+  lists = 0; // session-list reads, failed ones included
   private step = 0;
+  private readonly branches = new Map<string, string | null>();
+  private readonly askOf = new Map<string, number>();
   private readonly w: World;
 
   constructor(w: World) {
@@ -92,12 +99,19 @@ export class FakeDevin {
       const b = JSON.parse(body) as Record<string, unknown>;
       this.created.push(b);
       const id = `devin-${this.created.length}`;
-      this.scratchAtCreate.push(this.w.head(scratch(b)));
+      const branch = scratch(b);
+      this.branches.set(id, branch);
+      if (branch === null) {
+        this.askOf.set(id, this.askedAt.length);
+        this.askedAt.push(Date.now());
+      }
+      this.scratchAtCreate.push(branch === null ? null : this.w.head(branch));
       this.sessions.set(id, { session_id: id, status: "new", status_detail: null, tags: b.tags as string[], structured_output: null });
       if (this.createDrops > 0 && this.createDrops--) return send(502, { title: "Bad Gateway", status: 502 });
       return send(200, { ...this.sessions.get(id), url: `https://app.devin.ai/sessions/${id}` });
     }
     if (rest.length === 0 && req.method === "GET") {
+      this.lists++;
       const fail = this.creates > 0 ? this.failListsAfterCreate.shift() : undefined;
       if (fail !== undefined) return send(fail, { title: "failed", status: fail });
       const hide = this.creates > 0 && this.hideCreatedReads > 0 && this.hideCreatedReads-- > 0;
@@ -138,9 +152,14 @@ export class FakeDevin {
   }
 
   private play(s: Session): void {
+    const ask = this.askOf.get(s.session_id);
+    if (ask !== undefined) {
+      const step = this.asks[Math.min(ask, this.asks.length - 1)]!;
+      return void Object.assign(s, { status: step.status ?? "running", status_detail: step.detail ?? null, structured_output: step.output ?? null });
+    }
     const step = this.plan[Math.min(this.step, this.plan.length - 1)]!;
     const fresh = this.step++ < this.plan.length;
-    const branch = scratch(this.created.at(-1)!);
+    const branch = this.branches.get(s.session_id) ?? scratch(this.created.at(-1)!)!;
     if (!fresh) {
       // a step played again pushes nothing more
     } else if (step.push === "orphan") {
@@ -179,7 +198,7 @@ export class FakeDevin {
   }
 }
 
-// The branch the prompt tells him to work on.
-function scratch(created: Record<string, unknown>): string {
-  return /(?:Work on the branch `|The change is the branch )([^` ]+)/.exec(created.prompt as string)![1]!;
+// The branch the prompt tells him to work on, or null for a prompt that names none.
+function scratch(created: Record<string, unknown>): string | null {
+  return /(?:Work on the branch `|The change is the branch )([^` ]+)/.exec(String(created.prompt))?.[1] ?? null;
 }
