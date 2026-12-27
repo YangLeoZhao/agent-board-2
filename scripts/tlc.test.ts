@@ -96,7 +96,7 @@ function scratch(configs: boolean | Record<string, string> = true): string {
   return dir;
 }
 
-function run(dir: string, mode: Mode, keyed?: string) {
+function run(dir: string, mode: Mode, keyed?: string, names: string[] = []) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.KEYED_FILES;
   delete env.TLA2TOOLS;
@@ -108,7 +108,7 @@ function run(dir: string, mode: Mode, keyed?: string) {
   env.CALLS = calls;
   env.MODE = mode;
   if (keyed !== undefined) env.KEYED_FILES = keyed;
-  const r = spawnSync("bash", [join(dir, "scripts", "tlc.sh")], { cwd: dir, env, encoding: "utf8" });
+  const r = spawnSync("bash", [join(dir, "scripts", "tlc.sh"), ...names], { cwd: dir, env, encoding: "utf8" });
   const out = r.stdout + r.stderr;
   const lines = r.stdout.split("\n");
   const verdicts = (tag: string) =>
@@ -266,5 +266,91 @@ describe("scripts/tlc.sh with a stand-in java", { timeout: 120_000 }, () => {
     const r = run(dir, "expected", keyed);
     expect(r.status).toBe(1);
     expect(r.out).toContain("the configs run differ from the keyed spec/*.cfg");
+  });
+});
+
+// T356: names choose the configs run, so that a build checks the spec it changed in seconds.
+describe("scripts/tlc.sh with names", { timeout: 120_000 }, () => {
+  const named = (names: string[]) => PINNED.filter((p) => names.some((n) => p.name === n || p.name.startsWith(`${n}.`)));
+  const calls = (ps: Pinned[]) => ps.map((p) => `${p.path} spec/${p.name.split(".")[0]}.tla`).sort();
+  const PASS = "\\* expect: pass\nSPECIFICATION Spec\n";
+
+  test("a module: its config and each of its dotted configs, once, and nothing else", () => {
+    const want = named(["Queue"]);
+    expect(want.map((p) => p.name)).toContain("Queue");
+    expect(want.length).toBeGreaterThan(1);
+    const r = run(scratch(), "expected", undefined, ["Queue"]);
+    expect(r.status, r.out).toBe(0);
+    expect([...r.calls].sort()).toEqual(calls(want));
+    expect(r.ok).toEqual(want.map((p) => p.name).sort());
+    expect(r.fail).toEqual([]);
+  });
+
+  test("a module and one config, named twice: each config runs once", () => {
+    const want = named(["Lease", "Queue.noslot"]);
+    const r = run(scratch(), "expected", undefined, ["Queue.noslot", "Lease", "Queue.noslot"]);
+    expect(r.status, r.out).toBe(0);
+    expect([...r.calls].sort()).toEqual(calls(want));
+    expect(r.ok).toEqual(want.map((p) => p.name).sort());
+  });
+
+  test("a config whose name is the start of another's runs alone", () => {
+    const others = ALL.filter((n) => n !== "Door.disable" && n.startsWith("Door.disable"));
+    expect(others.length).toBeGreaterThan(0);
+    const r = run(scratch(), "expected", undefined, ["Door.disable"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toEqual(["spec/Door.disable.cfg spec/Door.tla"]);
+    expect(r.ok).toEqual(["Door.disable"]);
+  });
+
+  test("a config name runs that config and those whose names go on after a dot", () => {
+    const dir = scratch({ "Queue.cfg": PASS, "Queue.a.cfg": PASS, "Queue.a.b.cfg": PASS, "Queue.ab.cfg": PASS });
+    const r = run(dir, "expected", undefined, ["Queue.a"]);
+    expect(r.status, r.out).toBe(0);
+    expect([...r.calls].sort()).toEqual(["spec/Queue.a.b.cfg spec/Queue.tla", "spec/Queue.a.cfg spec/Queue.tla"]);
+    expect(r.ok).toEqual(["Queue.a", "Queue.a.b"]);
+  });
+
+  test("a failing config among those named fails the run; each is judged as without names", () => {
+    const want = named(["Queue"]);
+    const controls = want.filter((p) => p.expect !== "pass").map((p) => p.name).sort();
+    expect(controls.length).toBeGreaterThan(0);
+    const r = run(scratch(), "pass", undefined, ["Queue"]);
+    expect(r.status).toBe(1);
+    expect([...r.calls].sort()).toEqual(calls(want));
+    expect(r.fail).toEqual(controls);
+    expect(r.ok).toEqual(want.filter((p) => p.expect === "pass").map((p) => p.name).sort());
+  });
+
+  test.each<[string, string[]]>([
+    ["a name with no config", ["Nope"]],
+    ["the start of a config's name", ["Queue.no"]],
+    ["a known name and an unknown one", ["Queue", "Nope"]],
+    ["a name ending in a dot", ["Queue."]],
+    ["an empty name", [""]],
+    ["a pattern", ["Queue*"]],
+    ["a path", ["spec/Queue"]],
+    ["a space", ["Queue nofront"]],
+    ["a known name with a character not allowed", ["Queue", "Queue.x+y"]],
+  ])("%s: refused with exit 2, nothing run", (_, names) => {
+    const dir = scratch();
+    writeFileSync(join(dir, "spec", "Queue.x+y.cfg"), PASS);
+    const r = run(dir, "expected", undefined, names);
+    expect(r.status, r.out).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.ok).toEqual([]);
+    expect(r.fail).toEqual([]);
+  });
+
+  test("a name in a keyed run: refused with exit 2, nothing run, even when it names every keyed config", () => {
+    const dir = scratch({ "Queue.cfg": PASS, "Queue.a.cfg": PASS });
+    const keyed = join(dir, "keyed");
+    writeFileSync(keyed, "spec/Queue.cfg\nspec/Queue.a.cfg\n");
+    const without = run(dir, "expected", keyed);
+    expect(without.status, without.out).toBe(0);
+    const r = run(dir, "expected", keyed, ["Queue"]);
+    expect(r.status, r.out).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.ok).toEqual([]);
   });
 });
