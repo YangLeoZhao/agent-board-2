@@ -24,6 +24,7 @@ import { parseConfig } from "../core/config.ts";
 import { RUNNER_PROTOCOL, type BuildResult, type Config, type Hash, type LeaseGrant, type ReviewResult } from "../core/types.ts";
 import { envRefusals, probe, readToken, templateRefusals } from "./account.ts";
 import { CheckMemory, checkOnce } from "./check.ts";
+import { oldImage } from "./image.ts";
 import { GITHUB_TIMEOUT_MS, GitHubPulls } from "./git.ts";
 import { LeaseLost, runJob } from "./job.ts";
 import { boundedLog } from "./log-file.ts";
@@ -137,6 +138,9 @@ async function start(args: readonly string[], env: Readonly<Record<string, strin
     // Before any lease: a runner killed mid-job left its machine behind.
     await lima.reclaim();
     sandboxes = lima;
+    // An older image is news, not a reason to stop: most jobs need nothing new.
+    const old = await oldImage().catch((e: unknown) => `the Lima image could not be compared with this commit's runner/lima: ${String(e)}`);
+    if (old !== null) log(`runner: ${old}`);
   } else {
     sandboxes = new LocalSandboxes(join(runner.work_dir, "sandboxes"), env);
   }
