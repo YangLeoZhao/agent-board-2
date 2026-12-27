@@ -115,6 +115,7 @@ export function orderOf(tickets: State["tickets"], main: Sha | null): Names {
       case "idle":
       case "hold":
       case "parked": st[t.id] = t.archived ? "archived" : t.phase; break;
+      case "owner": st[t.id] = t.archived ? "archived" : "work"; break; // nothing asks its owner any more: only the owner moves it
       default: st[t.id] = "work";
     }
     after[t.id] = t.after;

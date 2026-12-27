@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { abstract, mayTake, mixedCan, needs, orderOf, ownWork, ownerRefusal, openLanes, seatsRefusal, specHash, step, takesJobs, waitingOn, type State } from "./step.ts";
 import * as T from "./ticket.ts";
 import { Run, fp, initial, sha, withDoctor } from "./test/fixture.ts";
+import { blockers } from "./order.ts";
 import { PHASES } from "./types.ts";
 import type { Actor, Event, EventPayloads, Finding, Observation, TicketId } from "./types.ts";
 
@@ -139,8 +140,13 @@ describe("tickets that come after others", () => {
     for (const [i, phase] of PHASES.entries()) {
       const row = { ...t, phase, after: [17] };
       expect(orderOf({ [t.id]: row }, main)).toEqual({ st: { [t.id]: expected[i] }, after: { [t.id]: [17] } });
-      expect(orderOf({ [t.id]: { ...row, archived: true } }, main).st[t.id]).toBe(["idle", "hold", "parked"].includes(phase) ? "archived" : expected[i]);
+      expect(orderOf({ [t.id]: { ...row, archived: true } }, main).st[t.id]).toBe(["idle", "hold", "parked", "owner"].includes(phase) ? "archived" : expected[i]);
     }
+    const b = { ...t, id: t.id + 1, phase: "build" as const, after: [t.id] };
+    const waiting = (row: typeof t) => blockers(orderOf({ [t.id]: row, [b.id]: b }, main), b.id);
+    expect(waiting({ ...t, phase: "owner" })).toEqual([]);
+    expect(waiting({ ...t, phase: "owner", archived: true })).toEqual([t.id]);
+    expect(waiting({ ...t, phase: "queued", archived: true })).toEqual([]);
     expect(orderOf({ [t.id]: { ...t, phase: "merged", merged_over: main } }, main).st[t.id]).toBe("work");
     expect(orderOf({}, main)).toEqual({ st: {}, after: {} });
   });
