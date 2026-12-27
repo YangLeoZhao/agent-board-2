@@ -299,6 +299,14 @@ describe("a build", () => {
     expect(w.pulls[0]!.title).toBe("T12: Add a feature");
   }, T);
 
+  test("scrubs a key in the title from the commit's message and the pull request's title by the server's rule", async () => {
+    const w = await world();
+    w.grant("build", { write: { "x.txt": "x\n" } }, { title: `Use sk-ant-${"a".repeat(24)} here`, body: "Changes test: runner/a.test.ts" });
+    await w.run();
+    expect(commitOf(w, w.result.pushed!).message).toBe("T12: Use [redacted] here\n\nTicket: T12\nJob: J40\nChanges test: runner/a.test.ts");
+    expect(w.pulls[0]!.title).toBe("T12: Use [redacted] here");
+  }, T);
+
   test("works on a tree whose every file is withheld from the agent", async () => {
     const w = await world();
     const head = w.commit(BRANCH, { "README.md": null, "src/a.ts": null, "CLAUDE.md": null, "sub/CLAUDE.md": null, ".claude/commands/x.md": null });
